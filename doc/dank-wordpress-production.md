@@ -29,6 +29,8 @@ load and tag it locally, and set DANK_WP_IMAGE to that tag. Do not silently
 upgrade the image. The example version tag is a default for new test installs,
 not proof of exact production identity.
 
+Operator-reported candidate on November 28: `wordpress@sha256:12ec50e21cb81a5ea964669d434578b7da4a101a45aef83f5f1c2227bcd1b058`, also reported as the local image ID. Local RepoDigests alone are not proof that the registry serves matching bytes. The nightly recovery bundle already verifies registry manifests against source identity/platform or archives unpublished images. Confirm the candidate remotely (for example `docker buildx imagetools inspect`), then verify a pull on an isolated host yields the expected image ID before adopting it in private .env. Retain the backup archive path if unpublished.
+
 Set the existing DANK_WP_DB_PASSWORD and DANK_WP_DB_ROOT_PASSWORD, port,
 DANK_WP_CUSTOMER_WEBHOOK_ENABLED, DANK_MP_WOO_ENABLED, DANK_MP_CASH_ENABLED
 and DANK_MP_WOO_CUTOFF in private .env. At the accepted November 28 deployment,
@@ -53,7 +55,7 @@ python3 scripts/dank-wordpress-production.py
 The verifier is read-only and emits mismatch labels rather than private values.
 It checks the local image ID, health, effective configuration, canonical
 home/siteurl, all four fulfillment REST routes and plugin readability/hashes.
-The shipping plugin is checked for readability but not yet source equality.
+All four managed plugins, including shipping, must match the checkout.
 A mismatch is a stop condition, not permission to automatically change a site.
 
 Only after the private comparison and backup pass, and during an approved
@@ -70,11 +72,12 @@ deletion, DNS change or migration. Retain old override and exact image until
 full acceptance. Rollback uses the reviewed old override, existing volumes,
 and old image, not a database overwrite over newer orders.
 
-## Shipping default plugin — source capture pending
+## Shipping default plugin — adoption
 
-The production file is currently in the persistent HTML volume, not a repository
-mount. Preserve it in the verified HTML backup. Capture the exact source for
-review, without committing it blindly:
+The operator supplied the working PHP source. It is now tracked and mounted
+read-only in both web and CLI services, with tests for tax-inclusive delivery
+ordering and pickup alternatives. Preserve the original volume copy in the
+verified HTML backup and compare it before recreation:
 
 ```bash
 umask 077
@@ -85,9 +88,11 @@ sudo sha256sum "$HOME/wordpress-plugin-backups/rootedops-shipping-default.php"
 sudo docker exec -u www-data "$WP_CONTAINER" php -l /var/www/html/wp-content/mu-plugins/rootedops-shipping-default.php
 ```
 
-Review the source for credentials and environment-specific assumptions.
-Once reviewed, track exact source and add to web/CLI mounts, preflight and CI
-in a follow-up. Do not substitute guessed checkout behavior.
+Compare with `sha256sum wordpress/dank-mu-plugins/rootedops-shipping-default.php`.
+The pasted source was reconstructed with normalized whitespace (812 bytes versus
+815 reported on the host); inspect any difference locally with diff before
+recreation. Accept whitespace-only differences after review; stop on behavioral
+differences. The preflight must pass for all four plugins after recreation.
 
 ## Fresh Linode rehearsal
 
@@ -116,6 +121,6 @@ Acceptance checklist:
   commerce constants, authenticated read-only order link and shipping methods.
   Reconcile any live intake gap before enabling writers.
 
-Issue #166 stays open until exact shipping source is reviewed, private override
+Issue #166 stays open until shipping source comparison is accepted, private override
 differences are resolved, and the clean-host and hosted acceptance evidence is
 recorded. Neither code review nor successful CI establishes a successful restore.
