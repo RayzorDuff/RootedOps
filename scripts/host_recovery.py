@@ -37,7 +37,17 @@ def hosts_for_suffix(suffix):
 
 def deployment_hosts(output):
     receipt=json.loads((output/'receipt.json').read_text())
-    return hosts_for_suffix(receipt.get('hostname_suffix','-test'))
+    generated=hosts_for_suffix(receipt.get('hostname_suffix','-test'))
+    legacy={key:host.replace('.dankmushrooms.net','.danks.store') for key,host in generated.items()}
+    recorded=receipt.get('hosts')
+    # Existing receipts predate the domain migration. Never silently retarget
+    # their APIs/sites when upgrading source; newly generated receipts name hosts.
+    if recorded is None:return legacy
+    if not isinstance(recorded,dict) or not recorded or any(
+        key not in generated or value not in (generated[key],legacy[key])
+        for key,value in recorded.items()):
+        raise ValueError('Invalid deployment receipt host inventory')
+    return recorded
 
 EXTERNAL=('ECWID_','CLOVER_','AIRTABLE_','REPORT_','GIVEBUTTER_','ERPNEXT_API_',
  'DOCUMENSO_API_TOKEN','NOCODB_API_TOKEN','LISTMONK_API_TOKEN','OPENROUTER_KEY','GITHUB_MCP_TOKEN',

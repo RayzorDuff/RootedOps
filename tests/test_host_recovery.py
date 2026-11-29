@@ -89,7 +89,8 @@ class HostRecoveryTests(unittest.TestCase):
     for suffix in ('test2','-bad_name','-','-Test'):
         with self.assertRaises(ValueError): recovery.hosts_for_suffix(suffix)
     with tempfile.TemporaryDirectory() as d:
-        path=Path(d);(path/'receipt.json').write_text('{"hostname_suffix":"-test2"}')
+        import json
+        path=Path(d);(path/'receipt.json').write_text(json.dumps({'hostname_suffix':'-test2','hosts':second}))
         self.assertEqual(recovery.deployment_hosts(path),second)
  def test_private_write_refuses_overwrite(self):
     with tempfile.TemporaryDirectory() as directory:

@@ -14,6 +14,20 @@ import full_restore as restore
 
 
 class RegenerationTests(unittest.TestCase):
+    def test_receipts_preserve_legacy_hosts_and_new_test3_origins_are_exact(self):
+        from commerce_staging_targets import targets
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);output=self.fixture(root)
+            (output/'.env').write_text('ERPNEXT_SITE_NAME=erp-test.danks.store\n')
+            self.assertEqual(targets(output)['shop'],'https://shop-test.danks.store')
+            hosts=host.hosts_for_suffix('-test3')
+            (output/'receipt.json').write_text(json.dumps({'hostname_suffix':'-test3','hosts':hosts}))
+            (output/'.env').write_text('ERPNEXT_SITE_NAME=erp-test3.dankmushrooms.net\n')
+            self.assertEqual(targets(output)['shop'],'https://shop-test3.dankmushrooms.net')
+            hosts['erpnext']='erp-test3.dankmushrooms.net.evil.invalid'
+            (output/'receipt.json').write_text(json.dumps({'hostname_suffix':'-test3','hosts':hosts}))
+            with self.assertRaisesRegex(ValueError,'host inventory'):targets(output)
+
     def fixture(self,root):
         output=root/'deployment';output.mkdir()
         (output/'TEST_ENVIRONMENT').write_text('rootedops-full-test\n')
