@@ -33,7 +33,10 @@ def run(environment,evidence):
     core=yaml.safe_load((environment/'core.yml').read_text())
     if core.get('name')!='rootedops-full-test' or not core.get('networks') or any(n.get('internal') is not True or n.get('external') for n in core['networks'].values()):
         raise ValueError('Private test configuration required')
-    image=command('docker','image','inspect','--format','{{.Id}}','alpine:3.20').strip()
+    # Reuse the already verified WordPress image's PHP CLI. Alpine's minimal
+    # BusyBox build does not provide an httpd executable on this recovery host.
+    dank=yaml.safe_load((environment/'dank.yml').read_text())
+    image=command('docker','image','inspect','--format','{{.Id}}',dank['services']['dank-wordpress']['image']).strip()
     if not image.startswith('sha256:'):raise ValueError('Reviewed cached fixture image required')
     evidence.mkdir(mode=0o700,parents=False,exist_ok=False)
     project='rootedops-relay-'+secrets.token_hex(4)+'-test'
@@ -41,7 +44,7 @@ def run(environment,evidence):
     marker=evidence/'TEST_ENVIRONMENT';marker.write_text('rootedops-synthetic-e2e\n')
     compose=evidence/'compose.yml'
     compose.write_text(yaml.safe_dump({'name':project,'services':{'probe':{'image':image,
-        'command':['httpd','-f','-p','8000','-h','/srv'],'ports':['127.0.0.1:0:8000'],
+        'entrypoint':['php'],'command':['-S','0.0.0.0:8000','-t','/srv'],'ports':['127.0.0.1:0:8000'],
         'volumes':[str(evidence/'www')+':/srv:ro'],'networks':['isolated']}},
         'networks':{'isolated':{'internal':True}}},sort_keys=False))
     dc=['docker','compose','-f',str(compose)]
