@@ -37,10 +37,21 @@ class DataAcceptanceTests(unittest.TestCase):
     def test_unsupported_dump_row_statements_fail_instead_of_appearing_empty(self):
         with tempfile.TemporaryDirectory() as d:
             path=Path(d)/'fixture.sql.gz'
-            for statement in ('INSERT INTO `rows` (`id`) VALUES (1);','INSERT INTO `rows` VALUES\n(1);','REPLACE INTO `rows` VALUES (1);'):
+            for statement in ('INSERT INTO `rows` (`id`) VALUES (1);','REPLACE INTO `rows` VALUES (1);'):
                 with gzip.open(path,'wt') as f:
                     f.write('USE `target`;\nCREATE TABLE `rows` (\n'+statement+'\n')
                 with self.assertRaisesRegex(ValueError,'Unsupported MariaDB dump'):mysql_counts(path,'target')
+
+    def test_multiline_native_dump_counts_tuples_without_buffering_or_reading_values(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/'fixture.sql.gz'
+            with gzip.open(path,'wt') as f:
+                f.write("USE `target`;\nCREATE TABLE `__Auth` (\nCREATE TABLE `empty` (\n")
+                f.write("INSERT INTO `__Auth` VALUES\n(1,'semicolon; and quote '' and nested ( text'),\n(2,UNHEX('ab'));\n")
+                f.write("INSERT INTO `__Auth` VALUES\n(3,'literal\nnewline; INSERT INTO text'),\n(4,\"double quoted ( ; value\");\n")
+            self.assertEqual(mysql_counts(path,'target'),{'__Auth':4,'empty':0})
+            with gzip.open(path,'at') as f:f.write("INSERT INTO `__Auth` VALUES\n(5,'unfinished')\n")
+            with self.assertRaisesRegex(ValueError,'Incomplete MariaDB dump INSERT'):mysql_counts(path,'target')
 
     def test_extended_insert_quotes_escapes_nested_expressions_and_empty_tables(self):
         self.assertEqual(values_count("(1,'comma, paren( text'),(2,'quote\\\' and backslash\\\\'),(3,UNHEX('ab'))"),3)

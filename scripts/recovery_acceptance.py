@@ -27,28 +27,49 @@ def command(*args):
     return p.stdout
 
 
+class InsertRows:
+    """Count native dump tuples incrementally, including multiline INSERTs."""
+    def __init__(self):
+        self.quote=None;self.escaped=False;self.depth=0;self.count=0;self.ended=False
+
+    def feed(self,text):
+        for char in text:
+            if self.ended:
+                if not char.isspace():raise ValueError('Unexpected text after INSERT')
+            elif self.quote:
+                if self.escaped:self.escaped=False
+                elif char=='\\':self.escaped=True
+                elif char==self.quote:self.quote=None
+            elif char in ("'",'"') and self.depth:self.quote=char
+            elif char=='(':
+                if self.depth==0:self.count+=1
+                self.depth+=1
+            elif char==')':
+                self.depth-=1
+                if self.depth<0:raise ValueError('Invalid extended INSERT structure')
+            elif self.depth==0:
+                if char==';':self.ended=True
+                elif not char.isspace() and char!=',':raise ValueError('Unsupported INSERT tuple syntax')
+
+    def result(self):
+        if self.quote or self.depth or not self.ended or not self.count:
+            raise ValueError('Incomplete extended INSERT structure')
+        return self.count
+
+
 def values_count(text):
-    quoted=False;escaped=False;depth=0;count=0
-    for char in text:
-        if quoted:
-            if escaped:escaped=False
-            elif char=='\\':escaped=True
-            elif char=="'":quoted=False
-        elif char=="'":quoted=True
-        elif char=='(':
-            if depth==0:count+=1
-            depth+=1
-        elif char==')':
-            depth-=1
-            if depth<0:raise ValueError('Invalid extended INSERT structure')
-    if quoted or depth:raise ValueError('Incomplete extended INSERT structure')
-    return count
+    counter=InsertRows();counter.feed(text+';');return counter.result()
 
 
 def mysql_counts(path,database):
-    selected=False;normal_delimiter=True;counts={}
+    selected=False;normal_delimiter=True;counts={};pending=None;counter=None
     with gzip.open(path,'rt',errors='strict') as stream:
         for line in stream:
+            if pending is not None:
+                counter.feed(line)
+                if counter.ended:
+                    counts[pending]+=counter.result();pending=None
+                continue
             if line.startswith('DELIMITER '):normal_delimiter=line.strip()=='DELIMITER ;';continue
             if not normal_delimiter:continue
             match=re.fullmatch(r'USE `((?:``|[^`])+)`;\s*',line)
@@ -56,14 +77,17 @@ def mysql_counts(path,database):
             if not selected:continue
             match=re.match(r'CREATE TABLE `((?:``|[^`])+)` \(',line)
             if match:counts.setdefault(match[1].replace('``','`'),0)
-            match=re.match(r'INSERT INTO `((?:``|[^`])+)` VALUES (.*);\s*$',line)
+            match=re.match(r'INSERT INTO `((?:``|[^`])+)` VALUES\s*(.*)$',line)
             if match:
                 table=match[1].replace('``','`')
                 if table not in counts:raise ValueError('INSERT without reviewed table definition')
-                counts[table]+=values_count(match[2])
+                counter=InsertRows();counter.feed(match[2])
+                if counter.ended:counts[table]+=counter.result()
+                else:pending=table
             elif re.match(r'\s*(?:INSERT|REPLACE)\b',line,re.I):
                 # A different dump dialect must never silently become zero rows.
                 raise ValueError('Unsupported MariaDB dump row statement; inspect source privately')
+    if pending is not None:raise ValueError('Incomplete MariaDB dump INSERT')
     if not counts:raise ValueError('No source application tables found in MariaDB dump')
     return counts
 
