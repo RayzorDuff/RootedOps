@@ -1,6 +1,6 @@
 # RootedOps
 
-Current version: **1.5.37**.
+Current version: **1.5.38**.
 
 See [`doc/RELEASE_PROCESS.md`](doc/RELEASE_PROCESS.md) for the repeatable release workflow.
 
@@ -268,3 +268,5 @@ Fresh test-host recovery: [bootstrap and selected restore](doc/test-environment-
 Production backup fixes and operator commands: [backup handoff](doc/production-backup-handoff.md).
 
 Full-stack clean-host bootstrap and restore acceptance: [issue #22 procedure](doc/fresh-host-recovery.md).
+
+MushroomProcess shipping integration: [cost reconciliation, USPS credential inventory and restore gates](doc/commerce-shipping-operations.md).

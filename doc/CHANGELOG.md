@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.5.38] - 2026-11-29
+
+- Add authenticated, idempotent actual-postage/refund receipts creating draft ERP Journal Entries for review, separate from customer shipping revenue and MP stock.
+- Add restricted cost-outbox reconciliation grants, disabled private shipping configuration examples and a read-only redacted Woo USPS credential-presence inventory.
+- Document existing DANK MUSHROOMS application reuse, pending Labels/Payments/Pickup access, payment confirmation and isolated deployment/backup/rollback gates. Commerce app 0.3.10; phase patch only, no tag. No production deployment or purchase.
+
 ## [1.5.37] - 2026-11-27
 
 - Add a same-host stock-only publisher and activation procedure for the reviewed 24-product MP/Woo cohort, preserving Woo native deductions while new orders await manual ERP review.
