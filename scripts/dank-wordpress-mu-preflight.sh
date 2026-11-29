@@ -28,7 +28,9 @@ if [[ "$1" == --prepare ]]; then
   exit 0
 fi
 container="$2"
-if [[ "$(sudo docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$container")" != dank-wordpress ]]; then
+docker_cmd=(sudo docker)
+if [[ "${DANK_WP_DOCKER_DIRECT:-0}" == 1 ]]; then docker_cmd=(docker); fi
+if [[ "$("${docker_cmd[@]}" inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$container")" != dank-wordpress ]]; then
   echo "Not the Dank WordPress Compose service: $container" >&2
   exit 1
 fi
@@ -40,7 +42,7 @@ for name in "${plugins[@]}"; do
     failed=1
     continue
   fi
-  if ! live_hash="$(sudo docker exec --user www-data "$container" sha256sum "$target/$name")"; then
+  if ! live_hash="$( "${docker_cmd[@]}" exec --user www-data "$container" sha256sum "$target/$name")"; then
     echo "UNREADABLE CONTAINER PLUGIN: $name" >&2
     failed=1
     continue
