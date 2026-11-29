@@ -45,7 +45,8 @@ reviewed development sources. No pending PR has been merged into main.
 
 - Candidate-A archive restoration has completed. Extended MariaDB counts,
   original-key and image/platform checks passed on the November 29 resumption.
-  File-byte and application/security acceptance remain separate.
+  Forty-one archive trees/bind payloads also pass exact byte/symlink checks.
+  Application/security acceptance remains separate.
 - Authentik administrative recovery, issuer/callback isolation, board security
   lifecycle and Appsmith CE authorization/individual audit identity are pending.
 - WordPress image/runtime/plugin/constant parity, synthetic shipping and
@@ -139,9 +140,24 @@ refinements). PR #169's CI conflict was resolved by merging only the development
 base, preserving both private-upstream and recovery-acceptance test steps;
 merge commit `a5f9cc439d16d17bc536e4e62cd4cc407fa284d3`. No PR merged into main.
 
-Next running gate: `recovery_acceptance.py` with `--volumes`, using the same
+The subsequent `recovery_acceptance.py` run with `--volumes` passed, using the same
 Candidate-A source, source site `erp.danks.store` and the updated development
 branch. Private `~/test3-file-audit-20261129.{json,log,status}` captures its
-result. Do not start restored application writers before this audit finishes.
+result (status 0; 41 archive trees verified). Dank WordPress was started only
+after this audit passed. Its managed-plugin preflight correctly rejects two
+restored PHP bind payloads that retain mode 0600. All four source plugin hashes
+match the repository, including the original shipping-default plugin.
+`dank_wordpress_test_bindings.py` provides a guarded, repeatable post-restore
+adoption step: require marked private test configuration and byte-identical
+public code, retain prior private Compose and original quarantine unchanged,
+then bind web/CLI to the four repository files with missing-source creation
+disabled. It does not start/recreate containers or grant application acceptance.
+Two regression tests cover rollback retention, idempotence, code drift and
+network drift. Runtime rebind/parity acceptance is the next WordPress gate.
+
+The independent synthetic Appsmith administrator session now reaches the real
+private application listing in Chromium (SignatureGate E2E visible). Datasource
+and reviewer provisioning, operational navigation and durable cash assertions
+remain pending; this listing check is not the SignatureGate browser proof.
 Original source archives/checksums remain untouched. New endpoint policy remains
 dankmushrooms.net/rootedpsyche.org; the source site argument preserves history.
