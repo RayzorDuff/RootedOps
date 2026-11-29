@@ -21,7 +21,15 @@ from recovery_bundle import (VOLUME_SPECS as VOLUMES, PG,
 LOCAL_KEYS=('N8N_ENCRYPTION_KEY','APPSMITH_ENCRYPTION_PASSWORD','APPSMITH_ENCRYPTION_SALT',
  'TYMESLOT_DATA_ENCRYPTION_KEY','TYMESLOT_SECRET_KEY_BASE','TYMESLOT_GOOGLE_STATE_SECRET',
  'LIBRECHAT_CREDS_KEY','LIBRECHAT_CREDS_IV','LIBRECHAT_KIDS_CREDS_KEY','LIBRECHAT_KIDS_CREDS_IV',
- 'DOCUMENSO_ENCRYPTION_KEY','DOCUMENSO_ENCRYPTION_SECONDARY_KEY','NC_AUTH_JWT_SECRET')
+ 'DOCUMENSO_ENCRYPTION_KEY','DOCUMENSO_ENCRYPTION_SECONDARY_KEY','NC_AUTH_JWT_SECRET',
+ 'ROOTEDOPS_AUTHENTIK_SECRET_KEY','MAILFLOW_ENCRYPTION_KEY','MAILFLOW_SESSION_SECRET')
+
+# These optional schemas have fixed identities in Compose, unlike the core
+# databases whose names/users are configurable. Do not require invented env keys.
+OPTIONAL_PG={'authentik-postgres':('authentik','authentik'),
+             'mailflow-postgres':('mailflow','mailflow')}
+GROUP_KEYS={'authentik':('ROOTEDOPS_AUTHENTIK_SECRET_KEY',),
+            'mailflow':('MAILFLOW_ENCRYPTION_KEY','MAILFLOW_SESSION_SECRET')}
 
 COMMERCE_COMPONENTS=('mushroomprocess','erpnext','appsmith','n8n','dank-wordpress')
 COMPONENT_FILES={
@@ -122,7 +130,7 @@ class Recovery:
         raise ValueError('Full recovery requires a new host without existing containers')
     for _,path,_ in projects(self.output):
         config=yaml.safe_load(path.read_text())
-        if config['networks']['default'].get('internal') is not True:raise ValueError('Outbound isolation required')
+        if not config.get('networks') or any(n.get('internal') is not True or n.get('external') for n in config['networks'].values()):raise ValueError('Outbound isolation required on every network')
         if any(s.get('container_name') for s in config['services'].values()):raise ValueError('Explicit container names forbidden')
         if any(v for v in config.get('volumes',{}).values()):raise ValueError('External/named shared volumes forbidden')
         if any(not str(p).startswith('127.0.0.1:') for s in config['services'].values() for p in s.get('ports',[])):raise ValueError('Loopback ports required')
@@ -141,10 +149,11 @@ class Recovery:
     if self.bundle:known.update(Path(r['archive']).name for r in self.bundle['volumes'])
     extra={p.name for p in self.archives('volumes','*.tgz')}-known
     if extra:raise ValueError('Unmapped archives require explicit recovery mapping: '+', '.join(sorted(extra)))
-    known_db={service+'.sql.gz' for service,_ in PG}|{'erpnext-all-databases.sql.gz','rootedpsyche-wordpress-all-databases.sql.gz','dank-wordpress-all-databases.sql.gz'}
+    known_db={service+'.sql.gz' for service,_ in PG}|{service+'.sql.gz' for service in OPTIONAL_PG}|{'erpnext-all-databases.sql.gz','rootedpsyche-wordpress-all-databases.sql.gz','dank-wordpress-all-databases.sql.gz'}
     extra_db={p.name for p in self.archives('db','*.gz')}-known_db
     if extra_db:raise ValueError('Unmapped database dumps: '+', '.join(sorted(extra_db)))
     source=self.encryption_source()
+    self.validate_group_keys(source)
     if self.selected('n8n_data.tgz') and (self.backup/'volumes/n8n_data.tgz').exists() and not source.get('N8N_ENCRYPTION_KEY'):
         raise ValueError('Missing original n8n encryption key')
     if self.components is not None:
@@ -162,6 +171,20 @@ class Recovery:
     for path in self.bind_archives():
         allow='allow-empty' if path.name.startswith('runtime-bind-') else 'required'
         subprocess.run(['bash','-c','source "$1"; validate_volume_archive "$2" "$3"','preflight',str(ROOT/'backup/volume-tools.sh'),str(path),allow],check=True)
+ def validate_group_keys(self,source):
+    if self.components is not None:return
+    for group,keys in GROUP_KEYS.items():
+        if self.bundle and self.bundle['groups'].get(group)=='installed':
+            if any(not source.get(key) for key in keys):
+                raise ValueError('Missing required original recovery keys for '+group)
+ def postgres_targets(self,env):
+    for service,prefix in PG:
+        if self.selected(service+'.sql.gz') and (self.backup/'db'/(service+'.sql.gz')).is_file():
+            yield service,env[prefix+'_DB_USER'],env[prefix+'_DB_NAME']
+    if self.components is None:
+        for service,(user,database) in OPTIONAL_PG.items():
+            if (self.backup/'db'/(service+'.sql.gz')).is_file():
+                yield service,user,database
  def volume(self,project,service,destination,archive):
     self.dc(project,'up','--no-start','--no-deps',service)
     cid=self.dc(project,'ps','-a','-q',service,capture_output=True,text=True).stdout.strip()
@@ -316,17 +339,17 @@ class Recovery:
         for project,service,destination,archive in volume_specs:
             if self.selected(archive) and (self.backup/'volumes'/archive).is_file():
                 self.volume(project,service,destination,archive);restored.append(archive)
-    for service,prefix in PG:
+    for service,user,database in self.postgres_targets(env):
         file=service+'.sql.gz'
         if not self.selected(file) or not (self.backup/'db'/file).is_file():continue
         if resume_test2 and service in {s for s,_ in PG[:3]}:
             restored.append(file)
             continue
-        self.dc('core','up','-d',service);self.ready('core',service)
-        self.sql('core',file,['exec','-T',service,'psql','-v','ON_ERROR_STOP=1','-U',env[prefix+'_DB_USER'],'-d',env[prefix+'_DB_NAME']])
+        self.dc('core','up','-d','--no-deps',service);self.ready('core',service)
+        self.sql('core',file,['exec','-T',service,'psql','-v','ON_ERROR_STOP=1','-U',user,'-d',database])
         expected=copy_counts(self.backup/'db'/file)
         for table,count in expected.items():
-            actual=self.dc('core','exec','-T',service,'psql','-v','ON_ERROR_STOP=1','-U',env[prefix+'_DB_USER'],'-d',env[prefix+'_DB_NAME'],'-Atc',copy_count_query(table),capture_output=True,text=True).stdout.strip()
+            actual=self.dc('core','exec','-T',service,'psql','-v','ON_ERROR_STOP=1','-U',user,'-d',database,'-Atc',copy_count_query(table),capture_output=True,text=True).stdout.strip()
             if int(actual)!=count:raise ValueError('Restored PostgreSQL COPY count mismatch')
         verified[file]=len(expected);restored.append(file)
     for project,service,file,password,database in [

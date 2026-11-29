@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.38] - 2026-11-28
+
+- Add guarded, recoverable regeneration of uninitialized test configuration and operator-owned pinned Rallly bootstrap checkout.
+- Generate new test URLs under dankmushrooms.net while retaining historical ERP/site and production identifiers. Keep every declared test network internal, including optional identity and mail networks.
+- Restore Authentik and MailFlow logical databases with their original recovery keys and database-only startup. Add retry, isolation, missing-key and failed-SQL regression coverage.
+- Clean-host application/security acceptance remains pending. Phase patch only; no tag.
+
 ## [1.5.37] - 2026-11-27
 
 - Add a same-host stock-only publisher and activation procedure for the reviewed 24-product MP/Woo cohort, preserving Woo native deductions while new orders await manual ERP review.
