@@ -273,6 +273,8 @@ class Recovery:
         self.preflight(source_site)
         with (self.output/'RESTORE_STARTED').open('x') as f:f.write('Inspect partial state on failure; never auto-retry.\\n')
         verified={}
+    if self.selected('dank-wordpress-html.tgz') and (self.backup/'volumes/dank-wordpress-html.tgz').is_file():
+        subprocess.run(['bash',str(ROOT/'scripts/dank-wordpress-mu-preflight.sh'),'--prepare'],check=True)
     env=read_env(self.output/'.env')
     if not resume_test2:
         source=self.encryption_source()
