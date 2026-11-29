@@ -124,3 +124,17 @@ Acceptance checklist:
 Issue #166 stays open until shipping source comparison is accepted, private override
 differences are resolved, and the clean-host and hosted acceptance evidence is
 recorded. Neither code review nor successful CI establishes a successful restore.
+
+For an isolated restore rehearsal, use the generated configuration explicitly:
+
+```bash
+sudo python3 scripts/dank-wordpress-production.py --direct-docker \
+  --test-deployment "$PWD/.test-deployment"
+```
+
+This mode requires the full-test marker, matching receipt/environment origins,
+internal networks and loopback ports in both Compose and the actual container.
+It verifies the receipt-matched test canonical URL. Omitting this option retains
+strict production `https://dankmushrooms.net` validation. Test3 domain generation
+and its exact commerce-origin allowlist require the recovery fixes in PR #168.
+No container startup, URL rewrite or feature activation is performed by the verifier.

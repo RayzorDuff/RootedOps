@@ -1,9 +1,13 @@
 import importlib.util
 from pathlib import Path
 import unittest
+import json
+import tempfile
+import sys
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT/'scripts'))
 spec = importlib.util.spec_from_file_location("dank_production", ROOT/"scripts/dank-wordpress-production.py")
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
@@ -46,6 +50,29 @@ class ProductionTests(unittest.TestCase):
             d["environment"]["DANK_MP_WOO_CUTOFF"] = value
             with self.assertRaises(ValueError):
                 mod.expected_flags(d["environment"])
+
+    def test_test_mode_cannot_relax_default_production_hostname(self):
+        d,a,r=self.fixture()
+        r.update(home='https://shop-test3.dankmushrooms.net',siteurl='https://shop-test3.dankmushrooms.net')
+        self.assertIn('canonical home',mod.compare(d,a,'expected',r))
+        self.assertEqual(mod.compare(d,a,'expected',r,'https://shop-test3.dankmushrooms.net'),[])
+
+    def test_isolated_target_requires_receipt_match_and_every_network_internal(self):
+        from host_recovery import hosts_for_suffix
+        with tempfile.TemporaryDirectory() as d:
+            output=Path(d)
+            hosts=hosts_for_suffix('-test2')
+            (output/'TEST_ENVIRONMENT').write_text('rootedops-full-test')
+            (output/'receipt.json').write_text(json.dumps({'hostname_suffix':'-test2','hosts':hosts}))
+            (output/'.env').write_text('ERPNEXT_SITE_NAME='+hosts['erpnext']+'\n')
+            config={'name':'dank-store-test','networks':{'default':{'internal':True}},'services':{'dank-wordpress':{'ports':['127.0.0.1:8097:80']}}}
+            path=output/'dank.yml';path.write_text(yaml.safe_dump(config))
+            self.assertEqual(mod.isolated_target(output),'https://'+hosts['dank-wordpress'])
+            config['networks']['escape']={'external':True};path.write_text(yaml.safe_dump(config))
+            with self.assertRaisesRegex(ValueError,'network'):mod.isolated_target(output)
+            config['networks'].pop('escape');path.write_text(yaml.safe_dump(config))
+            (output/'.env').write_text('ERPNEXT_SITE_NAME=erp.danks.store\n')
+            with self.assertRaisesRegex(ValueError,'hostname'):mod.isolated_target(output)
 
     def test_cli_and_web_use_same_plugins_and_config(self):
         cfg = yaml.safe_load((ROOT/"docker/docker-compose.dank-wordpress.yml").read_text())
