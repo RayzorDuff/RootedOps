@@ -44,7 +44,8 @@ reviewed development sources. No pending PR has been merged into main.
 ## In progress / remaining gates
 
 - Candidate-A archive restoration has completed. Extended MariaDB counts,
-  file-byte/key/platform audit and application/security acceptance remain separate.
+  original-key and image/platform checks passed on the November 29 resumption.
+  File-byte and application/security acceptance remain separate.
 - Authentik administrative recovery, issuer/callback isolation, board security
   lifecycle and Appsmith CE authorization/individual audit identity are pending.
 - WordPress image/runtime/plugin/constant parity, synthetic shipping and
@@ -72,11 +73,12 @@ at the point it is needed; no production deployment or PR merge is authorized.
 
 ## Last verified checkpoint and interruption
 
-The extended read-only audit reported an ERPNext MariaDB table-count mismatch.
-This is unresolved: it may be a dump-parser discrepancy or a restore discrepancy.
-Do not claim ERPNext data acceptance or complete application recovery until the
-specific table/source/target counts are reconciled. No repair, deletion or replay
-was attempted against that discrepancy.
+The earlier extended read-only audit reported an ERPNext MariaDB table-count
+mismatch. The November 29 resumption reconciled it: the original count parser
+silently skipped native multiline INSERT statements. The corrected streaming
+parser and complete target inventory/count audit pass without restoring,
+repairing, deleting or replaying application data. Application recovery remains
+a separate acceptance gate.
 
 The actual 17-page SignatureGate app imported into the separate synthetic
 Appsmith instance and was explicitly made private. Synthetic administrator and
@@ -97,3 +99,49 @@ usage limit. The final diagnostic/provisioning command was rejected before
 execution. No host operations continued after that rejection. Resume by inspecting
 current host state and private evidence before retrying any operation. Production
 and both original recovery inputs remain outside the authorized mutation scope.
+
+## November 29 resumed session: count reconciliation
+
+After operator sign-in, LISH confirms Test3 IPv4 `172.234.222.160`, clean
+`work/test3-integration` at `8ff4b09`, 239 GiB free and approximately 12 GiB
+available RAM. Restored writers remain in Created state; restored SQL servers
+and the independent synthetic Appsmith stack are running. No bootstrap or
+Candidate-A restoration was repeated. A truncated diagnostic input was rejected
+by the shell before Python execution; subsequent commands use clipboard paste.
+
+Source dump line 122 uses a standalone `INSERT INTO ... VALUES` header followed
+by tuple lines. Commit `3104c98c05bf6b18843700a73cbba35b3eca1488` fixes the
+parser, including quote/escape/nested-expression state and truncated input
+rejection. Unsupported row formats fail rather than becoming zero rows.
+Commit `cacb06e18b7c5dbe0ad2dfa54eeb113799afde7e` retains all missing/extra
+tables and row mismatches privately on failure; failure reports never grant
+acceptance. Commit `879f190ff6f3ee18ece86bed3f4d2e342f46bd3b` batches exact
+COUNT queries, requiring complete, unique, valid results.
+
+On host integration commit `295f9730a0cfdb68bd689125e1fc394d2df40c7c`, the
+corrected read-only Candidate-A audit passes:
+
+| Database service | Source and target tables | Source and target rows |
+| --- | ---: | ---: |
+| ERPNext | 931 | 52,045 |
+| Dank WordPress | 53 | 11,586 |
+| Rooted Psyche WordPress | 24 | 1,558 |
+
+All three inventories match with no missing/extra tables or row-count mismatches.
+Original local recovery keys, original ERP encryption/database identity and all
+22 exact image identities/platforms pass. The existing restore receipt records
+610 PostgreSQL COPY table checks; this resumption does not claim a new PostgreSQL
+row audit. Private evidence: `~/test3-count-audit-20261129.json` (mode 0600).
+
+Local validation: seven acceptance tests, ten Test3 tests, forty recovery-bundle
+tests and release-check pass (the latter suites preceded the streaming/batching
+refinements). PR #169's CI conflict was resolved by merging only the development
+base, preserving both private-upstream and recovery-acceptance test steps;
+merge commit `a5f9cc439d16d17bc536e4e62cd4cc407fa284d3`. No PR merged into main.
+
+Next running gate: `recovery_acceptance.py` with `--volumes`, using the same
+Candidate-A source, source site `erp.danks.store` and the updated development
+branch. Private `~/test3-file-audit-20261129.{json,log,status}` captures its
+result. Do not start restored application writers before this audit finishes.
+Original source archives/checksums remain untouched. New endpoint policy remains
+dankmushrooms.net/rootedpsyche.org; the source site argument preserves history.
