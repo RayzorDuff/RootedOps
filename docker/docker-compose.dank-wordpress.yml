@@ -64,6 +64,12 @@ services:
         read_only: true
         bind:
           create_host_path: false
+      - type: bind
+        source: ../wordpress/dank-mu-plugins/rootedops-shipping-default.php
+        target: /var/www/html/wp-content/mu-plugins/rootedops-shipping-default.php
+        read_only: true
+        bind:
+          create_host_path: false
     # Fail visibly if PHP's service user cannot read an expected MU plugin.
     # Explicit paths avoid Compose and shell variable interpolation.
     healthcheck:
@@ -76,7 +82,9 @@ services:
           test -f /var/www/html/wp-content/mu-plugins/rootedops-fulfillment.php &&
           test -r /var/www/html/wp-content/mu-plugins/rootedops-fulfillment.php &&
           test -f /var/www/html/wp-content/mu-plugins/rootedops-ecwid-history.php &&
-          test -r /var/www/html/wp-content/mu-plugins/rootedops-ecwid-history.php'
+          test -r /var/www/html/wp-content/mu-plugins/rootedops-ecwid-history.php &&
+          test -f /var/www/html/wp-content/mu-plugins/rootedops-shipping-default.php &&
+          test -r /var/www/html/wp-content/mu-plugins/rootedops-shipping-default.php'
       interval: 30s
       timeout: 5s
       retries: 3
@@ -124,6 +132,12 @@ services:
       - type: bind
         source: ../wordpress/dank-mu-plugins/rootedops-ecwid-history.php
         target: /var/www/html/wp-content/mu-plugins/rootedops-ecwid-history.php
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ../wordpress/dank-mu-plugins/rootedops-shipping-default.php
+        target: /var/www/html/wp-content/mu-plugins/rootedops-shipping-default.php
         read_only: true
         bind:
           create_host_path: false
