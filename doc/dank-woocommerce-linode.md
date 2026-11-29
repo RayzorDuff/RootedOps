@@ -6,6 +6,54 @@ Use this sequence with the [private setting and routing reference](https://githu
 
 The production runner starts in **pilot** mode. After the owner purchase works, switch to **review** mode. In review mode the signed receiver saves new Woo orders for inspection. Each write still requires choosing an exact Woo ID and approving that order in ERP. Financial posting also requires the exact verified Clover charge. The inbox is durable. The owner works the queue. MushroomProcess (MP) owns physical stock, reservations and fulfillment. Public checkout also requires the MP fulfillment action to update the linked Woo order and MP availability to reach the published Woo listings safely.
 
+## MU-plugin deployment preflight (after checkout or restore)
+
+Git tracks executable bits, not ordinary read permissions. A checkout under
+`umask 077` can leave public PHP source at 0600, unreadable to Apache's
+`www-data`. On November 28, 2026 this prevented the order edit-link REST
+route from registering; restoring read access fixed the hosted Appsmith button.
+Keep private backups and credentials at their existing restricted modes.
+
+Run after every pull or restore and before creating/recreating the Dank
+WordPress service:
+
+```bash
+cd ~/RootedOps
+bash scripts/dank-wordpress-mu-preflight.sh --prepare
+```
+
+For a running deployment, identify the actual container, then check the
+mounted bytes as www-data (not root):
+
+```bash
+sudo docker ps --filter label=com.docker.compose.service=dank-wordpress
+WP_CONTAINER=dank-store-test-dank-wordpress-1
+bash scripts/dank-wordpress-mu-preflight.sh --check "$WP_CONTAINER"
+```
+
+If a file still fails after preparation, individual-file bind mounts may
+reference an old inode after Git replaces a file. Inspect the actual mounts
+and Compose configuration/overrides before any restart. In an approved
+maintenance window, using the existing project, environment and overrides,
+recreate only the WordPress service, never its database or volumes:
+
+```bash
+sudo docker inspect --format '{{range .Mounts}}{{println .Source .Destination}}{{end}}' "$WP_CONTAINER"
+# Use the actual deployed Compose arguments, including any overrides.
+dc=(sudo docker compose --env-file .env -f docker/docker-compose.dank-wordpress.yml -p dank-store-test)
+"${dc[@]}" up -d --no-deps --force-recreate dank-wordpress
+bash scripts/dank-wordpress-mu-preflight.sh --check "$WP_CONTAINER"
+```
+
+Retain any separately mounted local shipping plugin and confirm it remains
+present. Do not remove volumes or change feature flags. Restoring plugin
+readability restores its configured hooks; review existing commerce gates.
+Verify the public REST index includes the edit-link, shipments, cash-receipt
+and inventory routes, then open an existing order via Appsmith. Do not replay
+an order or inventory assignment. The Compose health check detects unreadable
+expected files on newly created containers; the explicit preflight also
+detects stale content. Neither check automatically restarts services.
+
 ## A. Confirm and prepare the host
 
 ### A1. Read-only host preflight
