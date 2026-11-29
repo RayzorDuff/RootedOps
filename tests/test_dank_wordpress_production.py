@@ -28,6 +28,17 @@ class ProductionTests(unittest.TestCase):
         d,a,r = self.fixture()
         self.assertEqual(mod.compare(d,a,"expected",r), [])
 
+    def test_compose_php_dollar_escaping_does_not_hide_config_or_password_drift(self):
+        d,a,r=self.fixture()
+        d['environment']['WORDPRESS_CONFIG_EXTRA']="if (isset($$_SERVER['HTTPS'])) {}"
+        a['Config']['Env'].append("WORDPRESS_CONFIG_EXTRA=if (isset($_SERVER['HTTPS'])) {}")
+        self.assertEqual(mod.compare(d,a,'expected',r),[])
+        a['Config']['Env'][-1]="WORDPRESS_CONFIG_EXTRA=if (isset($_SERVER['OTHER'])) {}"
+        self.assertIn('environment key WORDPRESS_CONFIG_EXTRA',mod.compare(d,a,'expected',r))
+        d['environment']['WORDPRESS_DB_PASSWORD']='synthetic$$value'
+        a['Config']['Env']=[v if not v.startswith('WORDPRESS_DB_PASSWORD=') else 'WORDPRESS_DB_PASSWORD=synthetic$value' for v in a['Config']['Env']]
+        self.assertIn('environment key WORDPRESS_DB_PASSWORD',mod.compare(d,a,'expected',r))
+
     def test_mismatch_does_not_print_values(self):
         d,a,r = self.fixture()
         a["Config"]["Env"] = []

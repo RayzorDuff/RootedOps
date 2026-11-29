@@ -67,7 +67,11 @@ def compare(desired, actual, identity, runtime,canonical_url='https://dankmushro
         failures.append('container health')
     live = envmap(actual['Config']['Env'])
     for key, value in desired['environment'].items():
-        if live.get(key) != str(value if value is not None else ''):
+        expected_value=str(value if value is not None else '')
+        # Compose config re-escapes dollars in PHP code for serialization;
+        # the created container receives the unescaped environment value.
+        if key=='WORDPRESS_CONFIG_EXTRA':expected_value=expected_value.replace('$$','$')
+        if live.get(key) != expected_value:
             failures.append('environment key ' + key)
     expected = expected_flags(desired['environment'])
     for key, value in expected.items():
