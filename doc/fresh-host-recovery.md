@@ -186,6 +186,22 @@ mapped. Bind archives are retained privately; production NGINX is **not**
 installed. Production Documenso signing material stays quarantined; Listmonk uploads and
 other runtime bind payloads are remapped to restored private paths. Historical Grav/Minecraft data is retained, not started.
 
+For read-only data acceptance while restored application writers remain stopped:
+
+```bash
+sudo python3 scripts/recovery_acceptance.py "$PWD/.test-deployment" "$HOME/restore-input" \
+  --source-site erp.danks.store --volumes --report "$HOME/PRIVATE_EVIDENCE/data-acceptance.json"
+```
+
+This checks original recovery keys without displaying them, exact image/platform
+identities, native MariaDB table row counts, original ERP encryption/database
+identity, and optionally exact regular-file bytes/symlinks in restored archive
+volumes and quarantined runtime binds. ERP sites are deliberately renamed and
+placed in maintenance; that tree receives semantic key/identity checks instead
+of an inaccurate whole-tree equality claim. The report path must be new and is
+written privately. Database rows, credentials and document contents are never
+printed. These checks do not replace application/security acceptance.
+
 Applications remain stopped after recovery. `restore-receipt.json` lists recovered
 archives. This is deliberate: **do not run the fresh-install `start` command after
 restoring production data**, because it starts workers and scheduling.

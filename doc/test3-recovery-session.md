@@ -16,6 +16,8 @@ Original candidate-A and candidate-B directories/checksums are preserved separat
 | Test DNS | All 15 generated service names and the separate SignatureGate/MushroomProcess names resolve to the designated Test3 IPv4; no new legacy-domain records. No TLS/publication performed. |
 | Exact candidate-A images | 20 registry images and two archived images recover to all 22 source identities. Private image receipt created; no floating runtime rebuild. |
 | Full restore preflight | Generated Compose validation and complete candidate-A --check-only both return 0. |
+| Candidate-A archive recovery | Restore returns 0 with 58 payloads recovered and 610 PostgreSQL COPY-table counts matched, including Authentik 230 and MailFlow 41. Restored application writers remain stopped. |
+| Synthetic E2E runtime | Separate internal Appsmith/PostgreSQL project starts; guarded systemd loopback relays return HTTP 200 and PostgreSQL accepts connections. Native fixture reset, role denial, durable cash/audit and marker fencing pass. |
 | Host repository tests | 18 host recovery, 9 initial Test3 recovery, 4 initial verifier and 40 recovery-bundle tests pass on the Linode. |
 | Broader commerce compatibility | 289 tests pass locally, one existing skip; older receipts preserve legacy destinations, new exact Test3 pairs accepted. Latest Test3 recovery suite: 10 pass locally. |
 | Isolated WordPress verifier | Six tests pass on standalone PR #167 source. Production hostname check remains strict by default. |
@@ -30,7 +32,9 @@ Original candidate-A and candidate-B directories/checksums are preserved separat
 2. PR #167: reproducible Dank WordPress runtime and managed plugins, now with
    explicit isolated verification. Test3 uses #168 first. Combining the two
    initially conflicts only in CI test steps; preserve both test invocations.
-3. PR #162: grouped producer remains opt-in/draft. Updated against current main;
+3. PR #169: optional guarded test-only private upstream relays and HTTP preflight,
+   phase 1.5.39. Depends on #168; native recreation/reboot checks pending.
+4. PR #162: grouped producer remains opt-in/draft. Updated against current main;
    do not enable the production recurring mode before independent restore and
    cross-application consistency acceptance.
 
@@ -39,8 +43,8 @@ reviewed development sources. No pending PR has been merged into main.
 
 ## In progress / remaining gates
 
-- Candidate-A archive restoration has been launched; no success/data-health
-  acceptance is claimed until its receipt and authoritative contents are checked.
+- Candidate-A archive restoration has completed. Extended MariaDB counts,
+  file-byte/key/platform audit and application/security acceptance remain separate.
 - Authentik administrative recovery, issuer/callback isolation, board security
   lifecycle and Appsmith CE authorization/individual audit identity are pending.
 - WordPress image/runtime/plugin/constant parity, synthetic shipping and
