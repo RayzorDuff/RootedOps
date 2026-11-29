@@ -180,5 +180,20 @@ The independent synthetic Appsmith administrator session now reaches the real
 private application listing in Chromium (SignatureGate E2E visible). Datasource
 and reviewer provisioning, operational navigation and durable cash assertions
 remain pending; this listing check is not the SignatureGate browser proof.
+
+Authentik server was then started alone after verifying all configured core
+networks are internal. Native model reads pass: 11 users, 5 groups, 2 applications,
+2 OAuth providers, 2 certificates and 16 flows. Both original private signing
+keys parse and their public keys match their respective recovered certificates
+using cryptography; no key bytes/hashes were printed. Private logs:
+`~/test3-auth-models-20261129.log`, `~/test3-auth-keys-20261129.log`.
+The guarded private-upstream check also reaches server port 9000 and the
+test-only `rootedops-test3-authentik-relay` transient unit provides loopback
+19088. No issuer/provider/callback/production identity has been changed.
+Independent local administrator browser/MFA, board authorization and revocation
+remain separate pending gates. `authentik_test_admin.py` prepares/checks only a
+marked synthetic local admin fixture after exact live project/service/network/
+port checks, retaining exclusive private credentials and refusing existing
+identity/password drift. It does not reset restored users' passwords.
 Original source archives/checksums remain untouched. New endpoint policy remains
 dankmushrooms.net/rootedpsyche.org; the source site argument preserves history.
