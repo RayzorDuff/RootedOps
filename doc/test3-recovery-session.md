@@ -69,3 +69,31 @@ configuration and recovery receipts remain in the private deployment directory.
 No private keys, production records, session artifacts or backup contents belong
 in this public record. Any remaining operator-only action will be identified
 at the point it is needed; no production deployment or PR merge is authorized.
+
+## Last verified checkpoint and interruption
+
+The extended read-only audit reported an ERPNext MariaDB table-count mismatch.
+This is unresolved: it may be a dump-parser discrepancy or a restore discrepancy.
+Do not claim ERPNext data acceptance or complete application recovery until the
+specific table/source/target counts are reconciled. No repair, deletion or replay
+was attempted against that discrepancy.
+
+The actual 17-page SignatureGate app imported into the separate synthetic
+Appsmith instance and was explicitly made private. Synthetic administrator and
+reviewer accounts exist. The initial viewer grant failed because APPSMITH_BASE_URL
+was unset. A test-only canonical loopback URL and local Mailpit configuration were
+then applied; the viewer grant has not yet been retried. PostgreSQL datasource
+configuration remains pending. SignatureGate PR #51 fixes reserved test email
+addresses rejected by Appsmith and permits exact Test3 origins. Full browser proof
+has not passed, and MushroomProcess browser expansion remains blocked on it.
+
+The guarded relay remained reachable after the synthetic Appsmith container was
+recreated (HTTP 200); a deliberate changed-IP test and host reboot are still pending.
+At the last host inspection, restored application writers remained stopped;
+restored database containers and the separate synthetic E2E stack were running.
+
+Console work was interrupted by automatic approval review reporting a browser
+usage limit. The final diagnostic/provisioning command was rejected before
+execution. No host operations continued after that rejection. Resume by inspecting
+current host state and private evidence before retrying any operation. Production
+and both original recovery inputs remain outside the authorized mutation scope.
