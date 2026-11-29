@@ -153,7 +153,28 @@ public code, retain prior private Compose and original quarantine unchanged,
 then bind web/CLI to the four repository files with missing-source creation
 disabled. It does not start/recreate containers or grant application acceptance.
 Two regression tests cover rollback retention, idempotence, code drift and
-network drift. Runtime rebind/parity acceptance is the next WordPress gate.
+network drift. The rebind was applied and only isolated Dank WordPress recreated.
+All four www-data plugin reads/hashes pass; original quarantine is unchanged.
+The runtime verifier then passes exact image, health, environment, commerce
+constants, canonical test options and REST routes. Test-only home/siteurl were
+remapped without rewriting GUIDs or historical order/customer identifiers.
+PR #167 commit `e9abcef1d5b9f655ba133235bff2f32d041d35e7` corrects a verifier
+false mismatch from Compose JSON re-escaping PHP dollars; seven verifier tests
+retain strict credentials, other config drift and default production URL checks.
+
+PR #167 commit `dbfd7d1b8cc44b6661cec2343e899831f02327f3` adds native synthetic
+shipping/dispatch acceptance. PHP lint and execution return 0 on Test3: actual
+Woo filters order delivery/shipping/pickup by tax-inclusive totals; real REST
+handlers deny anonymous/changed/over-quantity requests, retain partial dispatch,
+handle duplicates idempotently and complete only after final dispatch proof.
+Exactly two durable synthetic movement proofs, restock/publication guards and
+successful SQL rollback are asserted. Test mail/HTTP are blocked, no real stock
+or order is operated, and enabled flags are scoped to the child PHP process.
+Private evidence: `~/test3-wordpress-runtime-20261129.{log,status}`. External
+provider checkout, Appsmith Open Order and WP-CLI runtime acceptance remain open.
+
+All three GitHub workflows pass for recovery branch commit `39550f8` (Fresh host
+recovery, Commerce foundation, Commerce integration contracts). No PR merged.
 
 The independent synthetic Appsmith administrator session now reaches the real
 private application listing in Chromium (SignatureGate E2E visible). Datasource
