@@ -20,7 +20,7 @@ jobs:
           set -euo pipefail
           script=scripts/dank-wordpress-mu-preflight.sh
           bash -n "$script"
-          plugins=(rootedops-customer-webhook.php rootedops-fulfillment.php rootedops-ecwid-history.php)
+          plugins=(rootedops-customer-webhook.php rootedops-fulfillment.php rootedops-ecwid-history.php rootedops-shipping-default.php)
           mounts=()
           for name in "${plugins[@]}"; do
             file="$PWD/wordpress/dank-mu-plugins/$name"
