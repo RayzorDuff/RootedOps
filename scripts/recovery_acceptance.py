@@ -27,28 +27,49 @@ def command(*args):
     return p.stdout
 
 
+class InsertRows:
+    """Count native dump tuples incrementally, including multiline INSERTs."""
+    def __init__(self):
+        self.quote=None;self.escaped=False;self.depth=0;self.count=0;self.ended=False
+
+    def feed(self,text):
+        for char in text:
+            if self.ended:
+                if not char.isspace():raise ValueError('Unexpected text after INSERT')
+            elif self.quote:
+                if self.escaped:self.escaped=False
+                elif char=='\\':self.escaped=True
+                elif char==self.quote:self.quote=None
+            elif char in ("'",'"') and self.depth:self.quote=char
+            elif char=='(':
+                if self.depth==0:self.count+=1
+                self.depth+=1
+            elif char==')':
+                self.depth-=1
+                if self.depth<0:raise ValueError('Invalid extended INSERT structure')
+            elif self.depth==0:
+                if char==';':self.ended=True
+                elif not char.isspace() and char!=',':raise ValueError('Unsupported INSERT tuple syntax')
+
+    def result(self):
+        if self.quote or self.depth or not self.ended or not self.count:
+            raise ValueError('Incomplete extended INSERT structure')
+        return self.count
+
+
 def values_count(text):
-    quoted=False;escaped=False;depth=0;count=0
-    for char in text:
-        if quoted:
-            if escaped:escaped=False
-            elif char=='\\':escaped=True
-            elif char=="'":quoted=False
-        elif char=="'":quoted=True
-        elif char=='(':
-            if depth==0:count+=1
-            depth+=1
-        elif char==')':
-            depth-=1
-            if depth<0:raise ValueError('Invalid extended INSERT structure')
-    if quoted or depth:raise ValueError('Incomplete extended INSERT structure')
-    return count
+    counter=InsertRows();counter.feed(text+';');return counter.result()
 
 
 def mysql_counts(path,database):
-    selected=False;normal_delimiter=True;counts={}
+    selected=False;normal_delimiter=True;counts={};pending=None;counter=None
     with gzip.open(path,'rt',errors='strict') as stream:
         for line in stream:
+            if pending is not None:
+                counter.feed(line)
+                if counter.ended:
+                    counts[pending]+=counter.result();pending=None
+                continue
             if line.startswith('DELIMITER '):normal_delimiter=line.strip()=='DELIMITER ;';continue
             if not normal_delimiter:continue
             match=re.fullmatch(r'USE `((?:``|[^`])+)`;\s*',line)
@@ -56,14 +77,17 @@ def mysql_counts(path,database):
             if not selected:continue
             match=re.match(r'CREATE TABLE `((?:``|[^`])+)` \(',line)
             if match:counts.setdefault(match[1].replace('``','`'),0)
-            match=re.match(r'INSERT INTO `((?:``|[^`])+)` VALUES (.*);\s*$',line)
+            match=re.match(r'INSERT INTO `((?:``|[^`])+)` VALUES\s*(.*)$',line)
             if match:
                 table=match[1].replace('``','`')
                 if table not in counts:raise ValueError('INSERT without reviewed table definition')
-                counts[table]+=values_count(match[2])
+                counter=InsertRows();counter.feed(match[2])
+                if counter.ended:counts[table]+=counter.result()
+                else:pending=table
             elif re.match(r'\s*(?:INSERT|REPLACE)\b',line,re.I):
                 # A different dump dialect must never silently become zero rows.
                 raise ValueError('Unsupported MariaDB dump row statement; inspect source privately')
+    if pending is not None:raise ValueError('Incomplete MariaDB dump INSERT')
     if not counts:raise ValueError('No source application tables found in MariaDB dump')
     return counts
 
@@ -82,10 +106,21 @@ def compare_mysql_counts(expected,query):
     tables=[bytes.fromhex(name).decode('utf-8') for name in names]
     if len(tables)!=len(set(tables)):raise ValueError('Duplicate MariaDB table inventory')
     actual={}
-    for table in tables:
-        count=query('SELECT COUNT(*) FROM `'+table.replace('`','``')+'`').strip()
-        if not re.fullmatch(r'[0-9]+',count):raise ValueError('Invalid MariaDB count result')
-        actual[table]=int(count)
+    # Keep exact COUNT(*), but avoid thousands of Docker/client startups.
+    for offset in range(0,len(tables),64):
+        batch=tables[offset:offset+64]
+        sql=' UNION ALL '.join("SELECT '"+table.encode().hex()+"', COUNT(*) FROM `"+
+                               table.replace('`','``')+'`' for table in batch)
+        found={}
+        for line in query(sql).splitlines():
+            fields=line.split('\t')
+            if len(fields)!=2 or not re.fullmatch(r'[0-9]+',fields[1]):
+                raise ValueError('Invalid MariaDB count result')
+            table=bytes.fromhex(fields[0]).decode('utf-8')
+            if table in found:raise ValueError('Duplicate MariaDB count result')
+            found[table]=int(fields[1])
+        if set(found)!=set(batch):raise ValueError('Incomplete MariaDB count results')
+        actual.update(found)
     missing=sorted(set(expected)-set(actual));extra=sorted(set(actual)-set(expected))
     mismatches={t:{'source_rows':expected[t],'target_rows':actual[t]}
                 for t in sorted(set(expected)&set(actual)) if expected[t]!=actual[t]}

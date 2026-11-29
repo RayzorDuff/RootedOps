@@ -18,6 +18,7 @@ jobs:
       - run: python -m unittest discover -s tests -p 'test_test3_recovery.py' -v
       - run: python -m unittest discover -s tests -p 'test_private_upstream.py' -v
       - run: python -m unittest discover -s tests -p 'test_recovery_acceptance.py' -v
+      - run: python -m unittest discover -s tests -p 'test_dank_test_bindings.py' -v
       - run: python -m unittest discover -s tests -p 'test_recovery_bundle.py' -v
       - run: make commerce-test
       - run: bash -n linode_bootstrap.sh backup/*.sh
