@@ -98,14 +98,12 @@ def main():
     subprocess.run(['bash',str(ROOT/'scripts/dank-wordpress-mu-preflight.sh'),'--check',args.container],check=True,env=dict(os.environ,DANK_WP_DOCKER_DIRECT='1' if args.direct_docker else '0'))
     runtime = json.loads(run(docker + ['exec','--user','www-data',args.container,'php','-r',PHP]))
     failures = compare(desired, actual, identity, runtime)
-    # Shipping plugin is intentionally not synthesized: verify the backed-up local copy.
-    run(docker + ['exec','--user','www-data',args.container,'test','-r','/var/www/html/wp-content/mu-plugins/rootedops-shipping-default.php'])
     if failures:
         for item in failures:
             print('MISMATCH:',item)
         raise ValueError('Production configuration does not match repository Compose')
-    print('PASS: image, health, configured environment, effective constants, canonical URLs, REST routes and local shipping plugin readability')
-    print('Shipping plugin source/hash and functional checkout tests require separate acceptance.')
+    print('PASS: image, health, configured environment, effective constants, canonical URLs, REST routes and managed plugin hashes')
+    print('Functional checkout tests require separate acceptance.')
 
 if __name__ == '__main__':
     try:
