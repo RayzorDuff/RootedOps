@@ -49,8 +49,8 @@ dc=(sudo docker compose --env-file .env -f docker/docker-compose.dank-wordpress.
 bash scripts/dank-wordpress-mu-preflight.sh --check "$WP_CONTAINER"
 ```
 
-Retain any separately mounted local shipping plugin and confirm it remains
-present. Do not remove volumes or change feature flags. Restoring plugin
+Preserve the original local shipping plugin in the HTML backup; the reviewed
+repository version is now a managed bind mount. Compare before recreation. Do not remove volumes or change feature flags. Restoring plugin
 readability restores its configured hooks; review existing commerce gates.
 Verify the public REST index includes the edit-link, shipments, cash-receipt
 and inventory routes, then open an existing order via Appsmith. Do not replay
