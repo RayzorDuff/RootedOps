@@ -106,10 +106,21 @@ def compare_mysql_counts(expected,query):
     tables=[bytes.fromhex(name).decode('utf-8') for name in names]
     if len(tables)!=len(set(tables)):raise ValueError('Duplicate MariaDB table inventory')
     actual={}
-    for table in tables:
-        count=query('SELECT COUNT(*) FROM `'+table.replace('`','``')+'`').strip()
-        if not re.fullmatch(r'[0-9]+',count):raise ValueError('Invalid MariaDB count result')
-        actual[table]=int(count)
+    # Keep exact COUNT(*), but avoid thousands of Docker/client startups.
+    for offset in range(0,len(tables),64):
+        batch=tables[offset:offset+64]
+        sql=' UNION ALL '.join("SELECT '"+table.encode().hex()+"', COUNT(*) FROM `"+
+                               table.replace('`','``')+'`' for table in batch)
+        found={}
+        for line in query(sql).splitlines():
+            fields=line.split('\t')
+            if len(fields)!=2 or not re.fullmatch(r'[0-9]+',fields[1]):
+                raise ValueError('Invalid MariaDB count result')
+            table=bytes.fromhex(fields[0]).decode('utf-8')
+            if table in found:raise ValueError('Duplicate MariaDB count result')
+            found[table]=int(fields[1])
+        if set(found)!=set(batch):raise ValueError('Incomplete MariaDB count results')
+        actual.update(found)
     missing=sorted(set(expected)-set(actual));extra=sorted(set(actual)-set(expected))
     mismatches={t:{'source_rows':expected[t],'target_rows':actual[t]}
                 for t in sorted(set(expected)&set(actual)) if expected[t]!=actual[t]}
