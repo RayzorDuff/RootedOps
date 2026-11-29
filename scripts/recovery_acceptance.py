@@ -61,8 +61,40 @@ def mysql_counts(path,database):
                 table=match[1].replace('``','`')
                 if table not in counts:raise ValueError('INSERT without reviewed table definition')
                 counts[table]+=values_count(match[2])
+            elif re.match(r'\s*(?:INSERT|REPLACE)\b',line,re.I):
+                # A different dump dialect must never silently become zero rows.
+                raise ValueError('Unsupported MariaDB dump row statement; inspect source privately')
     if not counts:raise ValueError('No source application tables found in MariaDB dump')
     return counts
+
+
+class DataMismatch(ValueError):
+    """Private count evidence, kept separate from a successful acceptance receipt."""
+    def __init__(self,report):
+        super().__init__('Restored MariaDB data differs; inspect private count report')
+        self.report=report
+
+
+def compare_mysql_counts(expected,query):
+    """Inventory base tables and count every source/target table without reading rows."""
+    names=query("SELECT HEX(TABLE_NAME) FROM information_schema.TABLES "
+                "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_TYPE='BASE TABLE'").splitlines()
+    tables=[bytes.fromhex(name).decode('utf-8') for name in names]
+    if len(tables)!=len(set(tables)):raise ValueError('Duplicate MariaDB table inventory')
+    actual={}
+    for table in tables:
+        count=query('SELECT COUNT(*) FROM `'+table.replace('`','``')+'`').strip()
+        if not re.fullmatch(r'[0-9]+',count):raise ValueError('Invalid MariaDB count result')
+        actual[table]=int(count)
+    missing=sorted(set(expected)-set(actual));extra=sorted(set(actual)-set(expected))
+    mismatches={t:{'source_rows':expected[t],'target_rows':actual[t]}
+                for t in sorted(set(expected)&set(actual)) if expected[t]!=actual[t]}
+    matched=not (missing or extra or mismatches)
+    return {'matched':matched,'source_tables':len(expected),'target_tables':len(actual),
+            'source_rows':sum(expected.values()),'target_rows':sum(actual.values()),
+            'missing_tables':missing,'unexpected_tables':extra,'row_mismatches':mismatches,
+            'tables_verified':len(expected) if matched else 0,
+            'rows_verified':sum(expected.values()) if matched else 0}
 
 
 def digest(stream):
@@ -165,11 +197,13 @@ def audit(output,backup,source_site,volumes=False):
         ids=command('docker','ps','-q','--filter','label=com.docker.compose.project='+configs[project]['name'],
                     '--filter','label=com.docker.compose.service='+service).split()
         if len(ids)!=1:raise ValueError('Expected running isolated MariaDB service')
-        for table,count in expected.items():
-            query='SELECT COUNT(*) FROM `'+table.replace('`','``')+'`'
-            actual=command('docker','exec','-e','MYSQL_PWD='+env[key],ids[0],'mariadb','-uroot','-N','-B',database,'-e',query).strip()
-            if actual!=str(count):raise ValueError('Restored MariaDB table count mismatch for '+service)
-        mysql[service]={'tables_verified':len(expected),'rows_verified':sum(expected.values())}
+        def query(sql):
+            return command('docker','exec','-e','MYSQL_PWD='+env[key],ids[0],
+                           'mariadb','-uroot','-N','-B',database,'-e',sql).strip()
+        mysql[service]=compare_mysql_counts(expected,query)
+    if any(not result['matched'] for result in mysql.values()):
+        raise DataMismatch({'status':'failed','gate':'mariadb-table-counts','mariadb':mysql,
+                            'scope':'Diagnostic only; no recovery acceptance granted'})
     checked=[]
     if volumes:
         for record in manifest['volumes']:
@@ -185,7 +219,7 @@ def audit(output,backup,source_site,volumes=False):
             source=output/'restored-bind-mounts'/Path(record['archive']).stem/'payload'
             if path_records(source,'payload')!=expected:raise ValueError('Quarantined bind bytes differ')
             checked.append(record['archive'])
-    return {'writers_stopped':True,'source_inventory_matched':True,'recovered_images_and_platforms':len(manifest['images']),
+    return {'status':'passed','writers_stopped':True,'source_inventory_matched':True,'recovered_images_and_platforms':len(manifest['images']),
         'local_keys_preserved':keys,'erp_encryption_key_preserved':True,'erp_identity_preserved':True,
         'mariadb':mysql,'exact_archive_trees_verified':checked,'postgres_copy_tables_verified':receipt['postgres_copy_tables_verified'],
         'scope':'Read-only data recovery acceptance; application/security/browser/reboot acceptance separate'}
@@ -201,5 +235,10 @@ if __name__=='__main__':
         result=audit(args.environment.resolve(),args.backup.resolve(),args.source_site,args.volumes)
         private_report(args.report,result)
         print('PASS: recovery keys, image identities/platforms and application data counts; private receipt saved')
+    except DataMismatch as exc:
+        try:private_report(args.report,exc.report)
+        except OSError:
+            raise SystemExit('Data acceptance failed; diagnostic report could not be saved (use a new private path)') from None
+        raise SystemExit('Data acceptance failed; exact table/count differences saved in private diagnostic report') from None
     except (OSError,ValueError,KeyError,subprocess.SubprocessError):
         raise SystemExit('Data acceptance failed; preserve state and inspect private diagnostics') from None

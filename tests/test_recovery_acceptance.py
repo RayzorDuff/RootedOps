@@ -6,10 +6,42 @@ import tarfile
 import tempfile
 import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
-from recovery_acceptance import mysql_counts,values_count,path_records,tar_records
+from recovery_acceptance import mysql_counts,values_count,path_records,tar_records,compare_mysql_counts,private_report,DataMismatch
 
 
 class DataAcceptanceTests(unittest.TestCase):
+    def test_count_diagnostics_preserve_all_mismatches_and_table_inventory_drift(self):
+        actual={'matched':2,'missing rows':1,'extra rows':4,'unexpected':0,'tick`name':3}
+        def query(sql):
+            if sql.startswith('SELECT HEX'):
+                return '\n'.join(name.encode().hex() for name in actual)
+            name=sql.removeprefix('SELECT COUNT(*) FROM `')[:-1].replace('``','`')
+            return str(actual[name])
+        report=compare_mysql_counts({'matched':2,'missing rows':3,'extra rows':1,'absent':0,'tick`name':3},query)
+        self.assertFalse(report['matched'])
+        self.assertEqual(report['missing_tables'],['absent'])
+        self.assertEqual(report['unexpected_tables'],['unexpected'])
+        self.assertEqual(report['row_mismatches'],{'extra rows':{'source_rows':1,'target_rows':4},'missing rows':{'source_rows':3,'target_rows':1}})
+        self.assertEqual(report['tables_verified'],0)
+        self.assertEqual(compare_mysql_counts(actual,query)['tables_verified'],5)
+
+    def test_failure_evidence_is_private_exclusive_and_distinct_from_pass_receipt(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/'diagnostic.json'
+            error=DataMismatch({'status':'failed','mariadb':{'synthetic':{'row_mismatches':{'table':{'source_rows':2,'target_rows':1}}}}})
+            self.assertNotIn('table',str(error))
+            private_report(path,error.report)
+            self.assertEqual(path.stat().st_mode & 0o777,0o600)
+            with self.assertRaises(FileExistsError):private_report(path,{'status':'passed'})
+
+    def test_unsupported_dump_row_statements_fail_instead_of_appearing_empty(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/'fixture.sql.gz'
+            for statement in ('INSERT INTO `rows` (`id`) VALUES (1);','INSERT INTO `rows` VALUES\n(1);','REPLACE INTO `rows` VALUES (1);'):
+                with gzip.open(path,'wt') as f:
+                    f.write('USE `target`;\nCREATE TABLE `rows` (\n'+statement+'\n')
+                with self.assertRaisesRegex(ValueError,'Unsupported MariaDB dump'):mysql_counts(path,'target')
+
     def test_extended_insert_quotes_escapes_nested_expressions_and_empty_tables(self):
         self.assertEqual(values_count("(1,'comma, paren( text'),(2,'quote\\\' and backslash\\\\'),(3,UNHEX('ab'))"),3)
         with tempfile.TemporaryDirectory() as d:
