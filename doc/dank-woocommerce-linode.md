@@ -1,5 +1,9 @@
 # Dank WooCommerce switch and day-to-day operations
 
+For the current production deployment and fresh-Linode recovery contract, see
+[reproducible Dank WordPress production](dank-wordpress-production.md). Historical
+cutover examples below are retained as evidence, not new hostname instructions.
+
 Continue with [the current MP fulfillment and stock acceptance runbook](commerce-fulfillment-launch.md) for the shop-test rehearsal, migrations 054–057, label preparation, dispatch and automatic published-stock operation. The earlier blocks below retain the pilot setup and host evidence.
 
 Use this sequence with the [private setting and routing reference](https://github.com/RayzorDuff/RootedOps/blob/feature/dank-storefront-cutover-runbook/doc/dank-woocommerce-cutover.md). Run one block, check its result, then continue. Keep the same shell where a block defines variables. Store live keys, private JSON, DSNs and backups on the Linode under restricted permissions. Share only the results explicitly described below.
