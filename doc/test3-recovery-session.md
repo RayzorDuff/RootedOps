@@ -16,6 +16,8 @@ Original candidate-A and candidate-B directories/checksums are preserved separat
 | Test DNS | All 15 generated service names and the separate SignatureGate/MushroomProcess names resolve to the designated Test3 IPv4; no new legacy-domain records. No TLS/publication performed. |
 | Exact candidate-A images | 20 registry images and two archived images recover to all 22 source identities. Private image receipt created; no floating runtime rebuild. |
 | Full restore preflight | Generated Compose validation and complete candidate-A --check-only both return 0. |
+| Candidate-A archive recovery | Restore returns 0 with 58 payloads recovered and 610 PostgreSQL COPY-table counts matched, including Authentik 230 and MailFlow 41. Restored application writers remain stopped. |
+| Synthetic E2E runtime | Separate internal Appsmith/PostgreSQL project starts; guarded systemd loopback relays return HTTP 200 and PostgreSQL accepts connections. Native fixture reset, role denial, durable cash/audit and marker fencing pass. |
 | Host repository tests | 18 host recovery, 9 initial Test3 recovery, 4 initial verifier and 40 recovery-bundle tests pass on the Linode. |
 | Broader commerce compatibility | 289 tests pass locally, one existing skip; older receipts preserve legacy destinations, new exact Test3 pairs accepted. Latest Test3 recovery suite: 10 pass locally. |
 | Isolated WordPress verifier | Six tests pass on standalone PR #167 source. Production hostname check remains strict by default. |
@@ -30,7 +32,9 @@ Original candidate-A and candidate-B directories/checksums are preserved separat
 2. PR #167: reproducible Dank WordPress runtime and managed plugins, now with
    explicit isolated verification. Test3 uses #168 first. Combining the two
    initially conflicts only in CI test steps; preserve both test invocations.
-3. PR #162: grouped producer remains opt-in/draft. Updated against current main;
+3. PR #169: optional guarded test-only private upstream relays and HTTP preflight,
+   phase 1.5.39. Depends on #168; native recreation/reboot checks pending.
+4. PR #162: grouped producer remains opt-in/draft. Updated against current main;
    do not enable the production recurring mode before independent restore and
    cross-application consistency acceptance.
 
@@ -39,8 +43,8 @@ reviewed development sources. No pending PR has been merged into main.
 
 ## In progress / remaining gates
 
-- Candidate-A archive restoration has been launched; no success/data-health
-  acceptance is claimed until its receipt and authoritative contents are checked.
+- Candidate-A archive restoration has completed. Extended MariaDB counts,
+  file-byte/key/platform audit and application/security acceptance remain separate.
 - Authentik administrative recovery, issuer/callback isolation, board security
   lifecycle and Appsmith CE authorization/individual audit identity are pending.
 - WordPress image/runtime/plugin/constant parity, synthetic shipping and
@@ -65,3 +69,31 @@ configuration and recovery receipts remain in the private deployment directory.
 No private keys, production records, session artifacts or backup contents belong
 in this public record. Any remaining operator-only action will be identified
 at the point it is needed; no production deployment or PR merge is authorized.
+
+## Last verified checkpoint and interruption
+
+The extended read-only audit reported an ERPNext MariaDB table-count mismatch.
+This is unresolved: it may be a dump-parser discrepancy or a restore discrepancy.
+Do not claim ERPNext data acceptance or complete application recovery until the
+specific table/source/target counts are reconciled. No repair, deletion or replay
+was attempted against that discrepancy.
+
+The actual 17-page SignatureGate app imported into the separate synthetic
+Appsmith instance and was explicitly made private. Synthetic administrator and
+reviewer accounts exist. The initial viewer grant failed because APPSMITH_BASE_URL
+was unset. A test-only canonical loopback URL and local Mailpit configuration were
+then applied; the viewer grant has not yet been retried. PostgreSQL datasource
+configuration remains pending. SignatureGate PR #51 fixes reserved test email
+addresses rejected by Appsmith and permits exact Test3 origins. Full browser proof
+has not passed, and MushroomProcess browser expansion remains blocked on it.
+
+The guarded relay remained reachable after the synthetic Appsmith container was
+recreated (HTTP 200); a deliberate changed-IP test and host reboot are still pending.
+At the last host inspection, restored application writers remained stopped;
+restored database containers and the separate synthetic E2E stack were running.
+
+Console work was interrupted by automatic approval review reporting a browser
+usage limit. The final diagnostic/provisioning command was rejected before
+execution. No host operations continued after that rejection. Resume by inspecting
+current host state and private evidence before retrying any operation. Production
+and both original recovery inputs remain outside the authorized mutation scope.
