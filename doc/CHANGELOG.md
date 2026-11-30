@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.5.40] - 2026-11-29
+
+- Add explicit generated Test3 project capture to the existing global/grouped backup producer, with marked configuration, actual internal network and loopback publication checks.
+- Resolve logical database containers from the immutable service inventory, retain generated scheduling credentials and record capture mode plus per-container pause/restart timing.
+- Restrict test captures to a dedicated local non-pruning destination and add test-only failure injection. Production remains on the existing opt-in grouped behavior; independent restore acceptance remains required. Phase patch only, no tag.
+
 ## [1.5.37] - 2026-11-27
 
 - Add a same-host stock-only publisher and activation procedure for the reviewed 24-product MP/Woo cohort, preserving Woo native deductions while new orders await manual ERP review.

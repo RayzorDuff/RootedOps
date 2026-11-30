@@ -12,11 +12,41 @@ BACKUP_SOURCE_ROOT="${BACKUP_SOURCE_ROOT:-$REPO_ROOT}"
 REQUESTED_BACKUP_QUIESCE_MODE="${BACKUP_QUIESCE_MODE-}"
 REQUESTED_SKIP_BACKUP_PRUNE="${SKIP_BACKUP_PRUNE-}"
 REQUESTED_BACKUP_IMAGE_PLAN_ONLY="${BACKUP_IMAGE_PLAN_ONLY-}"
+REQUESTED_REMOTE_OVERRIDE="${BACKUP_REMOTE_ROOT_OVERRIDE-}"
+REQUESTED_PREFIX_OVERRIDE="${BACKUP_PREFIX_OVERRIDE-}"
+REQUESTED_STAGING_PARENT="${LOCAL_STAGING_PARENT-}"
 [[ -d "$BACKUP_SOURCE_ROOT" ]] || { echo "Missing BACKUP_SOURCE_ROOT" >&2; exit 1; }
 # shellcheck source=volume-tools.sh
 source "$SCRIPT_DIR/volume-tools.sh"
 COMPOSE_FILE="$REPO_ROOT/docker/docker-compose.yml"
 ENV_FILE="$REPO_ROOT/.env"
+TEST_DEPLOYMENT="${BACKUP_TEST_DEPLOYMENT:-}"
+if [[ -n "${BACKUP_TEST_FAIL_GROUP:-}" && -z "$TEST_DEPLOYMENT" ]]; then
+  echo "Failure injection requires an isolated test deployment" >&2; exit 1
+fi
+CAPTURE_ARGS=()
+RALLLY_ENV="$BACKUP_SOURCE_ROOT/docker/scheduling/rallly-selfhosted/.env"
+TYMESLOT_COMPOSE="$REPO_ROOT/docker/scheduling/tymeslot.compose.yml"
+if [[ -n "$TEST_DEPLOYMENT" ]]; then
+  [[ "$TEST_DEPLOYMENT" == /* ]] || { echo "Test deployment must be absolute" >&2; exit 1; }
+  python3 "$REPO_ROOT/scripts/recovery_bundle.py" test-profile "$TEST_DEPLOYMENT"
+  ENV_FILE="$TEST_DEPLOYMENT/.env"
+  COMPOSE_FILE="$TEST_DEPLOYMENT/core.yml"
+  RALLLY_ENV="$TEST_DEPLOYMENT/rallly/.env"
+  TYMESLOT_COMPOSE="$TEST_DEPLOYMENT/tymeslot.yml"
+  CAPTURE_ARGS=(--test-deployment "$TEST_DEPLOYMENT")
+  [[ "${SKIP_BACKUP_PRUNE:-}" == true ]] || { echo "Test capture requires SKIP_BACKUP_PRUNE=true" >&2; exit 1; }
+  [[ "${BACKUP_PREFIX_OVERRIDE:-}" =~ ^test3-(global|grouped)(-[a-z0-9-]+)?$ ]] || { echo "Explicit test3 backup prefix required" >&2; exit 1; }
+  python3 - "$BACKUP_REMOTE_ROOT_OVERRIDE" <<'PYDEST'
+import pathlib,sys
+value=sys.argv[1]
+if not value.startswith(':local:/'):
+    raise SystemExit('Test capture supports only an explicit local destination')
+path=pathlib.Path(value[len(':local:'):])
+if 'test3-backups' not in path.parts or str(path.resolve()) != str(path):
+    raise SystemExit('Canonical dedicated test3-backups destination required')
+PYDEST
+fi
 
 if [[ ! -f "$ENV_FILE" ]]; then
   echo "Missing $ENV_FILE" >&2
@@ -31,6 +61,9 @@ set +a
 [[ -z "$REQUESTED_SKIP_BACKUP_PRUNE" ]] || SKIP_BACKUP_PRUNE="$REQUESTED_SKIP_BACKUP_PRUNE"
 [[ -z "$REQUESTED_BACKUP_IMAGE_PLAN_ONLY" ]] || BACKUP_IMAGE_PLAN_ONLY="$REQUESTED_BACKUP_IMAGE_PLAN_ONLY"
 
+[[ -z "$REQUESTED_REMOTE_OVERRIDE" ]] || BACKUP_REMOTE_ROOT_OVERRIDE="$REQUESTED_REMOTE_OVERRIDE"
+[[ -z "$REQUESTED_PREFIX_OVERRIDE" ]] || BACKUP_PREFIX_OVERRIDE="$REQUESTED_PREFIX_OVERRIDE"
+[[ -z "$REQUESTED_STAGING_PARENT" ]] || LOCAL_STAGING_PARENT="$REQUESTED_STAGING_PARENT"
 TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
 PRODUCTION_BACKUP_PREFIX="${BACKUP_PREFIX:-rootedops}"
 BACKUP_PREFIX="${BACKUP_PREFIX_OVERRIDE:-$PRODUCTION_BACKUP_PREFIX}"
@@ -87,10 +120,13 @@ resume_paused_containers() {
   for ((index=${#PAUSED_CONTAINERS[@]}-1; index>=0; index--)); do
     container="${PAUSED_CONTAINERS[index]}"
     log "Restarting paused container $container"
+    printf '%s\tstart_begin\t%s\n' "$(date +%s%N)" "$container" >> "$BACKUP_DIR/meta/quiescence.tsv"
     if ! $DOCKER_BIN start "$container" >/dev/null; then
       echo "Failed to restart $container; backup is not complete" >&2
       remaining+=("$container")
       failed=1
+    else
+      printf '%s\tstart_end\t%s\n' "$(date +%s%N)" "$container" >> "$BACKUP_DIR/meta/quiescence.tsv"
     fi
   done
   PAUSED_CONTAINERS=("${remaining[@]}")
@@ -138,7 +174,7 @@ if [[ -n "$RCLONE_CONFIG_FILE" ]]; then
   export RCLONE_CONFIG="$RCLONE_CONFIG_FILE"
 fi
 REMOTE_NAME="${REMOTE_BACKUP_ROOT%%:*}"
-if ! rclone listremotes | grep -Fxq "${REMOTE_NAME}:"; then
+if [[ -z "$TEST_DEPLOYMENT" ]] && ! rclone listremotes | grep -Fxq "${REMOTE_NAME}:"; then
   echo "rclone remote ${REMOTE_NAME}: not found for user $(id -un)." >&2
   echo "Check: rclone config file; rclone listremotes; RCLONE_CONFIG_FILE in .env" >&2
   exit 1
@@ -148,19 +184,24 @@ mkdir -p "$BACKUP_DIR"/{db,volumes,bind_mounts,meta,images}
 
 # Discover the actual deployed services/mounts before stopping anything. No raw
 # container environment or credentials are written to the inventory.
-python3 "$REPO_ROOT/scripts/recovery_bundle.py" capture "$BACKUP_DIR" --docker-command "$DOCKER_BIN"
+python3 "$REPO_ROOT/scripts/recovery_bundle.py" capture "$BACKUP_DIR" --docker-command "$DOCKER_BIN" "${CAPTURE_ARGS[@]}" --quiesce-mode "${BACKUP_QUIESCE_MODE:-global}"
 if [[ "${BACKUP_IMAGE_PLAN_ONLY:-false}" == true ]]; then
   log "Image plan only: no image exports, application pauses, SQL dumps or uploads performed"
   exit 0
 fi
 
+container_for() {
+  python3 "$REPO_ROOT/scripts/recovery_bundle.py" records "$BACKUP_DIR" --kind container --service "$1"
+}
 log "Writing metadata"
+printf '%s\n' "${BACKUP_QUIESCE_MODE:-global}" > "$BACKUP_DIR/meta/backup-mode.txt"
+printf 'epoch_ns\tevent\tcontainer\n' > "$BACKUP_DIR/meta/quiescence.tsv"
 git -C "$REPO_ROOT" rev-parse HEAD > "$BACKUP_DIR/meta/git_commit.txt" 2>/dev/null || true
 $DOCKER_BIN version > "$BACKUP_DIR/meta/docker-version.txt"
 $DOCKER_BIN volume ls > "$BACKUP_DIR/meta/docker-volumes.txt"
 $DOCKER_BIN ps -a > "$BACKUP_DIR/meta/docker-ps.txt"
 $DOCKER_BIN image ls --digests --no-trunc > "$BACKUP_DIR/meta/docker-images.txt"
-$DOCKER_BIN exec erpnext-backend bench version > "$BACKUP_DIR/meta/frappe-app-versions.txt"
+$DOCKER_BIN exec "$(container_for erpnext-backend)" bench version > "$BACKUP_DIR/meta/frappe-app-versions.txt"
 cp "$COMPOSE_FILE" "$BACKUP_DIR/meta/docker-compose.yml"
 cp "$ENV_FILE" "$BACKUP_DIR/meta/.env"
 
@@ -266,14 +307,20 @@ if [[ "$BACKUP_QUIESCE_MODE" == grouped ]]; then
     for container in "${group_containers[@]}"; do
       PAUSED_CONTAINERS+=("$container")
       log "Stopping $container in group $group"
+      printf '%s\tstop_begin\t%s\n' "$(date +%s%N)" "$container" >> "$BACKUP_DIR/meta/quiescence.tsv"
       $DOCKER_BIN stop "$container" >/dev/null
+      printf '%s\tstop_end\t%s\n' "$(date +%s%N)" "$container" >> "$BACKUP_DIR/meta/quiescence.tsv"
     done
+    if [[ -n "$TEST_DEPLOYMENT" && "${BACKUP_TEST_FAIL_GROUP:-}" == "$group" ]]; then
+      log "Injected test-only group failure before capture: $group"
+      exit 42
+    fi
     case "$group" in
       operations)
-        pg_dump_container signaturegate-postgres "$SIG_DB_USER" "$SIG_DB_NAME" "$SIG_DB_PASSWORD" "$BACKUP_DIR/db/signaturegate-postgres.sql.gz"
-        pg_dump_container mushroomprocess-bridge-postgres "$MP_BRIDGE_DB_USER" "$MP_BRIDGE_DB_NAME" "$MP_BRIDGE_DB_PASSWORD" "$BACKUP_DIR/db/mushroomprocess-bridge-postgres.sql.gz"
-        pg_dump_container nocodb-meta-postgres "$NC_DB_USER" "$NC_DB_NAME" "$NC_DB_PASSWORD" "$BACKUP_DIR/db/nocodb-meta-postgres.sql.gz"
-        mariadb_dump_all erpnext-db "$ERPNEXT_DB_ROOT_PASSWORD" "$BACKUP_DIR/db/erpnext-all-databases.sql.gz"
+        pg_dump_container "$(container_for signaturegate-postgres)" "$SIG_DB_USER" "$SIG_DB_NAME" "$SIG_DB_PASSWORD" "$BACKUP_DIR/db/signaturegate-postgres.sql.gz"
+        pg_dump_container "$(container_for mushroomprocess-bridge-postgres)" "$MP_BRIDGE_DB_USER" "$MP_BRIDGE_DB_NAME" "$MP_BRIDGE_DB_PASSWORD" "$BACKUP_DIR/db/mushroomprocess-bridge-postgres.sql.gz"
+        pg_dump_container "$(container_for nocodb-meta-postgres)" "$NC_DB_USER" "$NC_DB_NAME" "$NC_DB_PASSWORD" "$BACKUP_DIR/db/nocodb-meta-postgres.sql.gz"
+        mariadb_dump_all "$(container_for erpnext-db)" "$ERPNEXT_DB_ROOT_PASSWORD" "$BACKUP_DIR/db/erpnext-all-databases.sql.gz"
         rootedpsyche_db="$(python3 "$REPO_ROOT/scripts/recovery_bundle.py" records "$BACKUP_DIR" --kind rootedpsyche)"
         mariadb_dump_all "$rootedpsyche_db" "$ROOTEDPSYCHE_WP_DB_ROOT_PASSWORD" "$BACKUP_DIR/db/rootedpsyche-wordpress-all-databases.sql.gz"
         dank_db="$(python3 "$REPO_ROOT/scripts/recovery_bundle.py" records "$BACKUP_DIR" --kind dank)"
@@ -282,22 +329,22 @@ if [[ "$BACKUP_QUIESCE_MODE" == grouped ]]; then
         fi
         ;;
       documents)
-        pg_dump_container documenso-postgres "$DOCUMENSO_DB_USER" "$DOCUMENSO_DB_NAME" "$DOCUMENSO_DB_PASSWORD" "$BACKUP_DIR/db/documenso-postgres.sql.gz"
+        pg_dump_container "$(container_for documenso-postgres)" "$DOCUMENSO_DB_USER" "$DOCUMENSO_DB_NAME" "$DOCUMENSO_DB_PASSWORD" "$BACKUP_DIR/db/documenso-postgres.sql.gz"
         ;;
       communications)
-        pg_dump_container listmonk-postgres "$LISTMONK_DB_USER" "$LISTMONK_DB_NAME" "$LISTMONK_DB_PASSWORD" "$BACKUP_DIR/db/listmonk-postgres.sql.gz"
+        pg_dump_container "$(container_for listmonk-postgres)" "$LISTMONK_DB_USER" "$LISTMONK_DB_NAME" "$LISTMONK_DB_PASSWORD" "$BACKUP_DIR/db/listmonk-postgres.sql.gz"
         if python3 "$REPO_ROOT/scripts/recovery_bundle.py" records "$BACKUP_DIR" --kind groups | grep -q '"mailflow": "installed"'; then
           : "${MAILFLOW_ENCRYPTION_KEY:?MailFlow encryption key required for recoverable backup}"
           : "${MAILFLOW_SESSION_SECRET:?MailFlow session secret required for recoverable backup}"
           : "${MAILFLOW_DB_PASSWORD:?MailFlow DB password required for recoverable backup}"
-          pg_dump_container mailflow-postgres mailflow mailflow "$MAILFLOW_DB_PASSWORD" "$BACKUP_DIR/db/mailflow-postgres.sql.gz"
+          pg_dump_container "$(container_for mailflow-postgres)" mailflow mailflow "$MAILFLOW_DB_PASSWORD" "$BACKUP_DIR/db/mailflow-postgres.sql.gz"
         fi
         ;;
       identity)
         if python3 "$REPO_ROOT/scripts/recovery_bundle.py" records "$BACKUP_DIR" --kind groups | grep -q '"authentik": "installed"'; then
           : "${ROOTEDOPS_AUTHENTIK_SECRET_KEY:?authentik signing key is required for recoverable backup}"
           : "${ROOTEDOPS_AUTHENTIK_DB_PASSWORD:?authentik DB password is required for recoverable backup}"
-          pg_dump_container authentik-postgres authentik authentik "$ROOTEDOPS_AUTHENTIK_DB_PASSWORD" "$BACKUP_DIR/db/authentik-postgres.sql.gz"
+          pg_dump_container "$(container_for authentik-postgres)" authentik authentik "$ROOTEDOPS_AUTHENTIK_DB_PASSWORD" "$BACKUP_DIR/db/authentik-postgres.sql.gz"
         fi
         ;;
       chat|scheduling) ;;
@@ -321,12 +368,12 @@ if [[ "$BACKUP_QUIESCE_MODE" == grouped ]]; then
     done < "$LOCAL_STAGE_ROOT/bind-plan.tsv"
     rm "$LOCAL_STAGE_ROOT/bind-plan.tsv"
     if [[ "$group" == scheduling ]] && [[ -f "$BACKUP_DIR/volumes/rallly-selfhosted_db-data.tgz" ]]; then
-      rallly_env="$BACKUP_SOURCE_ROOT/docker/scheduling/rallly-selfhosted/.env"
+      rallly_env="$RALLLY_ENV"
       [[ -f "$rallly_env" ]] || { echo "Rallly .env missing; incomplete backup" >&2; exit 1; }
       $DOCKER_BIN run --rm --network none \
         -v "$rallly_env:/source/.env:ro" -v "$BACKUP_DIR/bind_mounts:/backup" \
         alpine:3.20 sh -ec 'cd /source && tar -czf /backup/rallly-selfhosted-env.tgz .env'
-      cp "$REPO_ROOT/docker/scheduling/tymeslot.compose.yml" "$BACKUP_DIR/meta/tymeslot.compose.yml"
+      cp "$TYMESLOT_COMPOSE" "$BACKUP_DIR/meta/tymeslot.compose.yml"
     fi
     python3 "$REPO_ROOT/scripts/recovery_bundle.py" verify-sources "$BACKUP_DIR" --docker-command "$DOCKER_BIN" --allow-stopped
     resume_paused_containers
@@ -347,25 +394,27 @@ mapfile -t cold_containers < <(python3 "$REPO_ROOT/scripts/recovery_bundle.py" r
 for container in "${cold_containers[@]}"; do
   PAUSED_CONTAINERS+=("$container")
   log "Stopping $container for coordinated SQL/file snapshot"
+  printf '%s\tstop_begin\t%s\n' "$(date +%s%N)" "$container" >> "$BACKUP_DIR/meta/quiescence.tsv"
   $DOCKER_BIN stop "$container" >/dev/null
+  printf '%s\tstop_end\t%s\n' "$(date +%s%N)" "$container" >> "$BACKUP_DIR/meta/quiescence.tsv"
 done
 
-pg_dump_container signaturegate-postgres "$SIG_DB_USER" "$SIG_DB_NAME" "$SIG_DB_PASSWORD" \
+pg_dump_container "$(container_for signaturegate-postgres)" "$SIG_DB_USER" "$SIG_DB_NAME" "$SIG_DB_PASSWORD" \
   "$BACKUP_DIR/db/signaturegate-postgres.sql.gz"
-pg_dump_container mushroomprocess-bridge-postgres "$MP_BRIDGE_DB_USER" "$MP_BRIDGE_DB_NAME" "$MP_BRIDGE_DB_PASSWORD" \
+pg_dump_container "$(container_for mushroomprocess-bridge-postgres)" "$MP_BRIDGE_DB_USER" "$MP_BRIDGE_DB_NAME" "$MP_BRIDGE_DB_PASSWORD" \
   "$BACKUP_DIR/db/mushroomprocess-bridge-postgres.sql.gz"
-pg_dump_container listmonk-postgres "$LISTMONK_DB_USER" "$LISTMONK_DB_NAME" "$LISTMONK_DB_PASSWORD" \
+pg_dump_container "$(container_for listmonk-postgres)" "$LISTMONK_DB_USER" "$LISTMONK_DB_NAME" "$LISTMONK_DB_PASSWORD" \
   "$BACKUP_DIR/db/listmonk-postgres.sql.gz"
-pg_dump_container nocodb-meta-postgres "$NC_DB_USER" "$NC_DB_NAME" "$NC_DB_PASSWORD" \
+pg_dump_container "$(container_for nocodb-meta-postgres)" "$NC_DB_USER" "$NC_DB_NAME" "$NC_DB_PASSWORD" \
   "$BACKUP_DIR/db/nocodb-meta-postgres.sql.gz"
-pg_dump_container documenso-postgres "$DOCUMENSO_DB_USER" "$DOCUMENSO_DB_NAME" "$DOCUMENSO_DB_PASSWORD" \
+pg_dump_container "$(container_for documenso-postgres)" "$DOCUMENSO_DB_USER" "$DOCUMENSO_DB_NAME" "$DOCUMENSO_DB_PASSWORD" \
   "$BACKUP_DIR/db/documenso-postgres.sql.gz"
 # authentik's login flows, users and signing keys are mission-critical.
 # The server/worker are paused above. Database stays up for a logical dump.
 if python3 "$REPO_ROOT/scripts/recovery_bundle.py" records "$BACKUP_DIR" --kind groups | grep -q '"authentik": "installed"'; then
   : "${ROOTEDOPS_AUTHENTIK_SECRET_KEY:?authentik signing key is required for recoverable backup}"
   : "${ROOTEDOPS_AUTHENTIK_DB_PASSWORD:?authentik DB password is required for recoverable backup}"
-  pg_dump_container authentik-postgres authentik authentik "$ROOTEDOPS_AUTHENTIK_DB_PASSWORD" \
+  pg_dump_container "$(container_for authentik-postgres)" authentik authentik "$ROOTEDOPS_AUTHENTIK_DB_PASSWORD" \
     "$BACKUP_DIR/db/authentik-postgres.sql.gz"
 fi
 
@@ -375,10 +424,10 @@ if python3 "$REPO_ROOT/scripts/recovery_bundle.py" records "$BACKUP_DIR" --kind 
   : "${MAILFLOW_ENCRYPTION_KEY:?MailFlow encryption key required for recoverable backup}"
   : "${MAILFLOW_SESSION_SECRET:?MailFlow session secret required for recoverable backup}"
   : "${MAILFLOW_DB_PASSWORD:?MailFlow DB password required for recoverable backup}"
-  pg_dump_container mailflow-postgres mailflow mailflow "$MAILFLOW_DB_PASSWORD" \
+  pg_dump_container "$(container_for mailflow-postgres)" mailflow mailflow "$MAILFLOW_DB_PASSWORD" \
     "$BACKUP_DIR/db/mailflow-postgres.sql.gz"
 fi
-mariadb_dump_all erpnext-db "$ERPNEXT_DB_ROOT_PASSWORD" "$BACKUP_DIR/db/erpnext-all-databases.sql.gz"
+mariadb_dump_all "$(container_for erpnext-db)" "$ERPNEXT_DB_ROOT_PASSWORD" "$BACKUP_DIR/db/erpnext-all-databases.sql.gz"
 # WordPress is deployed with a separate Compose file but shares the default docker project.
 rootedpsyche_db="$(python3 "$REPO_ROOT/scripts/recovery_bundle.py" records "$BACKUP_DIR" --kind rootedpsyche)"
 mariadb_dump_all "$rootedpsyche_db" "$ROOTEDPSYCHE_WP_DB_ROOT_PASSWORD" "$BACKUP_DIR/db/rootedpsyche-wordpress-all-databases.sql.gz"
@@ -411,12 +460,12 @@ rm "$LOCAL_STAGE_ROOT/bind-plan.tsv"
 
 # Rallly credentials are required separately from the host's root .env.
 if [[ -f "$BACKUP_DIR/volumes/rallly-selfhosted_db-data.tgz" ]]; then
-  rallly_env="$BACKUP_SOURCE_ROOT/docker/scheduling/rallly-selfhosted/.env"
+  rallly_env="$RALLLY_ENV"
   [[ -f "$rallly_env" ]] || { echo "Rallly .env missing; incomplete backup" >&2; exit 1; }
   $DOCKER_BIN run --rm --network none \
     -v "$rallly_env:/source/.env:ro" -v "$BACKUP_DIR/bind_mounts:/backup" \
     alpine:3.20 sh -ec 'cd /source && tar -czf /backup/rallly-selfhosted-env.tgz .env'
-  cp "$REPO_ROOT/docker/scheduling/tymeslot.compose.yml" "$BACKUP_DIR/meta/tymeslot.compose.yml"
+  cp "$TYMESLOT_COMPOSE" "$BACKUP_DIR/meta/tymeslot.compose.yml"
 fi
 
 # Repo bind mounts and config required for a full restore.
@@ -431,7 +480,9 @@ python3 "$REPO_ROOT/scripts/recovery_bundle.py" verify-sources "$BACKUP_DIR" --d
 resume_paused_containers
 fi
 
-backup_minecraft_bedrock "$MINECRAFT_BEDROCK_DATA_PATH" minecraft-bedrock.tgz
+if [[ -z "$TEST_DEPLOYMENT" ]]; then
+  backup_minecraft_bedrock "$MINECRAFT_BEDROCK_DATA_PATH" minecraft-bedrock.tgz
+fi
 
 # Match the consumer's archive checks before declaring the snapshot usable.
 for archive in "$BACKUP_DIR"/bind_mounts/*.tgz; do
