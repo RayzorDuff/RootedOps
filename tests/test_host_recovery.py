@@ -9,6 +9,22 @@ sys.path.insert(0,str(ROOT/'scripts'))
 import host_recovery as recovery
 
 class HostRecoveryTests(unittest.TestCase):
+ def test_generated_wordpress_disables_cron_and_preserves_source_configuration(self):
+    import yaml,copy
+    for filename,name in [('docker-compose.wordpress.yml','rootedpsyche-wordpress'),
+                          ('docker-compose.dank-wordpress.yml','dank-wordpress')]:
+        source=ROOT/'docker'/filename
+        original=yaml.safe_load(source.read_text());before=copy.deepcopy(original)
+        generated=recovery.transform(original,source.parent,'isolated-fixture')
+        old=original['services'][name]['environment']['WORDPRESS_CONFIG_EXTRA']
+        new=generated['services'][name]['environment']['WORDPRESS_CONFIG_EXTRA']
+        self.assertEqual(new,"define('DISABLE_WP_CRON', true);\n"+old)
+        self.assertEqual(original,before)
+        recovery.disable_test_wordpress_cron(generated['services'][name])
+        self.assertEqual(generated['services'][name]['environment']['WORDPRESS_CONFIG_EXTRA'],new)
+    with self.assertRaises(ValueError):
+        recovery.disable_test_wordpress_cron({'environment':[]})
+
  def test_all_required_compose_variables_have_example_definitions(self):
     import re
     required=set(re.findall(r'\$\{([A-Z][A-Z0-9_]*)\}',(ROOT/'docker/docker-compose.yml').read_text()))

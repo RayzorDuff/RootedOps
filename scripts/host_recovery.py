@@ -107,6 +107,19 @@ def upstream(path):
     if actual!=RALLLY_REV:raise ValueError('Unexpected Rallly revision; use the pinned upstream checkout')
 
 
+def disable_test_wordpress_cron(service):
+    """Suppress request-triggered cron only in generated isolated test services."""
+    environment=service.setdefault('environment',{})
+    if not isinstance(environment,dict):
+        raise ValueError('Expected a WordPress test environment mapping')
+    extra=environment.get('WORDPRESS_CONFIG_EXTRA','')
+    if not isinstance(extra,str):
+        raise ValueError('Expected WordPress test configuration text')
+    guard="define('DISABLE_WP_CRON', true);"
+    if guard not in extra:
+        environment['WORDPRESS_CONFIG_EXTRA']=guard+'\n'+extra
+
+
 def transform(config,source, project):
     config=copy.deepcopy(config);config['name']=project
     config.pop('x-erpnext-image',None)
@@ -128,6 +141,8 @@ def transform(config,source, project):
             service['command']=[]
         service.pop('container_name',None)
         service.pop('labels',None)
+        if name in ('rootedpsyche-wordpress','dank-wordpress'):
+            disable_test_wordpress_cron(service)
         if isinstance(service.get('environment'),dict):
             service['environment']={k:('true' if v is True else 'false' if v is False else v) for k,v in service['environment'].items()}
         if 'build' in service:
