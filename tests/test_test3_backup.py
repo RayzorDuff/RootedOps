@@ -80,6 +80,23 @@ class GeneratedCaptureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'no isolated'):
             bundle.test_runtime(rows,['docker'],bundle.TEST_PROJECTS)
 
+    def test_missing_restored_bind_rejected_before_network_or_image_work(self):
+        rows=generated()
+        with tempfile.TemporaryDirectory() as directory:
+            source=Path(directory)/'board documents'
+            rows[0]['Mounts'].append({'Type':'bind','Source':str(source),
+                                     'Destination':'/srv/board','RW':False})
+            with patch.object(bundle,'checked_output') as docker:
+                with self.assertRaisesRegex(ValueError,'missing bind source'):
+                    bundle.test_runtime(rows,['docker'],bundle.TEST_PROJECTS)
+                docker.assert_not_called()
+            source.mkdir()
+            def network(command):
+                owner=command[-1].removesuffix('_default')
+                return json.dumps([{'Internal':True,'Labels':{'com.docker.compose.project':owner}}])
+            with patch.object(bundle,'checked_output',side_effect=network):
+                bundle.test_runtime(rows,['docker'],bundle.TEST_PROJECTS)
+
     def test_test_destination_refuses_remote_or_pruning_before_docker(self):
         for remote,prune in [('fixture:production','true'),(':local:/tmp/test3-backups','false'),(':local:/tmp/backups','true')]:
             with tempfile.TemporaryDirectory() as directory:

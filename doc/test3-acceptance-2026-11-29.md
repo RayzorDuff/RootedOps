@@ -18,12 +18,14 @@ preserved. No PR merge, tag, production DNS change or live provider operation.
 | SignatureGate-Appsmith PR #22 | f1e7b0afc0c4c0d9ab43a93921d6729869255fc5 | Anonymous selection fix; pinned export candidate source |
 | Export candidate | bb8dde6 | Deterministic rebuild/preservation/rebind/assets checks; not runtime imported |
 
-The backup extension is a local development commit. Automatic approval review
-rejected its GitHub push, citing possible disclosure and insufficient explicit
-push/payload authorization despite the operator continuation brief. A direct
-confirmation request is pending. No workaround publication occurred. The native
-fetch failed because that remote branch does not exist; no native backup-extension
-worktree/capture is claimed. The export candidate is also local and unpublished.
+On November 30 the operator supplied direct standing development/publication and
+isolated Test3 authorization. CLI Git lacked credentials, so the connected GitHub
+publisher created equivalent commits after full tree-SHA comparisons. RootedOps
+draft #171 head 0eb452a5dfd95bdba8f398e329647260de020a87 matches local 794e579's tree;
+implementation 21b5352e54d62f89a2532c84a8c2b377b44537e8 matches c899718's tree. Its
+Commerce foundation and Fresh host recovery CI checks passed. SignatureGate draft
+#52 head bf4cf98aa5603158fca47c85361f4236468e4e20 matches bb8dde6's tree. Neither PR
+is merged. Commit metadata differs because the connected publisher assigns it.
 
 ## Current native checkpoint
 
@@ -36,8 +38,32 @@ ERP scheduler and both queues remain stopped. Authentik, isolated Dank WordPress
 NocoDB, SQL databases, ERP web/cache services and independent synthetic E2E stack
 retain their prior states. Most other restored application writers remain stopped.
 The original ERP configuration was restored byte for byte after its earlier eight
-HTTP checks, with maintenance/paused scheduling restored. Later authenticated
-acceptance must be recorded separately when its final receipt is verified.
+HTTP checks and the subsequent seven authenticated checks: original administrator
+login, authenticated identity, Desk HTML, Sales Order metadata, workspace navigation,
+POST logout and revoked session. Final private receipt test3-erp-auth-20261130-110133
+passes, configuration restoration is true and maintenance ping returns 503. Earlier
+logout failures were harness method/token parsing errors; no credential reset or
+financial write occurred.
+
+### First new native capture — safely failed; retry in progress
+
+The full generated-project image plan passed. Five absent services were created
+stopped (listmonk, Documenso, MailFlow backend/frontend and Rallly web). The first
+grouped run exported two custom images and reached volume/bind capture, then failed
+on stale original-host bind sources in the stopped Rooted Psyche WordPress container.
+Its generated YAML already pointed to verified recovered payloads. This was not
+shell splitting of a path containing spaces. Recreating only that stopped container
+applied the recovered mappings while retaining its data volumes. All actual bind
+sources then existed. A new preflight guard rejects missing test bind sources before
+network/image work and application pauses.
+
+The failed backup's exit code was 125. The EXIT trap restarted paused containers;
+the independent monitor verified the original running-service set with no unexpected
+starts or missing running services. Failed staging was cleaned by the existing trap,
+with external logs and monitoring retained. The initial wrapper's exit code was zero
+because it did not propagate the backup code; its embedded backup receipt records
+125 correctly. The wrapper now propagates the exit code. A monitored retry is in
+progress; no successful Candidate C capture or downtime comparison is claimed yet.
 
 ### Disposable FUSE lifecycle — passed
 
@@ -69,11 +95,11 @@ traces, session state, credentials and raw API responses remain private on Test3
 
 | Gate | Status and next prerequisite |
 | --- | --- |
-| New grouped/global Test3 capture | Generated-project support implemented/tested locally; publication approval pending; native capture/timing not yet executed |
+| New grouped/global Test3 capture | Published draft #171; image plan passed; first grouped run safely failed on stale stopped-container binds; monitored retry underway; global/injected-failure gates pending |
 | Candidate B provenance | Recorded staged grouped run at 75291a1, six groups, 70 matching remote files/zero differences at 2026-11-28 05:26:04 UTC; manifest itself has no mode field |
 | Candidate B independent recovery | Pending additional clean target; current restorer refuses any host with existing containers; preserve guard and Candidate A |
 | Candidate C | Not created; requires successful new grouped capture and independent clean-target restore |
-| Downtime comparison | Not measured natively; new checksummed quiescence events measure container interruption, with separate HTTP readiness monitoring required |
+| Downtime comparison | Private native availability samples retained from failed run; equivalent successful grouped/global comparison remains pending |
 | SignatureGate #27 | Two clean-reset cash/login/audit journeys plus new reviewer-negative proof pass; practitioner/capacity/location matrix and failure-artifact review remain |
 | Generated export | Pinned candidate generated twice identically; source preservation passes; fresh import/runtime proof pending |
 | MushroomProcess #109 | Broader browser expansion remains gated; no substitute UI or production reset |

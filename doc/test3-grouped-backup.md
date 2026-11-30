@@ -12,6 +12,11 @@ must match the established clone. Actual managed containers are selected by exac
 Compose project/service labels, including stopped services; unrelated synthetic
 E2E containers are excluded. Generated networks and actual attachments must remain
 internal and project-owned, and published ports must be loopback-only.
+Every actual bind source must exist before capture. After restoration, generated
+YAML may have corrected mappings while an older stopped container still records
+the original host paths. Reconcile that stopped container with the verified recovered
+payloads and retain its data volumes before rerunning; do not create empty fallback
+directories at old production paths.
 
 Tests require explicit SKIP_BACKUP_PRUNE=true, a test3-global/test3-grouped prefix
 and a canonical :local: destination under a dedicated test3-backups directory.

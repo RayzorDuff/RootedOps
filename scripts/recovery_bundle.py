@@ -420,6 +420,9 @@ def test_runtime(containers, docker, projects):
         project = labels.get('com.docker.compose.project')
         if project not in projects.values():
             continue
+        for mount in container.get('Mounts', []):
+            if mount.get('Type') == 'bind' and not Path(mount['Source']).exists():
+                raise ValueError('Test container has a missing bind source; reconcile restored mounts before capture')
         attachments = container.get('NetworkSettings', {}).get('Networks', {})
         if not attachments:
             raise ValueError('Test container has no isolated network attachment')
