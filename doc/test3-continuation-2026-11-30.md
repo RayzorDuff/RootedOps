@@ -1,0 +1,189 @@
+# Test3 continuation checkpoint - November 30, 2026
+
+Production is untouched. All pull requests remain unmerged. Original recovery inputs
+and Candidate A are preserved. This is an acceptance checkpoint, not a claim that
+the entire rehearsal has passed.
+
+## Published source and PR disposition
+
+Updated after execution recovery on November 30. The pinned guest source remains
+879958b; later integration documentation and MailFlow development tooling do not
+change its recovery implementation. PR172 is now ready for operator review, unmerged.
+
+
+| Work | Published revision | State |
+| --- | --- | --- |
+| Grouped backup and offline image cache, PR171 | 151e078d257a975c965e97c8c2f7f7a954f30f62 | Single active grouped-backup PR, targets main |
+| WordPress cron proof, PR172 | 997923ceee3207fc60d1acc0fcabd61f18bd91bf | Stacked on PR168 |
+| Development clean-guest integration | 879958b081f16943be0f902613f2b223fd632780 | work/test3-clean-guest, no production publication |
+| Integration full Git tree | b92b011a3088920690265780dc230483a831fca0 | Matches reviewed local tree exactly |
+| SignatureGate browser/query contracts, PR53 | 796cc27336ecdb8f62189e3d457626f843910f6d | Named artifact repeats, audit/admin passed; corrected release browser proof pending |
+| SignatureGate named export / CI, PR52 | 8aed881e25d7d5f7a17a29a79de9c73f9294a183 | Historical CI corrected; scoped artifact regeneration in progress |
+
+PR171 contains all PR162 commits (verified ahead five, behind zero at the earlier
+373fd392 checkpoint). PR162 was closed WITHOUT merge, its branch preserved.
+PR171 now supersedes it rather than leaving competing active implementations.
+
+The combined development tree passed 98 focused tests: 19 host recovery, 48 bundle,
+10 Test3 recovery, seven WordPress production/parity, four private upstream, six
+generated backup, four SQL comparison. PR171 at 151e078d passed both GitHub Commerce
+foundation and Fresh host recovery checks.
+
+Review order recommendation: recovery PR168 followed by cron PR172; WordPress PR167
+and private upstream PR169 can complete their independent review gates. Reconcile
+the preserved CI tests and phase/version entries using the development integration.
+Adopt PR171 only after independent B/C recovery, application invariants and remaining
+operational gates pass. Keep current production global backup mode as rollback.
+Do not merge or enable grouped production cron during this rehearsal.
+
+## Verified backup and WordPress evidence
+
+Successful grouped Candidate C: test3-grouped-grouped/20261130-113111.
+Successful global comparison: test3-global/20261130-114030.
+Both validated inventory/image archives and 72 matching destination files with no
+differences, preserving exact running service sets. Injected failure at 114855
+exited 42, resumed only prior writers and published no failed destination. Earlier
+failed attempts and incomplete-monitor observations remain preserved.
+
+| Measurement, seconds | Grouped | Global |
+| --- | ---: | ---: |
+| Seven operations containers, interruption span | 216.504 | 298.369 |
+| Authentik container interruption | 5.509 | 274.325 |
+| Dank WordPress sampled HTTP outage span | 195.714 | 273.894 |
+| NocoDB sampled HTTP outage span | 236.795 | 318.217 |
+| Authentik sampled HTTP outage span | 14.173 | 286.587 |
+
+HTTP spans run from first to last bad sample, with roughly three seconds plus
+probe-time uncertainty. ERP returned to intentional maintenance 503, not user
+readiness. All 1,043 grouped and 1,008 global PostgreSQL probes succeeded. Other
+writers were intentionally stopped; this is not a production-scale claim.
+
+Native SQL comparison retains four changed tables:
+- authentik_tasks_task: six ADDED queued maintenance jobs, no modified/deleted task.
+  Outpost update/controller/connection discovery and blueprint cleanup/discovery.
+- authentik_tasks_tasklog: six added rows, no modified/deleted log.
+- django_postgres_cache_cacheentry: one added cache row.
+- Dank wp_options: theme pattern transient, its timeout and doing_cron only.
+
+This fits server background enqueue/cache activity with the Authentik worker
+stopped, and the previously undefined WordPress cron guard. These are explicit
+classified differences, not an ignore list. Schema, empty MariaDB tables, archive
+equivalence and application invariants remain independent acceptance requirements.
+
+Cron correction receipt test3-wp-cron-apply-20261130-163013/result.json passed eight
+recreation assertions: running set, other container IDs, image/persistent mounts,
+four MU-plugin hashes, cron/test URLs, installed core, HTTP200 and still-stopped
+Rooted Psyche writer. Twelve follow-up requests all returned 200; cron stayed
+disabled and schedule/lock hashes stayed unchanged. Targeted repeat is sufficient
+for this configuration-only correction: the backup producer did not change.
+No replacement of original C or consistency waiver is justified.
+
+## Independent restoration: last observed state
+
+A clean software-QEMU guest was bootstrapped on the existing Test3 host using a
+verified official Ubuntu image and pinned official package/toolchain inputs.
+Host package-manager transaction was left alone when its lock blocked installation;
+the toolchain was built in a separate ordinary container.
+
+Candidate C has its own kernel, disk and Docker daemon. Networked package bootstrap
+finished before recovered inputs were attached. Its offline launch uses container
+network none, guest NIC none, and read-only host binds plus read-only guest shares
+for the selected C input and private source/image assets. It does not mount the
+host Docker socket. Candidate A's Docker daemon and data are not its restore target.
+
+Last observed native prerequisites PASSED: bootstrap marker, zero existing Docker
+containers, no default route, read-only recovery mount and read-only asset mount.
+The original image-loading guest stopped with OOMKilled=true and exit 137. Its
+container state, controller log and serial evidence were preserved before recovery.
+After confirming the previous controller had exited, the same disk was restarted
+with a 10 GiB container memory limit. The guest still had zero application containers
+and no images, so only the fenced image-load stage was resumed after rechecking
+read-only shares and absent route. A 24-image private cache and pinned source bundles
+remain preserved. Image loading is active under software emulation; actual C
+restoration and functionality are NOT yet verified. A guarded follow-on controller
+waits for the successful image preparation receipt before invoking the unchanged
+full restorer and independent database/filesystem audit. It stops before mutation
+if the guest lacks 20 GiB free space. It does not start applications. A separately clean B target
+can use a distinct overlay of the frozen pre-recovery bootstrap disk.
+
+Private native paths:
+- /home/rootedops/test3-resume-checkpoint-20261129.md
+- /home/rootedops/test3-clean-guests/candidate-c/
+- /home/rootedops/test3-prepare-clean-c-controller.log
+- /home/rootedops/test3-clean-guests/assets/
+- /home/rootedops/test3_guest_control.py
+
+Do not relaunch an existing phase blindly. Inspect its PID/status and stage receipt.
+Do not bypass the existing clean-host restorer prerequisite. Offline preparation
+still validates exact image ID/platform, checksums, marked environment and internal
+networks. B/C actual recovery and original-input preservation remain open gates.
+
+## SignatureGate: last verified results and remaining gates
+
+The revised named PR52 artifact at 77a56e42041c801907361bc9862f27b6cfeb594c
+(SHA256 6ef048c17d87fd49a24d96636abc9468fcaa2d8c1fe8e794202efce17133b399)
+was imported into a separately preserved private synthetic clone. Its name, 17 pages,
+250 database/API actions plus 225 JS actions in 30 collections, and all 235 exact
+synthetic PostgreSQL bindings were verified. Original and earlier imported clones
+remain preserved. Capacity and practitioner browser probes each passed twice on
+this artifact at probe f0f94e3ccb7745d08302ef23425529091df872e3.
+
+Two marked UI writes passed individual audit actor verification: reviewer anonymous
+141-cent and practitioner assigned-member 143-cent donations each generated exactly
+one successful audit with the individual email and person ID. Earlier 137-cent cash
+fixture remains unchanged. Do not replay these fixed-note probes. Administrative
+boundaries passed eight assertions at 875a39736e01a6557da0c4739d8367b2ab38c69b:
+the synthetic directory manager alone could enter the terminology editor, while
+reviewer/practitioner backend mutations and browser editor access were denied.
+Mutation checks rolled back and all earlier failed fixture/harness observations remain.
+
+Location acceptance exposed a real query defect: a null selected practitioner was
+serialized as literal "null", causing UUID conversion to fail. Agreement lookup also
+lacked explicit actor scope. Appsmith PR23, stacked on PR22, corrects three release
+queries and their metadata, normalizes only empty/null optional UUIDs, and enforces
+canonical application_member_access on agreement lookup. Canonical permissions,
+migrations and functions are unchanged. Source revision
+9892be1b1b5615dde94efe011ce570ed73509618 passed actual query SQL contracts against
+the dedicated synthetic database, including assigned/unrelated signed agreement
+fixtures, valid empty selections and rejection of other malformed UUIDs. Prior SQL
+errors are retained as failures, not counted as successful authorization denial.
+
+PR52 regeneration was triggered at 8aed881e25d7d5f7a17a29a79de9c73f9294a183 with
+this reviewed source pinned. A third separately named scoped import and repeated
+browser acceptance remain next; do not overwrite earlier clones.
+
+Historical schema CI is now legitimately green at
+fec9360b7ba5238e7cb10a51ba6a667f69f2fd09 (run 46519740148). The old workflow
+incorrectly applied a v1.2.0 historical manifest to current SQL after the legitimate
+November 11 forward migration. The new historical helper requires byte-identical
+manifest provenance and executes the unchanged current validator against the exact
+historical schema/migrations. Current-schema mismatch and tamper rejection tests
+remain enforced; no historical checksum, migration or proof flags were rewritten.
+
+Do not close SignatureGate27 or proceed with MushroomProcess browser implementation
+yet. Remaining proof includes administrative boundaries, individual audit actor,
+representative location/workflow browser acceptance and revised fresh export repeats.
+
+## Current execution and next actions
+
+Execution and authenticated LISH access have recovered. The previous unavailable
+surface is no longer a blocker. Direct sandbox SSH was not investigated.
+
+Last inspected native processes: image resume controller PID 3382714 is active;
+independent C continuation PID 3423399 is waiting for its successful receipt.
+Inspect process identity and receipt before any restart. Private logs:
+- /home/rootedops/test3-resume-clean-c-controller.log
+- /home/rootedops/test3-independent-c-controller.log
+- /home/rootedops/test3-release-query-contract.log (actual SQL contract exit 0)
+
+The original OOM observation is preserved under candidate-c/oom-interruption-*.
+Current image-load guest PID is 1190; do not compete with the controller reaping
+its result. Inspect separate guest-exec status only. Do not reboot the host while
+these controllers are active. B has not started and must use a distinct clean overlay.
+
+Next: verify regenerated export provenance, fresh scoped clone and browser positive/
+negative release queries; monitor C image preparation and automatic independent data
+restore, then representative isolated apps and B. Continue independent WordPress,
+identity, routing and FUSE checks as prerequisites permit. Controlled reboot remains
+pending controller completion and a preserved recovery plan. Do not publish raw
+responses, logs, credentials, backup contents or browser traces.
