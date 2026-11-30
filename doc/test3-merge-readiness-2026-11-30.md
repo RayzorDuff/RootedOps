@@ -11,13 +11,13 @@ An implementation can be reviewable while its operational acceptance remains ope
 | 168 | 36ca32b83322a485926c213a1f3223990685c055 | Recovery prerequisites implemented; Commerce integration, foundation and Fresh host CI pass | Existing restore, optional Authentik/MailFlow, keys, image and data audits pass; new independent C/B execution still pending | First recovery predecessor; draft pending clean-guest proof |
 | 169 | 578da3d72574f35d68091f4a272ebf8627d3a9be | Private relay and HTTP preflight implemented; foundation/Fresh host CI pass | Loopback/recreation, four enabled systemd units/restarts, seven isolation checks, four post-restart application checks and five browser scope checks pass; controlled reboot remains | Contains latest 168 by explicit merge ancestry; draft pending controlled reboot |
 | 172 | 997923ceee3207fc60d1acc0fcabd61f18bd91bf | Cron correction complete; Fresh host CI passes | Eight recreation checks and twelve-request targeted repeat pass; prior failed no-mutation preflight retained | Contains current 168; READY for operator review, merge only after 168 |
-| 167 | ae6ce388e3d58e948991090f2e63dadd0da9c79e | WordPress runtime/parity/MU deployment implemented; WordPress, foundation and Fresh host CI pass | Native image/plugin/routes/WP-CLI/fulfillment/replay/rollback pass; actual cross-app/browser pickup/delivery/shipping, complete private comparison and repository-only recreation remain | Already open for review; operational completion still pending; coordinate 168/172 and 169 where private routing is required |
-| 171 | 6315a542203690336f5d895d7f42708c51992739 | Grouped producer and offline exact image cache implemented; foundation/Fresh host CI pass | Accepted grouped/global/failure/timing/SQL classification and cron repeat preserved; independent C/B application restoration remains the principal gate | Single successor to closed, unmerged 162; keep draft until independent acceptance; do not enable production grouped mode |
+| 167 | ae6ce388e3d58e948991090f2e63dadd0da9c79e | WordPress runtime/parity/MU deployment implemented; WordPress, foundation and Fresh host CI pass | Native runtime checks, three cross-app browser repeats, HTTP authorization/fulfillment/replay and empty-fixture recreation pass; genuine delivery/carrier rates, browser-driven fulfillment, complete private comparison and repository-only full deployment remain | Open for operator review, not production activation; coordinate 168/172/169 and MushroomProcess131 |
+| 171 | 228828e6c8ad97d496c39bbd5e744b25327d6531 before this documentation update; producer151e078d | Grouped producer and offline exact image cache implemented; foundation/Fresh host CI pass | Accepted grouped/global/failure/timing/SQL classification and cron repeat preserved; independent C/B application restoration remains the principal gate | Single successor to closed, unmerged162; keep draft until independent acceptance; do not enable production grouped mode |
 
 The development integration branch `work/test3-clean-guest` at
-9583d03f1c1139d214f11de505afc8768f329183 reconciles all five implementation heads,
+017019af493a011873f616b4505fc3689d95df40 reconciles all five implementation heads,
 the latest checkpoint and upstream main 0010d40eb99f82b0bf6da71fa3587540ee6d10ea.
-Its full tree 51282a02b0086877105fd5b03546e61c2c17ee38 matches the reviewed local tree.
+Its full tree 9e687ed6863bc27d478b3a5fd2cc58bbb5fc9250 matches the reviewed local tree.
 The final integration update changes documentation and MailFlow development tooling;
 it does not alter the recovery source pinned inside the active guest at 879958b.
 The earlier combined recovery tree passed 98 focused tests. Preserve these tests and
@@ -124,5 +124,59 @@ Earlier empty-cart redirect interception failure is retained; native empty check
 correctly redirects to cart. Private receipt test3-wp-checkout-inspection-1796079151295.
 
 Candidate C is still loading the verified image cache under software emulation;
-last inspected progress seven loaded-image receipts, 43.82 GiB free. Its full restore
-has not started. B has not started. No host reboot while either controller is active.
+latest inspection found nineteen loaded-image receipts and 33.31GiB free. Existing
+image controller3382714 and independent data controller3423399 remain active. The
+data controller waits for successful preparation; no full restoration success is
+claimed. Candidate B now has a separate128GiB overlay of the frozen pre-recovery
+bootstrap disk, fresh firmware/seed and compiled launch/prepare/restore controllers.
+It is NOT started. Its launcher requires C's successful data and application
+receipts, stopped C VM/controllers, unchanged read-only bootstrap and B checksum
+manifest. No host reboot while either guest controller is active.
+
+## Cross-application WordPress proof and its limits
+
+MushroomProcess PR131 is READY for operator review, unmerged, at
+11cc899735735707c2be4caad1a918e48551dfd5. It corrects a production-only edit-link
+origin check using exact Test3/local host allowlists; production behavior, matching
+order identity and selection-race guards remain. Its generated artifact SHA256 is
+53036e3bbe61ddbb3c93f00d30427ef75ec87630f108996933d324815c36493d; full tree
+5cb8e6531dd9630a3602eca2e5d4a274e50117b8 matches the reviewed local generation.
+Fresh import retained16pages/469actions. Only a narrow synthetic REST adapter is
+configured; the PostgreSQL datasource remains unconfigured. Three fresh browser
+contexts each passed six checks, including actual reviewer/Fulfillment UI, sole
+marked unpaid fixture, source-generated Test3 navigation and authenticated order
+edit, with external requests and WordPress mutations blocked. The third repeat
+followed recreation. Current artifact-head run46533589005 is action_required;
+successful source lint/regeneration at dd180739 does not make this run green.
+Earlier regeneration-order failure and baseline Products navigation drift on
+unchanged main80aeb1d remain documented. This is a focused cross-app proof, not
+completion of the broader MushroomProcess browser suite.
+
+A separately empty WordPress database prevents synthetic accounts from accessing
+restored private orders. Exact recovered images, four read-only repository MU
+files, new isolated networks/volumes and explicit mail/HTTP rejection are used.
+Three real HTTP identity checks passed: anonymous401, customer403, synthetic
+administrator200. Nine HTTP fulfillment checks passed, covering partial/final,
+idempotent replay, changed/excess409 rejection and stock preservation. The initial
+test expected400 where canonical code correctly returns409; its failure and
+responses remain preserved. A continuation verified the exact partial state
+before completing only outstanding operations. Final state: one completed order,
+two dispatch receipts/two units, stock18 after the original order deduction.
+
+Seven recreation checks passed: exact image and mounts, unchanged database
+container/configuration, four MU hashes, persistent order/dispatch/stock and
+recovered application-password access. Recorded8.422seconds is the entire
+recreation/verification interval, NOT container interruption. Sampled HTTP
+first-to-last bad response was1.114seconds, subject to half-second probe spacing
+and request duration; it is not exact downtime. The raw timing label and explicit
+clarification are both preserved. These checks do not prove a repository-only
+full WordPress installation: fixture static core/plugin/theme bytes came from
+the exact recovered runtime. The adapter replaces n8n and performs no inventory
+assignment, payment, provider or ERP operation. HTTP fulfillment is not a browser
+fulfillment proof. Actual delivery/carrier checkout rates and private configuration
+comparison remain separate gates; no production activation follows.
+
+Private evidence: test3-woo-browser-e2e/{http-permission-result.json,
+http-fulfillment-result.json,recreation-result.json,recreation-timing-clarification.json}
+and e2e/fresh-mp131-1796080625289/open-wordpress-* beneath the existing evidence
+root. Keep credentials, cookies, traces and raw application data private.

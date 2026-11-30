@@ -239,3 +239,53 @@ Keep the marked synthetic product and private session/trace evidence for review.
 C image preparation remains active (seven loaded-image receipts last observed),
 with separate full-restore controller waiting for successful receipt. B not started.
 Do not restart a phase or reboot based on these elapsed-time observations alone.
+
+## Latest continuation: cross-app proof and separately clean B preparation
+
+This section supersedes earlier pending cross-app and B-preparation statements;
+it does not replace retained failed observations or claim C/B restore completion.
+
+MushroomProcess131 at11cc899735735707c2be4caad1a918e48551dfd5 is ready for review,
+unmerged. Exact generated artifact SHA256
+53036e3bbe61ddbb3c93f00d30427ef75ec87630f108996933d324815c36493d and full tree
+5cb8e6531dd9630a3602eca2e5d4a274e50117b8 match the reviewed local generation.
+A new private16page/469action clone passed three independent browser contexts,
+six checks each; the third followed WordPress recreation. Actual Appsmith Open
+Order reaches an authenticated synthetic WordPress edit page. A restricted REST
+adapter replaces n8n and exposes exactly one marked fixture; PostgreSQL remains
+unconfigured. No full commerce-ledger/ERP/browser-suite claim. Current-head
+workflow46533589005 action_required remains a platform gate; prior source lint
+and regeneration passed. RootedOps167 description now reflects this evidence.
+
+The new empty WordPress fixture passed three HTTP role checks, nine actual HTTP
+fulfillment/replay/stock checks and seven recreation checks. It shares no restored
+private database or credentials. Exact runtime images and four repository MU
+mounts are preserved; mail and outbound HTTP are denied. One completed order,
+two dispatch receipts/two units and stock18 persist. Earlier incorrect400 test
+expectation is preserved; canonical changed/excess responses are409. The fenced
+continuation verified existing partial state before final operations; do not
+replay these writes. The8.422second recorded interval is whole acceptance, not
+container interruption; sampled HTTP first-to-last bad is1.114seconds, not exact
+downtime. See merge-readiness report for remaining browser/provider/config gates.
+
+Latest C inspection: image controller3382714 and data continuation3423399 active;
+nineteen loaded-image receipts,33.31GiB free. Existing guest image preparation1190
+remains owned by its controller. Do not reap/relaunch it. No successful image or
+data restoration receipt yet. Data continuation waits for image preparation.
+
+B directory /home/rootedops/test3-clean-guests/candidate-b now contains a fresh
+128GiB sparse overlay backed ONLY by the frozen pre-recovery clean bootstrap,
+fresh firmware/NoCloud seed, prepare/restore scripts and compiled launch/controller.
+VM NOT started. Frozen bootstrap SHA256
+af84251549ec886072c8b7bfd00182d0ad37826c6b46fa46fbdb6114f6d2d69f.
+Launcher requires successful C data AND application receipts, C VM/controllers
+stopped, exact unchanged bootstrap/B checksum manifest, new B container,
+network none and exact read-only source/assets/base mounts. QGA helper supports
+guest='candidate-b'. Preserve A/C disks and all original inputs.
+
+Next executable action: inspect existing C progress/receipts, then actual C
+application/key/Auth/MailFlow/both-WordPress acceptance. Only after that receipt
+and graceful C shutdown may B controller run. Controlled host reboot remains
+prohibited while controllers are active. Continue independent private comparison,
+identity and remaining workflow gates without changing production. No new paid
+infrastructure, merges, original-input deletion or sandbox SSH investigation.
