@@ -13,7 +13,7 @@ the entire rehearsal has passed.
 | Development clean-guest integration | 879958b081f16943be0f902613f2b223fd632780 | work/test3-clean-guest, no production publication |
 | Integration full Git tree | b92b011a3088920690265780dc230483a831fca0 | Matches reviewed local tree exactly |
 | SignatureGate practitioner/capacity, PR53 | 4acc451d7a147367ca0fb7678c380c717edb8771 | Two successful practitioner runs |
-| SignatureGate staged import name, PR52 | 105490230b2365a3135294ea5b5a6fd92158a362 | Source fix tested; revised artifact publication pending |
+| SignatureGate named export, PR52 | 77a56e42041c801907361bc9862f27b6cfeb594c | Source fix and pinned regeneration pass; fresh runtime proof pending |
 
 PR171 contains all PR162 commits (verified ahead five, behind zero at the earlier
 373fd392 checkpoint). PR162 was closed WITHOUT merge, its branch preserved.
@@ -118,9 +118,13 @@ explicit contributor/member links corrected it without weakening the integrity t
 The exact earlier PR52 export bf4cf98a imported into a separate private test app.
 Native synthetic connection/binding and seventeen listed pages passed; original clone
 retained. Its missing Git-serialized name imported as literal null, then the test clone
-was renamed. The staged-name source fix, regression and regeneration passed locally,
-but environment loss interrupted revised JSON/provenance publication. PR52 documents
-the artifact gap and leaves runtimeVerified false. Fresh browser proof is pending.
+was renamed. The staged-name source fix and regression passed locally. After environment loss,
+the existing development-only pinned regeneration workflow passed and atomically
+published revised JSON/provenance at 77a56e42041c801907361bc9862f27b6cfeb594c.
+Named export SHA256 is 6ef048c17d87fd49a24d96636abc9468fcaa2d8c1fe8e794202efce17133b399.
+Export contracts and protected collector SQL CI pass; the historical v1.2.0 manifest
+checksum guard still fails and remains enforced. PR52 runtimeVerified stays false:
+fresh import/browser proof of the revised artifact is pending.
 
 Do not close SignatureGate27 or proceed with MushroomProcess browser implementation
 yet. Remaining proof includes administrative boundaries, individual audit actor,
