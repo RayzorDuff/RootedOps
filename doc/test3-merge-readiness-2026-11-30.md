@@ -9,15 +9,15 @@ An implementation can be reviewable while its operational acceptance remains ope
 | PR | Exact reviewed head | Implementation / CI | Native acceptance and remaining gate | Predecessors / review disposition |
 | --- | --- | --- | --- | --- |
 | 168 | 36ca32b83322a485926c213a1f3223990685c055 | Recovery prerequisites implemented; Commerce integration, foundation and Fresh host CI pass | Existing restore, optional Authentik/MailFlow, keys, image and data audits pass; new independent C/B execution still pending | First recovery predecessor; draft pending clean-guest proof |
-| 169 | b217002d233458b09104948511968a74690639da | Private relay and HTTP preflight implemented; foundation/Fresh host CI pass | Loopback reachability and container recreation pass; systemd installation/persistence and controlled reboot remain | Stacked on 168 branch but does not contain its latest head; reconcile before final standalone review; draft |
+| 169 | 578da3d72574f35d68091f4a272ebf8627d3a9be | Private relay and HTTP preflight implemented; foundation/Fresh host CI pass | Loopback/recreation, four enabled systemd units/restarts, seven isolation checks, four post-restart application checks and five browser scope checks pass; controlled reboot remains | Contains latest 168 by explicit merge ancestry; draft pending controlled reboot |
 | 172 | 997923ceee3207fc60d1acc0fcabd61f18bd91bf | Cron correction complete; Fresh host CI passes | Eight recreation checks and twelve-request targeted repeat pass; prior failed no-mutation preflight retained | Contains current 168; READY for operator review, merge only after 168 |
 | 167 | ae6ce388e3d58e948991090f2e63dadd0da9c79e | WordPress runtime/parity/MU deployment implemented; WordPress, foundation and Fresh host CI pass | Native image/plugin/routes/WP-CLI/fulfillment/replay/rollback pass; actual cross-app/browser pickup/delivery/shipping, complete private comparison and repository-only recreation remain | Already open for review; operational completion still pending; coordinate 168/172 and 169 where private routing is required |
 | 171 | 6315a542203690336f5d895d7f42708c51992739 | Grouped producer and offline exact image cache implemented; foundation/Fresh host CI pass | Accepted grouped/global/failure/timing/SQL classification and cron repeat preserved; independent C/B application restoration remains the principal gate | Single successor to closed, unmerged 162; keep draft until independent acceptance; do not enable production grouped mode |
 
 The development integration branch `work/test3-clean-guest` at
-cec50179ab37300639f5d5eee7904e1cd96cf189 reconciles all five implementation heads,
+9583d03f1c1139d214f11de505afc8768f329183 reconciles all five implementation heads,
 the latest checkpoint and upstream main 0010d40eb99f82b0bf6da71fa3587540ee6d10ea.
-Its full tree b40371014c765df92a8b65f272cbea9a4ff3506a matches the reviewed local tree.
+Its full tree 51282a02b0086877105fd5b03546e61c2c17ee38 matches the reviewed local tree.
 The final integration update changes documentation and MailFlow development tooling;
 it does not alter the recovery source pinned inside the active guest at 879958b.
 The earlier combined recovery tree passed 98 focused tests. Preserve these tests and
@@ -79,7 +79,7 @@ its platform requirement. Broader identity integration is a separate workstream.
    controllers are active.
 2. Review recovery 168, then test cron 172. Reconcile latest 168 into the private
    routing review and demonstrate service startup/recreation/reboot persistence.
-   Complete WordPress 167 browser/private configuration gates independently of
+   Complete remaining WordPress 167 cross-app/fulfillment/private configuration gates independently of
    unfinished broader identity architecture.
 3. Review grouped-backup 171 as the sole producer successor, retaining global as
    the default. Complete deployment review of group ordering, exact prior-running
@@ -101,3 +101,28 @@ its platform requirement. Broader identity integration is a separate workstream.
 
 No production permission, credential, provider, webhook, email, payment or postage
 activation follows from isolated acceptance. PR merges remain an operator action.
+
+## Later native evidence: persistence and WordPress cart
+
+The routing predecessor merge 578da3d7 passed current-head foundation and Fresh host
+CI. Four systemd units are enabled/active and survived deliberate service restarts:
+rootedops-test3-sg-appsmith, sg-postgres, authentik and wordpress (all .service).
+Exact reviewed relay source is root-owned under /usr/local/lib/rootedops-test3,
+SHA256 133164acd8761009324f4a988e12840343f75b406e1182784c8d316e2babaee4.
+Seven installation/isolation assertions passed, with exact original container set
+and loopback-only listeners. Appsmith/WP/Auth HTTP200 plus dedicated DB marker passed;
+post-restart fresh browser location/agreement scope repeated all five checks.
+Do not mistake service restarts or a Work surface restart for a host reboot.
+
+WordPress now has limited real browser cart acceptance: a separately marked synthetic
+product, checkout HTTP200, expected 1.23 total/free pickup, Ship exposing address
+controls, synthetic address persisted in the server cart, and switching back restores
+pickup. Order count and synthetic stock remain unchanged. External Clover SDK and
+all order-placement/provider requests were blocked. Only pickup returned for the
+artificial address: delivery and carrier rate scenarios are explicitly NOT passed.
+Earlier empty-cart redirect interception failure is retained; native empty checkout
+correctly redirects to cart. Private receipt test3-wp-checkout-inspection-1796079151295.
+
+Candidate C is still loading the verified image cache under software emulation;
+last inspected progress seven loaded-image receipts, 43.82 GiB free. Its full restore
+has not started. B has not started. No host reboot while either controller is active.
