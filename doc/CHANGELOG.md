@@ -6,6 +6,19 @@
 - Resolve logical database containers from the immutable service inventory, retain generated scheduling credentials and record capture mode plus per-container pause/restart timing.
 - Restrict test captures to a dedicated local non-pruning destination and add test-only failure injection. Production remains on the existing opt-in grouped behavior; independent restore acceptance remains required. Phase patch only, no tag.
 
+## [1.5.39] - 2026-11-28
+
+- Add an optional loopback-only relay for marked test services on internal Docker networks, resolving current container identities per connection and rejecting public/shared live networks.
+- Probe all private HTTP upstreams before vhost publication, with explicit loopback relay overrides. Add stream, half-close, recreation-resolution and rejection tests plus a test-only systemd example.
+- Native recreation/reboot acceptance remains separate. Phase patch only; no tag or production deployment.
+
+## [1.5.38] - 2026-11-28
+
+- Add guarded, recoverable regeneration of uninitialized test configuration and operator-owned pinned Rallly bootstrap checkout.
+- Generate new test URLs under dankmushrooms.net while retaining historical ERP/site and production identifiers. Keep every declared test network internal, including optional identity and mail networks.
+- Restore Authentik and MailFlow logical databases with their original recovery keys and database-only startup. Add retry, isolation, missing-key and failed-SQL regression coverage.
+- Clean-host application/security acceptance remains pending. Phase patch only; no tag.
+
 ## [1.5.37] - 2026-11-27
 
 - Add a same-host stock-only publisher and activation procedure for the reviewed 24-product MP/Woo cohort, preserving Woo native deductions while new orders await manual ERP review.

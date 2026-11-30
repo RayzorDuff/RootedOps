@@ -1,0 +1,18 @@
+[Unit]
+Description=RootedOps isolated test Appsmith private upstream
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/bin/python3 /home/rootedops/RootedOps/scripts/private_upstream.py /home/rootedops/RootedOps/.test-deployment/core.yml --service appsmith --target-port 80 --listen-port 18081
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target

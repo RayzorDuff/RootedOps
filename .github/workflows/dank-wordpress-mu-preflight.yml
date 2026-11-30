@@ -6,6 +6,7 @@ on:
       - 'docker/docker-compose.dank-wordpress.yml'
       - 'wordpress/dank-mu-plugins/**'
       - '.github/workflows/dank-wordpress-mu-preflight.yml'
+      - 'tests/php/dank-shipping-default.php'
   workflow_dispatch:
 permissions:
   contents: read
@@ -20,7 +21,7 @@ jobs:
           set -euo pipefail
           script=scripts/dank-wordpress-mu-preflight.sh
           bash -n "$script"
-          plugins=(rootedops-customer-webhook.php rootedops-fulfillment.php rootedops-ecwid-history.php)
+          plugins=(rootedops-customer-webhook.php rootedops-fulfillment.php rootedops-ecwid-history.php rootedops-shipping-default.php)
           mounts=()
           for name in "${plugins[@]}"; do
             file="$PWD/wordpress/dank-mu-plugins/$name"
@@ -38,6 +39,7 @@ jobs:
           bash "$script" --prepare
           bash "$script" --check mu-preflight
           docker exec mu-preflight sh -c "$health"
+          docker run --rm --entrypoint php -v "$PWD:/workspace:ro" "$image" /workspace/tests/php/dank-shipping-default.php
           file=wordpress/dank-mu-plugins/rootedops-ecwid-history.php
           cp "$file" "$file.new"
           printf '\n// synthetic replacement\n' >> "$file.new"

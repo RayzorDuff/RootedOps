@@ -9,6 +9,22 @@ sys.path.insert(0,str(ROOT/'scripts'))
 import host_recovery as recovery
 
 class HostRecoveryTests(unittest.TestCase):
+ def test_generated_wordpress_disables_cron_and_preserves_source_configuration(self):
+    import yaml,copy
+    for filename,name in [('docker-compose.wordpress.yml','rootedpsyche-wordpress'),
+                          ('docker-compose.dank-wordpress.yml','dank-wordpress')]:
+        source=ROOT/'docker'/filename
+        original=yaml.safe_load(source.read_text());before=copy.deepcopy(original)
+        generated=recovery.transform(original,source.parent,'isolated-fixture')
+        old=original['services'][name]['environment']['WORDPRESS_CONFIG_EXTRA']
+        new=generated['services'][name]['environment']['WORDPRESS_CONFIG_EXTRA']
+        self.assertEqual(new,"define('DISABLE_WP_CRON', true);\n"+old)
+        self.assertEqual(original,before)
+        recovery.disable_test_wordpress_cron(generated['services'][name])
+        self.assertEqual(generated['services'][name]['environment']['WORDPRESS_CONFIG_EXTRA'],new)
+    with self.assertRaises(ValueError):
+        recovery.disable_test_wordpress_cron({'environment':[]})
+
  def test_all_required_compose_variables_have_example_definitions(self):
     import re
     required=set(re.findall(r'\$\{([A-Z][A-Z0-9_]*)\}',(ROOT/'docker/docker-compose.yml').read_text()))
@@ -27,7 +43,7 @@ class HostRecoveryTests(unittest.TestCase):
         self.assertEqual(env[key],'https://'+hosts['n8n']+'/')
     for key in ('MP_APP_LOTS_URL','MP_APP_PRODUCTS_URL'):
         self.assertTrue(env[key].startswith('https://'+hosts['appsmith']+'/app/'))
-    self.assertEqual(env['MINECRAFT_BEDWARS_HOST'],'minecraft-test2.danks.store')
+    self.assertEqual(env['MINECRAFT_BEDWARS_HOST'],'minecraft-test2.dankmushrooms.net')
     self.assertEqual(env['DOCUMENSO_PRIVATE_URL'],'http://documenso:3000')
     self.assertEqual(env['NOCODB_PRIVATE_URL'],'http://nocodb:8080')
     self.assertEqual(env['LISTMONK_PRIVATE_URL'],'http://listmonk:9000/api')
@@ -81,15 +97,16 @@ class HostRecoveryTests(unittest.TestCase):
     default=recovery.hosts_for_suffix('-test')
     second=recovery.hosts_for_suffix('-test2')
     production=recovery.hosts_for_suffix('')
-    self.assertEqual(default['erpnext'],'erp-test.danks.store')
-    self.assertEqual(second['erpnext'],'erp-test2.danks.store')
+    self.assertEqual(default['erpnext'],'erp-test.dankmushrooms.net')
+    self.assertEqual(second['erpnext'],'erp-test2.dankmushrooms.net')
     self.assertEqual(second['tymeslot'],'schedule-test2.rootedpsyche.org')
-    self.assertEqual(production['erpnext'],'erp.danks.store')
+    self.assertEqual(production['erpnext'],'erp.dankmushrooms.net')
     self.assertEqual(production['rootedpsyche-wordpress'],'www.rootedpsyche.org')
     for suffix in ('test2','-bad_name','-','-Test'):
         with self.assertRaises(ValueError): recovery.hosts_for_suffix(suffix)
     with tempfile.TemporaryDirectory() as d:
-        path=Path(d);(path/'receipt.json').write_text('{"hostname_suffix":"-test2"}')
+        import json
+        path=Path(d);(path/'receipt.json').write_text(json.dumps({'hostname_suffix':'-test2','hosts':second}))
         self.assertEqual(recovery.deployment_hosts(path),second)
  def test_private_write_refuses_overwrite(self):
     with tempfile.TemporaryDirectory() as directory:
@@ -240,7 +257,7 @@ class FullRestoreGuards(unittest.TestCase):
         selected.run(None)
         self.assertEqual({c.args[3] for c in selected.volume.call_args_list},{'n8n_data.tgz','appsmith_stacks.tgz'})
         self.assertEqual([c.args[1] for c in selected.sql.call_args_list],['mushroomprocess-bridge-postgres.sql.gz'])
-        self.assertEqual([c.args for c in selected.dc.call_args_list],[('core','up','-d','mushroomprocess-bridge-postgres')])
+        self.assertEqual([c.args for c in selected.dc.call_args_list],[('core','up','-d','--no-deps','mushroomprocess-bridge-postgres')])
         values=full_restore.read_env(env/'.env')
         self.assertEqual(values['MP_BRIDGE_DB_PASSWORD'],'generated-test-password')
         self.assertEqual(values['CLOVER_ACCESS_TOKEN'],'')
