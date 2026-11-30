@@ -180,5 +180,80 @@ The independent synthetic Appsmith administrator session now reaches the real
 private application listing in Chromium (SignatureGate E2E visible). Datasource
 and reviewer provisioning, operational navigation and durable cash assertions
 remain pending; this listing check is not the SignatureGate browser proof.
+
+Authentik server was then started alone after verifying all configured core
+networks are internal. Native model reads pass: 11 users, 5 groups, 2 applications,
+2 OAuth providers, 2 certificates and 16 flows. Both original private signing
+keys parse and their public keys match their respective recovered certificates
+using cryptography; no key bytes/hashes were printed. Private logs:
+`~/test3-auth-models-20261129.log`, `~/test3-auth-keys-20261129.log`.
+The guarded private-upstream check also reaches server port 9000 and the
+test-only `rootedops-test3-authentik-relay` transient unit provides loopback
+19088. No issuer/provider/callback/production identity has been changed.
+Independent local administrator browser/MFA, board authorization and revocation
+remain separate pending gates. `authentik_test_admin.py` prepares/checks only a
+marked synthetic local admin fixture after exact live project/service/network/
+port checks, retaining exclusive private credentials and refusing existing
+identity/password drift. It does not reset restored users' passwords.
+
+### Subsequent native acceptance and approved synthetic provisioning
+
+The independent synthetic local administrator now passes a fresh real Chromium
+login and authenticated current-user/superuser check at the admin interface.
+The harness must wait for `ak-stage-password` before selecting the password
+input and its Continue button; the identification stage has a separate autofill
+field that caused the initial form-validation failures. No authentication/MFA
+policy was disabled. Browser session evidence is private on Test3 and must never
+be committed. The local fixture affects only the isolated clone.
+
+Native relay changed-IP/fail-closed acceptance passes with a private fixture
+correction: cached Alpine lacks an httpd executable, so the corrected fixture
+uses only the verified WordPress image's PHP CLI static server, without loading
+WordPress or a database. A blocker forces the replacement probe to get a new IP;
+the relay follows it, refuses an unmarked config and resumes after marker repair.
+The fixture ends stopped and its empty IP blocker is removed. No restored
+service was recreated for this test. Private proof source/evidence:
+`~/test3-relay-native-private.py`, `~/test3-relay-native-20261129b/result.json`,
+and `~/test3-relay-native-20261129b.{log,status}` (status 0).
+
+Host integration commit `9330102` resolved the development merge's CI conflict
+by retaining WordPress, private-upstream, recovery-acceptance and managed-bind
+test invocations. There was no PR merge into main. The corrected native fixture source uses the cached PHP CLI image. Publication
+was initially blocked by automatic approval review; the operator explicitly
+authorized non-sensitive fixes, acceptance scripts, documentation and issue/PR
+updates to the four named project repositories on November 29.
+
+Appsmith provisioning command was separately rejected before execution by
+automatic approval review pending explicit authorization to bind the private
+SignatureGate E2E app to its dedicated `signaturegate_e2e` database and grant
+`reviewer@example.com` App Viewer access in Synthetic's apps. Source is prepared
+on SignatureGate PR #51 at `1028fd86cd5b4b2870479ba15ec678831a9dc03a`; this is
+provisioning code, not a passing browser proof. The operator subsequently explicitly authorized this exact binding and grant.
+The native setup now exits 0: private app identity, dedicated database marker,
+native datasource connection/configuration and reviewer grant all pass.
+The initial unsupported GET application route returned 405 before mutation;
+PR #51 now uses the official v2.4.2 `/applications/home` listing and retains
+exact app/workspace/private checks. Browser lifecycle acceptance remains pending.
+
+Independent private host checks also continued.
+ERP Redis/cache/backend/websocket/frontend and NocoDB were started; ERP scheduler
+and both queue workers remain stopped. NocoDB private HTTP health returns 200.
+ERP backend and frontend return 500; application recovery remains unresolved
+because the recovered image cannot import `rootedops_commerce`; Frappe, ERPNext,
+HRMS and rootedops_payroll imports pass. This application/image registration
+problem is separate from the reconciled database counts. Evidence: `~/test3-web-readiness-20261129.json`
+and `~/test3-erp-startup-20261129.log`. No production calls or migrations ran.
+
+MailFlow native stored-credential recovery passes using a one-off backend-image
+Node process that imports only the native encryption utility and PostgreSQL
+driver, never index.js, workers, migrations, SMTP, OAuth refresh or IMAP.
+All six nonempty encrypted values authenticate/decrypt under the recovered key;
+zero failures and zero plaintext legacy values. An in-memory altered ciphertext
+is rejected. The SQL transaction is read-only, no mailbox content is selected,
+and no provider is contacted. Private source/evidence:
+`~/test3-mailflow-probe-20261129.mjs`, `~/test3-mailflow-probe-20261129.{log,status}`
+(status 0). `scripts/mailflow_recovery_probe.mjs` is included for reproducible
+operator-run acceptance. MailFlow HTTP authentication/full application recovery remains
+separate; provider enrollment remains operator-authorized work.
 Original source archives/checksums remain untouched. New endpoint policy remains
 dankmushrooms.net/rootedpsyche.org; the source site argument preserves history.
