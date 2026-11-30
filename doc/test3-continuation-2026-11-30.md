@@ -187,3 +187,29 @@ restore, then representative isolated apps and B. Continue independent WordPress
 identity, routing and FUSE checks as prerequisites permit. Controlled reboot remains
 pending controller completion and a preserved recovery plan. Do not publish raw
 responses, logs, credentials, backup contents or browser traces.
+
+## Fresh scoped artifact acceptance update
+
+PR52 artifact e3c56533f0416ba99b50603b006960d8caf2a81c, SHA256
+ ee26d58474d845ea295d71379fd4923da45fb8ae80160fc53825d86ef7e41370,
+was imported and privately published as a third preserved synthetic clone. All 17
+pages, 250 native queries plus 225 JS actions, and 235 exact synthetic PG bindings
+passed. Capacity/practitioner each passed twice; administrative eight checks,
+location/agreement five checks and individual audit actor three checks passed.
+Two new fixed scoped audit notes preserve the earlier named proof and prevent replay.
+
+At afdd36126d07eceae9a07921bc5e734fb06e6166, the explicit read-only failure reporter
+passed seven checks: intended single assertion failure, screenshot, trace, HTML/JSON,
+unchanged donation/audit counts and owner-only files. First reporter mode failure
+remains preserved; copied assets now receive explicit owner-only modes inside their
+already private outer directory. Earlier original clean reset/browser runs each
+passed two tests, zero unexpected/flaky. A native database.test invocation WITHOUT
+reset opt-in correctly refused before mutation; do not enable reset on the preserved
+proof database merely to repeat a check.
+
+SignatureGate 51/52/53 and Appsmith 22/23 are now ready for review, all unmerged.
+Functional browser proof satisfies the representative issue27 acceptance gate;
+issue remains open for consolidated review closeout. Bot-generated export head
+has a separate CI run46526172952 action_required, zero jobs; this platform gate is
+not bypassed or reported as passing. Prior regeneration/preparation at8aed881e pass.
+See test3-merge-readiness-2026-11-30.md for dependencies/adoption/rollback.
