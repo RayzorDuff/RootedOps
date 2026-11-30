@@ -289,3 +289,13 @@ and graceful C shutdown may B controller run. Controlled host reboot remains
 prohibited while controllers are active. Continue independent private comparison,
 identity and remaining workflow gates without changing production. No new paid
 infrastructure, merges, original-input deletion or sandbox SSH investigation.
+
+Read-only WordPress follow-up: generated configuration verifier exits0. Preserved
+shipping815bytes versus tracked812bytes has exact PHP tokens after excluding only
+whitespace/comments; history and fulfillment volume files are byte-identical.
+Archived customer-webhook and fulfillment bind payloads match tracked bytes.
+Customer webhook has no underlying volume copy because it is separately bound.
+Private receipt test3-wp-private-source-comparison.json records this without
+modifying originals. Historical private runtime override comparison remains open;
+archived main Compose has no WordPress service. Latest independent C inspection
+still reports image-load stage/nineteen loaded receipts/32.15GiB free. No restart.

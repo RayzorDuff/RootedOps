@@ -180,3 +180,18 @@ Private evidence: test3-woo-browser-e2e/{http-permission-result.json,
 http-fulfillment-result.json,recreation-result.json,recreation-timing-clarification.json}
 and e2e/fresh-mp131-1796080625289/open-wordpress-* beneath the existing evidence
 root. Keep credentials, cookies, traces and raw application data private.
+
+The later read-only original-store verifier again exited0 against generated
+Test3 configuration: exact image/health/environment, effective constants, URLs,
+routes and all four mounted MU hashes/readability passed. Preserved underlying
+volume copies of history and fulfillment are byte-identical to the checkout.
+Shipping is815bytes versus tracked812bytes; PHP token_get_all comparison excluding
+only whitespace/comments is exactly equal. This resolves the documented shipping
+source discrepancy without changing preserved bytes. The customer webhook is
+absent from the underlying HTML volume, as expected for its separate bind; its
+original archived bind payload and fulfillment's archived bind are byte-identical
+to tracked source. Private receipt test3-wp-private-source-comparison.json retains
+all hashes and distinctions. Archived meta/docker-compose.yml contains no
+WordPress service, and the historical private runtime override is not present
+among current WordPress Compose files: complete historical override review remains
+unproven, rather than inferred from the successful generated-runtime verifier.
