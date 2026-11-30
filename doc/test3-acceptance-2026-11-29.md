@@ -69,7 +69,77 @@ an empty cold-record list emitted a blank line, which Bash treated as an empty
 container name. The producer now emits no rows for an empty group and both grouped
 and global stop loops reject blank names. The producer regression includes entire
 stopped groups and asserts no empty-name Docker calls or stopped-service starts.
-No successful Candidate C capture or downtime comparison is claimed yet.
+The subsequent run at native revision 5ddf95d87a7f3dd6629bded5652c701cf564c7cd
+succeeded: 37 services, 22 image identities, all six snapshot groups, validated
+inventory/image archive, and 72 matching local destination files with zero
+differences. The external monitor completed and preserved the exact running set.
+Candidate C capture is retained privately at test3-grouped-grouped/20261130-113111;
+independent restoration remains pending. Global comparison also passed at
+test3-global/20261130-114030: 72 matching local files, zero differences, exact
+running set preserved. The deliberate operations-group failure at 114855 exited
+42 as intended, restarted only prior writers, preserved the exact running set
+and published no failed destination. External controller receipts confirm both
+phases. Failed staging cleanup and original-input preservation remained in effect.
+
+Grouped container interruption spanned 216.504 seconds for seven operations
+containers and 5.509 seconds for Authentik. Separate sampled HTTP outage spans
+were approximately 195.714 seconds for Dank WordPress, 236.795 for NocoDB and
+14.173 for Authentik. These are first-to-last bad sample spans, not exact outage
+durations; sampling adds approximately three seconds plus probe time. One initial
+WordPress probe timed out; its first subsequent 200 established the baseline
+before pauses. ERP returned to its intentional maintenance 503; this proves the
+maintenance guard, not user-facing readiness. All 1,043 PostgreSQL readiness
+observations succeeded. Other application writers were intentionally stopped,
+so this is not a production-scale availability claim.
+
+| Measurement | Grouped seconds | Global seconds |
+| --- | ---: | ---: |
+| Operations container interruption, seven containers | 216.504 | 298.369 |
+| Authentik container interruption | 5.509 | 274.325 |
+| Dank WordPress sampled HTTP outage span | 195.714 | 273.894 |
+| NocoDB sampled HTTP outage span | 236.795 | 318.217 |
+| Authentik sampled HTTP outage span | 14.173 | 286.587 |
+
+All 1,008 global PostgreSQL readiness observations succeeded, as did the 1,043
+grouped observations. Global HTTP baselines were established before interruption
+and final responses returned to 200 (ERP to intentional maintenance 503). These
+timings support the isolated rehearsal, not production adoption. SQL row-multiset
+comparison is prepared with four parser/source-identity regression tests; native
+comparison, volume-level consistency and independent recovery remain separate.
+
+The second attempt's independent monitor exited on a race with a disappearing
+temporary archive container; its samples are incomplete. A separate postfailure
+state check verified the original running set. The monitor now selects stable
+Compose containers only; the successful third run completed 149 samples.
+
+### Additional donor-capacity and WordPress CLI acceptance — passed
+
+SignatureGate draft #53 at 9cf15a5b7e1d86cfa9942896e0a2cff08afeace3 passed two
+sequential fresh Chromium contexts, six checks each. The real private app and exact
+dedicated datasource were verified. Three artificial reserved identities establish
+contributor-only, participant-only and dual-capacity shapes; each appears once in
+the actual selector, without a duplicate participant entry for the dual-capacity
+person. Donation/audit counts remain unchanged. No cash submit, reset or access
+grant occurred; marked synthetic fixtures remain for review. Earlier private
+outer-widget click failures are retained; clicking the reviewed visible selector
+text resolved those subsequent repeat runs. This is additional probe acceptance,
+separate from repeated clean-reset-suite or practitioner/location acceptance.
+
+Six native WP-CLI checks also passed against the recovered Dank container as
+www-data: CLI/WordPress version, installed core, Test3 home/siteurl, and the four
+must-use plugins. Official pinned WP-CLI 2.12.0 was checked against the release
+SHA-512 and copied only into container /tmp for testing. This verifies temporary
+CLI compatibility, not inclusion in the source image. No plugin update, migration,
+configuration write or provider operation was run. Private receipt is
+test3-wpcli-20261130-113855/result.json.
+
+The additional synthetic practitioner account was created and authenticated
+through the native self-hosted signup flow, then granted only the existing
+synthetic workspace App Viewer role. The form showed no agreement acceptance.
+An initial unsubmitted fixture password exceeded the form's accepted size;
+the fixture was corrected before successful creation, without resetting an
+existing account. Credentials/state remain private. This is setup only;
+practitioner browser/location/negative-mutation acceptance remains open.
 
 ### Disposable FUSE lifecycle — passed
 
@@ -101,15 +171,15 @@ traces, session state, credentials and raw API responses remain private on Test3
 
 | Gate | Status and next prerequisite |
 | --- | --- |
-| New grouped/global Test3 capture | Published draft #171; image plan passed; first grouped run safely failed on stale stopped-container binds; monitored retry underway; global/injected-failure gates pending |
+| New grouped/global Test3 capture | Draft #171; grouped and global captures each passed with 72 matching files; deliberate failure42/recovery and state preservation passed |
 | Candidate B provenance | Recorded staged grouped run at 75291a1, six groups, 70 matching remote files/zero differences at 2026-11-28 05:26:04 UTC; manifest itself has no mode field |
 | Candidate B independent recovery | Pending additional clean target; current restorer refuses any host with existing containers; preserve guard and Candidate A |
-| Candidate C | Not created; requires successful new grouped capture and independent clean-target restore |
-| Downtime comparison | Private native availability samples retained from failed run; equivalent successful grouped/global comparison remains pending |
-| SignatureGate #27 | Two clean-reset cash/login/audit journeys plus new reviewer-negative proof pass; practitioner/capacity/location matrix and failure-artifact review remain |
+| Candidate C | New grouped capture retained privately; independent clean-target restore remains pending |
+| Downtime comparison | Equivalent source/state grouped/global interruption and HTTP/SQL evidence recorded; captured-data consistency and independent restore remain |
+| SignatureGate #27 | Two clean-reset journeys, reviewer-negative proof and two additional capacity-probe runs pass; practitioner/location matrix and broader failure-artifact review remain |
 | Generated export | Pinned candidate generated twice identically; source preservation passes; fresh import/runtime proof pending |
 | MushroomProcess #109 | Broader browser expansion remains gated; no substitute UI or production reset |
-| WordPress #166 / PR #167 | Restore, hashes, runtime, routes and native synthetic shipping/dispatch safeguards pass; Appsmith order-link/browser integration and WP-CLI runtime remain |
+| WordPress #166 / PR #167 | Restore, hashes, routes, shipping/dispatch safeguards and native temporary WP-CLI compatibility pass; Appsmith order-link/browser integration and recreation persistence remain |
 | Authentik #139/#150/#151/#149 | Keys/models and independent local administrator passed; cross-app issuer/client/role/session/document/API/WebSocket lifecycle remains |
 | Remaining app health | NocoDB health and MailFlow decrypt proof retained; full authenticated workflows remain separate, with workers/providers suppressed |
 | Mount #148 | Disposable lifecycle passes; actual Drive identity/consumer startup and protected documents remain |

@@ -54,6 +54,16 @@ Timing spans stop_begin to start_end and measures container interruption, not
 application readiness. Sample native HTTP health and SQL availability separately.
 Compare only equivalent sources and running states; report missing observations.
 
+For the two successful local captures, run `scripts/compare_test3_sql.py` with
+their directories and `--report` pointing to private evidence. It refuses differing
+source container/image/running identities and requires one marked grouped and one
+marked global format-2 capture. It compares unordered SHA-256 row multisets from
+PostgreSQL COPY and complete MariaDB INSERT tuples, including multiline quoted
+strings. Row contents are never printed. Changed table names/counts remain explicit
+in the private report and require classification. MariaDB tables without INSERT
+rows are outside this comparison; it does not validate schema equivalence, volume
+contents or independent restoration. Preserve those separate acceptance gates.
+
 `BACKUP_TEST_FAIL_GROUP=operations` injects a failure immediately after that
 isolated group is stopped, before SQL/file capture. The existing EXIT trap must
 resume only previously running containers and no successful copy/pruning may run.
