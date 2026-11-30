@@ -6,14 +6,19 @@ the entire rehearsal has passed.
 
 ## Published source and PR disposition
 
+Updated after execution recovery on November 30. The pinned guest source remains
+879958b; later integration documentation and MailFlow development tooling do not
+change its recovery implementation. PR172 is now ready for operator review, unmerged.
+
+
 | Work | Published revision | State |
 | --- | --- | --- |
 | Grouped backup and offline image cache, PR171 | 151e078d257a975c965e97c8c2f7f7a954f30f62 | Single active grouped-backup PR, targets main |
 | WordPress cron proof, PR172 | 997923ceee3207fc60d1acc0fcabd61f18bd91bf | Stacked on PR168 |
 | Development clean-guest integration | 879958b081f16943be0f902613f2b223fd632780 | work/test3-clean-guest, no production publication |
 | Integration full Git tree | b92b011a3088920690265780dc230483a831fca0 | Matches reviewed local tree exactly |
-| SignatureGate practitioner/capacity, PR53 | 4acc451d7a147367ca0fb7678c380c717edb8771 | Two successful practitioner runs |
-| SignatureGate named export, PR52 | 77a56e42041c801907361bc9862f27b6cfeb594c | Source fix and pinned regeneration pass; fresh runtime proof pending |
+| SignatureGate browser/query contracts, PR53 | 796cc27336ecdb8f62189e3d457626f843910f6d | Named artifact repeats, audit/admin passed; corrected release browser proof pending |
+| SignatureGate named export / CI, PR52 | 8aed881e25d7d5f7a17a29a79de9c73f9294a183 | Historical CI corrected; scoped artifact regeneration in progress |
 
 PR171 contains all PR162 commits (verified ahead five, behind zero at the earlier
 373fd392 checkpoint). PR162 was closed WITHOUT merge, its branch preserved.
@@ -88,9 +93,17 @@ host Docker socket. Candidate A's Docker daemon and data are not its restore tar
 
 Last observed native prerequisites PASSED: bootstrap marker, zero existing Docker
 containers, no default route, read-only recovery mount and read-only asset mount.
-The guest had reached verifying_private_runtime_cache. A 24-image private cache
-and reviewed RootedOps/Rallly source bundles are preserved. Actual image preparation,
-C restoration and functionality are NOT yet verified. A separately clean B target
+The original image-loading guest stopped with OOMKilled=true and exit 137. Its
+container state, controller log and serial evidence were preserved before recovery.
+After confirming the previous controller had exited, the same disk was restarted
+with a 10 GiB container memory limit. The guest still had zero application containers
+and no images, so only the fenced image-load stage was resumed after rechecking
+read-only shares and absent route. A 24-image private cache and pinned source bundles
+remain preserved. Image loading is active under software emulation; actual C
+restoration and functionality are NOT yet verified. A guarded follow-on controller
+waits for the successful image preparation receipt before invoking the unchanged
+full restorer and independent database/filesystem audit. It stops before mutation
+if the guest lacks 20 GiB free space. It does not start applications. A separately clean B target
 can use a distinct overlay of the frozen pre-recovery bootstrap disk.
 
 Private native paths:
@@ -107,57 +120,70 @@ networks. B/C actual recovery and original-input preservation remain open gates.
 
 ## SignatureGate: last verified results and remaining gates
 
-PR53 capacity at 9cf15a5 passed two fresh contexts, six assertions each. Practitioner
-at 4acc451d passed two fresh contexts, eleven assertions each: actual private app and
-dedicated datasource, backend assigned member/location scope, marked history fixtures,
-four forbidden mutations denied with rollback, fresh login, scoped selector/history,
-read-only history, unrelated direct-link denial with navigation and unchanged
-donations/audit/original 137-cent cash fixture. Earlier fixture failure rolled back;
-explicit contributor/member links corrected it without weakening the integrity trigger.
+The revised named PR52 artifact at 77a56e42041c801907361bc9862f27b6cfeb594c
+(SHA256 6ef048c17d87fd49a24d96636abc9468fcaa2d8c1fe8e794202efce17133b399)
+was imported into a separately preserved private synthetic clone. Its name, 17 pages,
+250 database/API actions plus 225 JS actions in 30 collections, and all 235 exact
+synthetic PostgreSQL bindings were verified. Original and earlier imported clones
+remain preserved. Capacity and practitioner browser probes each passed twice on
+this artifact at probe f0f94e3ccb7745d08302ef23425529091df872e3.
 
-The exact earlier PR52 export bf4cf98a imported into a separate private test app.
-Native synthetic connection/binding and seventeen listed pages passed; original clone
-retained. Its missing Git-serialized name imported as literal null, then the test clone
-was renamed. The staged-name source fix and regression passed locally. After environment loss,
-the existing development-only pinned regeneration workflow passed and atomically
-published revised JSON/provenance at 77a56e42041c801907361bc9862f27b6cfeb594c.
-Named export SHA256 is 6ef048c17d87fd49a24d96636abc9468fcaa2d8c1fe8e794202efce17133b399.
-Export contracts and protected collector SQL CI pass; the historical v1.2.0 manifest
-checksum guard still fails and remains enforced. PR52 runtimeVerified stays false:
-fresh import/browser proof of the revised artifact is pending.
+Two marked UI writes passed individual audit actor verification: reviewer anonymous
+141-cent and practitioner assigned-member 143-cent donations each generated exactly
+one successful audit with the individual email and person ID. Earlier 137-cent cash
+fixture remains unchanged. Do not replay these fixed-note probes. Administrative
+boundaries passed eight assertions at 875a39736e01a6557da0c4739d8367b2ab38c69b:
+the synthetic directory manager alone could enter the terminology editor, while
+reviewer/practitioner backend mutations and browser editor access were denied.
+Mutation checks rolled back and all earlier failed fixture/harness observations remain.
+
+Location acceptance exposed a real query defect: a null selected practitioner was
+serialized as literal "null", causing UUID conversion to fail. Agreement lookup also
+lacked explicit actor scope. Appsmith PR23, stacked on PR22, corrects three release
+queries and their metadata, normalizes only empty/null optional UUIDs, and enforces
+canonical application_member_access on agreement lookup. Canonical permissions,
+migrations and functions are unchanged. Source revision
+9892be1b1b5615dde94efe011ce570ed73509618 passed actual query SQL contracts against
+the dedicated synthetic database, including assigned/unrelated signed agreement
+fixtures, valid empty selections and rejection of other malformed UUIDs. Prior SQL
+errors are retained as failures, not counted as successful authorization denial.
+
+PR52 regeneration was triggered at 8aed881e25d7d5f7a17a29a79de9c73f9294a183 with
+this reviewed source pinned. A third separately named scoped import and repeated
+browser acceptance remain next; do not overwrite earlier clones.
+
+Historical schema CI is now legitimately green at
+fec9360b7ba5238e7cb10a51ba6a667f69f2fd09 (run 46519740148). The old workflow
+incorrectly applied a v1.2.0 historical manifest to current SQL after the legitimate
+November 11 forward migration. The new historical helper requires byte-identical
+manifest provenance and executes the unchanged current validator against the exact
+historical schema/migrations. Current-schema mismatch and tamper rejection tests
+remain enforced; no historical checksum, migration or proof flags were rewritten.
 
 Do not close SignatureGate27 or proceed with MushroomProcess browser implementation
 yet. Remaining proof includes administrative boundaries, individual audit actor,
 representative location/workflow browser acceptance and revised fresh export repeats.
 
-## Genuine blocker and next executable actions
+## Current execution and next actions
 
-The Work execution environment became unavailable and its console tools disappeared.
-No SSH investigation was attempted. The native background process can continue, but
-its outcome cannot be claimed from the last observed state. Restore the Work execution
-surface/console, then inspect native controller and guest stage before doing anything
-that could duplicate a phase. Continue C preparation/restore; then independent B.
+Execution and authenticated LISH access have recovered. The previous unavailable
+surface is no longer a blocker. Direct sandbox SSH was not investigated.
 
-When the console returns, this read-only status command is safe:
+Last inspected native processes: image resume controller PID 3382714 is active;
+independent C continuation PID 3423399 is waiting for its successful receipt.
+Inspect process identity and receipt before any restart. Private logs:
+- /home/rootedops/test3-resume-clean-c-controller.log
+- /home/rootedops/test3-independent-c-controller.log
+- /home/rootedops/test3-release-query-contract.log (actual SQL contract exit 0)
 
-~~~sh
-sudo python3 - <<'PY'
-from pathlib import Path
-import json
-root=Path('/home/rootedops/test3-clean-guests/candidate-c')
-p=Path('/home/rootedops/test3-prepare-clean-c-controller.log')
-print(p.read_text()[-1200:] if p.exists() else 'Controller log absent')
-for name in ('offline-launch.json','prepare-guest-pid.json','prepare-guest-result.json'):
- p=root/name
- if p.exists():
-  x=json.loads(p.read_text())
-  print(name,{k:v for k,v in x.items() if k in ('container_id','container_network','guest_nic','backup_read_only','assets_read_only','pid','exited','exitcode','signal')})
-PY
-~~~
+The original OOM observation is preserved under candidate-c/oom-interruption-*.
+Current image-load guest PID is 1190; do not compete with the controller reaping
+its result. Inspect separate guest-exec status only. Do not reboot the host while
+these controllers are active. B has not started and must use a distinct clean overlay.
 
-Then inspect private diagnostics locally if a phase failed; do not publish raw
-responses, logs, credentials, backup contents or browser traces. Revisit WordPress
-cross-app/browser acceptance, Authentik board revocation/document protection/Appsmith
-identity, real FUSE lifecycle, internal routing, remaining app behavior and controlled
-reboot after restoring execution access. Previous expensive accepted audits need not
-be repeated. Do not reboot while the guest controller is active.
+Next: verify regenerated export provenance, fresh scoped clone and browser positive/
+negative release queries; monitor C image preparation and automatic independent data
+restore, then representative isolated apps and B. Continue independent WordPress,
+identity, routing and FUSE checks as prerequisites permit. Controlled reboot remains
+pending controller completion and a preserved recovery plan. Do not publish raw
+responses, logs, credentials, backup contents or browser traces.
