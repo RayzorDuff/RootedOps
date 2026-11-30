@@ -213,3 +213,29 @@ issue remains open for consolidated review closeout. Bot-generated export head
 has a separate CI run46526172952 action_required, zero jobs; this platform gate is
 not bypassed or reported as passing. Prior regeneration/preparation at8aed881e pass.
 See test3-merge-readiness-2026-11-30.md for dependencies/adoption/rollback.
+
+## Current native persistence and WordPress update
+
+Private relay PR169 is now 578da3d72574f35d68091f4a272ebf8627d3a9be and explicitly
+contains latest PR168. Its current-head foundation and Fresh host CI pass. Integration
+9583d03f1c1139d214f11de505afc8768f329183 records that ancestry without changing the
+recovery implementation or active guest source.
+
+Four systemd relay units (rootedops-test3-sg-appsmith, sg-postgres, authentik,
+wordpress; each .service) now replace manual relay PIDs. All enabled/active, deliberate
+restarts passed; seven isolation assertions, four application checks and a five-check
+fresh browser location/agreement repeat pass. Source is root-owned and exact reviewed
+bytes at /usr/local/lib/rootedops-test3/private_upstream.py. Private receipts under
+test3-relay-systemd-20261130. The installer refuses existing units; do not rerun it.
+Host reboot remains untested and prohibited while C controllers are active.
+
+The synthetic WordPress cart browser proof passed checkout, amount/free pickup,
+Ship/address controls, server-persisted synthetic address and return to pickup.
+Orders/stock unchanged; external Clover/order placement blocked. Only pickup rates
+returned for the artificial address, so delivery/carrier rates remain unproven.
+Private receipt test3-wp-checkout-inspection-1796079151295/shipping-browser-result.json.
+Keep the marked synthetic product and private session/trace evidence for review.
+
+C image preparation remains active (seven loaded-image receipts last observed),
+with separate full-restore controller waiting for successful receipt. B not started.
+Do not restart a phase or reboot based on these elapsed-time observations alone.
