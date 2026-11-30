@@ -103,9 +103,27 @@ so this is not a production-scale availability claim.
 All 1,008 global PostgreSQL readiness observations succeeded, as did the 1,043
 grouped observations. Global HTTP baselines were established before interruption
 and final responses returned to 200 (ERP to intentional maintenance 503). These
-timings support the isolated rehearsal, not production adoption. SQL row-multiset
-comparison is prepared with four parser/source-identity regression tests; native
-comparison, volume-level consistency and independent recovery remain separate.
+timings support the isolated rehearsal, not production adoption.
+
+Native SQL row-multiset comparison at 373fd392 passed source/state identity checks
+and found four changed tables. Authentik's `authentik_tasks_task` queue,
+`authentik_tasks_tasklog` execution log and `django_postgres_cache_cacheentry` cache
+changed between captures (25,067 to 25,080 rows across its compared tables). These
+are background-maintenance candidates, not an approved ignore list; task categories
+and related application invariants still need review. Dank `wp_options` changed
+only the theme-pattern transient and its timeout plus `_transient_doing_cron`;
+the compared database retained 48,094 rows. Option values remain private. All
+other compared row multisets matched. Schema, empty MariaDB tables, volume-level
+consistency and independent recovery remain separate gates.
+
+PR #172's native cron correction subsequently passed eight recreation assertions
+and twelve HTTP requests: cron stayed disabled, all responses were 200, and cron
+schedule/lock option hashes stayed unchanged. The targeted repeat is sufficient
+to verify this configuration correction because the backup producer did not
+change. It does not waive the four differences or replace original Candidate C;
+independent restore and application invariants still determine backup acceptance.
+PR #162 was closed unmerged as superseded after verifying all its commits occur
+in #171; #171 now targets main as the single active grouped-backup implementation.
 
 The second attempt's independent monitor exited on a race with a disappearing
 temporary archive container; its samples are incomplete. A separate postfailure

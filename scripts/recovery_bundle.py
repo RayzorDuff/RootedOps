@@ -819,7 +819,19 @@ def config_hashes(output):
             for name in ('core.yml', 'rootedpsyche.yml', 'dank.yml', 'tymeslot.yml', 'rallly/compose.yml')}
 
 
-def prepare_images(output, backup):
+def verified_cached_image(image):
+    """Require the original config ID and platform before offline retagging."""
+    records=json.loads(checked_output(['docker','image','inspect',image['image_id']]))
+    if len(records)!=1:
+        raise ValueError('Expected one cached recovery image')
+    record=records[0]
+    platform='/'.join(str(record.get(k,'')) for k in ('Os','Architecture','Variant') if record.get(k))
+    if record.get('Id')!=image['image_id'] or platform!=image['platform']:
+        raise ValueError('Cached image identity/platform does not match backup')
+    return image['image_id']
+
+
+def prepare_images(output, backup, offline_cache=False):
     import yaml
     if (output / 'TEST_ENVIRONMENT').read_text().strip() != 'rootedops-full-test':
         raise ValueError('Explicit isolated full-test environment required')
@@ -839,7 +851,9 @@ def prepare_images(output, backup):
     ids = sorted({r['image_id'] for r in manifest['services']})
     for image in manifest['images']:
         source = image['image_id']
-        if image['recovery'] == 'registry':
+        if offline_cache:
+            source=verified_cached_image(image)
+        elif image['recovery'] == 'registry':
             source = image['reference']
             subprocess.run(['docker', 'image', 'pull', '--platform', image['platform'], source], check=True)
         actual = checked_output(['docker', 'image', 'inspect', '--format', '{{.Id}}', source]).strip()
@@ -884,9 +898,11 @@ def prepare_images(output, backup):
         path.write_text(yaml.safe_dump(config, sort_keys=False))
         path.chmod(0o600)
     receipt = {'backup_inventory_sha256': hashlib.sha256((backup / MANIFEST).read_bytes()).hexdigest(),
-               'images': ids, 'config_sha256': config_hashes(output), 'apps_started': False}
+               'images': ids, 'config_sha256': config_hashes(output), 'apps_started': False,
+               'offline_image_cache': bool(offline_cache)}
     private_json(output / 'backup-image-receipt.json', receipt)
-    print('Registry images pulled and custom images loaded; exact identities verified and isolated Compose pinned. No containers started.')
+    origin='Offline cache verified and custom images loaded' if offline_cache else 'Registry images pulled and custom images loaded'
+    print(origin+'; exact identities verified and isolated Compose pinned. No containers started.')
 
 
 def verify_images(output, backup):

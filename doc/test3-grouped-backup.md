@@ -85,10 +85,22 @@ is required for B/C recovery unless separately reviewed tooling establishes an
 equally strong independent boundary. Leave B/C acceptance explicitly pending
 when no such target is available; never overwrite Candidate A to obtain it.
 
+For a separately booted clean guest with its own Docker daemon and no network,
+preload the verified image archive, then use `full_restore.py --prepare-images
+--offline-image-cache`. This optional path requires each cached image's exact
+manifest config ID and OS/architecture/variant. It never pulls a registry image.
+The existing empty-host, checksum, marked test environment and internal-network
+guards still apply. Preloading images does not create application containers.
+Guest bootstrap must finish before attaching recovered inputs; mount those inputs
+read-only and remove guest networking before restoration. A prepared guest is
+not a passing independent restore: record actual import and functionality results.
+
 ## Adoption and rollback
 
 Keep PRs unmerged. Review #168 recovery prerequisites, #167 WordPress and #169
-private upstreams independently; this extension builds on #162. Reconcile phase
+private upstreams independently. PR #171 includes all of #162 and supersedes it;
+#162 was closed unmerged with its branch preserved and #171 now targets main.
+PR #172 adds the isolated WordPress cron guard on top of #168. Reconcile phase
 VERSION/CI entries when branches are combined, preserving all tests. Do not enable
 grouped production cron until native capture/failure and independent restore plus
 cross-application consistency acceptance pass. Existing global production mode

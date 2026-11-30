@@ -598,6 +598,49 @@ class CompletenessTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'no longer matches'):
                     bundle.verify_images(output, backup)
 
+    def test_offline_cache_checks_identity_and_platform_without_registry_fallback(self):
+        image={'image_id':'sha256:'+'1'*64,'platform':'linux/amd64'}
+        correct={'Id':image['image_id'],'Os':'linux','Architecture':'amd64'}
+        with patch.object(bundle,'checked_output',return_value=json.dumps([correct])):
+            self.assertEqual(bundle.verified_cached_image(image),image['image_id'])
+        for wrong in [dict(correct,Id='sha256:'+'2'*64),dict(correct,Architecture='arm64')]:
+            with patch.object(bundle,'checked_output',return_value=json.dumps([wrong])):
+                with self.assertRaisesRegex(ValueError,'identity/platform'):
+                    bundle.verified_cached_image(image)
+        with patch.object(bundle,'checked_output',side_effect=RuntimeError('Image absent')):
+            with self.assertRaises(RuntimeError):bundle.verified_cached_image(image)
+
+    def test_offline_preparation_preserves_clean_host_guard_and_never_pulls(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);backup=root/'backup';manifest=write_fixture(backup)
+            manifest['images'][0].update(recovery='registry',reference='postgres@'+manifest['images'][0]['image_id'])
+            (backup/bundle.MANIFEST).write_text(json.dumps(manifest));write_sums(backup)
+            output=root/'test';output.mkdir();(output/'TEST_ENVIRONMENT').write_text('rootedops-full-test')
+            for project in ('core','rootedpsyche','dank','tymeslot','rallly'):
+                path=output/('rallly/compose.yml' if project=='rallly' else project+'.yml');path.parent.mkdir(exist_ok=True)
+                services={r['service']:{'image':'floating:latest'} for r in manifest['services'] if r['project']==project}
+                path.write_text(yaml.safe_dump({'services':services,'networks':{'default':{'internal':True}}}))
+            def inspect(command):
+                if command[1:]==['ps','-aq']:return ''
+                if '--format' in command:return command[-1]
+                return json.dumps([{'Id':command[-1],'Os':'linux','Architecture':'amd64'}])
+            with patch.object(bundle,'checked_output',side_effect=inspect),patch.object(bundle.subprocess,'run') as run:
+                bundle.prepare_images(output,backup,offline_cache=True)
+                commands=[c.args[0] for c in run.call_args_list]
+                self.assertFalse(any('pull' in c or 'up' in c or 'start' in c for c in commands))
+                receipt=json.loads((output/'backup-image-receipt.json').read_text())
+                self.assertTrue(receipt['offline_image_cache']);self.assertFalse(receipt['apps_started'])
+            with patch.object(bundle,'checked_output',return_value='existing-container'),patch.object(bundle.subprocess,'run') as run:
+                with self.assertRaisesRegex(ValueError,'empty test host'):
+                    bundle.prepare_images(output,backup,offline_cache=True)
+                run.assert_not_called()
+
+    def test_offline_flag_is_rejected_for_other_restore_actions(self):
+        result=subprocess.run([sys.executable,str(ROOT/'scripts/full_restore.py'),'/missing-test','/missing-backup',
+                               '--offline-image-cache','--check-only'],capture_output=True,text=True)
+        self.assertEqual(result.returncode,2)
+        self.assertIn('requires --prepare-images',result.stderr)
+
 
 FAKE_DOCKER = r'''#!/usr/bin/env python3
 import io,json,os,pathlib,sys,tarfile
