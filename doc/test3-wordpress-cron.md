@@ -24,5 +24,20 @@ DISABLE_WP_CRON=true, site URLs, WordPress health and all four Dank must-use plu
 hashes after recreation. A temporary official checksum-verified WP-CLI PHAR may be
 copied into container /tmp for read-only checks; this does not add it to the source
 image. Do not reset database credentials, delete data volumes, activate restored
-providers or modify production. Native recreation acceptance is pending until its
-receipt is verified separately.
+providers or modify production.
+
+Native November 30 acceptance passed eight assertions in the private receipt
+`test3-wp-cron-apply-20261130-163013/result.json`: exact running set, other container
+identities, images and persistent mounts, four must-use plugin hashes, cron and
+test URLs, installed core, HTTP 200 and the still-stopped Rooted Psyche writer.
+The preflight normalizes Compose's escaped dollar signs when comparing generated
+environment values with Docker's runtime values. Its earlier failed preflight
+made no changes and remains preserved.
+
+A targeted repeat made twelve HTTP requests after recreation. Every request
+returned 200, runtime cron stayed disabled and hashes of the cron schedule and
+lock-related options stayed unchanged. Receipt: `test3-wp-cron-targeted-repeat.json`.
+This verifies the correction without replacing Candidate C or repeating a whole
+capture: the producer did not change and the previous four table differences
+remain explicit. Theme transient caching and Authentik background activity are
+separate from request-triggered cron and still require consistency review.
