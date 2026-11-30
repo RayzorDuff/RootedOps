@@ -950,7 +950,8 @@ def main():
             records = [r for r in m['services'] if r['running'] and r['service'] not in LIVE_DATABASES
                        and (not args.group or snapshot_group(r['project'], r['service']) == args.group)]
             records.sort(key=lambda r: r['service'].endswith('-mongodb') or r['service'] in ('db', 'garage', 'erpnext-redis-cache', 'erpnext-redis-queue'))
-            print('\n'.join(r['container'] for r in records))
+            for record in records:
+                print(record['container'])
         elif args.kind in ('dank', 'rootedpsyche'):
             for r in m['services']:
                 if r['service'] == ('dank-wordpress-db' if args.kind == 'dank' else 'rootedpsyche-wordpress-db'):

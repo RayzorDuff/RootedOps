@@ -63,7 +63,13 @@ starts or missing running services. Failed staging was cleaned by the existing t
 with external logs and monitoring retained. The initial wrapper's exit code was zero
 because it did not propagate the backup code; its embedded backup receipt records
 125 correctly. The wrapper now propagates the exit code. A monitored retry is in
-progress; no successful Candidate C capture or downtime comparison is claimed yet.
+progress at that checkpoint. That retry subsequently completed operations capture
+and restarted its writers, then failed at the already-stopped documents group:
+an empty cold-record list emitted a blank line, which Bash treated as an empty
+container name. The producer now emits no rows for an empty group and both grouped
+and global stop loops reject blank names. The producer regression includes entire
+stopped groups and asserts no empty-name Docker calls or stopped-service starts.
+No successful Candidate C capture or downtime comparison is claimed yet.
 
 ### Disposable FUSE lifecycle — passed
 

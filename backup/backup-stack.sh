@@ -305,6 +305,7 @@ if [[ "$BACKUP_QUIESCE_MODE" == grouped ]]; then
     python3 "$REPO_ROOT/scripts/recovery_bundle.py" verify-sources "$BACKUP_DIR" --docker-command "$DOCKER_BIN"
     mapfile -t group_containers < <(python3 "$REPO_ROOT/scripts/recovery_bundle.py" records "$BACKUP_DIR" --kind cold --group "$group")
     for container in "${group_containers[@]}"; do
+      [[ -n "$container" ]] || continue
       PAUSED_CONTAINERS+=("$container")
       log "Stopping $container in group $group"
       printf '%s\tstop_begin\t%s\n' "$(date +%s%N)" "$container" >> "$BACKUP_DIR/meta/quiescence.tsv"
@@ -392,6 +393,7 @@ else
 python3 "$REPO_ROOT/scripts/recovery_bundle.py" verify-sources "$BACKUP_DIR" --docker-command "$DOCKER_BIN"
 mapfile -t cold_containers < <(python3 "$REPO_ROOT/scripts/recovery_bundle.py" records "$BACKUP_DIR" --kind cold)
 for container in "${cold_containers[@]}"; do
+  [[ -n "$container" ]] || continue
   PAUSED_CONTAINERS+=("$container")
   log "Stopping $container for coordinated SQL/file snapshot"
   printf '%s\tstop_begin\t%s\n' "$(date +%s%N)" "$container" >> "$BACKUP_DIR/meta/quiescence.tsv"

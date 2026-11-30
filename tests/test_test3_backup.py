@@ -116,6 +116,13 @@ class GeneratedCaptureTests(unittest.TestCase):
             rows=generated();rows[0]['State']['Running']=True
             stopped=next(r for r in rows if r['Config']['Labels']['com.docker.compose.service']=='librechat-kids')
             stopped['State']['Running']=False
+            # Native Test3 keeps whole writer groups stopped. An empty cold
+            # record stream must not become a Docker stop/start with name ''.
+            for row in rows:
+                labels=row['Config']['Labels']
+                project=next(p for p,n in bundle.TEST_PROJECTS.items() if n==labels['com.docker.compose.project'])
+                if bundle.snapshot_group(project,labels['com.docker.compose.service']) in ('documents','communications','chat','scheduling'):
+                    row['State']['Running']=False
             (root/'state.json').write_text(json.dumps(rows))
             docker=root/'bin/docker';s=docker.read_text()
             s=s.replace("elif args[:2]==['volume','ls']:","elif args[:2]==['network','inspect']:print(json.dumps([{'Internal':True,'Labels':{'com.docker.compose.project':args[-1].removesuffix('_default')}}]))\nelif args[:2]==['volume','ls']:")
@@ -129,6 +136,10 @@ class GeneratedCaptureTests(unittest.TestCase):
             self.assertEqual(m['test_source']['projects'],bundle.TEST_PROJECTS)
             events=[json.loads(x) for x in (root/'events').read_text().splitlines()]
             self.assertNotIn(['start',stopped['Name'][1:]],events)
+            self.assertNotIn(['stop',''],events)
+            self.assertNotIn(['start',''],events)
+            self.assertNotIn(['stop','rootedops-full-test-documenso-1'],events)
+            self.assertNotIn(['start','rootedops-full-test-documenso-1'],events)
             dumps=[e for e in events if e[0]=='exec' and 'pg_dump' in e]
             self.assertTrue(dumps)
             self.assertTrue(all(any('rootedops-full-test-' in arg for arg in e) for e in dumps))
