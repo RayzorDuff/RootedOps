@@ -290,3 +290,20 @@ still needs a supported runtime and fresh-host verification of PATH, package
 lock handling, idempotence, authentication and terminal reattachment. Git fetch
 worked. HTTPS push dry run could not obtain a GitHub username. The authenticated
 GitHub connector is available for reviewed summaries.
+
+### Native session restart checkpoint
+
+The ERP change was recorded at local commit
+`9b928e1fb44bd1efac5f41575f9a6a59453cadcb` and published through the connector
+as `d21b751f4e8e90da6790e273a24948913798392a` on `work/test3-native-recovery`.
+The commit trees match exactly. The 86 focused tests passed. The new
+validator's archive-only check against the live offline guest has no observed
+completion receipt. Issue 160 and PR 171 have the sanitized diagnosis.
+
+At 15:46 UTC, QEMU PID 3377220 remained available through the guest agent.
+Known recovery controllers were inactive and B had not launched. C image
+preparation exited 0, full restore exited 1, and the application receipt
+remained absent. PR171 remains gated on separate successful C and B data and
+application acceptance. The controlled reboot and PR174 fresh-host validation
+remain open. See the continuation document for the next executable check and
+the clean-target, memory and sequencing constraints.

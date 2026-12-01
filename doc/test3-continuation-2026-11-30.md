@@ -410,3 +410,39 @@ image-only checkpoint has yet to be verified. Preserve the failed disk and
 its preparation and failure evidence. Verify retry capacity, archive identity,
 isolation and clean-target preflight. B still requires C's data and application
 receipts and graceful shutdown.
+
+### Native restart handoff, 15:46 UTC
+
+- Active deployment checkout: `work/test3-integration` at
+  `93301022e08e5371db6e654185d3f4f524a73803`. The separate development worktree
+  is `/home/rootedops/RootedOps/.test3-native-recovery`.
+- ERP correction: local `9b928e1fb44bd1efac5f41575f9a6a59453cadcb`, published
+  `d21b751f4e8e90da6790e273a24948913798392a` on
+  `work/test3-native-recovery`. Both have tree
+  `ea866421685d788b85d5fba758997a17518c54e9` and parent
+  `017019af493a011873f616b4505fc3689d95df40` (`work/test3-clean-guest`).
+  GitHub issue 160 and PR 171 received the sanitized diagnosis.
+- Candidate C QEMU PID 3377220 is still running with network none and no OOM
+  exit, and the guest agent responds. Process inspection found no active known
+  C/B controller or numeric guest restore process. B's container is absent.
+  Host resources at handoff were 3.4 GiB available RAM, effectively full swap
+  and 169 GiB free disk. The host-side receipts still show image prep exit 0,
+  restore exit 1 and no application result. The failed guest disk, markers,
+  receipts and image store remain in place.
+- Completed tests: `python3 -m unittest discover -s tests -p 'test_host_recovery.py'`
+  (21), the same discovery for `test_recovery*.py` (55) and
+  `test_test3_recovery.py` (10), plus `git diff --check`. The previous tool
+  call to apply the new ERP archive check to Candidate C was interrupted.
+  No exit or pass receipt was observed for that check.
+
+The first executable action in the new session is an archive-only check
+through the existing Candidate C QEMU guest agent. Load the reviewed
+`Recovery.validate_erp_sites` method from the development revision without
+installing it in the guest. Use the guest's generated deployment receipt and
+read-only `/recovery` mount. Verify that the old source is rejected and the
+archived generated hostname passes with `retain_test_site=True`. Record the
+sanitized result and exact exit status. This check leaves `RESTORE_STARTED`
+in place. After the check, size and stage a separate clean overlay against the
+verified bootstrap and image cache. Verify host capacity before scheduling a
+retry alongside any running guest. Keep B and controlled reboot gated on the
+existing prerequisites.
