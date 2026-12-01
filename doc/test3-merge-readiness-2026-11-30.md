@@ -195,3 +195,49 @@ all hashes and distinctions. Archived meta/docker-compose.yml contains no
 WordPress service, and the historical private runtime override is not present
 among current WordPress Compose files: complete historical override review remains
 unproven, rather than inferred from the successful generated-runtime verifier.
+
+## December 1 current-head and access review
+
+These are fresh connector observations, not additional native acceptance.
+The earlier representative browser, backup and source-comparison receipts remain
+preserved. SignatureGate27 is already closed completed after consolidated review;
+MushroomProcess109 already documents that foundation and separate prerequisites.
+Those current issue states supersede this report's earlier pending-closeout text.
+
+| PR | Current head inspected | Base | Disposition | Current-head PR workflow observation |
+| --- | --- | --- | --- | --- |
+| RootedOps#168 | `36ca32b83322a485926c213a1f3223990685c055` | `main` | Draft, unmerged | Commerce integration contracts: success (46287115461); Commerce foundation: success (46287115524); Fresh host recovery: success (46287115452) |
+| RootedOps#169 | `578da3d72574f35d68091f4a272ebf8627d3a9be` | `feature/test3-recovery-preflight` | Draft, unmerged | Commerce foundation: success (46530767651); Fresh host recovery: success (46530767761) |
+| RootedOps#172 | `997923ceee3207fc60d1acc0fcabd61f18bd91bf` | `feature/test3-recovery-preflight` | Ready for review, unmerged | Fresh host recovery: success (46467141529) |
+| RootedOps#167 | `ae6ce388e3d58e948991090f2e63dadd0da9c79e` | `main` | Ready for review, unmerged | Dank WordPress MU plugin preflight: success (46277820397); Commerce foundation: success (46277820362); Fresh host recovery: success (46277820350) |
+| RootedOps#171 | `d137d9194052e3f174f8805537adccd51b74301c` | `main` | Draft, unmerged | Commerce foundation: success (46540212978); Fresh host recovery: success (46540212968) |
+| SignatureGate#51 | `6357cf1895a623747cb465b337ad8f01b2b53a56` | `main` | Ready for review, unmerged | No PR-triggered run returned; not a CI pass |
+| SignatureGate#52 | `e3c56533f0416ba99b50603b006960d8caf2a81c` | `feature/27-test3-browser-proof` | Ready for review, unmerged | Preproduction preparation checks: action_required (46526172952) |
+| SignatureGate#53 | `afdd36126d07eceae9a07921bc5e734fb06e6166` | `feature/27-test3-browser-proof` | Ready for review, unmerged | No PR-triggered run returned; not a CI pass |
+| SignatureGate-Appsmith#22 | `f1e7b0afc0c4c0d9ab43a93921d6729869255fc5` | `master` | Ready for review, unmerged | Production candidate checks: success (46288335080) |
+| SignatureGate-Appsmith#23 | `9892be1b1b5615dde94efe011ce570ed73509618` | `fix/test3-anonymous-donor-state` | Ready for review, unmerged | No PR-triggered run returned; not a CI pass |
+| MushroomProcess#131 | `11cc899735735707c2be4caad1a918e48551dfd5` | `main` | Ready for review, unmerged | lint: action_required (46533589005) |
+
+The run lookup returns only PR-triggered runs and its first page. An empty result
+does not establish that no workflow exists or that CI passed. Direct job lookups
+for SignatureGate46526172952 and MushroomProcess46533589005 each return zero jobs;
+their run records are completed/action_required and identify github-actions[bot].
+Native proof does not resolve these platform gates. The operator must inspect
+each run's Actions page and resolve its displayed required action/approval before
+current-head CI can be assessed. The API evidence does not establish the precise
+UI prompt; do not assume a rerun alone resolves it or change security settings.
+
+- https://github.com/RayzorDuff/SignatureGate/actions/runs/46526172952
+- https://github.com/RayzorDuff/MushroomProcess/actions/runs/46533589005
+
+Native access is currently blocked: Weblish still fails after a Chromium restart,
+and an operator-authorized direct SSH attempt reports Network is unreachable
+before authentication. The installed key is unverified. Cloud Manager's running
+status does not verify guest/controllers, restoration progress or application health.
+There is no new C/B receipt or host acceptance in this session.
+
+PR168 and171 remain draft pending independent recovery; PR169 remains draft pending
+reboot acceptance. PR172 and167 retain their existing review dispositions and limits.
+No implementation source, version, runtime configuration, production schedule or
+PR merge changed. Continue from read-only native C status inspection once a
+working access path is available; retain all C-to-B and no-reboot guards.

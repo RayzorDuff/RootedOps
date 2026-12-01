@@ -299,3 +299,44 @@ Private receipt test3-wp-private-source-comparison.json records this without
 modifying originals. Historical private runtime override comparison remains open;
 archived main Compose has no WordPress service. Latest independent C inspection
 still reports image-load stage/nineteen loaded receipts/32.15GiB free. No restart.
+
+## December 1 access recovery and current repository review
+
+This section supersedes earlier present-tense controller/access statements. No new
+native restore result was observed in this session. The previous PIDs, nineteen
+loaded-image receipts and 32.15 GiB free are historical observations only.
+
+Cloud Manager showed Linode 112172056 running at the expected Test3 IPv4.
+Weblish returned "Unexpected WebSocket close" on a new tab and after one retry.
+Glish did not establish a usable console. All Chromium windows were closed and
+Chromium was relaunched at the operator's request; Weblish still failed.
+No host/container/controller restart or reboot was attempted.
+
+The operator subsequently requested a dedicated SSH public key and confirmed
+installation. A new direct SSH attempt was therefore explicitly authorized,
+superseding the earlier instruction not to reinvestigate SSH for this attempt.
+The client first refused an incorrectly owned system SSH include. Running with
+an empty client configuration then failed immediately with "Network is unreachable"
+to Test3 port 22, before host-key exchange or authentication. This is a Work
+execution-network blocker; neither the installed key nor sshd was tested.
+Do not change host SSH/firewall configuration based on that client-side failure.
+The private session key is not published and may not survive environment replacement.
+
+Next native action remains read-only inspection of Candidate C process identities,
+QEMU state/OOM, preparation and restoration receipts, and host/guest capacity.
+Obtain a functioning console or permitted SSH execution path, or have the operator
+relay sanitized read-only observations. Do not relaunch controllers, reap owned
+guest execution, start B or reboot based on the loss of access.
+
+Repository inspection found all eleven requested PRs still open and unmerged at
+the heads in the December 1 table in the merge-readiness report. All five RootedOps
+heads have successful returned current-head PR workflow runs. Both artifact-head
+platform gates remain action_required with zero jobs, not successful CI.
+
+A subsequent issue read resolves the stale SignatureGate closeout statement:
+SignatureGate27 was closed completed at 2026-11-30T23:51:42Z after consolidated
+acceptance, and MushroomProcess109 already records that verified foundation and
+its remaining independent fixture/reset prerequisites. Preserve those dispositions;
+do not reopen27 or repeat its fixed writes/reset merely to refresh this report.
+C/B application/data restoration, security/operational checks and reboot acceptance
+remain unverified beyond the earlier evidence. Production remains untouched.
