@@ -340,3 +340,44 @@ its remaining independent fixture/reset prerequisites. Preserve those dispositio
 do not reopen27 or repeat its fixed writes/reset merely to refresh this report.
 C/B application/data restoration, security/operational checks and reboot acceptance
 remain unverified beyond the earlier evidence. Production remains untouched.
+
+## December 1 native-session handoff and failed restore invocation
+
+New operator report supersedes the earlier unknown phase outcomes: Candidate C
+image preparation passed with exit 0; the following full_restore.py invocation
+returned exit 1. The private error/root cause and extent of any partial mutation
+have not been verified by this Work session. Do not infer that the completed
+image phase must be rerun, or that a restore receipt indicates success.
+
+Native Codex startup is operator-confirmed. It is a separate local execution
+session, not an execution connection exposed to this chat. This Work session
+cannot read its private host logs or direct its running process. GitHub does not
+yet contain a sanitized diagnosis from that session. Native startup is not yet
+evidence that it completed recovery work in place of the inaccessible console.
+
+Next native action: inspect the existing resume-images-result.json and
+restore-guest-result.json and associated private diagnostics in candidate-c.
+Use a local sanitizer to expose only stage, exit status, exception classification
+and necessary non-sensitive error context; retain full logs privately. Identify
+whether failure occurred before RESTORE_STARTED or after mutation and inventory
+the actual guest state before proposing a targeted continuation. The pinned
+restorer deliberately refuses a fresh rerun once RESTORE_STARTED exists; preserve
+that guard. Its historical test2-specific resume mode is not a Test3 bypass.
+Do not remove markers, erase volumes, reload prepared images or recreate the disk
+to make a fresh invocation pass. If a continuation is required, validate the
+specific preserved partial state and publish a reviewed bounded correction.
+
+Candidate B remains gated on successful C data and application receipts, graceful
+C shutdown and inactive controllers. The existing 20 GiB guest capacity guard,
+read-only source/assets, absent guest network and original-input checks remain.
+No reboot, new bootstrap, merge or production change follows from this report.
+
+Separate tooling PR174 at 91f42cd4acc64bd1804492d3190b0838855288d1 is draft and
+unmerged. Its description now distinguishes installation/startup from actual
+native recovery acceptance and lists authentication, approval-version compatibility,
+operator privileges, PATH/ownership, persistent execution, private receipts and
+single-agent ownership as operational closeout criteria. Conditional nohup/flock
+requirements are not a mandate to provision another service. No additional
+bootstrap dependency has been demonstrated by this Work session. Do not rerun
+full Linode bootstrap on the restored host. Final closeout must record whether
+native execution actually resolved this access gap using sanitized milestones.

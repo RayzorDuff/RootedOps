@@ -241,3 +241,28 @@ reboot acceptance. PR172 and167 retain their existing review dispositions and li
 No implementation source, version, runtime configuration, production schedule or
 PR merge changed. Continue from read-only native C status inspection once a
 working access path is available; retain all C-to-B and no-reboot guards.
+
+## Native Codex handoff: phase outcome update
+
+Operator-reported Candidate C image preparation passed (exit 0); the subsequent
+full_restore.py invocation failed (exit 1). Failure cause, partial guest state and
+data/application acceptance remain unverified here. Preserve prepared images,
+the existing guest disk, original inputs and all failure evidence. Diagnose the
+existing private result/error receipts locally before selecting a bounded repair;
+do not delete RESTORE_STARTED or use the unrelated test2 resume exception.
+
+Native Codex startup is confirmed by the operator, but successful replacement of
+the inaccessible Work console is not yet established. This chat has no execution
+connection to that separate session or its private logs. Final acceptance must
+cite actual diagnostic/recovery milestones and terminal persistence, rather than
+CLI installation alone. The existing C-to-B and no-reboot gates are unchanged.
+
+PR174 adds optional future-host operator tooling and remains separate, draft and
+unmerged at 91f42cd4acc64bd1804492d3190b0838855288d1. Its updated acceptance description
+records required authentication, supported approval controls, existing privileged
+access, operator-owned HOME/PATH/prefix, persistent local execution, private
+evidence and prevention of competing agents. Existing nohup/flock launcher
+requirements apply only if that launcher is selected. Fresh optional bootstrap
+and actual recovery-workflow acceptance remain pending. Do not rerun bootstrap
+on the restored host. No new native test, successful restore or dependency
+installation is claimed by this documentation update.
