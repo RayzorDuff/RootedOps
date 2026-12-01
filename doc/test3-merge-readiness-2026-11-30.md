@@ -189,3 +189,20 @@ synthetic order separate from the preserved browser/HTTP fixtures. Delivery
 and carrier-rate behavior, browser-driven fulfillment and a historical private
 WordPress override remain open. The latter needs the original private override
 or an equivalent pre-change effective configuration receipt.
+
+
+### Recovery predecessor reconciliation
+
+PR169 at `d76db0ec66ab8451dfe1199bd9cfd5560d8af2f6` and PR172 at
+`89781c5049bf23706c6b063cfc0e3b1f9c854017` each contain the updated PR168
+head as an explicit parent. Focused host recovery passed 20 and 21 tests
+respectively. Current-head CI was requested by publication. Preserve the
+private routing reboot gate and the already accepted cron recreation evidence.
+The clean-guest integration records both development branch ancestries with
+the established offline-cache and WordPress MU preparation paths intact.
+
+The PR131 workflow export has a production-default Woo list URL and a canonical
+ledger site key. An isolated test import must route the Woo request to its
+synthetic fixture and use an isolated database and credentials before enabling
+the webhook. The dry workflow smoke and prior adapter browser receipt do not
+establish that runtime integration.
