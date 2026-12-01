@@ -66,12 +66,25 @@ The flag is opt-in; omit it for offline guest preparation and unattended
 recovery targets. Ubuntu packages supply Node.js and npm, and the pinned
 `@openai/codex@0.172.0` package is installed in the invoking non-root user's
 `$HOME/.local` prefix. Bootstrap prints version checks and fails on installation
-errors. It never signs in or installs an agent service. For a normal login shell:
+errors. The optional apt install waits up to 120 seconds for the dpkg lock.
+If apt reports a lock, let the current transaction finish before retrying. Keep
+authentication interactive and local to the operator account.
+
+Ensure the login profile includes `$HOME/.local/bin` once. The default Ubuntu
+`~/.profile` adds it during login whenever the directory exists. If a custom login
+profile skips that file, add the export below to that profile and open a fresh
+login shell before creating tmux. An existing tmux server can retain the PATH
+from when it started.
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
-tmux new -s rootedops-recovery
+```
+
+Start the operator session from the repository:
+
+```bash
 cd ~/RootedOps
+tmux new -s rootedops-recovery
 codex
 ```
 
@@ -82,8 +95,26 @@ to model inputs; use sanitized diagnostic summaries. Do not enable guest
 networking for Codex. Update the pinned version through a reviewed change.
 Do not rerun full bootstrap on an already restored host just to install tooling.
 
-Test3 manual installation established Node 18.19.1, npm 9.2.0 and Codex CLI
-0.172.0 startup. Fresh bootstrap acceptance remains to be demonstrated.
+Codex authentication and GitHub write authentication are separate. Check
+`codex login status` locally and verify the intended GitHub write channel before
+publishing. Test3 had working Codex login and GitHub connector publication.
+Native HTTPS Git publishing lacked a GitHub credential.
+
+On December 1, Test3 ran Node 18.19.1, npm 9.2.0, tmux 3.4 and Codex CLI
+0.172.0. The pinned npm package declares Node >=16 and published the Linux x64
+binary package. Two installs in the same separate operator-owned prefix and
+execution in a detached tmux session each returned CLI version 0.172.0.
+`bash -n` validated the bootstrap script. Full optional bootstrap from a fresh
+Ubuntu image, apt lock contention and first-time interactive sign-in remain
+untested.
+
+The earlier resumed native conversation repeatedly requested command approvals
+with Full Access and ask-for-approval never selected. In the fresh December 1
+conversation, routine commands, authorized noninteractive sudo and the offline
+guest-agent validator ran without interactive Codex approvals. A recursive
+cleanup command was rejected by the runtime. This observation covers the fresh
+conversation and does not establish the cause of the earlier behavior or the
+behavior of a future resume. Keep the bootstrap approval defaults.
 
 ### Private first-run access
 
