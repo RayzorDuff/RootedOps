@@ -266,3 +266,39 @@ requirements apply only if that launcher is selected. Fresh optional bootstrap
 and actual recovery-workflow acceptance remain pending. Do not rerun bootstrap
 on the restored host. No new native test, successful restore or dependency
 installation is claimed by this documentation update.
+
+## December 1 fresh native checkpoint
+
+The original Candidate C guest passed archive-only ERP hostname validation and
+shut down with exit 0. The new isolated retry is in progress. Its independent
+data and application receipts are pending, as are B restoration and reboot.
+See the continuation for exact receipt and process references. Keep PR171 draft,
+retain global backup mode, and preserve both failed and retry guest evidence.
+
+The connector confirmed all 12 requested PRs open and unmerged before these
+updates. The prior table's exact unchanged application heads were verified.
+SignatureGate #27 remains closed completed and MushroomProcess #109 retains
+the verified browser-testing foundation. The two artifact CI runs still
+show action_required, and the checks with empty PR-run lookups remain unknown.
+
+- PR168 now includes the ERP archive correction at `0ccf8d0b130dd7eae687e33df6d0385707ce163c`.
+  It passed 20 focused host tests locally. The older CI results in the table
+  apply to the earlier head. Review updated CI and reconcile PR169 and PR172
+  with the new predecessor before eventual merge.
+- Integration `1862164b47525d822df3a0fb06d35376b14a6c1c` passed 86 focused
+  tests. The correction belongs in PR168, and PR171 adoption depends on this
+  recovery path plus complete independent B/C receipts.
+- PR171 at `de35b28f13a5b456dc9fe42168bca0da41b9b588` passed Fresh host
+  recovery (46666247555) and Commerce foundation (46666247421) before this
+  evidence update.
+- PR174 remains draft at `9a9750ae0768325b134c02b4704d7d9402ebdbc1`. The earlier
+  head `91f42cd` passed Fresh host recovery (46663074482) and Commerce foundation
+  (46663074531). Test3 verified repeated non-root installation of the pinned
+  CLI, detached execution in tmux, existing interactive login status and
+  routine fresh-session execution without approval prompts. The runtime
+  rejected a recursive cleanup command. Full fresh-host optional bootstrap
+  and behavior after another resume remain unverified.
+- Issue #148 has a preserved disposable local FUSE receipt with eight passing
+  checks including mount-loss refusal, no fallback exposure, remount and
+  container rebind. The earlier daemon-start timeout remains preserved.
+  Remote board-document authorization and boot ordering remain separate.
