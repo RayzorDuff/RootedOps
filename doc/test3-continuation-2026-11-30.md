@@ -239,3 +239,62 @@ Keep the marked synthetic product and private session/trace evidence for review.
 C image preparation remains active (seven loaded-image receipts last observed),
 with separate full-restore controller waiting for successful receipt. B not started.
 Do not restart a phase or reboot based on these elapsed-time observations alone.
+
+## December 1 fresh native session
+
+Local checkpoint `5e198cc` and published `8acc68b` match tree
+`cafb9bee54636d813e5f5726cf3cb4627ddd9032`. The newer PR171 branch at
+`de35b28` was inspected independently. Test3 answered natively and routine
+commands plus authorized noninteractive sudo ran without Codex approval
+prompts. Native Git HTTPS write authentication was unavailable. GitHub
+connector writes succeeded with exact tree checks.
+
+Candidate C read-only ERP validation exited 0 using correction `9b928e1`.
+Guest PID 647399 rejected the old source and accepted the archived generated
+hostname against the isolated deployment receipt. The recovery and asset
+shares were read-only and no default route was present. Private receipt
+`candidate-c/erp-validation-result.json` records the checks.
+
+The original C guest shut down gracefully, exit 0 and no OOM, with the failed
+disk, images, RESTORE_STARTED and failure evidence preserved. A clean image-only
+checkpoint was unavailable. Retry uses a new 128 GiB overlay, fresh firmware and
+seed, the verified read-only pre-recovery bootstrap and the exact offline cache.
+The Candidate C checksum-manifest SHA256 is
+`e999de9dcdcea5391fe33f89bfa50882e6b67ff76363213630ccfc6fcd18d6b2`.
+
+Retry controller PID 658986 owns `test3-candidate-c-retry-offline`, QEMU PID
+661801 at launch. Docker network and guest NIC are none. Original inputs, base
+and assets are read-only binds. Private receipts and logs are under
+`/home/rootedops/test3-clean-guests/candidate-c-retry/`. Monitor its stage and
+phase results. Do not relaunch or reap its guest-agent processes. Data and
+application acceptance are still pending. Guest-agent preparation PID 864 started. A separate read-only probe reported
+122.9 GiB root capacity and 120.6 GiB available before image preparation.
+Candidate B's staged successor scripts compile and require successful C retry
+data/application receipts, both C guests stopped, inactive controllers, and
+strict source checksums for A, B and C before launch. The original B launcher
+is preserved. Candidate B has one archived configuration matching its original
+source hostname. B remains unstarted and host reboot remains gated.
+
+ERP correction and regression tests are published on `work/test3-clean-guest`
+at `1862164b47525d822df3a0fb06d35376b14a6c1c` (86 focused tests passed) and
+PR168 at `0ccf8d0b130dd7eae687e33df6d0385707ce163c` (20 focused host tests
+passed). PR171's producer acceptance remains valid. Complete independent C
+and B data and application acceptance before considering grouped adoption.
+
+### Guarded follow-on and independent checks
+
+Retry guest preparation verified clean-target prerequisites and reached
+`verifying_private_runtime_cache`. Guest root capacity is 122.9 GiB. Watcher
+PID 675929 runs `finish-c-then-b.py` and waits for the C data receipt. It has
+no authority to advance if a phase fails. After successful C data checks it
+runs the separate application probe, verifies the original checksum set, and
+requests a graceful shutdown. The B controller then independently requires
+both stopped C guests, successful C data/application receipts, inactive C
+controllers, and strict original A/B/C checksums. B application acceptance
+and graceful shutdown run only after B data acceptance. No reboot is scheduled.
+
+Use `candidate-c-retry/stage.json`, `candidate-c-retry/controller-result.json`,
+`finish-c-then-b-stage.json` and `finish-c-then-b-result.json` for status in
+the private clean-guest directory. An absent result while the process is
+active means the stage has not yet returned. Preserve any failure before
+selecting a bounded continuation, and never clear a restore marker.

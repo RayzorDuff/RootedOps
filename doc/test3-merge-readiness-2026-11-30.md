@@ -126,3 +126,66 @@ correctly redirects to cart. Private receipt test3-wp-checkout-inspection-179607
 Candidate C is still loading the verified image cache under software emulation;
 last inspected progress seven loaded-image receipts, 43.82 GiB free. Its full restore
 has not started. B has not started. No host reboot while either controller is active.
+
+## December 1 fresh native checkpoint
+
+The original Candidate C guest passed archive-only ERP hostname validation and
+shut down with exit 0. The new isolated retry is in progress. Its independent
+data and application receipts are pending, as are B restoration and reboot.
+See the continuation for exact receipt and process references. Keep PR171 draft,
+retain global backup mode, and preserve both failed and retry guest evidence.
+
+The connector confirmed all 12 requested PRs open and unmerged before these
+updates. The prior table's exact unchanged application heads were verified.
+SignatureGate #27 remains closed completed and MushroomProcess #109 retains
+the verified browser-testing foundation. The two artifact CI runs still
+show action_required, and the checks with empty PR-run lookups remain unknown.
+
+- PR168 now includes the ERP archive correction at `0ccf8d0b130dd7eae687e33df6d0385707ce163c`.
+  It passed 20 focused host tests locally. The older CI results in the table
+  apply to the earlier head. Review updated CI and reconcile PR169 and PR172
+  with the new predecessor before eventual merge.
+- Integration `1862164b47525d822df3a0fb06d35376b14a6c1c` passed 86 focused
+  tests. The correction belongs in PR168, and PR171 adoption depends on this
+  recovery path plus complete independent B/C receipts.
+- PR171 at `de35b28f13a5b456dc9fe42168bca0da41b9b588` passed Fresh host
+  recovery (46666247555) and Commerce foundation (46666247421) before this
+  evidence update.
+- PR174 remains draft at `9a9750ae0768325b134c02b4704d7d9402ebdbc1`. The earlier
+  head `91f42cd` passed Fresh host recovery (46663074482) and Commerce foundation
+  (46663074531). Test3 verified repeated non-root installation of the pinned
+  CLI, detached execution in tmux, existing interactive login status and
+  routine fresh-session execution without approval prompts. The runtime
+  rejected a recursive cleanup command. Full fresh-host optional bootstrap
+  and behavior after another resume remain unverified.
+- Issue #148 has a preserved disposable local FUSE receipt with eight passing
+  checks including mount-loss refusal, no fallback exposure, remount and
+  container rebind. The earlier daemon-start timeout remains preserved.
+  Remote board-document authorization and boot ordering remain separate.
+
+### Exact current-head CI and independent regression results
+
+| PR | Head | Current-head returned PR workflow runs |
+| --- | --- | --- |
+| RootedOps #168 | `0ccf8d0b130dd7eae687e33df6d0385707ce163c` | Commerce foundation 46684676006, Fresh host recovery 46684675986, Commerce integration contracts 46684675966 all passed |
+| RootedOps #171 | `76808e83066c0a9bd2f5d772362517d0d62d9e0e` | Commerce foundation 46685674992 and Fresh host recovery 46685674135 passed before this documentation update |
+| RootedOps #174 | `9a9750ae0768325b134c02b4704d7d9402ebdbc1` | Commerce foundation 46685007816 and Fresh host recovery 46685008136 passed |
+
+Four PHP suites passed in the exact restored WordPress image with network none,
+a read-only repository and disposable tmpfs. They covered the Authentik
+WordPress pilot, board document resolver, hierarchy and supplements.
+Two Working Documents manifest tests, four hostname tests, nine Authentik
+tests, four private upstream tests and seven WordPress production configuration
+tests passed on the clean-guest integration. All four private upstream units
+were active. Direct board HTTP revocation, provider renewal and organization
+authorization still require isolated end-to-end fixtures. Reboot remains
+gated by active recovery work.
+
+The exact MushroomProcess PR131 checkout passed the Woo pack/dispatch workflow
+configuration and Appsmith operator smoke scripts. This is source-level
+evidence. Full isolated n8n execution still requires a synthetic PostgreSQL
+ledger, dedicated authenticated webhook and WordPress credentials, and a new
+synthetic order separate from the preserved browser/HTTP fixtures. Delivery
+and carrier-rate behavior, browser-driven fulfillment and a historical private
+WordPress override remain open. The latter needs the original private override
+or an equivalent pre-change effective configuration receipt.
