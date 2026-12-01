@@ -53,6 +53,38 @@ operator checks. After restart/reboot, rerun `status` and compare the inventory.
 A successful CLI exit is not application acceptance: verify authenticated setup,
 HTTP responses, database contents and reboot behavior for every service.
 
+### Optional native Codex operator tooling
+
+For a fresh operator-managed test Linode, bootstrap can also install Node.js,
+npm, tmux and the reviewed Codex CLI version:
+
+```bash
+sudo bash linode_bootstrap.sh "$PWD/.test-deployment" --with-codex
+```
+
+The flag is opt-in; omit it for offline guest preparation and unattended
+recovery targets. Ubuntu packages supply Node.js and npm, and the pinned
+`@openai/codex@0.172.0` package is installed in the invoking non-root user's
+`$HOME/.local` prefix. Bootstrap prints version checks and fails on installation
+errors. It never signs in or installs an agent service. For a normal login shell:
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+tmux new -s rootedops-recovery
+cd ~/RootedOps
+codex
+```
+
+Authenticate interactively as the operator. Detach tmux with Ctrl-b d and
+reattach with `tmux attach -t rootedops-recovery`. Retain normal sandbox and
+approval controls. Do not expose private recovery files, raw logs or credentials
+to model inputs; use sanitized diagnostic summaries. Do not enable guest
+networking for Codex. Update the pinned version through a reviewed change.
+Do not rerun full bootstrap on an already restored host just to install tooling.
+
+Test3 manual installation established Node 18.19.1, npm 9.2.0 and Codex CLI
+0.172.0 startup. Fresh bootstrap acceptance remains to be demonstrated.
+
 ### Private first-run access
 
 On the deployment host, use the generated Compose project to locate the
