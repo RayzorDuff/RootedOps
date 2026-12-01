@@ -221,6 +221,55 @@ class FullRestoreGuards(unittest.TestCase):
             run.assert_not_called()
         self.assertFalse((env/'RESTORE_STARTED').exists())
 
+ def test_erp_archive_rejects_missing_source_and_target_collisions(self):
+    import tarfile
+    import full_restore
+
+    with tempfile.TemporaryDirectory() as directory:
+        root=Path(directory)
+        output=root/'test'
+        output.mkdir()
+        (output/'.env').write_text('ERPNEXT_SITE_NAME=erp-target.example.invalid\n')
+        backup=root/'backup'
+        (backup/'volumes').mkdir(parents=True)
+        sites=backup/'volumes/erpnext_sites.tgz'
+        source='erp-source.example.invalid'
+        recovery=full_restore.Recovery(output,backup)
+        with tarfile.open(sites,'w:gz') as archive:
+            archive.addfile(tarfile.TarInfo('./'+source+'/site_config.json'))
+        with self.assertRaisesRegex(ValueError,'exactly one'):
+            recovery.validate_erp_sites('erp.old.example.invalid')
+        with self.assertRaisesRegex(ValueError,'must differ'):
+            recovery.validate_erp_sites('erp-target.example.invalid')
+        recovery.validate_erp_sites(source)
+        with tarfile.open(sites,'w:gz') as archive:
+            archive.addfile(tarfile.TarInfo('./'+source+'/site_config.json'))
+            archive.addfile(tarfile.TarInfo('./erp-target.example.invalid/private/file'))
+        with self.assertRaisesRegex(ValueError,'already exists'):
+            recovery.validate_erp_sites(source)
+
+ def test_erp_archive_can_retain_only_the_generated_test_name(self):
+    import json
+    import tarfile
+    import full_restore
+
+    with tempfile.TemporaryDirectory() as directory:
+        root=Path(directory)
+        (root/'volumes').mkdir()
+        site='erp-test3.dankmushrooms.net'
+        (root/'.env').write_text('ERPNEXT_SITE_NAME='+site+'\n')
+        receipt={'mode':'isolated-full-test','hostname_suffix':'-test3','hosts':{'erpnext':site}}
+        (root/'receipt.json').write_text(json.dumps(receipt))
+        with tarfile.open(root/'volumes/erpnext_sites.tgz','w:gz') as archive:
+            archive.addfile(tarfile.TarInfo('./'+site+'/site_config.json'))
+        recovery=full_restore.Recovery(root,root,retain_test_site=True)
+        recovery.validate_erp_sites(site)
+        with self.assertRaisesRegex(ValueError,'matching generated test site'):
+            recovery.validate_erp_sites('erp.danks.store')
+        (root/'.env').write_text('ERPNEXT_SITE_NAME=erp.danks.store\n')
+        with self.assertRaisesRegex(ValueError,'matching generated test site'):
+            recovery.validate_erp_sites('erp.danks.store')
+
  def test_selected_run_never_restores_other_services_or_copies_external_keys(self):
     import gzip,json
     from types import SimpleNamespace
