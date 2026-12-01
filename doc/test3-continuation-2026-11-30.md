@@ -422,3 +422,21 @@ at `1862164b47525d822df3a0fb06d35376b14a6c1c` (86 focused tests passed) and
 PR168 at `0ccf8d0b130dd7eae687e33df6d0385707ce163c` (20 focused host tests
 passed). PR171's producer acceptance remains valid. Complete independent C
 and B data and application acceptance before considering grouped adoption.
+
+### Guarded follow-on and independent checks
+
+Retry guest preparation verified clean-target prerequisites and reached
+`verifying_private_runtime_cache`. Guest root capacity is 122.9 GiB. Watcher
+PID 675929 runs `finish-c-then-b.py` and waits for the C data receipt. It has
+no authority to advance if a phase fails. After successful C data checks it
+runs the separate application probe, verifies the original checksum set, and
+requests a graceful shutdown. The B controller then independently requires
+both stopped C guests, successful C data/application receipts, inactive C
+controllers, and strict original A/B/C checksums. B application acceptance
+and graceful shutdown run only after B data acceptance. No reboot is scheduled.
+
+Use `candidate-c-retry/stage.json`, `candidate-c-retry/controller-result.json`,
+`finish-c-then-b-stage.json` and `finish-c-then-b-result.json` for status in
+the private clean-guest directory. An absent result while the process is
+active means the stage has not yet returned. Preserve any failure before
+selecting a bounded continuation, and never clear a restore marker.

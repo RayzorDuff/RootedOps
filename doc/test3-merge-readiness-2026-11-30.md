@@ -302,3 +302,30 @@ show action_required, and the checks with empty PR-run lookups remain unknown.
   checks including mount-loss refusal, no fallback exposure, remount and
   container rebind. The earlier daemon-start timeout remains preserved.
   Remote board-document authorization and boot ordering remain separate.
+
+### Exact current-head CI and independent regression results
+
+| PR | Head | Current-head returned PR workflow runs |
+| --- | --- | --- |
+| RootedOps #168 | `0ccf8d0b130dd7eae687e33df6d0385707ce163c` | Commerce foundation 46684676006, Fresh host recovery 46684675986, Commerce integration contracts 46684675966 all passed |
+| RootedOps #171 | `76808e83066c0a9bd2f5d772362517d0d62d9e0e` | Commerce foundation 46685674992 and Fresh host recovery 46685674135 passed before this documentation update |
+| RootedOps #174 | `9a9750ae0768325b134c02b4704d7d9402ebdbc1` | Commerce foundation 46685007816 and Fresh host recovery 46685008136 passed |
+
+Four PHP suites passed in the exact restored WordPress image with network none,
+a read-only repository and disposable tmpfs. They covered the Authentik
+WordPress pilot, board document resolver, hierarchy and supplements.
+Two Working Documents manifest tests, four hostname tests, nine Authentik
+tests, four private upstream tests and seven WordPress production configuration
+tests passed on the clean-guest integration. All four private upstream units
+were active. Direct board HTTP revocation, provider renewal and organization
+authorization still require isolated end-to-end fixtures. Reboot remains
+gated by active recovery work.
+
+The exact MushroomProcess PR131 checkout passed the Woo pack/dispatch workflow
+configuration and Appsmith operator smoke scripts. This is source-level
+evidence. Full isolated n8n execution still requires a synthetic PostgreSQL
+ledger, dedicated authenticated webhook and WordPress credentials, and a new
+synthetic order separate from the preserved browser/HTTP fixtures. Delivery
+and carrier-rate behavior, browser-driven fulfillment and a historical private
+WordPress override remain open. The latter needs the original private override
+or an equivalent pre-change effective configuration receipt.
