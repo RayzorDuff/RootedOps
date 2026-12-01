@@ -239,3 +239,174 @@ Keep the marked synthetic product and private session/trace evidence for review.
 C image preparation remains active (seven loaded-image receipts last observed),
 with separate full-restore controller waiting for successful receipt. B not started.
 Do not restart a phase or reboot based on these elapsed-time observations alone.
+
+## Latest continuation: cross-app proof and separately clean B preparation
+
+This section supersedes earlier pending cross-app and B-preparation statements;
+it does not replace retained failed observations or claim C/B restore completion.
+
+MushroomProcess131 at11cc899735735707c2be4caad1a918e48551dfd5 is ready for review,
+unmerged. Exact generated artifact SHA256
+53036e3bbe61ddbb3c93f00d30427ef75ec87630f108996933d324815c36493d and full tree
+5cb8e6531dd9630a3602eca2e5d4a274e50117b8 match the reviewed local generation.
+A new private16page/469action clone passed three independent browser contexts,
+six checks each; the third followed WordPress recreation. Actual Appsmith Open
+Order reaches an authenticated synthetic WordPress edit page. A restricted REST
+adapter replaces n8n and exposes exactly one marked fixture; PostgreSQL remains
+unconfigured. No full commerce-ledger/ERP/browser-suite claim. Current-head
+workflow46533589005 action_required remains a platform gate; prior source lint
+and regeneration passed. RootedOps167 description now reflects this evidence.
+
+The new empty WordPress fixture passed three HTTP role checks, nine actual HTTP
+fulfillment/replay/stock checks and seven recreation checks. It shares no restored
+private database or credentials. Exact runtime images and four repository MU
+mounts are preserved; mail and outbound HTTP are denied. One completed order,
+two dispatch receipts/two units and stock18 persist. Earlier incorrect400 test
+expectation is preserved; canonical changed/excess responses are409. The fenced
+continuation verified existing partial state before final operations; do not
+replay these writes. The8.422second recorded interval is whole acceptance, not
+container interruption; sampled HTTP first-to-last bad is1.114seconds, not exact
+downtime. See merge-readiness report for remaining browser/provider/config gates.
+
+Latest C inspection: image controller3382714 and data continuation3423399 active;
+nineteen loaded-image receipts,33.31GiB free. Existing guest image preparation1190
+remains owned by its controller. Do not reap/relaunch it. No successful image or
+data restoration receipt yet. Data continuation waits for image preparation.
+
+B directory /home/rootedops/test3-clean-guests/candidate-b now contains a fresh
+128GiB sparse overlay backed ONLY by the frozen pre-recovery clean bootstrap,
+fresh firmware/NoCloud seed, prepare/restore scripts and compiled launch/controller.
+VM NOT started. Frozen bootstrap SHA256
+af84251549ec886072c8b7bfd00182d0ad37826c6b46fa46fbdb6114f6d2d69f.
+Launcher requires successful C data AND application receipts, C VM/controllers
+stopped, exact unchanged bootstrap/B checksum manifest, new B container,
+network none and exact read-only source/assets/base mounts. QGA helper supports
+guest='candidate-b'. Preserve A/C disks and all original inputs.
+
+Next executable action: inspect existing C progress/receipts, then actual C
+application/key/Auth/MailFlow/both-WordPress acceptance. Only after that receipt
+and graceful C shutdown may B controller run. Controlled host reboot remains
+prohibited while controllers are active. Continue independent private comparison,
+identity and remaining workflow gates without changing production. No new paid
+infrastructure, merges, original-input deletion or sandbox SSH investigation.
+
+Read-only WordPress follow-up: generated configuration verifier exits0. Preserved
+shipping815bytes versus tracked812bytes has exact PHP tokens after excluding only
+whitespace/comments; history and fulfillment volume files are byte-identical.
+Archived customer-webhook and fulfillment bind payloads match tracked bytes.
+Customer webhook has no underlying volume copy because it is separately bound.
+Private receipt test3-wp-private-source-comparison.json records this without
+modifying originals. Historical private runtime override comparison remains open;
+archived main Compose has no WordPress service. Latest independent C inspection
+still reports image-load stage/nineteen loaded receipts/32.15GiB free. No restart.
+
+## December 1 access recovery and current repository review
+
+This section supersedes earlier present-tense controller/access statements. No new
+native restore result was observed in this session. The previous PIDs, nineteen
+loaded-image receipts and 32.15 GiB free are historical observations only.
+
+Cloud Manager showed Linode 112172056 running at the expected Test3 IPv4.
+Weblish returned "Unexpected WebSocket close" on a new tab and after one retry.
+Glish did not establish a usable console. All Chromium windows were closed and
+Chromium was relaunched at the operator's request; Weblish still failed.
+No host/container/controller restart or reboot was attempted.
+
+The operator subsequently requested a dedicated SSH public key and confirmed
+installation. A new direct SSH attempt was therefore explicitly authorized,
+superseding the earlier instruction not to reinvestigate SSH for this attempt.
+The client first refused an incorrectly owned system SSH include. Running with
+an empty client configuration then failed immediately with "Network is unreachable"
+to Test3 port 22, before host-key exchange or authentication. This is a Work
+execution-network blocker; neither the installed key nor sshd was tested.
+Do not change host SSH/firewall configuration based on that client-side failure.
+The private session key is not published and may not survive environment replacement.
+
+Next native action remains read-only inspection of Candidate C process identities,
+QEMU state/OOM, preparation and restoration receipts, and host/guest capacity.
+Obtain a functioning console or permitted SSH execution path, or have the operator
+relay sanitized read-only observations. Do not relaunch controllers, reap owned
+guest execution, start B or reboot based on the loss of access.
+
+Repository inspection found all eleven requested PRs still open and unmerged at
+the heads in the December 1 table in the merge-readiness report. All five RootedOps
+heads have successful returned current-head PR workflow runs. Both artifact-head
+platform gates remain action_required with zero jobs, not successful CI.
+
+A subsequent issue read resolves the stale SignatureGate closeout statement:
+SignatureGate27 was closed completed at 2026-11-30T23:51:42Z after consolidated
+acceptance, and MushroomProcess109 already records that verified foundation and
+its remaining independent fixture/reset prerequisites. Preserve those dispositions;
+do not reopen27 or repeat its fixed writes/reset merely to refresh this report.
+C/B application/data restoration, security/operational checks and reboot acceptance
+remain unverified beyond the earlier evidence. Production remains untouched.
+
+## December 1 native-session handoff and failed restore invocation
+
+New operator report supersedes the earlier unknown phase outcomes: Candidate C
+image preparation passed with exit 0; the following full_restore.py invocation
+returned exit 1. The private error/root cause and extent of any partial mutation
+have not been verified by this Work session. Do not infer that the completed
+image phase must be rerun, or that a restore receipt indicates success.
+
+Native Codex startup is operator-confirmed. It is a separate local execution
+session, not an execution connection exposed to this chat. This Work session
+cannot read its private host logs or direct its running process. GitHub does not
+yet contain a sanitized diagnosis from that session. Native startup is not yet
+evidence that it completed recovery work in place of the inaccessible console.
+
+Next native action: inspect the existing resume-images-result.json and
+restore-guest-result.json and associated private diagnostics in candidate-c.
+Use a local sanitizer to expose only stage, exit status, exception classification
+and necessary non-sensitive error context; retain full logs privately. Identify
+whether failure occurred before RESTORE_STARTED or after mutation and inventory
+the actual guest state before proposing a targeted continuation. The pinned
+restorer deliberately refuses a fresh rerun once RESTORE_STARTED exists; preserve
+that guard. Its historical test2-specific resume mode is not a Test3 bypass.
+Do not remove markers, erase volumes, reload prepared images or recreate the disk
+to make a fresh invocation pass. If a continuation is required, validate the
+specific preserved partial state and publish a reviewed bounded correction.
+
+Candidate B remains gated on successful C data and application receipts, graceful
+C shutdown and inactive controllers. The existing 20 GiB guest capacity guard,
+read-only source/assets, absent guest network and original-input checks remain.
+No reboot, new bootstrap, merge or production change follows from this report.
+
+Separate tooling PR174 at 91f42cd4acc64bd1804492d3190b0838855288d1 is draft and
+unmerged. Its description now distinguishes installation/startup from actual
+native recovery acceptance and lists authentication, approval-version compatibility,
+operator privileges, PATH/ownership, persistent execution, private receipts and
+single-agent ownership as operational closeout criteria. Conditional nohup/flock
+requirements are not a mandate to provision another service. No additional
+bootstrap dependency has been demonstrated by this Work session. Do not rerun
+full Linode bootstrap on the restored host. Final closeout must record whether
+native execution actually resolved this access gap using sanitized milestones.
+
+## December 1 native Candidate C diagnosis
+
+Native Codex verified the Test3 IPv4, running QEMU PID 3377220, container
+network none, 10 GiB limit, OOM false, and a responding guest agent. Recorded
+controllers 3382714 and 3423399 had exited. Image preparation returned 0 and
+restoration returned 1. The guest had 15.89 GiB free, below the controller's
+20 GiB launch floor. Docker reported 31 containers, nine running, 43 volumes
+and 23 image rows.
+
+Sanitized guest inspection traced the failure to full_restore.py line 368
+of pinned source 879958b. The requested ERP source site was absent. The
+original sites archive and restored sites volume contain the generated Test3
+site instead. The restorer had reached all volume extractions and the
+PostgreSQL and WordPress imports. Both WordPress databases plus Authentik and
+MailFlow databases were running. ERP database creation and bind quarantine
+had yet to begin. RESTORE_STARTED exists and the full restore and application
+receipts are absent. Exact restored counts remain unverified.
+
+The correction validates the ERP sites archive before mutation. It supports
+explicit --retain-erp-test-site only for the hostname matching the generated
+isolated deployment receipt. The normal rename to a distinct target remains
+available. The host, recovery and Test3 suites passed 21, 55 and 10 tests.
+The failed disk is fenced. A fresh overlay from the frozen bootstrap and
+verified offline cache is the supported retry path. A directly reusable clean
+image-only checkpoint has yet to be verified. Preserve the failed disk and
+its preparation and failure evidence. Verify retry capacity, archive identity,
+isolation and clean-target preflight. B still requires C's data and application
+receipts and graceful shutdown.
