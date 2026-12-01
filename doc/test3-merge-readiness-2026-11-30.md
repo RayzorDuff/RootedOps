@@ -196,7 +196,10 @@ or an equivalent pre-change effective configuration receipt.
 PR169 at `d76db0ec66ab8451dfe1199bd9cfd5560d8af2f6` and PR172 at
 `89781c5049bf23706c6b063cfc0e3b1f9c854017` each contain the updated PR168
 head as an explicit parent. Focused host recovery passed 20 and 21 tests
-respectively. Current-head CI was requested by publication. Preserve the
+respectively. Current-head Fresh host recovery passed for both (46687014343
+and 46687020299); PR169 Commerce foundation also passed (46687012839).
+PR171 at `a02a08e06a7a825681565be2b365b8ae7fd81e92` passed Fresh host
+recovery (46686748354) and Commerce foundation (46686748356). Preserve the
 private routing reboot gate and the already accepted cron recreation evidence.
 The clean-guest integration records both development branch ancestries with
 the established offline-cache and WordPress MU preparation paths intact.
