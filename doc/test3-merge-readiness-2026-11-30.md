@@ -225,3 +225,8 @@ controlled reboot remain pending. PR171's adoption gate remains open and the
 global backup rollback remains in place. PR174 retains the confirmed
 fresh-session execution observation. Production is untouched and the
 rehearsal PRs remain unmerged.
+
+The latest live C checkpoint was the second image-archive validation scan
+after the checksum pass. C and B acceptance and controlled reboot remain
+pending. All four private relays are active and loopback-only in the retained
+pre-reboot baseline. No application or reboot success is inferred.

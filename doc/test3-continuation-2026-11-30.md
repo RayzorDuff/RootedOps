@@ -327,3 +327,26 @@ Candidate B remains stopped until the successor launcher independently
 verifies those prerequisites. Existing watchers and results are preserved.
 Host reboot remains gated. PR174 already records the fresh-session execution
 observation at 9a9750a.
+
+At 03:36 UTC the continuation had completed its source checksum pass and
+advanced through the compressed image-archive validation scans. It was still
+working through the archive, with both controllers alive and no data receipt.
+A separate read-only probe matched the prepared Compose and backup inventory
+seals. All B image identities are represented in the verified offline cache.
+The staged B recovery uses the same exact MariaDB image with an isolated
+first-start deadline extension and requires authenticated initialization
+before returning to the stock entrypoint on the same volume. B remains stopped.
+
+The staged application probe compares all ERP site files and links except the
+deliberately rewritten site configuration, verifies the test signing
+certificate and checks WordPress over the guest's internal network. Its data
+audit precedes application changes. A read-only database probe found both
+Dank URLs already set to the Test3 host, and neither Rooted Psyche URL set to
+its generated host. The application stage records the original URL options
+before conditionally updating only those two values in the isolated database.
+
+A private pre-reboot baseline captured the Test3 boot identity, running
+container inventory and all four enabled, active, loopback-only relays.
+Local Appsmith and Authentik returned HTTP 200, WordPress returned 302,
+and the PostgreSQL relay accepted a TCP connection. This is only the
+pre-reboot baseline. No reboot has been scheduled.
