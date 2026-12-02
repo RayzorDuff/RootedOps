@@ -350,3 +350,11 @@ container inventory and all four enabled, active, loopback-only relays.
 Local Appsmith and Authentik returned HTTP 200, WordPress returned 302,
 and the PostgreSQL relay accepted a TCP connection. This is only the
 pre-reboot baseline. No reboot has been scheduled.
+
+At 03:47 UTC Candidate C reached `verify_existing_database_counts`.
+The continuation passed source checksum, format-2 inventory, prepared image
+identity, ERP archive-hostname, and expected running-database checks. The seven
+PostgreSQL dumps contain 610 COPY table inventories to recheck before any
+ERP volume creation. Both WordPress MariaDB inventory/count checks are also
+required by this gate. No independent data receipt exists yet. B remains
+stopped and the guarded follow-on watcher is active.

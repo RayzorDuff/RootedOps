@@ -226,7 +226,8 @@ global backup rollback remains in place. PR174 retains the confirmed
 fresh-session execution observation. Production is untouched and the
 rehearsal PRs remain unmerged.
 
-The latest live C checkpoint was the second image-archive validation scan
-after the checksum pass. C and B acceptance and controlled reboot remain
-pending. All four private relays are active and loopback-only in the retained
-pre-reboot baseline. No application or reboot success is inferred.
+Candidate C completed the checksum, archive/inventory, prepared-image and
+running-database checks at 03:47 UTC. The bounded continuation is rechecking
+the already imported PostgreSQL and WordPress table counts. C and B acceptance
+and controlled reboot remain pending. All four private relays are active
+and loopback-only in the retained pre-reboot baseline.
