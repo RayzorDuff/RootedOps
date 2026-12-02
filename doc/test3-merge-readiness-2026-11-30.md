@@ -252,3 +252,11 @@ The failed volume and its diagnostics remain preserved. The independent
 audit is in progress. Candidate B and reboot remain gated. PR174's exact
 head passed Commerce foundation (46878617325) and Fresh host recovery
 (46878617273).
+
+Candidate C independent **data acceptance passed** at 12:53 UTC on the
+separate retry guest. The audit verified 22 image identities and platforms,
+43 archive trees, 610 PostgreSQL table counts across seven databases, and
+1,008 MariaDB tables and 65,202 rows across three databases. Local keys,
+ERP encryption identity and writer isolation passed. C representative
+application acceptance is active. B and reboot are pending. PR171 remains
+gated and global backup mode remains the rollback.

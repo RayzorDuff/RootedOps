@@ -386,3 +386,19 @@ inspection confirmed the failed ERP volume and its private diagnostics
 remain present. The reviewed ERP SQL and bind-quarantine tail completed,
 and the independent data audit began at 12:24 UTC. The original ERP volume
 and guest disks were retained. The data acceptance receipt is still pending.
+
+At 12:53 UTC the independent C data audit passed with exit 0. Private
+`candidate-c-retry/erp-resume-counts-result.json` records 22 exact image and
+platform identities, 43 exact archive trees, seven PostgreSQL databases
+(610 table counts), and three MariaDB databases (1,008 tables and 65,202
+rows). Key checks passed and the independent audit confirmed application
+writers were stopped. Both failed ERP diagnostics and the failed volume
+remain preserved. Application acceptance is now running as guest PID
+889327 under watcher 2300954. B and reboot remain gated.
+
+The host had about 3.5 GiB available RAM and 122 GiB free disk while C was
+running. Swap was effectively full. Heavy guests remain sequential. B's
+phase controller now creates an exclusive start marker before launch and
+keeps atomic stage and exact exit/signal receipts. It bounds successive
+guest-agent transport retries and records the existing guest PID on a
+monitoring failure so execution can be inspected without relaunch.
