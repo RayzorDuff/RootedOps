@@ -402,3 +402,19 @@ phase controller now creates an exclusive start marker before launch and
 keeps atomic stage and exact exit/signal receipts. It bounds successive
 guest-agent transport retries and records the existing guest PID on a
 monitoring failure so execution can be inspected without relaunch.
+
+C application checks passed ERP site-file integrity, the test signing
+certificate, and MailFlow encrypted-credential recovery. Authentik reached
+healthy after approximately six minutes of startup. Its synthetic administrator
+command exited 1 before WordPress startup. The helper's original diagnostic
+did not distinguish its 120-second execution limit from another command
+failure. The first continuation stopped before running the helper because
+Docker top requires the PID column. Both failure receipts remain preserved.
+
+The corrected process check (`docker top -eo pid,args`) passed on the live
+isolated Authentik container and found no active earlier administrator exec.
+Watcher 2375737 now owns the unfinished checks, guest PID 902180, with stage
+and result in `finish-c-after-app-checked-then-b-*.json`. It retains the
+completed C app assertions, uses the same private synthetic fixture without
+resetting an existing password, extends the Authentik command deadline, and
+keeps any underlying failure diagnostics private. B and reboot remain gated.

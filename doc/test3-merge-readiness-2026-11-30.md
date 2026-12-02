@@ -260,3 +260,9 @@ separate retry guest. The audit verified 22 image identities and platforms,
 ERP encryption identity and writer isolation passed. C representative
 application acceptance is active. B and reboot are pending. PR171 remains
 gated and global backup mode remains the rollback.
+
+C application acceptance has partial proof for ERP site files, signing and
+MailFlow decryption. The live Authentik server reached healthy. Its synthetic
+administrator and remaining application checks are running under the
+corrected bounded continuation. B remains stopped pending the complete C
+application receipt, unchanged-source checks and graceful shutdown.
