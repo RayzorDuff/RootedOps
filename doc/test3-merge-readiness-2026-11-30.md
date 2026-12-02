@@ -245,3 +245,10 @@ persistent terminal and controller operating model, narrow recovery
 continuation and measured emulation constraints. It retains the fresh
 versus resumed approval observation and native Git authentication limits.
 Full optional bootstrap was not rerun on Test3.
+
+The corrected continuation passed both WordPress count checks and completed
+separate-volume ERP initialization, authenticated startup and SQL restore.
+The failed volume and its diagnostics remain preserved. The independent
+audit is in progress. Candidate B and reboot remain gated. PR174's exact
+head passed Commerce foundation (46878617325) and Fresh host recovery
+(46878617273).

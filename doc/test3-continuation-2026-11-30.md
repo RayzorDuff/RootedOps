@@ -377,3 +377,12 @@ the existing data audit. The successor receipt is
 `candidate-c-retry/erp-resume-counts-result.json`. The follow-on watcher
 `finish-c-after-counts-then-b.py` gates C application checks and B startup
 on that receipt and the existing checksum and shutdown checks.
+
+The two WordPress table-inventory and exact-count checks passed. The pinned
+ERP MariaDB image completed temporary startup and credential setup on the
+separate volume in about 59 seconds, authenticated successfully, and
+exited 0 on the initialization container's graceful stop. A read-only
+inspection confirmed the failed ERP volume and its private diagnostics
+remain present. The reviewed ERP SQL and bind-quarantine tail completed,
+and the independent data audit began at 12:24 UTC. The original ERP volume
+and guest disks were retained. The data acceptance receipt is still pending.
