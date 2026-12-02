@@ -465,3 +465,20 @@ and `finish-b-after-partition-nochange-*.json`. The watcher advances from
 successful preparation to independent data, then separately verified
 applications, unchanged B input and graceful B shutdown. Reboot stays
 gated. The guards preserve C's accepted disk and avoid relaunching B.
+
+At 13:47 UTC B completed the SHA256 verification of the private image cache
+and entered `loading_verified_runtime_images`. QEMU PID 2398097, guest
+preparation PID 1437, controller 2408639 and watcher 2408638 were active.
+The initial load had no completed image receipt yet, so preparation remains
+pending. Image loading under software emulation is the current prerequisite
+for B restore. Do not relaunch it or reap the owned guest process.
+
+The next executable recovery action is owned by the running B controller:
+require a successful offline image preparation receipt, then run the
+isolated B restore with the pinned ERP startup adjustment. The watcher
+advances only after successful data restoration, verifies applications and
+unchanged inputs, and shuts down B gracefully. If the chain stops, inspect
+`candidate-b/controller-resumed-result.json`, the phase's guest exit receipt,
+and owner-only diagnostics before selecting a bounded continuation. The
+live n8n/carrier and identity/board gates still require isolated fixtures and
+capacity. Reboot remains gated on completed recovery and inactive controllers.

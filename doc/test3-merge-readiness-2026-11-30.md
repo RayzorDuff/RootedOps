@@ -289,3 +289,9 @@ expanded the root disk. The successor verified the exact offline B guest,
 existing filesystem capacity, empty Docker state and read-only source shares.
 B independent data and application acceptance remain pending. The active
 guarded watcher owns those phases and leaves reboot pending.
+
+B verified its private image cache and entered offline image loading at
+13:47 UTC. B data and application receipts are pending. The fenced native
+controller and watcher remain active with durable stage and outcome receipts.
+The global backup rollback remains in place until independent B acceptance
+and the remaining adoption review pass.
