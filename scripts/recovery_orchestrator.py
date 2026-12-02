@@ -265,6 +265,8 @@ class Transport:
         expected = self.c['transport']
         if data['Id'] != expected['container_id'] or data['HostConfig']['NetworkMode'] != 'none':
             raise Blocked('guest_identity_or_isolation_changed')
+        if set(data.get('NetworkSettings', {}).get('Networks', {})) - {'none'}:
+            raise Blocked('guest_identity_or_isolation_changed')
         mounts = data['Mounts']
         if any(m['Destination'].endswith('docker.sock') or str(m.get('Source', '')).endswith('docker.sock') or m.get('Source') == '/' for m in mounts):
             raise Blocked('guest_host_socket_forbidden')
@@ -551,16 +553,18 @@ class Controller:
         for key in self.state['completed']:
             self.verify_saved(key)
         elapsed = (datetime.now(timezone.utc) - datetime.fromisoformat(self.state['created'])).total_seconds()
+        controller_active = active(self.state.get('controller'))
+        interrupted = self.state['status'] == 'running' and not controller_active
         return {'run_id': self.plan['run_id'], 'revision': self.plan['source']['revision'],
                 'candidate': self.state['candidate'], 'phase': self.state['phase'],
-                'controller_active': active(self.state.get('controller')),
-                'status': self.state['status'], 'completed_phases': self.state['completed'],
+                'controller_active': controller_active,
+                'status': 'controller_interrupted' if interrupted else self.state['status'], 'completed_phases': self.state['completed'],
                 'elapsed_seconds': round(elapsed, 1), 'last_successful_receipt': self.state.get('last_success'),
                 'last_failure_classification': self.state.get('last_failure'),
                 'last_failure_receipt': self.state.get('last_failure_receipt'),
                 'phase_prerequisites': self.state.get('phase_prerequisites', []),
-                'operator_intervention_required': self.state['status'] == 'blocked',
-                'next_action': self.state['next_action'],
+                'operator_intervention_required': interrupted or self.state['status'] == 'blocked',
+                'next_action': 'resume_to_reconcile_worker' if interrupted else self.state['next_action'],
                 'incomplete_gates': [c['id'] + ':' + p for c in self.plan['candidates'] for p in PHASES
                                      if c['id'] + ':' + p not in self.state['completed']],
                 'application_acceptance': {c['id']: {k: read(self.run / (c['id'] + ':application.json')).get(k)

@@ -438,6 +438,8 @@ class ProcessInterruptionTests(unittest.TestCase):
                     time.sleep(.01)
                 self.assertTrue(o.active(worker))
                 controller = o.Controller(run, RealTransport, poll=.01)
+                self.assertEqual(controller.report()['status'], 'controller_interrupted')
+                self.assertTrue(controller.report()['operator_intervention_required'])
                 controller.execute(resume=True)
                 self.assertEqual(controller.state['status'], 'passed')
                 self.assertEqual((root / 'executed').read_text().splitlines().count('images'), 1)
@@ -551,6 +553,9 @@ class GuestTransportTests(unittest.TestCase):
             data['Mounts'][0]['RW'] = True
             with self.assertRaises(o.Blocked): t.container_state()
             data['Mounts'][0]['RW'] = False
+            data['NetworkSettings'] = {'Networks': {'bridge': {}}}
+            with self.assertRaises(o.Blocked): t.container_state()
+            data['NetworkSettings'] = {'Networks': {'none': {}}}
             data['HostConfig']['NetworkMode'] = 'host'
             with self.assertRaises(o.Blocked): t.container_state()
 
