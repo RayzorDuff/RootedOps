@@ -131,7 +131,7 @@ def run_checks(c, phase, directory, diagnostic):
         if code:
             raise Blocked('application_check_failed')
         value = read(report)
-        if value.get('status') != 'passed' or not isinstance(value.get('checks'), int) or value['checks'] < 1:
+        if value.get('status') != 'passed' or type(value.get('checks')) is not int or value['checks'] < 1:
             raise Blocked('application_receipt_invalid')
         verified += value['checks']
         scopes.append(value.get('scope', 'Reviewed adapter-defined acceptance only'))

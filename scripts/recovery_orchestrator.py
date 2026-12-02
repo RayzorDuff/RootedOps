@@ -147,9 +147,13 @@ def safe_path(value):
 
 
 def validate_plan(plan):
+    if not isinstance(plan, dict):
+        raise Blocked('invalid_plan')
     if plan.get('format') != 1 or plan.get('scope') != 'isolated-rehearsal' or plan.get('authorized') is not True:
         raise Blocked('explicit_isolated_authorization_required')
     candidates = plan.get('candidates', [])
+    if not isinstance(candidates, list) or any(not isinstance(c, dict) for c in candidates):
+        raise Blocked('invalid_candidates')
     if not candidates or len(candidates) > 16:
         raise Blocked('invalid_candidates')
     identities, names = set(), set()
@@ -167,9 +171,11 @@ def validate_plan(plan):
                 raise Blocked('absolute_private_paths_required')
         if not re.fullmatch('[a-zA-Z0-9.-]+', c.get('source_site', '')):
             raise Blocked('invalid_source_site')
-        if not c.get('application_checks'):
+        if not isinstance(c.get('application_checks'), list) or not c.get('application_checks'):
             raise Blocked('application_acceptance_required')
         for group in ('readiness_checks', 'application_checks'):
+            if not isinstance(c.get(group, []), list) or any(not isinstance(check, dict) for check in c.get(group, [])):
+                raise Blocked('invalid_acceptance_checks')
             for check in c.get(group, []):
                 if group == 'readiness_checks' and check.get('read_only') is not True:
                     raise Blocked('readiness_retry_requires_read_only_probe')
@@ -200,7 +206,11 @@ def prepare(config, repo, state_root, authorized):
     if not authorized:
         raise Blocked('explicit_isolated_authorization_required')
     plan = json.loads(Path(config).read_text())
-    plan.update(format=1, scope='isolated-rehearsal', authorized=True)
+    if not isinstance(plan, dict):
+        raise Blocked('invalid_plan')
+    plan.setdefault('format', 1)
+    plan.setdefault('scope', 'isolated-rehearsal')
+    plan['authorized'] = True
     validate_plan(plan)
     source = repository_seal(repo)
     for c in plan['candidates']:
@@ -338,6 +348,15 @@ class Controller:
         self.run = private_dir(run)
         self.plan = validate_plan(read(self.run / 'plan.json'))
         self.state = read(self.run / 'state.json')
+        expected = {c['id'] + ':' + phase for c in self.plan['candidates'] for phase in PHASES}
+        if (not isinstance(self.state, dict) or self.state.get('run_id') != self.plan.get('run_id')
+                or not isinstance(self.state.get('completed'), list)
+                or any(not isinstance(key, str) or key not in expected for key in self.state['completed'])
+                or len(set(self.state['completed'])) != len(self.state['completed'])
+                or not isinstance(self.state.get('attempts'), dict)
+                or any(key not in expected or type(value) is not int or not 1 <= value <= 3
+                       for key, value in self.state['attempts'].items())):
+            raise Blocked('corrupt_controller_state')
         if self.state['plan_seal'] != seal(self.plan):
             raise Blocked('plan_changed')
         self.factory, self.poll = factory, poll
@@ -354,8 +373,11 @@ class Controller:
         with locked(self.run / 'controller.lock'):
             if active(self.state.get('controller')):
                 raise Blocked('controller_or_target_busy')
-            if repository_seal(self.plan['repository']) != self.plan['source']:
-                self.fail('repository_changed')
+            try:
+                if repository_seal(self.plan['repository']) != self.plan['source']:
+                    raise Blocked('repository_changed')
+            except Blocked as exc:
+                self.fail(exc.category)
                 return
             if resume and (self.run / 'STOP').exists():
                 (self.run / 'STOP').unlink()

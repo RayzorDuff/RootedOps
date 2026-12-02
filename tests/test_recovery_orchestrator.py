@@ -202,6 +202,19 @@ class ControllerTests(unittest.TestCase):
             self.assertEqual(c.state['last_failure'], 'repository_changed')
         self.assertFalse(FakeTransport.launches)
 
+    def test_dirty_repository_exception_is_saved_as_durable_blocker(self):
+        with patch.object(o, 'repository_seal', side_effect=o.Blocked('repository_changed')):
+            c = self.controller(); c.execute()
+        self.assertEqual(o.read(self.run / 'state.json')['last_failure'], 'repository_changed')
+        self.assertFalse(FakeTransport.launches)
+
+    def test_corrupt_controller_state_cannot_invent_or_skip_phases(self):
+        state = o.read(self.run / 'state.json')
+        state['completed'] = ['../private']
+        o.write(self.run / 'state.json', state)
+        with self.assertRaisesRegex(o.Blocked, 'corrupt_controller_state'):
+            self.controller()
+
     def test_stop_at_boundary_preserves_completed_work(self):
         o.write(self.run / 'STOP', {'requested': o.now()})
         c = self.controller(); c.execute()
@@ -353,7 +366,11 @@ class GuardTests(unittest.TestCase):
             subprocess.run(['git', '-C', str(repo), 'add', '.'], check=True)
             subprocess.run(['git', '-C', str(repo), '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
                             'commit', '-qm', 'synthetic'], check=True)
-            config = root / 'config.json'; config.write_text(json.dumps({'candidates': [candidate()]}))
+            config = root / 'config.json'
+            config.write_text(json.dumps({'scope': 'production', 'candidates': [candidate()]}))
+            with self.assertRaises(o.Blocked):
+                o.prepare(config, repo, root / 'state', True)
+            config.write_text(json.dumps({'candidates': [candidate()]}))
             run = o.prepare(config, repo, root / 'state', True)
             p = o.read(run / 'plan.json')
             self.assertIn('scripts/full_restore.py', p['source']['files'])
@@ -362,8 +379,6 @@ class GuardTests(unittest.TestCase):
             with self.assertRaises(o.Blocked): o.repository_seal(repo)
 
 
-if __name__ == '__main__':
-    unittest.main()
 
 class ProcessInterruptionTests(unittest.TestCase):
     def test_killed_controller_reconciles_live_worker_without_replaying_images(self):
@@ -619,3 +634,7 @@ else:
             self.assertIsNone(t.children[0].poll())
             self.assertEqual(t.children[0].wait(timeout=3), 0)
             self.assertEqual(t.invoke('inspect', 'images', 1), {'status': 'complete'})
+
+
+if __name__ == '__main__':
+    unittest.main()
