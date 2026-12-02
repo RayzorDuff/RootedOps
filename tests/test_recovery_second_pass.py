@@ -140,6 +140,11 @@ class ReviewTests(unittest.TestCase):
                 with self.assertRaisesRegex(o.Blocked,'isolation_changed'): fixture.probe()
         finally: fixture.tearDown()
 
+    def test_http_availability_cannot_be_an_application_gate(self):
+        c = candidate(); c['application_checks']=[{'script':'scripts/recovery_http_acceptance.py'}]
+        with self.assertRaisesRegex(o.Blocked,'not_application_acceptance'):
+            o.validate_plan({'format':1,'scope':'isolated-rehearsal','authorized':True,'candidates':[c]})
+
 
 class AdapterTests(unittest.TestCase):
     context = {'machine_id':'a'*32,'candidate':'c','run_id':'d'*32,'challenge':'fresh'}

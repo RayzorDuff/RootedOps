@@ -24,7 +24,7 @@ was copied or modified. PR #174 remains optional operator tooling.
 | Safe boundary stop | Existing between-phase STOP semantics retained; startup becomes an explicit once-only phase after stopped-writer audit. Boundary stop never means worker rollback or guest shutdown |
 | Systemd | Finite Type=exec, Restart=no, KillMode=process retained; helper interruption targets only a verified main controller PID while its worker is observed running |
 | Private diagnostics | Private directories 0700/files 0600 retained; new adapter logs remain private; only assertion counts/scopes exported |
-| Truthful acceptance | Contract-only receipts cannot pass application gate; HTTP availability is explicitly limited. Nine named application scopes, three executable native probe paths; missing fixtures remain prerequisites |
+| Truthful acceptance | Contract-only receipts cannot pass application gate; HTTP-only application hooks are rejected by plan validation. Nine named application scopes, three executable native probe paths; missing fixtures remain prerequisites |
 
 A reservation remaining after failure is deliberately conservative. Do not delete
 it merely to launch another guest. First inspect its exact run/container, the

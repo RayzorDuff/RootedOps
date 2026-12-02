@@ -181,6 +181,8 @@ def validate_plan(plan):
                 if group == 'readiness_checks' and check.get('read_only') is not True:
                     raise Blocked('readiness_retry_requires_read_only_probe')
                 script = check.get('script', '')
+                if group == 'application_checks' and script == 'scripts/recovery_http_acceptance.py':
+                    raise Blocked('http_availability_is_not_application_acceptance')
                 if not re.fullmatch(r'scripts/[a-zA-Z0-9_./-]+\.(py|sh)', script) or '..' in Path(script).parts:
                     raise Blocked('repository_check_required')
                 if not isinstance(check.get('args', []), list) or any(not isinstance(a, str) or '\0' in a for a in check.get('args', [])):

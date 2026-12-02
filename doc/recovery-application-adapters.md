@@ -112,7 +112,7 @@ rejection, missing assertions, external-operation rejection, partial legacy
 probe output and ERP HTTP semantics. They do not certify native data recovery.
 
 `recovery_http_acceptance.py` remains available for readiness and explicitly
-limited availability evidence. The reviewed example no longer uses HTTP 200 as
-its application acceptance check. No current adapter covers all identity roles,
+limited availability evidence. Plan validation rejects the HTTP adapter in
+application checks; HTTP 200 cannot satisfy that gate. No current adapter covers all identity roles,
 issuer/session/document/WebSocket lifecycles, commerce fulfillment stages,
 production mail, or live provider operations.
