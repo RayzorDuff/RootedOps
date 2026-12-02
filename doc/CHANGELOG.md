@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.5.42] - 2026-12-02
+
+- Add explicitly authorized isolated recovery plans, durable phase receipts, verified process ownership, target locks, safe boundary stops and receipt-based resume around the existing restorer and data audit.
+- Add local/offline-QGA target coordination, bounded read-only readiness probes, representative acceptance adapters and sanitized status/reporting without a required AI session.
+- Add synthetic interruption/failure-injection CI and a separate future native acceptance procedure. Existing Test3 and production are untouched; runtime adoption requires the open recovery predecessors. Phase patch only, no tag.
+
 ## [1.5.37] - 2026-11-27
 
 - Add a same-host stock-only publisher and activation procedure for the reviewed 24-product MP/Woo cohort, preserving Woo native deductions while new orders await manual ERP review.

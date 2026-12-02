@@ -1,0 +1,54 @@
+{
+  "candidates": [
+    {
+      "id": "candidate-example",
+      "machine_id": "REPLACE_WITH_UNIQUE_TARGET_MACHINE_ID",
+      "repository": "/opt/rootedops-source",
+      "environment": "/var/lib/rootedops-test/environment",
+      "backup": "/recovery/source",
+      "worker_state": "/var/lib/rootedops-recovery-worker",
+      "source_site": "erp-source.example.invalid",
+      "manifest_sha256": "REPLACE_WITH_SHA256_OF_SHA256SUMS",
+      "inventory_sha256": "REPLACE_WITH_SHA256_OF_BACKUP_INVENTORY_JSON",
+      "min_free_bytes": 21474836480,
+      "min_available_memory": 2147483648,
+      "transport": {
+        "kind": "qga",
+        "socket": "/var/lib/rootedops-guests/example/qga.sock",
+        "container_id": "REPLACE_WITH_EXACT_PRECREATED_CONTAINER_ID",
+        "read_only_mounts": [
+          "/source",
+          "/assets",
+          "/base"
+        ],
+        "writable_mounts": [
+          {
+            "source": "/var/lib/rootedops-guests/example",
+            "destination": "/guest"
+          }
+        ]
+      },
+      "readiness_checks": [
+        {
+          "script": "scripts/recovery_http_acceptance.py",
+          "read_only": true,
+          "args": [
+            "--readiness",
+            "--url",
+            "http://127.0.0.1:8097/wp-json/"
+          ]
+        }
+      ],
+      "application_checks": [
+        {
+          "script": "scripts/recovery_http_acceptance.py",
+          "args": [
+            "--url",
+            "http://127.0.0.1:8097/wp-json/"
+          ]
+        }
+      ],
+      "shutdown": true
+    }
+  ]
+}
