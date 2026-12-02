@@ -447,3 +447,21 @@ B's native `candidate-b/stage.json`, `offline-launch.json`, phase results and
 successful B data before B applications, verifies unchanged B input, then
 requests graceful B shutdown. Any unsuccessful phase stops that chain.
 No host reboot has been scheduled. Keep both C disks and all prior failures.
+
+B's first preparation exited 1 because cloud-init had already grown the root
+partition and `growpart` returned `NOCHANGE`. A read-only probe confirmed
+122.9 GiB ext4 root capacity on the planned device, 120.6 GiB free, zero
+containers and images, and no attached recovery or asset share. No restore
+stage ran. The original boot and failure receipts remain preserved.
+
+On the same offline B guest (QEMU PID 2398097), the bounded preparation
+successor skipped the redundant growth only after verifying the planned
+128 GiB disk and already expanded root. Controller 2408639, guest PID
+1437 and watcher 2408638 own the successor. Its clean-target prerequisite
+receipt passed with zero initial containers, zero default routes and
+read-only recovery and asset mounts. Continue from
+`candidate-b/stage-resumed.json`, `candidate-b/controller-resumed-result.json`
+and `finish-b-after-partition-nochange-*.json`. The watcher advances from
+successful preparation to independent data, then separately verified
+applications, unchanged B input and graceful B shutdown. Reboot stays
+gated. The guards preserve C's accepted disk and avoid relaunching B.

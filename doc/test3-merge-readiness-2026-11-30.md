@@ -282,3 +282,10 @@ strict A/B/C original-input checksums and the clean bootstrap and B source
 identity checks. B data and application acceptance, reboot, and the separate
 live application and identity gates remain open. Keep PR171 unmerged and
 grouped production backup disabled. Global mode remains the rollback.
+
+B clean-target prerequisites passed after a bounded preparation continuation.
+The first attempt stopped on `growpart NOCHANGE` because cloud-init had already
+expanded the root disk. The successor verified the exact offline B guest,
+existing filesystem capacity, empty Docker state and read-only source shares.
+B independent data and application acceptance remain pending. The active
+guarded watcher owns those phases and leaves reboot pending.
