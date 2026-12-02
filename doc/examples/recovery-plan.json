@@ -35,20 +35,34 @@
           "args": [
             "--readiness",
             "--url",
-            "http://127.0.0.1:8097/wp-json/"
+            "http://127.0.0.1:8097/wp-json/",
+            "--wait-seconds",
+            "1800"
           ]
         }
       ],
       "application_checks": [
         {
-          "script": "scripts/recovery_http_acceptance.py",
+          "script": "scripts/recovery_application_acceptance.py",
           "args": [
-            "--url",
-            "http://127.0.0.1:8097/wp-json/"
+            "--app",
+            "erpnext",
+            "--spec",
+            "/private/erpnext-adapter.json",
+            "--spec-sha256",
+            "REPLACE_WITH_SHA256_OF_PRIVATE_SPEC"
           ]
         }
       ],
-      "shutdown": true
+      "shutdown": true,
+      "guest_start_timeout": 1800,
+      "guest_shutdown_timeout": 300,
+      "startup_checks": [
+        {
+          "script": "scripts/REPLACE_WITH_REVIEWED_SERVICE_STARTUP.py",
+          "args": []
+        }
+      ]
     }
   ]
 }

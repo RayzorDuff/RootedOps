@@ -21,10 +21,11 @@ import time
 import uuid
 
 PHASES = ('launch', 'identity', 'inputs', 'clean', 'images', 'preflight', 'restore',
-          'audit', 'readiness', 'application', 'evidence', 'shutdown')
+          'audit', 'startup', 'readiness', 'application', 'evidence', 'shutdown')
 REQUIRED = ('host_recovery.py', 'full_restore.py', 'recovery_bundle.py',
             'recovery_acceptance.py', 'recovery_worker.py', 'recovery_orchestrator.py')
 RETRYABLE = {'service_starting'}
+GUEST_SLOTS = Path('/var/lib/rootedops-recovery-guest-slot')
 
 
 class Blocked(Exception):
@@ -156,7 +157,7 @@ def validate_plan(plan):
         raise Blocked('invalid_candidates')
     if not candidates or len(candidates) > 16:
         raise Blocked('invalid_candidates')
-    identities, names = set(), set()
+    identities, names, containers, sockets = set(), set(), set(), set()
     for c in candidates:
         if not re.fullmatch('[a-z0-9][a-z0-9-]{0,47}', c.get('id', '')) or c['id'] in names:
             raise Blocked('invalid_candidate_identity')
@@ -173,7 +174,7 @@ def validate_plan(plan):
             raise Blocked('invalid_source_site')
         if not isinstance(c.get('application_checks'), list) or not c.get('application_checks'):
             raise Blocked('application_acceptance_required')
-        for group in ('readiness_checks', 'application_checks'):
+        for group in ('startup_checks', 'readiness_checks', 'application_checks'):
             if not isinstance(c.get(group, []), list) or any(not isinstance(check, dict) for check in c.get(group, [])):
                 raise Blocked('invalid_acceptance_checks')
             for check in c.get(group, []):
@@ -185,11 +186,22 @@ def validate_plan(plan):
                 if not isinstance(check.get('args', []), list) or any(not isinstance(a, str) or '\0' in a for a in check.get('args', [])):
                     raise Blocked('invalid_check_arguments')
         transport = c.get('transport', {'kind': 'local'})
-        if transport.get('kind') not in ('local', 'qga'):
+        if not isinstance(transport, dict) or transport.get('kind') not in ('local', 'qga'):
             raise Blocked('unsupported_transport')
+        for setting, default in (('guest_start_timeout', 1800), ('guest_shutdown_timeout', 300)):
+            if type(c.get(setting, default)) is not int or not 1 <= c.get(setting, default) <= 86400:
+                raise Blocked('invalid_guest_wait_interval')
         if transport['kind'] == 'qga':
+            if c.get('shutdown') is not True:
+                raise Blocked('sequential_guests_require_verified_shutdown')
             if not safe_path(transport.get('socket')) or not re.fullmatch('[0-9a-f]{64}', transport.get('container_id', '')):
                 raise Blocked('invalid_guest_socket_or_container')
+            if transport['container_id'] in containers or transport['socket'] in sockets:
+                raise Blocked('distinct_guest_endpoints_required')
+            containers.add(transport['container_id']); sockets.add(transport['socket'])
+            if not isinstance(transport.get('writable_mounts', []), list) or any(
+                    not isinstance(m, dict) for m in transport.get('writable_mounts', [])):
+                raise Blocked('invalid_guest_writable_mount_contract')
             for mount in transport.get('writable_mounts', []):
                 if not safe_path(mount.get('source')) or mount['source'] in ('/', '/home', '/root', '/etc', '/run', '/var/run', '/var/lib/docker') or not safe_path(mount.get('destination')):
                     raise Blocked('invalid_guest_writable_mount_contract')
@@ -214,7 +226,7 @@ def prepare(config, repo, state_root, authorized):
     validate_plan(plan)
     source = repository_seal(repo)
     for c in plan['candidates']:
-        for group in ('readiness_checks', 'application_checks'):
+        for group in ('startup_checks', 'readiness_checks', 'application_checks'):
             if any(x['script'] not in source['files'] for x in c.get(group, [])):
                 raise Blocked('untracked_acceptance_check')
     plan.update(run_id=uuid.uuid4().hex, repository=str(Path(repo).resolve()), source=source)
@@ -267,6 +279,8 @@ class Transport:
             raise Blocked('guest_identity_or_isolation_changed')
         if set(data.get('NetworkSettings', {}).get('Networks', {})) - {'none'}:
             raise Blocked('guest_identity_or_isolation_changed')
+        if data['HostConfig'].get('RestartPolicy', {}).get('Name', 'no') not in ('no', ''):
+            raise Blocked('guest_automatic_restart_forbidden')
         mounts = data['Mounts']
         if any(m['Destination'].endswith('docker.sock') or str(m.get('Source', '')).endswith('docker.sock') or m.get('Source') == '/' for m in mounts):
             raise Blocked('guest_host_socket_forbidden')
@@ -373,6 +387,10 @@ class Controller:
 
     def execute(self, resume=False):
         with locked(self.run / 'controller.lock'):
+            # Objects may have been constructed before another controller ran.
+            # The lock protects the read as well as every subsequent write.
+            fresh = Controller(self.run, self.factory, self.poll)
+            self.plan, self.state = fresh.plan, fresh.state
             if active(self.state.get('controller')):
                 raise Blocked('controller_or_target_busy')
             try:
@@ -389,7 +407,7 @@ class Controller:
                 for c in self.plan['candidates']:
                     # Lock is held across ALL phases, including controller reattachment.
                     locks = private_dir(self.run.parent / 'targets')
-                    with locked(locks / c['machine_id']):
+                    with locked(locks / c['machine_id']), self.guest_slot(c):
                         self.candidate(c)
                 self.state.update(status='passed', next_action='report', completed_at=now(), last_failure=None)
             except (Blocked, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
@@ -401,6 +419,45 @@ class Controller:
             finally:
                 self.state['controller'] = None
                 self.save()
+
+    @contextmanager
+    def guest_slot(self, c):
+        if c.get('transport', {}).get('kind') != 'qga':
+            yield
+            return
+        # Fixed host-wide location, independent of caller-selected state_root.
+        # A killed controller releases flock, but NOT this durable reservation.
+        root = private_dir(GUEST_SLOTS)
+        with locked(root / 'slot.lock'):
+            owner = root / 'owner.json'
+            binding = {'run_id': self.plan['run_id'], 'plan_seal': seal(self.plan),
+                       'container_id': c['transport']['container_id']}
+            if c['id'] + ':shutdown' in self.state['completed']:
+                self.verify_saved(c['id'] + ':shutdown')
+                if self.factory(self.plan, c).container_state()['running']:
+                    raise Blocked('accepted_guest_running_again')
+                if owner.exists() and read(owner) == binding:
+                    owner.unlink()
+                yield
+                return
+            if owner.exists() and read(owner) != binding:
+                raise Blocked('another_guest_reserved_preserve_and_review')
+            if not owner.exists():
+                write(owner, binding, exclusive=True)
+            yield
+            if c['id'] + ':shutdown' in self.state['completed']:
+                self.verify_saved(c['id'] + ':shutdown')
+                # Observe the actual pinned container even when replaying saved
+                # phases; a later manual start must not free the reservation.
+                state = self.factory(self.plan, c).container_state()
+                if state['running']:
+                    raise Blocked('accepted_guest_running_again')
+                owner.unlink()
+                fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
 
     def candidate(self, c):
         transport = self.factory(self.plan, c)
@@ -513,13 +570,20 @@ class Controller:
         if key not in self.state['attempts']:
             if state['status'] != 'created' or state['running']:
                 raise Blocked('guest_must_be_precreated_never_started')
+            details = json.loads(subprocess.check_output(
+                ['docker', 'inspect', c['transport']['container_id']], stderr=subprocess.DEVNULL))[0]
+            limit = details['HostConfig'].get('Memory', 0)
+            available = int(next(line.split()[1] for line in Path('/proc/meminfo').read_text().splitlines()
+                                 if line.startswith('MemAvailable:'))) * 1024
+            if limit <= 0 or available < limit + 512 * 1024**2:
+                raise Blocked('insufficient_host_capacity_preserve_prepared_guest')
             self.state['attempts'][key] = 1
             self.save()
             transport.launch()
             state = transport.container_state()
         if not state['running']:
             raise Blocked('guest_launch_interrupted_requires_review')
-        deadline = time.monotonic() + 300
+        deadline = time.monotonic() + c.get('guest_start_timeout', 1800)
         while True:
             try:
                 transport.qga('guest-ping')
@@ -540,7 +604,7 @@ class Controller:
             self.state['shutdown_requested_at'] = now()
             self.save()
             transport.shutdown()
-        deadline = time.monotonic() + 120
+        deadline = time.monotonic() + c.get('guest_shutdown_timeout', 300)
         while state['running'] and time.monotonic() < deadline:
             time.sleep(self.poll)
             state = transport.container_state()

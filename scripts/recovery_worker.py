@@ -97,6 +97,9 @@ def probe(c, source, run):
     ids = capture(['docker', 'ps', '-aq']).split()
     for cid in ids:
         container = json.loads(capture(['docker', 'inspect', cid]))[0]
+        for bindings in container.get('NetworkSettings', {}).get('Ports', {}).values():
+            if any(b.get('HostIp') not in ('127.0.0.1', '::1') for b in bindings or []):
+                raise Blocked('isolation_changed')
         for name in container.get('NetworkSettings', {}).get('Networks', {}):
             if name == 'none':
                 continue
@@ -115,8 +118,8 @@ def command(argv, diagnostic):
     return p.returncode
 
 
-def run_checks(c, phase, directory, diagnostic):
-    checks = c.get('readiness_checks' if phase == 'readiness' else 'application_checks', [])
+def run_checks(c, phase, directory, diagnostic, request=None):
+    checks = c.get(phase + '_checks', [])
     verified = 0
     scopes = []
     for i, check in enumerate(checks):
@@ -125,7 +128,14 @@ def run_checks(c, phase, directory, diagnostic):
             raise Blocked('evidence_already_exists')
         script = Path(c['repository']) / check['script']
         interpreter = '/usr/bin/python3' if script.suffix == '.py' else '/bin/bash'
-        code = command([interpreter, str(script), *check.get('args', []), '--receipt', str(report)], diagnostic)
+        args = list(check.get('args', []))
+        if script.name == 'recovery_application_acceptance.py':
+            if request is None:
+                raise Blocked('adapter_context_required')
+            args += ['--context', json.dumps({'run_id': request['run_id'], 'candidate': c['id'],
+                      'machine_id': c['machine_id'], 'source_revision': request['source']['revision'],
+                      'plan_seal': request['plan_seal'], 'phase': phase})]
+        code = command([interpreter, str(script), *args, '--receipt', str(report)], diagnostic)
         if code == 75 and phase == 'readiness':
             raise Blocked('service_starting')
         if code:
@@ -178,8 +188,8 @@ def perform(request, directory, run, diagnostic):
         data = read(report)
         if data.get('status') != 'passed' or data.get('writers_stopped') is not True or data.get('source_inventory_matched') is not True:
             raise Blocked('data_audit_receipt_invalid')
-    elif phase in ('readiness', 'application'):
-        return {**run_checks(c, phase, directory, diagnostic), 'resources': resources}
+    elif phase in ('startup', 'readiness', 'application'):
+        return {**run_checks(c, phase, directory, diagnostic, request), 'resources': resources}
     elif phase == 'evidence':
         verify_inputs(backup)
         # Raw logs/data stay in place, not bundled into public reports.
@@ -227,7 +237,15 @@ def worker(request):
         raise Blocked('worker_binding_changed')
     directory = run / f'{phase}-{attempt}'
     if (directory / 'receipt.json').exists():
-        return {'status': 'complete', 'receipt': read(directory / 'receipt.json')}
+        # A durable receipt can precede release of the mutation lock. Never
+        # advance into another phase until that lock is demonstrably available.
+        try:
+            with locked(private_dir(OWNERS) / (c['machine_id'] + '.lock')):
+                return {'status': 'complete', 'receipt': read(directory / 'receipt.json')}
+        except Blocked as exc:
+            if exc.category != 'controller_or_target_busy':
+                raise
+            return {'status': 'running'}
     if (directory / 'process.json').exists():
         return {'status': 'running' if active(read(directory / 'process.json')) else 'interrupted'}
     return {'status': 'absent'}

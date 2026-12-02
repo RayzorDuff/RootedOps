@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.5.43] - 2026-12-02
+
+- Correct stale-controller state and receipt/target-lock races; reserve offline guest execution durably across controller failure, guard host capacity and reject automatic guest restart.
+- Separate once-only application startup, allow longer bounded read-only readiness, and add nine scoped application evidence contracts with existing MailFlow/Woo bridges and ERP session/metadata probe.
+- Add second-pass interruption/adapter regression tests, dependency review and executable future native acceptance preparation. No Test3 access, native acceptance, merge, tag or production deployment.
+
 ## [1.5.42] - 2026-12-02
 
 - Add explicitly authorized isolated recovery plans, durable phase receipts, verified process ownership, target locks, safe boundary stops and receipt-based resume around the existing restorer and data audit.

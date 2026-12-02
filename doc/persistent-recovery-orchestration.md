@@ -27,7 +27,7 @@ acceptance using those behaviors. Review PR174 separately: Node/npm/Codex/tmux
 are optional operator tools and are not runtime dependencies of this controller.
 No version tags or PR merges are created. Main is 1.5.37; preserve the separate
 1.5.38/39/40/41 phase entries from the predecessor PRs when reconciling versions.
-This work adds its own 1.5.42 phase entry without rewriting prior entries.
+This work retains its 1.5.42 entry and adds the 1.5.43 review phase without rewriting prior entries.
 
 The supplied December 2 checkpoint link transposed digits in its SHA. The actual
 `work/test3-clean-guest` head inspected was
@@ -71,7 +71,7 @@ Two transports are supported:
 with its exact source and destination; unexpected mounts or a host root bind are
 rejected. Host networking must be `none`, with no host Docker socket mounted.
   The controller starts that exact container only when its candidate is reached.
-  It waits up to five minutes for guest-ping, then checks actual guest identity
+  It waits up to thirty minutes by default for guest-ping, then checks actual guest identity
   before image preparation or data mutation. It does not build/bootstrap guests.
 
 QGA uses stream synchronization, guest-exec and guest-exec-status. Status queries
@@ -109,6 +109,19 @@ Status/report output uses fixed safe fields and distinct incomplete gates; resou
 values are the last observation, labelled with its timestamp, not a live host
 monitor. Controller liveness compares PID, Linux process start ticks and boot ID.
 A stored PID alone is never considered live.
+
+## Second-pass review and adapters
+
+Read the [interruption review](recovery-orchestration-second-pass.md),
+[application adapter coverage/contracts](recovery-application-adapters.md) and
+[operator-executable native procedure](recovery-orchestration-native-acceptance.md).
+The latter supersedes the outline below. Native prerequisites remain explicit.
+A new once-only `startup` phase follows stopped-writer audit and precedes
+readiness; only explicit startup hooks start services. Guest startup/shutdown
+waits are configurable; read-only HTTP readiness supports bounded waiting.
+A host-wide durable guest reservation prevents another orchestration run from
+starting a guest after a controller dies. A positive QEMU container memory limit,
+available host RAM and restart policy `no` are required before initial launch.
 
 ## Persistent native execution
 
@@ -160,7 +173,7 @@ Phases are strictly ordered:
 
 1. launch (precreated QGA container only), identity/isolation/resources, complete
    source checksums/inventory, clean target, offline images, archive/site preflight;
-2. existing full restore, independent data audit, bounded read-only readiness;
+2. existing full restore, independent data audit, explicit once-only startup, bounded read-only readiness;
 3. representative application checks, final full source checksum/evidence gate;
 4. optional graceful guest shutdown, then the next explicitly listed candidate.
 

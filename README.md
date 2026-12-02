@@ -1,8 +1,8 @@
 # RootedOps
 
-Current version: **1.5.42**.
+Current version: **1.5.43**.
 
-Isolated recovery orchestration: [`operator guide`](doc/persistent-recovery-orchestration.md).
+Isolated recovery orchestration: [`operator guide`](doc/persistent-recovery-orchestration.md), [`adapter coverage`](doc/recovery-application-adapters.md), [`future native acceptance`](doc/recovery-orchestration-native-acceptance.md).
 
 See [`doc/RELEASE_PROCESS.md`](doc/RELEASE_PROCESS.md) for the repeatable release workflow.
 
