@@ -358,3 +358,22 @@ PostgreSQL dumps contain 610 COPY table inventories to recheck before any
 ERP volume creation. Both WordPress MariaDB inventory/count checks are also
 required by this gate. No independent data receipt exists yet. B remains
 stopped and the guarded follow-on watcher is active.
+
+### December 2 continuation after the WordPress filename failure
+
+The prior bounded continuation passed all 610 PostgreSQL table comparisons
+across seven databases. It exited 1 on the first WordPress count because the
+private runner derived a dump filename from the database service name,
+including an extra `-db`. ERP initialization had not started. Both the
+failed continuation and failed watcher receipts are preserved.
+
+On the same running offline C retry, controller 2300953 launched guest PID
+848740 and watcher 2300954 was started. The successor requires the exact
+prior failure receipt and log, the same host/container identity and
+prepared input seals, and the expected running database set. It reuses the
+completed PostgreSQL comparisons, verifies the WordPress counts using the
+actual dump names, and advances to separately initialized ERP storage and
+the existing data audit. The successor receipt is
+`candidate-c-retry/erp-resume-counts-result.json`. The follow-on watcher
+`finish-c-after-counts-then-b.py` gates C application checks and B startup
+on that receipt and the existing checksum and shutdown checks.

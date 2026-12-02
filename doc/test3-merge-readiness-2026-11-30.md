@@ -231,3 +231,17 @@ running-database checks at 03:47 UTC. The bounded continuation is rechecking
 the already imported PostgreSQL and WordPress table counts. C and B acceptance
 and controlled reboot remain pending. All four private relays are active
 and loopback-only in the retained pre-reboot baseline.
+
+### December 2 PostgreSQL gate and bounded continuation
+
+All 610 PostgreSQL table counts passed on the C retry. The private
+continuation then exited on a WordPress dump filename error before
+ERP mutation. The successor reuses the completed counts on the sealed
+offline guest and checks the actual WordPress archives before proceeding.
+Independent C data and application acceptance, B and reboot remain gated.
+
+PR174 at `c2bd69017e4486915bd24ab8366a73a638eec174` adds the Test3
+persistent terminal and controller operating model, narrow recovery
+continuation and measured emulation constraints. It retains the fresh
+versus resumed approval observation and native Git authentication limits.
+Full optional bootstrap was not rerun on Test3.
