@@ -298,3 +298,32 @@ Use `candidate-c-retry/stage.json`, `candidate-c-retry/controller-result.json`,
 the private clean-guest directory. An absent result while the process is
 active means the stage has not yet returned. Preserve any failure before
 selecting a bounded continuation, and never clear a restore marker.
+
+## December 2 native ERP continuation
+
+Candidate C retry image preparation passed with exit 0. Full restore returned
+exit 1 after the PostgreSQL and WordPress import stages. The host watcher
+stopped at its C data gate and Candidate B stayed stopped. The retry guest
+remains offline (QEMU PID 661801), with RESTORE_STARTED and both failure receipts
+preserved. The failed ERP MariaDB initialized files but its temporary server
+timed out before the official entrypoint reported completion. Docker restarted
+it once. The configured credential matches the container environment but
+authentication fails on both the socket and TCP. The backup includes logical
+ERP SQL and no raw ERP MariaDB data volume.
+
+A bounded continuation is active, controller PID 1568013 and guest PID
+340865. It requires read-only shares, the exact recovery manifest and images,
+archive hostname, expected running DB set, and a repeat of existing
+PostgreSQL and WordPress table counts. It will initialize a separate ERP
+volume using the pinned image and official entrypoint with a longer startup
+wait, verify initialization and authenticated startup, preserve the failed
+volume and diagnostics, and run the reviewed ERP/bind restore tail followed
+by the existing independent audit. It retains RESTORE_STARTED and records a
+separate result in `candidate-c-retry/erp-continuation-result.json`.
+
+Watcher PID 1568456 (`finish-c-after-erp-then-b.py`) waits for that exact receipt,
+then applies the existing C application, input checksum and shutdown gates.
+Candidate B remains stopped until the successor launcher independently
+verifies those prerequisites. Existing watchers and results are preserved.
+Host reboot remains gated. PR174 already records the fresh-session execution
+observation at 9a9750a.

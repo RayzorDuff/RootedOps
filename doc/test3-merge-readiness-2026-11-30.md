@@ -209,3 +209,19 @@ ledger site key. An isolated test import must route the Woo request to its
 synthetic fixture and use an isolated database and credentials before enabling
 the webhook. The dry workflow smoke and prior adapter browser receipt do not
 establish that runtime integration.
+
+### December 2 independent recovery status
+
+Candidate C retry image preparation passed. The restore reached ERP MariaDB
+and failed before creating the ERP database because the entrypoint's
+temporary startup timed out before credential setup. A bounded continuation
+is verifying the earlier imports and will initialize a separate ERP volume
+before running the ERP/bind tail and full independent data audit. Both
+existing C disks, the original recovery inputs, and failure receipts are
+preserved. See the continuation for process and receipt identities.
+
+C independent data and application receipts, B independent acceptance, and
+controlled reboot remain pending. PR171's adoption gate remains open and the
+global backup rollback remains in place. PR174 retains the confirmed
+fresh-session execution observation. Production is untouched and the
+rehearsal PRs remain unmerged.
