@@ -116,6 +116,48 @@ cleanup command was rejected by the runtime. This observation covers the fresh
 conversation and does not establish the cause of the earlier behavior or the
 behavior of a future resume. Keep the bootstrap approval defaults.
 
+### Persistent native recovery sessions
+
+On the authorized Test3 host, start the terminal with
+`tmux new -s rootedops-recovery` and reattach it with
+`tmux attach -t rootedops-recovery`. Confirm Node.js, npm, the pinned Codex
+CLI and tmux are available as the operator. Confirm Codex authentication
+and Git write access independently. Test3 used the connected GitHub
+publication channel because native HTTPS Git lacked write authentication.
+Keep private evidence on the host, and publish reviewed summaries only.
+
+Use a persistent native process for work that must survive a terminal
+disconnect. Before starting it, check the exact host, VM, image and input
+identities, isolation, available RAM and disk, and any existing controller.
+An exclusive start marker or lock prevents duplicate execution. Store host
+and guest PIDs, target identifiers, UTC timestamps, and a named stage in
+private machine-readable files. Capture full diagnostics in an owner-only
+directory. A completion receipt should record the exact exit status or signal,
+the failed stage if applicable, and each acceptance assertion. Write it
+atomically after the corresponding process has exited.
+
+On reconnect, inspect the existing controller and guest receipts first.
+A vanished terminal or missing result does not authorize relaunching a
+stage. If a process failed, preserve its logs, disks and markers. Verify
+the completed prerequisites and the first unapplied step before selecting
+a bounded continuation. Keep data restoration, application checks, input
+checksum checks and graceful shutdown as distinct receipts. A follow-on
+controller may advance only after the matching prerequisite receipts pass.
+On Test3, this kept Candidate B stopped after Candidate C failed and kept
+host reboot gated while recovery was active.
+
+Software-emulated guests can spend hours loading images and minutes
+validating archives. Confirm progress using phase receipts, PID state and
+bounded read-only probes. Use measured host resources to sequence heavy
+guests. In the Test3 rehearsal, MariaDB's temporary startup exceeded the
+stock wait before credential setup. A restart then reported healthy while
+root authentication still failed. The approved isolated retry preserves
+the failed volume, uses the exact pinned image on a separate volume with
+a longer startup allowance, and requires an authenticated readiness check
+before SQL import. Keep this recovery adjustment scoped to the guest.
+No fresh bootstrap, approval override, or host reboot is needed to recover
+the terminal connection.
+
 ### Private first-run access
 
 On the deployment host, use the generated Compose project to locate the
