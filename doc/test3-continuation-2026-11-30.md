@@ -418,3 +418,32 @@ and result in `finish-c-after-app-checked-then-b-*.json`. It retains the
 completed C app assertions, uses the same private synthetic fixture without
 resetting an existing password, extends the Authentik command deadline, and
 keeps any underlying failure diagnostics private. B and reboot remain gated.
+
+### Candidate C accepted and shut down. Candidate B launched.
+
+C Authentik synthetic administrator verification passed with the same private
+fixture after extending the management command's deadline. A subsequent Dank
+WordPress check stopped on a CLI URL-scheme assertion. The original two URL
+values already matched the generated HTTPS target and were unchanged. The
+corrected test set the CLI HTTPS context explicitly, then required real
+internal HTTP success. It preserved the prior journal and recorded the two
+Rooted Psyche URL changes separately.
+
+C independent application acceptance passed with exit 0. All eight assertions
+passed: ERP site-file integrity, test signing material, MailFlow encrypted
+credentials, Authentik healthy with a verified synthetic administrator, Dank
+and Rooted Psyche WordPress installed and login pages reachable, ERPNext live
+database read and offline isolation. The original C input passed the final
+strict checksum check. C shut down gracefully with exit 0 and no OOM, and its
+accepted disk remains preserved. Private receipts are
+`candidate-c-retry/application-acceptance-result.json` and
+`candidate-c-retry/application-shutdown-result.json`.
+
+At 13:23 UTC the fenced watcher 2385415 verified shutdown, strict original
+A/B/C input checksums, and the frozen bootstrap and B source identities. It
+launched `test3-candidate-b-offline` with a separate disk and no network.
+B's native `candidate-b/stage.json`, `offline-launch.json`, phase results and
+`controller-result.json` are authoritative. The watcher automatically requires
+successful B data before B applications, verifies unchanged B input, then
+requests graceful B shutdown. Any unsuccessful phase stops that chain.
+No host reboot has been scheduled. Keep both C disks and all prior failures.

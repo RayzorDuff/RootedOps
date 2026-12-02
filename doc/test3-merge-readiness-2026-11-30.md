@@ -266,3 +266,19 @@ MailFlow decryption. The live Authentik server reached healthy. Its synthetic
 administrator and remaining application checks are running under the
 corrected bounded continuation. B remains stopped pending the complete C
 application receipt, unchanged-source checks and graceful shutdown.
+
+### December 2 Candidate C application acceptance and B launch
+
+C independent data and eight representative application assertions passed.
+This includes both WordPress sites, MailFlow encrypted credentials, Authentik
+health plus a synthetic administrator, ERPNext live database read, ERP site
+files, test signing material and offline isolation. The final original C
+checksum check passed. The accepted guest shut down gracefully with exit 0
+and its disk is preserved. The previous failed ERP guest and volume remain
+preserved.
+
+B launched at 13:23 UTC only after the C acceptance and shutdown receipts,
+strict A/B/C original-input checksums and the clean bootstrap and B source
+identity checks. B data and application acceptance, reboot, and the separate
+live application and identity gates remain open. Keep PR171 unmerged and
+grouped production backup disabled. Global mode remains the rollback.
