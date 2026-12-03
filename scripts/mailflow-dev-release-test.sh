@@ -54,14 +54,36 @@ import pg from 'pg';
 import {encrypt} from './src/services/encryption.js';
 const db=new pg.Client({host:'postgres',user:'postgres',password:'synthetic-only',database:'mailflow_test'});
 await db.connect();
-const user=(await db.query("INSERT INTO users (username) VALUES ('synthetic-release') RETURNING id")).rows[0];
-await db.query(`INSERT INTO email_accounts (user_id,name,email_address,enabled,oauth_provider,oauth_client_id,oauth_access_token,oauth_refresh_token)
- VALUES ($1,'Synthetic','mailflow-release@example.invalid',false,'google','synthetic-client',$2,$3)`,[user.id,encrypt('synthetic-access'),encrypt('synthetic-refresh')]);
-await db.query('INSERT INTO system_settings (key,value) VALUES ($1,$2)', ['google_oauth_additional_clients',JSON.stringify([{clientId:'synthetic-client',clientSecret:encrypt('synthetic-secret'),label:'Synthetic organization',redirectUri:'https://mailflow-test.invalid/oauth/google/callback',enabled:false}])]);
+await db.query("INSERT INTO users (id,username) VALUES ('10000000-0000-4000-8000-000000000001','synthetic-release')");
+await db.query(`INSERT INTO email_accounts (id,user_id,name,email_address,enabled,oauth_provider,oauth_access_token,oauth_refresh_token,signature)
+ VALUES ('20000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000001','Custom fixture display','mailflow-release@example.invalid',false,'google',$1,$2,'Synthetic signature')`,
+ [encrypt('synthetic-access'),encrypt('synthetic-refresh')]);
 await db.end();
 JS
+# Capture the baseline for rollback before custom application bindings.
+docker exec "$pg" pg_dump -U postgres -d mailflow_test --no-owner > "$dump"
+docker exec "$pg" createdb -U postgres mailflow_rollback
+docker exec -i "$pg" psql -v ON_ERROR_STOP=1 -U postgres -d mailflow_rollback < "$dump" >/dev/null
 docker run -d --name "$backend" --network-alias backend "${backend_args[@]}" -e DB_NAME=mailflow_test "$candidate"
 wait_backend
+docker run --rm -i --name "$probe" "${backend_args[@]}" --entrypoint node "$candidate" --input-type=module - <<'JS'
+import pg from 'pg';
+import assert from 'node:assert/strict';
+import {encrypt, decrypt} from './src/services/encryption.js';
+const db=new pg.Client({host:'postgres',user:'postgres',password:'synthetic-only',database:'mailflow_test'});
+await db.connect();
+const original=(await db.query("SELECT * FROM email_accounts WHERE id='20000000-0000-4000-8000-000000000001'")).rows[0];
+assert.equal(original.name,'Custom fixture display');
+assert.equal(original.signature,'Synthetic signature');
+assert.equal(original.user_id,'10000000-0000-4000-8000-000000000001');
+assert.equal(decrypt(original.oauth_refresh_token),'synthetic-refresh');
+await db.query('INSERT INTO system_settings (key,value) VALUES ($1,$2)', ['google_oauth_additional_clients',
+  JSON.stringify([{clientId:'synthetic-client',clientSecret:encrypt('synthetic-secret'),label:'Synthetic organization',
+    redirectUri:'https://mailflow-test.invalid/oauth/google/callback',enabled:false}])]);
+await db.query("UPDATE email_accounts SET oauth_client_id='synthetic-client' WHERE id=$1",[original.id]);
+await db.end();
+console.log('SYNTHETIC_BASELINE_UPGRADE_PRESERVATION_PASSED');
+JS
 docker run -d --name "$frontend" --network "$net" --cpus=1 --memory=256m -e TLS_MODE=off "$front"
 for attempt in $(seq 1 30); do
     docker exec "$frontend" wget -qO- http://127.0.0.1:2080/healthz >/dev/null 2>&1 && break
@@ -84,6 +106,8 @@ import {decrypt,isEncrypted} from './src/services/encryption.js';
 const db=new pg.Client({host:'postgres',user:'postgres',password:'synthetic-only',database:'mailflow_restored'});
 await db.connect();
 const row=(await db.query("SELECT * FROM email_accounts WHERE email_address='mailflow-release@example.invalid'")).rows[0];
+assert.equal(row.id,'20000000-0000-4000-8000-000000000001');
+assert.equal(row.name,'Custom fixture display'); assert.equal(row.signature,'Synthetic signature');
 assert.equal(row.oauth_client_id,'synthetic-client'); assert.equal(row.enabled,false);
 for(const [column,expected] of [['oauth_access_token','synthetic-access'],['oauth_refresh_token','synthetic-refresh']]) {
  assert.ok(isEncrypted(row[column])); assert.equal(decrypt(row[column]),expected);
@@ -92,4 +116,8 @@ const apps=JSON.parse((await db.query("SELECT value FROM system_settings WHERE k
 assert.ok(isEncrypted(apps[0].clientSecret)); assert.equal(decrypt(apps[0].clientSecret),'synthetic-secret');
 await db.end(); console.log('SYNTHETIC_UPGRADE_BACKUP_RESTORE_PASSED');
 JS
+docker rm -f -v "$backend"
+docker run -d --name "$backend" --network-alias backend "${backend_args[@]}" -e DB_NAME=mailflow_rollback "$MAILFLOW_BASELINE_BACKEND_IMAGE"
+wait_backend
+echo 'SYNTHETIC_BASELINE_ROLLBACK_STARTUP_PASSED'
 echo "Synthetic matched-image startup, upgrade, credential/config backup and restoration passed ($SHA). Log: $log"

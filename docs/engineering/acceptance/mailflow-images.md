@@ -1,0 +1,53 @@
+# MailFlow custom image acceptance
+
+The [original readiness report](https://github.com/RayzorDuff/RootedOps/blob/61ec82614e4108133b34874a65367ff30140b04c/doc/MAILFLOW-CUSTOM-RELEASE-1.md)
+records repository results for MailFlow [PR #1](https://github.com/RayzorDuff/mailflow/pull/1)
+at `35b021c90c0fc0a2344060b9690cab69487138da`. The candidate incorporates
+upstream 4.5.2. RootedOps [PR #180](https://github.com/RayzorDuff/RootedOps/pull/180)
+owns the build, validation, image distribution and recovery tooling.
+RootedOps PR #181 owns the separate OrgWorks integration.
+
+## Native Test3 matched images
+
+Both images were built from the reviewed committed source with Buildx
+0.30.1 on Linux amd64. Native local tags share suffix `dev-35b021c90c0f`.
+
+| Component | Image ID | Base |
+| --- | --- | --- |
+| Backend | `sha256:10fbe8b4c200b74841b0301419f0cca507fdd709d184b4a7b77e659ff43e00e5` | `node@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a` |
+| Frontend | `sha256:b97afda7ed81ccfcd452a777437022b0df02d249ee39fc1d368993a3e71f60f1` | `caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0` and the same Node builder |
+
+The official backend baseline was
+`ghcr.io/maathimself/mailflow-backend@sha256:1376df954db75ccd127d6937c24c1bf7f4183fc4e141f75b66e22c9bd2dc1998`.
+The test seeded encrypted data in the official schema before upgrade. The
+candidate preserved the mailbox and owner IDs, custom display name, signature
+and ciphertext. The synthetic upgrade then added an additional-client
+configuration and binding, checked frontend and backend startup, restored
+the custom database with the original key, cleared transient tables, and
+verified decryption. The official backend restarted against a separate
+pre-binding rollback copy. That test does not establish compatibility of the
+old official frontend or old images against newly bound grants.
+
+Trivy 0.77.0 scanned the final saved images on Test3. Backend findings
+included 1 critical and 36 high. The critical match is in the base image's
+bundled npm package tree, separate from the application lockfile.
+Frontend findings included 5 high across Alpine and the Caddy binary.
+The production npm audit reported zero backend findings and one new moderate
+frontend DOMPurify advisory. These scans block publication and promotion of
+this pair pending remediation or disposition. Images remain local.
+No registry push or independent fresh-host image recovery was performed.
+
+## Managed mailbox boundary
+
+MailFlow PR #2 remains an open design proposal. Upstream
+[issue 97](https://github.com/maathimself/mailflow/issues/97) records unresolved
+open-source scope for admin-configured accounts. [Issue 390](https://github.com/maathimself/mailflow/issues/390)
+covers shared-account access separately. OrgWorks requires the supported
+automation-authenticated entitlement API, including issuer/subject binding,
+idempotent attach and read, replacement, revocation and verification of
+session/cache invalidation. The multiple OAuth applications change is
+independent of that feature.
+
+Live Google consent, IMAP/SMTP, application repair and provider renewal
+still require separately authorized accounts and endpoints. Do not infer
+live access from the isolated image, repository or identity tests.
