@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.5.40] - 2026-11-29
+
+- Add explicit generated Test3 project capture to the existing global/grouped backup producer, with marked configuration, actual internal network and loopback publication checks.
+- Resolve logical database containers from the immutable service inventory, retain generated scheduling credentials and record capture mode plus per-container pause/restart timing.
+- Restrict test captures to a dedicated local non-pruning destination and add test-only failure injection. Production remains on the existing opt-in grouped behavior; independent restore acceptance remains required. Phase patch only, no tag.
+
 ## [1.5.39] - 2026-11-28
 
 - Add an optional loopback-only relay for marked test services on internal Docker networks, resolving current container identities per connection and rejecting public/shared live networks.
@@ -12,6 +18,7 @@
 - Generate new test URLs under dankmushrooms.net while retaining historical ERP/site and production identifiers. Keep every declared test network internal, including optional identity and mail networks.
 - Restore Authentik and MailFlow logical databases with their original recovery keys and database-only startup. Add retry, isolation, missing-key and failed-SQL regression coverage.
 - Clean-host application/security acceptance remains pending. Phase patch only; no tag.
+
 
 ## [1.5.37] - 2026-11-27
 
