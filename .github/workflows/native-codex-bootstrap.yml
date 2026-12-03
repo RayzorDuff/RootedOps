@@ -1,0 +1,78 @@
+name: Native Codex operator tooling
+on:
+  pull_request:
+    paths:
+      - 'linode_bootstrap.sh'
+      - 'scripts/install_native_codex.py'
+      - 'scripts/install-native-codex.sh'
+      - 'tools/native-codex/**'
+      - 'tests/test_native_codex_bootstrap.py'
+      - '.github/workflows/native-codex-bootstrap.yml'
+  push:
+    branches: [main, 'feature/linode-native-codex-bootstrap']
+permissions:
+  contents: read
+jobs:
+  installer-regressions:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p 'test_native_codex_bootstrap.py' -v
+      - run: bash -n linode_bootstrap.sh scripts/install-native-codex.sh
+      - run: python -m py_compile scripts/install_native_codex.py
+      - run: python scripts/validate_release.py
+  fresh-user-install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Stage public installer only, with no checkout credentials
+        run: |
+          sudo useradd --create-home --shell /bin/bash rootedops-codex-ci
+          sudo install -d -m 755 /opt/rootedops-codex-ci/scripts /opt/rootedops-codex-ci/tools/native-codex
+          sudo install -m 644 scripts/install_native_codex.py scripts/install-native-codex.sh /opt/rootedops-codex-ci/scripts/
+          sudo install -m 644 tools/native-codex/* /opt/rootedops-codex-ci/tools/native-codex/
+      - name: Install twice as the fresh non-root user
+        run: |
+          uid=$(id -u rootedops-codex-ci)
+          sudo bash /opt/rootedops-codex-ci/scripts/install-native-codex.sh --operator-uid "$uid"
+          sudo bash /opt/rootedops-codex-ci/scripts/install-native-codex.sh --operator-uid "$uid"
+      - name: Verify fresh login PATH, ownership, CLI flags and tmux persistence
+        run: |
+          set -euo pipefail
+          sudo -H -u rootedops-codex-ci bash -lc '
+            set -euo pipefail
+            test "$(command -v node)" = "$HOME/.local/bin/node"
+            test "$(command -v npm)" = "$HOME/.local/bin/npm"
+            test "$(command -v codex)" = "$HOME/.local/bin/codex"
+            test "$(node --version)" = v24.23.0
+            test "$(npm --version)" = 11.21.3
+            test "$(codex --version)" = "codex-cli 0.172.0"
+            codex --help > "$HOME/codex-help.txt"
+            grep -q -- --sandbox "$HOME/codex-help.txt"
+            grep -q -- --ask-for-approval "$HOME/codex-help.txt"
+            test ! -e "$HOME/.codex/auth.json"
+            tmux -V
+            tmux -L rootedops-ci new-session -d -s persistence "node --version > \"$HOME/tmux-node.txt\"; sleep 30"
+            trap "tmux -L rootedops-ci kill-server" EXIT
+            tmux -L rootedops-ci has-session -t persistence
+            for attempt in $(seq 1 10); do test -s "$HOME/tmux-node.txt" && break; sleep 1; done
+            grep -qx v24.23.0 "$HOME/tmux-node.txt"
+            test -z "$(find "$HOME/.local" ! -user rootedops-codex-ci -print -quit)"
+          '
+      - name: Confirm installer idempotence receipt
+        run: |
+          sudo -H -u rootedops-codex-ci python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          home=Path.home();store=home/'.local/share/rootedops-native-tools'
+          report=json.loads((store/'latest-result.json').read_text())
+          assert report['status']=='already-installed' and report['uid']==os.getuid()!=0
+          assert report['authentication']=='not performed'
+          assert len(list(store.glob('node-24.23.0-codex-0.172.0-*')))==1
+          assert (home/'.profile').read_text().count('# >>> RootedOps native operator tools >>>')==1
+          print('Fresh non-root install, login PATH, repeat installation and no-auth assertions passed')
+          PY

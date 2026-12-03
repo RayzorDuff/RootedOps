@@ -1,7 +1,7 @@
 name: Fresh host recovery
 on:
   push:
-    branches: [main, 'feat/fresh-host-recovery']
+    branches: [main, 'feat/fresh-host-recovery', 'feature/166-reproducible-dank-wordpress', 'feature/linode-native-codex-bootstrap']
   pull_request:
 permissions:
   contents: read
@@ -15,7 +15,13 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install PyYAML==6.0.2
       - run: python -m unittest discover -s tests -p 'test_host_recovery.py' -v
+      - run: python -m unittest discover -s tests -p 'test_test3_recovery.py' -v
+      - run: python -m unittest discover -s tests -p 'test_private_upstream.py' -v
+      - run: python -m unittest discover -s tests -p 'test_recovery_acceptance.py' -v
+      - run: python -m unittest discover -s tests -p 'test_dank_test_bindings.py' -v
       - run: python -m unittest discover -s tests -p 'test_recovery_bundle.py' -v
+      - run: python -m unittest discover -s tests -p 'test_test3_backup.py' -v
+      - run: python -m unittest discover -s tests -p 'test_compare_test3_sql.py' -v
       - run: make commerce-test
       - run: bash -n linode_bootstrap.sh backup/*.sh
       - run: python -m py_compile scripts/host_recovery.py scripts/full_restore.py scripts/recovery_bundle.py
