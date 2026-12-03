@@ -47,14 +47,14 @@ runcmd:
   - [mkdir, -p, /opt/rootedops-source, /recovery/fixture, /var/lib/rootedops-fixture/environment]
   - [mount, -t, 9p, -o, 'trans=virtio,version=9p2000.L,ro', rootedops_source, /opt/rootedops-source]
   - [mount, -t, 9p, -o, 'trans=virtio,version=9p2000.L,ro', rootedops_fixture, /recovery/fixture]
-  - [git, config, --global, --add, safe.directory, /opt/rootedops-source]
+  - [env, HOME=/root, git, config, --global, --add, safe.directory, /opt/rootedops-source]
   - [sh, -c, 'umask 077; echo synthetic-only-v1 > /var/lib/rootedops-fixture/environment/ORCHESTRATION_FIXTURE']
   - [systemctl, start, qemu-guest-agent]
 '''.replace('MACHINE_ID',machine)
 
 
 def qemu_args(memory=512):
-    return ['-accel','tcg,thread=multi','-m',str(memory),'-smp','2','-nographic','-nic','none',
+    return ['-accel','tcg,thread=multi,tb-size=128','-m',str(memory),'-smp','2','-nographic','-nic','none',
         '-drive','file=/guest/disk.qcow2,format=qcow2,if=virtio',
         '-drive','file=/guest/seed.img,format=raw,if=virtio,readonly=on',
         '-chardev','socket,path=/guest/qga.sock,server=on,wait=off,id=qga0',

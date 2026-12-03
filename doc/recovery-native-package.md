@@ -41,7 +41,9 @@ The first Test3 fixture reached its 1 GiB container cap and exited 137 with
 Docker OOM true before QGA readiness, even with 512 MiB guest RAM. The higher
 limit accommodates TCG overhead and cold boot without increasing guest RAM.
 Execution remains sequential. Host launch requires the container limit plus
-512 MiB available headroom. A guest that exits while starting is preserved
+512 MiB available headroom. The fixture bounds the QEMU TCG translation
+block cache at 128 MiB and sets the root Git configuration home explicitly
+for cloud-init. A guest that exits while starting is preserved
 and reported immediately, including a distinct classification for observed OOM. Cost is dominated
 by **two Linux boots and 60 seconds of deliberate restore holding**, not a second
 full-stack disaster-recovery rehearsal. No native elapsed-time benchmark is
