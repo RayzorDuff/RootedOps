@@ -342,3 +342,18 @@ application receipts. Current-head CI was rechecked across the recovery and
 application PRs. The two generated-artifact workflows still report
 `action_required` (46526172952 and 46533589005); the workflows with empty
 current-head results have no fresh CI verdict.
+
+### December 3 orchestration preflight
+
+PR176's current reviewed head is `b48a718760969a1a87ccd2a78c0994151a3f5981`.
+The independent small-trial integration `a4fc86e2fb3a984be13c38c62865f2b65699d831`
+contains #168, #171 and #176 and passed all 89 focused tests and release
+validation. Native B was still restoring at the last observation. The host
+has not been released to the package, and no fixture guest has started.
+
+The small trial covers orchestration only. Its result will not certify the
+nine native application scopes. SignatureGate still needs a distinct tracked
+reviewer-denial assertion and MushroomProcess needs its existing-harness
+prerequisite under #109. Other producer runs require pinned deployed versions
+and private reviewed synthetic fixtures, fingerprints and credentials. The
+PR176 trial is separate from PR171 grouped-backup adoption.

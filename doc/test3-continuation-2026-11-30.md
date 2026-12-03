@@ -516,3 +516,30 @@ runtime identities. Controller 3307247 automatically launched restore guest
 PID 4888. Watcher 3307243 is active. B input preservation, the independent
 data audit, application acceptance and graceful shutdown still require their
 completion receipts. Both C guests remain stopped and no reboot is scheduled.
+
+### December 3 B restore observation and packaged trial preflight
+
+At 03:57 UTC B's original restore remained active under QEMU PID 2398097,
+controller 3307247, watcher 3307243 and guest PID 4888. The guest had reached
+PostgreSQL restore/count verification, with Documenso active. There was no
+new failure or final data, application or shutdown receipt. No recovery
+operation was relaunched.
+
+The small issue #175 trial has an independent full clone at integration
+`a4fc86e2fb3a984be13c38c62865f2b65699d831`. Its exact predecessors are
+#168 `0ccf8d0b130dd7eae687e33df6d0385707ce163c`,
+#171 `a02a08e06a7a825681565be2b365b8ae7fd81e92`, and
+#176 `b48a718760969a1a87ccd2a78c0994151a3f5981` over
+`0010d40eb99f82b0bf6da71fa3587540ee6d10ea`. Normal local integration conflicts
+were reviewed, keeping both the offline-cache and ERP hostname checks and
+all integrated release entries. The clean commit passed all 89 focused tests
+and release validation.
+
+The existing standalone clean frozen bootstrap hash matches the reviewed
+native plan. The pinned existing amd64 QEMU image supplied clean UEFI code
+and variable-template assets. Host qemu-utils and cloud-image-utils were
+installed without package upgrades or a Docker restart. The private
+preparation configuration explicitly records the host as unreleased until
+B passes and all original controllers exit. The small package has not yet
+created or started guests. Keep the original recovery and the fixture trial
+distinct.
