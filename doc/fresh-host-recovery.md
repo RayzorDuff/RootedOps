@@ -53,6 +53,118 @@ operator checks. After restart/reboot, rerun `status` and compare the inventory.
 A successful CLI exit is not application acceptance: verify authenticated setup,
 HTTP responses, database contents and reboot behavior for every service.
 
+### Optional native Codex operator tooling
+
+For a fresh operator-managed test Linode, bootstrap can also install Node.js,
+npm, tmux and the reviewed Codex CLI version:
+
+```bash
+sudo bash linode_bootstrap.sh "$PWD/.test-deployment" --with-codex
+```
+
+The flag is opt-in; omit it for offline guest preparation and unattended
+recovery targets. New host installations use official checksum-pinned Node
+24.23.0 (Krypton LTS, supported through April 2028), bundled npm 11.21.3 and
+locked `@openai/codex@0.172.0` including its platform-package integrity hashes.
+Root installs prerequisites/tmux only. Node/npm/Codex installation and version
+execution run as the invoking non-root operator, under a private versioned
+`$HOME/.local/share/rootedops-native-tools` prefix and managed `$HOME/.local/bin`
+wrappers. Bash profiles receive an idempotent PATH block; an existing tmux
+server still retains its earlier environment, so open a new login shell/socket.
+
+The optional package path waits for dpkg locks and boundedly retries only an
+apt **index-lock acquisition** failure. It never deletes locks or kills package
+owners. The installer serializes user-local installation, verifies artifacts and
+versions before publication, preserves failures privately and refuses to replace
+unmanaged local tools. Repeat installation verifies the existing bundle. No
+sign-in, token copying, sudoers or sandbox/approval changes are performed.
+
+[Native operator acceptance](native-codex-operator-acceptance.md) records official
+sources, fresh Ubuntu non-root CI, known Test3 behavior and the small remaining
+interactive procedure. Historical Test3 used Node18.19.1/npm9.2.0 successfully,
+but Node18 is upstream EOL and is not the new bootstrap default. CI does not
+establish initial interactive authentication or future approval behavior. Do not
+rerun full bootstrap on an already restored host just to install tooling.
+
+Start the operator session from the repository:
+
+```bash
+cd ~/RootedOps
+tmux new -s rootedops-recovery
+codex
+```
+
+Authenticate interactively as the operator. Detach tmux with Ctrl-b d and
+reattach with `tmux attach -t rootedops-recovery`. Retain normal sandbox and
+approval controls. Do not expose private recovery files, raw logs or credentials
+to model inputs; use sanitized diagnostic summaries. Do not enable guest
+networking for Codex. Update the pinned version through a reviewed change.
+Do not rerun full bootstrap on an already restored host just to install tooling.
+
+Codex authentication and GitHub write authentication are separate. Check
+`codex login status` locally and verify the intended GitHub write channel before
+publishing. Test3 had working Codex login and GitHub connector publication.
+Native HTTPS Git publishing lacked a GitHub credential.
+
+On December 1, Test3 ran Node 18.19.1, npm 9.2.0, tmux 3.4 and Codex CLI
+0.172.0. The pinned npm package declares Node >=16 and published the Linux x64
+binary package. Two installs in the same separate operator-owned prefix and
+execution in a detached tmux session each returned CLI version 0.172.0.
+`bash -n` validated the bootstrap script. That historical run did not validate the new installer. The new fresh-user
+Ubuntu CI and synthetic package-lock contention tests cover repository-side
+installation; initial interactive sign-in and a complete new-host Linode
+bootstrap remain separately scoped operator observations.
+
+The earlier resumed native conversation repeatedly requested command approvals
+with Full Access and ask-for-approval never selected. In the fresh December 1
+conversation, routine commands, authorized noninteractive sudo and the offline
+guest-agent validator ran without interactive Codex approvals. A recursive
+cleanup command was rejected by the runtime. This observation covers the fresh
+conversation and does not establish the cause of the earlier behavior or the
+behavior of a future resume. Keep the bootstrap approval defaults.
+
+### Persistent native recovery sessions
+
+On the authorized Test3 host, start the terminal with
+`tmux new -s rootedops-recovery` and reattach it with
+`tmux attach -t rootedops-recovery`. Confirm Node.js, npm, the pinned Codex
+CLI and tmux are available as the operator. Confirm Codex authentication
+and Git write access independently. Test3 used the connected GitHub
+publication channel because native HTTPS Git lacked write authentication.
+Keep private evidence on the host, and publish reviewed summaries only.
+
+Use a persistent native process for work that must survive a terminal
+disconnect. Before starting it, check the exact host, VM, image and input
+identities, isolation, available RAM and disk, and any existing controller.
+An exclusive start marker or lock prevents duplicate execution. Store host
+and guest PIDs, target identifiers, UTC timestamps, and a named stage in
+private machine-readable files. Capture full diagnostics in an owner-only
+directory. A completion receipt should record the exact exit status or signal,
+the failed stage if applicable, and each acceptance assertion. Write it
+atomically after the corresponding process has exited.
+
+On reconnect, inspect the existing controller and guest receipts first.
+A vanished terminal or missing result does not authorize relaunching a
+stage. If a process failed, preserve its logs, disks and markers. Verify
+the completed prerequisites and the first unapplied step before selecting
+a bounded continuation. Keep data restoration, application checks, input
+checksum checks and graceful shutdown as distinct receipts. A follow-on
+controller may advance only after the matching prerequisite receipts pass.
+On Test3, this kept Candidate B stopped after Candidate C failed and kept
+host reboot gated while recovery was active.
+
+Software-emulated guests can spend hours loading images and minutes
+validating archives. Confirm progress using phase receipts, PID state and
+bounded read-only probes. Use measured host resources to sequence heavy
+guests. In the Test3 rehearsal, MariaDB's temporary startup exceeded the
+stock wait before credential setup. A restart then reported healthy while
+root authentication still failed. The approved isolated retry preserves
+the failed volume, uses the exact pinned image on a separate volume with
+a longer startup allowance, and requires an authenticated readiness check
+before SQL import. Keep this recovery adjustment scoped to the guest.
+No fresh bootstrap, approval override, or host reboot is needed to recover
+the terminal connection.
+
 ### Private first-run access
 
 On the deployment host, use the generated Compose project to locate the
@@ -79,6 +191,30 @@ look up the corresponding service address and use container port `5678` or
 `8080`. Repeat the lookup after recreating a container. Confirm the
 intended upstream responds before running public HTTPS acceptance.
 
+## Correcting an uninitialized test deployment
+
+Do not rerun bootstrap to change a suffix. Use the supported regeneration
+operation before image preparation/restoration:
+
+```bash
+sudo python3 scripts/host_recovery.py regenerate "$PWD/.test-deployment" --hostname-suffix=-test3
+```
+
+This requires a marked test deployment with a nonempty previous suffix and no
+containers (including stopped ones), volumes, startup/restore markers or image
+preparation receipt. A production runtime `.env` is refused. The repository
+`.env` may be absent or a symlink to this deployment, including a dangling link
+left by an interrupted operation. Previous private configuration is retained in
+an adjacent `-prior-...` directory. Failed attempts retain diagnostics privately
+and roll back configuration; a journal permits retry after an interrupted swap.
+No services start. Compose validation must pass before success is reported.
+Keep all archived configuration private; never add it to Git.
+
+Bootstrap creates the pinned Rallly checkout as the invoking sudo user and
+repairs ownership only within an existing upstream checkout. It does not add
+Git safe.directory exceptions. Regeneration retains the original deployment
+owner, including when invoked through sudo.
+
 ## Full backup restore acceptance B
 
 Download the **complete** timestamp directory using the Unix account with the
@@ -96,7 +232,7 @@ cd "$HOME/RootedOps"
 Keep `db/`, `volumes/`, `bind_mounts/`, `meta/.env` and `SHA256SUMS` together.
 Do not source a backup `.env` into a shell. Recovery parses it literally and
 copies only required encryption keys, not production API/SMTP/OAuth credentials.
-The original Frappe site encryption key, n8n encryption key, Appsmith encryption
+The Authentik secret key, MailFlow encryption/session keys, original Frappe site encryption key, n8n encryption key, Appsmith encryption
 material, Rallly storage keys and Tymeslot data encryption key must survive.
 
 A full recovery now requires a **format-2 nightly snapshot** produced by the
@@ -150,10 +286,33 @@ PostgreSQL logical dumps stop on errors. MariaDB restores only the application
 DB, retaining fresh system users; production MariaDB system accounts are never
 imported. ERP gets the test hostname and maintenance/scheduler pause. Rallly's
 raw cluster retains its PostgreSQL major and original encryption/storage keys.
+Authentik and MailFlow logical databases use their fixed Compose database identities,
+with PostgreSQL errors stopping restoration and COPY table counts checked. Authentik
+data and certificate volumes retain signing/media state; optional empty directories
+and the exact media symlink follow the producer's existing archive validator.
+Missing original Authentik or MailFlow encryption/session keys refuse recovery
+before creating the restore marker. Both optional service networks remain internal,
+and explicit database targeting leaves their application servers/workers stopped.
 Appsmith/n8n/NocoDB, WordPress, scheduling and any backed-up LibreChat volumes are
 mapped. Bind archives are retained privately; production NGINX is **not**
 installed. Production Documenso signing material stays quarantined; Listmonk uploads and
 other runtime bind payloads are remapped to restored private paths. Historical Grav/Minecraft data is retained, not started.
+
+For read-only data acceptance while restored application writers remain stopped:
+
+```bash
+sudo python3 scripts/recovery_acceptance.py "$PWD/.test-deployment" "$HOME/restore-input" \
+  --source-site erp.danks.store --volumes --report "$HOME/PRIVATE_EVIDENCE/data-acceptance.json"
+```
+
+This checks original recovery keys without displaying them, exact image/platform
+identities, native MariaDB table row counts, original ERP encryption/database
+identity, and optionally exact regular-file bytes/symlinks in restored archive
+volumes and quarantined runtime binds. ERP sites are deliberately renamed and
+placed in maintenance; that tree receives semantic key/identity checks instead
+of an inaccurate whole-tree equality claim. The report path must be new and is
+written privately. Database rows, credentials and document contents are never
+printed. These checks do not replace application/security acceptance.
 
 Applications remain stopped after recovery. `restore-receipt.json` lists recovered
 archives. This is deliberate: **do not run the fresh-install `start` command after
@@ -182,28 +341,30 @@ complete data; an empty fresh install cannot substitute for a missing payload.
 
 ## DNS and HTTPS
 
-The supplied exports contain all 13 required **-test** A records, each DNS-only
-and pointing to **45.33.13.190**. No AAAA records were present. A new Linode needs
-these A records repointed to **its own IP** before publishing/certificates:
+Generate new test hostnames under `dankmushrooms.net` and `rootedpsyche.org`.
+The `-test3` rehearsal uses `172.234.222.160`; verify live A/AAAA resolution
+before any TLS request. Existing production hostnames, ERP site directories and
+historical integration identities are separate and must remain intact.
 
-- danks.store: `erp-test`, `appsmith-test`, `n8n-test`, `nocodb-test`,
-  `documenso-test`, `listmonk-test`, `ai-test`, `kids-ai-test`, `qr-test`, `shop-test`.
-- rootedpsyche.org: `www-test`, `schedule-test`, `poll-test`.
+- dankmushrooms.net: `auth-test3`, `appsmith-test3`, `erp-test3`, `n8n-test3`,
+  `nocodb-test3`, `documenso-test3`, `listmonk-test3`, `ai-test3`, `kids-ai-test3`,
+  `qr-test3`, `shop-test3`, `mail-test3`.
+- rootedpsyche.org: `www-test3`, `schedule-test3`, `poll-test3`.
 
-The scheduling and Rooted Psyche vhosts now match those exported names.
-No `grav-test`, `rootedpsyche-test.danks.store`, `schedule-test.danks.store`
-or `poll-test.danks.store` record is needed by this full-stack procedure.
+The operator also prepared `mushroomprocess-test3.dankmushrooms.net` and
+`signaturegate-test3.rootedpsyche.org`. Their application ingress needs review;
+these are not automatically published by the full-stack vhost publisher.
+Check those two DNS records separately. Correct `nocodb-teest3` to `nocodb-test3`
+if the live record still has the earlier typo. Do not create new danks.store records.
 
 ```bash
-python3 scripts/host_recovery.py dns --deployment "$PWD/.test-deployment" --expected-ip NEW_LINODE_IP --live
-# Claim initial accounts via SSH tunnels first; do not expose setup wizards.
-sudo python3 scripts/host_recovery.py publish "$PWD/.test-deployment" \
-  --expected-ip NEW_LINODE_IP --email YOUR_ACME_EMAIL --accounts-configured
+python3 scripts/host_recovery.py dns --deployment "$PWD/.test-deployment" --expected-ip 172.234.222.160 --live
 ```
 
-Publishing refuses existing installed vhosts, verifies live A/AAAA records against
-the new IP, checks NGINX, installs HTTPS and runs renewal dry-run. No DNS changes
-are made by the scripts. Keep DNS-only during this direct-origin test.
+Keep restored production data behind SSH tunnels. `publish` is a separate
+operator action after access-control acceptance; it installs public vhosts and
+requests certificates. Claimed initial accounts alone do not prove safe access
+to restored production data. No DNS changes are made by the scripts.
 
 ## External accounts and keys
 

@@ -379,14 +379,76 @@ def select_images(inventory, images, inspect_manifest, resolve_tag=None):
     return inventory
 
 
-def make_inventory(containers, volume_names):
+TEST_PROJECTS = {'core': 'rootedops-full-test', 'rootedpsyche': 'rootedpsyche-test',
+                 'dank': 'dank-store-test', 'tymeslot': 'tymeslot-test', 'rallly': 'rallly-test'}
+
+
+def test_projects(deployment):
+    """Accept only the existing generated, explicitly isolated recovery clone."""
+    import yaml
+    deployment = Path(deployment).resolve()
+    if (deployment / 'TEST_ENVIRONMENT').read_text().strip() != 'rootedops-full-test':
+        raise ValueError('Marked isolated test deployment required')
+    receipt = json.loads((deployment / 'receipt.json').read_text())
+    if receipt.get('mode') != 'isolated-full-test' or receipt.get('hostname_suffix') != '-test3':
+        raise ValueError('Explicit isolated Test3 receipt required')
+    for project, expected in TEST_PROJECTS.items():
+        path = deployment / ('rallly/compose.yml' if project == 'rallly' else project + '.yml')
+        config = yaml.safe_load(path.read_text())
+        if config.get('name') != expected:
+            raise ValueError('Unexpected generated test project: ' + project)
+        networks = config.get('networks', {})
+        if not networks or any(n.get('internal') is not True or n.get('external') for n in networks.values()):
+            raise ValueError('Every test network must remain internal')
+        if any(s.get('container_name') for s in config['services'].values()):
+            raise ValueError('Fixed container identity forbidden for test capture')
+        for service in config['services'].values():
+            for port in service.get('ports', []):
+                if isinstance(port, dict):
+                    safe = port.get('host_ip') == '127.0.0.1'
+                else:
+                    safe = str(port).startswith('127.0.0.1:')
+                if not safe:
+                    raise ValueError('Test capture requires loopback-only publication')
+    return dict(TEST_PROJECTS)
+
+
+def test_runtime(containers, docker, projects):
+    """Check actual attachments, including networks absent from generated YAML."""
+    for container in containers:
+        labels = container.get('Config', {}).get('Labels') or {}
+        project = labels.get('com.docker.compose.project')
+        if project not in projects.values():
+            continue
+        for mount in container.get('Mounts', []):
+            if mount.get('Type') == 'bind' and not Path(mount['Source']).exists():
+                raise ValueError('Test container has a missing bind source; reconcile restored mounts before capture')
+        attachments = container.get('NetworkSettings', {}).get('Networks', {})
+        if not attachments:
+            raise ValueError('Test container has no isolated network attachment')
+        for network in attachments:
+            actual = json.loads(checked_output(docker + ['network', 'inspect', network]))[0]
+            if (actual.get('Internal') is not True or
+                    (actual.get('Labels') or {}).get('com.docker.compose.project') != project):
+                raise ValueError('Test container has an unowned or noninternal network')
+        for ports in (container.get('HostConfig', {}).get('PortBindings') or {}).values():
+            if any(p.get('HostIp') != '127.0.0.1' for p in ports or []):
+                raise ValueError('Actual test container has nonloopback publication')
+
+
+def make_inventory(containers, volume_names, source_projects=None):
     records, groups = [], {}
     for group, specs in GROUPS.items():
         found = []
         for project, service, fixed_name in specs:
-            matches = [c for c in containers if
-                       (c['Name'].lstrip('/') == fixed_name if fixed_name else
-                        (c.get('Config', {}).get('Labels') or {}).get('com.docker.compose.service') == service)]
+            def matches_service(c):
+                labels = c.get('Config', {}).get('Labels') or {}
+                if source_projects is not None:
+                    return (labels.get('com.docker.compose.project') == source_projects[project] and
+                            labels.get('com.docker.compose.service') == service)
+                return (c['Name'].lstrip('/') == fixed_name if fixed_name else
+                        labels.get('com.docker.compose.service') == service)
+            matches = [c for c in containers if matches_service(c)]
             if len(matches) > 1:
                 raise ValueError('Ambiguous source service: ' + service)
             if matches:
@@ -504,11 +566,18 @@ def make_inventory(containers, volume_names):
                          'documenso_playwright_cache': 'rebuildable browser cache; not application data'}}
 
 
-def capture(backup, docker):
+def capture(backup, docker, test_deployment=None, quiesce_mode='global'):
     ids = checked_output(docker + ['ps', '-aq']).split()
     containers = json.loads(checked_output(docker + ['inspect', *ids])) if ids else []
     names = checked_output(docker + ['volume', 'ls', '-q']).splitlines()
-    inventory = make_inventory(containers, names)
+    source_projects = test_projects(test_deployment) if test_deployment else None
+    if source_projects:
+        test_runtime(containers, docker, source_projects)
+    inventory = make_inventory(containers, names, source_projects)
+    inventory['capture'] = {'quiesce_mode': quiesce_mode, 'test_only': bool(source_projects),
+                            'started_epoch_ns': time.time_ns()}
+    if source_projects:
+        inventory['test_source'] = {'deployment': str(test_deployment.resolve()), 'projects': source_projects}
     image_ids = sorted({r['image_id'] for r in inventory['services']})
     images = json.loads(checked_output(docker + ['image', 'inspect', *image_ids]))
     # Verify public recovery without borrowing the production Docker login.
@@ -537,11 +606,55 @@ def capture(backup, docker):
     return inventory
 
 
+# Snapshot groups are intentionally coarser than individual containers. Writers
+# sharing the MP/ERP/Woo operational ledger remain in the same group; a whole-
+# stack snapshot is not atomic across groups.
+SNAPSHOT_GROUPS = ('operations', 'documents', 'communications', 'identity', 'chat', 'scheduling')
+
+
+def snapshot_group(project, service):
+    if project in ('tymeslot', 'rallly'):
+        return 'scheduling'
+    if service.startswith('librechat'):
+        return 'chat'
+    if service.startswith('authentik'):
+        return 'identity'
+    if service.startswith('mailflow') or service.startswith('listmonk'):
+        return 'communications'
+    if service.startswith('documenso'):
+        return 'documents'
+    return 'operations'
+
+
+def bind_identity_map(records):
+    """Compare bind identity, not Docker's noncontractual mount ordering.
+
+    Runtime bind archive numbers are assigned in capture order and kept in
+    the original manifest for restores. A later docker inspect may enumerate
+    identical mounts in a different order after stop/start. That must not
+    invalidate the captured snapshot, but actual changes in source, access or
+    destination must still be rejected.
+    """
+    result = {}
+    for record in records:
+        key = (record['project'], record['service'], record['destination'])
+        if key in result:
+            raise ValueError('Duplicate runtime bind identity')
+        result[key] = (record['source'], record['read_only'])
+    return result
+
+
 def verify_sources(backup, docker, allow_stopped=False):
     original = json.loads((backup / MANIFEST).read_text())
     ids = checked_output(docker + ['ps', '-aq']).split()
-    current = make_inventory(json.loads(checked_output(docker + ['inspect', *ids])) if ids else [],
-                             checked_output(docker + ['volume', 'ls', '-q']).splitlines())
+    containers = json.loads(checked_output(docker + ['inspect', *ids])) if ids else []
+    test_source = original.get('test_source')
+    source_projects = test_projects(test_source['deployment']) if test_source else None
+    if source_projects:
+        if source_projects != test_source['projects']:
+            raise ValueError('Generated test source project identity changed')
+        test_runtime(containers, docker, source_projects)
+    current = make_inventory(containers, checked_output(docker + ['volume', 'ls', '-q']).splitlines(), source_projects)
     if allow_stopped:
         for inventory in (current, original):
             for record in inventory['services']:
@@ -550,7 +663,12 @@ def verify_sources(backup, docker, allow_stopped=False):
     # Never log raw inspect payloads or container environment variables.
     changes = []
     for key in ('groups', 'services', 'volumes', 'binds', 'non_data_mounts'):
-        if current.get(key, []) == original.get(key, []):
+        if key == 'binds':
+            before_binds = bind_identity_map(original.get('binds', []))
+            after_binds = bind_identity_map(current.get('binds', []))
+            if before_binds == after_binds:
+                continue
+        elif current.get(key, []) == original.get(key, []):
             continue
         if key == 'services':
             before = {(r['project'], r['service']): r for r in original['services']}
@@ -566,9 +684,14 @@ def verify_sources(backup, docker, allow_stopped=False):
             for group in sorted(set(original['groups']) | set(current['groups'])):
                 if original['groups'].get(group) != current['groups'].get(group):
                     changes.append(key + ':' + group)
+        elif key == 'binds':
+            # Never disclose raw host source paths; identify the affected
+            # container and its mount destination instead.
+            for identity in sorted(before_binds.keys() | after_binds.keys()):
+                if before_binds.get(identity) != after_binds.get(identity):
+                    changes.append('binds:' + '/'.join(identity) + ' (source or access changed)')
         else:
-            # A mount comparison can include private source paths. Record only
-            # its inventory category, not the raw mount descriptors.
+            # A volume comparison can contain private source paths.
             changes.append(key + ' (mount inventory changed)')
     if changes:
         raise ValueError('Source containers, images, mounts or installation changed during backup; '
@@ -696,7 +819,19 @@ def config_hashes(output):
             for name in ('core.yml', 'rootedpsyche.yml', 'dank.yml', 'tymeslot.yml', 'rallly/compose.yml')}
 
 
-def prepare_images(output, backup):
+def verified_cached_image(image):
+    """Require the original config ID and platform before offline retagging."""
+    records=json.loads(checked_output(['docker','image','inspect',image['image_id']]))
+    if len(records)!=1:
+        raise ValueError('Expected one cached recovery image')
+    record=records[0]
+    platform='/'.join(str(record.get(k,'')) for k in ('Os','Architecture','Variant') if record.get(k))
+    if record.get('Id')!=image['image_id'] or platform!=image['platform']:
+        raise ValueError('Cached image identity/platform does not match backup')
+    return image['image_id']
+
+
+def prepare_images(output, backup, offline_cache=False):
     import yaml
     if (output / 'TEST_ENVIRONMENT').read_text().strip() != 'rootedops-full-test':
         raise ValueError('Explicit isolated full-test environment required')
@@ -716,7 +851,9 @@ def prepare_images(output, backup):
     ids = sorted({r['image_id'] for r in manifest['services']})
     for image in manifest['images']:
         source = image['image_id']
-        if image['recovery'] == 'registry':
+        if offline_cache:
+            source=verified_cached_image(image)
+        elif image['recovery'] == 'registry':
             source = image['reference']
             subprocess.run(['docker', 'image', 'pull', '--platform', image['platform'], source], check=True)
         actual = checked_output(['docker', 'image', 'inspect', '--format', '{{.Id}}', source]).strip()
@@ -761,9 +898,11 @@ def prepare_images(output, backup):
         path.write_text(yaml.safe_dump(config, sort_keys=False))
         path.chmod(0o600)
     receipt = {'backup_inventory_sha256': hashlib.sha256((backup / MANIFEST).read_bytes()).hexdigest(),
-               'images': ids, 'config_sha256': config_hashes(output), 'apps_started': False}
+               'images': ids, 'config_sha256': config_hashes(output), 'apps_started': False,
+               'offline_image_cache': bool(offline_cache)}
     private_json(output / 'backup-image-receipt.json', receipt)
-    print('Registry images pulled and custom images loaded; exact identities verified and isolated Compose pinned. No containers started.')
+    origin='Offline cache verified and custom images loaded' if offline_cache else 'Registry images pulled and custom images loaded'
+    print(origin+'; exact identities verified and isolated Compose pinned. No containers started.')
 
 
 def verify_images(output, backup):
@@ -782,14 +921,20 @@ def verify_images(output, backup):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('capture', 'records', 'validate', 'verify-sources', 'finalize-images'))
+    parser.add_argument('action', choices=('capture', 'records', 'validate', 'verify-sources', 'finalize-images', 'test-profile'))
     parser.add_argument('backup', type=Path)
     parser.add_argument('--docker-command', default='sudo docker')
-    parser.add_argument('--kind', choices=('images', 'volumes', 'binds', 'cold', 'dank', 'rootedpsyche', 'groups'))
+    parser.add_argument('--kind', choices=('images', 'volumes', 'binds', 'cold', 'dank', 'rootedpsyche', 'groups', 'container'))
+    parser.add_argument('--service')
+    parser.add_argument('--test-deployment', type=Path)
+    parser.add_argument('--quiesce-mode', choices=('global', 'grouped'), default='global')
     parser.add_argument('--allow-stopped', action='store_true')
+    parser.add_argument('--group', choices=SNAPSHOT_GROUPS, help='Filter snapshot plans by dependency group')
     args = parser.parse_args()
-    if args.action == 'capture':
-        capture(args.backup, shlex.split(args.docker_command))
+    if args.action == 'test-profile':
+        test_projects(args.backup)
+    elif args.action == 'capture':
+        capture(args.backup, shlex.split(args.docker_command), args.test_deployment, args.quiesce_mode)
     elif args.action == 'verify-sources':
         verify_sources(args.backup, shlex.split(args.docker_command), args.allow_stopped)
     elif args.action == 'validate':
@@ -808,21 +953,32 @@ def main():
                     print(record['image_id'])
         elif args.kind == 'volumes':
             for r in m['volumes']:
+                if args.group and snapshot_group(r['project'], r['service']) != args.group:
+                    continue
                 print(r['volume'] + '\t' + Path(r['archive']).name)
         elif args.kind == 'binds':
             for r in m['binds']:
+                if args.group and snapshot_group(r['project'], r['service']) != args.group:
+                    continue
                 print('\t'.join((r['source'], Path(r['archive']).name, r['project'], r['service'], r['destination'])))
         elif args.kind == 'cold':
             # Stop clients before embedded/raw database services; restart in reverse.
-            records = [r for r in m['services'] if r['running'] and r['service'] not in LIVE_DATABASES]
+            records = [r for r in m['services'] if r['running'] and r['service'] not in LIVE_DATABASES
+                       and (not args.group or snapshot_group(r['project'], r['service']) == args.group)]
             records.sort(key=lambda r: r['service'].endswith('-mongodb') or r['service'] in ('db', 'garage', 'erpnext-redis-cache', 'erpnext-redis-queue'))
-            print('\n'.join(r['container'] for r in records))
+            for record in records:
+                print(record['container'])
         elif args.kind in ('dank', 'rootedpsyche'):
             for r in m['services']:
                 if r['service'] == ('dank-wordpress-db' if args.kind == 'dank' else 'rootedpsyche-wordpress-db'):
                     print(r['container'])
         elif args.kind == 'groups':
             print(json.dumps(m['groups'], sort_keys=True))
+        elif args.kind == 'container':
+            matches = [r['container'] for r in m['services'] if r['service'] == args.service]
+            if len(matches) != 1:
+                raise ValueError('Exactly one inventoried service required')
+            print(matches[0])
 
 
 if __name__ == '__main__':
