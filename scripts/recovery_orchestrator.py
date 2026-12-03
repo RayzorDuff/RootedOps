@@ -162,6 +162,12 @@ def validate_plan(plan):
         if not re.fullmatch('[a-z0-9][a-z0-9-]{0,47}', c.get('id', '')) or c['id'] in names:
             raise Blocked('invalid_candidate_identity')
         names.add(c['id'])
+        if c.get('workload', 'full-stack') not in ('full-stack', 'orchestration-fixture'):
+            raise Blocked('unsupported_acceptance_workload')
+        if c.get('workload') == 'orchestration-fixture' and (
+                c.get('application_checks') != [{'script':'scripts/recovery_fixture_worker.py'}]
+                or c.get('startup_checks') or c.get('readiness_checks')):
+            raise Blocked('fixed_fixture_workload_does_not_run_application_hooks')
         if not re.fullmatch('[a-f0-9]{32}', c.get('machine_id', '')) or c['machine_id'] in identities:
             raise Blocked('distinct_target_identities_required')
         identities.add(c['machine_id'])
@@ -211,7 +217,8 @@ def validate_plan(plan):
                 raise Blocked('guest_read_only_mount_contract_required')
         if c.get('shutdown', False) and transport['kind'] != 'qga':
             raise Blocked('host_shutdown_forbidden')
-        if int(c.get('min_free_bytes', 20 * 1024**3)) < 20 * 1024**3 or int(c.get('min_available_memory', 512 * 1024**2)) < 1:
+        disk_floor = 16 * 1024**2 if c.get('workload') == 'orchestration-fixture' else 20 * 1024**3
+        if int(c.get('min_free_bytes', 20 * 1024**3)) < disk_floor or int(c.get('min_available_memory', 512 * 1024**2)) < 1:
             raise Blocked('resource_guard_cannot_be_relaxed')
     return plan
 
@@ -306,7 +313,8 @@ class Transport:
                 'plan_seal': seal(self.plan), 'source': self.plan['source'], 'candidate': self.c}
 
     def argv(self):
-        return ['/usr/bin/python3', self.c['repository'] + '/scripts/recovery_worker.py']
+        name = 'recovery_fixture_worker.py' if self.c.get('workload') == 'orchestration-fixture' else 'recovery_worker.py'
+        return ['/usr/bin/python3', self.c['repository'] + '/scripts/' + name]
 
     def invoke(self, action, phase, attempt):
         payload = json.dumps(self.request(action, phase, attempt)).encode()
@@ -337,6 +345,25 @@ class Transport:
                 return json.loads(base64.b64decode(status.get('out-data', '')))
             time.sleep(.2)
         raise Blocked('worker_query_timeout')
+
+    def bootstrap_ready(self):
+        # Guest Agent may start before cloud-init mounts the sealed source. This
+        # short read-only probe can be repeated without dispatching a phase.
+        code = ("import pathlib,sys; r=pathlib.Path(sys.argv[1]); "
+                "ok=(pathlib.Path('/etc/machine-id').read_text().strip()==sys.argv[2] "
+                "and r.is_file() and pathlib.Path(sys.argv[3]).is_file() "
+                "and pathlib.Path(sys.argv[3]).read_text().strip()==sys.argv[4]); "
+                "sys.exit(0 if ok else 1)")
+        child = self.qga('guest-exec', {'path':'/usr/bin/python3', 'arg':['-c',code,
+                         self.argv()[-1],self.c['machine_id'],
+                         str(Path(self.c['environment']) / ('ORCHESTRATION_FIXTURE' if self.c.get('workload')=='orchestration-fixture' else 'TEST_ENVIRONMENT')),
+                         'synthetic-only-v1' if self.c.get('workload')=='orchestration-fixture' else 'rootedops-full-test'], 'capture-output':True})
+        deadline=time.monotonic()+60
+        while time.monotonic()<deadline:
+            result=self.qga('guest-exec-status',{'pid':child['pid']})
+            if result['exited']:return result.get('exitcode')==0
+            time.sleep(.2)
+        raise Blocked('guest_bootstrap_probe_timeout')
 
     def launch(self):
         subprocess.run(['docker', 'start', self.c['transport']['container_id']],
@@ -589,7 +616,11 @@ class Controller:
         while True:
             try:
                 transport.qga('guest-ping')
-                break
+                if transport.bootstrap_ready():
+                    break
+                if time.monotonic() >= deadline:
+                    raise Blocked('guest_startup_timeout')
+                time.sleep(self.poll)
             except (Blocked, OSError, ValueError):
                 if time.monotonic() >= deadline:
                     raise Blocked('guest_startup_timeout') from None
@@ -623,6 +654,8 @@ class Controller:
         interrupted = self.state['status'] == 'running' and not controller_active
         return {'run_id': self.plan['run_id'], 'revision': self.plan['source']['revision'],
                 'candidate': self.state['candidate'], 'phase': self.state['phase'],
+                'workloads': {c['id']: c.get('workload','full-stack') for c in self.plan['candidates']},
+                'full_stack_certified': False,
                 'controller_active': controller_active,
                 'status': 'controller_interrupted' if interrupted else self.state['status'], 'completed_phases': self.state['completed'],
                 'elapsed_seconds': round(elapsed, 1), 'last_successful_receipt': self.state.get('last_success'),

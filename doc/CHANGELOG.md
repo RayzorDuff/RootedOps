@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.5.44] - 2026-12-03
+
+- Integrate six scoped native application producers with existing WordPress/browser infrastructure, native Authentik fingerprints, authenticated NocoDB records and local-only n8n CLI execution. Missing browser fixtures/tests remain explicit blockers.
+- Add a small two-offline-guest orchestration workload and versioned integration, synthetic bundle, guest/plan preparation, systemd interruption/resume and consolidated report helpers. No full-stack restoration is required just to prove coordination.
+- Add producer/package regression coverage, cost/scope guidance, native handoff and rollback commands. Active Test3/production untouched; PR176 remains draft/unmerged, no tag or native acceptance claim.
+
 ## [1.5.43] - 2026-12-02
 
 - Correct stale-controller state and receipt/target-lock races; reserve offline guest execution durably across controller failure, guard host capacity and reject automatic guest restart.

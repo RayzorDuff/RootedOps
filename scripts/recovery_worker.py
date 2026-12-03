@@ -199,8 +199,10 @@ def perform(request, directory, run, diagnostic):
     return {'resources': resources}
 
 
-def worker(request):
+def worker(request, phase_runner=None):
     c, phase, attempt = request['candidate'], request['phase'], request['attempt']
+    if c.get('workload') == 'orchestration-fixture' and phase_runner is None:
+        raise Blocked('fixture_requires_dedicated_worker')
     if phase not in PHASES or phase in ('launch', 'shutdown') or not isinstance(attempt, int) or not 1 <= attempt <= 3:
         raise Blocked('invalid_worker_request')
     # Never allow a transport client to run arbitrary phase commands.
@@ -229,7 +231,7 @@ def worker(request):
                     raise Blocked('worker_binding_changed')
             else:
                 write(run / 'binding.json', binding, exclusive=True)
-            execute_phase(request, root, run, phase, attempt)
+            execute_phase(request, root, run, phase, attempt, phase_runner)
         return {'status': 'complete'}
     if request['action'] != 'inspect':
         raise Blocked('invalid_worker_request')
@@ -251,7 +253,7 @@ def worker(request):
     return {'status': 'absent'}
 
 
-def execute_phase(request, root, run, phase, attempt):
+def execute_phase(request, root, run, phase, attempt, phase_runner=None):
     directory = run / f'{phase}-{attempt}'
     if directory.exists():
         raise Blocked('phase_already_dispatched')
@@ -272,7 +274,7 @@ def execute_phase(request, root, run, phase, attempt):
               'attempt': attempt, 'started': now(), 'process': process_identity(os.getpid()),
               'diagnostic': str(log)}
     try:
-        result.update(perform(request, directory, run, log), status='passed', exit_code=0)
+        result.update((phase_runner or perform)(request, directory, run, log), status='passed', exit_code=0)
     except Exception as exc:
         with log.open('a') as f:
             traceback.print_exc(file=f)

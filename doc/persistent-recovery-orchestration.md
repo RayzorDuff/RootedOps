@@ -110,6 +110,14 @@ values are the last observation, labelled with its timestamp, not a live host
 monitor. Controller liveness compares PID, Linux process start ticks and boot ID.
 A stored PID alone is never considered live.
 
+## Native acceptance package
+
+The [small native package](recovery-native-package.md) supplies a reproducible
+integration/provision/plan/systemd/interruption/report procedure without another
+full-stack restore. The [six producer integrations](recovery-application-producers.md)
+retain explicit missing browser/credential/version prerequisites. The fixture
+workload is sealed and clearly distinct from full-stack/application certification.
+
 ## Second-pass review and adapters
 
 Read the [interruption review](recovery-orchestration-second-pass.md),

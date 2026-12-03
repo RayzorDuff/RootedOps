@@ -1,4 +1,8 @@
-# Future native orchestration acceptance
+# Optional full-stack native acceptance
+
+For PR176 orchestration guarantees, use the [small native package](recovery-native-package.md).
+This older full-stack procedure is retained for data/application certification,
+not required merely to prove locks, interruption and sequencing.
 
 **Do not run this procedure on active Test3.** Native Codex must finish its existing
 B/C rehearsal and release the host first. No commands in this document were run

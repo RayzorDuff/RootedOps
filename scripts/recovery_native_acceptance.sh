@@ -26,7 +26,7 @@ cs=p['candidates']; assert len(cs)==2
 assert len({c['machine_id'] for c in cs})==2
 assert len({c['transport']['container_id'] for c in cs})==2
 assert all(c['transport']['kind']=='qga' and c['shutdown'] is True for c in cs)
-assert all(c.get('startup_checks') and c.get('application_checks') for c in cs)
+assert all((c.get('workload')=='orchestration-fixture' or c.get('startup_checks')) and c.get('application_checks') for c in cs)
 assert all(x['script']!='scripts/recovery_http_acceptance.py' for c in cs for x in c['application_checks'])
 PY
     [[ -z "$(sudo git status --porcelain --untracked-files=no)" ]]
