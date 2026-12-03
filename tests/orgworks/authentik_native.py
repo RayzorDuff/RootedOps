@@ -87,7 +87,7 @@ def prepare_oauth(panel=False):
     cert = api("crypto/certificatekeypairs/")["results"][0]["pk"]
     client_secret = secrets.token_urlsafe(32)
     client_id = "orgworks-oidc-fixture"
-    callback = "https://127.0.0.1:18443/panel/callback" if panel else "https://127.0.0.1:9443/orgworks-fixture-callback/"
+    callback = "https://panel.orgworks.test:18443/panel/callback" if panel else "https://127.0.0.1:9443/orgworks-fixture-callback/"
     provider = api("providers/oauth2/", {
         "name": "OrgWorks isolated OAuth",
         "authentication_flow": flows["default-authentication-flow"],
@@ -179,8 +179,8 @@ def serve_panel():
     host = (fixture / "db-address").read_text().strip()
     dsn = f"host={host} dbname=orgworks user=gateway_login password={password}"
     app = create_app(issuer, client["client_id"], issuer + "jwks/", dsn, tls_context=context,
-                     panel={"secret": client["client_secret"], "origin": "https://127.0.0.1:18443",
-                            "parent": "https://127.0.0.1:18444"})
+                     panel={"secret": client["client_secret"], "origin": "https://panel.orgworks.test:18443",
+                            "parent": "https://appsmith.orgworks.test:18444"})
     server = make_server("127.0.0.1", 18443, app, ssl_context=(
         str(fixture / "server.crt"), str(fixture / "server.key")
     ), threaded=True, request_handler=QuietRequests)

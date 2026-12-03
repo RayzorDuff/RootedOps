@@ -36,8 +36,8 @@ class BrowserSession:
         self.secret = secret
         self.origin = https_origin(origin)
         self.parent = https_origin(parent)
-        if self.origin == self.parent:
-            raise ValueError("Use a separate panel origin")
+        if urlsplit(self.origin).hostname == urlsplit(self.parent).hostname:
+            raise ValueError("Use a dedicated panel hostname for host-only cookies")
         issuer_parts = urlsplit(issuer)
         authority = https_origin(f"{issuer_parts.scheme}://{issuer_parts.netloc}")
         self.authorize = authority + "/application/o/authorize/"
@@ -53,6 +53,14 @@ class BrowserSession:
             if item and item["expiry"] > time.time():
                 return item
         return None
+
+    def _consume_pending(self, key, state):
+        with self.lock:
+            item = self.entries.get(key)
+            if (not item or item["expiry"] <= time.time() or "state" not in item
+                    or not state.isascii() or not secrets.compare_digest(state, item["state"])):
+                return None
+            return self.entries.pop(key)
 
     def _save(self, **values):
         with self.lock:
@@ -70,9 +78,9 @@ class BrowserSession:
         return item if item and "subject" in item else None
 
     def csrf(self, item):
-        return request.headers.get("Origin") == self.origin and secrets.compare_digest(
-            request.headers.get("X-OrgWorks-CSRF", ""), item["csrf"]
-        )
+        supplied = request.headers.get("X-OrgWorks-CSRF", "")
+        return (request.headers.get("Origin") == self.origin and supplied.isascii()
+                and secrets.compare_digest(supplied, item["csrf"]))
 
     def cookie(self, response, key):
         response.set_cookie(COOKIE, key, secure=True, httponly=True, samesite="Lax",
@@ -110,9 +118,8 @@ class BrowserSession:
         @panel.get("/panel/callback")
         def callback():
             key = request.cookies.get(COOKIE, "")
-            pending = self._get(key, remove=True)
-            if not pending or "state" not in pending or not secrets.compare_digest(
-                    request.args.get("state", ""), pending["state"]):
+            pending = self._consume_pending(key, request.args.get("state", ""))
+            if not pending:
                 abort(400)
             code = request.args.get("code")
             if not code:

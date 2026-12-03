@@ -160,7 +160,12 @@ def create_app(issuer, audience, jwks_url, dsn, *, tls_context=None, panel=None)
     @app.get("/v1/organizations/<org>/requests/<uuid:request_id>")
     def status(org, request_id):
         result = detail(org, request_id)
-        return (jsonify(error="request_not_found"), 404) if result is None else jsonify(result)
+        if result is None:
+            return jsonify(error="request_not_found"), 404
+        lifecycle = g.db.execute(
+            "SELECT orgworks.lifecycle_status(%s, %s, %s) AS lifecycle", (g.actor, org, request_id)
+        ).fetchone()["lifecycle"]
+        return jsonify(result | lifecycle)
 
     @app.post("/v1/organizations/<org>/requests/<uuid:request_id>/approve")
     def approve(org, request_id):

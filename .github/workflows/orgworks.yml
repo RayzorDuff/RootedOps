@@ -39,5 +39,8 @@ jobs:
           ORGWORKS_N8N_IMAGE: n8nio/n8n@sha256:ad20607cdd24bac004ec44804b6b8ded9a2fbf92ed46c4496bf007762c883af2
         run: |
           python -m pip install -r integrations/orgworks/gateway/requirements.txt
+          PYTHONPATH=integrations/orgworks/gateway python tests/orgworks/browser_session_regression.py
+          node --check tests/orgworks/native-browser-worker.cjs
+          sh -n tests/orgworks/native-browser-worker.sh
           docker pull "$ORGWORKS_N8N_IMAGE"
           ORGWORKS_PYTHON="$(command -v python)" tests/orgworks/native-gateway-worker.sh

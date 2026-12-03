@@ -54,6 +54,9 @@ BEGIN
     THEN
         RAISE EXCEPTION 'Synthetic provider revocation is missing or crossed organizations';
     END IF;
+    IF lifecycle_status(target.approved_by, 'dank', target.id)::text LIKE '%' || rotated::text || '%' THEN
+        RAISE EXCEPTION 'Gateway status contains a credential broker reference';
+    END IF;
     IF EXISTS (SELECT FROM credential_binding WHERE request_id = target.id)
        OR NOT EXISTS (SELECT FROM offboarding WHERE request_id = target.id AND state = 'confirmed') THEN
         RAISE EXCEPTION 'Provider revocation evidence was not recorded';

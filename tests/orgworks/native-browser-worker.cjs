@@ -3,8 +3,8 @@ const { randomBytes } = require('node:crypto');
 const { createReadStream, readFileSync, writeFileSync, existsSync } = require('node:fs');
 const { chromium } = require(process.env.ORGWORKS_PLAYWRIGHT || 'playwright');
 
-const origin = 'https://127.0.0.1:18444';
-const panel = 'https://127.0.0.1:18443';
+const origin = 'https://appsmith.orgworks.test:18444';
+const panel = 'https://panel.orgworks.test:18443';
 const fixture = process.argv[2];
 const users = JSON.parse(readFileSync(fixture + '/users.json'));
 
@@ -127,6 +127,8 @@ async function check() {
         }
         const replay = (await restricted.context.cookies(panel)).find(cookie => cookie.name === '__Host-orgworks-session');
         assert(replay?.httpOnly && replay.secure);
+        assert(!(await restricted.context.cookies(origin)).some(cookie =>
+            cookie.name === '__Host-orgworks-session'));
         await restricted.embedded.getByRole('button', {name:'End OrgWorks session'}).click();
         await restricted.embedded.getByRole('link', {name:'Sign in with Authentik'}).waitFor();
         await restricted.context.addCookies([replay]);

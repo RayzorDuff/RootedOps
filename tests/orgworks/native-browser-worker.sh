@@ -91,7 +91,7 @@ auth_check ready
 auth_check panel_setup
 sql -d orgworks <"$fixture/actors.sql"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
-    -addext subjectAltName=IP:127.0.0.1 -keyout "$fixture/server.key" -out "$fixture/server.crt" \
+    -addext subjectAltName=DNS:appsmith.orgworks.test,DNS:panel.orgworks.test -keyout "$fixture/server.key" -out "$fixture/server.crt" \
     >"$fixture/openssl.log" 2>&1
 app_address=$(sudo -n docker inspect "$appsmith" --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}')
 cat >"$fixture/nginx.conf" <<NGINX
@@ -130,7 +130,7 @@ while [ ! -f "$fixture/gateway.pid" ]; do
     sleep 1
 done
 gateway_pid=$(cat "$fixture/gateway.pid")
-"$python_bin" integrations/orgworks/appsmith/bind_panel.py https://127.0.0.1:18443 "$fixture/bound.json"
+"$python_bin" integrations/orgworks/appsmith/bind_panel.py https://panel.orgworks.test:18443 "$fixture/bound.json"
 cat >"$fixture/credentials.json" <<JSON
 [{"id":"OrgWorksFixture1","name":"OrgWorks synthetic ledger","type":"postgres","data":{"host":"db","database":"orgworks","user":"worker_login","password":"$worker_password","port":5432,"ssl":"disable"}}]
 JSON
@@ -166,8 +166,15 @@ until [ "$(sudo -n docker inspect "$appsmith" --format '{{.State.Health.Status}}
     [ "$attempt" -lt 60 ] || exit 1
     sleep 3
 done
-native "ORGWORKS_PLAYWRIGHT=${ORGWORKS_PLAYWRIGHT:-playwright}" \
-    "$node_bin" tests/orgworks/native-browser-worker.cjs "$fixture" >"$fixture/browser.log" 2>&1 &
+# Make both synthetic hosts resolvable only within this browser process tree.
+printf '%s\n' '127.0.0.1 localhost appsmith.orgworks.test panel.orgworks.test' >"$fixture/hosts"
+sudo -n nsenter -n -t "$pid" unshare --mount --propagation private sh -ec '
+    mount --bind "$1" /etc/hosts
+    shift
+    exec runuser -u "$1" -- env "$2" "$3" tests/orgworks/native-browser-worker.cjs "$4"
+' isolated-browser "$fixture/hosts" "$(id -un)" \
+    "ORGWORKS_PLAYWRIGHT=${ORGWORKS_PLAYWRIGHT:-playwright}" "$node_bin" "$fixture" \
+    >"$fixture/browser.log" 2>&1 &
 browser_pid=$!
 await_browser() {
     attempt=0
