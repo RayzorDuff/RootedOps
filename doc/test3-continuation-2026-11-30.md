@@ -679,3 +679,29 @@ the previous fixture controller to exit successfully, both of its guests to
 shut down gracefully, and the host reservation to clear before preparing new
 fixture identities. The next action is to observe the existing unit and its
 private receipts. No A, B or C disk is involved.
+
+The superseded one-guest package run completed SQLite restore, audit, bounded
+readiness retry, application and evidence. Its controller blocked while waiting
+for a QGA shutdown response. QGA powerdown has no success reply; the exact
+container subsequently exited 0 without OOM. The second container never
+started. A second private ownership-release receipt binds the earlier run seal,
+terminal Docker state, inactive controller and verified evidence receipt.
+
+The corrected sealed run `5779aedd2bc146c298c5c2a29362dc02` started at 06:24 UTC
+from reviewed integration `d40c9ede700cb3eaeb22be9b865e81b00206459c` with
+PR176 source `e26fb2d47ad7b5012ccc287dd7442c7d2635b095`, #168
+`0ccf8d0b130dd7eae687e33df6d0385707ce163c`, #171
+`a02a08e06a7a825681565be2b365b8ae7fd81e92` and base
+`0010d40eb99f82b0bf6da71fa3587540ee6d10ea`. Published PR176 head
+`4cb6d11bb03f877aefbc18cd0daa50a858e4d454` has the identical tree as the
+integrated PR176 source. The canonical exercise and read-only observer run
+in private systemd units `rootedops-test3-dec03-package-terminal` and
+`rootedops-test3-dec03-observer-terminal`. Both earlier runs and all fixture
+overlays remain preserved.
+
+The controlled Test3 reboot guard waits for a successful terminal package
+report, the trial-complete receipt, inactive controllers and observer, a
+released host reservation and a new private baseline. It then schedules one
+normal reboot and an exact post-boot verifier for the four loopback services,
+the previous running container set, and preserved stopped guests. Check the
+trial, reboot guard and post-boot receipts before reporting completion.
