@@ -605,3 +605,15 @@ tail without repeating PostgreSQL imports. The independent data audit
 is active on guest PID 85719. Its application watcher and the package
 release unit remain gated on the separate acceptance receipts. No fixture
 guest has been created, and no reboot is scheduled.
+
+### Candidate B independent data acceptance
+
+At 05:46 UTC the B independent data audit passed with exit 0. Exact
+private receipts include `candidate-b/restore-mariadb-command-guest-result.json`
+and the guest's `/root/clean-acceptance/independent-data-acceptance.json`.
+The audit verified 22 images/platforms, 41 archive trees, 610 PostgreSQL
+table counts and 1,008 MariaDB table counts totaling 64,986 rows. The
+failed MariaDB volume and original preparation failures remain preserved.
+The existing watcher automatically started the separate application
+probe, guest PID 133952. B shutdown, the original-input checksum receipt,
+and the small native trial remain gated.

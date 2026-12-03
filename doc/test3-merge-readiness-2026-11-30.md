@@ -380,3 +380,9 @@ B completed the data restore tail after successful authentication on all
 three separately initialized MariaDB volumes. The independent data audit
 began by 05:15 UTC. B application acceptance, shutdown, the native package
 trial and reboot remain pending. Grouped mode is still disabled in production.
+
+B independent data acceptance passed with exit 0 at 05:46 UTC, including
+22 image identities/platforms, 41 archive trees, 610 PostgreSQL tables and
+1,008 MariaDB tables totaling 64,986 rows. The representative application
+probe is now active. The backup recoverability evidence is distinct from
+full commerce, identity-provider and board revocation certification.
