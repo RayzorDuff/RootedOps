@@ -586,7 +586,7 @@ head observations. An empty search does not establish a CI pass.
 | RootedOps #139, #149 and #151 | Partially addressed. Restore evidence exists. Shared identity provisioning, linking, organization enforcement and provider/session lifecycle need their own approved fixtures and rollout. |
 | RootedOps #152 | Test hostname policy checked. Production legacy DNS and callback migration deferred. |
 | RootedOps #178 | Explicitly deferred, separate project. |
-| SignatureGate #27 | Representative harness evidence complete. Await relevant PR integration, generated CI approval and consolidated disposition with the maintainer. |
+| SignatureGate #27 | Already closed as completed on November 30 for the representative harness. Related unmerged PR integration and generated CI approval remain open, as does the separate tracked producer assertion. |
 | MushroomProcess #109 and #127 | #109 blocked on a tracked existing harness. #127 remains open for browser-driven fulfillment, authorized carrier/pickup and physical/device acceptance. |
 | RootedOps PR #162 | Closed superseded producer; #171 is the sole adoption candidate. Keep earlier evidence. |
 
