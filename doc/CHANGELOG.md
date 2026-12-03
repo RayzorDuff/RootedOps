@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+## [1.6.0] - 2026-12-03
+
+- Consolidate accepted production into coordinated release 2026.12; see the versioned release notes for behavior, evidence and limitations.
+
+
 ## [1.5.45] - 2026-12-03
 
 - Keep native Codex tooling opt-in and host-only, using reviewed Node 24.23.0/npm 11.21.3 and locked Codex 0.172.0 with official artifact checksums and npm integrity pins.

@@ -113,6 +113,7 @@ cleanup() {
 # Application writers and raw database containers are paused for the snapshot.
 # If archiving fails, resume them before removing the temporary staging directory.
 PAUSED_CONTAINERS=()
+source "$SCRIPT_DIR/commerce-timer-fence.sh"
 resume_paused_containers() {
   local container index failed=0
   local -a remaining=()
@@ -136,6 +137,7 @@ cleanup_and_resume() {
   local status=$?
   trap - EXIT
   resume_paused_containers || status=1
+  resume_commerce_timers || status=1
   if [[ "$status" -ne 0 ]]; then
     log "Backup FAILED (exit $status); no verified completion. Review the error above."
   fi
@@ -143,6 +145,8 @@ cleanup_and_resume() {
   exit "$status"
 }
 trap cleanup_and_resume EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 log() {
   printf '[%s] %s\n' "$(date '+%F %T')" "$*"
@@ -189,6 +193,10 @@ if [[ "${BACKUP_IMAGE_PLAN_ONLY:-false}" == true ]]; then
   log "Image plan only: no image exports, application pauses, SQL dumps or uploads performed"
   exit 0
 fi
+
+# Inventory/image-only planning stays read-only. Fence writers before SQL/files,
+# and keep timers stopped through remote verification and retention.
+fence_commerce_timers
 
 container_for() {
   python3 "$REPO_ROOT/scripts/recovery_bundle.py" records "$BACKUP_DIR" --kind container --service "$1"
@@ -585,4 +593,5 @@ if [[ "${SKIP_BACKUP_PRUNE:-false}" != true ]]; then
   prune_remote_backups "$REMOTE_PREFIX_PATH" "$KEEP_DAILY_DAYS"
 fi
 
+resume_commerce_timers
 log "Backup complete: $REMOTE_PREFIX_PATH/$TIMESTAMP"
