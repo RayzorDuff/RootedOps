@@ -20,7 +20,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m unittest discover -s tests -p 'test_native_codex_bootstrap.py' -v
+      - name: Installer regressions with permissive and private inherited umasks
+        run: |
+          (umask 0002; python -m unittest discover -s tests -p 'test_native_codex_bootstrap.py' -v)
+          (umask 0077; python -m unittest discover -s tests -p 'test_native_codex_bootstrap.py' -v)
       - run: bash -n linode_bootstrap.sh scripts/install-native-codex.sh
       - run: python -m py_compile scripts/install_native_codex.py
       - run: python scripts/validate_release.py
