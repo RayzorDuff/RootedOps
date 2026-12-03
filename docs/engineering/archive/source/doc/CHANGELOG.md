@@ -1,11 +1,13 @@
 # Changelog
 
-## [1.5.46] - 2026-12-03
+## [Unreleased]
 
-- Validate matched immutable MailFlow application images, source/base labels and anonymous registry recovery before custom deployment; retain official defaults.
-- Extend resource-limited development wrappers with paired pinned-base builds, publication receipts and synthetic image startup/upgrade/backup/restore acceptance.
-- Reuse grouped image recovery and verify encrypted additional/default Google application secrets in the isolated native recovery probe.
-- Track the MailFlow multi-Google OAuth candidate, security disposition and consolidated operator gates; no production changes, tag, built image or recovery acceptance claimed.
+- Prepare a RootedOps-only documentation editorial pilot: product introduction, isolated evaluation tutorial, task navigation, backup/recovery guide and agent instructions; full migration and release-announcement publication await editorial review.
+
+## [1.6.0] - 2026-12-03
+
+- Consolidate accepted production into coordinated release 2026.12; see the versioned release notes for behavior, evidence and limitations.
+
 
 ## [1.5.45] - 2026-12-03
 

@@ -1,0 +1,2317 @@
+{
+  "baseline": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+  "records": [
+    {
+      "original_path": ".env.example",
+      "baseline_sha256": "e997379592baa0cd72617e7617afda1f94cf68715845ab3c80e3d0fd9b4a3257",
+      "disposition": "retained",
+      "current_path": ".env.example",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": ".github/workflows/commerce-foundation.yml",
+      "baseline_sha256": "dc6c47c339c5516eff0ef2d4314e37cfa4c1f3616261295c51b84cdbf562c149",
+      "disposition": "retained",
+      "current_path": ".github/workflows/commerce-foundation.yml",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": ".github/workflows/commerce-integration.yml",
+      "baseline_sha256": "d3da0c8a0d2d2870d181f9c326b093846f3a2ce8b6f8ac97d6f5339152a93856",
+      "disposition": "retained",
+      "current_path": ".github/workflows/commerce-integration.yml",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": ".github/workflows/commerce-woo-recurring.yml",
+      "baseline_sha256": "02b910b392eec83346a72664d6880ccd53f6c3f4b732b79e3d0271b8a9052340",
+      "disposition": "retained",
+      "current_path": ".github/workflows/commerce-woo-recurring.yml",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": ".github/workflows/dank-wordpress-mu-preflight.yml",
+      "baseline_sha256": "e99d1b1fc4b5d09aa70b8e1d1d9ba49052efcecca88acc5c86323cfb79fd10fd",
+      "disposition": "retained",
+      "current_path": ".github/workflows/dank-wordpress-mu-preflight.yml",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": ".github/workflows/deployment-manifest.yml",
+      "baseline_sha256": "ca02838fd0b2e4a7a3ce419430a1662801aa05190930be5b7d4087605088f82c",
+      "disposition": "retained",
+      "current_path": ".github/workflows/deployment-manifest.yml",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": ".github/workflows/host-recovery.yml",
+      "baseline_sha256": "dafcca541d18fefabf1bd39f9779976212ac333c32392f4d7d6038ac365d86b0",
+      "disposition": "retained",
+      "current_path": ".github/workflows/host-recovery.yml",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": ".github/workflows/native-codex-bootstrap.yml",
+      "baseline_sha256": "5a77faec612fa888fb66379644f2d9e15132fe46be75019d490dfef9da282ec6",
+      "disposition": "retained",
+      "current_path": ".github/workflows/native-codex-bootstrap.yml",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": ".github/workflows/recovery-orchestration.yml",
+      "baseline_sha256": "1949b6bfc934c02a0888d0a830417385af4c02f806f09075734ce134870039f6",
+      "disposition": "retained",
+      "current_path": ".github/workflows/recovery-orchestration.yml",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": ".github/workflows/release-integrity.yml",
+      "baseline_sha256": "487cd02890b78d68034260ddfa21f979e78ac5e0afb90ba1f5b7463a0f2dc549",
+      "disposition": "updated documentation consumer",
+      "current_path": ".github/workflows/release-integrity.yml",
+      "rationale": "Root changelog path is added to the existing release workflow trigger; runtime tests/behavior are unchanged."
+    },
+    {
+      "original_path": ".github/workflows/wordpress-auth-pilot.yml",
+      "baseline_sha256": "72913b382911ab5f0d246a6edf0b30b6676dcf90bb380b1e219643af25cbcf96",
+      "disposition": "retained",
+      "current_path": ".github/workflows/wordpress-auth-pilot.yml",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "CONTRIBUTING.md",
+      "baseline_sha256": "16f654799d2f8a0a4956a66760514217433dbd4dae8834774186970bb8342acf",
+      "disposition": "consolidated",
+      "current_guide": "INSTALL.md",
+      "preserved_source": "docs/engineering/archive/source/CONTRIBUTING.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "16f654799d2f8a0a4956a66760514217433dbd4dae8834774186970bb8342acf"
+    },
+    {
+      "original_path": "LICENSE",
+      "baseline_sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+      "disposition": "retained",
+      "current_path": "LICENSE",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "LINODE_SETUP.md",
+      "baseline_sha256": "33c98f4ef9bd3b244d969969eb128747deec0c20d26afde3fca06fe9b1e9413b",
+      "disposition": "consolidated",
+      "current_guide": "INSTALL.md",
+      "preserved_source": "docs/engineering/archive/source/LINODE_SETUP.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "33c98f4ef9bd3b244d969969eb128747deec0c20d26afde3fca06fe9b1e9413b"
+    },
+    {
+      "original_path": "Makefile",
+      "baseline_sha256": "caf3dbbecaacd801263b191f571997f8a2d174da5c122c8a3dcd2ddb5269230b",
+      "disposition": "retained",
+      "current_path": "Makefile",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "README.md",
+      "baseline_sha256": "0df11d92934b6bc4abfdf68891d3c318e3315803e014868b9f5b4e20565a70a8",
+      "disposition": "consolidated",
+      "current_guide": "INSTALL.md",
+      "preserved_source": "docs/engineering/archive/source/README.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "0df11d92934b6bc4abfdf68891d3c318e3315803e014868b9f5b4e20565a70a8"
+    },
+    {
+      "original_path": "README_MINECRAFT.md",
+      "baseline_sha256": "87b04066eba0b158bd4d5506f3d61fe2295edb06dc8300471003cdd5729aea94",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/optional-services.md",
+      "preserved_source": "docs/engineering/archive/source/README_MINECRAFT.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "87b04066eba0b158bd4d5506f3d61fe2295edb06dc8300471003cdd5729aea94",
+      "current_path": "docs/operations/optional-services.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "VERSION",
+      "baseline_sha256": "cb1d9a30bc4ab8a397f39b7d786bb82aca0b816077eefc35d7c822017d75f6a5",
+      "disposition": "retained",
+      "current_path": "VERSION",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "backup/rclone-gdrive.service.example",
+      "baseline_sha256": "f6d544dc128a64f00fdd8b59374f1d854ef9a6bff88867d1e7308e09a8cabfea",
+      "disposition": "retained",
+      "current_path": "backup/rclone-gdrive.service.example",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "backup/rootedops-test-upstream.service.example",
+      "baseline_sha256": "b7b5f5c422f3e936b12f6e93728fb287e753d09ae3b66984b0c65c83520df44b",
+      "disposition": "retained",
+      "current_path": "backup/rootedops-test-upstream.service.example",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "config/commerce-cash-erp.example.json",
+      "baseline_sha256": "23e2ed193c8b34d9f3bf71c6c48acd12209672a1edca92d4844836f6e1739312",
+      "disposition": "retained",
+      "current_path": "config/commerce-cash-erp.example.json",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "config/commerce-cash-worker.example.json",
+      "baseline_sha256": "92811822fea5e3f27a5482550bf3b10f7de8bd64be64b3b889e2b4ac3cfcb042",
+      "disposition": "retained",
+      "current_path": "config/commerce-cash-worker.example.json",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "config/commerce-cash.env.example",
+      "baseline_sha256": "18cfb380751448740d3bc3bf6d2cd031cf398be2958bc05513099e45ef250227",
+      "disposition": "retained",
+      "current_path": "config/commerce-cash.env.example",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "doc/CHANGELOG.md",
+      "baseline_sha256": "8bcbf6062b0391b25f7f16703decbef7ea01535c05afdf785deb054baa118287",
+      "disposition": "consolidated",
+      "current_guide": "CHANGELOG.md",
+      "preserved_source": "docs/engineering/archive/source/doc/CHANGELOG.md",
+      "source_commit": "0fae47192e3f23f162c2bfbb26ac7b41468ec504",
+      "preserved_sha256": "66768770be1c48bac0a3d579596918dcf264ce065fbc3175d37fdb1a4cfdcc05",
+      "current_path": "CHANGELOG.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/ERP_BANK_RECONCILIATION_CLOSEOUT.md",
+      "baseline_sha256": "5340efde8b810c6eb41b6d9a2885c7bf424bd5313ffafca4b7dd85343cbbc44e",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/accounting-and-payroll.md",
+      "preserved_source": "docs/engineering/archive/source/doc/ERP_BANK_RECONCILIATION_CLOSEOUT.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "5340efde8b810c6eb41b6d9a2885c7bf424bd5313ffafca4b7dd85343cbbc44e",
+      "current_path": "docs/operations/accounting-and-payroll.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/IDENTITY-GOOGLE-AUTOMATION.md",
+      "baseline_sha256": "6fb99490170471f2d56d33d932507d80e259105d90cc7a6983d8320fe283beed",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/identity-and-access.md",
+      "preserved_source": "docs/engineering/archive/source/doc/IDENTITY-GOOGLE-AUTOMATION.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "6fb99490170471f2d56d33d932507d80e259105d90cc7a6983d8320fe283beed",
+      "current_path": "docs/operations/identity-and-access.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/IDENTITY-MAILFLOW-SSO-PROVISIONING.md",
+      "baseline_sha256": "f688744f43b6b68ae5bfbfc8a1969be6988f83939ed4803937b03447aa8bea32",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/identity-and-access.md",
+      "preserved_source": "docs/engineering/archive/source/doc/IDENTITY-MAILFLOW-SSO-PROVISIONING.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "f688744f43b6b68ae5bfbfc8a1969be6988f83939ed4803937b03447aa8bea32",
+      "current_path": "docs/operations/identity-and-access.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/IDENTITY-ONBOARDING.md",
+      "baseline_sha256": "f546ec15dc61eb5bb231804e1137676a46fd25c73cd118d6776d38ddb9ea42cc",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/identity-and-access.md",
+      "preserved_source": "docs/engineering/archive/source/doc/IDENTITY-ONBOARDING.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "f546ec15dc61eb5bb231804e1137676a46fd25c73cd118d6776d38ddb9ea42cc",
+      "current_path": "docs/operations/identity-and-access.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/IDENTITY.md",
+      "baseline_sha256": "e8fd45f62d9a795d810558a4ac4a2f6acdc427e847a003b67ca889fb4769461b",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/identity-and-access.md",
+      "preserved_source": "docs/engineering/archive/source/doc/IDENTITY.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "e8fd45f62d9a795d810558a4ac4a2f6acdc427e847a003b67ca889fb4769461b",
+      "current_path": "docs/operations/identity-and-access.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/ISSUE_6_NACHA_PAYROLL_ACH.md",
+      "baseline_sha256": "a7df776527cec7c6797c7e9b682905171adee131eb5137f21d5c32195b117d3c",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/accounting-and-payroll.md",
+      "preserved_source": "docs/engineering/archive/source/doc/ISSUE_6_NACHA_PAYROLL_ACH.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "a7df776527cec7c6797c7e9b682905171adee131eb5137f21d5c32195b117d3c",
+      "current_path": "docs/operations/accounting-and-payroll.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/ISSUE_6_PHASE_C.md",
+      "baseline_sha256": "45d9346b335839dc4dbd07998515b3dcdcd83e8c5f1f0205d5f1dd109ec7dd95",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/accounting-and-payroll.md",
+      "preserved_source": "docs/engineering/archive/source/doc/ISSUE_6_PHASE_C.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "45d9346b335839dc4dbd07998515b3dcdcd83e8c5f1f0205d5f1dd109ec7dd95",
+      "current_path": "docs/operations/accounting-and-payroll.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/ISSUE_6_PHASE_D.md",
+      "baseline_sha256": "c55f55d850fb048e225f0654efe50b8d7f26757d883c38b1e37c54e75aecda75",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/accounting-and-payroll.md",
+      "preserved_source": "docs/engineering/archive/source/doc/ISSUE_6_PHASE_D.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "c55f55d850fb048e225f0654efe50b8d7f26757d883c38b1e37c54e75aecda75",
+      "current_path": "docs/operations/accounting-and-payroll.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/ISSUE_6_PHASE_E.md",
+      "baseline_sha256": "d140bec3484a4ff7177040d496356e517b557f3bb75d946903ea88b6b13ee74a",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/accounting-and-payroll.md",
+      "preserved_source": "docs/engineering/archive/source/doc/ISSUE_6_PHASE_E.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "d140bec3484a4ff7177040d496356e517b557f3bb75d946903ea88b6b13ee74a",
+      "current_path": "docs/operations/accounting-and-payroll.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/ISSUE_7_PHASE_1.md",
+      "baseline_sha256": "aea12cc324bc53afcc6c894fff1ab224afdc69b61a4c17234eea8405747364f4",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/accounting-and-payroll.md",
+      "preserved_source": "docs/engineering/archive/source/doc/ISSUE_7_PHASE_1.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "aea12cc324bc53afcc6c894fff1ab224afdc69b61a4c17234eea8405747364f4",
+      "current_path": "docs/operations/accounting-and-payroll.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/ISSUE_7_PHASE_2.md",
+      "baseline_sha256": "8b39e8d7dbba765c2d3f354ea3fe57aa3a37932da4eac68f66d9bbbb42d81f2c",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/accounting-and-payroll.md",
+      "preserved_source": "docs/engineering/archive/source/doc/ISSUE_7_PHASE_2.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "8b39e8d7dbba765c2d3f354ea3fe57aa3a37932da4eac68f66d9bbbb42d81f2c",
+      "current_path": "docs/operations/accounting-and-payroll.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/ISSUE_7_PHASE_3.md",
+      "baseline_sha256": "b1d7c675d091736c52ffc8dd84e856db1dfd1b37cb35cd6dd154e41052f576fb",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/accounting-and-payroll.md",
+      "preserved_source": "docs/engineering/archive/source/doc/ISSUE_7_PHASE_3.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "b1d7c675d091736c52ffc8dd84e856db1dfd1b37cb35cd6dd154e41052f576fb",
+      "current_path": "docs/operations/accounting-and-payroll.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/ISSUE_7_PHASE_4.md",
+      "baseline_sha256": "e26ed26bb63ef9eb0aad25d2e0916f0ec56d28ab13696266017842a43dd264b3",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/accounting-and-payroll.md",
+      "preserved_source": "docs/engineering/archive/source/doc/ISSUE_7_PHASE_4.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "e26ed26bb63ef9eb0aad25d2e0916f0ec56d28ab13696266017842a43dd264b3",
+      "current_path": "docs/operations/accounting-and-payroll.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/ISSUE_7_PHASE_5.md",
+      "baseline_sha256": "8a33da00a912a00334739fb1646c142a276da1fe0f6b761c214dd6afad848510",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/accounting-and-payroll.md",
+      "preserved_source": "docs/engineering/archive/source/doc/ISSUE_7_PHASE_5.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "8a33da00a912a00334739fb1646c142a276da1fe0f6b761c214dd6afad848510",
+      "current_path": "docs/operations/accounting-and-payroll.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/ISSUE_7_PHASE_6.md",
+      "baseline_sha256": "c80568a9bed3ea7adccf040937ba77180f02e2e3d0c06fb152f2d357e503fe4b",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/accounting-and-payroll.md",
+      "preserved_source": "docs/engineering/archive/source/doc/ISSUE_7_PHASE_6.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "c80568a9bed3ea7adccf040937ba77180f02e2e3d0c06fb152f2d357e503fe4b",
+      "current_path": "docs/operations/accounting-and-payroll.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/ISSUE_7_PHASE_7.md",
+      "baseline_sha256": "da3aece33cd5c2c1eb032c9dbe43167a23cc3f7681520c4330a9fddb95a0c475",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/accounting-and-payroll.md",
+      "preserved_source": "docs/engineering/archive/source/doc/ISSUE_7_PHASE_7.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "da3aece33cd5c2c1eb032c9dbe43167a23cc3f7681520c4330a9fddb95a0c475",
+      "current_path": "docs/operations/accounting-and-payroll.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/ISSUE_7_PHASE_8.md",
+      "baseline_sha256": "eb1ca7b205abacf5d42ef659d978026cf99f2cf75432081f3cb0b1dc840a8867",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/accounting-and-payroll.md",
+      "preserved_source": "docs/engineering/archive/source/doc/ISSUE_7_PHASE_8.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "eb1ca7b205abacf5d42ef659d978026cf99f2cf75432081f3cb0b1dc840a8867",
+      "current_path": "docs/operations/accounting-and-payroll.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/ISSUE_8_EMPLOYEE_PAYMENT_SETTLEMENT.md",
+      "baseline_sha256": "54923f8feef0e6530b3b59784571b2d1a7ef498c53526cd76fa9e27cbcb5cbea",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/accounting-and-payroll.md",
+      "preserved_source": "docs/engineering/archive/source/doc/ISSUE_8_EMPLOYEE_PAYMENT_SETTLEMENT.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "54923f8feef0e6530b3b59784571b2d1a7ef498c53526cd76fa9e27cbcb5cbea",
+      "current_path": "docs/operations/accounting-and-payroll.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/ISSUE_9_PHASE_1.md",
+      "baseline_sha256": "dc688f0851f3412260bbe47b4e88b42603b859213c1b819ca885acddf86c5370",
+      "disposition": "consolidated",
+      "current_guide": "INSTALL.md",
+      "preserved_source": "docs/engineering/archive/source/doc/ISSUE_9_PHASE_1.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "dc688f0851f3412260bbe47b4e88b42603b859213c1b819ca885acddf86c5370",
+      "current_path": "INSTALL.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/LIBRECHAT_KIDS.md",
+      "baseline_sha256": "ab29f6a4e8ff82997f4b5b9f621cf3eb759b385a40b266379e6d9e666d1ad794",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/optional-services.md",
+      "preserved_source": "docs/engineering/archive/source/doc/LIBRECHAT_KIDS.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "ab29f6a4e8ff82997f4b5b9f621cf3eb759b385a40b266379e6d9e666d1ad794",
+      "current_path": "docs/operations/optional-services.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/MAILFLOW-DEVELOPMENT.md",
+      "baseline_sha256": "1f9332de8115be873ebe187d281a9b4d544f93723f6152fcb000025f909bdd91",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/optional-services.md",
+      "preserved_source": "docs/engineering/archive/source/doc/MAILFLOW-DEVELOPMENT.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "1f9332de8115be873ebe187d281a9b4d544f93723f6152fcb000025f909bdd91",
+      "current_path": "docs/operations/optional-services.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/MAILFLOW.md",
+      "baseline_sha256": "4b365bcd40d1e5f763368c861a605f7ec533099d992a2f50e3e729adf7fb74c6",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/optional-services.md",
+      "preserved_source": "docs/engineering/archive/source/doc/MAILFLOW.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "4b365bcd40d1e5f763368c861a605f7ec533099d992a2f50e3e729adf7fb74c6",
+      "current_path": "docs/operations/optional-services.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/RELEASE_PROCESS.md",
+      "baseline_sha256": "a3d02cff037e07fd79863d863563d347540523d81b3c27a48855a3aaa23a5913",
+      "disposition": "consolidated",
+      "current_guide": "docs/DEVELOPMENT.md#release-maintenance",
+      "preserved_source": "docs/engineering/archive/source/doc/RELEASE_PROCESS.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "a3d02cff037e07fd79863d863563d347540523d81b3c27a48855a3aaa23a5913",
+      "current_path": "docs/DEVELOPMENT.md#release-maintenance",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/ROOTEDPSYCHE-BOARD-IDENTITY-ONBOARDING.md",
+      "baseline_sha256": "b61878f924d43cf555ac16e015dc723af803fec600b0820171b5d4948651b70b",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/identity-and-access.md",
+      "preserved_source": "docs/engineering/archive/source/doc/ROOTEDPSYCHE-BOARD-IDENTITY-ONBOARDING.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "b61878f924d43cf555ac16e015dc723af803fec600b0820171b5d4948651b70b",
+      "current_path": "docs/operations/identity-and-access.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/ROOTEDPSYCHE_BOARD_LIBRARY.md",
+      "baseline_sha256": "f40331398659fcbc3b671370f5ff9a2515b1dea17dc7e58b1c1b45ad16082367",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/identity-and-access.md",
+      "preserved_source": "docs/engineering/archive/source/doc/ROOTEDPSYCHE_BOARD_LIBRARY.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "f40331398659fcbc3b671370f5ff9a2515b1dea17dc7e58b1c1b45ad16082367",
+      "current_path": "docs/operations/identity-and-access.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/ROOTEDPSYCHE_BOARD_SECTIONS.md",
+      "baseline_sha256": "c934fd5f36b4f3909119f6202be0fb203c719c244d786e12c3164a9371d5c8bc",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/identity-and-access.md",
+      "preserved_source": "docs/engineering/archive/source/doc/ROOTEDPSYCHE_BOARD_SECTIONS.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "c934fd5f36b4f3909119f6202be0fb203c719c244d786e12c3164a9371d5c8bc",
+      "current_path": "docs/operations/identity-and-access.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/ROOTEDPSYCHE_BOARD_V03.md",
+      "baseline_sha256": "6f3a1964a5ab4a015199c7c07156214b045b06ff46dc5214fe8a81f216dff126",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/identity-and-access.md",
+      "preserved_source": "docs/engineering/archive/source/doc/ROOTEDPSYCHE_BOARD_V03.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "6f3a1964a5ab4a015199c7c07156214b045b06ff46dc5214fe8a81f216dff126",
+      "current_path": "docs/operations/identity-and-access.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/SCHEDULING.md",
+      "baseline_sha256": "8bdf648fc40fd0457c4ddd931d29a30e6e8d3cbc9511897b67de408f6bdcf394",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/optional-services.md",
+      "preserved_source": "docs/engineering/archive/source/doc/SCHEDULING.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "8bdf648fc40fd0457c4ddd931d29a30e6e8d3cbc9511897b67de408f6bdcf394",
+      "current_path": "docs/operations/optional-services.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/SIGNATUREGATE_CASH_DEPOSIT_ERP_INTEGRATION.md",
+      "baseline_sha256": "aa75998d59f4160662b4224406b7b1ba373e98e64fa9e0edb209d13aba77803a",
+      "disposition": "consolidated",
+      "current_guide": "INSTALL.md",
+      "preserved_source": "docs/engineering/archive/source/doc/SIGNATUREGATE_CASH_DEPOSIT_ERP_INTEGRATION.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "aa75998d59f4160662b4224406b7b1ba373e98e64fa9e0edb209d13aba77803a",
+      "current_path": "INSTALL.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/SIGNATUREGATE_PAPER_STORAGE.md",
+      "baseline_sha256": "fde3928fa9f7f5dab32c562a845ff3f51d5d42c6eb538e5cfe401611257a48cd",
+      "disposition": "consolidated",
+      "current_guide": "INSTALL.md",
+      "preserved_source": "docs/engineering/archive/source/doc/SIGNATUREGATE_PAPER_STORAGE.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "fde3928fa9f7f5dab32c562a845ff3f51d5d42c6eb538e5cfe401611257a48cd",
+      "current_path": "INSTALL.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/backup-grouped-pr162-staging.md",
+      "baseline_sha256": "123bf3165fc8e6e21a04bfa82cdca3a187851251165e350289ad0ead8e97fc2a",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/backup-and-recovery.md",
+      "preserved_source": "docs/engineering/archive/source/doc/backup-grouped-pr162-staging.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "123bf3165fc8e6e21a04bfa82cdca3a187851251165e350289ad0ead8e97fc2a",
+      "current_path": "docs/operations/backup-and-recovery.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/bookworks-wordpress-deployment.md",
+      "baseline_sha256": "de1a565e72869ddeaf6d480c2f0a4fb54cb22c7cff1f3f6cbe8d2582b2ac9e4b",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/websites-and-publication.md",
+      "preserved_source": "docs/engineering/archive/source/doc/bookworks-wordpress-deployment.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "de1a565e72869ddeaf6d480c2f0a4fb54cb22c7cff1f3f6cbe8d2582b2ac9e4b",
+      "current_path": "docs/operations/websites-and-publication.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/bookworks-wordpress-publication-lifecycle.md",
+      "baseline_sha256": "11050069190825886c5f3d7fc1604a39c43564cb472fbf114cf06e8f9dce8c23",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/websites-and-publication.md",
+      "preserved_source": "docs/engineering/archive/source/doc/bookworks-wordpress-publication-lifecycle.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "11050069190825886c5f3d7fc1604a39c43564cb472fbf114cf06e8f9dce8c23",
+      "current_path": "docs/operations/websites-and-publication.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/bookworks-wordpress-publishing.md",
+      "baseline_sha256": "e31f64a60b2999e953cde865c2207661d31d378f05530364272e50c529eeb9da",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/websites-and-publication.md",
+      "preserved_source": "docs/engineering/archive/source/doc/bookworks-wordpress-publishing.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "e31f64a60b2999e953cde865c2207661d31d378f05530364272e50c529eeb9da",
+      "current_path": "docs/operations/websites-and-publication.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/clover-live-charge-evidence.md",
+      "baseline_sha256": "4a3e38f2ee248c093eb1c1782bd8c24e9edf511cd8b2e683483a15aed8bce9e2",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/clover-live-charge-evidence.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "4a3e38f2ee248c093eb1c1782bd8c24e9edf511cd8b2e683483a15aed8bce9e2",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/clover-sandbox-evidence.md",
+      "baseline_sha256": "07dcbe131b705e684b10fdc3b9c3454440ce758a43b7cbd267af6bdb36ddbb4f",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/clover-sandbox-evidence.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "07dcbe131b705e684b10fdc3b9c3454440ce758a43b7cbd267af6bdb36ddbb4f",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-22-product-acceptance.md",
+      "baseline_sha256": "af1618a2564756fc5fc67fc3f9818e0b4a9fa2a1fff1e8b0b998c7aa8187fb10",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-22-product-acceptance.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "af1618a2564756fc5fc67fc3f9818e0b4a9fa2a1fff1e8b0b998c7aa8187fb10",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-capture-pilot.md",
+      "baseline_sha256": "5bedd7a64506dcffac2ab36e1d927068344e6a9d963c4f6106a73f9a3ae3906b",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-capture-pilot.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "5bedd7a64506dcffac2ab36e1d927068344e6a9d963c4f6106a73f9a3ae3906b",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-cash-accounting.md",
+      "baseline_sha256": "9b5e8ddf6c244b398427d6fbdcd7ee0c4d545c268c8b0a063708c2135bc8ee03",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-cash-accounting.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "9b5e8ddf6c244b398427d6fbdcd7ee0c4d545c268c8b0a063708c2135bc8ee03",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-catalog-expanded-test2.md",
+      "baseline_sha256": "7e6bed7b25564fc4608ebc1daeb084459d73f6e52287734db1a6da90eecf611b",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-catalog-expanded-test2.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "7e6bed7b25564fc4608ebc1daeb084459d73f6e52287734db1a6da90eecf611b",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-catalog-expansion.md",
+      "baseline_sha256": "637b23a47d02153b32031c124c511894641873d76249071c8ef6c75b6edd5aff",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-catalog-expansion.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "637b23a47d02153b32031c124c511894641873d76249071c8ef6c75b6edd5aff",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-clover-woocommerce-sandbox.md",
+      "baseline_sha256": "11d685bfccbe56eaaf1b09516d1262edab1f4e76b10442fa8683ae89925d584b",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-clover-woocommerce-sandbox.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "11d685bfccbe56eaaf1b09516d1262edab1f4e76b10442fa8683ae89925d584b",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-customer-sync.md",
+      "baseline_sha256": "6a4d2a7e244463e0665de6b14fb13a9ae859c5151991f74c8ade13dd44a0f562",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-customer-sync.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "6a4d2a7e244463e0665de6b14fb13a9ae859c5151991f74c8ade13dd44a0f562",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-cutover-continuation-2026-11-03.md",
+      "baseline_sha256": "c7a09635f2943371da0cad217cc24fa33daa27b6bf39f421110a3bbd36c9c2eb",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-cutover-continuation-2026-11-03.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "c7a09635f2943371da0cad217cc24fa33daa27b6bf39f421110a3bbd36c9c2eb",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-editorial-woo-projection.md",
+      "baseline_sha256": "ce3fc3921d68a1c50ee2e0c6e58c7ab821e83b587ac767824326494e6759032a",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-editorial-woo-projection.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "ce3fc3921d68a1c50ee2e0c6e58c7ab821e83b587ac767824326494e6759032a",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-fulfillment-launch.md",
+      "baseline_sha256": "435e3aadaa79b0a31644f3f38c428889942b4fcdd72336f6401dee967bbcf6f7",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-fulfillment-launch.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "435e3aadaa79b0a31644f3f38c428889942b4fcdd72336f6401dee967bbcf6f7",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-full-catalog-staging.md",
+      "baseline_sha256": "eb1efc7cfb27640d0264c3d43a321cf342d13f4c39385e6cc440debd181dd370",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-full-catalog-staging.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "eb1efc7cfb27640d0264c3d43a321cf342d13f4c39385e6cc440debd181dd370",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-installed-031.md",
+      "baseline_sha256": "737d4ae9d422a82a07a290882011da5d49d0ea4444b580cfe565e36eb0a0c9df",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-installed-031.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "737d4ae9d422a82a07a290882011da5d49d0ea4444b580cfe565e36eb0a0c9df",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-inventory-owner-handoff.md",
+      "baseline_sha256": "97dca2b599dbe263a8d07b8311fe2905598b65c194e408c21630a1720f2ceb15",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-inventory-owner-handoff.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "97dca2b599dbe263a8d07b8311fe2905598b65c194e408c21630a1720f2ceb15",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-inventory-sync.md",
+      "baseline_sha256": "bfbe7c7354ea7ed2e729b64510c9534c612b00d77d74261afaa08fb5705e4b3d",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-inventory-sync.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "bfbe7c7354ea7ed2e729b64510c9534c612b00d77d74261afaa08fb5705e4b3d",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-item-content-parity.md",
+      "baseline_sha256": "10465bb356939f151e61eca62aa5b8d0a125d7b37374a154dee3f14138ce2094",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-item-content-parity.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "10465bb356939f151e61eca62aa5b8d0a125d7b37374a154dee3f14138ce2094",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-item-editorial-desk.md",
+      "baseline_sha256": "9aea3badf1f9c4e8f79454d2b085ef01ebea490b40a399fab7147dac53bfd280",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-item-editorial-desk.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "9aea3badf1f9c4e8f79454d2b085ef01ebea490b40a399fab7147dac53bfd280",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-launch-batch.md",
+      "baseline_sha256": "4a4359298c05df2d7153f6472aef49d87f916d0d791bcad34f2636bd726692df",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-launch-batch.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "4a4359298c05df2d7153f6472aef49d87f916d0d791bcad34f2636bd726692df",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-mp-inventory-link-acceptance.md",
+      "baseline_sha256": "25fb0d0f40823c99693b82d70d6a2d961d58db48dd5511d7b6a1959cd49a5174",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-mp-inventory-link-acceptance.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "25fb0d0f40823c99693b82d70d6a2d961d58db48dd5511d7b6a1959cd49a5174",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-native-tax-architecture.md",
+      "baseline_sha256": "9f4b0c6ac6ae60ee5b13dc167e9de516334bd91df295ff14c845a97e7e34722e",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-native-tax-architecture.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "9f4b0c6ac6ae60ee5b13dc167e9de516334bd91df295ff14c845a97e7e34722e",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-offline-development.md",
+      "baseline_sha256": "b012a58a19965514a2858e9ce6c3ecb5fe8d00143852b6122cb9c87aa53415cc",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-offline-development.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "b012a58a19965514a2858e9ce6c3ecb5fe8d00143852b6122cb9c87aa53415cc",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-operational-test2.md",
+      "baseline_sha256": "5a0d8c9d95f1c677dbb0d03d190b4229e70e6612633ddb54ca0a2f27e8a4c5d2",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-operational-test2.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "5a0d8c9d95f1c677dbb0d03d190b4229e70e6612633ddb54ca0a2f27e8a4c5d2",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-order-contract-rehearsal.md",
+      "baseline_sha256": "d9b914b0e8cde8e799030e1f9a0ba5614c2a319d3d666cebe86a8b67d21aa35d",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-order-contract-rehearsal.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "d9b914b0e8cde8e799030e1f9a0ba5614c2a319d3d666cebe86a8b67d21aa35d",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-pilot-pricing.md",
+      "baseline_sha256": "ba0e287bb6b8a1f6e9f66e9440f9e68aa6e9cfd8c5e8b81cad1cbe01309e2448",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-pilot-pricing.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "ba0e287bb6b8a1f6e9f66e9440f9e68aa6e9cfd8c5e8b81cad1cbe01309e2448",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-production-cutover-plan.md",
+      "baseline_sha256": "0ad49cd3e2dd851b9a2d16dc607c0624639db7d5a5a959db1c013baf54c5939f",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-production-cutover-plan.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "0ad49cd3e2dd851b9a2d16dc607c0624639db7d5a5a959db1c013baf54c5939f",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-real-catalog-pilot.md",
+      "baseline_sha256": "52afa40dbaef602cc220288c26a1814c4d8e5f1e5b08754621137f4eb3114506",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-real-catalog-pilot.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "52afa40dbaef602cc220288c26a1814c4d8e5f1e5b08754621137f4eb3114506",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-real-pilot-executed.md",
+      "baseline_sha256": "9fd169b561ebc9b1d69b2beceee2127a868884abf6190da5f08ac226d39b7feb",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-real-pilot-executed.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "9fd169b561ebc9b1d69b2beceee2127a868884abf6190da5f08ac226d39b7feb",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-remaining-catalog-bulk.md",
+      "baseline_sha256": "aaef659ffec9dd1dfdd743ad3d9129c6812c8f7f48001bf4a318005bdbedace3",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-remaining-catalog-bulk.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "aaef659ffec9dd1dfdd743ad3d9129c6812c8f7f48001bf4a318005bdbedace3",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-shipment-acknowledgment.md",
+      "baseline_sha256": "65e5b39e2dc6954ea25616557c545dda30a4db6fffc6d1d049de1386ad9f18b5",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-shipment-acknowledgment.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "65e5b39e2dc6954ea25616557c545dda30a4db6fffc6d1d049de1386ad9f18b5",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-staging-handoff.md",
+      "baseline_sha256": "1b41f7989c83e0daed1d90a85272d945d9f0d71c03798b93879802484ff15d58",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-staging-handoff.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "1b41f7989c83e0daed1d90a85272d945d9f0d71c03798b93879802484ff15d58",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-staging.md",
+      "baseline_sha256": "390210459619587f898c1bb1f54a38f5132ccc1e35af10a16f7e2913faf7d412",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-staging.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "390210459619587f898c1bb1f54a38f5132ccc1e35af10a16f7e2913faf7d412",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-stock-only-opening.md",
+      "baseline_sha256": "43fa206bb7d976b9f7a011f8f2087965515dbb0416723e7e3a28c033d16bb24e",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-stock-only-opening.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "43fa206bb7d976b9f7a011f8f2087965515dbb0416723e7e3a28c033d16bb24e",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-tax-architecture.md",
+      "baseline_sha256": "2a41f0fd16958b9afbef0a73dcb039927c40456546aae44a40e6bc0b614b85e7",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-tax-architecture.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "2a41f0fd16958b9afbef0a73dcb039927c40456546aae44a40e6bc0b614b85e7",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-test2-2026-11-01.md",
+      "baseline_sha256": "a82919418a06a5ca1710cf8a678bbf5f3ff2ab7269c46f59a62938ecca6c745d",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-test2-2026-11-01.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "a82919418a06a5ca1710cf8a678bbf5f3ff2ab7269c46f59a62938ecca6c745d",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-test2-integration.md",
+      "baseline_sha256": "4f5dc7863a9a44a858dbef55fafb69bb009ffb80b8eb2c1d4c7f3f0fe324b0cd",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-test2-integration.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "4f5dc7863a9a44a858dbef55fafb69bb009ffb80b8eb2c1d4c7f3f0fe324b0cd",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-unpaid-order-pilot.md",
+      "baseline_sha256": "5ac82d97694dfbbc3aaa66f3cc9812344f65d34608aa07bdc1225a0317bb7fd5",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-unpaid-order-pilot.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "5ac82d97694dfbbc3aaa66f3cc9812344f65d34608aa07bdc1225a0317bb7fd5",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-woo-initial-projection.md",
+      "baseline_sha256": "9ae47b26cfbe90f4d194accfb3a70c8b9ccf9647ffe37598b83274b6c5144c83",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-woo-initial-projection.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "9ae47b26cfbe90f4d194accfb3a70c8b9ccf9647ffe37598b83274b6c5144c83",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/commerce-woo-recurring-sync.md",
+      "baseline_sha256": "3aedd2db31b6e03283aea8d21d745c7cb188aaa4dbed38948295cd4ed9711748",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/commerce-woo-recurring-sync.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "3aedd2db31b6e03283aea8d21d745c7cb188aaa4dbed38948295cd4ed9711748",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/dank-cutover-walkthrough.md",
+      "baseline_sha256": "d0dee81ac0ab1f35a27b0ed6dfa1159062d6a662effad1f4cef42f37c954458f",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/dank-cutover-walkthrough.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "d0dee81ac0ab1f35a27b0ed6dfa1159062d6a662effad1f4cef42f37c954458f",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/dank-storefront-staging.md",
+      "baseline_sha256": "5a4816b43410327ff018769c1205f7c00a42e29e729b0dee2e95889fe2852f04",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/dank-storefront-staging.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "5a4816b43410327ff018769c1205f7c00a42e29e729b0dee2e95889fe2852f04",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/dank-woocommerce-cutover.md",
+      "baseline_sha256": "a587d64e7c6cada7c40af75d5550f0ad3f3f732a2a5da0f40cccb96de89e5042",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/dank-woocommerce-cutover.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "a587d64e7c6cada7c40af75d5550f0ad3f3f732a2a5da0f40cccb96de89e5042",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/dank-woocommerce-linode.md",
+      "baseline_sha256": "dd33122ee6f1826fd7c4517285a2d8e93f94f2bbfe1a1621a389351e5f3a0a37",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/dank-woocommerce-linode.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "dd33122ee6f1826fd7c4517285a2d8e93f94f2bbfe1a1621a389351e5f3a0a37",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/dank-wordpress-production.md",
+      "baseline_sha256": "c499297a326ab38b3f8209cdd78189fd138e3214cc8a6a0074c9f32e4e571b05",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/dank-wordpress-production.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "c499297a326ab38b3f8209cdd78189fd138e3214cc8a6a0074c9f32e4e571b05",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/dank-wordpress-test3-acceptance.md",
+      "baseline_sha256": "cf196e3084c7c9ec17991c7e2711b335c3dbf854511f45bd5b85ec919d050eda",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/backup-and-recovery.md",
+      "preserved_source": "docs/engineering/archive/source/doc/dank-wordpress-test3-acceptance.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "cf196e3084c7c9ec17991c7e2711b335c3dbf854511f45bd5b85ec919d050eda",
+      "current_path": "docs/operations/backup-and-recovery.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/dankmushrooms-canonical-domain.md",
+      "baseline_sha256": "61d3b1965958f7044c3a6d0b293ce49f085f171ca015ca21c15804c4232dbbad",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/dankmushrooms-canonical-domain.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "61d3b1965958f7044c3a6d0b293ce49f085f171ca015ca21c15804c4232dbbad",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/dankmushrooms-hostname-standalone.md",
+      "baseline_sha256": "94f41d240df6688615876617ab021f88d06f9c8dc58c2e954f298b0a4611b33f",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/dankmushrooms-hostname-standalone.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "94f41d240df6688615876617ab021f88d06f9c8dc58c2e954f298b0a4611b33f",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/deployment/CLOSEOUT.md",
+      "baseline_sha256": "4b2444db4d3a1fa8eb594d96e4874efbd4c95a3c3b2b3b51d13281f0b344f7e0",
+      "disposition": "consolidated",
+      "current_guide": "INSTALL.md",
+      "preserved_source": "docs/engineering/archive/source/doc/deployment/CLOSEOUT.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "4b2444db4d3a1fa8eb594d96e4874efbd4c95a3c3b2b3b51d13281f0b344f7e0",
+      "current_path": "INSTALL.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/deployment/README.md",
+      "baseline_sha256": "43287aba5163b415d59933327513b0bf36686c2f9e451a3d692bf569e44d0645",
+      "disposition": "consolidated",
+      "current_guide": "INSTALL.md",
+      "preserved_source": "docs/engineering/archive/source/doc/deployment/README.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "43287aba5163b415d59933327513b0bf36686c2f9e451a3d692bf569e44d0645",
+      "current_path": "INSTALL.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/deployment/manifest.json",
+      "baseline_sha256": "d2f5cdd5ae759e43dfedd501c4201800dbe01098a13c5006af1369431f036967",
+      "disposition": "relocated",
+      "current_path": "config/deployment/manifest.json",
+      "rationale": "Byte-preserved machine input or illustration relocated with all current consumers."
+    },
+    {
+      "original_path": "doc/ecwid-history-cutover.md",
+      "baseline_sha256": "5f96ecddefd42a15e4633458ef4a544d76d805625890aefd4a888f8c84b417f1",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/doc/ecwid-history-cutover.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "5f96ecddefd42a15e4633458ef4a544d76d805625890aefd4a888f8c84b417f1",
+      "current_path": "docs/operations/commerce.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/examples/recovery-plan.json",
+      "baseline_sha256": "ba1458783807dc5afa0f62f3e4144f833a8f66bfb460eb931dbf0f2927c69d32",
+      "disposition": "relocated",
+      "current_path": "docs/engineering/examples/recovery-plan.json",
+      "rationale": "Byte-preserved machine input or illustration relocated with all current consumers."
+    },
+    {
+      "original_path": "doc/fixtures/dank-ecwid-staging-redirects.csv",
+      "baseline_sha256": "40e6357b5ef2443a50df6f39fb6af6e7bedd3f473105ed24080237c0b2f14481",
+      "disposition": "relocated",
+      "current_path": "tests/fixtures/commerce/dank-ecwid-staging-redirects.csv",
+      "rationale": "Byte-preserved machine input or illustration relocated with all current consumers."
+    },
+    {
+      "original_path": "doc/fresh-host-recovery.md",
+      "baseline_sha256": "c1c0067fd40054d38784ea620b72720e1ed2f2d82fa9b94a07d8c7bf1c9dafd4",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/backup-and-recovery.md",
+      "preserved_source": "docs/engineering/archive/source/doc/fresh-host-recovery.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "c1c0067fd40054d38784ea620b72720e1ed2f2d82fa9b94a07d8c7bf1c9dafd4",
+      "current_path": "docs/operations/backup-and-recovery.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/native-codex-operator-acceptance.md",
+      "baseline_sha256": "f63198f02a409bc5ec0ba21c12339ff6034d72a754ba4c5f066f4aa083941a35",
+      "disposition": "consolidated",
+      "current_guide": "INSTALL.md",
+      "preserved_source": "docs/engineering/archive/source/doc/native-codex-operator-acceptance.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "f63198f02a409bc5ec0ba21c12339ff6034d72a754ba4c5f066f4aa083941a35",
+      "current_path": "INSTALL.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/nightly-recovery-bundle.md",
+      "baseline_sha256": "f97e01628adf5bb1611b93daa7886ac18dc2e25008ba92cb7142746c4c40a4cb",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/backup-and-recovery.md",
+      "preserved_source": "docs/engineering/archive/source/doc/nightly-recovery-bundle.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "f97e01628adf5bb1611b93daa7886ac18dc2e25008ba92cb7142746c4c40a4cb",
+      "current_path": "docs/operations/backup-and-recovery.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/persistent-recovery-orchestration.md",
+      "baseline_sha256": "f256f2206af632d593b9ce339f529faf7ecdb60be391d25eac9698afca2269e6",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/backup-and-recovery.md",
+      "preserved_source": "docs/engineering/archive/source/doc/persistent-recovery-orchestration.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "f256f2206af632d593b9ce339f529faf7ecdb60be391d25eac9698afca2269e6",
+      "current_path": "docs/operations/backup-and-recovery.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/private-test-upstreams.md",
+      "baseline_sha256": "4f42c41a06a469f95ef93470c7a077ba1f9f4268f0341da9cb448fa74561d3fa",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/backup-and-recovery.md",
+      "preserved_source": "docs/engineering/archive/source/doc/private-test-upstreams.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "4f42c41a06a469f95ef93470c7a077ba1f9f4268f0341da9cb448fa74561d3fa",
+      "current_path": "docs/operations/backup-and-recovery.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/production-backup-handoff.md",
+      "baseline_sha256": "61c2b1e39858875e6c957ecd62c02b396b424584bc6fc0af852b03ce1824074a",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/backup-and-recovery.md",
+      "preserved_source": "docs/engineering/archive/source/doc/production-backup-handoff.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "61c2b1e39858875e6c957ecd62c02b396b424584bc6fc0af852b03ce1824074a",
+      "current_path": "docs/operations/backup-and-recovery.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/recovery-application-adapters.md",
+      "baseline_sha256": "278f3b1de037cb9f0fb02a0a2d01dcdf92e0073b4cef6c1e0943256a3fab0d09",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/backup-and-recovery.md",
+      "preserved_source": "docs/engineering/archive/source/doc/recovery-application-adapters.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "278f3b1de037cb9f0fb02a0a2d01dcdf92e0073b4cef6c1e0943256a3fab0d09",
+      "current_path": "docs/operations/backup-and-recovery.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/recovery-application-producers.md",
+      "baseline_sha256": "f6ed470e50fc951d737e4d2762e0f5935ca13a91aa2934abf5d1847bbfdc1fba",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/backup-and-recovery.md",
+      "preserved_source": "docs/engineering/archive/source/doc/recovery-application-producers.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "f6ed470e50fc951d737e4d2762e0f5935ca13a91aa2934abf5d1847bbfdc1fba",
+      "current_path": "docs/operations/backup-and-recovery.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/recovery-native-package.md",
+      "baseline_sha256": "48048d96e0303c8937be7834df8841752c376be01a26eae4fbf9c5521faa7e4f",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/backup-and-recovery.md",
+      "preserved_source": "docs/engineering/archive/source/doc/recovery-native-package.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "48048d96e0303c8937be7834df8841752c376be01a26eae4fbf9c5521faa7e4f",
+      "current_path": "docs/operations/backup-and-recovery.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/recovery-orchestration-native-acceptance.md",
+      "baseline_sha256": "45c75e7936bbffa1eed888ac295d967ccead47d9d3f9fb6a33f221ddd401f832",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/backup-and-recovery.md",
+      "preserved_source": "docs/engineering/archive/source/doc/recovery-orchestration-native-acceptance.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "45c75e7936bbffa1eed888ac295d967ccead47d9d3f9fb6a33f221ddd401f832",
+      "current_path": "docs/operations/backup-and-recovery.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/recovery-orchestration-second-pass.md",
+      "baseline_sha256": "aaf58efbcfa65cf07da1706fcef82deb6de04713db70058d0d08faa2cdf99775",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/backup-and-recovery.md",
+      "preserved_source": "docs/engineering/archive/source/doc/recovery-orchestration-second-pass.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "aaf58efbcfa65cf07da1706fcef82deb6de04713db70058d0d08faa2cdf99775",
+      "current_path": "docs/operations/backup-and-recovery.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/service-url-routing.md",
+      "baseline_sha256": "b619985697d751a6cf8d2c4a1f7d32ea015ff836567edbbeea6530c9ddc402c0",
+      "disposition": "consolidated",
+      "current_guide": "INSTALL.md",
+      "preserved_source": "docs/engineering/archive/source/doc/service-url-routing.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "b619985697d751a6cf8d2c4a1f7d32ea015ff836567edbbeea6530c9ddc402c0",
+      "current_path": "INSTALL.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/test-environment-restore.md",
+      "baseline_sha256": "c7ad6cde0c7fa0181bb2bb057aa61f7fa25a0617a7a5c5d6103ae8db15aa3b77",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/backup-and-recovery.md",
+      "preserved_source": "docs/engineering/archive/source/doc/test-environment-restore.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "c7ad6cde0c7fa0181bb2bb057aa61f7fa25a0617a7a5c5d6103ae8db15aa3b77",
+      "current_path": "docs/operations/backup-and-recovery.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/test2-shared-readiness.md",
+      "baseline_sha256": "f3ddc5b9f4a47737f1a67b384bff2e814409b370b2a038a35edc1531166f0b88",
+      "disposition": "consolidated",
+      "current_guide": "INSTALL.md",
+      "preserved_source": "docs/engineering/archive/source/doc/test2-shared-readiness.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "f3ddc5b9f4a47737f1a67b384bff2e814409b370b2a038a35edc1531166f0b88",
+      "current_path": "INSTALL.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/test3-acceptance-2026-11-29.md",
+      "baseline_sha256": "e5bd88c9f84743289ba6c64ccdbf3d06e40c73d45c7fa495a80b4551a7c9cbda",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/backup-and-recovery.md",
+      "preserved_source": "docs/engineering/archive/source/doc/test3-acceptance-2026-11-29.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "e5bd88c9f84743289ba6c64ccdbf3d06e40c73d45c7fa495a80b4551a7c9cbda",
+      "current_path": "docs/operations/backup-and-recovery.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/test3-continuation-2026-11-30.md",
+      "baseline_sha256": "16fc9e39971fda661bba8465244ed2db5cc5c6daac19f3cd9aa962bd6c941673",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/backup-and-recovery.md",
+      "preserved_source": "docs/engineering/archive/source/doc/test3-continuation-2026-11-30.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "16fc9e39971fda661bba8465244ed2db5cc5c6daac19f3cd9aa962bd6c941673",
+      "current_path": "docs/operations/backup-and-recovery.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/test3-erp-import-recovery.md",
+      "baseline_sha256": "632138f1481f18e143cc29b070b2d3160b7026c0b59040c6bf4f87c2920a34e5",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/backup-and-recovery.md",
+      "preserved_source": "docs/engineering/archive/source/doc/test3-erp-import-recovery.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "632138f1481f18e143cc29b070b2d3160b7026c0b59040c6bf4f87c2920a34e5",
+      "current_path": "docs/operations/backup-and-recovery.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/test3-final-merge-integration-2026-12-03.md",
+      "baseline_sha256": "36c84e2e984fc6bfe98a9d6b7d346880b3cd9f701781b14b3d79b759b26ebd09",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/backup-and-recovery.md",
+      "preserved_source": "docs/engineering/archive/source/doc/test3-final-merge-integration-2026-12-03.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "36c84e2e984fc6bfe98a9d6b7d346880b3cd9f701781b14b3d79b759b26ebd09",
+      "current_path": "docs/operations/backup-and-recovery.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/test3-grouped-backup.md",
+      "baseline_sha256": "f78db18c0d3f2815a32361b55f5d102b9c431e6dade20852c3d40f4c4a808d74",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/backup-and-recovery.md",
+      "preserved_source": "docs/engineering/archive/source/doc/test3-grouped-backup.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "f78db18c0d3f2815a32361b55f5d102b9c431e6dade20852c3d40f4c4a808d74",
+      "current_path": "docs/operations/backup-and-recovery.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/test3-merge-readiness-2026-11-30.md",
+      "baseline_sha256": "3a887fea72a8248906a0aa2b3f5322edc95f1f8298260c19657e9c8f2582ea43",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/backup-and-recovery.md",
+      "preserved_source": "docs/engineering/archive/source/doc/test3-merge-readiness-2026-11-30.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "3a887fea72a8248906a0aa2b3f5322edc95f1f8298260c19657e9c8f2582ea43",
+      "current_path": "docs/operations/backup-and-recovery.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/test3-recovery-session.md",
+      "baseline_sha256": "47206110ba5cc0b5570f2fec6f66e5a0a5a7f0adb74cc81be29de5e81bac30b5",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/backup-and-recovery.md",
+      "preserved_source": "docs/engineering/archive/source/doc/test3-recovery-session.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "47206110ba5cc0b5570f2fec6f66e5a0a5a7f0adb74cc81be29de5e81bac30b5",
+      "current_path": "docs/operations/backup-and-recovery.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/test3-wordpress-cron.md",
+      "baseline_sha256": "cfbeee7c4626c07be6da3a761cb42a3b6cf4fec5a1b31b6a2443c0515ec9d6c7",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/backup-and-recovery.md",
+      "preserved_source": "docs/engineering/archive/source/doc/test3-wordpress-cron.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "cfbeee7c4626c07be6da3a761cb42a3b6cf4fec5a1b31b6a2443c0515ec9d6c7",
+      "current_path": "docs/operations/backup-and-recovery.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "doc/wordpress-final-integration-2026-12-03.md",
+      "baseline_sha256": "2ee20117a08704f25c300307f7118e2a255b78494aaf809488abc06d78a9203b",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/websites-and-publication.md",
+      "preserved_source": "docs/engineering/archive/source/doc/wordpress-final-integration-2026-12-03.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "2ee20117a08704f25c300307f7118e2a255b78494aaf809488abc06d78a9203b",
+      "current_path": "docs/operations/websites-and-publication.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "docker/docker-compose.commerce-hostname.yml",
+      "baseline_sha256": "e6c3b31fdd6738986aec6cbf53acec76aa57cda1f9cc0ee451aa895eb72b2f27",
+      "disposition": "retained",
+      "current_path": "docker/docker-compose.commerce-hostname.yml",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "docker/docker-compose.dank-wordpress.yml",
+      "baseline_sha256": "9ee9c4ecdf4c3c74f0e0df7d1abe997c6a283c5424cc4ea4ab6cffe2f1ebdae0",
+      "disposition": "retained",
+      "current_path": "docker/docker-compose.dank-wordpress.yml",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "docker/docker-compose.rootedpsyche-board.yml",
+      "baseline_sha256": "e64ccd80bc9afb663ae630ebde4863fad72237e1fa51f2a913dc35155031d165",
+      "disposition": "retained",
+      "current_path": "docker/docker-compose.rootedpsyche-board.yml",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "docker/docker-compose.wordpress.yml",
+      "baseline_sha256": "d62e7810c27b5b253423042ec3a7800f76ab882268918b52a27ed2eb87405af2",
+      "disposition": "retained",
+      "current_path": "docker/docker-compose.wordpress.yml",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "docker/docker-compose.yml",
+      "baseline_sha256": "6340f325cb1e32da2c4ff9997dc93cd17ab96aa063ef7797f283afe43f915472",
+      "disposition": "retained",
+      "current_path": "docker/docker-compose.yml",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "docker/librechat-kids.yaml",
+      "baseline_sha256": "7186a662ad353859877da615126add5375490bb735af21ed2dbcee3ca486bf87",
+      "disposition": "retained",
+      "current_path": "docker/librechat-kids.yaml",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "docker/librechat.yaml",
+      "baseline_sha256": "89a3369749fbd4d13e73032519e0f3ec83bd197fcdd0a45bcb8f788d1973f67c",
+      "disposition": "retained",
+      "current_path": "docker/librechat.yaml",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "docker/scheduling/rallly.env.example",
+      "baseline_sha256": "9821759c3f2f8338079c7475e8d180ed7c77f7d456817282b8b97a5f16710781",
+      "disposition": "retained",
+      "current_path": "docker/scheduling/rallly.env.example",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "docker/scheduling/tymeslot.compose.yml",
+      "baseline_sha256": "3545738f84f8c10362631a0cd0b636582936452c31e1123e19cafd9ee70b3f5a",
+      "disposition": "retained",
+      "current_path": "docker/scheduling/tymeslot.compose.yml",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/CHATGPT_HANDOFF.json",
+      "baseline_sha256": "50ca55389ef893d66bfb79ea806c734da4507347a2e7b906dd65598ec0091165",
+      "disposition": "consolidated",
+      "current_guide": "docs/engineering/specifications/erpnext.md",
+      "preserved_source": "docs/engineering/archive/source/erpnext/CHATGPT_HANDOFF.json",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "50ca55389ef893d66bfb79ea806c734da4507347a2e7b906dd65598ec0091165",
+      "current_path": "docs/engineering/specifications/erpnext.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "erpnext/CHATGPT_HANDOFF.md",
+      "baseline_sha256": "9c1c5aa77e214a9bcb9fcce0679e3bc8095ed5639cc3aeff1f5a2f0f8bfeecb1",
+      "disposition": "consolidated",
+      "current_guide": "INSTALL.md",
+      "preserved_source": "docs/engineering/archive/source/erpnext/CHATGPT_HANDOFF.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "9c1c5aa77e214a9bcb9fcce0679e3bc8095ed5639cc3aeff1f5a2f0f8bfeecb1",
+      "current_path": "INSTALL.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "erpnext/README.md",
+      "baseline_sha256": "33fbfdaa540210414fe16367a74c2cd52c1fcee2004d9c212985ce423bdae285",
+      "disposition": "consolidated",
+      "current_guide": "INSTALL.md",
+      "preserved_source": "docs/engineering/archive/source/erpnext/README.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "33fbfdaa540210414fe16367a74c2cd52c1fcee2004d9c212985ce423bdae285"
+    },
+    {
+      "original_path": "erpnext/README_SCRIPTS.md",
+      "baseline_sha256": "e864ea3f8d5d171cca40d7f0e11b91404930cddead2e5d870b0cfd0964593312",
+      "disposition": "consolidated",
+      "current_guide": "docs/engineering/specifications/erpnext.md",
+      "preserved_source": "docs/engineering/archive/source/erpnext/README_SCRIPTS.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "e864ea3f8d5d171cca40d7f0e11b91404930cddead2e5d870b0cfd0964593312"
+    },
+    {
+      "original_path": "erpnext/apps/rootedops_commerce/README.md",
+      "baseline_sha256": "942e5f44633d98c91c563ce4547b7617effc506f7e562f8e50578321152ba251",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/erpnext/apps/rootedops_commerce/README.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "942e5f44633d98c91c563ce4547b7617effc506f7e562f8e50578321152ba251"
+    },
+    {
+      "original_path": "erpnext/apps/rootedops_commerce/rootedops_commerce/modules.txt",
+      "baseline_sha256": "d92d2abf2d808c39336a7a8207e2c0fb3e0a5739afa539ec3ace996d24befb20",
+      "disposition": "retained",
+      "current_path": "erpnext/apps/rootedops_commerce/rootedops_commerce/modules.txt",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/apps/rootedops_commerce/rootedops_commerce/patches.txt",
+      "baseline_sha256": "b43921de3f2f43be10e4f595e3527dbaa25303e5f05264b91c9c0490ca82df87",
+      "disposition": "retained",
+      "current_path": "erpnext/apps/rootedops_commerce/rootedops_commerce/patches.txt",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/apps/rootedops_commerce/rootedops_commerce/rootedops_commerce/doctype/commerce_channel_mapping/commerce_channel_mapping.json",
+      "baseline_sha256": "cd90b49243565713100d36331ba6324534a3e0715ff452c77a7b548638516e43",
+      "disposition": "retained",
+      "current_path": "erpnext/apps/rootedops_commerce/rootedops_commerce/rootedops_commerce/doctype/commerce_channel_mapping/commerce_channel_mapping.json",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/apps/rootedops_commerce/rootedops_commerce/rootedops_commerce/doctype/commerce_channel_override/commerce_channel_override.json",
+      "baseline_sha256": "d1af58dd9724deff78f55d94ff4b94faf4a5c95754340607d3449d19ffb4b273",
+      "disposition": "retained",
+      "current_path": "erpnext/apps/rootedops_commerce/rootedops_commerce/rootedops_commerce/doctype/commerce_channel_override/commerce_channel_override.json",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/apps/rootedops_commerce/rootedops_commerce/rootedops_commerce/doctype/commerce_customer_link/commerce_customer_link.json",
+      "baseline_sha256": "a3767441ca3d48c5f66b16f69af4d56991d478083680aecccb88d177185cde11",
+      "disposition": "retained",
+      "current_path": "erpnext/apps/rootedops_commerce/rootedops_commerce/rootedops_commerce/doctype/commerce_customer_link/commerce_customer_link.json",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/apps/rootedops_commerce/rootedops_commerce/rootedops_commerce/doctype/commerce_external_receipt/commerce_external_receipt.json",
+      "baseline_sha256": "b14affc45a812f03cedbd1946bc56c3eceb708e888c9d76cb39f05ab37e2c999",
+      "disposition": "retained",
+      "current_path": "erpnext/apps/rootedops_commerce/rootedops_commerce/rootedops_commerce/doctype/commerce_external_receipt/commerce_external_receipt.json",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/apps/rootedops_commerce/rootedops_commerce/rootedops_commerce/doctype/commerce_financial_link/commerce_financial_link.json",
+      "baseline_sha256": "e0c1fdf9d27461b94c696108aaae9ba6c18e6474ca5e95cf5fd1456ca1cd0003",
+      "disposition": "retained",
+      "current_path": "erpnext/apps/rootedops_commerce/rootedops_commerce/rootedops_commerce/doctype/commerce_financial_link/commerce_financial_link.json",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/apps/rootedops_commerce/rootedops_commerce/rootedops_commerce/doctype/commerce_media/commerce_media.json",
+      "baseline_sha256": "a0102f33ad10ced320111491633a6a3a9b3691b8379206d74a74df38ad754eab",
+      "disposition": "retained",
+      "current_path": "erpnext/apps/rootedops_commerce/rootedops_commerce/rootedops_commerce/doctype/commerce_media/commerce_media.json",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/apps/rootedops_commerce/rootedops_commerce/rootedops_commerce/doctype/commerce_migration_identity/commerce_migration_identity.json",
+      "baseline_sha256": "3d29daff795a1e1a75ad63ff581b1d2189f676d58137f29fcb605cba6e84fb23",
+      "disposition": "retained",
+      "current_path": "erpnext/apps/rootedops_commerce/rootedops_commerce/rootedops_commerce/doctype/commerce_migration_identity/commerce_migration_identity.json",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/apps/rootedops_commerce/rootedops_commerce/rootedops_commerce/doctype/commerce_operational_availability/commerce_operational_availability.json",
+      "baseline_sha256": "e617f8354c1a2f374693c2f474a5f11d3b3c2d29a22f05119fb134ac91c6057f",
+      "disposition": "retained",
+      "current_path": "erpnext/apps/rootedops_commerce/rootedops_commerce/rootedops_commerce/doctype/commerce_operational_availability/commerce_operational_availability.json",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/apps/rootedops_commerce/rootedops_commerce/rootedops_commerce/doctype/commerce_order_state/commerce_order_state.json",
+      "baseline_sha256": "63dc3e6fc359914e5c938a4dc904ebdee66d3cb15ce8d07deb397596cff001e7",
+      "disposition": "retained",
+      "current_path": "erpnext/apps/rootedops_commerce/rootedops_commerce/rootedops_commerce/doctype/commerce_order_state/commerce_order_state.json",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/apps/rootedops_commerce/rootedops_commerce/rootedops_commerce/doctype/commerce_source_archive/commerce_source_archive.json",
+      "baseline_sha256": "61b4ee8a2e7e4a6e087b9d3c8607d01d09755d84f97bae63babeeddb99346879",
+      "disposition": "retained",
+      "current_path": "erpnext/apps/rootedops_commerce/rootedops_commerce/rootedops_commerce/doctype/commerce_source_archive/commerce_source_archive.json",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/apps/rootedops_commerce/rootedops_commerce/rootedops_commerce/doctype/commercial_product_content/commercial_product_content.json",
+      "baseline_sha256": "681a9b70e4d2ccf86a5dc653e41fb4d4e3e790c949e2031547839ad8576132fa",
+      "disposition": "retained",
+      "current_path": "erpnext/apps/rootedops_commerce/rootedops_commerce/rootedops_commerce/doctype/commercial_product_content/commercial_product_content.json",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/apps/rootedops_payroll/.pre-commit-config.yaml",
+      "baseline_sha256": "b7f8b758b47a2b74d9c88a3d0253dfe698d76cee9ec752338ab3b77a5423c93c",
+      "disposition": "retained",
+      "current_path": "erpnext/apps/rootedops_payroll/.pre-commit-config.yaml",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/apps/rootedops_payroll/README.md",
+      "baseline_sha256": "98e413b2b8abffe4b5804f7505763dcf39c469ae183dba114131860ec597009a",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/accounting-and-payroll.md",
+      "preserved_source": "docs/engineering/archive/source/erpnext/apps/rootedops_payroll/README.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "98e413b2b8abffe4b5804f7505763dcf39c469ae183dba114131860ec597009a"
+    },
+    {
+      "original_path": "erpnext/apps/rootedops_payroll/license.txt",
+      "baseline_sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+      "disposition": "retained",
+      "current_path": "erpnext/apps/rootedops_payroll/license.txt",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/apps/rootedops_payroll/rootedops_payroll/modules.txt",
+      "baseline_sha256": "14a576b7f7051c6ea3d4c5715d33aadd613b82e910f2714f43ae7cd8fb3623c1",
+      "disposition": "retained",
+      "current_path": "erpnext/apps/rootedops_payroll/rootedops_payroll/modules.txt",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/apps/rootedops_payroll/rootedops_payroll/patches.txt",
+      "baseline_sha256": "9f7d01f94f7ac7631e1f081085750bfd95b5d1df11039a8e438b582feb096195",
+      "disposition": "retained",
+      "current_path": "erpnext/apps/rootedops_payroll/rootedops_payroll/patches.txt",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/apps/rootedops_payroll/rootedops_payroll/rootedops_payroll/doctype/rootedops_integration_event/rootedops_integration_event.json",
+      "baseline_sha256": "50120007c6372a6304014ea8515581ca48d4ed349d391beccc6e2dd2b38e55d0",
+      "disposition": "retained",
+      "current_path": "erpnext/apps/rootedops_payroll/rootedops_payroll/rootedops_payroll/doctype/rootedops_integration_event/rootedops_integration_event.json",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/apps/rootedops_payroll/rootedops_payroll/rootedops_payroll/doctype/rootedops_nacha_export/rootedops_nacha_export.json",
+      "baseline_sha256": "182a703b866865f319e75c9ed392f1c8286256fca22f68001f83ec13a4b6fdee",
+      "disposition": "retained",
+      "current_path": "erpnext/apps/rootedops_payroll/rootedops_payroll/rootedops_payroll/doctype/rootedops_nacha_export/rootedops_nacha_export.json",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/apps/rootedops_payroll/rootedops_payroll/rootedops_payroll/doctype/rootedops_nacha_profile/rootedops_nacha_profile.json",
+      "baseline_sha256": "bf56e9cb3d2cf3e43d03489b5974dfef2a9db604da784a66e0b7eebe1c44a008",
+      "disposition": "retained",
+      "current_path": "erpnext/apps/rootedops_payroll/rootedops_payroll/rootedops_payroll/doctype/rootedops_nacha_profile/rootedops_nacha_profile.json",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/apps/rootedops_payroll/rootedops_payroll/rootedops_payroll/doctype/rootedops_plaid_connection_profile/rootedops_plaid_connection_profile.json",
+      "baseline_sha256": "ba50dd8d811ee1837037920dff274d675d3932d69ee9dc9651c33097579e733f",
+      "disposition": "retained",
+      "current_path": "erpnext/apps/rootedops_payroll/rootedops_payroll/rootedops_payroll/doctype/rootedops_plaid_connection_profile/rootedops_plaid_connection_profile.json",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/apps/rootedops_payroll/rootedops_payroll/rootedops_payroll/report/payroll_event_cost_report/payroll_event_cost_report.json",
+      "baseline_sha256": "649357feaf529eec0a761a0a900d257575fe5e7963d2a414d0a0fa490c59d176",
+      "disposition": "retained",
+      "current_path": "erpnext/apps/rootedops_payroll/rootedops_payroll/rootedops_payroll/report/payroll_event_cost_report/payroll_event_cost_report.json",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/apps/rootedops_payroll/rootedops_payroll/rootedops_payroll/report/payroll_tax_liability_reconciliation/payroll_tax_liability_reconciliation.json",
+      "baseline_sha256": "815c601d111088b2017f6628b57c74b63fe2b9d36a02c08d8226af06414fc00b",
+      "disposition": "retained",
+      "current_path": "erpnext/apps/rootedops_payroll/rootedops_payroll/rootedops_payroll/report/payroll_tax_liability_reconciliation/payroll_tax_liability_reconciliation.json",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/apps/rootedops_payroll/rootedops_payroll/rootedops_payroll/report/quarterly_payroll_tax_report/quarterly_payroll_tax_report.json",
+      "baseline_sha256": "4c854d1497457c0787ef32deda0385217b61ad78d7173e5341652d5cc726eee3",
+      "disposition": "retained",
+      "current_path": "erpnext/apps/rootedops_payroll/rootedops_payroll/rootedops_payroll/report/quarterly_payroll_tax_report/quarterly_payroll_tax_report.json",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/asset_categories.csv",
+      "baseline_sha256": "113e9e0719c2d8ad5952369237402947b0acad90b07e463ffe36de2d8eab05be",
+      "disposition": "retained",
+      "current_path": "erpnext/asset_categories.csv",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/bank_accounts_template.csv",
+      "baseline_sha256": "c0ce6a2c99ed78578762d3a06b06d177d0dccc6a0851b0ded2a1332a15bd7381",
+      "disposition": "retained",
+      "current_path": "erpnext/bank_accounts_template.csv",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/chart_of_accounts_dank_mushrooms_llc.csv",
+      "baseline_sha256": "1fac8c6f6be7b9ee9a81a2cc2d4248855baf30115360451491470d264ea63e0d",
+      "disposition": "retained",
+      "current_path": "erpnext/chart_of_accounts_dank_mushrooms_llc.csv",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/chart_of_accounts_rooted_psyche.csv",
+      "baseline_sha256": "42af8617850f38fd5f8809db6d6502d695e219b9253bca377bd5f24b443a740b",
+      "disposition": "retained",
+      "current_path": "erpnext/chart_of_accounts_rooted_psyche.csv",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/companies.csv",
+      "baseline_sha256": "e0dcdc4b10bb7924d07e9fdd65ce2e506e79478cdfa3d7701ebb0cb21479b8bb",
+      "disposition": "retained",
+      "current_path": "erpnext/companies.csv",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/cost_centers.csv",
+      "baseline_sha256": "29ca19767961e7aa6fb6e4bf29db202a600a24546032085ca71e88c0c1e0a7b7",
+      "disposition": "retained",
+      "current_path": "erpnext/cost_centers.csv",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/departments.csv",
+      "baseline_sha256": "ddf923fa2cd6600ee189190e8fec851d334c3063a064f47674e83a9e2b813932",
+      "disposition": "retained",
+      "current_path": "erpnext/departments.csv",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/designations.csv",
+      "baseline_sha256": "829737e138a0c8c9b7a08f9eb7b76c7a258a7838841463d462ea9df2fb9842e9",
+      "disposition": "retained",
+      "current_path": "erpnext/designations.csv",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/employees_template.csv",
+      "baseline_sha256": "11263b81b0a2e84622f6beb75d65eafcdf7a3caafe3ec0b8260db59eddbf1ce9",
+      "disposition": "retained",
+      "current_path": "erpnext/employees_template.csv",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/expense_claim_types.csv",
+      "baseline_sha256": "0aa0cfe80ebb9317ea97a8e84d5e308e1c2a72389f7d5bdc6f579bd24e4eac3a",
+      "disposition": "retained",
+      "current_path": "erpnext/expense_claim_types.csv",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/projects.csv",
+      "baseline_sha256": "a21d9171674c9689ce05a33d89eeba35afc7d66f69b9f7a43318154fdfda58b3",
+      "disposition": "retained",
+      "current_path": "erpnext/projects.csv",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "erpnext/suppliers.csv",
+      "baseline_sha256": "880e8246823abf7cc5dbbce6803777d5dc8ef685e9b64f6a7d5c33d351794278",
+      "disposition": "retained",
+      "current_path": "erpnext/suppliers.csv",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "integrations/commerce/README.md",
+      "baseline_sha256": "74e16a5338f637f8ff450bec3c3b5601c9ff288a200323829b2a8b800353998c",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/commerce.md",
+      "preserved_source": "docs/engineering/archive/source/integrations/commerce/README.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "74e16a5338f637f8ff450bec3c3b5601c9ff288a200323829b2a8b800353998c"
+    },
+    {
+      "original_path": "integrations/commerce/fixtures/catalog-plan.synthetic.json",
+      "baseline_sha256": "d4d61a9b52ef1aebaab608fd43964a4722d1d07ccf593b2985eb42e794d5e96f",
+      "disposition": "retained",
+      "current_path": "integrations/commerce/fixtures/catalog-plan.synthetic.json",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "integrations/commerce/fixtures/catalog-review.synthetic.json",
+      "baseline_sha256": "324f91f0b443ae193b7c55c9ac7576c9e101b58bced1b53c00996016190b6b5f",
+      "disposition": "retained",
+      "current_path": "integrations/commerce/fixtures/catalog-review.synthetic.json",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "integrations/commerce/fixtures/history-review.synthetic.json",
+      "baseline_sha256": "d1cf90e662082ee363bdd9e904cc3202b9fd45615070b373e7c62d5d01fa1c09",
+      "disposition": "retained",
+      "current_path": "integrations/commerce/fixtures/history-review.synthetic.json",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "integrations/commerce/fixtures/history-source.synthetic.json",
+      "baseline_sha256": "99cfaa0eec6ed963f6d0d8ac83d3829404c0a05e60769e11b930710b235eb49f",
+      "disposition": "retained",
+      "current_path": "integrations/commerce/fixtures/history-source.synthetic.json",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "integrations/commerce/validation/README.md",
+      "baseline_sha256": "9446ddb1e2982e711457072fb24cabb8b3fbc8159d12fd1d6f07b655d0d186a9",
+      "disposition": "consolidated",
+      "current_guide": "docs/DEVELOPMENT.md#focused-validation",
+      "preserved_source": "docs/engineering/archive/source/integrations/commerce/validation/README.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "9446ddb1e2982e711457072fb24cabb8b3fbc8159d12fd1d6f07b655d0d186a9"
+    },
+    {
+      "original_path": "integrations/commerce/validation/package-lock.json",
+      "baseline_sha256": "979ef520fc77380f0538ea95dddc15f2dcebf4c780f6ca55d3881fd3025d8b4c",
+      "disposition": "retained",
+      "current_path": "integrations/commerce/validation/package-lock.json",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "integrations/commerce/validation/package.json",
+      "baseline_sha256": "13c7ba3dc69cbaefe111f98e048acaa6f9d5d4b50b767ce5bb2ffd4709dc4a1c",
+      "disposition": "retained",
+      "current_path": "integrations/commerce/validation/package.json",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "n8n/Bank CSV Upload to ERPNext API (Webhook).json",
+      "baseline_sha256": "03a467a8d8bee27e995008c8ca9eb5c37cfc6d0658367bff793fb12d90643d9c",
+      "disposition": "retained",
+      "current_path": "n8n/Bank CSV Upload to ERPNext API (Webhook).json",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "n8n/SignatureGate - Cash Deposit to ERPNext.json",
+      "baseline_sha256": "b4eebeb8df4d0385ce652605f1117e815c8a84e7245edad012b334ad6fca6b91",
+      "disposition": "retained",
+      "current_path": "n8n/SignatureGate - Cash Deposit to ERPNext.json",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "n8n/SignatureGate - ERP Bank Accounts.json",
+      "baseline_sha256": "df1c06dc1166bf4ea1882cdf817814d1d5ce35ca3f79b5ee4c966be0f6cc1354",
+      "disposition": "retained",
+      "current_path": "n8n/SignatureGate - ERP Bank Accounts.json",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/2026.12/CI_RESULTS.json",
+      "baseline_sha256": "ab0c1f3f3837a051aa1dfc4e7261269a82e73705ee7f48b600a4b48979c9c947",
+      "disposition": "archived",
+      "current_path": "releases/archive/coordinated/2026.12/CI_RESULTS.json",
+      "rationale": "Original six-file coordination packet preserved unchanged; current procedures consolidated into maintained guides."
+    },
+    {
+      "original_path": "releases/2026.12/GROUPED_BACKUP_ADOPTION.md",
+      "baseline_sha256": "633045354a2d682a47efd001082bed491cc103bd5d80d789465b7058024976e7",
+      "disposition": "archived",
+      "current_path": "releases/archive/coordinated/2026.12/GROUPED_BACKUP_ADOPTION.md",
+      "rationale": "Original six-file coordination packet preserved unchanged; current procedures consolidated into maintained guides."
+    },
+    {
+      "original_path": "releases/2026.12/ISSUE_AUDIT.md",
+      "baseline_sha256": "b0751371aa93d251ea365598903b152c4381f438e06d98343c5b558b94155778",
+      "disposition": "archived",
+      "current_path": "releases/archive/coordinated/2026.12/ISSUE_AUDIT.md",
+      "rationale": "Original six-file coordination packet preserved unchanged; current procedures consolidated into maintained guides."
+    },
+    {
+      "original_path": "releases/2026.12/PUBLICATION.md",
+      "baseline_sha256": "29fd0d78ff92d215177f13ca7714cd11e621449b7220f8f183a7f19d8db2dd08",
+      "disposition": "archived",
+      "current_path": "releases/archive/coordinated/2026.12/PUBLICATION.md",
+      "rationale": "Original six-file coordination packet preserved unchanged; current procedures consolidated into maintained guides."
+    },
+    {
+      "original_path": "releases/2026.12/REVIEW.md",
+      "baseline_sha256": "534fe5cfbe78c96662088b82d75d437eb381a4a62334e79c2f7361ae748895b8",
+      "disposition": "archived",
+      "current_path": "releases/archive/coordinated/2026.12/REVIEW.md",
+      "rationale": "Original six-file coordination packet preserved unchanged; current procedures consolidated into maintained guides."
+    },
+    {
+      "original_path": "releases/2026.12/manifest.json",
+      "baseline_sha256": "525a4b834b11d968a64047939d1a00d8d10d79e580f963752049224912e2f0b3",
+      "disposition": "archived",
+      "current_path": "releases/archive/coordinated/2026.12/manifest.json",
+      "rationale": "Original six-file coordination packet preserved unchanged; current procedures consolidated into maintained guides."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/README.md",
+      "baseline_sha256": "394161bad90f12016d69eb4663b2309e4d6ccb0ccc099235a154524eacbba995",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/README.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/index.json",
+      "baseline_sha256": "eb4321f7475a5bb1723e8bb00b6e0b818b4afef6a846e36c8b8683b05be1c3f6",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/index.json",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.0/RELEASE_NOTES.md",
+      "baseline_sha256": "65f30b3f7fdeefe07d5613a1496aab3bdc96ca0b6b1bcab559d8eafd3f922522",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.0/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.1/RELEASE_NOTES.md",
+      "baseline_sha256": "e485a148105e29bf106d13138f63c2f295e9b9938b719dbea779592c202583b6",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.1/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.18/RELEASE_NOTES.md",
+      "baseline_sha256": "2e1cd2da92ebd655f661f3ee167b6e3d49fbe85994090551695c3f8e7016e99a",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.18/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.19/RELEASE_NOTES.md",
+      "baseline_sha256": "8b663326792656f261316ea0abe633a5d8e8f4f9ec6b28e7b5c6592b67749ba7",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.19/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.2/RELEASE_NOTES.md",
+      "baseline_sha256": "3dcafcf7b9232b1ef6cb3d497f6f825210a89a86b4b7a7011b0e47904a38364b",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.2/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.20/RELEASE_NOTES.md",
+      "baseline_sha256": "f22eef4526bd653f7d712c6b8db1a0bc76116f76ef61e0a550948f5281702684",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.20/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.21/RELEASE_NOTES.md",
+      "baseline_sha256": "9a53fe49fe353b8269bd744b7836eac2b8e866615d077f1e5d6ca13fcead81a0",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.21/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.22/RELEASE_NOTES.md",
+      "baseline_sha256": "8874ac3530f3bcb8e98438d879b2c8a80e70b1b59db2fe97b1983450bb9a82da",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.22/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.23/RELEASE_NOTES.md",
+      "baseline_sha256": "a940c908fbe85bcd915879d3df789bd6b9740e467c131a96e2b253e5f42079a7",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.23/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.24/RELEASE_NOTES.md",
+      "baseline_sha256": "4e888c81e2f1091fbb4a1496dbeb8f1a3ac455679ba8702194c2178f1cb37701",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.24/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.25/RELEASE_NOTES.md",
+      "baseline_sha256": "d3bc329fefa7e03cbc681765d256afcb75c854641d9ceb0665ce8365f690d1a9",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.25/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.26/RELEASE_NOTES.md",
+      "baseline_sha256": "ec8500598502b46c98dbaeb5ad57cadfa86b6f4ae7816914ed436611412b0eb9",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.26/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.27/RELEASE_NOTES.md",
+      "baseline_sha256": "3297289a058125a7b4da3b0d248a554c4463c8131c496cca0660e5e37138504f",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.27/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.29/RELEASE_NOTES.md",
+      "baseline_sha256": "da1ec636309486fb61f2c564d793964b07c3cf2a8eb10e71ba31dd662688e895",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.29/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.3/RELEASE_NOTES.md",
+      "baseline_sha256": "68ff385194abd5d7eaf51b504a4126cc09dfcb85a928c2b9cee07af0a9ba07ca",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.3/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.30/RELEASE_NOTES.md",
+      "baseline_sha256": "29e776c7d3f0c6468cb32492666ae1ba97fb240736f8fc57b7b9d2f1ee6177ab",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.30/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.31/RELEASE_NOTES.md",
+      "baseline_sha256": "66b18cddd4c30dea3e1ddd0946307518c6cc4e81dd91cd11abd154aa9fc72291",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.31/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.32/RELEASE_NOTES.md",
+      "baseline_sha256": "519b98c369d9078d2719f3a4aa8ed725426820a6916c0e6dc1256828d16bf293",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.32/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.33/RELEASE_NOTES.md",
+      "baseline_sha256": "7a74f31f4535b7ea6ae9bb3c75cfdb103ebcfdfc27085c7b6ccbdbc8fef4d489",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.33/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.34/RELEASE_NOTES.md",
+      "baseline_sha256": "c0d18447c828d4a8ae37a96e524502196e7877c3ea77522f8523358f3422df04",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.34/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.35/RELEASE_NOTES.md",
+      "baseline_sha256": "c1e4875790db6c396339878cb30b1caa125907cc682639980d617bf83fdd96dc",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.35/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.36/RELEASE_NOTES.md",
+      "baseline_sha256": "b9a6c3efcc2e351bea3ac65db665748b5a922fde4ddcd3df87f1472102f5f333",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.36/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.37/RELEASE_NOTES.md",
+      "baseline_sha256": "ea6c811e05db16c67f26f980e3bf941984ee4d3f8c414125b65dbaa297363c52",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.37/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.38/RELEASE_NOTES.md",
+      "baseline_sha256": "cc3550a025a3a607821e4ad7ea45216cc51ce758c3ab82f3a598aa654f0e600c",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.38/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.39/RELEASE_NOTES.md",
+      "baseline_sha256": "f1233c8c94e44a6287cc0e2249d546b441721bd776e021a20380cbc3686a7fa5",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.39/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.4/RELEASE_NOTES.md",
+      "baseline_sha256": "4420cbd3742a426a15f619d39659f61b55be35a00fed19a1b400019d4a28c49b",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.4/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.40/RELEASE_NOTES.md",
+      "baseline_sha256": "dc852007753f521731ff196cb97bbd43072837aacdb7e81f1705d08e92f1bf3b",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.40/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.42/RELEASE_NOTES.md",
+      "baseline_sha256": "c49931ea939ba745e53024fd4f08288e075c861feeb4c21dc05f65d382fec191",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.42/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.43/RELEASE_NOTES.md",
+      "baseline_sha256": "6054e457b63b0b3c5b42fff15526ba0117abec750ca91700f2dd9c4087f8c375",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.43/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.44/RELEASE_NOTES.md",
+      "baseline_sha256": "f6dfb2d68aec466a1adf9e5dac31e1bfe672a06bc779dbb64a000f9aeb78bd69",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.44/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.5/RELEASE_NOTES.md",
+      "baseline_sha256": "5200dfaa713fd5383add5617c13a0d514df5c2f1648c648c81743d8771f8b242",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.5/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.6/RELEASE_NOTES.md",
+      "baseline_sha256": "a3690c240640d7f4a28f59f02d68f1ed5219c8c5538b5bf9fa71ade3f475d852",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.6/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.7/RELEASE_NOTES.md",
+      "baseline_sha256": "c217c4a5ee7352925eb54817a4608bf414aede28520fc783cfd7dbce8b544397",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.7/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.8/RELEASE_NOTES.md",
+      "baseline_sha256": "1df669a28057da3f8806b3de935f62539fe7ffa2c63e83b958a3507c0ecac3df",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.8/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/archive/1.5.x/v1.5.9/RELEASE_NOTES.md",
+      "baseline_sha256": "ff7d6a86b1ba88a5b8f071e0cfad10fee621dd9af8846a95ba2e13cdae7afe0a",
+      "disposition": "retained",
+      "current_path": "releases/archive/1.5.x/v1.5.9/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/v1.1.0/RELEASE_NOTES.md",
+      "baseline_sha256": "d6aa975b55dbb6d7edb44673cb02e421f29c814ad4a8f1dd22829f1ea79a6f52",
+      "disposition": "retained",
+      "current_path": "releases/v1.1.0/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/v1.2.0/RELEASE_NOTES.md",
+      "baseline_sha256": "b1d12eff5c7aac37539545b9fa107dae255362403a2d24a60582487140a7560e",
+      "disposition": "retained",
+      "current_path": "releases/v1.2.0/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/v1.2.1/RELEASE_NOTES.md",
+      "baseline_sha256": "dfb64d973897624fe68b984ddfa2240f67f79c1f7dabe6d38327e4f38c2ad79c",
+      "disposition": "retained",
+      "current_path": "releases/v1.2.1/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/v1.3.0/RELEASE_NOTES.md",
+      "baseline_sha256": "4c5d5fe8c850dfcb1e0c0eb25d729b8b34e06b7696961850a4106889888c7b18",
+      "disposition": "retained",
+      "current_path": "releases/v1.3.0/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/v1.3.1/RELEASE_NOTES.md",
+      "baseline_sha256": "a9cf7c2a620363e3f927dcce5bdc5238abf167d887ddd0041f44f29121cf1420",
+      "disposition": "retained",
+      "current_path": "releases/v1.3.1/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/v1.4.0/RELEASE_NOTES.md",
+      "baseline_sha256": "83152e1180dde992a7ec2019cef9fc29ef3d85a2c74329117d8b8f2de8ea45ba",
+      "disposition": "retained",
+      "current_path": "releases/v1.4.0/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/v1.4.1/RELEASE_NOTES.md",
+      "baseline_sha256": "fc8af42abb0f49565f796ffe4ea58f074aaa989e33a7a7448b77a5c99b3373aa",
+      "disposition": "archived",
+      "current_path": "releases/archive/1.4.x/v1.4.1/RELEASE_NOTES.md"
+    },
+    {
+      "original_path": "releases/v1.4.2/RELEASE_NOTES.md",
+      "baseline_sha256": "1eb8f2a4bead01f3d049878293045aef6b38789d05a2fb6ed45f3817cafaab6e",
+      "disposition": "archived",
+      "current_path": "releases/archive/1.4.x/v1.4.2/RELEASE_NOTES.md"
+    },
+    {
+      "original_path": "releases/v1.4.3/RELEASE_NOTES.md",
+      "baseline_sha256": "f597c1d3dcb2e87c8672be33505b0f30761c24840af10dd88600c571c55d0b70",
+      "disposition": "archived",
+      "current_path": "releases/archive/1.4.x/v1.4.3/RELEASE_NOTES.md"
+    },
+    {
+      "original_path": "releases/v1.4.4/RELEASE_NOTES.md",
+      "baseline_sha256": "273e3c89bb76f2bbbb0cff98ea51c0f8d61562d6820e938094a7c268d7e09b46",
+      "disposition": "archived",
+      "current_path": "releases/archive/1.4.x/v1.4.4/RELEASE_NOTES.md"
+    },
+    {
+      "original_path": "releases/v1.4.5/RELEASE_NOTES.md",
+      "baseline_sha256": "6853878d5dc08e9383b4a4649abe6c08719748a545c8e0bdeb0a05fdb934a5e5",
+      "disposition": "archived",
+      "current_path": "releases/archive/1.4.x/v1.4.5/RELEASE_NOTES.md"
+    },
+    {
+      "original_path": "releases/v1.4.6/RELEASE_NOTES.md",
+      "baseline_sha256": "84eea14152c23a9d0ec218ac1d81ea3be5aa5c37afb4bb2e75daa85a9bcfd4ee",
+      "disposition": "archived",
+      "current_path": "releases/archive/1.4.x/v1.4.6/RELEASE_NOTES.md"
+    },
+    {
+      "original_path": "releases/v1.4.7/RELEASE_NOTES.md",
+      "baseline_sha256": "1cf8bd1d74222ead988d5f6cee2edcaae5ef6804e83a2813d9355dc04652bd09",
+      "disposition": "archived",
+      "current_path": "releases/archive/1.4.x/v1.4.7/RELEASE_NOTES.md"
+    },
+    {
+      "original_path": "releases/v1.4.8/RELEASE_NOTES.md",
+      "baseline_sha256": "00f16d54e56a3105fff9f5a531d36b7639585cd9de73f2dad88b9b516a32ba6f",
+      "disposition": "archived",
+      "current_path": "releases/archive/1.4.x/v1.4.8/RELEASE_NOTES.md"
+    },
+    {
+      "original_path": "releases/v1.4.9/RELEASE_NOTES.md",
+      "baseline_sha256": "9479ca1450f68f5e3000111249199ee7b4ce936346f97324f805d258305d438b",
+      "disposition": "archived",
+      "current_path": "releases/archive/1.4.x/v1.4.9/RELEASE_NOTES.md"
+    },
+    {
+      "original_path": "releases/v1.5.45/RELEASE_NOTES.md",
+      "baseline_sha256": "acbfe1b8ef597cc7a978c3cbe99c9a441a7738c4982c2a39b5d1b3946a210be3",
+      "disposition": "retained",
+      "current_path": "releases/v1.5.45/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "releases/v1.6.0/RELEASE_NOTES.md",
+      "baseline_sha256": "bf8c05ff3036b91d8b3d19037ecaea44deb8757e9ab8bba0889bc11e0f9dde9c",
+      "disposition": "retained",
+      "current_path": "releases/v1.6.0/RELEASE_NOTES.md",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "tools/native-codex/package-lock.json",
+      "baseline_sha256": "6c9c858f508269a69e53826b4941f20464a57742348e998b3e0ee36cbe3117f5",
+      "disposition": "retained",
+      "current_path": "tools/native-codex/package-lock.json",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "tools/native-codex/package.json",
+      "baseline_sha256": "2e8ce97601eef41999a444054b407c41b2f9416088f1ddf0fcf8d68823835fda",
+      "disposition": "retained",
+      "current_path": "tools/native-codex/package.json",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "tools/native-codex/runtime.json",
+      "baseline_sha256": "94f67a2e6b9b3ec948922ce4f56384a338699f669464d030f38062857a6008ad",
+      "disposition": "retained",
+      "current_path": "tools/native-codex/runtime.json",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "wordpress/BOOKWORKS_FUNDRAISING.md",
+      "baseline_sha256": "3f6d9b25dd85adbfd1ae3241b42eeeb7ee1ce26d2f38d0392483641314b9a20d",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/websites-and-publication.md",
+      "preserved_source": "docs/engineering/archive/source/wordpress/BOOKWORKS_FUNDRAISING.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "3f6d9b25dd85adbfd1ae3241b42eeeb7ee1ce26d2f38d0392483641314b9a20d",
+      "current_path": "docs/operations/websites-and-publication.md",
+      "rationale": "Obsolete active copy removed; consolidated historical lookup retains original source identity and maintained guide."
+    },
+    {
+      "original_path": "wordpress/plugins/bookworks-original-html/README.md",
+      "baseline_sha256": "332af02d619067825c58fe548ecf0517972be9f445adc062dd78ed187ac3c9b8",
+      "disposition": "consolidated",
+      "current_guide": "docs/operations/websites-and-publication.md",
+      "preserved_source": "docs/engineering/archive/source/wordpress/plugins/bookworks-original-html/README.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "preserved_sha256": "332af02d619067825c58fe548ecf0517972be9f445adc062dd78ed187ac3c9b8"
+    },
+    {
+      "original_path": "wordpress/themes/dank-storefront/assets/dm-sans-OFL.txt",
+      "baseline_sha256": "7ec15e79c59bc14b86436a17e5eb7926b46cbcaeb08e1a7e6c110b415e6eb2a2",
+      "disposition": "retained",
+      "current_path": "wordpress/themes/dank-storefront/assets/dm-sans-OFL.txt",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    },
+    {
+      "original_path": "wordpress/themes/dank-storefront/assets/instrument-serif-OFL.txt",
+      "baseline_sha256": "b6b2292aa580937fb63796878d65a027a27f8c3db2d97601d0c34d9031f4ca17",
+      "disposition": "retained",
+      "current_path": "wordpress/themes/dank-storefront/assets/instrument-serif-OFL.txt",
+      "rationale": "Preserved historical release record, license or colocated runtime/machine-readable contract."
+    }
+  ],
+  "supporting_tooling_changes": [
+    "scripts/validate_release.py: read root CHANGELOG.md",
+    "scripts/validate_coordinated_release.py: verify both indexed historical archives",
+    "scripts/check_documentation.py: focused path/syntax/source preservation checks",
+    ".github/workflows/documentation.yml: run focused documentation checks",
+    "scripts/validate_coordinated_release.py: validate historical artifacts at published commits; explicit --manifest for future candidates",
+    "scripts/write_coordinated_release_receipt.py: require new candidate input and reject archived regeneration",
+    "scripts/check_documentation.py: reject retired paths and permanent AI handoffs",
+    "commerce helpers: consume tests/fixtures/commerce with identical fixture bytes",
+    "deployment-manifest CI: consume config/deployment/manifest.json",
+    "bootstrap/host recovery help: maintained recovery guide path"
+  ]
+}

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Install an isolated native tax component fixture on test2, never a live rate.
 
-Run under test2-console-lock with sudo -n; see doc/commerce-tax-architecture.md.
+Run under test2-console-lock with sudo -n; see docs/operations/commerce.md.
 No invoice is saved/submitted and no real product/customer is classified.
 """
 import argparse

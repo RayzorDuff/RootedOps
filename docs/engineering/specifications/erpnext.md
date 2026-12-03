@@ -1,0 +1,11 @@
+# ERPNext extension contracts
+
+The committed `erpnext/apps/` packages own RootedOps behavior. Image-bundled apps and the persistent `erpnext_apps` volume must agree with the deployed source and Python dependencies. A source checksum alone cannot establish runtime compatibility. Raw `doctype_js` assets use the maintained sites/assets link; backend-only installations must not assume Node/build tooling is present.
+
+Payroll uses submitted Salary Slips as the authoritative employee net-pay source. Employee-specific payment attempts have stable logical keys, independent draft/submitted/cancelled history and active-duplicate protection. Historical consolidated payments must not be rewritten or bypassed to create duplicate clearing. Accrual, withholding reserve, employee settlement and tax remittance are separate accounting operations.
+
+NACHA generation validates fixed-width records, totals, supported text and the payroll description contract; it does not transmit payments or establish bank acceptance. Employee/company bank configuration and real export files remain private. Tax rates, filing dates and jurisdiction rules require current employer/provider verification; historical examples are not reusable current financial advice.
+
+Plaid credentials belong to connection profiles; Items retain their credential context and independent cursors. ERP Bank Account mappings determine accounting placement. Never move an existing access token to another profile merely by changing a field. Historical import preserves canonical account mapping, exact provider transaction identities, deduplication decisions and the prepare/commit receipt. It creates reviewed native Bank Transactions, not accounting vouchers or completed reconciliation.
+
+The detailed API/operator utility reference is represented by the actual modules in `erpnext/apps/rootedops_payroll/` and `erpnext/scripts/`. Earlier function-by-function explanations and backfill recipes remain byte-preserved in [the ERP script source record](../archive/source/erpnext/README_SCRIPTS.md); verify their signatures against current source before development. Routine use is in [accounting and payroll](../../operations/accounting-and-payroll.md).

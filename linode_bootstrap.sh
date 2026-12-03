@@ -72,4 +72,4 @@ fi
 printf '%s\n' 'Host packages and private full-stack test configuration are ready.' \
   "Next: python3 $REPO_ROOT/scripts/host_recovery.py validate $DEPLOYMENT_DIR" \
   "Then: sudo python3 $REPO_ROOT/scripts/host_recovery.py start $DEPLOYMENT_DIR" \
-  'See doc/fresh-host-recovery.md for external keys, setup accounts, DNS and full restore.'
+  'See docs/operations/backup-and-recovery.md for external keys, setup accounts, DNS and full restore.'
