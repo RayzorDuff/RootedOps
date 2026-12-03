@@ -582,3 +582,19 @@ waits for the new B data, application, input and shutdown receipts and
 inactive controllers. Private package diagnostics are under
 `/home/rootedops/test3-orchestration-dec03` with the
 `native-package-b-mariadb-*.json` prefix. The trial has not started.
+
+The first bounded MariaDB attempt exited before initialization because its
+entrypoint override supplied no server command. Its empty-volume attempt and
+receipt remain preserved. The corrected continuation explicitly supplies the
+resolved database command or the exact pinned image's default command. It
+passed authenticated initialization of a separate Rooted Psyche volume and
+advanced to Dank initialization at 04:59 UTC. The active watcher is 3615327
+and guest PID is 85719. Inspect `candidate-b/stage-mariadb-command.json`,
+`candidate-b/controller-mariadb-command-result.json` and
+`finish-b-after-mariadb-command-result.json`. Do not repeat accepted phases.
+
+The small trial now waits under
+`rootedops-test3-dec03-package-b-command.service`. Its records have
+`native-package-b-command-*.json` names. Its separate observer samples
+fixture-only resource usage and overlap when exercise starts. Neither fixture
+guest has been created. Reboot remains pending after both workloads.

@@ -369,3 +369,9 @@ Persistent recovery orchestration (47010971005) and Fresh host recovery
 (47010971039). The original release gate refused to start the separate small
 trial after B failed. The successor requires successful B receipts before
 provisioning either fixture guest.
+
+The first MariaDB continuation's empty-volume attempt was preserved. The
+corrected explicit server command passed authenticated initialization on a
+separate Rooted Psyche volume. Dank and ERP initialization, the restore tail,
+independent B data and application acceptance, the packaged native trial and
+controlled reboot remain pending.
