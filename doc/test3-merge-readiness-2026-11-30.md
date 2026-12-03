@@ -424,3 +424,44 @@ interruption, reconciliation and two sequential graceful shutdown receipts.
 RootedOps PR174 exact-head CI (46878617325 and 46878617273) and the existing
 Test3 CLI, npm, Node.js and detached terminal were verified. The optional
 bootstrap installer and initial interactive sign-in remain fresh-host checks.
+
+### December 3 consolidated review snapshot
+
+Use the exact heads and review status below for the December 3 integration
+review. Earlier sections retain the chronology of each native attempt.
+
+| PR | Exact reviewed head | Current-head runs and gates |
+| --- | --- | --- |
+| RootedOps #168 | `0ccf8d0b130dd7eae687e33df6d0385707ce163c` | 46684676006, 46684675986 and 46684675966 passed. A/B/C accepted. Ready. |
+| RootedOps #172 | `89781c5049bf23706c6b063cfc0e3b1f9c854017` | 46687020299 passed. Recreation and targeted cron acceptance passed. Ready after #168. |
+| RootedOps #169 | `d76db0ec66ab8451dfe1199bd9cfd5560d8af2f6` | 46687014343 and 46687012839 passed. Test3 pre-reboot probes passed for four enabled loopback services. Pending controlled reboot. |
+| RootedOps #171 | `a02a08e06a7a825681565be2b365b8ae7fd81e92` | 46686748356 and 46686748354 passed. Grouped capture and three independent acceptance records support review. Ready. |
+| RootedOps #167 | `ae6ce388e3d58e948991090f2e63dadd0da9c79e` | 46277820397, 46277820362 and 46277820350 passed. Scoped runtime proof passed. End-to-end commerce remains open. |
+| RootedOps #174 | `6c8434309d21c83e851e50b315e1ebb271ac1b54` | 47048924884 and 47048924782 passed. Existing-host CLI proof documented. Optional fresh bootstrap, initial sign-in and maintained Node runtime remain open. |
+| RootedOps #176 | `e26fb2d47ad7b5012ccc287dd7442c7d2635b095` | 47048681693 and 47048681670 passed. The package now treats QGA powerdown as asynchronous and verifies exit from the exact container. Native exercise pending. |
+| SignatureGate #51 | `6357cf1895a623747cb465b337ad8f01b2b53a56` | Existing native browser harness accepted. No current-head PR workflow returned. |
+| SignatureGate #52 | `e3c56533f0416ba99b50603b006960d8caf2a81c` | Representative native acceptance passed for the revised artifact. 46526172952 requires action. |
+| SignatureGate #53 | `afdd36126d07eceae9a07921bc5e734fb06e6166` | Existing native role and private failure proofs passed. No current-head PR workflow returned. |
+| SignatureGate-Appsmith #22 | `f1e7b0afc0c4c0d9ab43a93921d6729869255fc5` | 46288335080 passed. Source predecessor to #23. |
+| SignatureGate-Appsmith #23 | `9892be1b1b5615dde94efe011ce570ed73509618` | Source pinned in SignatureGate #52. No current-head PR workflow returned. |
+| MushroomProcess #131 | `11cc899735735707c2be4caad1a918e48551dfd5` | Workflow configuration and browser navigation evidence exist. 46533589005 requires action. |
+
+Review RootedOps #168 first. #172 and #169 follow their recovery predecessor
+for respective cron and routing changes. Review #171 after #168 with the
+published supervised production procedure and global-mode rollback. #167's
+runtime scope can proceed through review while the commerce gate stays open.
+Use the Appsmith #22 then #23 source chain and SignatureGate #51 harness before
+integrating sibling #52 and #53 work, honoring their current-head CI gates.
+Review #174 as optional host tooling. Review #176 independently after its
+pinned recovery predecessors and native synthetic proof. PR171 adoption uses
+its independent B/C receipts and retains the known-good global schedule.
+
+The native FUSE receipt was rechecked and records all eight passing
+mount-loss, fallback, remount and container-rebind assertions. Live board
+document revocation needs an isolated board membership and private document
+fixture. Remaining commerce requires the dedicated n8n ledger, authenticated
+webhook and WP permissions, fresh synthetic order and isolated delivery/rate
+fixtures. Historical runtime parity needs the private override or effective
+pre-change reference. Broader native application production receipts remain
+subject to each producer's private source, credential and deployed-version
+requirements.
