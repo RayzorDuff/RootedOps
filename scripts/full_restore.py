@@ -6,12 +6,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import posixpath
 import re
 import subprocess
 import tarfile
 import time
 import yaml
-from host_recovery import ROOT,projects,command
+from host_recovery import ROOT,projects,command,deployment_hosts
 from commerce_restore import read_env,copy_counts,copy_count_query
 
 # One archive contract is shared with the nightly producer.
@@ -21,7 +22,15 @@ from recovery_bundle import (VOLUME_SPECS as VOLUMES, PG,
 LOCAL_KEYS=('N8N_ENCRYPTION_KEY','APPSMITH_ENCRYPTION_PASSWORD','APPSMITH_ENCRYPTION_SALT',
  'TYMESLOT_DATA_ENCRYPTION_KEY','TYMESLOT_SECRET_KEY_BASE','TYMESLOT_GOOGLE_STATE_SECRET',
  'LIBRECHAT_CREDS_KEY','LIBRECHAT_CREDS_IV','LIBRECHAT_KIDS_CREDS_KEY','LIBRECHAT_KIDS_CREDS_IV',
- 'DOCUMENSO_ENCRYPTION_KEY','DOCUMENSO_ENCRYPTION_SECONDARY_KEY','NC_AUTH_JWT_SECRET')
+ 'DOCUMENSO_ENCRYPTION_KEY','DOCUMENSO_ENCRYPTION_SECONDARY_KEY','NC_AUTH_JWT_SECRET',
+ 'ROOTEDOPS_AUTHENTIK_SECRET_KEY','MAILFLOW_ENCRYPTION_KEY','MAILFLOW_SESSION_SECRET')
+
+# These optional schemas have fixed identities in Compose, unlike the core
+# databases whose names/users are configurable. Do not require invented env keys.
+OPTIONAL_PG={'authentik-postgres':('authentik','authentik'),
+             'mailflow-postgres':('mailflow','mailflow')}
+GROUP_KEYS={'authentik':('ROOTEDOPS_AUTHENTIK_SECRET_KEY',),
+            'mailflow':('MAILFLOW_ENCRYPTION_KEY','MAILFLOW_SESSION_SECRET')}
 
 COMMERCE_COMPONENTS=('mushroomprocess','erpnext','appsmith','n8n','dank-wordpress')
 COMPONENT_FILES={
@@ -46,7 +55,7 @@ def write_env(path,values):
 
 
 class Recovery:
- def __init__(self,output,backup,components=None,key_file=None,allow_removed_secret_metadata=False):
+ def __init__(self,output,backup,components=None,key_file=None,allow_removed_secret_metadata=False,retain_test_site=False):
     self.output,self.backup=output.resolve(),backup.resolve()
     self.components=None if components is None else frozenset(components)
     if self.components is not None and (not self.components or not self.components<=set(COMMERCE_COMPONENTS)):
@@ -56,6 +65,9 @@ class Recovery:
     self.allow_removed_secret_metadata=allow_removed_secret_metadata
     self.removed_secret_metadata=[]
     self.bundle=None
+    self.retain_test_site=retain_test_site
+    if retain_test_site and self.components is not None:
+        raise ValueError('Retaining the ERP test hostname requires full-stack recovery')
     if self.components is None and (self.key_file or allow_removed_secret_metadata):
         raise ValueError('Secret-minimal options require an explicit component selection')
     self.commands={name:command(self.output/'.env',self.output/(name+'.yml'),[]) for name in ('core','rootedpsyche','dank','tymeslot')}
@@ -116,13 +128,14 @@ class Recovery:
             directory='db' if archive.endswith('.sql.gz') else 'volumes'
             if not (self.backup/directory/archive).is_file():raise ValueError('Missing selected backup: '+archive)
     if self.selected('erpnext-all-databases.sql.gz') and (self.backup/'db/erpnext-all-databases.sql.gz').exists():
-        if not source_site or not re.fullmatch(r'[a-zA-Z0-9.-]+',source_site):raise ValueError('--source-site required before restoring ERP')
+        if not source_site or not re.fullmatch(r'[a-zA-Z0-9.-]+',source_site) or source_site in ('.','..'):
+            raise ValueError('--source-site required before restoring ERP')
     self.verify_checksums()
     if subprocess.check_output(['docker','ps','-aq'],text=True).strip():
         raise ValueError('Full recovery requires a new host without existing containers')
     for _,path,_ in projects(self.output):
         config=yaml.safe_load(path.read_text())
-        if config['networks']['default'].get('internal') is not True:raise ValueError('Outbound isolation required')
+        if not config.get('networks') or any(n.get('internal') is not True or n.get('external') for n in config['networks'].values()):raise ValueError('Outbound isolation required on every network')
         if any(s.get('container_name') for s in config['services'].values()):raise ValueError('Explicit container names forbidden')
         if any(v for v in config.get('volumes',{}).values()):raise ValueError('External/named shared volumes forbidden')
         if any(not str(p).startswith('127.0.0.1:') for s in config['services'].values() for p in s.get('ports',[])):raise ValueError('Loopback ports required')
@@ -137,14 +150,17 @@ class Recovery:
     if self.components is None and not (self.backup/'meta/.env').is_file():raise ValueError('Source local encryption keys are required in meta/.env')
     for path in self.archives('volumes','*.tgz'):
         subprocess.run(['bash','-c','source "$1"; validate_managed_volume_archive "$2"','preflight',str(ROOT/'backup/volume-tools.sh'),str(path)],check=True)
+    if self.selected('erpnext-all-databases.sql.gz') and (self.backup/'db/erpnext-all-databases.sql.gz').exists():
+        self.validate_erp_sites(source_site)
     known={v[3] for v in VOLUMES}
     if self.bundle:known.update(Path(r['archive']).name for r in self.bundle['volumes'])
     extra={p.name for p in self.archives('volumes','*.tgz')}-known
     if extra:raise ValueError('Unmapped archives require explicit recovery mapping: '+', '.join(sorted(extra)))
-    known_db={service+'.sql.gz' for service,_ in PG}|{'erpnext-all-databases.sql.gz','rootedpsyche-wordpress-all-databases.sql.gz','dank-wordpress-all-databases.sql.gz'}
+    known_db={service+'.sql.gz' for service,_ in PG}|{service+'.sql.gz' for service in OPTIONAL_PG}|{'erpnext-all-databases.sql.gz','rootedpsyche-wordpress-all-databases.sql.gz','dank-wordpress-all-databases.sql.gz'}
     extra_db={p.name for p in self.archives('db','*.gz')}-known_db
     if extra_db:raise ValueError('Unmapped database dumps: '+', '.join(sorted(extra_db)))
     source=self.encryption_source()
+    self.validate_group_keys(source)
     if self.selected('n8n_data.tgz') and (self.backup/'volumes/n8n_data.tgz').exists() and not source.get('N8N_ENCRYPTION_KEY'):
         raise ValueError('Missing original n8n encryption key')
     if self.components is not None:
@@ -162,6 +178,48 @@ class Recovery:
     for path in self.bind_archives():
         allow='allow-empty' if path.name.startswith('runtime-bind-') else 'required'
         subprocess.run(['bash','-c','source "$1"; validate_volume_archive "$2" "$3"','preflight',str(ROOT/'backup/volume-tools.sh'),str(path),allow],check=True)
+ def validate_erp_sites(self,source_site):
+    target_site=read_env(self.output/'.env').get('ERPNEXT_SITE_NAME','')
+    if not re.fullmatch(r'[a-zA-Z0-9.-]+',target_site) or target_site in ('.','..'):
+        raise ValueError('Invalid test ERP hostname')
+    if self.retain_test_site:
+        receipt=json.loads((self.output/'receipt.json').read_text())
+        suffix=receipt.get('hostname_suffix','')
+        if (target_site!=source_site or receipt.get('mode')!='isolated-full-test'
+                or not re.fullmatch(r'-test[0-9]*(?:-[a-z0-9]+)*',suffix)
+                or deployment_hosts(self.output).get('erpnext')!=target_site):
+            raise ValueError('Retaining the ERP hostname requires the matching generated test site')
+    elif target_site==source_site:
+        raise ValueError('Source ERP hostname must differ from test hostname')
+    sites=self.backup/'volumes/erpnext_sites.tgz'
+    if not sites.is_file():
+        raise ValueError('Missing ERP sites archive')
+    source_configs=0
+    with tarfile.open(sites,'r|gz') as archive:
+        for member in archive:
+            name=posixpath.normpath(member.name)
+            if target_site!=source_site and (name==target_site or name.startswith(target_site+'/')):
+                raise ValueError('Test ERP hostname already exists in the sites archive')
+            if name==source_site+'/site_config.json':
+                if not member.isfile():
+                    raise ValueError('ERP source site configuration must be a regular file')
+                source_configs+=1
+    if source_configs!=1:
+        raise ValueError('ERP sites archive must contain exactly one configuration for --source-site')
+ def validate_group_keys(self,source):
+    if self.components is not None:return
+    for group,keys in GROUP_KEYS.items():
+        if self.bundle and self.bundle['groups'].get(group)=='installed':
+            if any(not source.get(key) for key in keys):
+                raise ValueError('Missing required original recovery keys for '+group)
+ def postgres_targets(self,env):
+    for service,prefix in PG:
+        if self.selected(service+'.sql.gz') and (self.backup/'db'/(service+'.sql.gz')).is_file():
+            yield service,env[prefix+'_DB_USER'],env[prefix+'_DB_NAME']
+    if self.components is None:
+        for service,(user,database) in OPTIONAL_PG.items():
+            if (self.backup/'db'/(service+'.sql.gz')).is_file():
+                yield service,user,database
  def volume(self,project,service,destination,archive):
     self.dc(project,'up','--no-start','--no-deps',service)
     cid=self.dc(project,'ps','-a','-q',service,capture_output=True,text=True).stdout.strip()
@@ -318,17 +376,17 @@ class Recovery:
         for project,service,destination,archive in volume_specs:
             if self.selected(archive) and (self.backup/'volumes'/archive).is_file():
                 self.volume(project,service,destination,archive);restored.append(archive)
-    for service,prefix in PG:
+    for service,user,database in self.postgres_targets(env):
         file=service+'.sql.gz'
         if not self.selected(file) or not (self.backup/'db'/file).is_file():continue
         if resume_test2 and service in {s for s,_ in PG[:3]}:
             restored.append(file)
             continue
-        self.dc('core','up','-d',service);self.ready('core',service)
-        self.sql('core',file,['exec','-T',service,'psql','-v','ON_ERROR_STOP=1','-U',env[prefix+'_DB_USER'],'-d',env[prefix+'_DB_NAME']])
+        self.dc('core','up','-d','--no-deps',service);self.ready('core',service)
+        self.sql('core',file,['exec','-T',service,'psql','-v','ON_ERROR_STOP=1','-U',user,'-d',database])
         expected=copy_counts(self.backup/'db'/file)
         for table,count in expected.items():
-            actual=self.dc('core','exec','-T',service,'psql','-v','ON_ERROR_STOP=1','-U',env[prefix+'_DB_USER'],'-d',env[prefix+'_DB_NAME'],'-Atc',copy_count_query(table),capture_output=True,text=True).stdout.strip()
+            actual=self.dc('core','exec','-T',service,'psql','-v','ON_ERROR_STOP=1','-U',user,'-d',database,'-Atc',copy_count_query(table),capture_output=True,text=True).stdout.strip()
             if int(actual)!=count:raise ValueError('Restored PostgreSQL COPY count mismatch')
         verified[file]=len(expected);restored.append(file)
     for project,service,file,password,database in [
@@ -351,7 +409,7 @@ class Recovery:
         self.sql('core',erp.name,['exec','-T','-e','MYSQL_PWD='+env['ERPNEXT_DB_ROOT_PASSWORD'],'erpnext-db','mariadb','-uroot','--one-database',db])
         target_site=env['ERPNEXT_SITE_NAME']
         if not re.fullmatch(r'[a-zA-Z0-9.-]+',target_site):raise ValueError('Invalid test ERP hostname')
-        if target_site==source_site:raise ValueError('Source ERP hostname must differ from test hostname')
+        if target_site==source_site and not self.retain_test_site:raise ValueError('Source ERP hostname must differ from test hostname')
         script="import json,pathlib,sys;s=pathlib.Path('sites');p=s/sys.argv[1];q=s/sys.argv[2];p.rename(q) if p!=q else None;f=q/'site_config.json';c=json.loads(f.read_text());c.update(db_host='erpnext-db',db_user=c['db_name'],host_name='https://'+sys.argv[2],maintenance_mode=1,pause_scheduler=1);f.write_text(json.dumps(c));f.chmod(0o600)"
         self.dc('core','run','--rm','--no-deps','--entrypoint','python','erpnext-backend','-c',script,source_site,target_site)
         restored.append(erp.name)
@@ -401,14 +459,19 @@ if __name__=='__main__':
  p=argparse.ArgumentParser(description=__doc__);p.add_argument('environment',type=Path);p.add_argument('backup',type=Path);p.add_argument('--source-site')
  p.add_argument('--components',nargs='+',choices=COMMERCE_COMPONENTS,help='Restore only these commerce components; omit for full recovery')
  p.add_argument('--prepare-images',action='store_true',help='Pull pinned public images/load custom archives and pin isolated Compose; start no containers')
+ p.add_argument('--offline-image-cache',action='store_true',help='With --prepare-images only: require preloaded exact image IDs/platforms without registry access')
  p.add_argument('--check-only',action='store_true',help='Validate the complete snapshot and restore prerequisites without mutation')
  p.add_argument('--resume-test2-checkpoint',action='store_true',help='Resume only the verified October 30 test2 partial checkpoint')
+ p.add_argument('--retain-erp-test-site',action='store_true',help='Retain an archived ERP hostname only when it matches the generated isolated test hostname')
  p.add_argument('--key-file',type=Path,help='Private file containing exactly the selected original Appsmith/n8n encryption keys')
  p.add_argument('--allow-removed-secret-metadata',action='store_true',help='Acknowledge removed meta/.env/Rallly env archive only; all other hashes remain mandatory')
- a=p.parse_args();recovery=Recovery(a.environment,a.backup,a.components,a.key_file,a.allow_removed_secret_metadata)
+ a=p.parse_args()
+ if a.offline_image_cache and not a.prepare_images:p.error('--offline-image-cache requires --prepare-images')
+ if a.retain_erp_test_site and (a.prepare_images or a.resume_test2_checkpoint):p.error('--retain-erp-test-site requires a fresh restore or its preflight')
+ recovery=Recovery(a.environment,a.backup,a.components,a.key_file,a.allow_removed_secret_metadata,a.retain_erp_test_site)
  if a.prepare_images:
   if a.components or a.key_file or a.allow_removed_secret_metadata or a.check_only or a.resume_test2_checkpoint:p.error('--prepare-images is a separate full-stack preparation action')
-  prepare_images(a.environment.resolve(),a.backup.resolve())
+  prepare_images(a.environment.resolve(),a.backup.resolve(),offline_cache=a.offline_image_cache)
  elif a.check_only and a.resume_test2_checkpoint:recovery.verify_test2_resume(a.source_site);print('Interrupted test2 checkpoint verified; no changes made.')
  elif a.check_only:recovery.preflight(a.source_site);print('Restore prerequisites validated; no volumes or databases created.')
  else:recovery.run(a.source_site,resume_test2=a.resume_test2_checkpoint)

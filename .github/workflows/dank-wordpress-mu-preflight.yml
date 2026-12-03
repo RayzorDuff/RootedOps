@@ -7,6 +7,14 @@ on:
       - 'wordpress/dank-mu-plugins/**'
       - '.github/workflows/dank-wordpress-mu-preflight.yml'
       - 'tests/php/dank-shipping-default.php'
+  push:
+    branches: [main, 'feature/166-reproducible-dank-wordpress']
+    paths:
+      - 'scripts/dank-wordpress-mu-preflight.sh'
+      - 'docker/docker-compose.dank-wordpress.yml'
+      - 'wordpress/dank-mu-plugins/**'
+      - '.github/workflows/dank-wordpress-mu-preflight.yml'
+      - 'tests/php/dank-shipping-default.php'
   workflow_dispatch:
 permissions:
   contents: read

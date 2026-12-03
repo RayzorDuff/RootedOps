@@ -1,5 +1,43 @@
 # Changelog
 
+## [1.5.44] - 2026-12-03
+
+- Integrate six scoped native application producers with existing WordPress/browser infrastructure, native Authentik fingerprints, authenticated NocoDB records and local-only n8n CLI execution. Missing browser fixtures/tests remain explicit blockers.
+- Add a small two-offline-guest orchestration workload and versioned integration, synthetic bundle, guest/plan preparation, systemd interruption/resume and consolidated report helpers. No full-stack restoration is required just to prove coordination.
+- Add producer/package regression coverage, cost/scope guidance, native handoff and rollback commands. Active Test3/production untouched; PR176 remains draft/unmerged, no tag or native acceptance claim.
+
+## [1.5.43] - 2026-12-02
+
+- Correct stale-controller state and receipt/target-lock races; reserve offline guest execution durably across controller failure, guard host capacity and reject automatic guest restart.
+- Separate once-only application startup, allow longer bounded read-only readiness, and add nine scoped application evidence contracts with existing MailFlow/Woo bridges and ERP session/metadata probe.
+- Add second-pass interruption/adapter regression tests, dependency review and executable future native acceptance preparation. No Test3 access, native acceptance, merge, tag or production deployment.
+
+## [1.5.42] - 2026-12-02
+
+- Add explicitly authorized isolated recovery plans, durable phase receipts, verified process ownership, target locks, safe boundary stops and receipt-based resume around the existing restorer and data audit.
+- Add local/offline-QGA target coordination, bounded read-only readiness probes, representative acceptance adapters and sanitized status/reporting without a required AI session.
+- Add synthetic interruption/failure-injection CI and a separate future native acceptance procedure. Existing Test3 and production are untouched; runtime adoption requires the open recovery predecessors. Phase patch only, no tag.
+
+## [1.5.40] - 2026-11-29
+
+- Add explicit generated Test3 project capture to the existing global/grouped backup producer, with marked configuration, actual internal network and loopback publication checks.
+- Resolve logical database containers from the immutable service inventory, retain generated scheduling credentials and record capture mode plus per-container pause/restart timing.
+- Restrict test captures to a dedicated local non-pruning destination and add test-only failure injection. Production remains on the existing opt-in grouped behavior; independent restore acceptance remains required. Phase patch only, no tag.
+
+## [1.5.39] - 2026-11-28
+
+- Add an optional loopback-only relay for marked test services on internal Docker networks, resolving current container identities per connection and rejecting public/shared live networks.
+- Probe all private HTTP upstreams before vhost publication, with explicit loopback relay overrides. Add stream, half-close, recreation-resolution and rejection tests plus a test-only systemd example.
+- Native recreation/reboot acceptance remains separate. Phase patch only; no tag or production deployment.
+
+## [1.5.38] - 2026-11-28
+
+- Add guarded, recoverable regeneration of uninitialized test configuration and operator-owned pinned Rallly bootstrap checkout.
+- Generate new test URLs under dankmushrooms.net while retaining historical ERP/site and production identifiers. Keep every declared test network internal, including optional identity and mail networks.
+- Restore Authentik and MailFlow logical databases with their original recovery keys and database-only startup. Add retry, isolation, missing-key and failed-SQL regression coverage.
+- Clean-host application/security acceptance remains pending. Phase patch only; no tag.
+
+
 ## [1.5.37] - 2026-11-27
 
 - Add a same-host stock-only publisher and activation procedure for the reviewed 24-product MP/Woo cohort, preserving Woo native deductions while new orders await manual ERP review.

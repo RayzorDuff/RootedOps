@@ -38,10 +38,17 @@ ufw allow 80/tcp
 ufw allow 443/tcp
 ufw --force enable
 # Docker-published ports bypass UFW: the test renderer binds all ports to loopback.
-python3 "$REPO_ROOT/scripts/host_recovery.py" prepare "$DEPLOYMENT_DIR" --hostname-suffix="$HOSTNAME_SUFFIX"
 if [[ -n "${SUDO_UID:-}" && "$SUDO_UID" != 0 ]]; then
-  chown -R "$SUDO_UID:${SUDO_GID}" "$DEPLOYMENT_DIR"
-  chown -h "$SUDO_UID:${SUDO_GID}" "$REPO_ROOT/.env"
+  # Clone/check pinned upstream and generate private files as the operator.
+  # Existing root-owned checkouts from earlier bootstrap runs are repaired
+  # narrowly; never add global Git safe.directory exceptions.
+  rallly_checkout="$REPO_ROOT/docker/scheduling/rallly-selfhosted"
+  if [[ -d "$rallly_checkout" && ! -L "$rallly_checkout" ]]; then
+    chown -R "$SUDO_UID:${SUDO_GID}" "$rallly_checkout"
+  fi
+  sudo -u "#${SUDO_UID}" python3 "$REPO_ROOT/scripts/host_recovery.py" prepare "$DEPLOYMENT_DIR" --hostname-suffix="$HOSTNAME_SUFFIX"
+else
+  python3 "$REPO_ROOT/scripts/host_recovery.py" prepare "$DEPLOYMENT_DIR" --hostname-suffix="$HOSTNAME_SUFFIX"
 fi
 printf '%s\n' 'Host packages and private full-stack test configuration are ready.' \
   "Next: python3 $REPO_ROOT/scripts/host_recovery.py validate $DEPLOYMENT_DIR" \
