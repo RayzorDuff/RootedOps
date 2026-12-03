@@ -273,6 +273,9 @@ class Transport:
                 if not line:
                     raise Blocked('guest_transport_unavailable')
             s.sendall(json.dumps({'execute': execute, 'arguments': arguments or {}}).encode() + b'\n')
+            if execute == 'guest-shutdown':
+                # QGA sends no success reply. The caller verifies actual VM exit.
+                return None
             data = json.loads(f.readline(1024 * 1024))
             if 'error' in data:
                 raise Blocked('guest_transport_error')

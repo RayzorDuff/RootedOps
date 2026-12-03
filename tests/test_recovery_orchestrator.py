@@ -90,6 +90,35 @@ class ControllerTests(unittest.TestCase):
     def controller(self, factory=FakeTransport):
         return o.Controller(self.run, factory, poll=0)
 
+    def test_qga_shutdown_sends_powerdown_and_does_not_wait_for_reply(self):
+        c=candidate()
+        c['transport']={'kind':'qga','socket':'/private/test.sock'}
+        transport=o.Transport({},c)
+        class Channel:
+            def __init__(self):
+                self.requests=[]
+                self.reads=0
+
+            def sendall(self,message):
+                self.requests.append(json.loads(message.lstrip(b'\xff')))
+
+            def readline(self,size):
+                self.reads+=1
+                if self.reads>1:
+                    raise AssertionError('guest-shutdown has no success response')
+                token=self.requests[0]['arguments']['id']
+                return json.dumps({'return':token}).encode()+b'\n'
+
+        channel=Channel()
+        with patch.object(o.socket,'socket') as factory:
+            sock=factory.return_value.__enter__.return_value
+            sock.makefile.return_value=channel
+            sock.sendall.side_effect=channel.sendall
+            transport.shutdown()
+        self.assertEqual(channel.requests[-1],
+                         {'execute':'guest-shutdown','arguments':{'mode':'powerdown'}})
+        self.assertEqual(channel.reads,1)
+
     def test_sequential_success_has_distinct_acceptance_gates(self):
         c = self.controller(); c.execute()
         r = c.report()
