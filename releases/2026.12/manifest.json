@@ -32,7 +32,7 @@
         "runtime metadata: two Products navigation registration arrays",
         "tooling: read-only navigation check accepts equivalent JSON formatting"
       ],
-      "candidate_commit": "b2e2bd95ca2d5e449df592afc7675336ded2fc6a"
+      "candidate_commit": "d8d81a5a1b1d36802eeba053c2cd7b98ca338915"
     },
     "SignatureGate": {
       "repository": "RayzorDuff/SignatureGate",
@@ -87,7 +87,7 @@
     "MushroomProcess": {
       "source_branch": "main",
       "accepted_runtime_commit": "3971fd4fb98ff0b77425de46dbcf7a70bc6e4f93",
-      "candidate_runtime_commit": "b2e2bd95ca2d5e449df592afc7675336ded2fc6a",
+      "candidate_runtime_commit": "d8d81a5a1b1d36802eeba053c2cd7b98ca338915",
       "delta": "Products navigation registration only; targeted import/navigation acceptance required before runtime adoption"
     }
   },

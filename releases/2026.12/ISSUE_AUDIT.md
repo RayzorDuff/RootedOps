@@ -4,7 +4,7 @@ Audit snapshot: December 3, 2026. All 63 initially open issue bodies and availab
 
 | Repository | Initial | Final |
 | --- | ---: | ---: |
-| RootedOps | 31 | 30 |
+| RootedOps | 31 | 29 |
 | MushroomProcess | 21 | 21 |
 | SignatureGate | 8 | 7 |
 | SignatureGate-Appsmith | 3 | 2 |
@@ -41,7 +41,7 @@ SignatureGate #46 was closed as not planned after its requirements were reconcil
 | [#15: Make BookWorks original-HTML draft refresh a single repeatable deployment operation](https://github.com/RayzorDuff/RootedOps/issues/15) | Active development | Single-command generic draft/refresh/published lifecycle expanded in issue comment remains incomplete. [Latest recorded checkpoint](https://github.com/RayzorDuff/RootedOps/issues/15#issuecomment-6386456496). |
 | [#12: Publish Rooted Psyche fundraising pages in WordPress](https://github.com/RayzorDuff/RootedOps/issues/12) | Awaiting acceptance | Draft/stage tooling exists; first promotion/rollback, editor/Givebutter and donor-facing approvals remain. [Latest recorded checkpoint](https://github.com/RayzorDuff/RootedOps/issues/12#issuecomment-6391874517). |
 | [#7: Support Multiple Plaid Connection Profiles](https://github.com/RayzorDuff/RootedOps/issues/7) | Awaiting acceptance | Profile-aware implementation/tests exist; full production profile/cursor/token preservation and second-profile matrix not evidenced. [Latest recorded checkpoint](https://github.com/RayzorDuff/RootedOps/issues/7#issuecomment-6452407650). |
-| [#6: Feature: Generate Bank-Compliant NACHA Payroll ACH Files](https://github.com/RayzorDuff/RootedOps/issues/6) | Awaiting acceptance | 18 deployed tests accepted; bank payroll file acceptance/certification not recorded. [Latest recorded checkpoint](https://github.com/RayzorDuff/RootedOps/issues/6#issuecomment-6527435834). |
+| [#6: Feature: Generate Bank-Compliant NACHA Payroll ACH Files](https://github.com/RayzorDuff/RootedOps/issues/6) | Completed — operator closure | Operator confirmed production NACHA files import into High Plains and closed during this audit; prior deployed 18-test suite retained. [Acceptance](https://github.com/RayzorDuff/RootedOps/issues/6#issuecomment-7390635512). |
 | [#4: Feature: Moov Payment Processor Integration and ERPNext Payment Entry Reconciliation](https://github.com/RayzorDuff/RootedOps/issues/4) | Blocked | Moov onboarding/payment/reconciliation separate excluded feature. [Latest recorded checkpoint](https://github.com/RayzorDuff/RootedOps/issues/4#issuecomment-6935024477). |
 | [#3: Feature: ERPNext Sales Order / Sales Invoice Integration for External Sales Channels](https://github.com/RayzorDuff/RootedOps/issues/3) | Awaiting acceptance | Sales/order services implemented; hosted full financial/replay/receipt lifecycle remains. [Latest recorded checkpoint](https://github.com/RayzorDuff/RootedOps/issues/3#issuecomment-7082299084). |
 | [#2: Feature: ERPNext Commercial Catalog and External Channel Mapping Service](https://github.com/RayzorDuff/RootedOps/issues/2) | Completed | Closed with accepted 22-product installed reconciliation, provider-neutral 24-row mapping and 17 current catalog regressions. [Latest recorded checkpoint](https://github.com/RayzorDuff/RootedOps/issues/2#issuecomment-6614534420). |
@@ -99,6 +99,8 @@ SignatureGate #46 was closed as not planned after its requirements were reconcil
 - RootedOps #2: [closure evidence](https://github.com/RayzorDuff/RootedOps/issues/2#issuecomment-7390287674), 22-product accepted reconciliation and provider-neutral mapping; 17 focused catalog regressions passed.
 - SignatureGate-Appsmith #18: [closure evidence](https://github.com/RayzorDuff/SignatureGate-Appsmith/issues/18#issuecomment-7390263023), merged repair and operator's specific production visibility confirmation.
 - SignatureGate #46: [successor release PR54](https://github.com/RayzorDuff/SignatureGate/pull/54) and [Appsmith PR24](https://github.com/RayzorDuff/SignatureGate-Appsmith/pull/24) replace the patch-release plan. Broader #14 and feature issues remain open; no separate v1.2.1 tags.
+
+- RootedOps #6: independently closed by the operator during the audit after [production bank-import confirmation](https://github.com/RayzorDuff/RootedOps/issues/6#issuecomment-7390635512). This session did not close or test payroll.
 
 ## Evidence limits
 

@@ -5,7 +5,7 @@ Prepared December 3, 2026. No final releases/tags published. The accepted Decemb
 | Component | Version | Accepted production commit | Candidate commit | PR |
 | --- | --- | --- | --- | --- |
 | RootedOps | 1.6.0 | d917417c4cc2c79a88a79efe2ce55e62cfa12e93 | This PR head; final identity resolved by annotated tag/receipt | [182](https://github.com/RayzorDuff/RootedOps/pull/182) |
-| MushroomProcess | 1.3.0 | 3971fd4fb98ff0b77425de46dbcf7a70bc6e4f93 | b2e2bd95ca2d5e449df592afc7675336ded2fc6a | [133](https://github.com/RayzorDuff/MushroomProcess/pull/133) |
+| MushroomProcess | 1.3.0 | 3971fd4fb98ff0b77425de46dbcf7a70bc6e4f93 | d8d81a5a1b1d36802eeba053c2cd7b98ca338915 | [133](https://github.com/RayzorDuff/MushroomProcess/pull/133) |
 | SignatureGate | 1.3.0 | 715284604da5caab0045903a1be46b722623d58b | 3ac736d7f2809f1bbca41297fa1ce1ef8561c84e | [54](https://github.com/RayzorDuff/SignatureGate/pull/54) |
 | SignatureGate-Appsmith | 1.3.0 | a4550b04b955b74a993334a8ccd0456d59a3be1f | e10943affd9070632a81a04eec53c721a72c6c9f | [24](https://github.com/RayzorDuff/SignatureGate-Appsmith/pull/24) |
 
@@ -13,7 +13,7 @@ MushroomProcess follows 1.2.9 development and published 1.2.0 with minor 1.3.0. 
 
 ## Issue audit
 
-Initial counts 31/21/8/3 become 30/21/7/2 (63 → 60). Closed RootedOps #2 (catalog milestone), Appsmith #18 (production suggestions specifically confirmed) and SignatureGate #46 (superseded patch plan). Full dispositions/evidence are in ISSUE_AUDIT.md. #160 remains open for recurring grouped acceptance. #166 retains historical effective-configuration/portable-image and applicable functional gates; these were not erased by this audit.
+Initial counts 31/21/8/3 become 29/21/7/2 (63 → 59). Closed RootedOps #2 (catalog milestone), Appsmith #18 (production suggestions specifically confirmed) and SignatureGate #46 (superseded patch plan). The operator separately closed RootedOps #6 during this audit after confirming production NACHA files import into High Plains. Full dispositions/evidence are in ISSUE_AUDIT.md. #160 remains open for recurring grouped acceptance. #166 retains historical effective-configuration/portable-image and applicable functional gates; these were not erased by this audit.
 
 ## Change classification and adoption
 
