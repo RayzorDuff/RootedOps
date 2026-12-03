@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Prepare a RootedOps-only documentation editorial pilot: product introduction, isolated evaluation tutorial, task navigation, backup/recovery guide and agent instructions; full migration and release-announcement publication await editorial review.
+
 ## [1.6.0] - 2026-12-03
 
 - Consolidate accepted production into coordinated release 2026.12; see the versioned release notes for behavior, evidence and limitations.
