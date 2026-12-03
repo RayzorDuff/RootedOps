@@ -416,3 +416,11 @@ fixture two was never started. The corrected PR176 head
 2 GiB container memory and reports exited or OOM startup promptly without
 redispatch. The focused suite passed 90 tests. The package retry is separate
 from accepted B/C and uses a new sealed clone and new overlays.
+
+PR176 head `40c1416b5c3143183c21edb8ba6fcdef57fd16e0` includes the fresh-plan
+driver check, bounded QEMU translation cache and explicit cloud-init Git home
+from native startup observations. The full exercise remains gated on native
+interruption, reconciliation and two sequential graceful shutdown receipts.
+RootedOps PR174 exact-head CI (46878617325 and 46878617273) and the existing
+Test3 CLI, npm, Node.js and detached terminal were verified. The optional
+bootstrap installer and initial interactive sign-in remain fresh-host checks.

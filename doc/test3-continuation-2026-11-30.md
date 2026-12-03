@@ -656,3 +656,26 @@ the same reviewed #168/#171 inputs. The packaged retry is owned by
 `rootedops-test3-dec03-package-retry.service` with private state under
 `/home/rootedops/test3-orchestration-dec03-retry`. Do not replay the
 failed trial or reboot while the retry is active.
+
+### December 3 packaged fixture startup follow-up
+
+A failed synthetic fixture's host-wide reservation blocked the following
+prepared plan before dispatch. Under the package slot and controller locks,
+native review confirmed the exact owner and plan seal, dead controller, only
+one recorded launch, no completed phases, and the owner container stopped with
+exit 137 and OOM. Both proposed targets were still created. A private release
+receipt preserves those observations and ownership before the release.
+
+The same prepared retry then exposed a driver race against its stale blocked
+state. Its controller continued independently and passed QGA launch and
+identity. The driver now requires a fresh prepared run and exclusively claims
+the exercise before starting a controller. Native startup also exposed
+anonymous executable translation-cache mappings alongside the guest RAM, and a
+cloud-init Git invocation with no HOME. PR176 head
+`40c1416b5c3143183c21edb8ba6fcdef57fd16e0` caps the TCG cache at 128 MiB and
+sets the cloud-init Git home explicitly. The new committed integration is
+`1cf1153e97b2460b1275fd9f7400a0fbbc99e388`. Its guarded native unit waits for
+the previous fixture controller to exit successfully, both of its guests to
+shut down gracefully, and the host reservation to clear before preparing new
+fixture identities. The next action is to observe the existing unit and its
+private receipts. No A, B or C disk is involved.
