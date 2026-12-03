@@ -44,3 +44,4 @@ jobs:
           sh -n tests/orgworks/native-browser-worker.sh
           docker pull "$ORGWORKS_N8N_IMAGE"
           ORGWORKS_PYTHON="$(command -v python)" tests/orgworks/native-gateway-worker.sh
+          ORGWORKS_PYTHON="$(command -v python)" tests/orgworks/native-broker.sh
