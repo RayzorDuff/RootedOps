@@ -1,7 +1,7 @@
 # MailFlow custom release 1: candidate and operator acceptance
 
 This is an internal fork candidate, not production approval. The MailFlow source
-candidate is `c505fb63063192328e618e9870b43de5f446a2bb` on
+candidate is `35b021c90c0fc0a2344060b9690cab69487138da` on
 `feat/google-oauth-providers` (PR #1). It includes upstream 4.5.2 at
 `7e45632765b3cf342bdd6b5fae7ac10475093966`. Dependency remediation is isolated in
 `0afd73c4751b58ce22cc5ce4d4b498551c1981ed`; functional and security design/evidence are in the fork's
@@ -14,17 +14,22 @@ provisioning and entitlements. There is no domain-wide delegation in this releas
 ## Repository validation evidence
 
 The published MailFlow candidate has tree
-`11b26a28a044db44c1ba176317bb276eeaddc8e5`, identical to the source tree tested
+`0495e6f6a95df9f5f576e913cf1676c01f28bdae`, identical to the source tree tested
 locally. Under Node 22.23.5 with UTC PostgreSQL 18.7:
 
 - Complete backend: **4,949 passed, 3 skipped**, 286 files passed, one skipped.
-- Complete frontend: **4,831 passed, zero failures/skips**.
+- Complete frontend: **4,831 passed, zero failures/skips**. This complete run was
+  performed before the final backend-only display-name preservation fix. The
+  final candidate's complete frontend subtree remains byte-identical:
+  `f610d8e9b877f8e06ce1496404be21835508533c`.
+- The final backend-only follow-up preserves custom mailbox display names during
+  reauthorization; its complete backend suite and lint checks were rerun.
 - Backend lint, plugin boundary lint, frontend lint and production build passed.
 - Complete dependency audits, including development dependencies: **zero
   vulnerabilities** for each component. Production-only audits are consequently
   clear as well; native wrappers must repeat them for the accepted source.
 - RootedOps: existing image recovery suite **49 passed**; dedicated release
-  validation tests and `make release-check` passed. Native wrapper execution,
+  validation tests (7) and `make release-check` passed. Native wrapper execution,
   final container scans and real Google authorization are still gates.
 
 The three backend skips are existing upstream cases: two Microsoft placeholder
@@ -65,7 +70,7 @@ test -z "$(git status --porcelain)"
 git fetch origin feat/google-oauth-providers
 git switch feat/google-oauth-providers
 git pull --ff-only
-SOURCE_SHA=c505fb63063192328e618e9870b43de5f446a2bb
+SOURCE_SHA=35b021c90c0fc0a2344060b9690cab69487138da
 test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
 
 # Use the exact reviewed PR #180 revision recorded in its acceptance comment.
