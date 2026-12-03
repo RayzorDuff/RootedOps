@@ -1,0 +1,29 @@
+name: OrgWorks synthetic validation
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/orgworks.yml'
+      - 'integrations/orgworks/**'
+      - 'n8n/orgworks-*'
+      - 'tests/orgworks/**'
+  push:
+    branches: ['feature/178-orgworks']
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: PostgreSQL lifecycle and logical restore
+        run: |
+          docker pull postgres:16
+          docker run --rm --pull never --network none --user postgres \
+            --entrypoint sh -v "$PWD:/source:ro" -w /source postgres:16 \
+            -c 'tests/orgworks/native-postgres.sh'
+      - name: Validate Appsmith artifact and harness syntax
+        run: |
+          python3 -m json.tool integrations/orgworks/appsmith/OrgWorks.json >/dev/null
+          node --check tests/orgworks/native-appsmith.cjs
+          sh -n tests/orgworks/native-appsmith.sh

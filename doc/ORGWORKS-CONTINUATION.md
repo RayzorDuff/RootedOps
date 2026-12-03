@@ -32,8 +32,8 @@ deployment integration.
 
 ## State
 
-Inventory complete. The architecture and lifecycle implementation follow in
-reviewable commits. No application deployment or production mutation performed.
+Inventory, ledger, synthetic workflow and Appsmith foundation increments are
+published in draft PR #181. No production mutation performed.
 
 ## Verified increments
 
@@ -53,9 +53,12 @@ reviewable commits. No application deployment or production mutation performed.
   fixtures in an ephemeral container with `--network none`. The fixture
   exercises an actual parent/sub-workflow call and checks receipt shape.
   It uses no provider credentials and has no database connection.
-- The Appsmith portable artifact contains a private page foundation.
-  Approval and dry-run are disabled until the authenticated gateway is wired.
-  Import and browser behavior are unverified.
+- Native Appsmith CE v2.4.2 accepted the portable export in a disposable
+  network-disabled instance. Using the existing SignatureGate Playwright
+  installation, a synthetic local operator imported and published the app,
+  confirmed it was private, loaded the provisioning page in Chromium and
+  verified both actions were disabled. Authentik integration and operating
+  the provisioning lifecycle through this page remain unverified.
 - `make validate` passed (9 existing Authentik regression tests).
 
 ## Reproduce and roll back
@@ -67,12 +70,15 @@ sudo -n docker run --rm --pull never --network none --user postgres \
   --entrypoint sh -v "$PWD:/source:ro" -w /source postgres:16 \
   -c 'tests/orgworks/native-postgres.sh'
 sudo -n tests/orgworks/native-n8n.sh
+ORGWORKS_NODE_BIN=/home/rootedops/test3-tools/node-v22.16.0-linux-x64/bin/node \
+  ORGWORKS_PLAYWRIGHT=/home/rootedops/SignatureGate/e2e/node_modules/playwright \
+  tests/orgworks/native-appsmith.sh
 make validate
 git diff --check origin/main HEAD
 ```
 
-The checks use cached images, unique ephemeral PostgreSQL state and an
-ephemeral n8n instance with no published ports or attached provider networks.
+The checks use cached images and ephemeral PostgreSQL, n8n and Appsmith
+instances with no published ports or attached provider networks.
 Each container is removed on exit. The PostgreSQL runner also works without
 Docker on a host with the PostgreSQL server binaries and an unprivileged
 account. Set `ORGWORKS_PG_BIN` if the server binaries are outside the path
