@@ -55,6 +55,24 @@ class ProducerTests(unittest.TestCase):
                 if bad=='error':value['errors']=[{'message':'synthetic failure'}]
                 with self.assertRaises(o.Blocked):p.browser_assertions(app,value,names)
 
+    def test_signaturegate_positive_test_cannot_be_relabelled_as_reviewer_denial(self):
+        titles,report=self.browser_report('signaturegate')
+        titles['reviewer_denied']=titles['authorized_journey']
+        with self.assertRaisesRegex(o.Blocked,'distinct_reviewer_denial'):p.browser_assertions('signaturegate',report,titles)
+
+    def test_missing_reviewer_test_is_detected_before_database_or_browser_mutation(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo=Path(d);(repo/'e2e').mkdir()
+            for name in ('playwright.config.mjs','database.mjs'):(repo/'e2e'/name).write_text('synthetic fixture')
+            titles,report=self.browser_report('signaturegate');report['suites'][0]['specs'].pop()
+            f={'required_titles':titles,'private_environment':{
+                'E2E_DATABASE_URL':'postgres://signaturegate_e2e:synthetic@127.0.0.1/signaturegate_e2e',
+                'E2E_APPSMITH_URL':'http://127.0.0.1:8080','E2E_ALLOW_RESET':'1','E2E_INSTANCE_TOKEN':'synthetic-token'}}
+            with patch.object(p,'pinned_repo',return_value=repo),patch.object(p,'run',return_value=json.dumps(report)) as run:
+                with self.assertRaisesRegex(o.Blocked,'tests_not_installed'):p.browser('signaturegate',f,repo)
+                self.assertEqual(run.call_count,1)
+                self.assertIn('--list',run.call_args.args[0])
+
     def test_missing_mp_harness_blocks_before_browser_execution(self):
         with tempfile.TemporaryDirectory() as d,patch.object(p,'pinned_repo',return_value=Path(d)),patch.object(p,'run') as run:
             with self.assertRaisesRegex(o.Blocked,'harness_not_installed'):p.browser('mushroomprocess',{},Path(d))

@@ -120,7 +120,18 @@ def wordpress(f):
     return dict.fromkeys(CONTRACTS['wordpress-runtime'][1], True)
 
 
+def validate_browser_titles(app, required_titles):
+    if not isinstance(required_titles,dict) or set(required_titles)!=set(CONTRACTS[app][1]):
+        raise Blocked('native_browser_assertion_map_required')
+    if app == 'signaturegate':
+        denial=required_titles.get('reviewer_denied','')
+        if (not isinstance(denial,str) or not re.search(r'reviewer.*(denied|denial|cannot|forbidden)',denial,re.I)
+                or denial in (required_titles.get('synthetic_database_identity'),required_titles.get('authorized_journey'))):
+            raise Blocked('distinct_reviewer_denial_browser_test_required')
+
+
 def browser_assertions(app, report, required_titles):
+    validate_browser_titles(app,required_titles)
     found = {}
     def walk(suite):
         for spec in suite.get('specs', []):
@@ -155,6 +166,15 @@ def browser(app, f, directory):
             or origin.username or origin.password or origin.query or origin.fragment or origin.path not in ('','/')
             or env.get('E2E_ALLOW_RESET') != '1' or not env.get('E2E_INSTANCE_TOKEN')):
         raise Blocked('dedicated_browser_fixture_required')
+    validate_browser_titles(app,f['required_titles'])
+    listed=json.loads(run(['node','node_modules/@playwright/test/cli.js','test','--list','--reporter=json'],cwd=e2e,env=env))
+    available=set()
+    def collect(suite):
+        available.update(spec['title'] for spec in suite.get('specs',[]))
+        for child in suite.get('suites',[]):collect(child)
+    for suite in listed.get('suites',[]):collect(suite)
+    if listed.get('errors') or any(title not in available for title in f['required_titles'].values()):
+        raise Blocked('required_native_browser_tests_not_installed')
     run(['node','database.mjs','check'],cwd=e2e,env=env)
     # Execute the existing harness unchanged. It owns setup/reset/authorization.
     # No npm install/download or replacement Playwright framework is introduced.
