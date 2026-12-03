@@ -4,7 +4,7 @@ Prepared December 3, 2026. No final releases/tags published. The accepted Decemb
 
 | Component | Version | Accepted production commit | Candidate commit | PR |
 | --- | --- | --- | --- | --- |
-| RootedOps | 1.6.0 | d917417c4cc2c79a88a79efe2ce55e62cfa12e93 | This PR head; final identity resolved by annotated tag/receipt | Release preparation PR |
+| RootedOps | 1.6.0 | d917417c4cc2c79a88a79efe2ce55e62cfa12e93 | This PR head; final identity resolved by annotated tag/receipt | [182](https://github.com/RayzorDuff/RootedOps/pull/182) |
 | MushroomProcess | 1.3.0 | 3971fd4fb98ff0b77425de46dbcf7a70bc6e4f93 | b2e2bd95ca2d5e449df592afc7675336ded2fc6a | [133](https://github.com/RayzorDuff/MushroomProcess/pull/133) |
 | SignatureGate | 1.3.0 | 715284604da5caab0045903a1be46b722623d58b | 3ac736d7f2809f1bbca41297fa1ce1ef8561c84e | [54](https://github.com/RayzorDuff/SignatureGate/pull/54) |
 | SignatureGate-Appsmith | 1.3.0 | a4550b04b955b74a993334a8ccd0456d59a3be1f | e10943affd9070632a81a04eec53c721a72c6c9f | [24](https://github.com/RayzorDuff/SignatureGate-Appsmith/pull/24) |
@@ -28,7 +28,7 @@ No new migration/workflow changes, image rebuilds, credential replacements or co
 ## Validation
 
 - RootedOps make release-check; bash syntax; cross-component manifest/version/workflow/migration/artifact hashes; byte-preserved archive compared to accepted Git tree.
-- Commerce timer fencing: five synthetic tests (active-state preservation, writer failure, timeout, test isolation, restart retry).
+- Commerce timer fencing: six synthetic tests (active-state preservation, writer failure, timeout, test isolation, restart retry and natural drain).
 - Existing recovery-bundle (49 passed) and generated-profile producer regressions (6 passed), covering backup failure cleanup and drift/identity boundaries. These are synthetic tests, not repeated Test3/native acceptance.
 - Catalog closure: 17 current batch/pilot/projection regressions passed; prior installed acceptance reused.
 - SignatureGate release validator; pinned export/provenance reproduction; preparer/exporter/rebinder regressions passed.

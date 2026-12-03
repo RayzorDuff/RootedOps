@@ -1,0 +1,45 @@
+{
+  "scope": "External component current-head CI; RootedOps current-head checks are attached to PR182, avoiding a self-referential run/SHA",
+  "components": {
+    "SignatureGate-Appsmith": {
+      "candidate": "e10943affd9070632a81a04eec53c721a72c6c9f",
+      "checks": [
+        {
+          "name": "Production candidate checks",
+          "conclusion": "success",
+          "url": "https://github.com/RayzorDuff/SignatureGate-Appsmith/actions/runs/47190603449"
+        }
+      ]
+    },
+    "SignatureGate": {
+      "candidate": "3ac736d7f2809f1bbca41297fa1ce1ef8561c84e",
+      "checks": [
+        {
+          "name": "Release integrity",
+          "conclusion": "success",
+          "url": "https://github.com/RayzorDuff/SignatureGate/actions/runs/47190980674"
+        }
+      ]
+    },
+    "MushroomProcess": {
+      "candidate": "b2e2bd95ca2d5e449df592afc7675336ded2fc6a",
+      "checks": [
+        {
+          "name": "Release integrity",
+          "conclusion": "success",
+          "url": "https://github.com/RayzorDuff/MushroomProcess/actions/runs/47191017198"
+        },
+        {
+          "name": "Deployment manifest integrity",
+          "conclusion": "success",
+          "url": "https://github.com/RayzorDuff/MushroomProcess/actions/runs/47191017092"
+        },
+        {
+          "name": "lint",
+          "conclusion": "success",
+          "url": "https://github.com/RayzorDuff/MushroomProcess/actions/runs/47191016888"
+        }
+      ]
+    }
+  }
+}

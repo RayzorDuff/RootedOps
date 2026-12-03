@@ -6,20 +6,34 @@ The PRs are prepared, not automatically approved. Review current-head CI and the
 2. Fetch reviewed default branches/tags in each local checkout. Determine each PR's actual merge SHA from GitHub; tag that exact merge commit, never an arbitrary local HEAD. Recheck final merged CI and manifest content against the candidate scope.
 3. Create annotated tags in order: Appsmith v1.3.0, SignatureGate v1.3.0, MushroomProcess v1.3.0, RootedOps v1.6.0. Publish release notes from the corresponding version directory. Published historical tags/assets are immutable.
 
-Use the following for each component only after approval/merge, replacing REPOSITORY_PATH, MERGED_SHA and VERSION with reviewed values from the table/PR merge result. The placeholders deliberately require review rather than guessing a future merge SHA:
+After approval/merge, run from the parent directory containing the four repository checkouts. This resolves exact merge commits from the named PRs, refuses unmerged PRs/existing tags and reads notes from the tagged commit. Recheck final merged CI and review scope before executing:
 
 ```bash
-cd REPOSITORY_PATH
-git fetch origin --tags
-RELEASE_COMMIT=MERGED_SHA
-RELEASE_VERSION=VERSION
-test "$(git show "$RELEASE_COMMIT:VERSION")" = "$RELEASE_VERSION"
-git tag -a "v$RELEASE_VERSION" "$RELEASE_COMMIT" -m "Coordinated 2026.12: v$RELEASE_VERSION"
-git push origin "refs/tags/v$RELEASE_VERSION"
-gh release create "v$RELEASE_VERSION" --verify-tag --title "v$RELEASE_VERSION — coordinated 2026.12" --notes-file "releases/v$RELEASE_VERSION/RELEASE_NOTES.md"
+set -euo pipefail
+while read -r component version pr; do
+  repo="RayzorDuff/$component"
+  commit=$(gh pr view "$pr" --repo "$repo" --json state,mergeCommit --jq 'if .state == "MERGED" then .mergeCommit.oid else error("PR is not merged") end')
+  git -C "$component" fetch origin --tags
+  test "$(git -C "$component" show "$commit:VERSION")" = "$version"
+  if git -C "$component" rev-parse --verify "refs/tags/v$version" >/dev/null 2>&1; then
+    echo "Existing tag; inspect before retry: $repo v$version" >&2
+    exit 1
+  fi
+  git -C "$component" tag -a "v$version" "$commit" -m "Coordinated 2026.12: v$version"
+  git -C "$component" push origin "refs/tags/v$version"
+  notes=$(mktemp)
+  git -C "$component" show "$commit:releases/v$version/RELEASE_NOTES.md" > "$notes"
+  gh release create "v$version" --repo "$repo" --verify-tag --title "v$version — coordinated 2026.12" --notes-file "$notes"
+  rm "$notes"
+done <<'COMPONENTS'
+SignatureGate-Appsmith 1.3.0 24
+SignatureGate 1.3.0 54
+MushroomProcess 1.3.0 133
+RootedOps 1.6.0 182
+COMPONENTS
 ```
 
-The notes-file must come from the reviewed merge commit (use a clean checkout at that commit); do not use unreviewed local edits. Existing tag/release presence is a stop-and-inspect condition, not permission to overwrite. Release versions: Appsmith/SignatureGate/MushroomProcess 1.3.0, RootedOps 1.6.0.
+Existing tags/releases are a stop-and-inspect condition; never overwrite. The loop is intentionally not an unattended retry mechanism.
 
 After all tags are fetched, resolve final immutable identities:
 

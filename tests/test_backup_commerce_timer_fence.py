@@ -59,6 +59,13 @@ commerce_systemctl() {{
                                 'fence_commerce_timers; resume_commerce_timers || :; test "${#FENCED_COMMERCE_TIMERS[@]}" = 1')
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_running_writer_drains_naturally_before_success(self):
+        result = self.run_fence('writer_state=active\nsleep() { writer_state=inactive; echo drained; }',
+                                'fence_commerce_timers; echo captured; resume_commerce_timers')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLess(result.stdout.index('drained'), result.stdout.index('captured'))
+        self.assertNotIn('stop dank-customer-sync.service', result.stdout)
+
 
 if __name__ == '__main__':
     unittest.main()
