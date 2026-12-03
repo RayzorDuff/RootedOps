@@ -519,6 +519,24 @@ class RegistryProbeTests(unittest.TestCase):
 
 
 class CompletenessTests(unittest.TestCase):
+    def test_orgworks_encrypted_sidecar_is_inventoried_and_required(self):
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as source:
+            root = Path(directory)
+            write_fixture(root)
+            package = Path(source) / 'orgworks.age'
+            package.write_bytes(b'plaintext')
+            with self.assertRaisesRegex(ValueError, 'binary age'):
+                bundle.stage_orgworks_package(root, package)
+            package.write_bytes(b'age-encryption.org/v1\nsynthetic-envelope')
+            bundle.stage_orgworks_package(root, package)
+            write_sums(root)
+            result = bundle.validate_bundle(root)
+            self.assertIn(bundle.ORGWORKS_PACKAGE, result['required_payloads'])
+            (root / bundle.ORGWORKS_PACKAGE).unlink()
+            write_sums(root)
+            with self.assertRaisesRegex(ValueError, 'regular file'):
+                bundle.validate_bundle(root)
+
     def test_missing_archive_even_after_rewriting_checksums_is_refused(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -566,6 +567,35 @@ def make_inventory(containers, volume_names, source_projects=None):
                          'documenso_playwright_cache': 'rebuildable browser cache; not application data'}}
 
 
+# Encrypted OrgWorks packages remain inert during the shared stack restore.
+ORGWORKS_PACKAGE = 'meta/orgworks-recovery.age'
+
+
+def validate_orgworks_package(path):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError('OrgWorks recovery package must be a regular file')
+    with path.open('rb') as stream:
+        if stream.read(len(b'age-encryption.org/v1\n')) != b'age-encryption.org/v1\n':
+            raise ValueError('Expected a binary age OrgWorks recovery package')
+
+
+def stage_orgworks_package(backup, source):
+    validate_orgworks_package(source)
+    manifest_path = backup / MANIFEST
+    inventory = json.loads(manifest_path.read_text())
+    target = backup / ORGWORKS_PACKAGE
+    with source.open('rb') as incoming, open(target, 'xb', opener=private_file) as outgoing:
+        shutil.copyfileobj(incoming, outgoing)
+    validate_orgworks_package(target)
+    inventory['orgworks_recovery'] = ORGWORKS_PACKAGE
+    inventory['required_payloads'] = sorted(set(inventory['required_payloads']) | {ORGWORKS_PACKAGE})
+    private_json(manifest_path, inventory)
+
+
+def private_file(path, flags):
+    return os.open(path, flags, 0o600)
+
+
 def capture(backup, docker, test_deployment=None, quiesce_mode='global'):
     ids = checked_output(docker + ['ps', '-aq']).split()
     containers = json.loads(checked_output(docker + ['inspect', *ids])) if ids else []
@@ -736,6 +766,13 @@ def validate_bundle(backup):
     if manifest['image_archive'] != (IMAGE_ARCHIVE if archived else None):
         raise ValueError('Image archive does not match image selection')
     required = set(manifest['required_payloads'])
+    package = manifest.get('orgworks_recovery')
+    if package is not None:
+        if package != ORGWORKS_PACKAGE or package not in required:
+            raise ValueError('Invalid OrgWorks recovery payload inventory')
+        validate_orgworks_package(backup / package)
+    elif (backup / ORGWORKS_PACKAGE).exists() or ORGWORKS_PACKAGE in required:
+        raise ValueError('OrgWorks recovery payload is not inventoried')
     expected_volumes = {('volumes/' + a, p, s) for p, s, _, a in VOLUME_SPECS if (p, s) in expected_services}
     expected_volumes |= {(r['archive'], r['project'], r['service']) for r in asset_volume_records(manifest)}
     actual_volumes = {(r['archive'], r['project'], r['service']) for r in manifest['volumes']}
@@ -921,17 +958,22 @@ def verify_images(output, backup):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('capture', 'records', 'validate', 'verify-sources', 'finalize-images', 'test-profile'))
+    parser.add_argument('action', choices=('capture', 'records', 'validate', 'verify-sources', 'finalize-images', 'test-profile', 'stage-orgworks'))
     parser.add_argument('backup', type=Path)
     parser.add_argument('--docker-command', default='sudo docker')
     parser.add_argument('--kind', choices=('images', 'volumes', 'binds', 'cold', 'dank', 'rootedpsyche', 'groups', 'container'))
     parser.add_argument('--service')
+    parser.add_argument('--orgworks-package', type=Path)
     parser.add_argument('--test-deployment', type=Path)
     parser.add_argument('--quiesce-mode', choices=('global', 'grouped'), default='global')
     parser.add_argument('--allow-stopped', action='store_true')
     parser.add_argument('--group', choices=SNAPSHOT_GROUPS, help='Filter snapshot plans by dependency group')
     args = parser.parse_args()
-    if args.action == 'test-profile':
+    if args.action == 'stage-orgworks':
+        if args.orgworks_package is None:
+            parser.error('--orgworks-package is required')
+        stage_orgworks_package(args.backup, args.orgworks_package)
+    elif args.action == 'test-profile':
         test_projects(args.backup)
     elif args.action == 'capture':
         capture(args.backup, shlex.split(args.docker_command), args.test_deployment, args.quiesce_mode)
