@@ -1,0 +1,144 @@
+const assert = require('node:assert/strict');
+const { randomBytes } = require('node:crypto');
+const { createReadStream, readFileSync, writeFileSync, existsSync } = require('node:fs');
+const { chromium } = require(process.env.ORGWORKS_PLAYWRIGHT || 'playwright');
+
+const origin = 'https://127.0.0.1:18444';
+const panel = 'https://127.0.0.1:18443';
+const fixture = process.argv[2];
+const users = JSON.parse(readFileSync(fixture + '/users.json'));
+
+const headers = { Origin: origin, 'X-Requested-By': 'Appsmith' };
+
+async function check() {
+    const browser = await chromium.launch();
+    try {
+        const page = await browser.newPage({ ignoreHTTPSErrors: true, extraHTTPHeaders: { 'X-Requested-By': 'Appsmith' } });
+        await page.goto(origin + '/setup');
+        const password = randomBytes(8).toString('hex') + 'aA0!';
+        await page.locator('input[name=firstName]').fill('Synthetic');
+        await page.locator('input[name=lastName]').fill('Operator');
+        await page.locator('input[name=email]').fill('orgworks-operator@example.com');
+        await page.locator('input[name=password]').fill(password);
+        await page.locator('input[name=verifyPassword]').fill(password);
+        await page.locator('input[name=verifyPassword]').blur();
+        await page.getByRole('button', { name: 'Continue' }).click();
+        await page.getByText('Novice', { exact: true }).click();
+        await page.getByText('Work Project', { exact: true }).click();
+        await page.getByRole('button', { name: 'Get started' }).click();
+        await page.waitForURL('**/applications');
+
+        const workspaces = await page.request.get(origin + '/api/v1/workspaces/home', { headers });
+        assert.equal(workspaces.status(), 200, 'Workspace lookup failed');
+        const [workspace] = (await workspaces.json()).data;
+        assert.match(workspace?.id ?? '', /^[0-9a-f]{24}$/);
+        const response = await page.request.post(origin + '/api/v1/applications/import/' + workspace.id, {
+            headers,
+            multipart: { file: createReadStream(fixture + '/bound.json') },
+        });
+        assert.equal(response.status(), 200, 'OrgWorks import failed');
+        const { application } = (await response.json()).data;
+        assert.equal(application.name, 'OrgWorks');
+        assert.equal(application.isPublic, false);
+        const publish = await page.request.post(origin + '/api/v1/applications/publish/' + application.id, { headers });
+        assert.equal(publish.status(), 200, 'OrgWorks publish failed');
+        const pageId = application.pages[0].id;
+        assert.match(pageId, /^[0-9a-f]{24}$/);
+
+        const launch = origin + '/app/orgworks/email-and-authentication-provisioning-' + pageId;
+        const storageState = await page.context().storageState();
+        const frame = 'iframe[title="OrgWorks provisioning"]';
+        const previewPath = panel + '/v1/organizations/dank/preview';
+        const intent = { email: 'browser@dankmushrooms.net', services: ['mailbox'] };
+        await page.goto(launch);
+        await page.frameLocator(frame).getByRole('link', {name: 'Sign in with Authentik'}).waitFor();
+        const anonymous = await page.request.post(previewPath, {data: intent,
+            headers: {'X-Authentik-Username': users.global[0], 'X-OrgWorks-Role': 'admin'}});
+        assert.equal(anonymous.status(), 401);
+
+        async function login(role) {
+            const context = await browser.newContext({ignoreHTTPSErrors: true, storageState});
+            const tab = await context.newPage();
+            const [username, passwd] = users[role];
+            await tab.goto(launch);
+            await tab.frameLocator(frame).getByRole('link', {name: 'Sign in with Authentik'}).click();
+            await tab.locator('input[name=uidField]').fill(username);
+            await tab.getByRole('button', {name:'Log in', exact:true}).click();
+            await tab.getByPlaceholder('Please enter your password').fill(passwd);
+            await tab.getByRole('button', {name:'Continue', exact:true}).click();
+            await tab.getByRole('button', {name:/continue|authorize|allow/i}).first().click();
+            await tab.waitForURL(panel + '/panel/');
+            await tab.goto(launch);
+            const embedded = tab.frameLocator(frame);
+            await embedded.getByRole('button', {name:'Dry run'}).waitFor();
+            const csrf = await embedded.locator('meta[name=csrf]').getAttribute('content');
+            return {tab, context, embedded, csrf};
+        }
+
+        const restricted = await login('restricted');
+        const global = await login('global');
+        const employee = await login('employee');
+        const call = (actor, path, data, originHeader = panel) => actor.tab.request.post(path, {
+            data, headers: {Origin: originHeader, 'X-OrgWorks-CSRF': actor.csrf,
+                'X-Authentik-Username': users.global[0]}
+        });
+        assert.equal((await call(employee, previewPath, intent)).status(), 403);
+        assert.equal((await call(restricted, previewPath, intent, origin)).status(), 403);
+        assert.equal((await call(restricted, previewPath, {...intent, actor: users.global[0]})).status(), 400);
+        const psychePath = panel + '/v1/organizations/psyche/preview';
+        const psycheIntent = {...intent, email: 'browser@rootedpsyche.org'};
+        assert.equal((await call(restricted, psychePath, psycheIntent)).status(), 403);
+        assert.equal((await call(global, psychePath, psycheIntent)).status(), 200);
+
+        async function provision(actor, org, email) {
+            const inside = actor.embedded;
+            await inside.locator('select[name=organization]').selectOption(org);
+            await inside.getByLabel('Individual name').fill('Synthetic Browser Employee');
+            await inside.getByLabel('Organizational email').fill(email);
+            await inside.locator('select[name=profile]').selectOption('onboarding');
+            await inside.getByRole('button', {name:'Dry run'}).click();
+            await inside.getByText('Dry run complete').waitFor();
+            await inside.getByRole('button', {name:'Submit request'}).click();
+            await inside.getByText('Request submitted').waitFor();
+            await inside.getByRole('button', {name:'Approve', exact:true}).click();
+            await inside.getByText('Request approved').waitFor();
+        }
+
+        await provision(restricted, 'dank', intent.email);
+        await provision(global, 'psyche', psycheIntent.email);
+        writeFileSync(fixture + '/approved', '');
+        async function awaitStage(stage) {
+            for (let count = 0; count < 120; count += 1) {
+                if (existsSync(fixture + '/' + stage)) return;
+                await new Promise(resolve => setTimeout(resolve, 1000));
+            }
+            throw new Error('Timed out waiting for ' + stage);
+        }
+        await awaitStage('checkpoint');
+        await restricted.embedded.getByRole('button', {name:'Refresh status'}).click();
+        await restricted.embedded.getByText(/collaboration · google_essentials · awaiting_admin/).waitFor();
+        await restricted.embedded.getByRole('button', {name:'Record Essentials invitation'}).click();
+        await restricted.embedded.getByText(/collaboration · google_essentials · completed/).waitFor();
+        writeFileSync(fixture + '/acknowledged', '');
+        await awaitStage('completed');
+        for (const actor of [restricted, global]) {
+            await actor.embedded.getByRole('button', {name:'Refresh status'}).click();
+            await actor.embedded.getByText(/activation · .* · awaiting_user/).waitFor();
+        }
+        const replay = (await restricted.context.cookies(panel)).find(cookie => cookie.name === '__Host-orgworks-session');
+        assert(replay?.httpOnly && replay.secure);
+        await restricted.embedded.getByRole('button', {name:'End OrgWorks session'}).click();
+        await restricted.embedded.getByRole('link', {name:'Sign in with Authentik'}).waitFor();
+        await restricted.context.addCookies([replay]);
+        assert.equal((await call(restricted, previewPath, intent)).status(), 401);
+        assert.equal((await call(global, psychePath, psycheIntent)).status(), 200);
+        console.log('Appsmith browser-to-worker passed for both organizations with independent Authentik sessions');
+    } finally {
+        await browser.close();
+    }
+}
+
+check().catch(error => {
+    console.error('OrgWorks browser-worker check failed:', error.message.split('\n').filter(line => !line.includes('https://')).slice(0, 5).join('\n'));
+    process.exitCode = 1;
+});

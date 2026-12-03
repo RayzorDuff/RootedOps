@@ -9,8 +9,10 @@ from flask import Flask, g, jsonify, request
 from psycopg.rows import dict_row
 from werkzeug.exceptions import BadRequest
 
+from browser_session import BrowserSession
 
-def create_app(issuer, audience, jwks_url, dsn, *, tls_context=None):
+
+def create_app(issuer, audience, jwks_url, dsn, *, tls_context=None, panel=None):
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 16384
     for url in (issuer, jwks_url):
@@ -18,24 +20,41 @@ def create_app(issuer, audience, jwks_url, dsn, *, tls_context=None):
             raise ValueError("OIDC issuer and JWKS must use HTTPS")
     keys = jwt.PyJWKClient(jwks_url, timeout=5, ssl_context=tls_context)
 
+    def validate_token(token):
+        if not isinstance(token, str) or len(token) > 8192:
+            raise jwt.InvalidTokenError()
+        header = jwt.get_unverified_header(token)
+        if header.get("alg") != "RS256" or not isinstance(header.get("kid"), str):
+            raise jwt.InvalidTokenError()
+        return jwt.decode(
+            token, keys.get_signing_key_from_jwt(token).key,
+            algorithms=["RS256"], audience=audience, issuer=issuer,
+            options={"require": ["iss", "aud", "sub", "exp", "iat"], "strict_aud": True},
+        )
+
+    browser = BrowserSession(issuer, audience, tls_context=tls_context, **panel) if panel else None
+    if browser:
+        app.register_blueprint(browser.routes(validate_token))
+
     @app.before_request
     def authenticate():
+        if request.blueprint == "browser" or request.endpoint == "static":
+            return None
+        if browser and not request.headers.get("Authorization"):
+            if request.host_url.rstrip("/") != browser.origin:
+                return jsonify(error="invalid_origin"), 400
+            item = browser.current()
+            if not item:
+                return jsonify(error="authentication_required"), 401
+            if request.method != "GET" and not browser.csrf(item):
+                return jsonify(error="invalid_csrf"), 403
+            return resolve(item["subject"])
         scheme, _, token = request.headers.get("Authorization", "").partition(" ")
-        if scheme.lower() != "bearer" or not token or len(token) > 8192:
+        if scheme.lower() != "bearer" or not token:
             return jsonify(error="authentication_required"), 401
         try:
-            header = jwt.get_unverified_header(token)
-            if header.get("alg") != "RS256" or not isinstance(header.get("kid"), str):
-                return jsonify(error="invalid_token"), 401
-            claims = jwt.decode(
-                token,
-                keys.get_signing_key_from_jwt(token).key,
-                algorithms=["RS256"],
-                audience=audience,
-                issuer=issuer,
-                options={"require": ["iss", "aud", "sub", "exp", "iat"], "strict_aud": True},
-            )
-        except (jwt.InvalidTokenError, jwt.PyJWKClientError):
+            claims = validate_token(token)
+        except jwt.PyJWTError:
             return jsonify(error="invalid_token"), 401
         # Authentik inserts uid, azp and scope when encoding an access token.
         # A signed ID token from the same client does not authorize API access.
@@ -48,9 +67,12 @@ def create_app(issuer, audience, jwks_url, dsn, *, tls_context=None):
             or "openid" not in scope.split()
         ):
             return jsonify(error="invalid_token"), 401
+        return resolve(claims["sub"])
+
+    def resolve(subject):
         g.db = psycopg.connect(dsn, connect_timeout=5, row_factory=dict_row)
         g.actor = g.db.execute(
-            "SELECT orgworks.resolve_actor(%s, %s) AS actor", (issuer, claims["sub"])
+            "SELECT orgworks.resolve_actor(%s, %s) AS actor", (issuer, subject)
         ).fetchone()["actor"]
         if g.actor is None:
             return jsonify(error="organization_access_denied"), 403
@@ -64,6 +86,12 @@ def create_app(issuer, audience, jwks_url, dsn, *, tls_context=None):
     @app.after_request
     def no_cache(response):
         response.headers["Cache-Control"] = "no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        if browser:
+            response.headers["Content-Security-Policy"] = (
+                f"default-src 'none'; script-src 'self'; connect-src 'self'; "
+                f"style-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors {browser.parent}"
+            )
         return response
 
     def data(required, optional=()):
@@ -96,7 +124,7 @@ def create_app(issuer, audience, jwks_url, dsn, *, tls_context=None):
     def database_error(error):
         if error.sqlstate == "42501":
             return jsonify(error="organization_access_denied"), 403
-        if error.sqlstate in {"23505", "P0001", "23514"}:
+        if error.sqlstate in {"23505", "P0001", "23514", "P0002"}:
             return jsonify(error="request_conflict_or_invalid_intent"), 409
         return jsonify(error="ledger_unavailable"), 503
 
@@ -153,13 +181,43 @@ def create_app(issuer, audience, jwks_url, dsn, *, tls_context=None):
         g.db.commit()
         return "", 204
 
+    @app.post("/v1/organizations/<org>/requests/<uuid:request_id>/credential-actions")
+    def credential_action(org, request_id):
+        body = data(("operation", "idempotency_key"))
+        if not isinstance(body["operation"], str):
+            raise BadRequest
+        if detail(org, request_id) is None:
+            return jsonify(error="request_not_found"), 404
+        row = g.db.execute(
+            "SELECT orgworks.plan_credential(%s, %s, %s, %s, %s) AS id",
+            (g.actor, org, request_id, uuid_value(body["idempotency_key"]), body["operation"]),
+        ).fetchone()
+        g.db.commit()
+        return jsonify(id=str(row["id"])), 202
+
+    @app.post("/v1/organizations/<org>/requests/<uuid:request_id>/offboard")
+    def offboard(org, request_id):
+        if detail(org, request_id) is None:
+            return jsonify(error="request_not_found"), 404
+        g.db.execute("SELECT orgworks.begin_offboarding(%s, %s, %s)", (g.actor, org, request_id))
+        g.db.commit()
+        return "", 202
+
     return app
 
 
 def from_environment():
+    panel = None
+    if os.environ.get("ORGWORKS_PANEL_ORIGIN"):
+        panel = {
+            "origin": os.environ["ORGWORKS_PANEL_ORIGIN"],
+            "parent": os.environ["ORGWORKS_APPSMITH_ORIGIN"],
+            "secret": os.environ["ORGWORKS_OIDC_CLIENT_SECRET"],
+        }
     return create_app(
         os.environ["ORGWORKS_OIDC_ISSUER"],
         os.environ["ORGWORKS_OIDC_AUDIENCE"],
         os.environ["ORGWORKS_OIDC_JWKS_URL"],
         os.environ["ORGWORKS_GATEWAY_DSN"],
+        panel=panel,
     )

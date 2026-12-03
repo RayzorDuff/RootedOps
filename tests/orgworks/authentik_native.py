@@ -1,4 +1,5 @@
 import json
+import os
 import secrets
 import ssl
 import sys
@@ -68,7 +69,7 @@ def membership():
     print("Native Authentik group membership, role reconciliation and organization-scoped removal passed")
 
 
-def prepare_oauth():
+def prepare_oauth(panel=False):
     username = "orgworks-oidc-operator"
     password = secrets.token_urlsafe(24)
     user = api("core/users/", {"username": username, "name": "Native OIDC Operator",
@@ -86,7 +87,7 @@ def prepare_oauth():
     cert = api("crypto/certificatekeypairs/")["results"][0]["pk"]
     client_secret = secrets.token_urlsafe(32)
     client_id = "orgworks-oidc-fixture"
-    callback = "https://127.0.0.1:9443/orgworks-fixture-callback/"
+    callback = "https://127.0.0.1:18443/panel/callback" if panel else "https://127.0.0.1:9443/orgworks-fixture-callback/"
     provider = api("providers/oauth2/", {
         "name": "OrgWorks isolated OAuth",
         "authentication_flow": flows["default-authentication-flow"],
@@ -94,12 +95,29 @@ def prepare_oauth():
         "invalidation_flow": flows["default-provider-invalidation-flow"],
         "client_type":"confidential", "client_id":client_id, "client_secret":client_secret,
         "grant_types":["authorization_code"], "property_mappings":[openid],
-        "signing_key":cert, "issuer_mode":"per_provider", "sub_mode":"hashed_user_id",
+        "signing_key":cert, "issuer_mode":"per_provider", "sub_mode":"user_id" if panel else "hashed_user_id",
         "access_token_validity":"minutes=5", "redirect_uris":[{"matching_mode":"strict","url":callback}],
     })
     api("core/applications/", {"name":"OrgWorks OIDC fixture","slug":"orgworks-oidc","provider":provider["pk"]})
     (fixture/"oidc.json").write_text(json.dumps(dict(username=username,password=password,client_id=client_id,
         client_secret=client_secret,callback=callback,origin=origin)))
+    if panel:
+        users = {"global": (user, username, password)}
+        for role in ("restricted", "employee"):
+            name = f"orgworks-{role}"
+            passwd = secrets.token_urlsafe(24)
+            pk = api("core/users/", {"username": name, "name": name, "type": "internal", "is_active": True})["pk"]
+            api(f"core/users/{pk}/set_password/", {"password": passwd})
+            users[role] = (pk, name, passwd)
+        (fixture / "users.json").write_text(json.dumps({role: values[1:] for role, values in users.items()}))
+        statements = []
+        for index, (role, (pk, _, _)) in enumerate(users.items(), 1):
+            actor = f"10000000-0000-4000-8000-{index:012d}"
+            statements.append(f"INSERT INTO orgworks.person VALUES ('{actor}', 'Synthetic {role}');")
+            statements.append(f"INSERT INTO orgworks.identity VALUES ('{origin}/application/o/orgworks-oidc/', '{int(pk)}', '{actor}');")
+            for org in {"global": ("dank", "psyche"), "restricted": ("dank",), "employee": ()}[role]:
+                statements.append(f"INSERT INTO orgworks.administrator VALUES ('{org}', '{actor}');")
+        (fixture / "actors.sql").write_text("\n".join(statements))
     print("Native Authentik OAuth client configured")
 
 
@@ -148,7 +166,30 @@ def authorize_gateway():
     print("Gateway verified browser-issued Authentik bearer over native JWKS and enforced organization scope")
 
 
+def serve_panel():
+    from werkzeug.serving import WSGIRequestHandler, make_server
+
+    class QuietRequests(WSGIRequestHandler):
+        def log_request(self, code="-", size="-"):
+            pass
+
+    client = json.loads((fixture / "oidc.json").read_text())
+    issuer = origin + "/application/o/orgworks-oidc/"
+    password = (fixture / "gateway-password").read_text()
+    host = (fixture / "db-address").read_text().strip()
+    dsn = f"host={host} dbname=orgworks user=gateway_login password={password}"
+    app = create_app(issuer, client["client_id"], issuer + "jwks/", dsn, tls_context=context,
+                     panel={"secret": client["client_secret"], "origin": "https://127.0.0.1:18443",
+                            "parent": "https://127.0.0.1:18444"})
+    server = make_server("127.0.0.1", 18443, app, ssl_context=(
+        str(fixture / "server.crt"), str(fixture / "server.key")
+    ), threaded=True, request_handler=QuietRequests)
+    (fixture / "gateway.pid").write_text(str(os.getpid()))
+    server.serve_forever()
+
+
 if __name__ == "__main__":
     stages = {"ready": wait_for_bootstrap, "membership": membership, "setup": prepare_oauth,
-              "exchange": exchange_code, "gateway": authorize_gateway}
+              "exchange": exchange_code, "gateway": authorize_gateway,
+              "panel_setup": lambda: prepare_oauth(panel=True), "panel_serve": serve_panel}
     stages[sys.argv[2]]()

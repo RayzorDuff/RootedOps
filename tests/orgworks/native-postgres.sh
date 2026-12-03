@@ -19,6 +19,8 @@ CREATE ROLE orgworks_gateway NOLOGIN;
 CREATE ROLE orgworks_worker NOLOGIN;
 CREATE DATABASE orgworks;
 CREATE DATABASE orgworks_restored;
+CREATE DATABASE orgworks_revoked_restore;
+REVOKE CONNECT ON DATABASE orgworks_revoked_restore FROM PUBLIC;
 SQL
 for migration in integrations/orgworks/migrations/*.sql; do
     "$pg_bin/psql" -X -v ON_ERROR_STOP=1 -q -d orgworks -f "$migration"
@@ -38,4 +40,23 @@ BEGIN
 END
 $$;
 SQL
+"$pg_bin/psql" -X -q -d orgworks_restored -f tests/orgworks/lifecycle.sql
+"$pg_bin/pg_dump" -Fc -d orgworks_restored -f "$temp_dir/orgworks-revoked.dump"
+"$pg_bin/pg_restore" --exit-on-error --no-acl -d orgworks_revoked_restore "$temp_dir/orgworks-revoked.dump"
+"$pg_bin/psql" -X -v ON_ERROR_STOP=1 -q -d orgworks_revoked_restore <<'SQL'
+DO $$
+BEGIN
+    IF (SELECT count(*) FROM orgworks.offboarding WHERE state = 'confirmed') <> 1
+        OR (SELECT count(*) FROM orgworks.entitlement WHERE revoked_at IS NOT NULL) <> 1
+        OR EXISTS (SELECT FROM orgworks.credential_binding)
+        OR EXISTS (SELECT FROM orgworks.claim() c JOIN orgworks.request r ON r.id = c.request_id
+            WHERE r.organization = 'dank')
+        OR has_database_privilege('orgworks_worker', current_database(), 'CONNECT')
+    THEN
+        RAISE EXCEPTION 'Recovered revoked state or suspended execution authority differs';
+    END IF;
+END
+$$;
+SQL
+
 printf '%s\n' 'OrgWorks native PostgreSQL lifecycle and restore passed'

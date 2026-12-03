@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OrgWorks provisioning</title>
+  <link rel="stylesheet" href="/static/panel.css">
+  {% if csrf %}<meta name="csrf" content="{{ csrf }}"><script defer src="/static/panel.js"></script>{% endif %}
+</head>
+<body>
+<main>
+  <h1>Email and authentication provisioning</h1>
+  {% if not csrf %}
+    <p><a href="/panel/login" target="_top">Sign in with Authentik</a></p>
+  {% else %}
+  <button id="logout">End OrgWorks session</button>
+  <form>
+    <label>Organization
+      <select name="organization">
+        <option value="dank">Dank Mushrooms</option>
+        <option value="psyche">Rooted Psyche</option>
+      </select>
+    </label>
+    <label>Individual name <input name="display_name" required maxlength="160"></label>
+    <label>Organizational email <input name="email" required type="email" maxlength="254"></label>
+    <label>Provisioning profile
+      <select name="profile">
+        <option value="mailbox">Mailbox only</option>
+        <option value="onboarding">Mailbox and activation</option>
+      </select>
+    </label>
+    <button type="submit">Dry run</button>
+  </form>
+  <p id="feedback" role="status"></p>
+  <pre id="result"></pre>
+  <button id="submit" disabled>Submit request</button>
+  <button id="approve" disabled>Approve</button>
+  <button id="refresh" disabled>Refresh status</button>
+  <button id="acknowledge" disabled>Record Essentials invitation</button>
+  {% endif %}
+</main>
+</body>
+</html>
