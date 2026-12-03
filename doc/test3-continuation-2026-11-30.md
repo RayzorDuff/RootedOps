@@ -617,3 +617,21 @@ failed MariaDB volume and original preparation failures remain preserved.
 The existing watcher automatically started the separate application
 probe, guest PID 133952. B shutdown, the original-input checksum receipt,
 and the small native trial remain gated.
+
+### Candidate B accepted and original rehearsal released
+
+At 06:03 UTC B's final watcher receipt `finish-b-after-mariadb-command-result.json`
+recorded exit 0 and `candidate_c_and_b_complete`. The B application receipt
+verified the ERP site-file tree, test signing certificate, MailFlow encrypted
+credentials, Authentik health and the isolated synthetic administrator,
+both WordPress login pages, live ERP application DB access, and offline
+isolation. The original B input passed strict checksums. B shut down
+gracefully with exit 0, no OOM, and its disk remains preserved.
+The A/B/C independent recovery gate is complete.
+
+The gated native package has entered exercise using clean integration
+`a4fc86e2fb3a984be13c38c62865f2b65699d831`. Both C disks and B's original
+and failed receipts are retained. The package uses two separately identified
+small synthetic guests. Its logs and run identity remain under
+`/home/rootedops/test3-orchestration-dec03`. Do not start a second trial or
+reboot while any fixture controller or worker remains active.

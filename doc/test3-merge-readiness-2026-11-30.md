@@ -386,3 +386,21 @@ B independent data acceptance passed with exit 0 at 05:46 UTC, including
 1,008 MariaDB tables totaling 64,986 rows. The representative application
 probe is now active. The backup recoverability evidence is distinct from
 full commerce, identity-provider and board revocation certification.
+
+### December 3 original recovery release
+
+Independent A, C and B recovery acceptance is complete. B's eight
+representative application assertions, final original checksum check and
+graceful shutdown passed by 06:03 UTC. The separately initialized MariaDB
+volumes required the pinned temporary startup allowance and authenticated
+readiness. The previous failed volumes and source evidence are preserved.
+The manifest-exact view was required for B's unlisted .DS_Store, using the
+original checksum manifest and unchanged strict validator.
+
+The B result closes the independent recovery gate for PR171 and PR168
+review. The published supervised rollout, monitoring and global-mode rollback
+checklist remains applicable. Do not change production scheduling as part
+of review. PR172 and PR167 remain reviewable for their scoped proofs.
+PR169 still has a controlled host reboot and post-reboot routing gate.
+The independent PR176 small trial is active and is not a prerequisite
+for PR171 review or eventual separately authorized adoption.
