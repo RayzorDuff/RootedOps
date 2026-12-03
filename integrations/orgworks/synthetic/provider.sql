@@ -1,0 +1,47 @@
+-- Test fixture only. Install into a disposable ledger on an internal network.
+BEGIN;
+CREATE SCHEMA orgworks_synthetic;
+REVOKE ALL ON SCHEMA orgworks_synthetic FROM PUBLIC;
+
+CREATE TABLE orgworks_synthetic.mailbox (
+    organization text NOT NULL,
+    email text NOT NULL,
+    operation uuid NOT NULL UNIQUE,
+    reference uuid NOT NULL DEFAULT gen_random_uuid(),
+    PRIMARY KEY (organization, email)
+);
+
+CREATE FUNCTION orgworks_synthetic.apply_mailbox(request_key uuid, lease_key uuid)
+RETURNS TABLE (outcome orgworks.step_state, reference uuid)
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, orgworks, orgworks_synthetic AS $$
+DECLARE
+    intent record;
+    existing orgworks_synthetic.mailbox%ROWTYPE;
+BEGIN
+    SELECT r.organization, r.email INTO STRICT intent
+    FROM orgworks.request r JOIN orgworks.step s ON s.request_id = r.id
+    WHERE r.id = request_key AND r.approved_at IS NOT NULL
+      AND s.name = 'mailbox' AND s.provider IN ('purelymail', 'google_workspace')
+      AND s.state = 'running' AND s.lease = lease_key AND s.lease_until > clock_timestamp()
+    FOR UPDATE OF s;
+
+    INSERT INTO orgworks_synthetic.mailbox AS m (organization, email, operation)
+    VALUES (intent.organization, intent.email, request_key)
+    ON CONFLICT (organization, email) DO NOTHING;
+
+    SELECT * INTO STRICT existing FROM orgworks_synthetic.mailbox m
+    WHERE m.organization = intent.organization AND m.email = intent.email;
+    IF existing.operation = request_key THEN
+        RETURN QUERY SELECT 'completed'::orgworks.step_state, existing.reference;
+    ELSE
+        RETURN QUERY SELECT 'intervention'::orgworks.step_state, NULL::uuid;
+    END IF;
+END
+$$;
+
+REVOKE EXECUTE ON FUNCTION orgworks_synthetic.apply_mailbox(uuid, uuid) FROM PUBLIC;
+CREATE ROLE orgworks_synthetic_worker NOLOGIN;
+GRANT USAGE ON SCHEMA orgworks_synthetic TO orgworks_synthetic_worker;
+GRANT EXECUTE ON FUNCTION orgworks_synthetic.apply_mailbox(uuid, uuid) TO orgworks_synthetic_worker;
+COMMIT;

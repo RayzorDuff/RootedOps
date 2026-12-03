@@ -27,3 +27,15 @@ jobs:
           python3 -m json.tool integrations/orgworks/appsmith/OrgWorks.json >/dev/null
           node --check tests/orgworks/native-appsmith.cjs
           sh -n tests/orgworks/native-appsmith.sh
+      - name: Authentik membership adapter regression
+        run: PYTHONPATH=integrations/orgworks/providers python3 -m unittest discover -s tests/orgworks -p 'test_*.py'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Gateway and ledger-connected worker
+        env:
+          ORGWORKS_N8N_IMAGE: n8nio/n8n@sha256:ad20607cdd24bac004ec44804b6b8ded9a2fbf92ed46c4496bf007762c883af2
+        run: |
+          python -m pip install -r integrations/orgworks/gateway/requirements.txt
+          docker pull "$ORGWORKS_N8N_IMAGE"
+          ORGWORKS_PYTHON="$(command -v python)" tests/orgworks/native-gateway-worker.sh

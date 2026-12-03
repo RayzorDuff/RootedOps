@@ -1,0 +1,124 @@
+{
+  "id": "OrgWorksLedger02",
+  "name": "orgworks-ledger-synthetic-worker",
+  "active": false,
+  "nodes": [
+    {
+      "id": "run-worker",
+      "name": "Run worker",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "claim-approved-step",
+      "name": "Claim approved step",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT request_id, name, lease FROM orgworks.claim() WHERE state = 'running'",
+        "options": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "OrgWorksFixture1",
+          "name": "OrgWorks synthetic ledger"
+        }
+      }
+    },
+    {
+      "id": "reconcile-and-apply-synthetic-step",
+      "name": "Reconcile and apply synthetic step",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "OrgWorksLedger01",
+          "mode": "id"
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
+    },
+    {
+      "id": "record-sanitized-receipt",
+      "name": "Record sanitized receipt",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT orgworks.finish($1::uuid, 'mailbox', $2::uuid, $3::orgworks.step_state, NULLIF($4, '')::uuid) AS recorded",
+        "options": {
+          "queryReplacement": "={{ [$json.request_id, $json.lease, $json.outcome, $json.reference || \"\"] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "OrgWorksFixture1",
+          "name": "OrgWorks synthetic ledger"
+        }
+      }
+    }
+  ],
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false
+  },
+  "connections": {
+    "Run worker": {
+      "main": [
+        [
+          {
+            "node": "Claim approved step",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim approved step": {
+      "main": [
+        [
+          {
+            "node": "Reconcile and apply synthetic step",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reconcile and apply synthetic step": {
+      "main": [
+        [
+          {
+            "node": "Record sanitized receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

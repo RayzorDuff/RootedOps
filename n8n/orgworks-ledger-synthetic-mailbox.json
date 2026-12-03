@@ -1,0 +1,63 @@
+{
+  "id": "OrgWorksLedger01",
+  "name": "orgworks-ledger-synthetic-mailbox",
+  "active": false,
+  "nodes": [
+    {
+      "id": "receive-lease",
+      "name": "Receive lease",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "id": "reconcile-synthetic-mailbox",
+      "name": "Reconcile synthetic mailbox",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT $1::uuid AS request_id, $2::uuid AS lease, result.* FROM orgworks_synthetic.apply_mailbox($1::uuid, $2::uuid) result",
+        "options": {
+          "queryReplacement": "={{ [$json.request_id, $json.lease] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "OrgWorksFixture1",
+          "name": "OrgWorks synthetic ledger"
+        }
+      }
+    }
+  ],
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "none",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false
+  },
+  "connections": {
+    "Receive lease": {
+      "main": [
+        [
+          {
+            "node": "Reconcile synthetic mailbox",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}
