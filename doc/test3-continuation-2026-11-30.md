@@ -598,3 +598,10 @@ The small trial now waits under
 `native-package-b-command-*.json` names. Its separate observer samples
 fixture-only resource usage and overlap when exercise starts. Neither fixture
 guest has been created. Reboot remains pending after both workloads.
+
+At 05:15 UTC B passed authenticated initialization on all three separate
+MariaDB volumes and completed the reviewed WordPress, ERP and bind restore
+tail without repeating PostgreSQL imports. The independent data audit
+is active on guest PID 85719. Its application watcher and the package
+release unit remain gated on the separate acceptance receipts. No fixture
+guest has been created, and no reboot is scheduled.
