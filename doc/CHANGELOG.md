@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.5.39] - 2026-11-28
+
+- Add an optional loopback-only relay for marked test services on internal Docker networks, resolving current container identities per connection and rejecting public/shared live networks.
+- Probe all private HTTP upstreams before vhost publication, with explicit loopback relay overrides. Add stream, half-close, recreation-resolution and rejection tests plus a test-only systemd example.
+- Native recreation/reboot acceptance remains separate. Phase patch only; no tag or production deployment.
+
 ## [1.5.38] - 2026-11-28
 
 - Add guarded, recoverable regeneration of uninitialized test configuration and operator-owned pinned Rallly bootstrap checkout.

@@ -410,10 +410,42 @@ def status(output):
     print(json.dumps(result,indent=2))
 
 
-def publish(output,expected,email,confirmed):
+def rendered_vhosts(hosts,private_upstreams=None):
+    import http.client
+    overrides=private_upstreams or {}
+    if set(overrides)-set(hosts):raise ValueError('Unknown private upstream service')
+    rendered={}
+    for name in hosts:
+        source=ROOT/'nginx'/(name+'.conf')
+        content=source.read_text().replace('http://localhost:','http://127.0.0.1:')
+        for key,default_host in DEFAULT_HOSTS.items():content=content.replace(default_host,hosts.get(key,default_host))
+        addresses=set(re.findall(r'proxy_pass\s+http://(127\.0\.0\.1:[0-9]+)',content))
+        if not addresses:raise ValueError('Missing private upstream for '+name)
+        if name in overrides:
+            address=overrides[name]
+            if not isinstance(address,str) or not re.fullmatch(r'127\.0\.0\.1:[0-9]+',address) or not 1<=int(address.split(':')[1])<=65535:
+                raise ValueError('Private upstream override must be a loopback address/port')
+            if len(addresses)!=1:raise ValueError('Ambiguous private upstream replacement')
+            content=content.replace(next(iter(addresses)),address);addresses={address}
+        for address in addresses:
+            connection=http.client.HTTPConnection('127.0.0.1',int(address.split(':')[1]),timeout=5)
+            try:
+                connection.request('HEAD','/',headers={'Host':hosts[name]})
+                response=connection.getresponse()
+                if not 200<=response.status<500:raise ValueError('Upstream is not ready')
+            except (OSError,http.client.HTTPException,ValueError):
+                raise ValueError('Private HTTP upstream preflight failed for '+name) from None
+            finally:connection.close()
+        rendered[source.name]=content
+    return rendered
+
+
+def publish(output,expected,email,confirmed,private_upstreams=None):
     if not confirmed:raise ValueError('Configure initial accounts through SSH tunnels before publishing')
     hosts=deployment_hosts(output)
     if not dns(expected,[],live=True,hosts=hosts):raise ValueError('All live A/AAAA records must match the new test host before TLS')
+    # Probe every actual HTTP path before writing any vhost or requesting TLS.
+    rendered=rendered_vhosts(hosts,private_upstreams)
     for name in hosts:
         source=ROOT/'nginx'/(name+'.conf')
         if name=='dank-wordpress':source=ROOT/'nginx/dank-wordpress.conf'
@@ -426,10 +458,7 @@ def publish(output,expected,email,confirmed):
     for name in hosts:
         source=ROOT/'nginx'/(name+'.conf')
         destination=Path('/etc/nginx/sites-available')/source.name
-        rendered=source.read_text()
-        for key,default_host in DEFAULT_HOSTS.items():
-            rendered=rendered.replace(default_host,hosts[key])
-        destination.write_text(rendered)
+        destination.write_text(rendered[source.name])
         (Path('/etc/nginx/sites-enabled')/source.name).symlink_to(destination)
     subprocess.run(['nginx','-t'],check=True)
     subprocess.run(['systemctl','reload','nginx'],check=True)
@@ -445,11 +474,12 @@ if __name__=='__main__':
         q=s.add_parser(action);q.add_argument('output',type=Path)
     q=s.add_parser('dns');q.add_argument('--deployment',type=Path,default=ROOT/'.test-deployment');q.add_argument('--expected-ip',required=True);q.add_argument('exports',nargs='*',type=Path);q.add_argument('--live',action='store_true')
     q=s.add_parser('publish');q.add_argument('output',type=Path);q.add_argument('--expected-ip',required=True);q.add_argument('--email',required=True);q.add_argument('--accounts-configured',action='store_true')
+    q.add_argument('--private-upstreams',type=Path,help='Optional JSON service-to-loopback relay addresses; every HTTP upstream is probed before publication')
     s.choices['prepare'].add_argument('--hostname-suffix',default='-test')
     s.choices['regenerate'].add_argument('--hostname-suffix',required=True)
     a=p.parse_args()
     if a.action=='dns':raise SystemExit(0 if dns(a.expected_ip,a.exports,a.live,hosts=deployment_hosts(a.deployment.resolve())) else 1)
-    if a.action=='publish':publish(a.output.resolve(),a.expected_ip,a.email,a.accounts_configured)
+    if a.action=='publish':publish(a.output.resolve(),a.expected_ip,a.email,a.accounts_configured,json.loads(a.private_upstreams.read_text()) if a.private_upstreams else None)
     elif a.action=='prepare':prepare(a.output.resolve(),hostname_suffix=a.hostname_suffix)
     elif a.action=='regenerate':regenerate(a.output.absolute(),hostname_suffix=a.hostname_suffix)
     else:globals()[a.action](a.output.resolve())
