@@ -15,3 +15,10 @@ Validation: existing recovery-bundle suite (45 tests), five generated-source gua
 producer tests, shell syntax and release checks. Native capture, downtime comparison
 and independent restoration are separate acceptance gates. Production keeps its
 existing global default; grouped mode remains opt-in pending acceptance.
+
+December 3 integration: merge current main 8cef6136b42ec39c09fdd971709f66c2c62b4401
+without changing the accepted grouped producer/image implementation. Retain all
+ERP recovery, test-site retention, cron/routing fixes and release entries from
+#168/#172/#169. The CLI supports both offline image preparation and guarded ERP
+site retention; regression coverage verifies both dispatch paths. Default global
+mode and separate production activation approval remain unchanged.

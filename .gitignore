@@ -13,3 +13,7 @@ __pycache__/
 /integrations/commerce/validation/node_modules/
 
 /.test-deployment/
+
+# Private configuration regeneration journals and preserved attempts
+.test-deployment-*/
+.test-deployment-regeneration.*

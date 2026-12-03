@@ -635,6 +635,27 @@ class CompletenessTests(unittest.TestCase):
                     bundle.prepare_images(output,backup,offline_cache=True)
                 run.assert_not_called()
 
+    def test_merged_cli_preserves_offline_cache_and_erp_site_retention(self):
+        # Execute the real CLI dispatch with stubbed backends, without Docker,
+        # archives or the constructor's prerequisite filesystem reads.
+        import ast
+        import argparse
+        import contextlib
+        from unittest.mock import Mock
+        tree=ast.parse((ROOT/'scripts/full_restore.py').read_text())
+        main=next(n for n in tree.body if isinstance(n,ast.If) and isinstance(n.test,ast.Compare)
+                  and isinstance(n.test.left,ast.Name) and n.test.left.id=='__name__')
+        code=compile(ast.fix_missing_locations(ast.Module(body=[main],type_ignores=[])),'full_restore.py','exec')
+        for options,retain in ((['--prepare-images','--offline-image-cache'],False),
+                               (['--check-only','--retain-erp-test-site','--source-site','fixture.invalid'],True)):
+            constructor=Mock();prepare=Mock()
+            with patch.object(sys,'argv',['full_restore.py','/fixture-target','/fixture-source',*options]),contextlib.redirect_stdout(io.StringIO()):
+                exec(code,{'__name__':'__main__','argparse':argparse,'Path':Path,'Recovery':constructor,
+                           'COMMERCE_COMPONENTS':[],'prepare_images':prepare})
+            self.assertIs(constructor.call_args.args[-1],retain)
+            if retain:constructor.return_value.preflight.assert_called_once_with('fixture.invalid');prepare.assert_not_called()
+            else:prepare.assert_called_once_with(Path('/fixture-target'),Path('/fixture-source'),offline_cache=True)
+
     def test_offline_flag_is_rejected_for_other_restore_actions(self):
         result=subprocess.run([sys.executable,str(ROOT/'scripts/full_restore.py'),'/missing-test','/missing-backup',
                                '--offline-image-cache','--check-only'],capture_output=True,text=True)
