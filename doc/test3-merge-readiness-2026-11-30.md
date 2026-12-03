@@ -465,3 +465,14 @@ fixtures. Historical runtime parity needs the private override or effective
 pre-change reference. Broader native application production receipts remain
 subject to each producer's private source, credential and deployed-version
 requirements.
+
+PR176 exact head `4cb6d11bb03f877aefbc18cd0daa50a858e4d454` passed
+orchestration CI 47049873259 and Fresh host recovery CI 47049873269.
+The identical tested PR tree ran in integration
+`d40c9ede700cb3eaeb22be9b865e81b00206459c` and passed the complete two-guest
+native synthetic SQLite trial, 92 focused tests and release validation.
+Both actual QEMU exits were 0 without OOM, with verified sequential
+execution, duplicate rejection, worker survival, receipt reconciliation
+and a safe phase boundary. The terminal evidence is posted in #175 and
+#176. Scope is synthetic orchestration. The nine full native application
+scopes retain their documented prerequisites.

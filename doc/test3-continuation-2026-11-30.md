@@ -705,3 +705,14 @@ released host reservation and a new private baseline. It then schedules one
 normal reboot and an exact post-boot verifier for the four loopback services,
 the previous running container set, and preserved stopped guests. Check the
 trial, reboot guard and post-boot receipts before reporting completion.
+
+The native package completed with exit 0 at 06:51:59 UTC in 1640.6 seconds.
+Both SQLite guests passed 26 total phases, one restore each, two readiness
+attempts each, one graceful shutdown each and no OOM. Duplicate exit 2,
+worker survival after controller interruption, receipt reconciliation and
+phase-boundary stop each have private packaged evidence. Docker recorded
+the first exit at 06:40:20.036739765 UTC and the second start at
+06:40:20.417641412 UTC. Sampled maximum concurrency was one. Peak
+samples were 754,869,862 and 753,716,429 bytes, with 203.81% and 206.82%
+CPU, respectively. B/C input and prior guest evidence remain preserved.
+The post-reboot verifier is separate from this terminal package result.
