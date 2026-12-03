@@ -8,7 +8,7 @@ RootedOps accumulated useful engineering detail alongside dated deployment check
 
 ## Decision
 
-Use a small human-facing entry surface: README, Getting started, INSTALL, root CHANGELOG and the task/reference/development pages indexed by `docs/README.md`. Maintain technical invariants separately under specifications. Preserve complete earlier source documents with original hashes/revision identities and mark their directory non-authoritative. Keep compatibility references at old paths when they protect links or operational consumers.
+Use a small human-facing entry surface: README, Getting started, INSTALL, root CHANGELOG and the task/reference/development pages indexed by `docs/README.md`. Maintain technical invariants separately under specifications. Preserve complete earlier source documents with original hashes/revision identities and mark their directory non-authoritative. Use a consolidated old-to-new archive lookup; update operational consumers atomically before removing retired paths. Preserve original tagged paths for immutable historical references. Keep LINODE_SETUP.md solely for the existing backup payload contract.
 
 Keep runtime examples/manifests/fixtures beside code. Preserve published releases, archive identities and rollback metadata. Human release notes become the GitHub announcement; detailed closeout remains engineering context. No website, vector index or new documentation framework is needed.
 

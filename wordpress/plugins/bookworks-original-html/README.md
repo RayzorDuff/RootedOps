@@ -1,5 +1,5 @@
-# BookWorks original HTML renderer (prototype)
+# BookWorks original HTML plugin
 
-This is a compatibility reference. Current instructions are in [the maintained guide](../../../docs/operations/websites-and-publication.md).
+The adjacent PHP plugin serves approved BookWorks HTML through WordPress. Review its shortcode, content handling and asset behavior when changing publication integration; approved content remains owned by BookWorks.
 
-[Original source record](../../../docs/engineering/archive/source/wordpress/plugins/bookworks-original-html/README.md) is preserved as historical engineering context; its deployment commands and status are not current operating instructions.
+Use [the maintained guide](../../../docs/operations/websites-and-publication.md) for installation and operating context. Original implementation explanations remain in the indexed engineering archive.

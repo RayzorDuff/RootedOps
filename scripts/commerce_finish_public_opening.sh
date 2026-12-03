@@ -44,7 +44,7 @@ def check(row):
         if end!=200:return path+': canonical destination returned '+str(end)
     elif status!=404:return path+': retired/unresolved path must remain 404, got '+str(status)
     return None
-rows=list(csv.DictReader((Path(sys.argv[1])/'doc/fixtures/dank-ecwid-staging-redirects.csv').open()))
+rows=list(csv.DictReader((Path(sys.argv[1])/'tests/fixtures/commerce/dank-ecwid-staging-redirects.csv').open()))
 if len(rows)!=42:raise SystemExit('STOP: unexpected redirect cohort.')
 with ThreadPoolExecutor(max_workers=5) as pool:
     failures=[value for value in pool.map(check,rows) if value]

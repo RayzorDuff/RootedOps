@@ -1,6 +1,0 @@
-{
-  "status": "historical-context-moved",
-  "current_reference": "../docs/engineering/specifications/erpnext.md",
-  "original_source": "../docs/engineering/archive/source/erpnext/CHATGPT_HANDOFF.json",
-  "instructions": "Use current source and AGENTS.md; archived deployment state is not current operating instruction."
-}

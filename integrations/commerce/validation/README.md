@@ -1,5 +1,5 @@
 # Supplemental offline database validation
 
-This is a compatibility reference. Current instructions are in [the maintained guide](../../../docs/DEVELOPMENT.md#focused-validation).
+This directory contains the pinned PGlite validation harness and SQL fixtures. Use its package scripts for isolated contract checks; it does not establish native PostgreSQL, Frappe or production acceptance.
 
-[Original source record](../../../docs/engineering/archive/source/integrations/commerce/validation/README.md) is preserved as historical engineering context; its deployment commands and status are not current operating instructions.
+Use [the maintained guide](../../../docs/DEVELOPMENT.md#focused-validation) for installation and operating context. Original implementation explanations remain in the indexed engineering archive.

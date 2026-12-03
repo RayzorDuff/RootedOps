@@ -12,7 +12,7 @@ RootedOps owns shared infrastructure, deployment/recovery tooling, ERPNext exten
 - Commerce contracts: `integrations/commerce/README.md` and the relevant implementation; database lineage remains application-owned.
 - Backup/recovery user procedure: `docs/operations/backup-and-recovery.md`. Implementation: `backup/`, `scripts/host_recovery.py`, `scripts/recovery_bundle.py`, `scripts/full_restore.py`, `scripts/recovery_acceptance.py` and orchestration helpers.
 - Release rules: `docs/DEVELOPMENT.md#release-maintenance`; root `CHANGELOG.md` is canonical.
-- Detailed context: `docs/engineering/context/documentation-review.md`, the source archive index and recorded inventories. Legacy handoff paths are compatibility references, not competing instructions.
+- Detailed context: `docs/engineering/context/documentation-review.md`, the source archive index and recorded inventories. Retired paths are resolved through the consolidated archive lookup, not compatibility files.
 
 Architecture: `docs/ARCHITECTURE.md`. Maintained contracts: `docs/SPEC.md`. Durable decisions: `docs/engineering/decisions/`. Current task instructions take priority over archived rollout/status text.
 
@@ -54,3 +54,7 @@ Update an existing authoritative guide when behavior changes. User-facing guides
 New current procedures use topic names, not issue/date names. Index decisions and scoped acceptance separately. Archive superseded instructions with original identities/hashes and clear non-authoritative status; inspect all dynamic/operational consumers before relocation. Keep human release notes concise and use them as the GitHub announcement; detailed closeout stays in engineering context.
 
 Do not incorporate concurrent OrgWorks, MailFlow or commerce work without explicit scope. Other repositories retain their own review/release decisions. A documentation change does not authorize a version bump, final tag or production action.
+
+Maintain `docs/` as the only primary documentation directory. Update authoritative guides instead of competing standalone documents. Do not create permanent CHATGPT_HANDOFF or equivalent development-session files; AI instructions belong in AGENTS.md with maintained specifications and engineering context. Keep the repository root and application directories focused on current software and legitimate code-adjacent references.
+
+Keep temporary release preparation packets separate from published version notes. Archive completed packets with original paths, revisions and hashes. Use the consolidated historical lookup instead of obsolete-document placeholders. Preserve machine-readable contracts at deliberate documented locations, updating all actual consumers atomically; inspect cross-repository references and qualify immutable historical links with their original revisions. `LINODE_SETUP.md` is the sole retired-path exception: backup captures it as `linode-setup-md.tgz`, so preserve that identity and format.

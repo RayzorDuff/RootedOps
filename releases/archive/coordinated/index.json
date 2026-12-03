@@ -1,0 +1,78 @@
+{
+  "source_revision": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+  "published_receipt": {
+    "url": "https://github.com/RayzorDuff/RootedOps/releases/download/v1.6.0/2026.12-release-receipt.json",
+    "sha256": "0647da93f60320e969af22a61319bbd8514f84b0e480b16e3aba2a92bfc17e57",
+    "manifest_sha256": "525a4b834b11d968a64047939d1a00d8d10d79e580f963752049224912e2f0b3",
+    "components": {
+      "RootedOps": {
+        "version": "1.6.0",
+        "tag": "v1.6.0",
+        "release_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+        "accepted_base": "d917417c4cc2c79a88a79efe2ce55e62cfa12e93"
+      },
+      "MushroomProcess": {
+        "version": "1.3.0",
+        "tag": "v1.3.0",
+        "release_commit": "54c3a89f48515cce1d83aad26fa9be60fb528783",
+        "accepted_base": "3971fd4fb98ff0b77425de46dbcf7a70bc6e4f93"
+      },
+      "SignatureGate": {
+        "version": "1.3.0",
+        "tag": "v1.3.0",
+        "release_commit": "f4bddc5c5407aeffabe65642563d4dbb70e7bf96",
+        "accepted_base": "715284604da5caab0045903a1be46b722623d58b"
+      },
+      "SignatureGate-Appsmith": {
+        "version": "1.3.0",
+        "tag": "v1.3.0",
+        "release_commit": "cf27467b10e0b6dcf25dbba8f788b8007cc00000",
+        "accepted_base": "a4550b04b955b74a993334a8ccd0456d59a3be1f"
+      }
+    }
+  },
+  "records": [
+    {
+      "original_path": "releases/2026.12/CI_RESULTS.json",
+      "archived_path": "releases/archive/coordinated/2026.12/CI_RESULTS.json",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "sha256": "ab0c1f3f3837a051aa1dfc4e7261269a82e73705ee7f48b600a4b48979c9c947",
+      "bytes": 1467
+    },
+    {
+      "original_path": "releases/2026.12/GROUPED_BACKUP_ADOPTION.md",
+      "archived_path": "releases/archive/coordinated/2026.12/GROUPED_BACKUP_ADOPTION.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "sha256": "633045354a2d682a47efd001082bed491cc103bd5d80d789465b7058024976e7",
+      "bytes": 5794
+    },
+    {
+      "original_path": "releases/2026.12/ISSUE_AUDIT.md",
+      "archived_path": "releases/archive/coordinated/2026.12/ISSUE_AUDIT.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "sha256": "b0751371aa93d251ea365598903b152c4381f438e06d98343c5b558b94155778",
+      "bytes": 22447
+    },
+    {
+      "original_path": "releases/2026.12/PUBLICATION.md",
+      "archived_path": "releases/archive/coordinated/2026.12/PUBLICATION.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "sha256": "29fd0d78ff92d215177f13ca7714cd11e621449b7220f8f183a7f19d8db2dd08",
+      "bytes": 3496
+    },
+    {
+      "original_path": "releases/2026.12/REVIEW.md",
+      "archived_path": "releases/archive/coordinated/2026.12/REVIEW.md",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "sha256": "534fe5cfbe78c96662088b82d75d437eb381a4a62334e79c2f7361ae748895b8",
+      "bytes": 6551
+    },
+    {
+      "original_path": "releases/2026.12/manifest.json",
+      "archived_path": "releases/archive/coordinated/2026.12/manifest.json",
+      "source_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "sha256": "525a4b834b11d968a64047939d1a00d8d10d79e580f963752049224912e2f0b3",
+      "bytes": 29474
+    }
+  ]
+}

@@ -140,7 +140,7 @@ current=subprocess.check_output(['sudo','nginx','-T'],text=True,stderr=subproces
 for declaration in re.findall(r'\bserver_name\s+([^;]+);',current):
     if set(declaration.split()) & {'danks.store','www.danks.store'}:
         raise SystemExit('STOP: existing danks.store vhost requires review; stock timer remains active.')
-rows=list(csv.DictReader((root/'doc/fixtures/dank-ecwid-staging-redirects.csv').open()))
+rows=list(csv.DictReader((root/'tests/fixtures/commerce/dank-ecwid-staging-redirects.csv').open()))
 if len(rows)!=42 or len({r['path'] for r in rows})!=42:
     raise SystemExit('STOP: unexpected legacy redirect manifest.')
 lines=['# Dank cutover: canonical storefront is dankmushrooms.net', 'server {',

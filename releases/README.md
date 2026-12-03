@@ -7,7 +7,7 @@
 | [1.4.x archive](archive/1.4.x/README.md) | Nine incremental records, v1.4.1–v1.4.9, with exact bytes, original paths, hashes and source identities. |
 | [1.5.x archive](archive/1.5.x/README.md) | Thirty-five incremental records with their existing preservation index. |
 | [v1.5.45](v1.5.45/RELEASE_NOTES.md) | Retained immediate pre-1.6.0 rollback metadata. |
-| [2026.12](2026.12/manifest.json) | Original coordinated component/compatibility/acceptance record; preparation-stage prose is historical. The published release asset contains final tagged identities. |
+| [2026.12 archive](archive/coordinated/README.md) | Original coordinated component/compatibility/acceptance record; preparation-stage prose is historical. The published release asset contains final tagged identities. |
 
 There are **44** archived development-release directories. Published tags, their original file paths and release assets remain unchanged. Archive indexes map current source paths to their original revision; an archived directory is not a new release or an instruction to reinstall it.
 

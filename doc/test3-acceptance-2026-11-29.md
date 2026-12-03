@@ -1,5 +1,0 @@
-# Test3 continuation acceptance record — November 29, 2026
-
-This is a compatibility reference. Current instructions are in [the maintained guide](../docs/operations/backup-and-recovery.md).
-
-[Original source record](../docs/engineering/archive/source/doc/test3-acceptance-2026-11-29.md) is preserved as historical engineering context; its deployment commands and status are not current operating instructions.

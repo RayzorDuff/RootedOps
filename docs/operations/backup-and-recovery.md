@@ -53,6 +53,12 @@ Only timers active before backup are restarted. Timers remain fenced through rem
 
 This safeguard covers those two reviewed timer/service pairs. It does not block manual sync commands, other schedulers or external providers. Keep those writers out of the maintenance window. Before enabling fencing on another installation, verify unit names, oneshot behavior and the backup owner's sudo access.
 
+### Scheduler and configuration review
+
+Inspect the existing scheduler as its backup owner: `crontab -l` and `sudo systemctl list-timers --all`. Confirm the actual user, working directory, command, logging, time/timezone and environment overrides. Never infer the active schedule from a historical packet. Use `sudo systemctl cat dank-customer-sync.timer dank-customer-sync.service dank-woo-stock.timer dank-woo-stock.service` privately to check oneshot behavior, restart policy and noninteractive privileges; unit configuration can contain secrets.
+
+When changing mode, preserve a private permission-restricted copy of `.env` and reconcile duplicate assignments before editing `BACKUP_QUIESCE_MODE` and `BACKUP_FENCE_COMMERCE_TIMERS`. Reconcile any scheduler override separately while retaining its timing and owner. Do not add another schedule. With fencing enabled, inspect timer ActiveState/NextElapseUSecRealtime and service ActiveState/Result/Type before and after scheduled runs. Confirm writer drain precedes the operations snapshot, previously inactive timers stay inactive and the next ordinary executions succeed. No additional release gate or repeated full restore is implied by this routine monitoring.
+
 ## Run and monitor
 
 Run manual backups as the same configured account used by the scheduler, from the existing operational checkout, in a planned service window. This command captures a real backup and briefly interrupts relevant services:

@@ -1,5 +1,5 @@
-# RootedOps Payroll
+# RootedOps Payroll extension
 
-This is a compatibility reference. Current instructions are in [the maintained guide](../../../docs/operations/accounting-and-payroll.md).
+The Frappe package in `rootedops_payroll/` owns payroll payment attempts, NACHA exports, tax-payment helpers and bank/Plaid integration. Preserve submitted accounting records and stable idempotency keys when changing these modules.
 
-[Original source record](../../../docs/engineering/archive/source/erpnext/apps/rootedops_payroll/README.md) is preserved as historical engineering context; its deployment commands and status are not current operating instructions.
+Use [the maintained guide](../../../docs/engineering/specifications/erpnext.md) for installation and operating context. Original implementation explanations remain in the indexed engineering archive.
