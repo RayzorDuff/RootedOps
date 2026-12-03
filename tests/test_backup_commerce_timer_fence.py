@@ -1,0 +1,64 @@
+"""Exercise writer drain and cleanup with a fake systemd boundary; no host calls."""
+import pathlib
+import subprocess
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+class CommerceTimerFenceTests(unittest.TestCase):
+    def run_fence(self, setup, body):
+        script = f'''set -Eeuo pipefail
+source '{ROOT}/backup/commerce-timer-fence.sh'
+BACKUP_FENCE_COMMERCE_TIMERS=true
+{setup}
+commerce_systemctl() {{
+  local operation=$1 unit=$2 property=${{3:-}}
+  case "$operation:$unit:$property" in
+    show:*.timer:--property=LoadState) echo loaded ;;
+    show:dank-customer-sync.timer:--property=ActiveState) echo active ;;
+    show:dank-woo-stock.timer:--property=ActiveState) echo "${{stock_state:-inactive}}" ;;
+    show:*.service:--property=ActiveState) echo "${{writer_state:-inactive}}" ;;
+    show:*.service:--property=Result) echo "${{writer_result:-success}}" ;;
+    stop:*:*) echo "stop $unit" ;;
+    start:*:*) echo "start $unit"; [[ "${{restart_failure:-false}}" != true ]] ;;
+    *) return 99 ;;
+  esac
+}}
+{body}
+'''
+        return subprocess.run(['bash', '-c', script], text=True, capture_output=True)
+
+    def test_only_previously_active_timer_restored(self):
+        result = self.run_fence('', 'fence_commerce_timers; resume_commerce_timers')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ['stop dank-customer-sync.timer', 'start dank-customer-sync.timer'])
+
+    def test_failure_still_restores_both_timers(self):
+        result = self.run_fence('stock_state=active\nwriter_result=exit-code',
+                                "trap resume_commerce_timers EXIT; fence_commerce_timers")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('start dank-customer-sync.timer', result.stdout)
+        self.assertIn('start dank-woo-stock.timer', result.stdout)
+
+    def test_test_profile_cannot_touch_host_timers(self):
+        result = self.run_fence('TEST_DEPLOYMENT=/isolated', 'fence_commerce_timers')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, '')
+
+    def test_timeout_restores_timer_without_killing_writer(self):
+        result = self.run_fence('writer_state=active\nBACKUP_COMMERCE_DRAIN_SECONDS=1',
+                                'trap resume_commerce_timers EXIT; fence_commerce_timers')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('did not drain', result.stderr)
+        self.assertIn('start dank-customer-sync.timer', result.stdout)
+        self.assertNotIn('stop dank-customer-sync.service', result.stdout)
+
+    def test_restart_failure_retains_retry_state(self):
+        result = self.run_fence('restart_failure=true',
+                                'fence_commerce_timers; resume_commerce_timers || :; test "${#FENCED_COMMERCE_TIMERS[@]}" = 1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()

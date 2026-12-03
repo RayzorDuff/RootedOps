@@ -26,3 +26,7 @@ The `main` ruleset is intended to block branch deletion and force pushes, with a
 ## RootedOps validation focus
 
 For infrastructure or service changes, enumerate affected Compose services and environment variables, check for accidentally removed files, and describe both clean-install and restore-path implications. Never commit secrets or operational credentials. For payroll/NACHA changes, keep real bank and employee account information out of public commits and test artifacts.
+
+## Release identity
+
+Routine PRs use Git SHAs and `doc/CHANGELOG.md` Unreleased entries. Do not bump VERSION or add a release directory per PR. Follow [the release policy](doc/RELEASE_PROCESS.md) for reviewed milestones; concurrent OrgWorks and other feature branches adopt it after normal integration.
