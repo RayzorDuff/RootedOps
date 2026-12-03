@@ -140,6 +140,19 @@ API, plus verification of attach, read, rotate and revoke and of user/session
 invalidation. Until that interface is accepted, leave the MailFlow step
 pending and the credential transfer disabled for the pilot.
 
+A deployment operator can run the read-only capability probe from a trusted
+network when reviewing a pinned MailFlow deployment.
+
+```sh
+python3 integrations/orgworks/providers/mailflow_capabilities.py "$MAILFLOW_ORIGIN" "$MAILFLOW_REVISION" authentik
+```
+
+Pass `--ca-file` for the isolated evaluation CA. The probe checks health,
+the exact build revision and the named OIDC provider. Sign in individually
+through MailFlow. Google mailbox authorization is a separate MailFlow user
+action. Keep Google Contacts consent separate. Provisioning can continue
+while the managed MailFlow step is pending.
+
 Success means one mailbox, an unchanged primary Authentik account, only
 approved organization grants, verified Google access, and one managed
 MailFlow entitlement once supported. Confirm repeated reconciliation creates

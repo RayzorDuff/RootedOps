@@ -1,0 +1,34 @@
+import io
+import json
+import unittest
+from unittest.mock import Mock
+
+from mailflow_capabilities import MailFlowUnavailable, discover
+
+
+class MailFlowDiscoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.origin = "https://mailflow.test.invalid"
+        self.sha = "a" * 40
+
+    def discover(self, responses, expected=None):
+        client = Mock()
+        client.open.side_effect = [io.BytesIO(json.dumps(item).encode()) for item in responses]
+        result = discover(self.origin, expected or self.sha, "authentik", opener=client)
+        self.assertEqual([call.args[0].full_url.removeprefix(self.origin) for call in client.open.call_args_list],
+                         ["/api/health", "/api/version", "/api/auth/oidc/providers"])
+        self.assertTrue(all(call.args[0].get_header("Authorization") is None for call in client.open.call_args_list))
+        return result
+
+    def test_reports_supported_identity_and_holds_managed_mailbox(self):
+        result = self.discover([{"status": "ok"}, {"version": "4.5.2", "sha": self.sha},
+                                {"providers": [{"slug": "authentik", "id": "hidden"}]}])
+        self.assertEqual(result["identity"], "individual_oidc_login_available")
+        self.assertEqual(result["managed_entitlement"], "unsupported_by_reviewed_interface")
+        self.assertNotIn("hidden", str(result))
+
+    def test_refuses_unmatched_deployment_and_provider(self):
+        with self.assertRaisesRegex(MailFlowUnavailable, "revision_mismatch"):
+            self.discover([{"status": "ok"}, {"version": "4.5.2", "sha": "b" * 40}])
+        with self.assertRaisesRegex(MailFlowUnavailable, "provider_unavailable"):
+            self.discover([{"status": "ok"}, {"version": "4.5.2", "sha": self.sha}, {"providers": []}])

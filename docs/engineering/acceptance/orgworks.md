@@ -52,3 +52,17 @@ Set the Python, Node, Playwright and PostgreSQL locations as appropriate.
 The [operator guide](../../operations/orgworks.md) lists the Test3 browser
 configuration and access procedure. Private credentials, raw browser data
 and service logs stay outside the repository.
+
+
+## Isolated MailFlow capability verification
+
+On Test3, the capability probe reached the paired MailFlow containers at
+`35b021c90c0fc0a2344060b9690cab69487138da` using a synthetic TLS CA. It
+confirmed the configured Authentik entry and reported managed attachment as
+unsupported. Browser tests in RootedOps PR #180 signed in through the
+isolated Authentik service, preserved the existing user, admitted a regular
+user once, rejected a foreign-domain user, and verified logout. Google
+redirect selection and OAuth state tests stayed synthetic and made no
+Google provider calls. The native OrgWorks provisioning acceptance above and
+the MailFlow capability check cover separate operations. The managed API is
+required before testing the complete broker-to-MailFlow mutation path.
