@@ -335,3 +335,10 @@ PR176 at `c23184289acf657ffe6287b56854716951999eec` is a separate draft.
 Its current-head orchestration and Fresh host recovery CI passed
 (46886544229 and 46886544289). Its native acceptance remains separate from
 this rehearsal. The B inventory finding was recorded in issue #175.
+
+B's strict offline image preparation passed at 01:53 UTC and the guarded
+controller started the restore. PR171 remains gated on successful B data and
+application receipts. Current-head CI was rechecked across the recovery and
+application PRs. The two generated-artifact workflows still report
+`action_required` (46526172952 and 46533589005); the workflows with empty
+current-head results have no fresh CI verdict.

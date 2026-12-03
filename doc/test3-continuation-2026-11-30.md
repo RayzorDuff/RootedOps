@@ -508,3 +508,11 @@ shutdown. Inspect private `candidate-b/stage-inventory.json`,
 stopped with both disks preserved. Reboot is gated on B acceptance and
 inactive controllers. This bounded native work is separate from issue
 #175 and PR #176.
+
+At 01:53 UTC B image preparation passed with exit 0 against the manifest-exact
+read-only view. The existing pinned preparer verified the source archives and
+checksums, processed the embedded image archive, and pinned the offline
+runtime identities. Controller 3307247 automatically launched restore guest
+PID 4888. Watcher 3307243 is active. B input preservation, the independent
+data audit, application acceptance and graceful shutdown still require their
+completion receipts. Both C guests remain stopped and no reboot is scheduled.
