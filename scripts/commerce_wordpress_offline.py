@@ -12,6 +12,7 @@ import zipfile
 import yaml
 from commerce_restore import read_env
 from host_recovery import deployment_hosts
+from commerce_staging_targets import targets
 
 WP_VERSION = '7.1.4'
 WOO_VERSION = '11.2.1'
@@ -42,8 +43,8 @@ def inspect(environment, archive, digest):
         raise ValueError('Review the pinned WordPress image before installation')
     env = read_env(environment/'.env')
     hosts = deployment_hosts(environment)
-    if hosts['erpnext'] not in ('erp-test.danks.store', 'erp-test2.danks.store') or env.get('ERPNEXT_SITE_NAME') != hosts['erpnext']:
-        raise ValueError('Authorized receipt-matched staging hostname required')
+    try:targets(environment)
+    except ValueError:raise ValueError('Authorized receipt-matched staging hostname required') from None
     for key in ('DANK_WP_DB_PASSWORD', 'DANK_WP_DB_ROOT_PASSWORD'):
         if len(env.get(key, '')) < 24 or env[key].startswith('replace-'):
             raise ValueError('Independent generated test credentials required')

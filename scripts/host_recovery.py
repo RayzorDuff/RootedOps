@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import socket
 import subprocess
 import time
@@ -17,11 +18,12 @@ import yaml
 ROOT=Path(__file__).resolve().parents[1]
 RALLLY_REV='26927f4703b8b72f7df2947756e6a04ea9360f9b'
 # The templates remain -test; generated hostnames come from the deployment suffix.
-DEFAULT_HOSTS={'erpnext':'erp-test.danks.store','appsmith':'appsmith-test.danks.store',
- 'n8n':'n8n-test.danks.store','nocodb':'nocodb-test.danks.store',
- 'documenso':'documenso-test.danks.store','listmonk':'listmonk-test.danks.store',
- 'librechat':'ai-test.danks.store','kids-ai':'kids-ai-test.danks.store',
- 'qr':'qr-test.danks.store','dank-wordpress':'shop-test.danks.store',
+DEFAULT_HOSTS={'erpnext':'erp-test.dankmushrooms.net','appsmith':'appsmith-test.dankmushrooms.net',
+ 'n8n':'n8n-test.dankmushrooms.net','nocodb':'nocodb-test.dankmushrooms.net',
+ 'documenso':'documenso-test.dankmushrooms.net','listmonk':'listmonk-test.dankmushrooms.net',
+ 'librechat':'ai-test.dankmushrooms.net','kids-ai':'kids-ai-test.dankmushrooms.net',
+ 'qr':'qr-test.dankmushrooms.net','dank-wordpress':'shop-test.dankmushrooms.net',
+ 'authentik':'auth-test.dankmushrooms.net','mailflow':'mail-test.dankmushrooms.net',
  'rootedpsyche-wordpress':'www-test.rootedpsyche.org',
  'tymeslot':'schedule-test.rootedpsyche.org','rallly':'poll-test.rootedpsyche.org'}
 HOSTS=DEFAULT_HOSTS.copy()
@@ -35,7 +37,17 @@ def hosts_for_suffix(suffix):
 
 def deployment_hosts(output):
     receipt=json.loads((output/'receipt.json').read_text())
-    return hosts_for_suffix(receipt.get('hostname_suffix','-test'))
+    generated=hosts_for_suffix(receipt.get('hostname_suffix','-test'))
+    legacy={key:host.replace('.dankmushrooms.net','.danks.store') for key,host in generated.items()}
+    recorded=receipt.get('hosts')
+    # Existing receipts predate the domain migration. Never silently retarget
+    # their APIs/sites when upgrading source; newly generated receipts name hosts.
+    if recorded is None:return legacy
+    if not isinstance(recorded,dict) or not recorded or any(
+        key not in generated or value not in (generated[key],legacy[key])
+        for key,value in recorded.items()):
+        raise ValueError('Invalid deployment receipt host inventory')
+    return recorded
 
 EXTERNAL=('ECWID_','CLOVER_','AIRTABLE_','REPORT_','GIVEBUTTER_','ERPNEXT_API_',
  'DOCUMENSO_API_TOKEN','NOCODB_API_TOKEN','LISTMONK_API_TOKEN','OPENROUTER_KEY','GITHUB_MCP_TOKEN',
@@ -76,6 +88,9 @@ def environment():
        N8N_HOST=HOSTS['n8n'],N8N_EDITOR_BASE_URL='https://'+HOSTS['n8n']+'/',
        WEBHOOK_URL='https://'+HOSTS['n8n']+'/',TYMESLOT_PUBLIC_HOST=HOSTS['tymeslot'],
        TYMESLOT_ENABLE_GOOGLE_AUTH='false',COMPOSE_PROFILES='',
+       ROOTEDOPS_AUTHENTIK_PUBLIC_HOST=HOSTS['authentik'],
+       MAILFLOW_APP_URL='https://'+HOSTS['mailflow'],
+       MAILFLOW_GOOGLE_CLIENT_ID='',MAILFLOW_GOOGLE_CLIENT_SECRET='',MAILFLOW_GOOGLE_REDIRECT_URI='',
        SCHEDULING_SMTP_USER='test@example.invalid',SCHEDULING_SMTP_PASSWORD=secrets.token_hex(16),
        DOCUMENSO_SMTP_HOST='mailpit',DOCUMENSO_SMTP_PORT='1025',DOCUMENSO_SMTP_USERNAME='',
        DOCUMENSO_SMTP_PASSWORD='',DOCUMENSO_SMTP_FROM_ADDRESS='test@example.invalid')
@@ -95,7 +110,10 @@ def upstream(path):
 def transform(config,source, project):
     config=copy.deepcopy(config);config['name']=project
     config.pop('x-erpnext-image',None)
-    config['networks']={'default':{'internal':True}}
+    # Keep service network membership and aliases, including optional mail/identity.
+    # Replace every network definition so none can retain external egress/access.
+    networks={'default',*config.get('networks',{})}
+    config['networks']={name:{'internal':True} for name in networks}
     for name,service in list(config['services'].items()):
         # Compose may tokenize multiline initializer commands during rendering.
         # Bash must receive the entire script as its single -lc argument.
@@ -136,12 +154,12 @@ def transform(config,source, project):
     return config
 
 
-def prepare(output,rallly_path=None,hostname_suffix="-test"):
+def prepare(output,rallly_path=None,hostname_suffix="-test",link_env=True):
     global HOSTS
     HOSTS=hosts_for_suffix(hostname_suffix)
     output=output.resolve()
     if output.exists():raise ValueError('Destination exists; never overwrite test credentials')
-    if (ROOT/'.env').exists():raise ValueError('Use a clean checkout without a runtime .env')
+    if link_env and os.path.lexists(ROOT/'.env'):raise ValueError('Use a clean checkout without a runtime .env (including dangling symlinks)')
     # Fail before writing credentials if required source/build context disappeared.
     required=['docker/documenso.Dockerfile','docker/erpnext-custom.Dockerfile',
               'erpnext/apps/rootedops_commerce/pyproject.toml','backup/restore-stack.sh']
@@ -160,7 +178,7 @@ def prepare(output,rallly_path=None,hostname_suffix="-test"):
     # Parent is private; allow the container's unprivileged UID to read the mounted P12.
     (certs/'cert.p12').chmod(0o644)
     private_write(output/'DOCUMENSO_CERT_READY','TEST signing certificate only; never production legal signatures.\n')
-    os.symlink(output/'.env',ROOT/'.env')
+    if link_env:os.symlink(output/'.env',ROOT/'.env')
     sources=[('core',ROOT/'docker/docker-compose.yml','rootedops-full-test'),
              ('rootedpsyche',ROOT/'docker/docker-compose.wordpress.yml','rootedpsyche-test'),
              ('dank',ROOT/'docker/docker-compose.dank-wordpress.yml','dank-store-test'),
@@ -213,6 +231,78 @@ def projects(output):
     yield output/'rallly/.env',output/'rallly/compose.yml',['--profile','bundled-db','--profile','bundled-storage']
 
 
+def regeneration_guard(output):
+    if output.is_symlink() or (output/'TEST_ENVIRONMENT').read_text().strip()!='rootedops-full-test':
+        raise ValueError('Regeneration requires an existing isolated test deployment')
+    receipt=json.loads((output/'receipt.json').read_text())
+    if receipt.get('mode')!='isolated-full-test' or not receipt.get('hostname_suffix'):
+        raise ValueError('Refusing regeneration of a production-named deployment')
+    for marker in ('RESTORE_STARTED','restore-receipt.json','startup-receipt.json','backup-image-receipt.json'):
+        if (output/marker).exists():raise ValueError('Regeneration forbidden after initialization/image preparation: '+marker)
+    # This operation is for the clean recovery host only. Include stopped
+    # containers and orphaned/unlabelled volumes, not just Compose ps output.
+    for args in (['docker','ps','-aq'],['docker','volume','ls','-q']):
+        if subprocess.check_output(args,text=True).strip():
+            raise ValueError('Regeneration requires a host without containers or volumes')
+    link=ROOT/'.env'
+    if os.path.lexists(link) and (not link.is_symlink() or link.resolve()!=output/'.env'):
+        raise ValueError('Repository .env must be absent or point to this test deployment')
+
+
+def regenerate(output,hostname_suffix='-test',rallly_path=None):
+    """Build privately before swapping; journal permits safe interrupted retry."""
+    import fcntl
+    output=output.absolute()
+    if output.is_symlink():raise ValueError('Deployment symlinks are forbidden')
+    output=output.resolve()
+    if not hostname_suffix:raise ValueError('Regeneration requires a nonempty test hostname suffix')
+    hosts_for_suffix(hostname_suffix)
+    journal=output.parent/(output.name+'-regeneration.json')
+    lock=output.parent/(output.name+'-regeneration.lock')
+    with lock.open('a') as stream:
+        lock.chmod(0o600)
+        fcntl.flock(stream,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        if journal.exists():
+            transaction=json.loads(journal.read_text())
+            prior=Path(transaction['prior'])
+            if transaction['output']!=str(output) or prior.parent!=output.parent or not prior.name.startswith(output.name+'-prior-'):
+                raise ValueError('Invalid regeneration journal; inspect manually')
+            # A crash may leave old output renamed but the staged replacement
+            # not yet installed. Retain the archive while restoring the old view.
+            if not output.exists() and prior.is_dir():shutil.copytree(prior,output,symlinks=True)
+            regeneration_guard(output)
+            journal.unlink()
+        regeneration_guard(output)
+        owner=output.stat()
+        token=secrets.token_hex(8)
+        stage=output.parent/(output.name+'-staging-'+token)
+        prior=output.parent/(output.name+'-prior-'+token)
+        try:
+            prepare(stage,rallly_path=rallly_path,hostname_suffix=hostname_suffix,link_env=False)
+            # Generated absolute binds/env paths must refer to the final directory.
+            for path in (stage/'.env',stage/'README.txt',stage/'rallly/.env',stage/'rallly/compose.yml',*stage.glob('*.yml')):
+                path.write_text(path.read_text().replace(str(stage),str(output)))
+            if os.geteuid()==0:
+                for path in [stage,*stage.rglob('*')]:os.chown(path,owner.st_uid,owner.st_gid,follow_symlinks=False)
+            private_write(journal,json.dumps({'output':str(output),'prior':str(prior),'stage':str(stage)})+'\n')
+            regeneration_guard(output)
+            output.rename(prior)
+            stage.rename(output)
+            validate(output)
+            link=ROOT/'.env'
+            if not os.path.lexists(link):link.symlink_to(output/'.env')
+            journal.unlink()
+        except BaseException:
+            # Keep failed credentials/config for diagnosis; never delete private
+            # state or overwrite the original archive. Retry starts from old state.
+            if prior.exists():
+                if output.exists():output.rename(output.parent/(output.name+'-failed-'+token))
+                shutil.copytree(prior,output,symlinks=True)
+            if journal.exists():journal.unlink()
+            raise
+    print('Regenerated and validated isolated test configuration; prior private configuration retained at '+str(prior))
+
+
 def command(env,path,profiles):return ['docker','compose','--env-file',str(env),'-f',str(path),*profiles]
 
 
@@ -221,7 +311,7 @@ def validate(output):
     used=set()
     for env,path,profiles in projects(output):
         config=yaml.safe_load(path.read_text())
-        if config.get('networks',{}).get('default',{}).get('internal') is not True:raise ValueError('External egress forbidden')
+        if not config.get('networks') or any(n.get('internal') is not True or n.get('external') for n in config['networks'].values()):raise ValueError('External egress forbidden on every network')
         for service in config['services'].values():
             for port in service.get('ports',[]):
                 if not str(port).startswith('127.0.0.1:'):raise ValueError('Non-loopback port')
@@ -336,13 +426,15 @@ def publish(output,expected,email,confirmed):
 
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__);s=p.add_subparsers(dest='action',required=True)
-    for action in ('prepare','validate','start','status'):
+    for action in ('prepare','regenerate','validate','start','status'):
         q=s.add_parser(action);q.add_argument('output',type=Path)
     q=s.add_parser('dns');q.add_argument('--deployment',type=Path,default=ROOT/'.test-deployment');q.add_argument('--expected-ip',required=True);q.add_argument('exports',nargs='*',type=Path);q.add_argument('--live',action='store_true')
     q=s.add_parser('publish');q.add_argument('output',type=Path);q.add_argument('--expected-ip',required=True);q.add_argument('--email',required=True);q.add_argument('--accounts-configured',action='store_true')
     s.choices['prepare'].add_argument('--hostname-suffix',default='-test')
+    s.choices['regenerate'].add_argument('--hostname-suffix',required=True)
     a=p.parse_args()
     if a.action=='dns':raise SystemExit(0 if dns(a.expected_ip,a.exports,a.live,hosts=deployment_hosts(a.deployment.resolve())) else 1)
     if a.action=='publish':publish(a.output.resolve(),a.expected_ip,a.email,a.accounts_configured)
     elif a.action=='prepare':prepare(a.output.resolve(),hostname_suffix=a.hostname_suffix)
+    elif a.action=='regenerate':regenerate(a.output.absolute(),hostname_suffix=a.hostname_suffix)
     else:globals()[a.action](a.output.resolve())

@@ -27,7 +27,7 @@ class HostRecoveryTests(unittest.TestCase):
         self.assertEqual(env[key],'https://'+hosts['n8n']+'/')
     for key in ('MP_APP_LOTS_URL','MP_APP_PRODUCTS_URL'):
         self.assertTrue(env[key].startswith('https://'+hosts['appsmith']+'/app/'))
-    self.assertEqual(env['MINECRAFT_BEDWARS_HOST'],'minecraft-test2.danks.store')
+    self.assertEqual(env['MINECRAFT_BEDWARS_HOST'],'minecraft-test2.dankmushrooms.net')
     self.assertEqual(env['DOCUMENSO_PRIVATE_URL'],'http://documenso:3000')
     self.assertEqual(env['NOCODB_PRIVATE_URL'],'http://nocodb:8080')
     self.assertEqual(env['LISTMONK_PRIVATE_URL'],'http://listmonk:9000/api')
@@ -81,15 +81,16 @@ class HostRecoveryTests(unittest.TestCase):
     default=recovery.hosts_for_suffix('-test')
     second=recovery.hosts_for_suffix('-test2')
     production=recovery.hosts_for_suffix('')
-    self.assertEqual(default['erpnext'],'erp-test.danks.store')
-    self.assertEqual(second['erpnext'],'erp-test2.danks.store')
+    self.assertEqual(default['erpnext'],'erp-test.dankmushrooms.net')
+    self.assertEqual(second['erpnext'],'erp-test2.dankmushrooms.net')
     self.assertEqual(second['tymeslot'],'schedule-test2.rootedpsyche.org')
-    self.assertEqual(production['erpnext'],'erp.danks.store')
+    self.assertEqual(production['erpnext'],'erp.dankmushrooms.net')
     self.assertEqual(production['rootedpsyche-wordpress'],'www.rootedpsyche.org')
     for suffix in ('test2','-bad_name','-','-Test'):
         with self.assertRaises(ValueError): recovery.hosts_for_suffix(suffix)
     with tempfile.TemporaryDirectory() as d:
-        path=Path(d);(path/'receipt.json').write_text('{"hostname_suffix":"-test2"}')
+        import json
+        path=Path(d);(path/'receipt.json').write_text(json.dumps({'hostname_suffix':'-test2','hosts':second}))
         self.assertEqual(recovery.deployment_hosts(path),second)
  def test_private_write_refuses_overwrite(self):
     with tempfile.TemporaryDirectory() as directory:
@@ -220,6 +221,55 @@ class FullRestoreGuards(unittest.TestCase):
             run.assert_not_called()
         self.assertFalse((env/'RESTORE_STARTED').exists())
 
+ def test_erp_archive_rejects_missing_source_and_target_collisions(self):
+    import tarfile
+    import full_restore
+
+    with tempfile.TemporaryDirectory() as directory:
+        root=Path(directory)
+        output=root/'test'
+        output.mkdir()
+        (output/'.env').write_text('ERPNEXT_SITE_NAME=erp-target.example.invalid\n')
+        backup=root/'backup'
+        (backup/'volumes').mkdir(parents=True)
+        sites=backup/'volumes/erpnext_sites.tgz'
+        source='erp-source.example.invalid'
+        recovery=full_restore.Recovery(output,backup)
+        with tarfile.open(sites,'w:gz') as archive:
+            archive.addfile(tarfile.TarInfo('./'+source+'/site_config.json'))
+        with self.assertRaisesRegex(ValueError,'exactly one'):
+            recovery.validate_erp_sites('erp.old.example.invalid')
+        with self.assertRaisesRegex(ValueError,'must differ'):
+            recovery.validate_erp_sites('erp-target.example.invalid')
+        recovery.validate_erp_sites(source)
+        with tarfile.open(sites,'w:gz') as archive:
+            archive.addfile(tarfile.TarInfo('./'+source+'/site_config.json'))
+            archive.addfile(tarfile.TarInfo('./erp-target.example.invalid/private/file'))
+        with self.assertRaisesRegex(ValueError,'already exists'):
+            recovery.validate_erp_sites(source)
+
+ def test_erp_archive_can_retain_only_the_generated_test_name(self):
+    import json
+    import tarfile
+    import full_restore
+
+    with tempfile.TemporaryDirectory() as directory:
+        root=Path(directory)
+        (root/'volumes').mkdir()
+        site='erp-test3.dankmushrooms.net'
+        (root/'.env').write_text('ERPNEXT_SITE_NAME='+site+'\n')
+        receipt={'mode':'isolated-full-test','hostname_suffix':'-test3','hosts':{'erpnext':site}}
+        (root/'receipt.json').write_text(json.dumps(receipt))
+        with tarfile.open(root/'volumes/erpnext_sites.tgz','w:gz') as archive:
+            archive.addfile(tarfile.TarInfo('./'+site+'/site_config.json'))
+        recovery=full_restore.Recovery(root,root,retain_test_site=True)
+        recovery.validate_erp_sites(site)
+        with self.assertRaisesRegex(ValueError,'matching generated test site'):
+            recovery.validate_erp_sites('erp.danks.store')
+        (root/'.env').write_text('ERPNEXT_SITE_NAME=erp.danks.store\n')
+        with self.assertRaisesRegex(ValueError,'matching generated test site'):
+            recovery.validate_erp_sites('erp.danks.store')
+
  def test_selected_run_never_restores_other_services_or_copies_external_keys(self):
     import gzip,json
     from types import SimpleNamespace
@@ -240,7 +290,7 @@ class FullRestoreGuards(unittest.TestCase):
         selected.run(None)
         self.assertEqual({c.args[3] for c in selected.volume.call_args_list},{'n8n_data.tgz','appsmith_stacks.tgz'})
         self.assertEqual([c.args[1] for c in selected.sql.call_args_list],['mushroomprocess-bridge-postgres.sql.gz'])
-        self.assertEqual([c.args for c in selected.dc.call_args_list],[('core','up','-d','mushroomprocess-bridge-postgres')])
+        self.assertEqual([c.args for c in selected.dc.call_args_list],[('core','up','-d','--no-deps','mushroomprocess-bridge-postgres')])
         values=full_restore.read_env(env/'.env')
         self.assertEqual(values['MP_BRIDGE_DB_PASSWORD'],'generated-test-password')
         self.assertEqual(values['CLOVER_ACCESS_TOKEN'],'')
