@@ -1,0 +1,86 @@
+{
+  "accepted_tree": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+  "records": [
+    {
+      "version": "v1.4.1",
+      "original_path": "releases/v1.4.1",
+      "archived_path": "releases/archive/1.4.x/v1.4.1",
+      "last_content_commit": "c3508e1ce9ba359379839285c2b81961e8149bc5",
+      "files": {
+        "RELEASE_NOTES.md": "fc8af42abb0f49565f796ffe4ea58f074aaa989e33a7a7448b77a5c99b3373aa"
+      }
+    },
+    {
+      "version": "v1.4.2",
+      "original_path": "releases/v1.4.2",
+      "archived_path": "releases/archive/1.4.x/v1.4.2",
+      "last_content_commit": "c3508e1ce9ba359379839285c2b81961e8149bc5",
+      "files": {
+        "RELEASE_NOTES.md": "1eb8f2a4bead01f3d049878293045aef6b38789d05a2fb6ed45f3817cafaab6e"
+      }
+    },
+    {
+      "version": "v1.4.3",
+      "original_path": "releases/v1.4.3",
+      "archived_path": "releases/archive/1.4.x/v1.4.3",
+      "last_content_commit": "c3508e1ce9ba359379839285c2b81961e8149bc5",
+      "files": {
+        "RELEASE_NOTES.md": "f597c1d3dcb2e87c8672be33505b0f30761c24840af10dd88600c571c55d0b70"
+      }
+    },
+    {
+      "version": "v1.4.4",
+      "original_path": "releases/v1.4.4",
+      "archived_path": "releases/archive/1.4.x/v1.4.4",
+      "last_content_commit": "c3508e1ce9ba359379839285c2b81961e8149bc5",
+      "files": {
+        "RELEASE_NOTES.md": "273e3c89bb76f2bbbb0cff98ea51c0f8d61562d6820e938094a7c268d7e09b46"
+      }
+    },
+    {
+      "version": "v1.4.5",
+      "original_path": "releases/v1.4.5",
+      "archived_path": "releases/archive/1.4.x/v1.4.5",
+      "last_content_commit": "c3508e1ce9ba359379839285c2b81961e8149bc5",
+      "files": {
+        "RELEASE_NOTES.md": "6853878d5dc08e9383b4a4649abe6c08719748a545c8e0bdeb0a05fdb934a5e5"
+      }
+    },
+    {
+      "version": "v1.4.6",
+      "original_path": "releases/v1.4.6",
+      "archived_path": "releases/archive/1.4.x/v1.4.6",
+      "last_content_commit": "c3508e1ce9ba359379839285c2b81961e8149bc5",
+      "files": {
+        "RELEASE_NOTES.md": "84eea14152c23a9d0ec218ac1d81ea3be5aa5c37afb4bb2e75daa85a9bcfd4ee"
+      }
+    },
+    {
+      "version": "v1.4.7",
+      "original_path": "releases/v1.4.7",
+      "archived_path": "releases/archive/1.4.x/v1.4.7",
+      "last_content_commit": "c3508e1ce9ba359379839285c2b81961e8149bc5",
+      "files": {
+        "RELEASE_NOTES.md": "1cf8bd1d74222ead988d5f6cee2edcaae5ef6804e83a2813d9355dc04652bd09"
+      }
+    },
+    {
+      "version": "v1.4.8",
+      "original_path": "releases/v1.4.8",
+      "archived_path": "releases/archive/1.4.x/v1.4.8",
+      "last_content_commit": "c3508e1ce9ba359379839285c2b81961e8149bc5",
+      "files": {
+        "RELEASE_NOTES.md": "00f16d54e56a3105fff9f5a531d36b7639585cd9de73f2dad88b9b516a32ba6f"
+      }
+    },
+    {
+      "version": "v1.4.9",
+      "original_path": "releases/v1.4.9",
+      "archived_path": "releases/archive/1.4.x/v1.4.9",
+      "last_content_commit": "c3508e1ce9ba359379839285c2b81961e8149bc5",
+      "files": {
+        "RELEASE_NOTES.md": "9479ca1450f68f5e3000111249199ee7b4ce936346f97324f805d258305d438b"
+      }
+    }
+  ]
+}

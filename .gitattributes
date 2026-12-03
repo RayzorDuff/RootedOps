@@ -1,0 +1,2 @@
+# Immutable source snapshots retain original whitespace; hash validation is strict.
+docs/engineering/archive/source/** -whitespace

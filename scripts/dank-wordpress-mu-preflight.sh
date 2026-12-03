@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Only the three tracked public-code MU plugins; never chmod secrets or backups.
+# Only the four tracked public-code MU plugins; never chmod secrets or backups.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-plugins=(rootedops-customer-webhook.php rootedops-fulfillment.php rootedops-ecwid-history.php)
+plugins=(rootedops-customer-webhook.php rootedops-fulfillment.php rootedops-ecwid-history.php rootedops-shipping-default.php)
 target=/var/www/html/wp-content/mu-plugins
 usage() {
   echo "Usage: bash scripts/dank-wordpress-mu-preflight.sh --prepare | --check CONTAINER" >&2
@@ -28,7 +28,9 @@ if [[ "$1" == --prepare ]]; then
   exit 0
 fi
 container="$2"
-if [[ "$(sudo docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$container")" != dank-wordpress ]]; then
+docker_cmd=(sudo docker)
+if [[ "${DANK_WP_DOCKER_DIRECT:-0}" == 1 ]]; then docker_cmd=(docker); fi
+if [[ "$("${docker_cmd[@]}" inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$container")" != dank-wordpress ]]; then
   echo "Not the Dank WordPress Compose service: $container" >&2
   exit 1
 fi
@@ -40,7 +42,7 @@ for name in "${plugins[@]}"; do
     failed=1
     continue
   fi
-  if ! live_hash="$(sudo docker exec --user www-data "$container" sha256sum "$target/$name")"; then
+  if ! live_hash="$( "${docker_cmd[@]}" exec --user www-data "$container" sha256sum "$target/$name")"; then
     echo "UNREADABLE CONTAINER PLUGIN: $name" >&2
     failed=1
     continue

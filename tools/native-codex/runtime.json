@@ -1,0 +1,10 @@
+{
+  "node": "24.23.0",
+  "npm": "11.21.3",
+  "node_support_end": "2028-04-30",
+  "codex": "0.172.0",
+  "platforms": {
+    "x86_64": {"node_arch": "x64", "sha256": "2fc22187ff0f84142061112bb34fa8e1f5161172f0735b8aa98ba45917fa2369"},
+    "aarch64": {"node_arch": "arm64", "sha256": "2887a787e600588c0bac69748f8544b5627aff1e6957634225e6f59940297d7b"}
+  }
+}
