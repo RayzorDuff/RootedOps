@@ -8,6 +8,7 @@ CREATE TABLE orgworks_synthetic.mailbox (
     email text NOT NULL,
     operation uuid NOT NULL UNIQUE,
     reference uuid NOT NULL DEFAULT gen_random_uuid(),
+    revoked_at timestamptz,
     PRIMARY KEY (organization, email)
 );
 
@@ -37,13 +38,39 @@ BEGIN
 
     SELECT * INTO STRICT existing FROM orgworks_synthetic.mailbox m
     WHERE m.organization = intent.organization AND m.email = intent.email;
-    IF existing.operation = request_key THEN
+    IF existing.operation = request_key AND existing.revoked_at IS NULL THEN
         RETURN QUERY SELECT 'completed'::orgworks.step_state, existing.reference;
     ELSE
         RETURN QUERY SELECT 'intervention'::orgworks.step_state, NULL::uuid;
     END IF;
 END
 $$;
+
+CREATE FUNCTION orgworks_synthetic.revoke_mailbox(request_key uuid)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, orgworks, orgworks_synthetic AS $$
+DECLARE
+    expected uuid;
+BEGIN
+    SELECT e.provider_reference INTO expected
+    FROM offboarding o JOIN entitlement e USING (request_id, step)
+    WHERE o.request_id = request_key AND o.step = 'mailbox'
+        AND e.revoked_at IS NOT NULL FOR UPDATE OF o;
+    IF NOT FOUND THEN
+        RETURN false;
+    END IF;
+    UPDATE orgworks_synthetic.mailbox
+        SET revoked_at = coalesce(revoked_at, clock_timestamp())
+        WHERE operation = request_key AND reference = expected;
+    IF NOT FOUND THEN
+        RETURN false;
+    END IF;
+    PERFORM reconcile_offboarding(request_key, 'mailbox', 'confirmed');
+    RETURN true;
+END
+$$;
+REVOKE EXECUTE ON FUNCTION orgworks_synthetic.revoke_mailbox(uuid) FROM PUBLIC;
+-- Only the test fixture owner can attest provider-side revocation.
 
 REVOKE EXECUTE ON FUNCTION orgworks_synthetic.apply_step(uuid, text, uuid) FROM PUBLIC;
 CREATE ROLE orgworks_synthetic_worker NOLOGIN;

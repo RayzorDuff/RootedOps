@@ -40,6 +40,7 @@ BEGIN
 END
 $$;
 SQL
+"$pg_bin/psql" -X -q -v ON_ERROR_STOP=1 -d orgworks_restored -f integrations/orgworks/synthetic/provider.sql
 "$pg_bin/psql" -X -q -d orgworks_restored -f tests/orgworks/lifecycle.sql
 "$pg_bin/pg_dump" -Fc -d orgworks_restored -f "$temp_dir/orgworks-revoked.dump"
 "$pg_bin/pg_restore" --exit-on-error --no-acl -d orgworks_revoked_restore "$temp_dir/orgworks-revoked.dump"
