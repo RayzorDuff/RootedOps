@@ -635,3 +635,24 @@ and failed receipts are retained. The package uses two separately identified
 small synthetic guests. Its logs and run identity remain under
 `/home/rootedops/test3-orchestration-dec03`. Do not start a second trial or
 reboot while any fixture controller or worker remains active.
+
+PR168 and PR171 became ready for review after B's successful receipts. Issue
+#160 and both PRs record the independent evidence. No PR was merged and
+production remains in global mode.
+
+The first small PR176 fixture hit its 1 GiB container memory limit and
+exited 137 with Docker OOM true after 46.5 seconds, before QGA or any restore
+worker. Fixture two stayed created and never started. The failed overlays,
+private source, run receipts, launch diagnostics and sampled peak of 1 GiB
+are preserved under `/home/rootedops/test3-orchestration-dec03`. Only the
+failed trial's idle controller and driver were stopped.
+
+The correction is PR176 head `c78a4721a99785672db28c66470633053240e72d`.
+It preserves 512 MiB guest RAM and sequential execution, allows 2 GiB per
+QEMU container without extra swap, and detects an exited or OOM guest during
+launch polling instead of waiting on QGA. All 90 focused tests passed. The
+corrected clean integration `60f3f502ff6d5493265a8fed5eed92cf4758add7` uses
+the same reviewed #168/#171 inputs. The packaged retry is owned by
+`rootedops-test3-dec03-package-retry.service` with private state under
+`/home/rootedops/test3-orchestration-dec03-retry`. Do not replay the
+failed trial or reboot while the retry is active.

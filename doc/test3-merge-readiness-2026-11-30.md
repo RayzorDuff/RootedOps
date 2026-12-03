@@ -404,3 +404,15 @@ of review. PR172 and PR167 remain reviewable for their scoped proofs.
 PR169 still has a controlled host reboot and post-reboot routing gate.
 The independent PR176 small trial is active and is not a prerequisite
 for PR171 review or eventual separately authorized adoption.
+
+PR168 and PR171 are now ready for operator review and remain unmerged. The
+independent A/B/C receipts resolve the recovery gate; outstanding browser,
+carrier and live identity work does not gate review of those recovery PRs.
+
+PR176's first trial failed before reaching QGA because the fixture exceeded
+its 1 GiB QEMU container limit. Docker recorded exit 137 and OOM true;
+fixture two was never started. The corrected PR176 head
+`c78a4721a99785672db28c66470633053240e72d` keeps 512 MiB guest RAM, permits
+2 GiB container memory and reports exited or OOM startup promptly without
+redispatch. The focused suite passed 90 tests. The package retry is separate
+from accepted B/C and uses a new sealed clone and new overlays.
