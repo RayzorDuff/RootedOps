@@ -50,5 +50,8 @@
   ],
   "rootedops_version": "1.5.45",
   "rootedops_wordpress_merged_revision": "e751455004c4d1b61c661858b98943ffa4849b24",
-  "rootedops_optional_codex_merged_revision": "e79850870ebe93206a89c22272eaca6cbcdb6527"
+  "rootedops_optional_codex_merged_revision": "e79850870ebe93206a89c22272eaca6cbcdb6527",
+  "signaturegate_reconciled_pr52": "2bc35513074909f5e44a39d01b67fb2e3c7446be",
+  "signaturegate_reconciled_pr53": "a041324c3d915b8bd9efb60553502e78c4846999",
+  "mushroomprocess_deployment_manifest_revision": "bc856327201cd74ddc6b3cef3807c4ab7e86ab92"
 }
