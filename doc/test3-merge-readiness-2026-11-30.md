@@ -295,3 +295,12 @@ B verified its private image cache and entered offline image loading at
 controller and watcher remain active with durable stage and outcome receipts.
 The global backup rollback remains in place until independent B acceptance
 and the remaining adoption review pass.
+
+### December 3 B preparation correction
+
+B completed its image-cache load. The strict bundle validator rejected an
+unlisted `.DS_Store` before restoration. The original input remains intact.
+The bounded continuation uses a verified, read-only, manifest-exact view
+and the unchanged validator on the existing offline guest. B data and
+application acceptance and controlled reboot remain pending. C acceptance
+remains valid. PR171 remains gated and global backup mode is the rollback.

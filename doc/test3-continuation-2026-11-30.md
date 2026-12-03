@@ -482,3 +482,29 @@ unchanged inputs, and shuts down B gracefully. If the chain stops, inspect
 and owner-only diagnostics before selecting a bounded continuation. The
 live n8n/carrier and identity/board gates still require isolated fixtures and
 capacity. Reboot remains gated on completed recovery and inactive controllers.
+
+### December 3 Candidate B inventory continuation
+
+B finished loading all 24 cached images. Image preparation then exited 1
+at the strict source inventory comparison. The native inventory comparison
+found exactly one unlisted file, the top-level `.DS_Store`, and no missing
+listed files. Neither B data restore nor application acceptance ran. The
+original backup and failed preparation receipts are preserved.
+
+The same offline B guest remains QEMU PID 2398097. The bounded continuation
+started watcher 3307243, controller 3307247 and guest PID 3937. It checks the
+original checksum manifest, each required cached image identity and platform,
+the absence of an initialized restore, and the exact inventory discrepancy.
+It constructs a separate read-only guest view with the manifest-covered
+payloads and unchanged original checksum manifest. The original host input
+remains read-only and intact. The existing strict validator runs against
+that view. The continuation neither relaunches the guest nor reloads images.
+
+The next gated phases are B restore, independent data audit, application
+acceptance, original source checksum verification and graceful guest
+shutdown. Inspect private `candidate-b/stage-inventory.json`,
+`candidate-b/controller-inventory-result.json` and
+`finish-b-after-inventory-result.json`. Candidate C remains accepted and
+stopped with both disks preserved. Reboot is gated on B acceptance and
+inactive controllers. This bounded native work is separate from issue
+#175 and PR #176.
