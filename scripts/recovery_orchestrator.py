@@ -522,6 +522,7 @@ class Controller:
                     self.complete(key, {'status': 'not_requested', 'phase': phase})
                 continue
             attempt = self.state['attempts'].get(key, 0)
+            startup_deadline = None
             while True:
                 if attempt:
                     observation = transport.invoke('inspect', phase, attempt)
@@ -529,9 +530,16 @@ class Controller:
                     observation = {'status': 'absent'}
                 if observation['status'] == 'absent':
                     if attempt:
+                        # An acknowledged fresh process can exist before its
+                        # private startup metadata is published. Observe briefly;
+                        # never redispatch. Resumed uncertainty has no grace.
+                        if startup_deadline is not None and time.monotonic() < startup_deadline:
+                            time.sleep(self.poll)
+                            continue
                         raise Blocked('interrupted_phase_requires_review')
                     attempt = 1
                     self.dispatch(key, transport, phase, attempt)
+                    startup_deadline = time.monotonic() + 30
                 elif observation['status'] == 'running':
                     pass  # Worker identity is checked by the worker status endpoint.
                 elif observation['status'] == 'complete':
@@ -564,6 +572,7 @@ class Controller:
                         attempt += 1
                         time.sleep(self.poll)
                         self.dispatch(key, transport, phase, attempt)
+                        startup_deadline = time.monotonic() + 30
                     else:
                         raise Blocked(result.get('classification', 'phase_failed'))
                 else:

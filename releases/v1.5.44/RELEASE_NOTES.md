@@ -16,3 +16,11 @@ its worker survives, boundary stop, resume and sequential execution.
 The small trial is recommended for #176; full-stack restore and application
 certification retain separate fixtures and evidence. Native Codex must release
 active B/C work before any native procedure. See doc/recovery-native-package.md.
+
+December 3 final merge integration retains the accepted native fixture/worker
+and QGA lifecycle, merges main plus reconciled #171 explicitly, and preserves
+all predecessor release entries. A fresh-dispatch metadata race exposed by push
+CI is corrected with bounded read-only observation, without retry or redispatch.
+All 92 original focused regressions plus two targeted cases are required. See
+doc/test3-final-merge-integration-2026-12-03.md for source/evidence comparison,
+CI diagnosis, native acceptance disposition and the separate #167 preview.

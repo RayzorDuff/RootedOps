@@ -4,10 +4,49 @@ umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+# When executing reviewed code from a separate checkout, read operational host
+# payloads from the production source tree rather than staging placeholders.
+BACKUP_SOURCE_ROOT="${BACKUP_SOURCE_ROOT:-$REPO_ROOT}"
+# Command-line staging controls must retain priority over the sourced private
+# .env. This matters for both SKIP_BACKUP_PRUNE and safe image-only preflight.
+REQUESTED_BACKUP_QUIESCE_MODE="${BACKUP_QUIESCE_MODE-}"
+REQUESTED_SKIP_BACKUP_PRUNE="${SKIP_BACKUP_PRUNE-}"
+REQUESTED_BACKUP_IMAGE_PLAN_ONLY="${BACKUP_IMAGE_PLAN_ONLY-}"
+REQUESTED_REMOTE_OVERRIDE="${BACKUP_REMOTE_ROOT_OVERRIDE-}"
+REQUESTED_PREFIX_OVERRIDE="${BACKUP_PREFIX_OVERRIDE-}"
+REQUESTED_STAGING_PARENT="${LOCAL_STAGING_PARENT-}"
+[[ -d "$BACKUP_SOURCE_ROOT" ]] || { echo "Missing BACKUP_SOURCE_ROOT" >&2; exit 1; }
 # shellcheck source=volume-tools.sh
 source "$SCRIPT_DIR/volume-tools.sh"
 COMPOSE_FILE="$REPO_ROOT/docker/docker-compose.yml"
 ENV_FILE="$REPO_ROOT/.env"
+TEST_DEPLOYMENT="${BACKUP_TEST_DEPLOYMENT:-}"
+if [[ -n "${BACKUP_TEST_FAIL_GROUP:-}" && -z "$TEST_DEPLOYMENT" ]]; then
+  echo "Failure injection requires an isolated test deployment" >&2; exit 1
+fi
+CAPTURE_ARGS=()
+RALLLY_ENV="$BACKUP_SOURCE_ROOT/docker/scheduling/rallly-selfhosted/.env"
+TYMESLOT_COMPOSE="$REPO_ROOT/docker/scheduling/tymeslot.compose.yml"
+if [[ -n "$TEST_DEPLOYMENT" ]]; then
+  [[ "$TEST_DEPLOYMENT" == /* ]] || { echo "Test deployment must be absolute" >&2; exit 1; }
+  python3 "$REPO_ROOT/scripts/recovery_bundle.py" test-profile "$TEST_DEPLOYMENT"
+  ENV_FILE="$TEST_DEPLOYMENT/.env"
+  COMPOSE_FILE="$TEST_DEPLOYMENT/core.yml"
+  RALLLY_ENV="$TEST_DEPLOYMENT/rallly/.env"
+  TYMESLOT_COMPOSE="$TEST_DEPLOYMENT/tymeslot.yml"
+  CAPTURE_ARGS=(--test-deployment "$TEST_DEPLOYMENT")
+  [[ "${SKIP_BACKUP_PRUNE:-}" == true ]] || { echo "Test capture requires SKIP_BACKUP_PRUNE=true" >&2; exit 1; }
+  [[ "${BACKUP_PREFIX_OVERRIDE:-}" =~ ^test3-(global|grouped)(-[a-z0-9-]+)?$ ]] || { echo "Explicit test3 backup prefix required" >&2; exit 1; }
+  python3 - "$BACKUP_REMOTE_ROOT_OVERRIDE" <<'PYDEST'
+import pathlib,sys
+value=sys.argv[1]
+if not value.startswith(':local:/'):
+    raise SystemExit('Test capture supports only an explicit local destination')
+path=pathlib.Path(value[len(':local:'):])
+if 'test3-backups' not in path.parts or str(path.resolve()) != str(path):
+    raise SystemExit('Canonical dedicated test3-backups destination required')
+PYDEST
+fi
 
 if [[ ! -f "$ENV_FILE" ]]; then
   echo "Missing $ENV_FILE" >&2
@@ -18,24 +57,45 @@ set -a
 # shellcheck disable=SC1090
 source "$ENV_FILE"
 set +a
+[[ -z "$REQUESTED_BACKUP_QUIESCE_MODE" ]] || BACKUP_QUIESCE_MODE="$REQUESTED_BACKUP_QUIESCE_MODE"
+[[ -z "$REQUESTED_SKIP_BACKUP_PRUNE" ]] || SKIP_BACKUP_PRUNE="$REQUESTED_SKIP_BACKUP_PRUNE"
+[[ -z "$REQUESTED_BACKUP_IMAGE_PLAN_ONLY" ]] || BACKUP_IMAGE_PLAN_ONLY="$REQUESTED_BACKUP_IMAGE_PLAN_ONLY"
 
+[[ -z "$REQUESTED_REMOTE_OVERRIDE" ]] || BACKUP_REMOTE_ROOT_OVERRIDE="$REQUESTED_REMOTE_OVERRIDE"
+[[ -z "$REQUESTED_PREFIX_OVERRIDE" ]] || BACKUP_PREFIX_OVERRIDE="$REQUESTED_PREFIX_OVERRIDE"
+[[ -z "$REQUESTED_STAGING_PARENT" ]] || LOCAL_STAGING_PARENT="$REQUESTED_STAGING_PARENT"
 TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
-BACKUP_PREFIX="${BACKUP_PREFIX:-rootedops}"
+PRODUCTION_BACKUP_PREFIX="${BACKUP_PREFIX:-rootedops}"
+BACKUP_PREFIX="${BACKUP_PREFIX_OVERRIDE:-$PRODUCTION_BACKUP_PREFIX}"
 LOCAL_STAGING_PARENT="${LOCAL_STAGING_PARENT:-/var/tmp/rootedops-backups}"
 RCLONE_REMOTE="${RCLONE_REMOTE:-signaturegate-gdrive-free}"
-REMOTE_BACKUP_ROOT="${REMOTE_BACKUP_ROOT:-${RCLONE_REMOTE}:SignatureGateBackups}"
+PRODUCTION_REMOTE_BACKUP_ROOT="${REMOTE_BACKUP_ROOT:-${RCLONE_REMOTE}:SignatureGateBackups}"
+REMOTE_BACKUP_ROOT="${BACKUP_REMOTE_ROOT_OVERRIDE:-$PRODUCTION_REMOTE_BACKUP_ROOT}"
 REMOTE_PREFIX_PATH="${REMOTE_BACKUP_ROOT%/}/${BACKUP_PREFIX}"
 DOCKER_BIN="${DOCKER_BIN:-sudo docker}"
 # Optional explicit path to the rclone config used by unattended backups.
 # Rclone may otherwise select a different config for each Unix user.
 RCLONE_CONFIG_FILE="${RCLONE_CONFIG_FILE:-}"
 COMPOSE_SH=(sudo docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE")
-MINECRAFT_BEDROCK_DATA_PATH="${MINECRAFT_BEDROCK_DATA_PATH:-$REPO_ROOT/minecraft/bedrock}"
+MINECRAFT_BEDROCK_DATA_PATH="${MINECRAFT_BEDROCK_DATA_PATH:-$BACKUP_SOURCE_ROOT/minecraft/bedrock}"
 if [[ "$MINECRAFT_BEDROCK_DATA_PATH" != /* ]]; then
-  MINECRAFT_BEDROCK_DATA_PATH="$REPO_ROOT/${MINECRAFT_BEDROCK_DATA_PATH#./}"
+  MINECRAFT_BEDROCK_DATA_PATH="$BACKUP_SOURCE_ROOT/${MINECRAFT_BEDROCK_DATA_PATH#./}"
 fi
 MINECRAFT_BACKUP_STOP_CONTAINER="${MINECRAFT_BACKUP_STOP_CONTAINER:-true}"
 KEEP_DAILY_DAYS="${KEEP_DAILY_DAYS:-7}"
+# Staged code may operate on the live Docker host, but it MUST use a distinct
+# remote prefix and must not run retention. Preserve the shared host lock.
+if [[ "$BACKUP_SOURCE_ROOT" != "$REPO_ROOT" ]]; then
+  [[ "$BACKUP_SOURCE_ROOT" == /* ]] || { echo "Staged BACKUP_SOURCE_ROOT must be absolute" >&2; exit 1; }
+  [[ -n "${BACKUP_REMOTE_ROOT_OVERRIDE:-}" ]] || { echo "Staged backup requires BACKUP_REMOTE_ROOT_OVERRIDE" >&2; exit 1; }
+  [[ "${SKIP_BACKUP_PRUNE:-false}" == true ]] || { echo "Staged backups require SKIP_BACKUP_PRUNE=true" >&2; exit 1; }
+  # A staging destination must not nest under the production published prefix,
+  # including when the production remote root is custom.
+  production_prefix="${PRODUCTION_REMOTE_BACKUP_ROOT%/}/$PRODUCTION_BACKUP_PREFIX"
+  case "${REMOTE_PREFIX_PATH%/}/" in
+    "${production_prefix%/}/"*) echo "Refusing staging backup inside production prefix" >&2; exit 1 ;;
+  esac
+fi
 
 mkdir -p "$LOCAL_STAGING_PARENT"
 # Cron and manual runs must never overlap while applications are quiesced.
@@ -60,10 +120,13 @@ resume_paused_containers() {
   for ((index=${#PAUSED_CONTAINERS[@]}-1; index>=0; index--)); do
     container="${PAUSED_CONTAINERS[index]}"
     log "Restarting paused container $container"
+    printf '%s\tstart_begin\t%s\n' "$(date +%s%N)" "$container" >> "$BACKUP_DIR/meta/quiescence.tsv"
     if ! $DOCKER_BIN start "$container" >/dev/null; then
       echo "Failed to restart $container; backup is not complete" >&2
       remaining+=("$container")
       failed=1
+    else
+      printf '%s\tstart_end\t%s\n' "$(date +%s%N)" "$container" >> "$BACKUP_DIR/meta/quiescence.tsv"
     fi
   done
   PAUSED_CONTAINERS=("${remaining[@]}")
@@ -111,7 +174,7 @@ if [[ -n "$RCLONE_CONFIG_FILE" ]]; then
   export RCLONE_CONFIG="$RCLONE_CONFIG_FILE"
 fi
 REMOTE_NAME="${REMOTE_BACKUP_ROOT%%:*}"
-if ! rclone listremotes | grep -Fxq "${REMOTE_NAME}:"; then
+if [[ -z "$TEST_DEPLOYMENT" ]] && ! rclone listremotes | grep -Fxq "${REMOTE_NAME}:"; then
   echo "rclone remote ${REMOTE_NAME}: not found for user $(id -un)." >&2
   echo "Check: rclone config file; rclone listremotes; RCLONE_CONFIG_FILE in .env" >&2
   exit 1
@@ -121,19 +184,24 @@ mkdir -p "$BACKUP_DIR"/{db,volumes,bind_mounts,meta,images}
 
 # Discover the actual deployed services/mounts before stopping anything. No raw
 # container environment or credentials are written to the inventory.
-python3 "$REPO_ROOT/scripts/recovery_bundle.py" capture "$BACKUP_DIR" --docker-command "$DOCKER_BIN"
+python3 "$REPO_ROOT/scripts/recovery_bundle.py" capture "$BACKUP_DIR" --docker-command "$DOCKER_BIN" "${CAPTURE_ARGS[@]}" --quiesce-mode "${BACKUP_QUIESCE_MODE:-global}"
 if [[ "${BACKUP_IMAGE_PLAN_ONLY:-false}" == true ]]; then
   log "Image plan only: no image exports, application pauses, SQL dumps or uploads performed"
   exit 0
 fi
 
+container_for() {
+  python3 "$REPO_ROOT/scripts/recovery_bundle.py" records "$BACKUP_DIR" --kind container --service "$1"
+}
 log "Writing metadata"
+printf '%s\n' "${BACKUP_QUIESCE_MODE:-global}" > "$BACKUP_DIR/meta/backup-mode.txt"
+printf 'epoch_ns\tevent\tcontainer\n' > "$BACKUP_DIR/meta/quiescence.tsv"
 git -C "$REPO_ROOT" rev-parse HEAD > "$BACKUP_DIR/meta/git_commit.txt" 2>/dev/null || true
 $DOCKER_BIN version > "$BACKUP_DIR/meta/docker-version.txt"
 $DOCKER_BIN volume ls > "$BACKUP_DIR/meta/docker-volumes.txt"
 $DOCKER_BIN ps -a > "$BACKUP_DIR/meta/docker-ps.txt"
 $DOCKER_BIN image ls --digests --no-trunc > "$BACKUP_DIR/meta/docker-images.txt"
-$DOCKER_BIN exec erpnext-backend bench version > "$BACKUP_DIR/meta/frappe-app-versions.txt"
+$DOCKER_BIN exec "$(container_for erpnext-backend)" bench version > "$BACKUP_DIR/meta/frappe-app-versions.txt"
 cp "$COMPOSE_FILE" "$BACKUP_DIR/meta/docker-compose.yml"
 cp "$ENV_FILE" "$BACKUP_DIR/meta/.env"
 
@@ -220,33 +288,135 @@ backup_minecraft_bedrock() {
   fi
 }
 
+# The default global mode remains unchanged until isolated grouped-mode
+# acceptance is complete. The grouped mode preserves the same manifest and
+# required payloads, but shortens each independent group's maintenance window.
+# Do not enable it in the production .env or nightly cron before restore testing.
+BACKUP_QUIESCE_MODE="${BACKUP_QUIESCE_MODE:-global}"
+case "$BACKUP_QUIESCE_MODE" in global|grouped) ;; *)
+  echo "Unsupported BACKUP_QUIESCE_MODE: $BACKUP_QUIESCE_MODE" >&2; exit 1 ;;
+esac
+
+if [[ "$BACKUP_QUIESCE_MODE" == grouped ]]; then
+  log "Grouped quiescence enabled (operator opt-in; non-atomic across groups)"
+  for group in operations documents communications identity chat scheduling; do
+    log "Beginning snapshot group: $group"
+    # Refuse external changes before interrupting additional applications.
+    python3 "$REPO_ROOT/scripts/recovery_bundle.py" verify-sources "$BACKUP_DIR" --docker-command "$DOCKER_BIN"
+    mapfile -t group_containers < <(python3 "$REPO_ROOT/scripts/recovery_bundle.py" records "$BACKUP_DIR" --kind cold --group "$group")
+    for container in "${group_containers[@]}"; do
+      [[ -n "$container" ]] || continue
+      PAUSED_CONTAINERS+=("$container")
+      log "Stopping $container in group $group"
+      printf '%s\tstop_begin\t%s\n' "$(date +%s%N)" "$container" >> "$BACKUP_DIR/meta/quiescence.tsv"
+      $DOCKER_BIN stop "$container" >/dev/null
+      printf '%s\tstop_end\t%s\n' "$(date +%s%N)" "$container" >> "$BACKUP_DIR/meta/quiescence.tsv"
+    done
+    if [[ -n "$TEST_DEPLOYMENT" && "${BACKUP_TEST_FAIL_GROUP:-}" == "$group" ]]; then
+      log "Injected test-only group failure before capture: $group"
+      exit 42
+    fi
+    case "$group" in
+      operations)
+        pg_dump_container "$(container_for signaturegate-postgres)" "$SIG_DB_USER" "$SIG_DB_NAME" "$SIG_DB_PASSWORD" "$BACKUP_DIR/db/signaturegate-postgres.sql.gz"
+        pg_dump_container "$(container_for mushroomprocess-bridge-postgres)" "$MP_BRIDGE_DB_USER" "$MP_BRIDGE_DB_NAME" "$MP_BRIDGE_DB_PASSWORD" "$BACKUP_DIR/db/mushroomprocess-bridge-postgres.sql.gz"
+        pg_dump_container "$(container_for nocodb-meta-postgres)" "$NC_DB_USER" "$NC_DB_NAME" "$NC_DB_PASSWORD" "$BACKUP_DIR/db/nocodb-meta-postgres.sql.gz"
+        mariadb_dump_all "$(container_for erpnext-db)" "$ERPNEXT_DB_ROOT_PASSWORD" "$BACKUP_DIR/db/erpnext-all-databases.sql.gz"
+        rootedpsyche_db="$(python3 "$REPO_ROOT/scripts/recovery_bundle.py" records "$BACKUP_DIR" --kind rootedpsyche)"
+        mariadb_dump_all "$rootedpsyche_db" "$ROOTEDPSYCHE_WP_DB_ROOT_PASSWORD" "$BACKUP_DIR/db/rootedpsyche-wordpress-all-databases.sql.gz"
+        dank_db="$(python3 "$REPO_ROOT/scripts/recovery_bundle.py" records "$BACKUP_DIR" --kind dank)"
+        if [[ -n "$dank_db" ]]; then
+          mariadb_dump_all "$dank_db" "${DANK_WP_DB_ROOT_PASSWORD:?Dank WordPress root password required}" "$BACKUP_DIR/db/dank-wordpress-all-databases.sql.gz"
+        fi
+        ;;
+      documents)
+        pg_dump_container "$(container_for documenso-postgres)" "$DOCUMENSO_DB_USER" "$DOCUMENSO_DB_NAME" "$DOCUMENSO_DB_PASSWORD" "$BACKUP_DIR/db/documenso-postgres.sql.gz"
+        ;;
+      communications)
+        pg_dump_container "$(container_for listmonk-postgres)" "$LISTMONK_DB_USER" "$LISTMONK_DB_NAME" "$LISTMONK_DB_PASSWORD" "$BACKUP_DIR/db/listmonk-postgres.sql.gz"
+        if python3 "$REPO_ROOT/scripts/recovery_bundle.py" records "$BACKUP_DIR" --kind groups | grep -q '"mailflow": "installed"'; then
+          : "${MAILFLOW_ENCRYPTION_KEY:?MailFlow encryption key required for recoverable backup}"
+          : "${MAILFLOW_SESSION_SECRET:?MailFlow session secret required for recoverable backup}"
+          : "${MAILFLOW_DB_PASSWORD:?MailFlow DB password required for recoverable backup}"
+          pg_dump_container "$(container_for mailflow-postgres)" mailflow mailflow "$MAILFLOW_DB_PASSWORD" "$BACKUP_DIR/db/mailflow-postgres.sql.gz"
+        fi
+        ;;
+      identity)
+        if python3 "$REPO_ROOT/scripts/recovery_bundle.py" records "$BACKUP_DIR" --kind groups | grep -q '"authentik": "installed"'; then
+          : "${ROOTEDOPS_AUTHENTIK_SECRET_KEY:?authentik signing key is required for recoverable backup}"
+          : "${ROOTEDOPS_AUTHENTIK_DB_PASSWORD:?authentik DB password is required for recoverable backup}"
+          pg_dump_container "$(container_for authentik-postgres)" authentik authentik "$ROOTEDOPS_AUTHENTIK_DB_PASSWORD" "$BACKUP_DIR/db/authentik-postgres.sql.gz"
+        fi
+        ;;
+      chat|scheduling) ;;
+    esac
+    # All named volumes and runtime binds are captured only while their
+    # particular writer group is down; retain the same archive names.
+    python3 "$REPO_ROOT/scripts/recovery_bundle.py" records "$BACKUP_DIR" --kind volumes --group "$group" > "$LOCAL_STAGE_ROOT/volume-plan.tsv"
+    while IFS=$'\t' read -r volume archive; do
+      [[ -n "$volume" ]] || continue
+      backup_volume "$volume" "$archive"
+    done < "$LOCAL_STAGE_ROOT/volume-plan.tsv"
+    rm "$LOCAL_STAGE_ROOT/volume-plan.tsv"
+    python3 "$REPO_ROOT/scripts/recovery_bundle.py" records "$BACKUP_DIR" --kind binds --group "$group" > "$LOCAL_STAGE_ROOT/bind-plan.tsv"
+    while IFS=$'\t' read -r src archive project service destination; do
+      [[ -n "$src" ]] || continue
+      log "Archiving runtime bind $archive ($project/$service -> $destination)"
+      $DOCKER_BIN run --rm --network none \
+        --mount "type=bind,source=$src,target=/source/payload,readonly" -v "$BACKUP_DIR/bind_mounts:/backup" \
+        alpine:3.20 sh -ec 'tar -czf "/backup/$1" --numeric-owner -C /source payload' archive "$archive"
+      validate_volume_archive "$BACKUP_DIR/bind_mounts/$archive" allow-empty
+    done < "$LOCAL_STAGE_ROOT/bind-plan.tsv"
+    rm "$LOCAL_STAGE_ROOT/bind-plan.tsv"
+    if [[ "$group" == scheduling ]] && [[ -f "$BACKUP_DIR/volumes/rallly-selfhosted_db-data.tgz" ]]; then
+      rallly_env="$RALLLY_ENV"
+      [[ -f "$rallly_env" ]] || { echo "Rallly .env missing; incomplete backup" >&2; exit 1; }
+      $DOCKER_BIN run --rm --network none \
+        -v "$rallly_env:/source/.env:ro" -v "$BACKUP_DIR/bind_mounts:/backup" \
+        alpine:3.20 sh -ec 'cd /source && tar -czf /backup/rallly-selfhosted-env.tgz .env'
+      cp "$TYMESLOT_COMPOSE" "$BACKUP_DIR/meta/tymeslot.compose.yml"
+    fi
+    python3 "$REPO_ROOT/scripts/recovery_bundle.py" verify-sources "$BACKUP_DIR" --docker-command "$DOCKER_BIN" --allow-stopped
+    resume_paused_containers
+    python3 "$REPO_ROOT/scripts/recovery_bundle.py" verify-sources "$BACKUP_DIR" --docker-command "$DOCKER_BIN"
+    log "Snapshot group complete; services restarted: $group"
+  done
+  # Non-runtime repository configuration is archived after all writers resume.
+  backup_bind_path "$BACKUP_SOURCE_ROOT/documenso/certs" documenso-certs.tgz
+  backup_bind_path "$BACKUP_SOURCE_ROOT/listmonk" listmonk.tgz
+  backup_bind_path "$BACKUP_SOURCE_ROOT/nginx" nginx.tgz
+  backup_bind_path "$BACKUP_SOURCE_ROOT/LINODE_SETUP.md" linode-setup-md.tgz
+else
 # Quiesce all managed application writers, then raw cluster/cache containers.
 # Logical PostgreSQL/MariaDB servers remain up for their transactional dumps.
 # Keep a list before stop, so EXIT can recover even if stop reports an error.
 python3 "$REPO_ROOT/scripts/recovery_bundle.py" verify-sources "$BACKUP_DIR" --docker-command "$DOCKER_BIN"
 mapfile -t cold_containers < <(python3 "$REPO_ROOT/scripts/recovery_bundle.py" records "$BACKUP_DIR" --kind cold)
 for container in "${cold_containers[@]}"; do
+  [[ -n "$container" ]] || continue
   PAUSED_CONTAINERS+=("$container")
   log "Stopping $container for coordinated SQL/file snapshot"
+  printf '%s\tstop_begin\t%s\n' "$(date +%s%N)" "$container" >> "$BACKUP_DIR/meta/quiescence.tsv"
   $DOCKER_BIN stop "$container" >/dev/null
+  printf '%s\tstop_end\t%s\n' "$(date +%s%N)" "$container" >> "$BACKUP_DIR/meta/quiescence.tsv"
 done
 
-pg_dump_container signaturegate-postgres "$SIG_DB_USER" "$SIG_DB_NAME" "$SIG_DB_PASSWORD" \
+pg_dump_container "$(container_for signaturegate-postgres)" "$SIG_DB_USER" "$SIG_DB_NAME" "$SIG_DB_PASSWORD" \
   "$BACKUP_DIR/db/signaturegate-postgres.sql.gz"
-pg_dump_container mushroomprocess-bridge-postgres "$MP_BRIDGE_DB_USER" "$MP_BRIDGE_DB_NAME" "$MP_BRIDGE_DB_PASSWORD" \
+pg_dump_container "$(container_for mushroomprocess-bridge-postgres)" "$MP_BRIDGE_DB_USER" "$MP_BRIDGE_DB_NAME" "$MP_BRIDGE_DB_PASSWORD" \
   "$BACKUP_DIR/db/mushroomprocess-bridge-postgres.sql.gz"
-pg_dump_container listmonk-postgres "$LISTMONK_DB_USER" "$LISTMONK_DB_NAME" "$LISTMONK_DB_PASSWORD" \
+pg_dump_container "$(container_for listmonk-postgres)" "$LISTMONK_DB_USER" "$LISTMONK_DB_NAME" "$LISTMONK_DB_PASSWORD" \
   "$BACKUP_DIR/db/listmonk-postgres.sql.gz"
-pg_dump_container nocodb-meta-postgres "$NC_DB_USER" "$NC_DB_NAME" "$NC_DB_PASSWORD" \
+pg_dump_container "$(container_for nocodb-meta-postgres)" "$NC_DB_USER" "$NC_DB_NAME" "$NC_DB_PASSWORD" \
   "$BACKUP_DIR/db/nocodb-meta-postgres.sql.gz"
-pg_dump_container documenso-postgres "$DOCUMENSO_DB_USER" "$DOCUMENSO_DB_NAME" "$DOCUMENSO_DB_PASSWORD" \
+pg_dump_container "$(container_for documenso-postgres)" "$DOCUMENSO_DB_USER" "$DOCUMENSO_DB_NAME" "$DOCUMENSO_DB_PASSWORD" \
   "$BACKUP_DIR/db/documenso-postgres.sql.gz"
 # authentik's login flows, users and signing keys are mission-critical.
 # The server/worker are paused above. Database stays up for a logical dump.
 if python3 "$REPO_ROOT/scripts/recovery_bundle.py" records "$BACKUP_DIR" --kind groups | grep -q '"authentik": "installed"'; then
   : "${ROOTEDOPS_AUTHENTIK_SECRET_KEY:?authentik signing key is required for recoverable backup}"
   : "${ROOTEDOPS_AUTHENTIK_DB_PASSWORD:?authentik DB password is required for recoverable backup}"
-  pg_dump_container authentik-postgres authentik authentik "$ROOTEDOPS_AUTHENTIK_DB_PASSWORD" \
+  pg_dump_container "$(container_for authentik-postgres)" authentik authentik "$ROOTEDOPS_AUTHENTIK_DB_PASSWORD" \
     "$BACKUP_DIR/db/authentik-postgres.sql.gz"
 fi
 
@@ -256,10 +426,10 @@ if python3 "$REPO_ROOT/scripts/recovery_bundle.py" records "$BACKUP_DIR" --kind 
   : "${MAILFLOW_ENCRYPTION_KEY:?MailFlow encryption key required for recoverable backup}"
   : "${MAILFLOW_SESSION_SECRET:?MailFlow session secret required for recoverable backup}"
   : "${MAILFLOW_DB_PASSWORD:?MailFlow DB password required for recoverable backup}"
-  pg_dump_container mailflow-postgres mailflow mailflow "$MAILFLOW_DB_PASSWORD" \
+  pg_dump_container "$(container_for mailflow-postgres)" mailflow mailflow "$MAILFLOW_DB_PASSWORD" \
     "$BACKUP_DIR/db/mailflow-postgres.sql.gz"
 fi
-mariadb_dump_all erpnext-db "$ERPNEXT_DB_ROOT_PASSWORD" "$BACKUP_DIR/db/erpnext-all-databases.sql.gz"
+mariadb_dump_all "$(container_for erpnext-db)" "$ERPNEXT_DB_ROOT_PASSWORD" "$BACKUP_DIR/db/erpnext-all-databases.sql.gz"
 # WordPress is deployed with a separate Compose file but shares the default docker project.
 rootedpsyche_db="$(python3 "$REPO_ROOT/scripts/recovery_bundle.py" records "$BACKUP_DIR" --kind rootedpsyche)"
 mariadb_dump_all "$rootedpsyche_db" "$ROOTEDPSYCHE_WP_DB_ROOT_PASSWORD" "$BACKUP_DIR/db/rootedpsyche-wordpress-all-databases.sql.gz"
@@ -292,26 +462,29 @@ rm "$LOCAL_STAGE_ROOT/bind-plan.tsv"
 
 # Rallly credentials are required separately from the host's root .env.
 if [[ -f "$BACKUP_DIR/volumes/rallly-selfhosted_db-data.tgz" ]]; then
-  rallly_env="$REPO_ROOT/docker/scheduling/rallly-selfhosted/.env"
+  rallly_env="$RALLLY_ENV"
   [[ -f "$rallly_env" ]] || { echo "Rallly .env missing; incomplete backup" >&2; exit 1; }
   $DOCKER_BIN run --rm --network none \
     -v "$rallly_env:/source/.env:ro" -v "$BACKUP_DIR/bind_mounts:/backup" \
     alpine:3.20 sh -ec 'cd /source && tar -czf /backup/rallly-selfhosted-env.tgz .env'
-  cp "$REPO_ROOT/docker/scheduling/tymeslot.compose.yml" "$BACKUP_DIR/meta/tymeslot.compose.yml"
+  cp "$TYMESLOT_COMPOSE" "$BACKUP_DIR/meta/tymeslot.compose.yml"
 fi
 
 # Repo bind mounts and config required for a full restore.
-backup_bind_path "$REPO_ROOT/documenso/certs" documenso-certs.tgz
-backup_bind_path "$REPO_ROOT/listmonk" listmonk.tgz
-backup_bind_path "$REPO_ROOT/nginx" nginx.tgz
-backup_bind_path "$REPO_ROOT/LINODE_SETUP.md" linode-setup-md.tgz
+backup_bind_path "$BACKUP_SOURCE_ROOT/documenso/certs" documenso-certs.tgz
+backup_bind_path "$BACKUP_SOURCE_ROOT/listmonk" listmonk.tgz
+backup_bind_path "$BACKUP_SOURCE_ROOT/nginx" nginx.tgz
+backup_bind_path "$BACKUP_SOURCE_ROOT/LINODE_SETUP.md" linode-setup-md.tgz
 
 # Writers can resume before image validation, upload and retention. Any restart
 # failure is fatal; the EXIT trap retries, and no successful backup is published.
 python3 "$REPO_ROOT/scripts/recovery_bundle.py" verify-sources "$BACKUP_DIR" --docker-command "$DOCKER_BIN" --allow-stopped
 resume_paused_containers
+fi
 
-backup_minecraft_bedrock "$MINECRAFT_BEDROCK_DATA_PATH" minecraft-bedrock.tgz
+if [[ -z "$TEST_DEPLOYMENT" ]]; then
+  backup_minecraft_bedrock "$MINECRAFT_BEDROCK_DATA_PATH" minecraft-bedrock.tgz
+fi
 
 # Match the consumer's archive checks before declaring the snapshot usable.
 for archive in "$BACKUP_DIR"/bind_mounts/*.tgz; do

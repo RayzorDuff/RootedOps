@@ -182,6 +182,32 @@ class ControllerTests(unittest.TestCase):
         c = self.controller(Lost); c.execute()
         self.assertEqual(c.state['last_failure'], 'interrupted_phase_requires_review')
 
+    def test_fresh_dispatch_waits_for_worker_startup_metadata_without_redispatch(self):
+        class SlowStart(FakeTransport):
+            absent=2
+            def invoke(self,action,phase,attempt):
+                if action=='inspect' and phase=='identity' and self.absent:
+                    type(self).absent-=1
+                    return {'status':'absent'}
+                return super().invoke(action,phase,attempt)
+        c=self.controller(SlowStart);c.execute()
+        self.assertEqual(c.state['status'],'passed',c.state.get('last_failure'))
+        self.assertEqual([x for x in FakeTransport.launches if x[1]=='identity'],[('c','identity',1)])
+
+    def test_missing_fresh_worker_metadata_times_out_without_mutating_replay(self):
+        class Missing(FakeTransport):
+            def invoke(self,action,phase,attempt):
+                if action=='inspect':return {'status':'absent'}
+                return super().invoke(action,phase,attempt)
+        clock=iter(range(0,600,10))
+        with patch.object(o.time,'monotonic',side_effect=lambda:next(clock)):
+            c=self.controller(Missing);c.execute()
+        self.assertEqual(c.state['last_failure'],'interrupted_phase_requires_review')
+        self.assertEqual(FakeTransport.launches,[('c','identity',1)])
+        # A resumed uncertain attempt remains blocked, without a new grace or run.
+        c=self.controller(Missing);c.execute()
+        self.assertEqual(FakeTransport.launches,[('c','identity',1)])
+
     def test_orphan_worker_is_observed_not_duplicated(self):
         c = self.controller()
         c.state['attempts']['c:identity'] = 1; c.save()
