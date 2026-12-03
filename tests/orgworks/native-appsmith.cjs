@@ -30,7 +30,7 @@ async function check() {
         assert.match(workspace?.id ?? '', /^[0-9a-f]{24}$/);
         const response = await page.request.post(origin + '/api/v1/applications/import/' + workspace.id, {
             headers,
-            multipart: { file: createReadStream('integrations/orgworks/appsmith/OrgWorks.json') },
+            multipart: { file: createReadStream(process.env.ORGWORKS_APPSMITH_EXPORT || 'integrations/orgworks/appsmith/OrgWorks.json') },
         });
         assert.equal(response.status(), 200, 'OrgWorks import failed');
         const { application } = (await response.json()).data;

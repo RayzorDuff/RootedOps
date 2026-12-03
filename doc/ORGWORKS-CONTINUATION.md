@@ -334,3 +334,23 @@ and recovered synthetic configuration and app artifacts, and the ciphertext
 did not contain the configuration canary as plaintext. This round-trip
 checks encryption and packaging. Native service rehydration from the
 encrypted shared sidecar remains a separate acceptance step.
+
+The native encrypted package harness uses an actual revoked-state dump,
+the dedicated n8n state and encryption key, and the portable OrgWorks
+Appsmith artifact. It rehydrates PostgreSQL with execution authority
+detached, verifies the revoked membership/entitlement path through its
+tombstone and receipt, decrypts only a synthetic canary in the isolated
+restored n8n instance, and runs the recovered offline fixture. It then
+imports the recovered unbound Appsmith artifact into a disposable
+network-disabled instance. Shared whole-stack recovery orchestration
+continues to carry the sidecar as inert ciphertext.
+
+```sh
+ORGWORKS_NODE_BIN=/home/rootedops/test3-tools/node-v22.16.0-linux-x64/bin/node \
+  ORGWORKS_PLAYWRIGHT=/home/rootedops/SignatureGate/e2e/node_modules/playwright \
+  tests/orgworks/native-recovery-package.sh
+```
+
+The package test requires age and age-keygen. The restored unbound Appsmith
+controls stay disabled until a deployment-specific panel is configured and
+its authorization and provider isolation are reviewed.

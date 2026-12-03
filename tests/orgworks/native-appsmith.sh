@@ -25,4 +25,5 @@ done
 pid=$(sudo -n docker inspect "$container" --format '{{.State.Pid}}')
 sudo -n nsenter -n -t "$pid" runuser -u "$(id -un)" -- env \
     "ORGWORKS_PLAYWRIGHT=${ORGWORKS_PLAYWRIGHT:-playwright}" \
+    "ORGWORKS_APPSMITH_EXPORT=${ORGWORKS_APPSMITH_EXPORT:-}" \
     "$node_bin" tests/orgworks/native-appsmith.cjs
