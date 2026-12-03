@@ -359,6 +359,7 @@ def validate(output):
 
 def start(output):
     validate(output)
+    subprocess.run(['bash',str(ROOT/'scripts/dank-wordpress-mu-preflight.sh'),'--prepare'],check=True)
     if not (output/'DOCUMENSO_CERT_READY').exists():raise ValueError('Generate the test signing certificate before startup; see runbook')
     # Builds occur before any application initialization. Heavy full-stack builds need capacity.
     env,path,profiles=next(projects(output))
