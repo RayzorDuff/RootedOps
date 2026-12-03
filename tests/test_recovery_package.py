@@ -212,6 +212,15 @@ class PackageTests(unittest.TestCase):
             with self.assertRaises(o.Blocked):package.exercise('/not-a-run',False)
             command.assert_not_called()
 
+    def test_native_exercise_rejects_prelaunch_blocked_run_without_starting_controller(self):
+        from types import SimpleNamespace
+        controller=SimpleNamespace(plan={'candidates':[{'workload':'orchestration-fixture'}]*2},
+                                   state={'status':'blocked','attempts':{}})
+        with patch.object(o,'Controller',return_value=controller), patch.object(package,'command') as command:
+            with self.assertRaisesRegex(o.Blocked,'exercise_requires_new_prepared_run'):
+                package.exercise('/unused',True)
+            command.assert_not_called()
+
     def test_qemu_seed_disables_network_and_partition_growth(self):
         value=package.cloud_seed('a'*32)
         self.assertIn('growpart: {mode: off}',value)

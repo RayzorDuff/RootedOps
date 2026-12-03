@@ -172,7 +172,10 @@ persistent command listener is installed. There are no unsafe mutation retries.
 The driver may run in a supervised native Codex/tmux session; the controller
 survives disconnection. If the driver itself is interrupted, inspect state and
 resume the controller explicitly; the trial is not automatically restarted and
-partial observations must not be claimed as a complete trial. A blocked state,
+partial observations must not be claimed as a complete trial. Exercise accepts
+a freshly prepared plan only, including after a prelaunch reservation block.
+Preserve the blocked run and prepare new fixture identities after reviewed release.
+A blocked state,
 missed interruption window or timeout preserves workers, guests and receipts.
 
 ```bash

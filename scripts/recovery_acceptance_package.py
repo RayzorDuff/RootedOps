@@ -221,8 +221,10 @@ def exercise(run, released, timeout=3600):
     run=Path(run);controller=Controller(run)
     if len(controller.plan['candidates'])!=2 or any(c.get('workload')!='orchestration-fixture' for c in controller.plan['candidates']):
         raise Blocked('exercise_requires_two_small_fixture_guests')
-    if controller.state['attempts']:raise Blocked('exercise_requires_new_prepared_run')
+    if controller.state['status']!='prepared' or controller.state['attempts']:
+        raise Blocked('exercise_requires_new_prepared_run')
     observations=private_dir(run/'native-trial')
+    write(observations/'driver-started.json',{'scope':'native synthetic orchestration only'},exclusive=True)
     script=Path(__file__).resolve().with_name('recovery_orchestrator.py')
     def launch():
         unit='rootedops-fixture-'+uuid.uuid4().hex
