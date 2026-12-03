@@ -323,6 +323,11 @@ class Recovery:
     if nocodb.stdout.strip()!='0':raise ValueError('NocoDB is not empty; cannot resume')
     return verified
 
+ def clear_mailflow_transient(self,service,user,database):
+    if service != 'mailflow-postgres':return
+    sql=(ROOT/'scripts/mailflow_restore_transient.sql').read_text()
+    self.dc('core','exec','-T',service,'psql','-v','ON_ERROR_STOP=1','-U',user,'-d',database,'-c',sql)
+
  def run(self,source_site,resume_test2=False):
     if resume_test2:
         verified=self.verify_test2_resume(source_site)
@@ -388,6 +393,7 @@ class Recovery:
         for table,count in expected.items():
             actual=self.dc('core','exec','-T',service,'psql','-v','ON_ERROR_STOP=1','-U',user,'-d',database,'-Atc',copy_count_query(table),capture_output=True,text=True).stdout.strip()
             if int(actual)!=count:raise ValueError('Restored PostgreSQL COPY count mismatch')
+        self.clear_mailflow_transient(service,user,database)
         verified[file]=len(expected);restored.append(file)
     for project,service,file,password,database in [
       ('rootedpsyche','rootedpsyche-wordpress-db','rootedpsyche-wordpress-all-databases.sql.gz','ROOTEDPSYCHE_WP_DB_ROOT_PASSWORD','wordpress'),

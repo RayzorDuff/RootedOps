@@ -2,7 +2,8 @@
 # Synthetic upgrade/backup/restore with internal networking and no published ports.
 set -euo pipefail
 [[ $# -eq 0 ]] || { echo 'Usage: bash scripts/mailflow-dev-release-test.sh'; exit 2; }
-source "$(dirname "${BASH_SOURCE[0]}")/mailflow-dev-common.sh"
+release_script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+source "$release_script_dir/mailflow-dev-common.sh"
 : "${MAILFLOW_BASELINE_BACKEND_IMAGE:?Set the reviewed immutable official backend baseline image}"
 [[ $MAILFLOW_BASELINE_BACKEND_IMAGE =~ @sha256:[a-f0-9]{64}$ ]] || exit 2
 run="mfdev-release-$(date +%s)-$$"
@@ -26,7 +27,7 @@ for selected in "$candidate" "$front"; do
 done
 key=$(openssl rand -hex 32)
 secret=$(openssl rand -hex 32)
-backend_args=(--network "$net" --network-alias backend --cpus "$CPUS" --memory "$MEMORY"
+backend_args=(--network "$net" --cpus "$CPUS" --memory "$MEMORY"
     -e NODE_ENV=production -e APP_URL=http://mailflow-test.invalid -e TRUST_PROXY_HOPS=1
     -e "SESSION_SECRET=$secret" -e "ENCRYPTION_KEY=$key" -e DB_HOST=postgres -e DB_USER=postgres -e DB_PASSWORD=synthetic-only)
 wait_backend() {
@@ -45,7 +46,7 @@ for attempt in $(seq 1 60); do
 done
 docker exec "$pg" pg_isready -U postgres -d mailflow_test
 # Empty official database -> upgrade through the custom image. No real mailboxes.
-docker run -d --name "$backend" "${backend_args[@]}" -e DB_NAME=mailflow_test "$MAILFLOW_BASELINE_BACKEND_IMAGE"
+docker run -d --name "$backend" --network-alias backend "${backend_args[@]}" -e DB_NAME=mailflow_test "$MAILFLOW_BASELINE_BACKEND_IMAGE"
 wait_backend
 docker rm -f -v "$backend"
 docker run --rm -i --name "$probe" "${backend_args[@]}" -e DB_NAME=mailflow_test --entrypoint node "$candidate" --input-type=module - <<'JS'
@@ -59,7 +60,7 @@ await db.query(`INSERT INTO email_accounts (user_id,name,email_address,enabled,o
 await db.query('INSERT INTO system_settings (key,value) VALUES ($1,$2)', ['google_oauth_additional_clients',JSON.stringify([{clientId:'synthetic-client',clientSecret:encrypt('synthetic-secret'),label:'Synthetic organization',redirectUri:'https://mailflow-test.invalid/oauth/google/callback',enabled:false}])]);
 await db.end();
 JS
-docker run -d --name "$backend" "${backend_args[@]}" -e DB_NAME=mailflow_test "$candidate"
+docker run -d --name "$backend" --network-alias backend "${backend_args[@]}" -e DB_NAME=mailflow_test "$candidate"
 wait_backend
 docker run -d --name "$frontend" --network "$net" --cpus=1 --memory=256m -e TLS_MODE=off "$front"
 for attempt in $(seq 1 30); do
@@ -73,7 +74,8 @@ docker rm -f -v "$backend"
 docker exec "$pg" pg_dump -U postgres -d mailflow_test --no-owner > "$dump"
 docker exec "$pg" createdb -U postgres mailflow_restored
 docker exec -i "$pg" psql -v ON_ERROR_STOP=1 -U postgres -d mailflow_restored < "$dump" >/dev/null
-docker run -d --name "$backend" "${backend_args[@]}" -e DB_NAME=mailflow_restored "$candidate"
+docker exec -i "$pg" psql -v ON_ERROR_STOP=1 -U postgres -d mailflow_restored < "$release_script_dir/mailflow_restore_transient.sql"
+docker run -d --name "$backend" --network-alias backend "${backend_args[@]}" -e DB_NAME=mailflow_restored "$candidate"
 wait_backend
 docker run --rm -i --name "$probe" "${backend_args[@]}" --entrypoint node "$candidate" --input-type=module - <<'JS'
 import pg from 'pg';

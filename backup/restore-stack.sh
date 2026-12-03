@@ -232,7 +232,9 @@ if [[ -f "$BACKUP_DIR/db/mailflow-postgres.sql.gz" ]]; then
     sleep 2
   done
   restore_postgres_dump mailflow-postgres.sql.gz mailflow-postgres mailflow mailflow "$MAILFLOW_DB_PASSWORD"
-  log "MailFlow database restored; start with --profile mail after verifying secrets"
+  $DOCKER_BIN exec -i -e PGPASSWORD="$MAILFLOW_DB_PASSWORD" mailflow-postgres \
+    psql -v ON_ERROR_STOP=1 -U mailflow -d mailflow < "$REPO_ROOT/scripts/mailflow_restore_transient.sql"
+  log "MailFlow database restored; transient sessions/state cleared; start with --profile mail after verifying secrets"
 fi
 
 if [[ -f "$BACKUP_DIR/db/erpnext-all-databases.sql.gz" ]]; then

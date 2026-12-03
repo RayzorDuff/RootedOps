@@ -41,6 +41,19 @@ class MailFlowReleaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 release.image_record('backend', self.backend, dict(image, **changed), self.sha)
 
+    def test_restore_clears_only_mailflow_transient_state(self):
+        from unittest.mock import Mock
+        from full_restore import Recovery
+        recovery = object.__new__(Recovery)
+        recovery.dc = Mock()
+        recovery.clear_mailflow_transient('other-postgres', 'test', 'test')
+        recovery.dc.assert_not_called()
+        recovery.clear_mailflow_transient('mailflow-postgres', 'mailflow', 'mailflow')
+        command = recovery.dc.call_args.args
+        self.assertEqual(command[:4], ('core', 'exec', '-T', 'mailflow-postgres'))
+        self.assertIn('TRUNCATE TABLE sessions, kv_store;', command[-1])
+        self.assertNotIn('TRUNCATE TABLE email_accounts', command[-1])
+
     def test_existing_recovery_contract_covers_both_custom_mailflow_images(self):
         from recovery_bundle import select_images
         ids = ['sha256:' + '1' * 64, 'sha256:' + '2' * 64]

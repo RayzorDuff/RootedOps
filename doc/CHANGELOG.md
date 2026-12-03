@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.46] - 2026-12-03
+
+- Validate matched immutable MailFlow application images, source/base labels and anonymous registry recovery before custom deployment; retain official defaults.
+- Extend resource-limited development wrappers with paired pinned-base builds, publication receipts and synthetic image startup/upgrade/backup/restore acceptance.
+- Reuse grouped image recovery and verify encrypted additional/default Google application secrets in the isolated native recovery probe.
+- Track the MailFlow multi-Google OAuth candidate, security disposition and consolidated operator gates; no production changes, tag, built image or recovery acceptance claimed.
+
 ## [1.5.45] - 2026-12-03
 
 - Keep native Codex tooling opt-in and host-only, using reviewed Node 24.23.0/npm 11.21.3 and locked Codex 0.172.0 with official artifact checksums and npm integrity pins.

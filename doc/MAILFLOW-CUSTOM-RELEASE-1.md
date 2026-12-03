@@ -1,15 +1,40 @@
 # MailFlow custom release 1: candidate and operator acceptance
 
 This is an internal fork candidate, not production approval. The MailFlow source
-candidate is `2713b2430e5fac154be3372051473d42987bf92e` on
+candidate is `c505fb63063192328e618e9870b43de5f446a2bb` on
 `feat/google-oauth-providers` (PR #1). It includes upstream 4.5.2 at
 `7e45632765b3cf342bdd6b5fae7ac10475093966`. Dependency remediation is isolated in
-`a6a4492b`; functional and security design/evidence are in the fork's
+`0afd73c4751b58ce22cc5ce4d4b498551c1981ed`; functional and security design/evidence are in the fork's
 `docs/development/`. Managed mailbox provisioning PR #2 stays separate.
 
 RootedOps owns images, secrets, deployment and recovery. MailFlow owns generic
 mailbox authentication. OrgWorks/OpsWorks #178 owns organization-specific
 provisioning and entitlements. There is no domain-wide delegation in this release.
+
+## Repository validation evidence
+
+The published MailFlow candidate has tree
+`11b26a28a044db44c1ba176317bb276eeaddc8e5`, identical to the source tree tested
+locally. Under Node 22.23.5 with UTC PostgreSQL 18.7:
+
+- Complete backend: **4,949 passed, 3 skipped**, 286 files passed, one skipped.
+- Complete frontend: **4,831 passed, zero failures/skips**.
+- Backend lint, plugin boundary lint, frontend lint and production build passed.
+- Complete dependency audits, including development dependencies: **zero
+  vulnerabilities** for each component. Production-only audits are consequently
+  clear as well; native wrappers must repeat them for the accepted source.
+- RootedOps: existing image recovery suite **49 passed**; dedicated release
+  validation tests and `make release-check` passed. Native wrapper execution,
+  final container scans and real Google authorization are still gates.
+
+The three backend skips are existing upstream cases: two Microsoft placeholder
+checks conditioned on shipping a built-in app, and the already-skipped Watch
+classification concurrency scenario. New Google tests are not skipped when a
+test database is configured. An earlier full run exposed a timezone-dependent
+fixture under Denver time; rerunning the complete suite with UTC, matching the
+existing Alpine development wrappers, passed. An overly broad dependency refresh
+was narrowed to retain validated editor/DOM packages; both earlier frontend
+failures passed an 81-test focused run before the complete green run above.
 
 ## Current readiness
 
@@ -40,7 +65,7 @@ test -z "$(git status --porcelain)"
 git fetch origin feat/google-oauth-providers
 git switch feat/google-oauth-providers
 git pull --ff-only
-SOURCE_SHA=2713b2430e5fac154be3372051473d42987bf92e
+SOURCE_SHA=c505fb63063192328e618e9870b43de5f446a2bb
 test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
 
 # Use the exact reviewed PR #180 revision recorded in its acceptance comment.
@@ -105,6 +130,13 @@ included in the existing custom-image archive. Registry outages fail closed;
 they are not silently converted into an archive fallback. Custom local tags
 alone are not recoverable evidence. Store registry receipts with operator release
 evidence; the image inventory independently captures the actual running image IDs.
+
+Whole-database RootedOps dumps also contain transient tables. Both restore entry
+points now execute `mailflow_restore_transient.sql` **after** original COPY-count
+verification and **before** application startup, clearing only `sessions` and
+`kv_store`. This aligns with MailFlow's own native backup exclusions and prevents
+restored authorization state/session replay while preserving durable mailbox and
+configuration data. Do not apply this cleanup to live production.
 
 The existing `db/mailflow-postgres.sql.gz` includes `system_settings` (additional
 Google apps), `integration_config` (default app), mailbox rows, settings and cached
