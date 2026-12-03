@@ -40,6 +40,7 @@ class InstallerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             source,home,payload,command=self.fixture(Path(d))
             (home/'.profile').write_text('# existing shell settings\n')
+            (home/'.profile').chmod(0o600)  # Synthetic fixture, independent of caller umask.
             (home/'.codex').mkdir();(home/'.codex/config.toml').write_text('# existing approvals\n')
             with patch.object(installer,'ROOT',source),patch.object(installer.os,'geteuid',return_value=1000), \
                  patch.object(installer.platform,'machine',return_value='x86_64'), \
@@ -90,6 +91,7 @@ class InstallerTests(unittest.TestCase):
     def test_existing_unmanaged_tool_is_preserved(self):
         with tempfile.TemporaryDirectory() as d:
             source,home,payload,command=self.fixture(Path(d));(home/'.local/bin').mkdir(parents=True)
+            (home/'.local').chmod(0o700);(home/'.local/bin').chmod(0o700)
             path=home/'.local/bin/codex';path.write_text('existing operator tool')
             with patch.object(installer,'ROOT',source),patch.object(installer.os,'geteuid',return_value=1000), \
                  patch.object(installer.platform,'machine',return_value='x86_64'),patch.object(installer.urllib.request,'urlopen') as download:
@@ -113,6 +115,14 @@ class InstallerTests(unittest.TestCase):
             link=root/'profile';link.symlink_to(target)
             with self.assertRaises(RuntimeError):installer.profile(link)
             self.assertEqual(target.read_text(),'preserve')
+
+    def test_group_writable_operator_paths_are_still_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);directory=root/'unsafe';directory.mkdir();directory.chmod(0o770)
+            with self.assertRaisesRegex(RuntimeError,'unsafe operator directory'):installer.directory(directory)
+            profile=root/'profile';profile.write_text('preserve');profile.chmod(0o660)
+            with self.assertRaisesRegex(RuntimeError,'unsafe shell profile'):installer.profile(profile)
+            self.assertEqual(profile.read_text(),'preserve')
 
     def test_path_block_precedes_legacy_node_even_if_local_bin_was_late(self):
         script=('HOME="$1"\nPATH="/usr/bin:/bin:$HOME/.local/bin"\n'

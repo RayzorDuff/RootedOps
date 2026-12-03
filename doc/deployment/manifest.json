@@ -1,0 +1,54 @@
+{
+  "scope": "review inventory; not an executable migration selection or deployed-state assertion",
+  "source_revision": "e79850870ebe93206a89c22272eaca6cbcdb6527",
+  "production_discovered": false,
+  "migrations": [],
+  "workflows": [
+    {
+      "path": "n8n/SignatureGate - Cash Deposit to ERPNext.json",
+      "sha256": "b4eebeb8df4d0385ce652605f1117e815c8a84e7245edad012b334ad6fca6b91",
+      "repository_id": "0ZuleFnfUSSklwkp",
+      "repository_active": true,
+      "webhook_paths": [
+        "signaturegate/cash-deposit/erp-sync"
+      ],
+      "settings": {
+        "executionOrder": "v1",
+        "binaryMode": "separate"
+      },
+      "deployment": "diff existing deployed identity; preserve bindings/state; no wholesale import"
+    },
+    {
+      "path": "n8n/SignatureGate - ERP Bank Accounts.json",
+      "sha256": "df1c06dc1166bf4ea1882cdf817814d1d5ce35ca3f79b5ee4c966be0f6cc1354",
+      "repository_id": "RmQPZZokNYbzsyUb",
+      "repository_active": true,
+      "webhook_paths": [
+        "signaturegate/erp/bank-accounts"
+      ],
+      "settings": {
+        "executionOrder": "v1",
+        "binaryMode": "separate"
+      },
+      "deployment": "diff existing deployed identity; preserve bindings/state; no wholesale import"
+    }
+  ],
+  "signaturegate_appsmith_master": "a4550b04b955b74a993334a8ccd0456d59a3be1f",
+  "mushroomprocess_main": "a914b993861b073e5f39e88c9dc6d92ea31af90e",
+  "rootedops_wordpress_reviewed_head": "e2e41b52d2821323224a00764256d43a74a846db",
+  "rootedops_optional_codex_head": "d20dae59606d7bdc079923e832549f3333246629",
+  "grouped_backup_activation": false,
+  "erp_components": [
+    {
+      "path": "erpnext/apps/rootedops_payroll/rootedops_payroll/services/signaturegate_deposits.py",
+      "sha256": "c4b9a9b950b79b669e5a89d953eaae7832db7b15b1b9a2b8af7d94b15949dee4"
+    },
+    {
+      "path": "erpnext/apps/rootedops_payroll/rootedops_payroll/api/integration.py",
+      "sha256": "1e8cc03d8edb598b7a7e05e3bd435554ef365f22e95242767c99bb5b3c1ee59e"
+    }
+  ],
+  "rootedops_version": "1.5.45",
+  "rootedops_wordpress_merged_revision": "e751455004c4d1b61c661858b98943ffa4849b24",
+  "rootedops_optional_codex_merged_revision": "e79850870ebe93206a89c22272eaca6cbcdb6527"
+}
