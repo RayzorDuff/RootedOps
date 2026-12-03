@@ -43,7 +43,8 @@ limit accommodates TCG overhead and cold boot without increasing guest RAM.
 Execution remains sequential. Host launch requires the container limit plus
 512 MiB available headroom. The fixture bounds the QEMU TCG translation
 block cache at 128 MiB and sets the root Git configuration home explicitly
-for cloud-init. A guest that exits while starting is preserved
+for cloud-init. The disposable offline fixture masks unattended package
+update units during its initial boot to avoid unrelated shutdown delays. A guest that exits while starting is preserved
 and reported immediately, including a distinct classification for observed OOM. Cost is dominated
 by **two Linux boots and 60 seconds of deliberate restore holding**, not a second
 full-stack disaster-recovery rehearsal. No native elapsed-time benchmark is

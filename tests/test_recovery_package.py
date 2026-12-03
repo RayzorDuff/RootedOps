@@ -225,8 +225,10 @@ class PackageTests(unittest.TestCase):
         value=package.cloud_seed('a'*32)
         self.assertIn('growpart: {mode: off}',value)
         self.assertIn('network: {config: disabled}',value)
+        self.assertIn('bootcmd:',value)
+        self.assertIn('mask, apt-daily.timer, apt-daily-upgrade.timer, unattended-upgrades.service',value)
         self.assertIn('HOME=/root, git, config, --global',value)
-        self.assertNotIn('apt',value);self.assertNotIn('curl',value)
+        self.assertNotRegex(value,r'\[(apt(-get)?|curl),');self.assertNotIn('packages:',value)
         self.assertIn('tcg,thread=multi,tb-size=128',package.qemu_args())
 
     def test_private_application_hooks_pin_fixture_runner_and_spec(self):
