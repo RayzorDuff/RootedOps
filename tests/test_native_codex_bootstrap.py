@@ -60,6 +60,20 @@ class InstallerTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'non-root'):installer.install()
             download.assert_not_called()
 
+    def test_npm_configs_are_distinct_empty_private_files_not_duplicate_dev_null(self):
+        with tempfile.TemporaryDirectory() as d:
+            source,home,payload,command=self.fixture(Path(d))
+            def checked(argv,env,log):
+                user=Path(env['NPM_CONFIG_USERCONFIG']);system=Path(env['NPM_CONFIG_GLOBALCONFIG'])
+                self.assertNotEqual(user,system)
+                self.assertEqual(user.read_text(),'');self.assertEqual(system.read_text(),'')
+                self.assertEqual(user.stat().st_mode&0o777,0o600)
+                return command(argv,env,log)
+            with patch.object(installer,'ROOT',source),patch.object(installer.os,'geteuid',return_value=1000), \
+                 patch.object(installer.platform,'machine',return_value='x86_64'), \
+                 patch.object(installer.urllib.request,'urlopen',return_value=io.BytesIO(payload)), \
+                 patch.object(installer,'command',side_effect=checked):installer.install(home)
+
     def test_checksum_failure_preserves_stage_and_never_runs_package_code(self):
         with tempfile.TemporaryDirectory() as d:
             source,home,payload,command=self.fixture(Path(d))

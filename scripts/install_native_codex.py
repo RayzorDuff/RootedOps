@@ -91,8 +91,10 @@ def install(home=None):
         except BlockingIOError:raise RuntimeError('another operator tool installation holds the lock') from None
         log=store/'installation.log';log.touch(mode=0o600,exist_ok=True)
         if log.is_symlink() or log.stat().st_uid!=os.getuid() or log.stat().st_mode&0o077:raise RuntimeError('unsafe private installation log')
+        user_config=store/'npm-user.npmrc';global_config=store/'npm-global.npmrc'
+        atomic(user_config,'');atomic(global_config,'')
         env={k:v for k,v in os.environ.items() if not k.lower().startswith('npm_config_') and k not in ('NODE_OPTIONS','NODE_PATH')}
-        env.update(HOME=str(home),PATH='/usr/bin:/bin',NPM_CONFIG_USERCONFIG='/dev/null',NPM_CONFIG_GLOBALCONFIG='/dev/null',
+        env.update(HOME=str(home),PATH='/usr/bin:/bin',NPM_CONFIG_USERCONFIG=str(user_config),NPM_CONFIG_GLOBALCONFIG=str(global_config),
                    NPM_CONFIG_CACHE=str(directory(store/'npm-cache')),NPM_CONFIG_ENGINE_STRICT='true')
         release='node-'+config['node']+'-codex-'+config['codex']+'-'+target['node_arch']
         final=store/release
