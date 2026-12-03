@@ -79,7 +79,7 @@ gateway_check submit
 # worker lease must return the same provider reference instead of creating it.
 sql <<'SQL'
 SELECT result.outcome FROM orgworks.claim() job,
-LATERAL orgworks_synthetic.apply_mailbox(job.request_id, job.lease) result;
+LATERAL orgworks_synthetic.apply_step(job.request_id, job.name, job.lease) result;
 UPDATE orgworks.step SET lease_until = clock_timestamp() - interval '1 second'
 WHERE state = 'running';
 SQL
@@ -129,6 +129,20 @@ tick
 tick
 gateway_check verify
 test "$(sql -Atc 'SELECT count(*) FROM orgworks_synthetic.mailbox')" = 2
+
+# Verify an intentionally unsupported synthetic provider is contained. This
+# fixture is scoped to the disposable dataset and adds no real entitlement.
+sql <<'SQL'
+INSERT INTO orgworks.profile_step VALUES ('dank', 'fixture_mailflow', 'mailflow_managed', NULL);
+SELECT orgworks.approve(
+    '10000000-0000-4000-8000-000000000001',
+    orgworks.submit('10000000-0000-4000-8000-000000000001', 'dank',
+        'unsupported@dankmushrooms.net', 'Unsupported Adapter Fixture',
+        NULL, gen_random_uuid(), ARRAY['fixture_mailflow'])
+);
+SQL
+tick
+test "$(sql -Atc "SELECT state FROM orgworks.step WHERE name = 'fixture_mailflow'")" = intervention
 
 # A fresh recovery target receives ledger data but no service grants. Existing
 # worker and gateway logins cannot operate on it even before they are detached.

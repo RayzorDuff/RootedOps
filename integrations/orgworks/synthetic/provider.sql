@@ -11,7 +11,7 @@ CREATE TABLE orgworks_synthetic.mailbox (
     PRIMARY KEY (organization, email)
 );
 
-CREATE FUNCTION orgworks_synthetic.apply_mailbox(request_key uuid, lease_key uuid)
+CREATE FUNCTION orgworks_synthetic.apply_step(request_key uuid, step_name text, lease_key uuid)
 RETURNS TABLE (outcome orgworks.step_state, reference uuid)
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, orgworks, orgworks_synthetic AS $$
@@ -19,12 +19,17 @@ DECLARE
     intent record;
     existing orgworks_synthetic.mailbox%ROWTYPE;
 BEGIN
-    SELECT r.organization, r.email INTO STRICT intent
+    SELECT r.organization, r.email, s.provider INTO STRICT intent
     FROM orgworks.request r JOIN orgworks.step s ON s.request_id = r.id
     WHERE r.id = request_key AND r.approved_at IS NOT NULL
-      AND s.name = 'mailbox' AND s.provider IN ('purelymail', 'google_workspace')
+      AND s.name = step_name
       AND s.state = 'running' AND s.lease = lease_key AND s.lease_until > clock_timestamp()
     FOR UPDATE OF s;
+
+    IF step_name <> 'mailbox' OR intent.provider NOT IN ('purelymail', 'google_workspace') THEN
+        RETURN QUERY SELECT 'intervention'::orgworks.step_state, NULL::uuid;
+        RETURN;
+    END IF;
 
     INSERT INTO orgworks_synthetic.mailbox AS m (organization, email, operation)
     VALUES (intent.organization, intent.email, request_key)
@@ -40,8 +45,8 @@ BEGIN
 END
 $$;
 
-REVOKE EXECUTE ON FUNCTION orgworks_synthetic.apply_mailbox(uuid, uuid) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION orgworks_synthetic.apply_step(uuid, text, uuid) FROM PUBLIC;
 CREATE ROLE orgworks_synthetic_worker NOLOGIN;
 GRANT USAGE ON SCHEMA orgworks_synthetic TO orgworks_synthetic_worker;
-GRANT EXECUTE ON FUNCTION orgworks_synthetic.apply_mailbox(uuid, uuid) TO orgworks_synthetic_worker;
+GRANT EXECUTE ON FUNCTION orgworks_synthetic.apply_step(uuid, text, uuid) TO orgworks_synthetic_worker;
 COMMIT;

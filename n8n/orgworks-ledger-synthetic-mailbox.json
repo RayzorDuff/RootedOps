@@ -27,9 +27,9 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "SELECT $1::uuid AS request_id, $2::uuid AS lease, result.* FROM orgworks_synthetic.apply_mailbox($1::uuid, $2::uuid) result",
+        "query": "SELECT $1::uuid AS request_id, $2::text AS name, $3::uuid AS lease, result.* FROM orgworks_synthetic.apply_step($1::uuid, $2::text, $3::uuid) result",
         "options": {
-          "queryReplacement": "={{ [$json.request_id, $json.lease] }}"
+          "queryReplacement": "={{ [$json.request_id, $json.name, $json.lease] }}"
         }
       },
       "credentials": {

@@ -66,9 +66,9 @@
       ],
       "parameters": {
         "operation": "executeQuery",
-        "query": "SELECT orgworks.finish($1::uuid, 'mailbox', $2::uuid, $3::orgworks.step_state, NULLIF($4, '')::uuid) AS recorded",
+        "query": "SELECT orgworks.finish($1::uuid, $2::text, $3::uuid, $4::orgworks.step_state, NULLIF($5::uuid, '00000000-0000-0000-0000-000000000000'::uuid)) AS recorded",
         "options": {
-          "queryReplacement": "={{ [$json.request_id, $json.lease, $json.outcome, $json.reference || \"\"] }}"
+          "queryReplacement": "={{ [$json.request_id, $json.name, $json.lease, $json.outcome, $json.reference || \"00000000-0000-0000-0000-000000000000\"] }}"
         }
       },
       "credentials": {
