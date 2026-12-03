@@ -137,3 +137,86 @@ work. Exercise the separate new non-administrative synthetic employee before
 authorization. Preview uses no credentials. Real provider mutations and
 invitations remain gated on separate operator authorization and completion
 of the dependencies above.
+
+## Gateway and connected worker follow-up
+
+Migrations 004 and 005 add the authenticated gateway's scoped request reads,
+manual Essentials invitation acknowledgement, and plan snapshots with explicit
+skipped steps. The gateway validates RS256 against a configured HTTPS JWKS
+endpoint and verifies issuer, audience, timestamps and subject. The verified
+issuer and subject resolve through the ledger identity table. Admin permissions
+come from the database on each request. The gateway accepts bearer tokens
+intended for a dedicated OrgWorks audience. Configure a short token lifetime
+and keep the gateway private until the Authentik client and Appsmith per-user
+token handoff are reviewed. Appsmith CE's shared REST datasource OAuth
+credential cannot represent an individual operator.
+
+Configure the WSGI factory
+`orgworks_gateway:from_environment()` with `ORGWORKS_OIDC_ISSUER`,
+`ORGWORKS_OIDC_AUDIENCE`, `ORGWORKS_OIDC_JWKS_URL` and
+`ORGWORKS_GATEWAY_DSN` via the deployment's protected environment. Its
+database login needs only `orgworks_gateway`, and a separate worker login
+needs only `orgworks_worker`. Reserve synthetic provider privileges for
+the ephemeral fixture login. An operator provisions the reviewed issuer
+and subject bindings and organization grants. Do not copy email or group
+claims into these mappings as authorization proof. Retain #177's source
+mapping restrictions and coordinate Authentik person linking through the
+approved immutable identity flow.
+
+On Test3:
+
+```sh
+python3 -m venv /tmp/orgworks-178-venv
+/tmp/orgworks-178-venv/bin/pip install -r integrations/orgworks/gateway/requirements.txt
+ORGWORKS_PYTHON=/tmp/orgworks-178-venv/bin/python tests/orgworks/native-gateway-worker.sh
+PYTHONPATH=integrations/orgworks/providers python3 -m unittest discover -s tests/orgworks -p 'test_*.py'
+```
+
+The integrated Test3 harness passed. It created a unique internal Docker
+network, dedicated PostgreSQL and n8n containers, and synthetic logins.
+The Flask WSGI test client used real SQL grants and verified signed JWTs.
+Only signing-key retrieval was mocked. Tested unauthenticated requests,
+wrong issuer/audience, expired and invalid signatures, unknown and
+non-administrative subjects, a forged admin claim, client identity
+injection, and an administrator limited to Dank Mushrooms. The n8n parent
+workflow leased PostgreSQL work, invoked its mailbox sub-workflow, and
+recorded sanitized receipts. After an injected lost response it reconciled
+the previously created synthetic mailbox. A scoped administrator attested
+the Essentials invitation, then n8n advanced to user activation without
+repeating mailbox creation. The harness injects a synthetic mailbox-access
+proof before the invitation checkpoint. It verifies skipped steps and
+partial completion for both profiles. No live Authentik login, Appsmith
+gateway action or real provider call is implied by these results.
+
+The recovery test restores PostgreSQL state into a fresh database with
+CONNECT revoked before loading the dump. It strips service schema grants
+and checks preserved entitlements, synthetic mailbox references, and
+pending user actions. In a real recovery environment also keep provider
+network access and credentials detached, compare revocations that occurred
+after the backup cutoff, and reconcile pending work before restoring
+execution authority. The shared backup manifest and proof of restoring
+Appsmith and n8n configuration as a package remain pending.
+
+The Authentik membership adapter implements read-before-write, named group
+bindings and verification for the documented scoped group membership
+operations. Unit tests cover replay, lost response, scoped removal and
+superuser-group denial. It currently awaits approved group and subject
+bindings and isolated API acceptance. Grant only object-specific view and
+add/remove permissions and view of managed user objects. Keep group parents
+reviewed and leave superuser permissions unassigned. Provider offboarding
+still requires application session invalidation, verified external
+revocation and organization entitlement lifecycle integration.
+
+The published PurelyMail credential contract remains a manual credential
+scope checkpoint. The invitation acknowledgement API accepts only
+Essentials collaboration attestation. It cannot acknowledge credential
+scope, user activation, or provider consent.
+
+MailFlow fork PR #2 at `9057b3d` has reusable personal mailbox validation,
+but its managed entitlement design remains a proposal. The separate
+multi-Google OAuth branch is at `35b021c`. The OrgWorks adapter still needs
+a supported automation-authenticated API for attach, read/reconcile,
+rotate and revoke by entitlement UUID, with immutable principal binding,
+secret transfer outside workflow state, audited outcomes and independent
+personal connections. Keep synthetic mailbox receipts separate from
+MailFlow attachment and consent.
