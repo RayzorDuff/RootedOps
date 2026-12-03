@@ -54,3 +54,13 @@ Before production approval:
 - Verify backup of mailflow-postgres and private environment, including encryption key, and restore both custom images and database in isolation without contacting real mailboxes.
 - Verify existing OAuth grants, repeated IMAP/SMTP refresh, repair, additional client consent and cross-user denial. Review rollback compatibility: old MailFlow cannot renew grants belonging to a second client. Once those grants exist, simply reverting images is not a complete rollback.
 - Record explicit operator approval, maintenance and rollback procedure before production changes.
+
+## Candidate release continuation
+
+The original status above describes the starting point. Current implementation,
+matched immutable build/publication checks, synthetic image upgrade/restore and
+operator acceptance/rollback commands are maintained in
+[MAILFLOW-CUSTOM-RELEASE-1.md](MAILFLOW-CUSTOM-RELEASE-1.md). RootedOps PR #180 is
+based on merged 1.5.45; it does not change existing official image defaults or
+provide production authorization. Full cross-variable validation is performed by
+`mailflow_release.py`/`mailflow-deploy.sh`, not raw Compose interpolation.

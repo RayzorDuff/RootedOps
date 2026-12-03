@@ -21,6 +21,8 @@ jobs:
       - run: python -m unittest discover -s tests -p 'test_recovery_acceptance.py' -v
       - run: python -m unittest discover -s tests -p 'test_dank_test_bindings.py' -v
       - run: python -m unittest discover -s tests -p 'test_recovery_bundle.py' -v
+      - run: python -m unittest discover -s tests -p 'test_mailflow_release.py' -v
+      - run: bash -n scripts/mailflow-dev-*.sh scripts/mailflow-deploy.sh
       - run: python -m unittest discover -s tests -p 'test_test3_backup.py' -v
       - run: python -m unittest discover -s tests -p 'test_compare_test3_sql.py' -v
       - run: make commerce-test
