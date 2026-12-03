@@ -26,3 +26,21 @@ The `main` ruleset is intended to block branch deletion and force pushes, with a
 ## RootedOps validation focus
 
 For infrastructure or service changes, enumerate affected Compose services and environment variables, check for accidentally removed files, and describe both clean-install and restore-path implications. Never commit secrets or operational credentials. For payroll/NACHA changes, keep real bank and employee account information out of public commits and test artifacts.
+
+## Release identity
+
+Routine PRs use Git SHAs and `CHANGELOG.md` Unreleased entries. Do not bump VERSION or add a release directory per PR. Follow [the release policy](docs/DEVELOPMENT.md#release-maintenance) for reviewed milestones; concurrent OrgWorks and other feature branches adopt it after normal integration.
+
+## Documentation maintenance
+
+Start from `docs/README.md`. Update the existing authoritative task guide or reference when behavior changes instead of creating a new issue-specific document by default. Use descriptive topic names and write for someone without the previous conversations. Keep instructions, specifications, decisions and scoped acceptance separate.
+
+Preserve detailed rationale/history in indexed engineering records, clearly marked non-authoritative. Inspect full contents and code/CI/backup consumers before relocating a document; use the consolidated historical lookup instead of individual compatibility references. Examples, fixtures and machine contracts stay beside consumers unless a move is justified. Do not copy private configuration or evidence into a public directory.
+
+Run `python3 scripts/check_documentation.py`, release/changelog checks and appropriate focused checks. Review command examples against existing implementation without executing production/restore operations merely for prose changes. Automated correctness is necessary but does not establish readability: perform a fresh-reader walkthrough.
+
+Future formal release notes should be concise human announcements used as the GitHub Release body. Keep engineering closeout elsewhere. Historical release tags, assets, source records and archive hashes remain immutable. Owner review is required before merge or published-release edits.
+
+Maintain `docs/` as the only primary documentation directory. Update authoritative guides instead of competing standalone documents. Do not create permanent CHATGPT_HANDOFF or equivalent development-session files; AI instructions belong in AGENTS.md with maintained specifications and engineering context. Keep the repository root and application directories focused on current software and legitimate code-adjacent references.
+
+Keep temporary release preparation packets separate from published version notes. Archive completed packets with original paths, revisions and hashes. Use the consolidated historical lookup instead of obsolete-document placeholders. Preserve machine-readable contracts at deliberate documented locations, updating all actual consumers atomically; inspect cross-repository references and qualify immutable historical links with their original revisions. `LINODE_SETUP.md` is the sole retired-path exception: backup captures it as `linode-setup-md.tgz`, so preserve that identity and format.

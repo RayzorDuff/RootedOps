@@ -1,0 +1,58 @@
+name: Dank WordPress MU plugin preflight
+on:
+  pull_request:
+    paths:
+      - 'scripts/dank-wordpress-mu-preflight.sh'
+      - 'docker/docker-compose.dank-wordpress.yml'
+      - 'wordpress/dank-mu-plugins/**'
+      - '.github/workflows/dank-wordpress-mu-preflight.yml'
+      - 'tests/php/dank-shipping-default.php'
+  push:
+    branches: [main, 'feature/166-reproducible-dank-wordpress']
+    paths:
+      - 'scripts/dank-wordpress-mu-preflight.sh'
+      - 'docker/docker-compose.dank-wordpress.yml'
+      - 'wordpress/dank-mu-plugins/**'
+      - '.github/workflows/dank-wordpress-mu-preflight.yml'
+      - 'tests/php/dank-shipping-default.php'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bind-mounts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reproduce restrictive permissions and stale inode
+        shell: bash
+        run: |
+          set -euo pipefail
+          script=scripts/dank-wordpress-mu-preflight.sh
+          bash -n "$script"
+          plugins=(rootedops-customer-webhook.php rootedops-fulfillment.php rootedops-ecwid-history.php rootedops-shipping-default.php)
+          mounts=()
+          for name in "${plugins[@]}"; do
+            file="$PWD/wordpress/dank-mu-plugins/$name"
+            chmod 0600 "$file"
+            mounts+=(-v "$file:/var/www/html/wp-content/mu-plugins/$name:ro")
+          done
+          export DANK_WP_DB_PASSWORD=synthetic DANK_WP_DB_ROOT_PASSWORD=synthetic
+          docker compose -f docker/docker-compose.dank-wordpress.yml config --format json > /tmp/dank-compose.json
+          image="$(jq -r '.services["dank-wordpress"].image' /tmp/dank-compose.json)"
+          health="$(jq -r '.services["dank-wordpress"].healthcheck.test[1]' /tmp/dank-compose.json)"
+          docker run -d --name mu-preflight --label com.docker.compose.service=dank-wordpress "${mounts[@]}" --entrypoint sleep "$image" infinity
+          trap 'docker rm -f mu-preflight >/dev/null' EXIT
+          if bash "$script" --check mu-preflight; then exit 1; fi
+          if docker exec mu-preflight sh -c "$health"; then exit 1; fi
+          bash "$script" --prepare
+          bash "$script" --check mu-preflight
+          docker exec mu-preflight sh -c "$health"
+          docker run --rm --entrypoint php -v "$PWD:/workspace:ro" "$image" /workspace/tests/php/dank-shipping-default.php
+          file=wordpress/dank-mu-plugins/rootedops-ecwid-history.php
+          cp "$file" "$file.new"
+          printf '\n// synthetic replacement\n' >> "$file.new"
+          mv "$file.new" "$file"
+          if bash "$script" --check mu-preflight; then exit 1; fi
+          docker rm -f mu-preflight
+          docker run -d --name mu-preflight --label com.docker.compose.service=dank-wordpress "${mounts[@]}" --entrypoint sleep "$image" infinity
+          bash "$script" --check mu-preflight

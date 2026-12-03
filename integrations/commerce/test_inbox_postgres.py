@@ -129,6 +129,23 @@ class NativeInboxTests(unittest.TestCase):
         self.assertEqual(self.inbox.order_status(('woocommerce', 'synthetic', '10'))[-1]['erp'],
                          {'status': 'stale_skipped'})
 
+    def test_production_claim_selects_only_approved_order(self):
+        self.receive(id=9, status='pending')
+        self.receive(id=10, status='pending')
+        approved = self.inbox.claim(site='synthetic', order_id='10')
+        self.assertEqual(approved['payload']['external_order_id'], '10')
+        self.assertIsNone(self.inbox.claim(site='synthetic', order_id='10'))
+        other = self.inbox.claim(site='synthetic', order_id='9')
+        self.assertEqual(other['payload']['external_order_id'], '9')
+
+    def test_production_review_queue_counts_each_order_without_claiming(self):
+        self.receive(id=9, status='pending')
+        self.receive(id=10, status='pending')
+        queue = {row['order_id']: row for row in self.inbox.order_queue('woocommerce', 'synthetic')}
+        self.assertEqual(set(queue), {'9', '10'})
+        self.assertTrue(all(row['pending'] == 1 and row['leased'] == 0 for row in queue.values()))
+        self.assertEqual(self.inbox.latest_order_source(('woocommerce', 'synthetic', '9'))[0]['id'], 9)
+
     def test_deferred_mapping_review_can_replay_original_receipt(self):
         import sys
         sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tests'))
@@ -157,6 +174,12 @@ class NativeInboxTests(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('COMMERCE_WP_CLI'), 'Disposable native Woo CLI not configured')
     def test_native_woo_order_created_updated_and_cancel(self):
+        self._native_woo_order_lifecycle()
+
+    def test_native_cash_woo_signed_intake_replay_and_cancel(self):
+        self._native_woo_order_lifecycle(cash=True)
+
+    def _native_woo_order_lifecycle(self, cash=False):
         site = 'shop-test.danks.store'
         secret = 'synthetic-native-woocommerce-webhook-secret'
         app = application(self.inbox, {site: dict(unpaid_pilot=True, secrets=[secret])})
@@ -174,7 +197,7 @@ class NativeInboxTests(unittest.TestCase):
                 try:
                     fixture_path = str(Path(__file__).with_name('test_native_woo.php').resolve())
                     wp('eval-file', fixture_path, 'prepare')
-                    fixture_order = json.loads(wp('eval-file', fixture_path, 'create'))
+                    fixture_order = json.loads(wp('eval-file', fixture_path, 'create', 'cash' if cash else 'unpaid'))
                     created = json.loads(wp('eval-file', fixture_path, 'deliver'))
                     self.assertIn({'topic': 'order.created', 'status': 202, 'error': None}, created)
                     self.assertTrue(all(entry['status'] == 202 for entry in created), created)
@@ -201,7 +224,8 @@ class NativeInboxTests(unittest.TestCase):
                                   guest_customer='Native Woo Guest', allow_zero_tax_fixture=True) if native else None
                     target = ReviewedERP('https://erp-test.danks.store', '', {
                         '|'.join(key): {'customer': 'SYN-GUEST'}}, request, mapping_policy=policy)
-                    config = {site: dict(self.pilot_config(fixture_order['product']), reviewed_mapping=native)}
+                    config = {site: dict(self.pilot_config(fixture_order['product']), reviewed_mapping=native,
+                        cash_receipt_pilot=cash, gateways={'': 'manual_unpaid', 'cod': 'cash'})}
                     with self.connect() as db:
                         db.execute("UPDATE ecommerce SET external_sku='NATIVE-WOO-SYN', external_product_id=%s WHERE nocopk=%s",
                                    (str(fixture_order['product']), self.ecommerce))
@@ -324,5 +348,17 @@ class NativeInboxTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT count(*) FROM mp_commerce_reservations').fetchone()[0],0)
             self.assertEqual(db.execute('SELECT count(*) FROM mp_commerce_orders').fetchone()[0],1)
             self.assertEqual(db.execute('SELECT count(*) FROM mp_commerce_erp_links').fetchone()[0],1)
+
+        from shipment_reconciliation import reconcile_shipment
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        target = SimpleNamespace(base='https://erp-test.danks.store', authorization='fixture', request=Mock())
+        target.request.return_value = {'message': {'status': 'partial'}}
+        with patch('shipment_reconciliation.staging_pair'):
+            self.assertEqual(reconcile_shipment(self.mp, target, ('woocommerce', 'synthetic', '10'),
+                             'fixture-movement', 'fixture-key-' * 3), {'status': 'partial'})
+        packet = json.loads(target.request.call_args.args[-1]['payload'])
+        self.assertEqual(packet['sales_order'], 'SYNTHETIC-SO')
+        self.assertEqual(packet['lines'], [{'line_id': '1', 'item_code': 'ERP-SYN-1', 'quantity': 1}])
 
 if __name__=='__main__':unittest.main()

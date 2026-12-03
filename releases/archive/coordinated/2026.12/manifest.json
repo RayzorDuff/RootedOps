@@ -1,0 +1,696 @@
+{
+  "release": "2026.12",
+  "status": "prepared; unpublished; operator review required",
+  "prepared_date": "2026-12-03",
+  "components": {
+    "RootedOps": {
+      "repository": "RayzorDuff/RootedOps",
+      "version": "1.6.0",
+      "accepted_base": "d917417c4cc2c79a88a79efe2ce55e62cfa12e93",
+      "proposed_tag": "v1.6.0",
+      "release_revision": {
+        "resolution": "operator-reviewed annotated tag after merge; unpublished"
+      },
+      "candidate_branch": "release/2026.12",
+      "delta_class": [
+        "release metadata/documentation",
+        "backup runtime: opt-in timer fencing and signal cleanup",
+        "release validation tooling"
+      ]
+    },
+    "MushroomProcess": {
+      "repository": "RayzorDuff/MushroomProcess",
+      "version": "1.3.0",
+      "accepted_base": "3971fd4fb98ff0b77425de46dbcf7a70bc6e4f93",
+      "proposed_tag": "v1.3.0",
+      "release_revision": {
+        "resolution": "operator-reviewed annotated tag after merge; unpublished"
+      },
+      "candidate_branch": "release/2026.12",
+      "delta_class": [
+        "release metadata/documentation",
+        "runtime metadata: two Products navigation registration arrays",
+        "tooling: read-only navigation check accepts equivalent JSON formatting"
+      ],
+      "candidate_commit": "d8d81a5a1b1d36802eeba053c2cd7b98ca338915"
+    },
+    "SignatureGate": {
+      "repository": "RayzorDuff/SignatureGate",
+      "version": "1.3.0",
+      "accepted_base": "715284604da5caab0045903a1be46b722623d58b",
+      "proposed_tag": "v1.3.0",
+      "release_revision": {
+        "resolution": "operator-reviewed annotated tag after merge; unpublished"
+      },
+      "candidate_branch": "release/2026.12",
+      "delta_class": [
+        "release metadata/documentation"
+      ],
+      "candidate_commit": "3ac736d7f2809f1bbca41297fa1ce1ef8561c84e"
+    },
+    "SignatureGate-Appsmith": {
+      "repository": "RayzorDuff/SignatureGate-Appsmith",
+      "version": "1.3.0",
+      "accepted_base": "a4550b04b955b74a993334a8ccd0456d59a3be1f",
+      "proposed_tag": "v1.3.0",
+      "release_revision": {
+        "resolution": "operator-reviewed annotated tag after merge; unpublished"
+      },
+      "candidate_branch": "release/2026.12",
+      "delta_class": [
+        "release metadata/documentation"
+      ],
+      "candidate_commit": "e10943affd9070632a81a04eec53c721a72c6c9f"
+    }
+  },
+  "appsmith": {
+    "SignatureGate-Appsmith": {
+      "source_branch": "master",
+      "runtime_source_commit": "a4550b04b955b74a993334a8ccd0456d59a3be1f",
+      "provenance": {
+        "schemaVersion": 1,
+        "sourceRepository": "RayzorDuff/SignatureGate-Appsmith",
+        "sourceCommit": "a4550b04b955b74a993334a8ccd0456d59a3be1f",
+        "productionDescriptorCommit": "8497c9aee48dcc640854db693b1954c05e457b1d",
+        "productionDescriptorSHA256": "49ee160f1a5bb8070d4416bbdce06ca3a10261c8a56cfc22afa7cbaaa8e42714",
+        "exportSHA256": "ee26d58474d845ea295d71379fd4923da45fb8ae80160fc53825d86ef7e41370",
+        "applicationName": "Rooted Psyche Membership Ops",
+        "pages": 17,
+        "actions": 475,
+        "collections": 30,
+        "postgresActionCount": 235,
+        "productionDatasource": "signaturegate-postgres",
+        "runtimeVerified": false
+      },
+      "release_metadata_only": true
+    },
+    "MushroomProcess": {
+      "source_branch": "main",
+      "accepted_runtime_commit": "3971fd4fb98ff0b77425de46dbcf7a70bc6e4f93",
+      "candidate_runtime_commit": "d8d81a5a1b1d36802eeba053c2cd7b98ca338915",
+      "delta": "Products navigation registration only; targeted import/navigation acceptance required before runtime adoption"
+    }
+  },
+  "artifacts": [
+    {
+      "repository": "SignatureGate",
+      "path": "appsmith/Rooted Psyche Membership Ops.json",
+      "sha256": "ee26d58474d845ea295d71379fd4923da45fb8ae80160fc53825d86ef7e41370",
+      "source_revision": "a4550b04b955b74a993334a8ccd0456d59a3be1f",
+      "deployment": "evidence only; production uses existing Git application master pull"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "appsmith/MushroomProcess.json",
+      "sha256": "e07e31412b2311f312e0ed71bfa01684fe54a1150706c1ec5929363388737fe5",
+      "source_revision": "a914b993861b073e5f39e88c9dc6d92ea31af90e",
+      "release_metadata_note": "2026.12 repairs Products published/unpublished navigation dynamic registration only; accepted runtime source remains source_revision. Targeted import/navigation acceptance required before optional runtime adoption."
+    }
+  ],
+  "migrations": [
+    {
+      "repository": "SignatureGate",
+      "path": "db/migrations/party_identity_notes.sql",
+      "sha256": "7c1737c58829913d34233ee0688000eff08ec3a0096579bd983b6ceac17fa6f3",
+      "owns_transaction": true,
+      "objects_to_reconcile": [
+        "backfill_member_identity_notes",
+        "issue19_party_notes",
+        "issue19_set_party_notes",
+        "member_identity_note_backfill"
+      ],
+      "status": "historical prerequisite inventory; reconcile installed baseline, never replay wholesale"
+    },
+    {
+      "repository": "SignatureGate",
+      "path": "db/migrations/agreement_type_administration.sql",
+      "sha256": "574a862369297919a3d0b062acd9341ce6aaecc95edd01e139808939c6524abd",
+      "owns_transaction": true,
+      "objects_to_reconcile": [
+        "create_agreement_type"
+      ],
+      "status": "historical prerequisite inventory; reconcile installed baseline, never replay wholesale"
+    },
+    {
+      "repository": "SignatureGate",
+      "path": "db/migrations/member_agreement_reviewer_on_behalf.sql",
+      "sha256": "5fe7bd6bdbb0f118d340a92351af384368ac6b4dfa63712174f410579f8651d9",
+      "owns_transaction": false,
+      "objects_to_reconcile": [
+        "issue19_create_member_agreement"
+      ],
+      "status": "historical prerequisite inventory; reconcile installed baseline, never replay wholesale"
+    },
+    {
+      "repository": "SignatureGate",
+      "path": "db/migrations/organization_contact_reassignment.sql",
+      "sha256": "305d14749513812f791fd6c69f1ce4725cd7f5f056ba0905e1fe78f26f3b54d9",
+      "owns_transaction": true,
+      "objects_to_reconcile": [
+        "issue19_reassign_organization_contact"
+      ],
+      "status": "historical prerequisite inventory; reconcile installed baseline, never replay wholesale"
+    },
+    {
+      "repository": "SignatureGate",
+      "path": "db/migrations/application_authorization.sql",
+      "sha256": "d3d417f45a4daf1e84ae76dee04ceb0b0c907c4a165ec36a6490d2a7238c7e5d",
+      "owns_transaction": true,
+      "objects_to_reconcile": [
+        "application_access",
+        "application_actor_email",
+        "application_actor_profiles",
+        "application_actor_references",
+        "application_cash_actor_id",
+        "application_create_participant",
+        "application_link_capacities",
+        "application_member_access",
+        "application_record_cash",
+        "application_require_permission",
+        "application_review_agreement",
+        "application_review_donation",
+        "assert_cash_deposit_preparer",
+        "assert_cash_deposit_verifier",
+        "can_view_donation_financials",
+        "cash_deposit_actor_email",
+        "cash_deposit_batch_print",
+        "cash_deposit_batch_tally",
+        "record_cash_donation",
+        "record_cash_donation_for_contributor",
+        "record_cash_donation_identity",
+        "review_pending_donation",
+        "sync_application_actor_reference"
+      ],
+      "status": "historical prerequisite inventory; reconcile installed baseline, never replay wholesale"
+    },
+    {
+      "repository": "SignatureGate",
+      "path": "db/migrations/cash_donation_reconciliation_revive.sql",
+      "sha256": "bebbeed63af2df38f90be5951a73536187575d98ecf9278e304285243ee7bfa2",
+      "owns_transaction": true,
+      "objects_to_reconcile": [
+        "revive_cash_donation_from_deposit"
+      ],
+      "status": "historical prerequisite inventory; reconcile installed baseline, never replay wholesale"
+    },
+    {
+      "repository": "SignatureGate",
+      "path": "db/migrations/provider_donation_administration.sql",
+      "sha256": "ba0023c9323dbdbe40b4a133e9cde2bc864474201327e852d25108f41ae7592c",
+      "owns_transaction": true,
+      "objects_to_reconcile": [
+        "application_create_participant_from_donation",
+        "application_provider_identity_candidates",
+        "application_reassign_donation",
+        "application_resolve_provider_choice",
+        "create_contributor_from_pending_donation",
+        "create_member_from_pending_donation",
+        "match_contributor_identity",
+        "resolve_pending_donation",
+        "resolve_pending_donation_choice"
+      ],
+      "status": "historical prerequisite inventory; reconcile installed baseline, never replay wholesale"
+    },
+    {
+      "repository": "SignatureGate",
+      "path": "db/migrations/company_contact_people.sql",
+      "sha256": "c92a846c4b73d9001786c9bd5e6a0779f98d6f75250400915d41c8030f74d05f",
+      "owns_transaction": true,
+      "objects_to_reconcile": [
+        "application_company_contact_access",
+        "application_company_contact_candidates",
+        "application_company_contact_people",
+        "application_set_company_contact_person",
+        "organization_contact_people"
+      ],
+      "status": "historical prerequisite inventory; reconcile installed baseline, never replay wholesale"
+    },
+    {
+      "repository": "SignatureGate",
+      "path": "db/migrations/person_contact_reassignment.sql",
+      "sha256": "14b026b4ff0d1076de05d45e061c285b02152b29c9de4a2a781ea6ed29072e2f",
+      "owns_transaction": true,
+      "objects_to_reconcile": [
+        "issue19_reassign_person_contact"
+      ],
+      "status": "historical prerequisite inventory; reconcile installed baseline, never replay wholesale"
+    },
+    {
+      "repository": "SignatureGate",
+      "path": "db/migrations/atomic_intake.sql",
+      "sha256": "4017f60ea2fbb766c9e095cb3c87a9ae4c2be5aefb7e734f6fe20caa8a4b01bd",
+      "owns_transaction": true,
+      "objects_to_reconcile": [
+        "application_intake_authority",
+        "application_intake_requests",
+        "application_intake_status",
+        "application_submit_intake"
+      ],
+      "status": "historical prerequisite inventory; reconcile installed baseline, never replay wholesale"
+    },
+    {
+      "repository": "SignatureGate",
+      "path": "db/migrations/paper_agreement_upload.sql",
+      "sha256": "97bc47d54aa356dc63f9534602094a327b9da4f626db98b7315a614a3eca433e",
+      "owns_transaction": true,
+      "objects_to_reconcile": [
+        "application_begin_paper_upload",
+        "application_cancel_paper_upload",
+        "application_complete_paper_upload",
+        "application_paper_upload_receipt",
+        "application_review_agreement",
+        "paper_agreement_upload_requests"
+      ],
+      "status": "historical prerequisite inventory; reconcile installed baseline, never replay wholesale"
+    },
+    {
+      "repository": "SignatureGate",
+      "path": "db/migrations/paper_evidence_storage.sql",
+      "sha256": "67e889b38f688f4c414650ce919538103dad8e0eb14ac7b3d028994daa08a9af",
+      "owns_transaction": true,
+      "objects_to_reconcile": [
+        "application_begin_paper_upload",
+        "application_complete_paper_upload"
+      ],
+      "status": "historical prerequisite inventory; reconcile installed baseline, never replay wholesale"
+    },
+    {
+      "repository": "SignatureGate",
+      "path": "db/migrations/givebutter_address_identity.sql",
+      "sha256": "7108a12ed8f9218d276f7717c1e6877a44bfcdd61ab924d28dfedf3e3e8136af",
+      "owns_transaction": false,
+      "objects_to_reconcile": [
+        "add_donation_payload_to_contributor"
+      ],
+      "status": "applied and verified December 3 per operator handoff; do not rerun"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/051_erp_commerce_catalog.sql",
+      "sha256": "21b7192b6d815c816bc1f4f0979048ce8efca829c2d10b8b54dd5375d3fa4f42",
+      "owns_transaction": true,
+      "objects_to_reconcile": [
+        "mp_ecommerce_catalog_inventory"
+      ],
+      "status": "historical prerequisite inventory; reconcile installed baseline, never replay wholesale"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/052_commerce_order_ledger.sql",
+      "sha256": "2126930a250955832f31814378e3916130822a6b4f260df3bac9e1e1807f9063",
+      "owns_transaction": true,
+      "objects_to_reconcile": [
+        "mp_commerce_commit_fulfillment",
+        "mp_commerce_events",
+        "mp_commerce_ingest",
+        "mp_commerce_inventory",
+        "mp_commerce_match_payment",
+        "mp_commerce_orders",
+        "mp_commerce_payment_matches",
+        "mp_commerce_reservations"
+      ],
+      "status": "historical prerequisite inventory; reconcile installed baseline, never replay wholesale"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/053_preserve_product_spawn_timezone.sql",
+      "sha256": "e936cc4fe28b156dcae2b081491e207190d5294aa4ea938dfab64f3a2dd55abc",
+      "owns_transaction": true,
+      "objects_to_reconcile": [],
+      "status": "applied and verified December 3 per operator handoff; do not rerun"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/054_commerce_operational_bridge.sql",
+      "sha256": "4222b4547e4c361cc24d5ada3a6e7cb9ebe544ae06509ed0b70dc24536c06f65",
+      "owns_transaction": true,
+      "objects_to_reconcile": [
+        "mp_commerce_acknowledge_products",
+        "mp_commerce_commit_fulfillment",
+        "mp_commerce_confirm_reservation",
+        "mp_commerce_erp_links",
+        "mp_commerce_ingest",
+        "mp_commerce_link_erp",
+        "mp_commerce_shipments",
+        "mp_commerce_shipped_products"
+      ],
+      "status": "historical prerequisite inventory; reconcile installed baseline, never replay wholesale"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/055_commerce_atomic_shipment.sql",
+      "sha256": "e70da3b3c0a54260f2d0797c22421a43ac4c71d759a389b076e2efe1f33f7fb7",
+      "owns_transaction": true,
+      "objects_to_reconcile": [
+        "mp_commerce_ship_products"
+      ],
+      "status": "historical prerequisite inventory; reconcile installed baseline, never replay wholesale"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/056_commerce_pack_dispatch.sql",
+      "sha256": "1c75a0b910d6ac8778567eaf153c681e33faeb1bb83af17f90036c42c8a78083",
+      "owns_transaction": true,
+      "objects_to_reconcile": [
+        "mp_commerce_dispatch",
+        "mp_commerce_guard_legacy_pick",
+        "mp_commerce_guard_picked_product",
+        "mp_commerce_package_tracking",
+        "mp_commerce_packages",
+        "mp_commerce_pick",
+        "mp_commerce_picks",
+        "mp_commerce_release_picks",
+        "mp_commerce_shipment_delivery"
+      ],
+      "status": "historical prerequisite inventory; reconcile installed baseline, never replay wholesale"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/057_commerce_lot_dispatch.sql",
+      "sha256": "998b2946b1b2f43eb947f39771dbd03d14723612ce340c450933b76597e252b3",
+      "owns_transaction": true,
+      "objects_to_reconcile": [
+        "mp_commerce_acknowledge_products",
+        "mp_commerce_dispatch",
+        "mp_commerce_dispatch_request",
+        "mp_commerce_guard_picked_lot",
+        "mp_commerce_ingest",
+        "mp_commerce_lot_eligible",
+        "mp_commerce_lot_picks",
+        "mp_commerce_pick",
+        "mp_commerce_pick_lot",
+        "mp_commerce_picked_units",
+        "mp_commerce_release_picks",
+        "mp_commerce_shipped_lots",
+        "mp_commerce_shipped_units",
+        "mp_commerce_unpick"
+      ],
+      "status": "historical prerequisite inventory; reconcile installed baseline, never replay wholesale"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/058_ecwid_shared_inventory.sql",
+      "sha256": "8f9ce220f6b317768d24b21330740e138b5b5a319c62145fbc8d6689f27470a8",
+      "owns_transaction": true,
+      "objects_to_reconcile": [
+        "mp_commerce_inventory",
+        "mp_ecommerce_catalog_inventory",
+        "mp_ecommerce_ecwid_catalog_sync_candidates",
+        "mp_ecwid_inventory_basis",
+        "mp_ecwid_inventory_initial_plan",
+        "mp_ecwid_inventory_initialize",
+        "mp_ecwid_inventory_plan",
+        "mp_ecwid_inventory_publications",
+        "mp_ecwid_inventory_receipts",
+        "mp_ecwid_inventory_resolve",
+        "mp_inventory_058_backup",
+        "mp_inventory_ecwid_order_units",
+        "mp_inventory_item_rules",
+        "mp_inventory_legacy_hold",
+        "mp_inventory_location_eligible",
+        "mp_inventory_product_size",
+        "mp_inventory_reserved",
+        "mp_inventory_specs",
+        "mp_inventory_units"
+      ],
+      "status": "historical prerequisite inventory; reconcile installed baseline, never replay wholesale"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/059_commerce_shared_pool_fulfillment.sql",
+      "sha256": "afa9aa50021607a216922d766ad40cdfb6d64956650f2f09bbceaa0bddf7d265",
+      "owns_transaction": true,
+      "objects_to_reconcile": [
+        "mp_commerce_059_backup",
+        "mp_commerce_lot_eligible",
+        "mp_commerce_pool_owner_changes",
+        "mp_commerce_product_eligible",
+        "mp_commerce_restore_inventory_owner",
+        "mp_commerce_select_woo_inventory_owner"
+      ],
+      "status": "historical prerequisite inventory; reconcile installed baseline, never replay wholesale"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/060_fulfillment_allocation.sql",
+      "sha256": "40860586ddaf23d2c427b72433a9578119f99b26b3ca750dbf4cfdde0cee603b",
+      "owns_transaction": true,
+      "objects_to_reconcile": [
+        "mp_fulfillment_allocations",
+        "mp_fulfillment_assign",
+        "mp_fulfillment_cancel_guard",
+        "mp_fulfillment_dispatch",
+        "mp_fulfillment_dispatches",
+        "mp_fulfillment_guard_allocated_product",
+        "mp_fulfillment_lines",
+        "mp_fulfillment_product_eligible",
+        "mp_fulfillment_progress",
+        "mp_fulfillment_release",
+        "mp_fulfillment_search"
+      ],
+      "status": "historical prerequisite inventory; reconcile installed baseline, never replay wholesale"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/061_commerce_cash_receipts.sql",
+      "sha256": "60a7b42c09c72fb697456ea9f39ff57bb734e2939698d6535418bb84cb6a0a29",
+      "owns_transaction": true,
+      "objects_to_reconcile": [
+        "mp_commerce_ack_cash",
+        "mp_commerce_cash_receipts",
+        "mp_commerce_cash_woo_backup",
+        "mp_commerce_confirm_cash",
+        "mp_commerce_prepare_cash_packing",
+        "mp_commerce_record_cash"
+      ],
+      "status": "historical prerequisite inventory; reconcile installed baseline, never replay wholesale"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/062_product_id_collision.sql",
+      "sha256": "47209e81ae9aaa1384f8a5ba201335cbc2ce9f7a4ec415308c2ac94da914a8f4",
+      "owns_transaction": true,
+      "objects_to_reconcile": [
+        "mp_product_id_062_backup",
+        "set_autogen_ids_products"
+      ],
+      "status": "historical prerequisite inventory; reconcile installed baseline, never replay wholesale"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/063_fulfillment_search_performance.sql",
+      "sha256": "1154f70125722951184f0fd6290d760208223cb60b555508aa9d2c426d64016c",
+      "owns_transaction": true,
+      "objects_to_reconcile": [
+        "mp_fulfillment_063_backup",
+        "mp_fulfillment_search"
+      ],
+      "status": "historical prerequisite inventory; reconcile installed baseline, never replay wholesale"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/064_woo_inventory_assignment.sql",
+      "sha256": "973dad56c6f06de7d72a1b1051bd64396eb09eeecf32cf1a20ce3bf3a3598e18",
+      "owns_transaction": true,
+      "objects_to_reconcile": [
+        "mp_commerce_assign_inventory",
+        "mp_commerce_assignment_search",
+        "mp_commerce_inventory_assignments"
+      ],
+      "status": "already installed and verified December 3 per operator handoff; do not rerun"
+    }
+  ],
+  "new_release_migrations": [],
+  "compatible_workflows": [
+    {
+      "repository": "RootedOps",
+      "path": "n8n/SignatureGate - Cash Deposit to ERPNext.json",
+      "sha256": "b4eebeb8df4d0385ce652605f1117e815c8a84e7245edad012b334ad6fca6b91",
+      "repository_id": "0ZuleFnfUSSklwkp",
+      "repository_active": true,
+      "webhook_paths": [
+        "signaturegate/cash-deposit/erp-sync"
+      ],
+      "settings": {
+        "executionOrder": "v1",
+        "binaryMode": "separate"
+      },
+      "deployment": "diff existing deployed identity; preserve bindings/state; no wholesale import",
+      "status": "compatible repository definition; December 3 reconciliation reported for seven relevant workflows; active state/credentials preserved independently"
+    },
+    {
+      "repository": "RootedOps",
+      "path": "n8n/SignatureGate - ERP Bank Accounts.json",
+      "sha256": "df1c06dc1166bf4ea1882cdf817814d1d5ce35ca3f79b5ee4c966be0f6cc1354",
+      "repository_id": "RmQPZZokNYbzsyUb",
+      "repository_active": true,
+      "webhook_paths": [
+        "signaturegate/erp/bank-accounts"
+      ],
+      "settings": {
+        "executionOrder": "v1",
+        "binaryMode": "separate"
+      },
+      "deployment": "diff existing deployed identity; preserve bindings/state; no wholesale import",
+      "status": "compatible repository definition; December 3 reconciliation reported for seven relevant workflows; active state/credentials preserved independently"
+    },
+    {
+      "repository": "SignatureGate",
+      "path": "n8n/workflows/SignatureGate - Paper Agreement Upload.json",
+      "sha256": "f11571664b91b36d9f91a23a885720b183c1bf8b3f1fb3d08420224d05cb2658",
+      "repository_id": "w5HM9OQfX69RmM1l",
+      "repository_active": true,
+      "webhook_paths": [
+        "signaturegate/paper-agreements"
+      ],
+      "settings": {
+        "executionOrder": "v1",
+        "binaryMode": "separate",
+        "saveDataSuccessExecution": "none",
+        "saveDataErrorExecution": "none"
+      },
+      "deployment": "diff existing deployed identity; preserve bindings/state; no wholesale import",
+      "status": "compatible repository definition; December 3 reconciliation reported for seven relevant workflows; active state/credentials preserved independently"
+    },
+    {
+      "repository": "SignatureGate",
+      "path": "n8n/workflows/SignatureGate - PGSQL - List Available Sacrament Products.json",
+      "sha256": "0b6babc11a6eaea37d4902ab54e8538653a582a0d028584b7d3d125118ff6549",
+      "repository_id": "0mAHXDGhAjdlllrO",
+      "repository_active": true,
+      "webhook_paths": [
+        "signaturegate/pgsql/products/available"
+      ],
+      "settings": {
+        "executionOrder": "v1",
+        "binaryMode": "separate"
+      },
+      "deployment": "diff existing deployed identity; preserve bindings/state; no wholesale import",
+      "status": "compatible repository definition; December 3 reconciliation reported for seven relevant workflows; active state/credentials preserved independently"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "n8n/workflows/MushroomProcess - Woo Pack and Dispatch - PGSQL.json",
+      "sha256": "34a369403c5ea2d4378a7f574e500ed155bdab16718d096d199397a2563cedf1",
+      "repository_id": "jWEBkgUXZbvp5GGf",
+      "repository_active": true,
+      "webhook_paths": [
+        "mushroomprocess/fulfillment/woo/list",
+        "mushroomprocess/fulfillment/woo/pick",
+        "mushroomprocess/fulfillment/woo/tracking",
+        "mushroomprocess/fulfillment/woo/dispatch",
+        "mushroomprocess/fulfillment/woo/open-order",
+        "mushroomprocess/fulfillment/woo/unpick"
+      ],
+      "settings": {
+        "executionOrder": "v1",
+        "binaryMode": "separate"
+      },
+      "deployment": "diff existing deployed identity; preserve bindings/state; no wholesale import",
+      "status": "compatible repository definition; December 3 reconciliation reported for seven relevant workflows; active state/credentials preserved independently"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "n8n/workflows/MushroomProcess - Fulfillment API - PGSQL.json",
+      "sha256": "abe7485273d292c2ac3a346c928aae38d682ec43be65219005858868be7635a8",
+      "repository_id": "vZc252KhBVBv8mY9",
+      "repository_active": false,
+      "webhook_paths": [
+        "mushroomprocess/fulfillment/orders/list",
+        "mushroomprocess/fulfillment/order/detail",
+        "mushroomprocess/fulfillment/products/search",
+        "mushroomprocess/fulfillment/assign-product",
+        "mushroomprocess/fulfillment/reconciliation/accounted",
+        "mushroomprocess/fulfillment/reconciliation/manual-match",
+        "mushroomprocess/fulfillment/dispatch"
+      ],
+      "settings": {
+        "executionOrder": "v1",
+        "binaryMode": "separate"
+      },
+      "deployment": "diff existing deployed identity; preserve bindings/state; no wholesale import",
+      "status": "compatible repository definition; December 3 reconciliation reported for seven relevant workflows; active state/credentials preserved independently"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "n8n/workflows/MushroomProcess - Cash Receipts - PGSQL.json",
+      "sha256": "a7f1a681cdb5df25db394a09dec6b6dd5091b564191471a7f73d7324d537a90f",
+      "repository_id": null,
+      "repository_active": false,
+      "webhook_paths": [
+        "mushroomprocess/fulfillment/cash/receive"
+      ],
+      "settings": {
+        "executionOrder": "v1",
+        "binaryMode": "separate"
+      },
+      "deployment": "diff existing deployed identity; preserve bindings/state; no wholesale import",
+      "status": "compatible repository definition; December 3 reconciliation reported for seven relevant workflows; active state/credentials preserved independently"
+    }
+  ],
+  "erp_components": [
+    {
+      "repository": "RootedOps",
+      "path": "erpnext/apps/rootedops_payroll/rootedops_payroll/services/signaturegate_deposits.py",
+      "sha256": "c4b9a9b950b79b669e5a89d953eaae7832db7b15b1b9a2b8af7d94b15949dee4"
+    },
+    {
+      "repository": "RootedOps",
+      "path": "erpnext/apps/rootedops_payroll/rootedops_payroll/api/integration.py",
+      "sha256": "1e8cc03d8edb598b7a7e05e3bd435554ef365f22e95242767c99bb5b3c1ee59e"
+    }
+  ],
+  "runtime_images": {
+    "identity_source": "verified format-2 inventory in production backup 20261203-185614; retain exact recorded platform/image identity, archive unpublished images",
+    "registry_identities": 20,
+    "archived_custom_images": 2,
+    "new_images_required": false,
+    "references": [
+      "doc/dank-wordpress-production.md",
+      "doc/test3-merge-readiness-2026-11-30.md"
+    ]
+  },
+  "recovery": {
+    "accepted_base": "d917417c4cc2c79a88a79efe2ce55e62cfa12e93",
+    "verified_backup": "20261203-185614",
+    "remote": "signaturegate-gdrive-free:SignatureGateBackups/rootedops/20261203-185614",
+    "remote_matching_files": 74,
+    "remote_differences": 0,
+    "independent_A_B_C_acceptance": "passed per existing receipts",
+    "supervised_grouped_capture": "passed",
+    "recurring_grouped_adoption": "pending scheduler review, opt-in safeguard acceptance and first scheduled capture",
+    "global_fallback_required": true,
+    "consistency": "per dependency group; not globally atomic",
+    "rollback_metadata": "releases/v1.5.45/RELEASE_NOTES.md"
+  },
+  "acceptance_evidence": [
+    "https://github.com/RayzorDuff/RootedOps/issues/160#issuecomment-7389669215",
+    "https://github.com/RayzorDuff/RootedOps/issues/166#issuecomment-7389671092",
+    "https://github.com/RayzorDuff/SignatureGate-Appsmith/issues/18#issuecomment-7390263023",
+    "doc/test3-merge-readiness-2026-11-30.md",
+    "releases/2026.12/ISSUE_AUDIT.md"
+  ],
+  "deployment_order": [
+    "Backend prerequisite/migration installed-state verification (already accepted; no replay)",
+    "SignatureGate-Appsmith tag then SignatureGate tag using existing deterministic export",
+    "MushroomProcess tag; optional Products registration adoption after focused acceptance",
+    "RootedOps tag and external final merged-commit receipt",
+    "Separate reviewed backup configuration activation, then first scheduled verification"
+  ],
+  "constraints": [
+    "Keep component versions independent; SignatureGate and SignatureGate-Appsmith both 1.3.0",
+    "No final tags/releases or release PR merges before operator approval",
+    "No container recreation or SQL replay for metadata",
+    "No development datasource merge; Appsmith export describes source, not live credential targets"
+  ],
+  "deferred": [
+    "full end-to-end commerce/payment/settlement/refund/reconciliation",
+    "delivery/carrier and USPS production integration",
+    "paper-upload functional beyond configuration and optional Drive uploads",
+    "QR continuity",
+    "wider private API routing",
+    "remaining portable-image/external recovery prerequisites",
+    "MushroomProcess resettable browser harness",
+    "OrgWorks, custom MailFlow/PurelyMail/Essentials provisioning, Clover Flex and Moov"
+  ]
+}

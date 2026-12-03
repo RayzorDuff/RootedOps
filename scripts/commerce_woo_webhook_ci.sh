@@ -37,4 +37,19 @@ printf '<?php add_filter("pre_wp_mail", "__return_true");\n' > \
 "$COMMERCE_WP_CLI" option update home http://127.0.0.1:8100
 "$COMMERCE_WP_CLI" option update siteurl http://127.0.0.1:8100
 "$COMMERCE_WP_CLI" plugin install /fixture/woo.zip --activate
+cp wordpress/dank-mu-plugins/rootedops-ecwid-history.php "$fixture/wordpress/wp-content/mu-plugins/"
+"$COMMERCE_WP_CLI" eval-file "$GITHUB_WORKSPACE/scripts/commerce_history_woo_ci.php"
+cp wordpress/dank-mu-plugins/rootedops-fulfillment.php "$fixture/wordpress/wp-content/mu-plugins/"
+"$COMMERCE_WP_CLI" config set ROOTEDOPS_MP_WOO_ENABLED true --raw
+"$COMMERCE_WP_CLI" config set ROOTEDOPS_MP_CASH_ENABLED true --raw
+"$COMMERCE_WP_CLI" config set ROOTEDOPS_MP_WOO_CUTOFF 0 --raw
+"$COMMERCE_WP_CLI" eval-file "$GITHUB_WORKSPACE/scripts/commerce_woo_publication_ci.php"
+"$COMMERCE_WP_CLI" eval-file "$GITHUB_WORKSPACE/scripts/commerce_wordpress_hostname_ci.php" seed
+mkdir -m 700 "$fixture/hostname-private"
+"$COMMERCE_WP_CLI" eval-file "$GITHUB_WORKSPACE/scripts/commerce_wordpress_hostname.php" preview
+"$COMMERCE_WP_CLI" eval-file "$GITHUB_WORKSPACE/scripts/commerce_wordpress_hostname_ci.php" before
+"$COMMERCE_WP_CLI" eval-file "$GITHUB_WORKSPACE/scripts/commerce_wordpress_hostname.php" apply /fixture/hostname-private/journal.json
+"$COMMERCE_WP_CLI" eval-file "$GITHUB_WORKSPACE/scripts/commerce_wordpress_hostname_ci.php" after
+"$COMMERCE_WP_CLI" eval-file "$GITHUB_WORKSPACE/scripts/commerce_wordpress_hostname.php" restore /fixture/hostname-private/journal.json
+"$COMMERCE_WP_CLI" eval-file "$GITHUB_WORKSPACE/scripts/commerce_wordpress_hostname_ci.php" before
 python integrations/commerce/test_inbox_postgres.py -v

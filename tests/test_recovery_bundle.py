@@ -69,7 +69,101 @@ def write_fixture(root, manifest=None):
     return manifest
 
 
+class VolumeArchiveTests(unittest.TestCase):
+    def test_authentik_media_link_allowlisted_only_at_exact_path_and_target(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for archive_name, member_name, destination, valid in (
+                ('authentik_data.tgz', './media', '/media', True),
+                ('authentik_data.tgz', './media', '/etc', False),
+                ('authentik_data.tgz', './uploads', '/media', False),
+                ('authentik_certs.tgz', './media', '/media', False),
+                ('appsmith_stacks.tgz', './media', '/media', False),
+            ):
+                path = Path(directory) / archive_name
+                with tarfile.open(path, 'w:gz') as archive:
+                    link = tarfile.TarInfo(member_name)
+                    link.type = tarfile.SYMTYPE
+                    link.linkname = destination
+                    archive.addfile(link)
+                result = subprocess.run(
+                    ['bash', '-c', 'source backup/volume-tools.sh; validate_managed_volume_archive "$1" allow-empty',
+                     'test', str(path)], cwd=ROOT, capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, valid,
+                                 f'{archive_name} {member_name} -> {destination}: {result.stderr}')
+
+    def test_authentik_media_link_cannot_redirect_nested_archive_payloads(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'authentik_data.tgz'
+            with tarfile.open(path, 'w:gz') as archive:
+                link = tarfile.TarInfo('media')
+                link.type = tarfile.SYMTYPE
+                link.linkname = '/media'
+                archive.addfile(link)
+                payload = tarfile.TarInfo('media/escape.txt')
+                payload.size = 1
+                archive.addfile(payload, io.BytesIO(b'x'))
+            result = subprocess.run(
+                ['bash', '-c', 'source backup/volume-tools.sh; validate_managed_volume_archive "$1" allow-empty',
+                 'test', str(path)], cwd=ROOT, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Unsafe archive member underneath Authentik media symlink', result.stderr)
+
+
+    def test_authentik_optional_archives_may_be_empty_without_weakening_required_volumes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ('authentik_data.tgz', 'authentik_certs.tgz', 'appsmith_stacks.tgz'):
+                path = root / name
+                with tarfile.open(path, 'w:gz') as archive:
+                    folder = tarfile.TarInfo('./')
+                    folder.type = tarfile.DIRTYPE
+                    archive.addfile(folder)
+                command = ['bash', '-c', 'source backup/volume-tools.sh; validate_managed_volume_archive "$1"', 'test', str(path)]
+                result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
+                if name.startswith('authentik_'):
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('Refusing empty volume archive', result.stderr)
+
+
 class InventoryTests(unittest.TestCase):
+    def test_authentik_optional_inventory_and_secret_contract(self):
+        absent = bundle.make_inventory(containers(set(bundle.GROUPS) - {'authentik'}), [])
+        self.assertEqual(absent['groups']['authentik'], 'not-installed')
+        self.assertNotIn('db/authentik-postgres.sql.gz', absent['required_payloads'])
+        present = bundle.make_inventory(containers(), [])
+        self.assertEqual(present['groups']['authentik'], 'installed')
+        self.assertIn('db/authentik-postgres.sql.gz', present['required_payloads'])
+        archives = {r['archive'] for r in present['volumes']}
+        self.assertIn('volumes/authentik_data.tgz', archives)
+        self.assertIn('volumes/authentik_certs.tgz', archives)
+        self.assertFalse(any('authentik_pgdata' in a for a in archives))
+        partial = [c for c in containers() if c['Name'] != '/authentik-worker']
+        with self.assertRaisesRegex(ValueError, 'Partially installed'):
+            bundle.make_inventory(partial, [])
+        with self.assertRaisesRegex(ValueError, 'Missing source containers'):
+            bundle.make_inventory(containers(set(bundle.GROUPS) - {'authentik'}), ['docker_authentik_pgdata'])
+        self.assertIn('authentik-postgres', bundle.LIVE_DATABASES)
+
+    def test_mailflow_optional_group_and_database_dump_contract(self):
+        absent = bundle.make_inventory(containers(set(bundle.GROUPS) - {'mailflow'}), [])
+        self.assertEqual(absent['groups']['mailflow'], 'not-installed')
+        self.assertNotIn('db/mailflow-postgres.sql.gz', absent['required_payloads'])
+        installed = bundle.make_inventory(containers(), ['actual_mailflow_postgres_data'])
+        self.assertEqual(installed['groups']['mailflow'], 'installed')
+        self.assertEqual(len([s for s in installed['services'] if s['service'].startswith('mailflow-')]), 3)
+        self.assertIn('db/mailflow-postgres.sql.gz', installed['required_payloads'])
+        self.assertFalse(any('mailflow' in r['archive'] for r in installed['volumes']))
+        with self.assertRaisesRegex(ValueError, 'Missing source containers'):
+            bundle.make_inventory(containers(set(bundle.GROUPS) - {'mailflow'}),
+                                  ['docker_mailflow_postgres_data'])
+        partial = containers()
+        partial = [c for c in partial if c['Name'] != '/mailflow-backend']
+        with self.assertRaisesRegex(ValueError, 'Partially installed'):
+            bundle.make_inventory(partial, [])
+        self.assertIn('mailflow-postgres', bundle.LIVE_DATABASES)
+
     def test_rallly_null_ca_is_recorded_as_non_data_and_never_archived(self):
         inventory = bundle.make_inventory(containers(), [])
         self.assertEqual(bundle.validate_non_data_mounts(inventory), [bundle.RALLLY_NULL_CA])
@@ -203,6 +297,37 @@ class InventoryTests(unittest.TestCase):
         # Adult absence is independent of an installed kids instance.
         bundle.make_inventory(containers(['core', 'rootedpsyche', 'librechat-kids']), ['docker_librechat_kids_data'])
 
+    def test_bind_mount_reordering_is_not_drift_but_source_change_is(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = containers()
+            app = next(c for c in source if c['Name'] == '/n8n')
+            app['Mounts'].extend([
+                {'Type': 'bind', 'Source': '/srv/private/first', 'Destination': '/app/config-a', 'RW': False},
+                {'Type': 'bind', 'Source': '/srv/private/second', 'Destination': '/app/config-b', 'RW': True},
+            ])
+            original = bundle.make_inventory(source, [])
+            (root / 'meta').mkdir()
+            (root / bundle.MANIFEST).write_text(json.dumps(original))
+
+            def inspect(command):
+                if command[1:3] == ['ps', '-aq']:
+                    return 'fixture-id'
+                if command[1] == 'inspect':
+                    return json.dumps(source)
+                return ''
+
+            with patch.object(bundle, 'checked_output', side_effect=inspect):
+                bundle.verify_sources(root, ['docker'])
+                # Docker may re-enumerate the same bind mounts after restart.
+                app['Mounts'].reverse()
+                bundle.verify_sources(root, ['docker'])
+                # A real change must still be refused, without leaking host paths.
+                next(m for m in app['Mounts'] if m['Destination'] == '/app/config-a')['Source'] = '/srv/private/changed'
+                with self.assertRaisesRegex(ValueError, 'binds:core/n8n//app/config-a') as failure:
+                    bundle.verify_sources(root, ['docker'])
+                self.assertNotIn('/srv/private', str(failure.exception))
+
     def test_source_drift_refuses_mixing_images_and_data_but_allows_our_pause(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -223,8 +348,10 @@ class InventoryTests(unittest.TestCase):
                     bundle.verify_sources(root, ['docker'])
                 bundle.verify_sources(root, ['docker'], allow_stopped=True)
                 source[0]['Image'] = 'sha256:' + '9' * 64
-                with self.assertRaisesRegex(ValueError, 'changed during backup'):
+                with self.assertRaisesRegex(ValueError, 'services:core/erpnext-backend|services:') as failure:
                     bundle.verify_sources(root, ['docker'], allow_stopped=True)
+                self.assertIn('image_id', str(failure.exception))
+                self.assertNotIn('PRIVATE_TOKEN', str(failure.exception))
 
 
 class ImageSelectionTests(unittest.TestCase):
@@ -471,6 +598,70 @@ class CompletenessTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'no longer matches'):
                     bundle.verify_images(output, backup)
 
+    def test_offline_cache_checks_identity_and_platform_without_registry_fallback(self):
+        image={'image_id':'sha256:'+'1'*64,'platform':'linux/amd64'}
+        correct={'Id':image['image_id'],'Os':'linux','Architecture':'amd64'}
+        with patch.object(bundle,'checked_output',return_value=json.dumps([correct])):
+            self.assertEqual(bundle.verified_cached_image(image),image['image_id'])
+        for wrong in [dict(correct,Id='sha256:'+'2'*64),dict(correct,Architecture='arm64')]:
+            with patch.object(bundle,'checked_output',return_value=json.dumps([wrong])):
+                with self.assertRaisesRegex(ValueError,'identity/platform'):
+                    bundle.verified_cached_image(image)
+        with patch.object(bundle,'checked_output',side_effect=RuntimeError('Image absent')):
+            with self.assertRaises(RuntimeError):bundle.verified_cached_image(image)
+
+    def test_offline_preparation_preserves_clean_host_guard_and_never_pulls(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);backup=root/'backup';manifest=write_fixture(backup)
+            manifest['images'][0].update(recovery='registry',reference='postgres@'+manifest['images'][0]['image_id'])
+            (backup/bundle.MANIFEST).write_text(json.dumps(manifest));write_sums(backup)
+            output=root/'test';output.mkdir();(output/'TEST_ENVIRONMENT').write_text('rootedops-full-test')
+            for project in ('core','rootedpsyche','dank','tymeslot','rallly'):
+                path=output/('rallly/compose.yml' if project=='rallly' else project+'.yml');path.parent.mkdir(exist_ok=True)
+                services={r['service']:{'image':'floating:latest'} for r in manifest['services'] if r['project']==project}
+                path.write_text(yaml.safe_dump({'services':services,'networks':{'default':{'internal':True}}}))
+            def inspect(command):
+                if command[1:]==['ps','-aq']:return ''
+                if '--format' in command:return command[-1]
+                return json.dumps([{'Id':command[-1],'Os':'linux','Architecture':'amd64'}])
+            with patch.object(bundle,'checked_output',side_effect=inspect),patch.object(bundle.subprocess,'run') as run:
+                bundle.prepare_images(output,backup,offline_cache=True)
+                commands=[c.args[0] for c in run.call_args_list]
+                self.assertFalse(any('pull' in c or 'up' in c or 'start' in c for c in commands))
+                receipt=json.loads((output/'backup-image-receipt.json').read_text())
+                self.assertTrue(receipt['offline_image_cache']);self.assertFalse(receipt['apps_started'])
+            with patch.object(bundle,'checked_output',return_value='existing-container'),patch.object(bundle.subprocess,'run') as run:
+                with self.assertRaisesRegex(ValueError,'empty test host'):
+                    bundle.prepare_images(output,backup,offline_cache=True)
+                run.assert_not_called()
+
+    def test_merged_cli_preserves_offline_cache_and_erp_site_retention(self):
+        # Execute the real CLI dispatch with stubbed backends, without Docker,
+        # archives or the constructor's prerequisite filesystem reads.
+        import ast
+        import argparse
+        import contextlib
+        from unittest.mock import Mock
+        tree=ast.parse((ROOT/'scripts/full_restore.py').read_text())
+        main=next(n for n in tree.body if isinstance(n,ast.If) and isinstance(n.test,ast.Compare)
+                  and isinstance(n.test.left,ast.Name) and n.test.left.id=='__name__')
+        code=compile(ast.fix_missing_locations(ast.Module(body=[main],type_ignores=[])),'full_restore.py','exec')
+        for options,retain in ((['--prepare-images','--offline-image-cache'],False),
+                               (['--check-only','--retain-erp-test-site','--source-site','fixture.invalid'],True)):
+            constructor=Mock();prepare=Mock()
+            with patch.object(sys,'argv',['full_restore.py','/fixture-target','/fixture-source',*options]),contextlib.redirect_stdout(io.StringIO()):
+                exec(code,{'__name__':'__main__','argparse':argparse,'Path':Path,'Recovery':constructor,
+                           'COMMERCE_COMPONENTS':[],'prepare_images':prepare})
+            self.assertIs(constructor.call_args.args[-1],retain)
+            if retain:constructor.return_value.preflight.assert_called_once_with('fixture.invalid');prepare.assert_not_called()
+            else:prepare.assert_called_once_with(Path('/fixture-target'),Path('/fixture-source'),offline_cache=True)
+
+    def test_offline_flag_is_rejected_for_other_restore_actions(self):
+        result=subprocess.run([sys.executable,str(ROOT/'scripts/full_restore.py'),'/missing-test','/missing-backup',
+                               '--offline-image-cache','--check-only'],capture_output=True,text=True)
+        self.assertEqual(result.returncode,2)
+        self.assertIn('requires --prepare-images',result.stderr)
+
 
 FAKE_DOCKER = r'''#!/usr/bin/env python3
 import io,json,os,pathlib,sys,tarfile
@@ -542,7 +733,7 @@ class NightlyScriptTests(unittest.TestCase):
     def fixture(self, root):
         import shutil
         checkout = root / 'RootedOps'
-        for file in ('backup/backup-stack.sh', 'backup/volume-tools.sh', 'scripts/recovery_bundle.py',
+        for file in ('backup/backup-stack.sh', 'backup/volume-tools.sh', 'backup/commerce-timer-fence.sh', 'scripts/recovery_bundle.py',
                      'docker/docker-compose.yml', 'docker/scheduling/tymeslot.compose.yml'):
             dest = checkout / file
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -562,6 +753,9 @@ class NightlyScriptTests(unittest.TestCase):
             for key in ('DB_NAME', 'DB_USER', 'DB_PASSWORD'):
                 values[prefix + '_' + key] = 'fixture'
         for key in ('ERPNEXT_DB_ROOT_PASSWORD', 'ROOTEDPSYCHE_WP_DB_ROOT_PASSWORD', 'DANK_WP_DB_ROOT_PASSWORD'):
+            values[key] = 'fixture'
+        for key in ('MAILFLOW_ENCRYPTION_KEY', 'MAILFLOW_SESSION_SECRET', 'MAILFLOW_DB_PASSWORD',
+                    'ROOTEDOPS_AUTHENTIK_DB_PASSWORD', 'ROOTEDOPS_AUTHENTIK_SECRET_KEY'):
             values[key] = 'fixture'
         (checkout / '.env').write_text(''.join(k + '=' + v + '\n' for k, v in values.items()))
         state = containers()
@@ -597,6 +791,83 @@ class NightlyScriptTests(unittest.TestCase):
                 state = next(c for c in json.loads((root / 'state.json').read_text()) if c['Name'].lstrip('/') == row['container'])
                 self.assertEqual(state['State']['Running'], row['running'])
             self.assertEqual((backup / bundle.MANIFEST).stat().st_mode & 0o777, 0o600)
+
+    def test_staging_refuses_missing_or_production_remote_and_pruning(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            checkout, env = self.fixture(root)
+            prod_root = root / 'production-tree'
+            prod_root.mkdir()
+            env['BACKUP_SOURCE_ROOT'] = str(prod_root)
+            env['BACKUP_QUIESCE_MODE'] = 'grouped'
+            cmd = ['bash', str(checkout / 'backup/backup-stack.sh')]
+            missing = subprocess.run(cmd, env=env, capture_output=True, text=True)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn('requires BACKUP_REMOTE_ROOT_OVERRIDE', missing.stderr)
+            env['BACKUP_REMOTE_ROOT_OVERRIDE'] = 'fixture:SignatureGateBackups/rootedops'
+            nested = subprocess.run(cmd, env=env, capture_output=True, text=True)
+            self.assertNotEqual(nested.returncode, 0)
+            self.assertIn('Refusing staging backup inside production prefix', nested.stderr)
+            env['BACKUP_REMOTE_ROOT_OVERRIDE'] = 'fixture:SignatureGateBackups/rootedops-issue160-staging'
+            env['SKIP_BACKUP_PRUNE'] = 'false'
+            pruning = subprocess.run(cmd, env=env, capture_output=True, text=True)
+            self.assertNotEqual(pruning.returncode, 0)
+            self.assertIn('require SKIP_BACKUP_PRUNE=true', pruning.stderr)
+            self.assertFalse((root / 'events').exists())
+
+    def test_grouped_snapshot_restores_each_group_before_stopping_next(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            checkout, env = self.fixture(root)
+            env['BACKUP_QUIESCE_MODE'] = 'grouped'
+            result = subprocess.run(['bash', str(checkout / 'backup/backup-stack.sh')],
+                                    env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            backup = next(p for p in (root / 'remote').iterdir() if p.is_dir() and not p.is_symlink())
+            inventory = bundle.validate_bundle(backup)
+            self.assertEqual(inventory['groups']['authentik'], 'installed')
+            events = [json.loads(line) for line in (root / 'events').read_text().splitlines()]
+            self.assertLess(events.index(['start', 'n8n']), events.index(['stop', 'documenso']))
+            self.assertLess(events.index(['start', 'documenso']), events.index(['stop', 'listmonk']))
+            self.assertLess(events.index(['start', 'listmonk']), events.index(['stop', 'authentik-server']))
+            self.assertLess(events.index(['start', 'authentik-server']), events.index(['stop', 'librechat']))
+            self.assertLess(events.index(['start', 'librechat-mongodb']), events.index(['stop', 'rootedops-tymeslot']))
+            self.assertNotIn(['start', 'librechat-kids'], events)
+            self.assertIn('Snapshot group complete; services restarted: scheduling', result.stdout)
+            for row in inventory['services']:
+                state = next(c for c in json.loads((root / 'state.json').read_text())
+                             if c['Name'].lstrip('/') == row['container'])
+                self.assertEqual(state['State']['Running'], row['running'])
+
+    def test_grouped_snapshot_failure_restores_group_and_blocks_upload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            checkout, env = self.fixture(root)
+            env['BACKUP_QUIESCE_MODE'] = 'grouped'
+            env['FAIL_ARCHIVE'] = 'librechat-mongodb.tgz'
+            result = subprocess.run(['bash', str(checkout / 'backup/backup-stack.sh')],
+                                    env=env, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Backup FAILED', result.stdout)
+            self.assertFalse((root / 'remote').exists())
+            events = [json.loads(line) for line in (root / 'events').read_text().splitlines()]
+            self.assertIn(['start', 'librechat-mongodb'], events)
+            self.assertIn(['start', 'n8n'], events)
+            self.assertNotIn(['stop', 'rootedops-tymeslot'], events)
+            self.assertNotIn(['start', 'librechat-kids'], events)
+
+    def test_snapshot_group_plan_covers_every_volume_and_bind_once(self):
+        m = bundle.make_inventory(containers(), [])
+        self.assertEqual(set(bundle.SNAPSHOT_GROUPS),
+                         {bundle.snapshot_group(r['project'], r['service']) for r in m['services']})
+        for key in ('volumes', 'binds'):
+            grouped = [r for group in bundle.SNAPSHOT_GROUPS for r in m[key]
+                       if bundle.snapshot_group(r['project'], r['service']) == group]
+            self.assertEqual(grouped, sorted(m[key], key=lambda r: (
+                bundle.SNAPSHOT_GROUPS.index(bundle.snapshot_group(r['project'], r['service'])),
+                m[key].index(r))))
+            self.assertCountEqual([r['archive'] for r in grouped],
+                                  [r['archive'] for r in m[key]])
 
     def test_nightly_job_captures_shared_anonymous_assets_once(self):
         with tempfile.TemporaryDirectory() as directory:

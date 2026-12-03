@@ -62,7 +62,7 @@ def normalize_woo(raw, signature, secrets, site, mappings, gateways, tax_policy=
     return normalize_order(order, identity, mappings, gateways, tax_policy=tax_policy)
 
 
-def normalize_order(order, identity, mappings, gateways, *, tax_policy=None, pilot_items=None, reviewed_mapping=False, clover_capture_pilot=False):
+def normalize_order(order, identity, mappings, gateways, *, tax_policy=None, pilot_items=None, reviewed_mapping=False, clover_capture_pilot=False, production=False, cash_receipt_pilot=False):
     statuses = {'pending', 'on-hold', 'processing', 'completed', 'cancelled', 'failed', 'refunded'}
     if order['status'] not in statuses:
         raise OrderReview('order_status_review')
@@ -73,6 +73,9 @@ def normalize_order(order, identity, mappings, gateways, *, tax_policy=None, pil
     if pilot_items is None:
         if processor != 'clover':
             raise OrderReview('gateway_review')
+    elif processor == 'cash':
+        if not reviewed_mapping or not cash_receipt_pilot or order.get('transaction_id'):
+            raise OrderReview('cash_tender_review')
     elif processor == 'clover':
         if not reviewed_mapping or not clover_capture_pilot:
             raise OrderReview('gateway_review')
@@ -154,6 +157,8 @@ def normalize_order(order, identity, mappings, gateways, *, tax_policy=None, pil
         if 'external_customer_id' not in result:
             raise OrderReview('customer_mapping_review')
         if reviewed_mapping:
+            if production:
+                result['source_created_gmt'] = order['date_created_gmt']
             result.update(order_intake_mode='reviewed_mapping', line_sources=sources,
                           commercial=woo_commercial(order, amounts))
             return result

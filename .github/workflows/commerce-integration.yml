@@ -41,7 +41,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: RayzorDuff/MushroomProcess
-          ref: 1205f94a6c873e923413fdeb3ef3299e4c2bc21c
+          ref: b9e639de7ed7719eeb9097103fa605dba267d2d0
           path: .ci/mushroomprocess
       - uses: actions/setup-python@v5
         with:
@@ -50,6 +50,7 @@ jobs:
       - run: |
           set -euo pipefail
           for file in .ci/mushroomprocess/schema/pgsql/0*.sql; do psql -v ON_ERROR_STOP=1 -f "$file"; done
+          psql -X -v ON_ERROR_STOP=1 -c 'SELECT public.mp_commerce_prepare_cash_packing()'
       - name: Start native staging ERP for the Woo webhook test
         run: |
           set -euo pipefail
