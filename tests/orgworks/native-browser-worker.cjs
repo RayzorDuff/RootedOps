@@ -141,6 +141,6 @@ async function check() {
 }
 
 check().catch(error => {
-    console.error('OrgWorks browser-worker check failed:', error.message.split('\n').filter(line => !line.includes('https://')).slice(0, 5).join('\n'));
+    console.error('OrgWorks browser-worker check failed:', error.message.split('\n')[0]);
     process.exitCode = 1;
 });

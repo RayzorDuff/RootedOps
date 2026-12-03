@@ -91,10 +91,9 @@ BEGIN
     IF task.action = 'revoke' THEN
         DELETE FROM credential_binding WHERE request_id = task.request_id;
     ELSE
-        IF NOT EXISTS (
-            SELECT FROM request r JOIN membership m ON (r.organization, r.person) = (m.organization, m.person)
-            WHERE r.id = task.request_id AND m.revoked_at IS NULL
-        ) THEN
+        PERFORM FROM request r JOIN membership m ON (r.organization, r.person) = (m.organization, m.person)
+        WHERE r.id = task.request_id AND m.revoked_at IS NULL FOR UPDATE OF m;
+        IF NOT FOUND THEN
             RAISE EXCEPTION 'Offboarded credential requires provider revocation';
         END IF;
         INSERT INTO credential_binding VALUES (task.request_id, reference)

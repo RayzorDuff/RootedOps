@@ -292,3 +292,45 @@ access suspended. The encrypted sidecar has a shared recovery inventory
 test and an age round-trip with synthetic package contents. Full shared
 stack backup and restore with an installed OrgWorks deployment is pending.
 The shared restorer does not unpack or run the sidecar.
+
+### Browser-to-worker reproduction
+
+```sh
+ORGWORKS_PYTHON=/tmp/orgworks-178-venv/bin/python \
+  ORGWORKS_NODE_BIN=/home/rootedops/test3-tools/node-v22.16.0-linux-x64/bin/node \
+  ORGWORKS_PLAYWRIGHT=/home/rootedops/SignatureGate/e2e/node_modules/playwright \
+  tests/orgworks/native-browser-worker.sh
+PYTHONPATH=integrations/orgworks/gateway /tmp/orgworks-178-venv/bin/python \
+  tests/orgworks/browser_session_regression.py
+python3 -m unittest discover -s tests -p 'test_recovery_bundle.py'
+make release-check
+```
+
+The native harness creates a fresh internal network and disposable Appsmith,
+Authentik, PostgreSQL and n8n services. Private mount and network namespaces
+resolve the synthetic Appsmith and panel sibling hostnames without changing
+Test3's host configuration. The test imports and publishes the private
+Appsmith export, runs separate Authentik sessions, submits and approves both
+profiles from the panel, and runs the actual n8n worker. A synthetic fixture
+attests mailbox access before the Dank Essentials invitation checkpoint.
+The approved browser actor acknowledges the invitation. Repeated worker
+runs leave exactly one synthetic mailbox for each approved request.
+
+Acceptance checks include anonymous and unauthorized access, restricted and
+global admins, cross-organization denial, forged actor and proxy headers,
+cross-origin CSRF rejection, separate browser sessions, panel logout and
+cookie replay denial, cookie isolation from the Appsmith origin, and
+approval and checkpoint actor attribution in PostgreSQL. The session
+regression test also covers expiry and OAuth state replay. Provider token
+contents and credentials are excluded from the browser fixture's evidence.
+Live provider acceptance and a supported MailFlow managed entitlement
+attachment remain separate gates.
+
+The full sibling-host Test3 run exited successfully for both organizations.
+The local native PostgreSQL lifecycle and revoked-state restore suite, the
+three browser-session regression tests, all 50 shared recovery-bundle
+tests, and `make release-check` passed. A disposable age identity sealed
+and recovered synthetic configuration and app artifacts, and the ciphertext
+did not contain the configuration canary as plaintext. This round-trip
+checks encryption and packaging. Native service rehydration from the
+encrypted shared sidecar remains a separate acceptance step.
