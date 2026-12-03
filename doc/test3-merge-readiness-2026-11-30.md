@@ -357,3 +357,15 @@ reviewer-denial assertion and MushroomProcess needs its existing-harness
 prerequisite under #109. Other producer runs require pinned deployed versions
 and private reviewed synthetic fixtures, fingerprints and credentials. The
 PR176 trial is separate from PR171 grouped-backup adoption.
+
+B passed seven PostgreSQL imports and table comparisons. The first MariaDB
+import stopped on authentication after temporary initialization timed out.
+The bounded continuation preserves the failed volume and uses separate
+initialized volumes, the exact pinned images, authenticated readiness and
+the unchanged independent audit. B and grouped adoption remain gated.
+
+PR176 head `b48a718760969a1a87ccd2a78c0994151a3f5981` passed current-head
+Persistent recovery orchestration (47010971005) and Fresh host recovery
+(47010971039). The original release gate refused to start the separate small
+trial after B failed. The successor requires successful B receipts before
+provisioning either fixture guest.

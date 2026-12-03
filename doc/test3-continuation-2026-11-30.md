@@ -556,3 +556,29 @@ disk or application data. The private state and logs are in
 before any rerun. A B failure prevents the trial from starting. No reboot
 has been scheduled. A private post-reboot verifier is staged for the later
 controlled reboot after both workloads finish.
+
+### December 3 B MariaDB continuation
+
+The independent B restore passed the seven PostgreSQL imports and their table
+comparisons, then returned exit 1 on the first Rooted Psyche MariaDB import
+with error 1045. Its temporary startup timed out before credential setup,
+restarted once, and reported healthy without having completed initialization.
+The failed volume, original logs, prior controller receipts and both C disks
+remain preserved. Neither the B audit nor application acceptance had started.
+
+The bounded B successor retains the original restore marker and previous
+PostgreSQL results. It verifies the sealed Compose, image and input inventories,
+then initializes separate MariaDB volumes with the pinned images and an
+extended temporary startup allowance. It tests authenticated readiness before
+the unchanged MariaDB and bind restore tail and independent audit. The
+successor runs on the same offline B guest at PID 2398097, guest PID 80628.
+Watcher 3606733 owns the phase. Inspect `candidate-b/stage-mariadb.json`,
+`candidate-b/controller-mariadb-result.json` and
+`finish-b-after-mariadb-result.json`.
+
+The original packaged release unit correctly stopped on the B failure before
+creating a trial guest. Its successor `rootedops-test3-dec03-package-b.service`
+waits for the new B data, application, input and shutdown receipts and
+inactive controllers. Private package diagnostics are under
+`/home/rootedops/test3-orchestration-dec03` with the
+`native-package-b-mariadb-*.json` prefix. The trial has not started.
