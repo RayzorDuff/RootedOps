@@ -257,3 +257,38 @@ store. The browser test validates OAuth state, checks the ID token nonce,
 and verifies the Authentik signatures and issuer/audience before binding a
 synthetic subject. The fixture directory is private and removed with the
 disposable containers and network after the run.
+
+## Appsmith browser identity and v1.6.0 coordination
+
+RootedOps v1.6.0 was published on 2026-12-03 at `c07e954` after #182.
+The OrgWorks development branch merged that main commit. The release tag
+points to main, outside the OrgWorks development commits. The MailFlow
+fork still advertises multi-Google OAuth PR #1 at `35b021c` and managed
+provisioning PR #2 at `9057b3d`. The managed-entitlement API contract
+remains unchanged.
+
+See [browser identity and recovery](ORGWORKS-BROWSER-IDENTITY.md) for the
+Appsmith CE URL panel, independent per-user Authentik session, deployment
+content-security policy, and encrypted sidecar integration. The baseline
+unbound export remains safe to import. Deploy the configured private
+panel on a sibling HTTPS hostname to preserve host-only cookie isolation.
+
+Migrations add explicit credential plans with exclusive outstanding
+operations and ambiguous state. The gateway handles scoped planning and
+offboarding. Broker UUIDs identify secrets held outside the ledger. Worker
+and gateway logins cannot attest provider proof. Rotation confirmation
+must attest the usable replacement and revocation of the previous
+credential. Offboarding revokes the organization membership, grant and
+ledger entitlements and queues scoped provider revocations. The synthetic
+mailbox adapter marks only its matching resource revoked and leaves a
+tombstone. Production Authentik group reconciliation remains a separate
+supported adapter. A live credential broker, provider proof, scoped
+service credentials and application session invalidation remain
+deployment and acceptance work.
+
+The native PostgreSQL suite exercises ambiguity, rotation, revocation,
+scope preservation and a fresh restore of revoked state with service
+access suspended. The encrypted sidecar has a shared recovery inventory
+test and an age round-trip with synthetic package contents. Full shared
+stack backup and restore with an installed OrgWorks deployment is pending.
+The shared restorer does not unpack or run the sidecar.
