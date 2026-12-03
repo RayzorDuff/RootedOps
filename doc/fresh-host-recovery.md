@@ -70,6 +70,15 @@ errors. The optional apt install waits up to 120 seconds for the dpkg lock.
 If apt reports a lock, let the current transaction finish before retrying. Keep
 authentication interactive and local to the operator account.
 
+Existing Test3 verification used Ubuntu Noble's packaged Node.js 18.19.1,
+npm 9.2.0, Codex CLI 0.172.0 and tmux 3.4. The CLI package declares a Node.js
+engine minimum of 16. Node.js 18 is upstream end of life. Verify active
+maintenance coverage for the Ubuntu package or use a reviewed maintained Node.js
+LTS runtime before approving the optional tooling for new hosts. The Test3
+verification did not rerun full bootstrap or initial interactive sign-in.
+See the [Node.js release lifecycle](https://nodejs.org/en/about/previous-releases)
+and [Ubuntu Noble package details](https://packages.ubuntu.com/noble/nodejs).
+
 Ensure the login profile includes `$HOME/.local/bin` once. The default Ubuntu
 `~/.profile` adds it during login whenever the directory exists. If a custom login
 profile skips that file, add the export below to that profile and open a fresh
