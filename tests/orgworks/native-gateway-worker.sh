@@ -96,13 +96,17 @@ worker=$(sudo -n docker run -d --pull never --network "$network" --entrypoint sh
     -e EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS=false \
     -v "$PWD/n8n:/workflows:ro" "$n8n_image" -c 'sleep 300')
 sudo -n docker cp "$fixture/credentials.json" "$worker:/tmp/credentials.json"
-sudo -n docker exec "$worker" sh -ec '
+if ! sudo -n docker exec "$worker" sh -ec '
     n8n import:credentials --input=/tmp/credentials.json
-    unlink /tmp/credentials.json
     n8n import:workflow --input=/workflows/orgworks-ledger-synthetic-mailbox.json
     n8n import:workflow --input=/workflows/orgworks-ledger-synthetic-worker.json
     n8n publish:workflow --id=OrgWorksLedger01
-' >"$fixture/n8n-import.log" 2>&1
+' >"$fixture/n8n-import.log" 2>&1; then
+    echo 'Could not import synthetic credentials or ledger workflows' >&2
+    sed -n '/^Error importing/p; /^Could not /p; /^sh: /p' "$fixture/n8n-import.log"
+    exit 1
+fi
+sudo -n docker exec --user 0 "$worker" unlink /tmp/credentials.json
 tick() {
     if ! sudo -n docker exec "$worker" n8n execute --id=OrgWorksLedger02 --rawOutput >"$fixture/n8n-execute.log" 2>&1; then
         sed -n '/^Error executing workflow/p; /^Execution error:/,+3p' "$fixture/n8n-execute.log"
