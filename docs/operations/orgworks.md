@@ -61,8 +61,8 @@ ORGWORKS_EVALUATION_SECONDS=3600 \
 ```
 
 Use the private directory printed after **evaluation ready**. On your local
-computer map `appsmith.orgworks.test` and `panel.orgworks.test` to
-`127.0.0.1` in a local browser profile or hosts file. Replace the two shell
+computer resolve `appsmith.orgworks.test` and `panel.orgworks.test` to
+`127.0.0.1` in a local browser profile. Replace the two shell
 variables below with your existing Test3 SSH destination and the printed
 directory. The forward binds only to local loopback. The browser uses a
 dedicated profile for the disposable test certificates.
@@ -72,6 +72,17 @@ ssh -o ExitOnForwardFailure=yes -N \
   -L "127.0.0.1:18444:$evaluation_dir/appsmith.sock" \
   -L "127.0.0.1:18443:$evaluation_dir/panel.sock" \
   -L "127.0.0.1:9443:$evaluation_dir/authentik.sock" "$test3"
+```
+
+For a Chromium evaluation profile, obtain the two certificate public-key
+pins over the existing SSH connection. This scopes the disposable browser's
+certificate exception to the evaluation keys. Use the same shell variables
+as for the forward, and keep the tunnel open.
+
+```sh
+panel_pin=$(ssh "$test3" cat "$evaluation_dir/server.crt" |   openssl x509 -pubkey -noout | openssl pkey -pubin -outform DER |   openssl dgst -sha256 -binary | openssl base64 -A)
+auth_pin=$(ssh "$test3" cat "$evaluation_dir/certificate.pem" |   openssl x509 -pubkey -noout | openssl pkey -pubin -outform DER |   openssl dgst -sha256 -binary | openssl base64 -A)
+chromium --user-data-dir="$(mktemp -d)"   --host-resolver-rules='MAP appsmith.orgworks.test 127.0.0.1, MAP panel.orgworks.test 127.0.0.1'   --ignore-certificate-errors-spki-list="$panel_pin,$auth_pin"
 ```
 
 Read `operator-access.json` from that directory through your authorized SSH
@@ -85,6 +96,9 @@ pause for real-world actions represented by checkpoints. The initial
 automated harness has already exercised synthetic checkpoint resumption.
 Close the local browser profile and SSH tunnel after evaluation. To stop
 early, create the `stop` file within the private evaluation directory.
+For the transient Test3 service named `orgworks-178-evaluation`, use
+`systemctl --user stop orgworks-178-evaluation` to stop it and run cleanup.
+The service can also end if the Test3 user manager exits.
 
 ## Live pilot acceptance
 

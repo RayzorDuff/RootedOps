@@ -148,8 +148,10 @@ sanitized outcomes without raw response bodies.
 The PurelyMail adapter lists mailboxes and revokes a known original
 application password. A listing entry is not identity evidence. Truncated
 results or uncertain delete responses require manual reconciliation. There
-is no automated password issuance. Google Workspace reconciliation uses
-the immutable group and member IDs to read and remove an approved
+is no automated password issuance. Google Workspace account reads require an approved immutable user ID, expected
+primary address and configured tenant customer ID. Use the Directory
+`admin.directory.user.readonly` scope for account reconciliation. Group
+reconciliation uses the immutable group and member IDs to read and remove an approved
 `MEMBER` association. It checks the exact organizational group and
 preserves the account plus unrelated groups. Grant only
 `admin.directory.group.readonly` and `admin.directory.group.member`

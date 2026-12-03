@@ -4,7 +4,7 @@ import unittest
 from urllib.error import HTTPError
 from unittest.mock import patch
 
-from mail_admin import ProviderReviewRequired, PurelyMail, WorkspaceGroup
+from mail_admin import ProviderReviewRequired, PurelyMail, WorkspaceDirectory, WorkspaceGroup
 
 
 class MailAdministrationTests(unittest.TestCase):
@@ -39,6 +39,17 @@ class MailAdministrationTests(unittest.TestCase):
         with patch.object(adapter.api.opener, "open", side_effect=failure):
             with self.assertRaisesRegex(ProviderReviewRequired, "^provider_review_required$"):
                 adapter.revoke_app_password("sample@dankmushrooms.net", "fixture-secret")
+
+    def test_workspace_read_checks_tenant_and_stable_user(self):
+        adapter = WorkspaceDirectory("synthetic", "expected-customer")
+        record = {"id": "user-id", "customerId": "expected-customer",
+                  "primaryEmail": "member@rootedpsyche.org", "suspended": False}
+        with patch.object(adapter.api, "request", return_value=record) as call:
+            self.assertEqual(adapter.lookup("user-id", "member@rootedpsyche.org"), "active")
+        call.assert_called_once_with("GET", "/admin/directory/v1/users/user-id", allow_missing=True)
+        with patch.object(adapter.api, "request", return_value=record | {"customerId": "other"}):
+            with self.assertRaises(ProviderReviewRequired):
+                adapter.lookup("user-id", "member@rootedpsyche.org")
 
     def test_workspace_removes_only_the_bound_member(self):
         adapter = WorkspaceGroup("synthetic", "group-id", "staff@rootedpsyche.org")

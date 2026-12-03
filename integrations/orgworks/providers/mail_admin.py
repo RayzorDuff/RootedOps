@@ -101,3 +101,24 @@ class WorkspaceGroup:
         if self.api.request("GET", membership, allow_missing=True) is not None:
             raise ProviderReviewRequired("membership_removal_unconfirmed")
         return "removed"
+
+
+class WorkspaceDirectory:
+    def __init__(self, token, customer_id):
+        if not customer_id:
+            raise ProviderReviewRequired("workspace_customer_required")
+        self.api = AdminAPI("https://admin.googleapis.com", "Authorization", "Bearer " + token)
+        self.customer_id = customer_id
+
+    def lookup(self, user_id, expected_primary):
+        if not user_id or "@" in user_id or not expected_primary.endswith("@rootedpsyche.org"):
+            raise ProviderReviewRequired("invalid_workspace_binding")
+        target = "/admin/directory/v1/users/" + quote(user_id, safe="")
+        found = self.api.request("GET", target, allow_missing=True)
+        if found is None:
+            return "missing"
+        if (not isinstance(found, dict) or found.get("id") != user_id
+                or found.get("customerId") != self.customer_id
+                or found.get("primaryEmail") != expected_primary or type(found.get("suspended")) is not bool):
+            raise ProviderReviewRequired("workspace_binding_mismatch")
+        return "suspended" if found["suspended"] else "active"
