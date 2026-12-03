@@ -169,6 +169,10 @@ class PackageTests(unittest.TestCase):
             self.assertTrue(all(c['workload']=='orchestration-fixture' for c in value['candidates']))
             self.assertFalse(any(a[:2] in (['docker','start'],['docker','run']) for a in calls))
             self.assertTrue(all('-nic' in a for a in calls if a[:2]==['docker','create']))
+            for argv in (a for a in calls if a[:2]==['docker','create']):
+                self.assertEqual(argv[argv.index('-m')+1], '512')
+                self.assertEqual(argv[argv.index('--memory')+1], '2g')
+                self.assertEqual(argv[argv.index('--memory-swap')+1], '2g')
             self.assertEqual(o.read(plan.parent/'review.json')['reviewed_plan_sha256'],o.digest(plan))
 
     def test_preparation_refuses_unreleased_host_or_missing_authorization(self):
@@ -292,6 +296,23 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(transport.qga.call_count,2)
             transport.launch.assert_not_called()
             self.assertIn('c:launch',controller.state['completed'])
+
+    def test_launch_reports_observed_oom_while_waiting_without_restarting(self):
+        from test_recovery_orchestrator import fixture as run_fixture
+        with tempfile.TemporaryDirectory() as d:
+            run,_=run_fixture(Path(d))
+            controller=o.Controller(run,poll=0)
+            c=candidate()
+            c['transport']={'kind':'qga','container_id':'f'*64}
+            controller.state['attempts']['c:launch']=1
+            transport=MagicMock()
+            transport.container_state.side_effect=[{'running':True},{'running':False,'oom':True,'exit_code':137}]
+            transport.qga.side_effect=OSError
+            with self.assertRaisesRegex(o.Blocked,'guest_launch_oom_preserve_guest'):
+                controller.launch(c,transport,'c:launch')
+            transport.launch.assert_not_called()
+            self.assertEqual(controller.state['attempts']['c:launch'],1)
+            self.assertNotIn('c:launch',controller.state['completed'])
 
 
 if __name__=='__main__':unittest.main()

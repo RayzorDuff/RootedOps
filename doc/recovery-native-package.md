@@ -35,9 +35,14 @@ full-stack worker. Full-stack behavior remains the default for existing plans.
 
 The small source bundle is under 2 KiB; no GB image cache load, database dump
 import, Compose application stack or package installation occurs in the guest.
-Each QEMU guest has 512 MiB guest RAM / 1 GiB container limit, two emulated vCPUs,
-and a sparse overlay over one frozen bootstrap. Execution is sequential; host
-launch requires the 1 GiB limit plus 512 MiB available headroom. Cost is dominated
+Each QEMU guest has 512 MiB guest RAM, two emulated vCPUs, and a sparse overlay
+over one frozen bootstrap. The container limit is 2 GiB without extra swap.
+The first Test3 fixture reached its 1 GiB container cap and exited 137 with
+Docker OOM true before QGA readiness, even with 512 MiB guest RAM. The higher
+limit accommodates TCG overhead and cold boot without increasing guest RAM.
+Execution remains sequential. Host launch requires the container limit plus
+512 MiB available headroom. A guest that exits while starting is preserved
+and reported immediately, including a distinct classification for observed OOM. Cost is dominated
 by **two Linux boots and 60 seconds of deliberate restore holding**, not a second
 full-stack disaster-recovery rehearsal. No native elapsed-time benchmark is
 claimed. Startup is bounded at 1800 seconds per guest; the automatic driver has a

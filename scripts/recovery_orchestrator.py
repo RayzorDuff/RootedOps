@@ -610,10 +610,12 @@ class Controller:
             self.save()
             transport.launch()
             state = transport.container_state()
-        if not state['running']:
-            raise Blocked('guest_launch_interrupted_requires_review')
         deadline = time.monotonic() + c.get('guest_start_timeout', 1800)
         while True:
+            if not state['running']:
+                if state.get('oom'):
+                    raise Blocked('guest_launch_oom_preserve_guest')
+                raise Blocked('guest_launch_interrupted_requires_review')
             try:
                 transport.qga('guest-ping')
                 if transport.bootstrap_ready():
@@ -625,6 +627,7 @@ class Controller:
                 if time.monotonic() >= deadline:
                     raise Blocked('guest_startup_timeout') from None
                 time.sleep(self.poll)
+            state = transport.container_state()
         self.complete(key, {'status': 'passed', 'phase': 'launch',
                            'container_id': c['transport']['container_id'], 'completed': now()})
 

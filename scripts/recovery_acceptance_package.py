@@ -102,7 +102,7 @@ def prepare_guests(config, output, repo, authorized):
             boot_args=['-drive','if=pflash,format=raw,readonly=on,file=/firmware/code.fd',
                        '-drive','if=pflash,format=raw,file=/guest/vars.fd']
         cid=command(['docker','create','--name','rootedops-fixture-'+machine[:12], '--network','none',
-            '--restart','no','--user','0:0','--cap-drop','ALL','--security-opt','no-new-privileges','--memory','1g','--cpus','2','--read-only','--tmpfs','/tmp:rw,noexec,nosuid,size=64m',
+            '--restart','no','--user','0:0','--cap-drop','ALL','--security-opt','no-new-privileges','--memory','2g','--memory-swap','2g','--cpus','2','--read-only','--tmpfs','/tmp:rw,noexec,nosuid,size=64m',
             '--mount',f'type=bind,src={repo},dst=/source,readonly',
             '--mount',f'type=bind,src={assets},dst=/assets,readonly',
             '--mount',f'type=bind,src={base},dst=/base/disk.qcow2,readonly',
