@@ -543,3 +543,16 @@ preparation configuration explicitly records the host as unreleased until
 B passes and all original controllers exit. The small package has not yet
 created or started guests. Keep the original recovery and the fixture trial
 distinct.
+
+A separate, finite host release gate is active as
+`rootedops-test3-dec03-package-release.service`. It waits for successful B
+data, application, checksum and graceful shutdown receipts, exact stopped B/C
+guest state and inactive original controllers before releasing the host.
+Only then does it run the documented `prepare-small`, `prepare`, `exercise`
+and `report` commands against the sealed integration clone. It uses no B/C
+disk or application data. The private state and logs are in
+`/home/rootedops/test3-orchestration-dec03`. Inspect
+`native-package-release-stage.json` and `native-package-release-result.json`
+before any rerun. A B failure prevents the trial from starting. No reboot
+has been scheduled. A private post-reboot verifier is staged for the later
+controlled reboot after both workloads finish.
