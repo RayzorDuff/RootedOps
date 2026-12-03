@@ -21,7 +21,8 @@ now = datetime.now(timezone.utc)
 
 
 def token(subject, **overrides):
-    claims = dict(iss=issuer, aud=audience, sub=subject, iat=now, exp=now + timedelta(minutes=3))
+    claims = dict(iss=issuer, aud=audience, sub=subject, iat=now, exp=now + timedelta(minutes=3),
+                  azp=audience, uid="synthetic-access", scope="openid")
     claims.update(overrides)
     return {"Authorization": "Bearer " + jwt.encode(claims, key, algorithm="RS256", headers={"kid": "fixture"})}
 
@@ -76,6 +77,7 @@ def run(stage, fixture_dir):
                                      rsa.generate_private_key(public_exponent=65537, key_size=2048),
                                      algorithm="RS256", headers={"kid": "fixture"})
             assert preview("dank", {"Authorization": f"Bearer {invalid_key}"}).status_code == 401
+            assert preview("dank", token("global", uid=None)).status_code == 401
             assert preview("dank", token("unknown")).status_code == 403
             assert preview("dank", token("employee", groups=["orgworks-admin"])).status_code == 403
             assert preview("psyche", dank_operator).status_code == 403

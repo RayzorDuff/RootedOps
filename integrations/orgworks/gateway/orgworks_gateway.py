@@ -10,13 +10,13 @@ from psycopg.rows import dict_row
 from werkzeug.exceptions import BadRequest
 
 
-def create_app(issuer, audience, jwks_url, dsn):
+def create_app(issuer, audience, jwks_url, dsn, *, tls_context=None):
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 16384
     for url in (issuer, jwks_url):
         if not url.startswith("https://"):
             raise ValueError("OIDC issuer and JWKS must use HTTPS")
-    keys = jwt.PyJWKClient(jwks_url, timeout=5)
+    keys = jwt.PyJWKClient(jwks_url, timeout=5, ssl_context=tls_context)
 
     @app.before_request
     def authenticate():
@@ -36,6 +36,17 @@ def create_app(issuer, audience, jwks_url, dsn):
                 options={"require": ["iss", "aud", "sub", "exp", "iat"], "strict_aud": True},
             )
         except (jwt.InvalidTokenError, jwt.PyJWKClientError):
+            return jsonify(error="invalid_token"), 401
+        # Authentik inserts uid, azp and scope when encoding an access token.
+        # A signed ID token from the same client does not authorize API access.
+        scope = claims.get("scope")
+        if (
+            claims.get("azp") != audience
+            or not isinstance(claims.get("uid"), str)
+            or not claims["uid"]
+            or not isinstance(scope, str)
+            or "openid" not in scope.split()
+        ):
             return jsonify(error="invalid_token"), 401
         g.db = psycopg.connect(dsn, connect_timeout=5, row_factory=dict_row)
         g.actor = g.db.execute(

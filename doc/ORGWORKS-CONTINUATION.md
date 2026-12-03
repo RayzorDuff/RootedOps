@@ -220,3 +220,40 @@ rotate and revoke by entitlement UUID, with immutable principal binding,
 secret transfer outside workflow state, audited outcomes and independent
 personal connections. Keep synthetic mailbox receipts separate from
 MailFlow attachment and consent.
+
+## Native Authentik follow-up
+
+A fresh, internal-only Authentik 2026.8.7 environment verified the membership
+adapter using the actual group API. It added distinct synthetic membership
+and application-role groups for an existing user record, reconciled a
+repeated assignment, and removed only the Dank groups. The Rooted Psyche and
+personal memberships and the existing Authentik account survived. The test
+uses its disposable bootstrap administrator. Scoped service-account
+permissions and source-linked account provisioning still need acceptance.
+
+Chromium completed the normal local Authentik login and explicit OAuth
+consent with PKCE, state and nonce. The gateway verified the resulting
+access token using Authentik's actual JWKS endpoint and the PostgreSQL
+issuer/subject mapping. The browser-issued principal could preview Dank
+Mushrooms and received a denial for Rooted Psyche. This checks the Authentik
+login and API authorization path. The Appsmith page and n8n ledger worker
+have separate native checks. Appsmith does not yet initiate this flow or
+supply a verified user session to the gateway.
+
+Reproduction on Test3 reuses the native Chromium and Playwright setup:
+
+```sh
+ORGWORKS_PYTHON=/tmp/orgworks-178-venv/bin/python \
+  ORGWORKS_NODE_BIN=/home/rootedops/test3-tools/node-v22.16.0-linux-x64/bin/node \
+  ORGWORKS_PLAYWRIGHT=/home/rootedops/SignatureGate/e2e/node_modules/playwright \
+  tests/orgworks/native-authentik.sh
+```
+
+The test pins the disposable Authentik HTTPS certificate inside its private
+network namespace. The default certificate lacks a loopback IP hostname.
+Only the fixture uses that pinned local certificate without hostname
+matching. The regular gateway verifies HTTPS through the system trust
+store. The browser test validates OAuth state, checks the ID token nonce,
+and verifies the Authentik signatures and issuer/audience before binding a
+synthetic subject. The fixture directory is private and removed with the
+disposable containers and network after the run.

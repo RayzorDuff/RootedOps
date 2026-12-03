@@ -27,6 +27,8 @@ jobs:
           python3 -m json.tool integrations/orgworks/appsmith/OrgWorks.json >/dev/null
           node --check tests/orgworks/native-appsmith.cjs
           sh -n tests/orgworks/native-appsmith.sh
+          node --check tests/orgworks/native-authentik-browser.cjs
+          sh -n tests/orgworks/native-authentik.sh
       - name: Authentik membership adapter regression
         run: PYTHONPATH=integrations/orgworks/providers python3 -m unittest discover -s tests/orgworks -p 'test_*.py'
       - uses: actions/setup-python@v5
