@@ -39,8 +39,6 @@ network: {config: disabled}
 growpart: {mode: off}
 resize_rootfs: false
 ssh_pwauth: false
-bootcmd:
-  - [systemctl, mask, apt-daily.timer, apt-daily-upgrade.timer, unattended-upgrades.service]
 write_files:
   - path: /etc/machine-id
     permissions: '0444'
