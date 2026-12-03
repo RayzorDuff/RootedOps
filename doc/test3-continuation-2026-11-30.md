@@ -716,3 +716,34 @@ the first exit at 06:40:20.036739765 UTC and the second start at
 samples were 754,869,862 and 753,716,429 bytes, with 203.81% and 206.82%
 CPU, respectively. B/C input and prior guest evidence remain preserved.
 The post-reboot verifier is separate from this terminal package result.
+
+### December 3 final native handoff
+
+The controlled reboot guard exited 0 and scheduled one reboot. The host
+booted at 06:56:46 UTC with a new boot ID. The enabled post-boot verifier
+executed, restarted the six exact isolated fixture containers, and exited 1
+after 20 checks. The two older enabled Appsmith and PostgreSQL relay units
+had claimed the loopback ports first. Their privately preserved unit
+definitions show the same configured targets and ports. No restoration ran.
+
+The two superseded units were disabled and stopped on Test3. The two
+baseline relay units resumed service. An initial re-verifier invocation
+omitted its verify argument and exited before checks; the corrected native
+invocation passed on its first check with exit 0 and wrote
+`post-reboot-reverification.json`. The original failed receipt remains
+alongside it. The four enabled loopback relays, exact set of 24 previously
+running containers, and exact preserved guest state matched the original
+baseline. The temporary one-shot boot verifier is now disabled. The four
+current relay units remain enabled. No second reboot was scheduled.
+
+Native inspection found no live recovery controller, worker, QEMU recovery
+guest or ownership reservation. The accepted A/B/C data and representative
+application receipts and PR176 synthetic receipts are terminal. The original
+backup directories and evidence are present, including B's manifest-exact
+view and both C disks. The post-boot comparison reused the original input
+checksum receipts and checked preservation; it did not rehash all payloads.
+
+The repository handoff is for operator review. See the final closeout in the
+companion merge-readiness report for exact heads, CI, issue disposition,
+global-mode rollback and retention. Test3 remains running. Issue #178 is
+explicitly deferred and has no implementation or provisioning from this work.

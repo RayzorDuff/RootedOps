@@ -476,3 +476,172 @@ execution, duplicate rejection, worker survival, receipt reconciliation
 and a safe phase boundary. The terminal evidence is posted in #175 and
 #176. Scope is synthetic orchestration. The nine full native application
 scopes retain their documented prerequisites.
+
+## Final operator closeout — December 3, 2026
+
+This section supersedes earlier provisional status entries. Production was
+untouched and every PR remains unmerged.
+
+### What passed
+
+| Scope | Evidence |
+| --- | --- |
+| Candidate A | Independent data recovery and representative applications accepted from original `20261128-073001`. Acceptance retained without rerun. |
+| Candidate B | Independent data and eight application assertions accepted by 06:03 UTC. 22 exact images/platforms, 41 archive trees, 610 PostgreSQL table counts across seven DBs, and 1,008 MariaDB table counts totaling 64,986 rows across three DBs. Required keys, original checksums, isolation, and shutdown exit 0 passed. Failed MariaDB and inventory evidence and original backup retained. |
+| Candidate C | Grouped source `20261130-113111` accepted independently. 22 exact images/platforms, 43 archive trees, 610 PostgreSQL and 1,008 MariaDB table counts totaling 65,202 MariaDB rows. Required keys, eight application assertions, unchanged input checksums, offline isolation and graceful shutdown passed. Both C disks retained. |
+| Grouped capture | Prior grouped/global captures, writer availability, failure recovery, checksum and consistency classification remain accepted. The grouped mode is per-group consistent. The transient SQL differences are retained in the earlier capture comparison. |
+| Orchestration | Sealed integration `d40c9ede700cb3eaeb22be9b865e81b00206459c`, with #168 and #171 plus PR176 source `e26fb2d47ad7b5012ccc287dd7442c7d2635b095` and base `0010d40eb99f82b0bf6da71fa3587540ee6d10ea`. Tested PR source tree matches current #176. Native SQLite trial completed 26 phases in 1640.6 seconds. Actual worker survived interruption; duplicate exit 2, single restore per guest, receipt reconciliation, safe boundary and two readiness attempts per guest passed. Max observed concurrency one. Both exits 0 without OOM. Sampled peaks 720 and 719 MiB. All 92 tests and release validation passed. |
+| Reboot | Guard exit 0. New host boot at 06:56:46 UTC. Initial verifier restarted six exact fixture IDs then timed out because two superseded enabled relay units owned the intended loopback ports. Preserved exit-1 receipt. After disabling those superseded units, the same-boot re-verification against the original baseline passed exit 0 on the first check. Four relays, 24 expected running containers and preserved stopped/unstarted guests matched. No restore replay or second reboot. |
+
+Representative restored application acceptance includes Authentik, MailFlow
+decryption, both WordPress installations and ERP application/database access.
+Complete workflow certification still requires isolated n8n and browser
+fulfillment, delivery/carrier fixtures, historical effective WordPress
+configuration, provider and board revocation acceptance, and the nine producer
+specific prerequisites. SignatureGate needs a tracked reviewer-denial assertion
+for the producer and MushroomProcess still needs the reusable harness under
+#109. Existing browser and eight-check local FUSE evidence remains valid.
+
+### PR inventory
+
+The GitHub open search returned nine RootedOps PRs. Related cross-repository
+PRs are included for dependencies and explicit deferrals. Run IDs are exact
+head observations. An empty search does not establish a CI pass.
+
+| PR | Exact head | Current base | Exact-head CI | Disposition |
+| --- | --- | --- | --- | --- |
+| RootedOps #114 | `a278314899c8b9ec045c9a164643bd8be7090b21` | feature/commerce-clover-capture | 43872276221 success, 43872276220 success, 43872276003 success | Draft. Separate Clover accounting. Its capture base is already in main. Needs redacted funding, fees, and matching bank evidence. |
+| RootedOps #167 | `ae6ce388e3d58e948991090f2e63dadd0da9c79e` | main | 46277820397 success, 46277820362 success, 46277820350 success | Open for scoped review. Preserve the historical override reference and finish isolated commerce and repeatable repository-only deployment before activation. |
+| RootedOps #168 | `0ccf8d0b130dd7eae687e33df6d0385707ce163c` | main | 46684676006 success, 46684675986 success, 46684675966 success | Ready. Independent A/B/C recovery gate passed. |
+| RootedOps #169 | `d76db0ec66ab8451dfe1199bd9cfd5560d8af2f6` | feature/test3-recovery-preflight | 46687014343 success, 46687012839 success | Ready for scoped routing review after successful reboot re-verification. Reconcile with #168 on main and install only one unit per port. |
+| RootedOps #170 | `14dd225f777a5a6cd63d33042ff89b7bf5492a18` | main | 46285824658 success, 46285824650 success, 46285824632 success | Separate postage accounting. Coordinate reviewed receipt contract with MushroomProcess #130. Live authorized carrier/ERP evidence remains open. |
+| RootedOps #171 | `a02a08e06a7a825681565be2b365b8ae7fd81e92` | main | 46686748356 success, 46686748354 success | Ready. Retain production global mode. Adoption needs a separate operator window and witnessed capture. |
+| RootedOps #172 | `89781c5049bf23706c6b063cfc0e3b1f9c854017` | feature/test3-recovery-preflight | 46687020299 success | Ready after #168. Native cron recreation/persistence passed. |
+| RootedOps #174 | `6c8434309d21c83e851e50b315e1ebb271ac1b54` | main | 47048924782 success, 47048924884 success | Draft. Existing-host toolchain verified. Maintained Node source, fresh opt-in bootstrap and initial sign-in still require validation. |
+| RootedOps #176 | `4cb6d11bb03f877aefbc18cd0daa50a858e4d454` | main | 47049873259 success, 47049873269 success | Ready. Accepted two-guest synthetic orchestration trial. Nine application scopes retain their own gates. |
+| SignatureGate #51 | `6357cf1895a623747cb465b337ad8f01b2b53a56` | main | No current-head PR run returned | Harness predecessor to #52 and #53. Existing native proof passed. |
+| SignatureGate #52 | `e3c56533f0416ba99b50603b006960d8caf2a81c` | feature/27-test3-browser-proof | 46526172952 action_required | Pinned Appsmith #23 source plus #51. Refresh generator provenance after source merge. Resolve generated workflow approval. |
+| SignatureGate #53 | `afdd36126d07eceae9a07921bc5e734fb06e6166` | feature/27-test3-browser-proof | No current-head PR run returned | Sibling of #52, also stacked on #51. Preserve both release and role suites when reconciling. |
+| SignatureGate-Appsmith #22 | `f1e7b0afc0c4c0d9ab43a93921d6729869255fc5` | master | 46288335080 success | Merge before #23, preserving the tested anonymous donor fix. |
+| SignatureGate-Appsmith #23 | `9892be1b1b5615dde94efe011ce570ed73509618` | fix/test3-anonymous-donor-state | No current-head PR run returned | Stacked on #22. Pins actor-scoped agreement and optional UUID fixes for SignatureGate #52. |
+| MushroomProcess #128 | `8942f259fd7bd4a5a6c6050126012c72c45cc1f5` | main | 46282966417 success, 46282966527 success | Separate printer routing. Coordinate with #129 before eventual integration and verify physical devices separately. |
+| MushroomProcess #129 | `6a81c57cf67f65795057bef14322bd1656113a5e` | main | 46286331994 success, 46286331977 success, 46286331942 success | Separate shipment stages and printing. Ancestry predecessor to #130. Reconcile printer changes. |
+| MushroomProcess #130 | `931f71546409ac4bd02eb27bc164c835a1a7eecb` | feature/127-shipment-preparation | 46286351617 success, 46286351613 success | Stacked on #129. Provider authorization and coordinated carrier and receipt acceptance still open. |
+| MushroomProcess #131 | `11cc899735735707c2be4caad1a918e48551dfd5` | main | 46533589005 action_required | Scoped isolated edit-origin proof. CI approval and full n8n/browser fulfillment remain open. |
+
+### Operator merge sequence
+
+1. Land #168 through a merge commit to preserve its ancestry for #169 and
+   #172. Verify Fresh host recovery, Commerce foundation and Commerce
+   integration contracts on main. Confirm archive hostname handling,
+   Authentik and MailFlow recovery, clean-target guards and release validation.
+2. Retarget #172 and #169 to updated main after #168. Review the resulting
+   diff for only their scoped cron and routing changes. Prefer a merge commit
+   or a scoped squash once the parent is visibly present. If #168 is squashed,
+   replay only the scoped child patches on main and re-review before merging.
+   Run cron recreation/persistence and private-route checks. Install exactly
+   one canonical relay per loopback port and check ownership before enabling
+   it. The corrected Test3 unit inventory is the operational reference.
+3. Reconcile #171 on the reviewed #168 main baseline. Resolve overlapping
+   restore, CI, version and release-note edits with both coverage sets intact.
+   Prefer a merge commit preserving the exact reviewed capture history.
+   Then confirm format-2 compatibility, checksum/inventory, writer recovery,
+   failure paths, image platform and application smoke gates. Keep production
+   global by default. #172 may be integrated first for its cron protection.
+4. Land #167 after reconciling overlapping host recovery, restore and cron
+   changes; include #169 where the reviewed private route is used. Preserve
+   tracked deployment and old-runtime rollback inputs. Run WordPress MU,
+   fresh-host and commerce CI, then isolated deployment and provider-safe
+   fixture checks. Withhold production workflow rollout pending those gates.
+5. Integrate #176 only after #168 and #171, using a merge commit or explicitly
+   reviewed conflict resolution that retains the tested package and all
+   release entries. Run package CI and Fresh host recovery on main. Compare
+   the merged implementation with the accepted integration and rerun only
+   materially affected native checks. #176 is independent of #171 adoption.
+   Keep #174 separate and draft until its maintained runtime and optional
+   fresh-host verification pass.
+6. Appsmith #22 then #23, and SignatureGate #51 before #52/#53. Preserve parent
+   history or rebuild child work on the resulting main branches. Regenerate
+   #52 against the actual reviewed Appsmith source if the merge changes its
+   pinned provenance. Resolve CI approval through GitHub, refresh exact-head
+   CI, and verify the generated artifact and representative browser proof.
+   MushroomProcess #131 is separate, with exact CI approval and isolated
+   cross-app prerequisites. Shipment #129 precedes #130 and overlaps printer
+   work #128. Coordinate #130 with RootedOps #170's receipt contract in a
+   separate authorized shipping rollout. Retarget #114 from its already
+   landed capture predecessor to current main and review the delta only with
+   the redacted accounting evidence. Avoid mixing either accounting track
+   into recovery.
+
+### Issue dispositions
+
+| Issue | Disposition and close condition |
+| --- | --- |
+| RootedOps #98 | Scoped Test3 recovery, recreation and reboot re-verification complete. Eligible after #169 merges and post-merge routing smoke passes. |
+| RootedOps #175 | Synthetic persistence and recovery orchestration acceptance complete. Eligible after #176 merges and post-merge verification. Track full application prerequisites separately. |
+| RootedOps #160 | Rehearsal complete, awaiting #171 merge and production adoption with separately approved scheduling. |
+| RootedOps #166 | Partially addressed. #167 review and the private historical effective-config reference, deploy parity and applicable commerce gates remain. |
+| RootedOps #148 | Local mount lifecycle accepted. Production boot ordering, consumer/remote identity and adoption still open. |
+| RootedOps #75 and #150 | Partially addressed. Isolated same-session provider revocation and private direct-document authorization fixtures still needed. |
+| RootedOps #139, #149 and #151 | Partially addressed. Restore evidence exists. Shared identity provisioning, linking, organization enforcement and provider/session lifecycle need their own approved fixtures and rollout. |
+| RootedOps #152 | Test hostname policy checked. Production legacy DNS and callback migration deferred. |
+| RootedOps #178 | Explicitly deferred, separate project. |
+| SignatureGate #27 | Representative harness evidence complete. Await relevant PR integration, generated CI approval and consolidated disposition with the maintainer. |
+| MushroomProcess #109 and #127 | #109 blocked on a tracked existing harness. #127 remains open for browser-driven fulfillment, authorized carrier/pickup and physical/device acceptance. |
+| RootedOps PR #162 | Closed superseded producer; #171 is the sole adoption candidate. Keep earlier evidence. |
+
+### Production activation and rollback
+
+Approve a distinct supervised grouped capture into a non-overwriting
+destination after post-merge validation, while retaining complete verified
+global backups. Record exact producer revision, capacity, each group's
+capture/resume timestamps, original and final writer sets, user-facing
+availability, strict checksums and inventory, and independent restore and
+application receipts. Alert on missing or failed receipts, stalled groups,
+writer drift, incomplete upload/destination, or failed user probes. Compare
+against the global baseline. Schedule grouped mode only after operator
+review of the supervised evidence.
+
+On a failed gate, suspend further grouped runs and restore the reviewed
+schedule and `BACKUP_QUIESCE_MODE=global`. Verify all expected writers and
+application probes, then take and verify a new global capture. Preserve failed
+and successful inputs, keys, logs and disks. For routing, revert only the
+reviewed test-service configuration and avoid enabling a second listener.
+For orchestration, request a boundary stop and preserve sealed state and
+receipts. For WordPress, restore the reviewed image, private configuration
+and preserved mounts under separate rollout approval.
+
+### Test3 retention and decisions
+
+Test3 is suitable for reuse as an isolated rehearsal host after an access
+review and capacity budget. Observed 15 GiB RAM with about 11 GiB available,
+495 MiB swap with zero use, and 76 GiB free of a 315 GiB filesystem. Docker
+reported 28 images, 55 containers and 51 volumes. The 24 active containers
+include the existing Test3 databases/apps and six isolated synthetic
+fixtures. Keep four canonical loopback relays. The two superseded units and
+one-shot verifier are disabled and retained as evidence. The reboot verifier
+and controller state confirm no active recovery worker, automatic replay or
+host slot reservation.
+
+Retain original A/B/C backup bundles and checksum manifests, read-only B
+manifest view, offline image cache, frozen base, all accepted and failed
+disks and overlays, and private phase/browser diagnostics with restricted
+permissions. Archive reviewed non-sensitive reports in Git and retain the
+private source/receipt mapping separately. Preserve isolated fixture DBs and
+their access controls until the operator makes a retention decision. Stop
+unused non-recovery synthetic services only after owner approval for the
+next use. Do not prune cached images or disks during triage.
+
+The host has Node.js 18.19.1, npm 9.2.0, Codex CLI 0.172.0, tmux 3.4 and
+an attached closeout session. One main checkout and 20 additional linked
+worktrees were present at inventory. The deployment account has two SSH
+authorized-key entries. Their owners, any external grants and expiration
+must be verified by the operator; no entries were removed. UFW was active
+with host SSH/HTTP/HTTPS allowances. The verified private application relays
+listen only on loopback. No credential material was published.
+
+Operator decisions are merge approval and ordering, the production grouped
+capture window and rollout/rollback ownership, CI approval and application
+fixture owners, maintained bootstrap runtime, and Test3 retention/access
+review. Keep Test3 running and preserved at this gate. Defer all #178 work
+until its own separate operator handoff.
