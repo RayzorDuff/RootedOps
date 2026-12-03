@@ -9,3 +9,31 @@ Catalog import/projection preserves SKU/variant, media/SEO and immutable source 
 Order intake, reservation confirmation/release, physical product assignment, partial shipment, dispatch acknowledgment, invoice/payment and settlement are distinct operations. A local assignment is not proof of carrier delivery, paid financial reconciliation or provider authorization. Unresolved mappings, uncertain external responses and duplicate/out-of-order events must remain visible and recoverable without silently duplicating stock or accounting.
 
 Authority: `integrations/commerce/`, `erpnext/apps/rootedops_commerce/`, relevant `scripts/commerce_*` adapters and application-owned migrations/workflows. Generic runtime examples and validation fixtures remain in place. Historical catalog/order/provider acceptance and earlier API details are retained in the [source record index](../archive/README.md); they do not establish untested live scenarios.
+
+## Shipping and actual-postage contracts
+
+The 066 MP schema queues existing Woo/ERP shipment acknowledgements only at actual
+handover. Each assignment retains its original movement reference, so partial and
+multi-box dispatches use the existing retry contracts. Per-box tracking is copied
+to the associated movement packages. The Woo compatibility plugin already displays
+tracking and completes an order only when all purchased quantities have receipts.
+Installed Woo native fulfillment API/version acceptance is still required before
+replacing that bridge; this change does not infer installed capabilities.
+
+Actual postage costs/refunds are independent from the customer-paid shipping
+charge. `postage_reconciliation.py` signs immutable MP cost references; the ERP
+`rootedops_commerce.postage.record` boundary verifies the signature, site scope,
+accounting role, company and USD posting accounts. It creates **draft** Journal
+Entries using the existing durable external receipt registry. Same reference and
+payload return the same ERP result; conflicting evidence needs reconciliation.
+Refunds must refer to an acknowledged original purchase of the same amount/company.
+No stock movement, Sales Invoice modification or revenue recalculation occurs.
+
+An accountant must review the shipping expense and funding/clearing account pair
+before enabling configuration. The funding account depends on the approved USPS
+Payments arrangement; do not assume ordinary website credit-card billing applies.
+No account is created, selected or enabled by the example configuration. Draft
+review/submission is separate from outbox acknowledgement. ERP native endpoint
+acceptance against a disposable Frappe site remains required before deployment.
+
+MushroomProcess owns assignment, boxes, actual postage/refunds, label artifacts, printing and physical handover. RootedOps retains the quantity/tracking bridge and stock-neutral ERP fulfillment receipts. No new checkout rates, stock changes, revenue calculation, purchases or pickups are authorized. See the [operating procedure](../../operations/commerce.md#shipping-cost-reconciliation-staging).

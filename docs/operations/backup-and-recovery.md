@@ -155,3 +155,16 @@ After a crash, inspect actual container and timer states against the pre-run rec
 ## Verify your protection plan
 
 Confirm successful capture, remote verification and service recovery on your installation. Plan independent isolated restoration at an appropriate interval; data, authenticated application and external-provider checks have different scopes. Existing project acceptance is retained in [engineering acceptance records](../engineering/acceptance/README.md), including its limitations. Do not treat another installation's acceptance as a substitute for your own operational monitoring.
+
+### Shipping and postage recovery
+
+`backup/backup-stack.sh` already dumps the complete MP bridge database; the new
+shipping tables and bytea PDF artifacts require no separate external storage
+service. Existing ERP backups include Journal Entries and Commerce External
+Receipts. Protect the dump and private site configs as sensitive data. On a fresh
+isolated restore, compare box/unit/audit/cost/print-job counts and saved label
+SHA-256 values; preserve purchase UUIDs, ERP external receipt keys and print tokens.
+Keep USPS, n8n shipping print, all physical printers and dispatch/accounting workers
+disabled during restore. Reconcile purchasing/uncertain/Printing/refund_pending
+states before enabling anything. A restored database must never replay purchases
+or automatically print queued labels. Shipping-specific live restore acceptance remains pending.
