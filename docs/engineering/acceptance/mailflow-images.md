@@ -51,3 +51,31 @@ independent of that feature.
 Live Google consent, IMAP/SMTP, application repair and provider renewal
 still require separately authorized accounts and endpoints. Do not infer
 live access from the isolated image, repository or identity tests.
+
+## Isolated application and identity checks
+
+The candidate frontend and backend ran with a new synthetic PostgreSQL
+database on the isolated OrgWorks Authentik evaluation network. The
+browser signed in through Authentik, preserving the existing MailFlow
+user identifier and admitting a new regular user once. A foreign-domain
+identity was rejected and logout invalidated the prior MailFlow session.
+
+The synthetic administrator configured two Google OAuth applications and
+verified that configuration responses omit their secrets. A regular user
+could not edit that configuration. The browser selected both expected
+client identifiers in authorization redirects and rejected cross-session
+state and replay. The test stopped at the provider redirect and simulated
+the denial callback. The OrgWorks capability probe verified the deployed
+revision and configured OIDC provider against the actual candidate.
+
+Run `tests/mailflow/native-oidc.sh` with a running isolated OrgWorks
+evaluation. Set `MAILFLOW_EVAL_DIR` to its private directory,
+`MAILFLOW_SOURCE_SHA` to the exact tested commit, and
+`MAILFLOW_NODE` and `MAILFLOW_PLAYWRIGHT` to the native browser tooling
+paths. Set `ORGWORKS_PROBE` to the independent OrgWorks capability probe
+to verify the combined deployment. The optional `MAILFLOW_EVAL_SECONDS`
+retains owner-only sockets and a private access file for a bounded review;
+the fixture tears down the MailFlow resources when it exits.
+
+Live Google consent, live mailbox protocols, and managed entitlement
+attachment remain separate gates.
