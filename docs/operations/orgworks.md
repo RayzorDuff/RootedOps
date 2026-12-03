@@ -1,0 +1,180 @@
+# Operate OrgWorks
+
+Use the private Appsmith page to preview, submit and approve email and authentication provisioning. The embedded panel opens Authentik in the top-level tab for sign-in. After consent, return to the Appsmith page to continue. Appsmith sharing remains a separate access control. The gateway performs every organization authorization check.
+
+Configure the existing gateway environment plus
+`ORGWORKS_PANEL_ORIGIN`, `ORGWORKS_APPSMITH_ORIGIN`, and a privately stored
+`ORGWORKS_OIDC_CLIENT_SECRET`. Register the panel's exact
+`/panel/callback` URL on the confidential OrgWorks Authentik client. Limit
+its grants to authorization code and its scope to OpenID. Render a deployment
+artifact using `integrations/orgworks/appsmith/bind_panel.py` with the
+verified HTTPS panel origin and a new output path. Import it into the
+dedicated private workspace. The unbound export keeps provisioning disabled.
+
+## Encrypted recovery package
+
+With OrgWorks workers drained and provider connectivity disabled, capture
+a consistent custom-format PostgreSQL dump (`ledger.dump`), dedicated
+n8n state (`n8n-state.tgz`), and protected configuration
+(`protected-runtime.env`) in a private directory. Include the n8n encryption
+key or its protected resolver reference, and the approved Authentik and
+provider binding references. Exclude session stores, raw bearer tokens,
+browser cookies and execution history. The session store in this reference is
+in memory and is never archived. Keep the encryption identity off the backup
+host.
+
+Run `integrations/orgworks/recovery/seal.sh` with the private directory,
+the approved age recipient and a new output path. Set
+`BACKUP_ORGWORKS_PACKAGE` explicitly for the shared RootedOps backup. Its
+format-2 inventory requires the encrypted sidecar and the existing checksum
+and publication checks cover it. Existing snapshots without OrgWorks remain
+valid. The shared restorer leaves this sidecar encrypted and inert.
+
+Use `unseal.py` with the age identity in a new private staging directory.
+Restore PostgreSQL into a new isolated database with service CONNECT
+revoked. Import workflows and the Appsmith artifact into isolated instances
+with provider connectivity detached. Recheck offboarding receipts against
+post-cutoff revocation evidence before reviewing any pending operations.
+The snapshot alone cannot prove that historical permissions are still
+current. Keep workflow triggers and provider bindings disabled while
+reconciling restore state. Rollback removes only the disposable restores and
+leaves the original encrypted snapshot and release artifacts intact.
+
+## Isolated Test3 evaluation
+
+Run on Test3 as `rootedops` from the OrgWorks checkout. This procedure requires
+Docker with the cached images used by the harness, Nginx, the Python gateway
+dependencies, and a local Node and Playwright installation. Use the provided
+synthetic credentials file only with the disposable deployment. The harness
+creates an internal Docker network and runs browser acceptance before making
+owner-only Unix sockets available. It retains the evaluation for at most
+one hour. A stop marker releases the resources earlier.
+
+```sh
+python3 -m venv /tmp/orgworks-178-venv
+/tmp/orgworks-178-venv/bin/pip install -r integrations/orgworks/gateway/requirements.txt
+ORGWORKS_EVALUATION_SECONDS=3600 \
+  ORGWORKS_PYTHON=/tmp/orgworks-178-venv/bin/python \
+  ORGWORKS_NODE_BIN=/home/rootedops/test3-tools/node-v22.16.0-linux-x64/bin/node \
+  ORGWORKS_PLAYWRIGHT=/home/rootedops/SignatureGate/e2e/node_modules/playwright \
+  tests/orgworks/native-browser-worker.sh
+```
+
+Use the private directory printed after **evaluation ready**. On your local
+computer map `appsmith.orgworks.test` and `panel.orgworks.test` to
+`127.0.0.1` in a local browser profile or hosts file. Replace the two shell
+variables below with your existing Test3 SSH destination and the printed
+directory. The forward binds only to local loopback. The browser uses a
+dedicated profile for the disposable test certificates.
+
+```sh
+ssh -o ExitOnForwardFailure=yes -N \
+  -L "127.0.0.1:18444:$evaluation_dir/appsmith.sock" \
+  -L "127.0.0.1:18443:$evaluation_dir/panel.sock" \
+  -L "127.0.0.1:9443:$evaluation_dir/authentik.sock" "$test3"
+```
+
+Read `operator-access.json` from that directory through your authorized SSH
+session. It holds the Appsmith URL and the short-lived synthetic operator
+passwords. Keep it private. Open the recorded Appsmith URL, sign in to
+Appsmith, then use **Sign in with Authentik** in the panel and return to the
+Appsmith URL. For a new evaluation, choose an unused synthetic address with
+the selected organization's domain. Submit and approve a mailbox-only request,
+then refresh its status after the worker runs. The onboarding profile can
+pause for real-world actions represented by checkpoints. The initial
+automated harness has already exercised synthetic checkpoint resumption.
+Close the local browser profile and SSH tunnel after evaluation. To stop
+early, create the `stop` file within the private evaluation directory.
+
+## Live pilot acceptance
+
+The first separately authorized live pilot is `ray@dankmushrooms.net`.
+Before approval, an operator must verify the existing Authentik principal's
+immutable issuer and subject, active Dank Mushrooms membership, confirmed
+mailbox ownership and destination entitlement. Preview mailbox onboarding
+with the verified principal record. Compare the proposed services, mailbox
+reservation, group grants and planned checkpoints against the actual
+approved change. A preview performs no live mutation.
+
+Required configuration includes a confidential Authentik client, exact
+origins and callback, assigned organization grants, a provider-isolated
+worker and a dedicated broker login bound to the organization. Store the
+PurelyMail account token, destination-scoped token and database authentication
+in different protected references. Restrict any Authentik service token to
+the approved group and user objects. Verify provider connectivity and
+recovery fencing in a fresh isolated deployment before enabling any live
+provider path.
+
+After separate live authorization, reconcile the mailbox against the
+PurelyMail account listing and operator-confirmed ownership. A missing
+mailbox requires separately reviewed creation with the welcome email
+disabled. A conflicting or ambiguous record requires manual reconciliation.
+Use an approved one-time out-of-band handoff to the verified account holder
+for initial webmail access, then require password rotation and MFA as
+supported. Keep all credentials and verification codes outside requests,
+receipts and browser state. An operator sends the Essentials invitation
+through the team dashboard, confirms the exact address and records
+attestation. The account holder completes Google activation, signs in to
+Authentik, and grants any independent OAuth consent. Group changes must
+target the approved existing principal and explicit organization groups.
+
+The scoped PurelyMail app-password creation and lost-response hold remain
+administrator checkpoints. The broker can deliver an externally verified
+credential using an approved destination operation. Live managed attachment
+requires MailFlow's supported automation-authenticated idempotent entitlement
+API, plus verification of attach, read, rotate and revoke and of user/session
+invalidation. Until that interface is accepted, leave the MailFlow step
+pending and the credential transfer disabled for the pilot.
+
+Success means one mailbox, an unchanged primary Authentik account, only
+approved organization grants, verified Google access, and one managed
+MailFlow entitlement once supported. Confirm repeated reconciliation creates
+no extra provider objects. For partial completion, disable the affected
+worker, reconcile by stable provider subject, operation and resource
+reference, and keep uncertain credential issuance on hold. For offboarding,
+drain and reconcile outstanding leases, revoke OrgWorks grants and the
+specific MailFlow entitlement, revoke the organization credential and remove
+only approved organization groups and memberships. Leave personal accounts,
+other memberships and provider data intact unless a separate retention
+decision authorizes their removal.
+
+## Operate the private credential broker
+
+Run the broker as a dedicated OS account. Use a dedicated database login
+bound by the ledger owner in `orgworks.broker_principal` and grant only
+schema usage and execute access to `broker_action(uuid)`,
+`broker_begin(uuid)` and `broker_confirm(uuid,uuid)`. Keep the broker
+and its secrets inaccessible to Appsmith and n8n. Restrict outbound
+connectivity to the reviewed destination. The gateway and worker must
+have separate database roles. Restored credentials and login grants stay
+detached until reconciliation and destination review.
+
+The private broker config has `organization`, `destination_origin`,
+`database_file`, `destination_token_file` and an optional `ca_file`.
+The database file contains the broker DSN. The destination token file holds
+only the destination-scoped token. The config and credential files must
+be regular files owned by the broker, with no group or other permissions.
+The supported deployment uses a verified HTTPS origin and no network proxy.
+Never place these files in Appsmith, n8n, a Git checkout or a shared log.
+
+Plan the action with the authenticated OrgWorks API and record the
+operation UUID. After an operator has verified the provider state, place
+an operation-bound import file in the broker's private input directory.
+It carries `operation`, `credential` and `prior_revoked`. For issue,
+supply the approved scoped credential and set `prior_revoked` to false.
+For rotation, supply the new scoped credential only after verifying
+revocation of the previous credential. For revocation, use a null
+credential after provider revocation has been verified. Use an approved
+secret handoff, then remove the temporary import after reconciliation.
+
+```sh
+python3 integrations/orgworks/broker/credential_broker.py "$broker_config" "$operation"
+python3 integrations/orgworks/broker/credential_broker.py "$broker_config" "$operation" \
+  --operator-import "$private_import"
+```
+
+The first form reconciles read-only. If delivery is interrupted, repeat
+the read-only command first. A missing receipt for an ambiguous action
+requires provider and destination review. Preserve the same operation
+identifier until it is resolved. Do not issue another application password
+to clear a hold.

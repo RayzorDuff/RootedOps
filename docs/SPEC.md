@@ -9,5 +9,6 @@ These maintained specifications define boundaries and invariants. Operational co
 | Payroll, settlement, bank profiles and operator utilities | [ERPNext](engineering/specifications/erpnext.md) | `erpnext/apps/rootedops_payroll/`, `erpnext/scripts/` |
 | Identity, application authorization and protected documents | [Identity](engineering/specifications/identity.md) | Authentik/WordPress integration code, private provider configuration and explicit grants |
 | Approved publication and WordPress delivery | [Publication](engineering/specifications/publication.md) | `wordpress/`, deployment/approval/promotion scripts; BookWorks owns content |
+| Email and authentication provisioning | [OrgWorks](engineering/specifications/orgworks.md) | OrgWorks migrations, gateway, broker and workflows |
 
 Examples, manifests, Frappe metadata and fixtures keep their source paths. The [engineering source index](engineering/archive/README.md) preserves complete historical sections for detailed rationale and earlier contract versions; current source and these maintained specifications take priority over old rollout instructions.

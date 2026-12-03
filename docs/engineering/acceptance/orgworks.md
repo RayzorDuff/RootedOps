@@ -1,0 +1,47 @@
+# OrgWorks acceptance
+
+The browser-to-worker and sidecar baselines are recorded at
+[`ee92f0d`](https://github.com/RayzorDuff/RootedOps/tree/ee92f0dd9ed5c3003cdf6026c1338d4baf8372aa)
+in [draft PR #181](https://github.com/RayzorDuff/RootedOps/pull/181). The earlier
+[engineering record](https://github.com/RayzorDuff/RootedOps/blob/ee92f0dd9ed5c3003cdf6026c1338d4baf8372aa/doc/ORGWORKS-CONTINUATION.md)
+is immutable historical evidence. Its earlier component-only statements
+have been superseded by the fuller browser and isolated recovery tests.
+
+- Native Test3 browser acceptance exercised Appsmith CE, separate Authentik
+  sessions, PostgreSQL authorization and attribution, real n8n execution,
+  both synthetic organization profiles, and the manual invitation
+  checkpoint. Denial, CSRF, logout, cookie replay and duplicate scenarios
+  were covered. The browser panel is a sibling HTTPS origin. Appsmith
+  datasource execution is outside the identity path.
+- The shared format-2 inventory includes the optional encrypted sidecar
+  as inert ciphertext. Independent rehydration recovered PostgreSQL state
+  with worker access detached, preserved revocation tombstones, restored
+  n8n state and encryption, and imported the private Appsmith artifact
+  with provisioning disabled. Whole-stack orchestration does not activate
+  the sidecar.
+- The private broker test uses real PostgreSQL and a simulated HTTPS
+  destination. It verifies secret delivery over TLS, lost-response
+  reconciliation without repeated delivery, rotation, scoped revocation,
+  restricted SQL permissions and secret-free command output and status.
+  Provider adapter tests use synthetic responses.
+- [Fresh Host Recovery CI](https://github.com/RayzorDuff/RootedOps/actions/runs/47207121730)
+  passed for the baseline. Live mailbox mutation, Google consent and
+  MailFlow attachment remain separate acceptance gates.
+
+Run the focused suites for current evidence on an isolated Test3 checkout.
+
+```sh
+tests/orgworks/native-browser-worker.sh
+tests/orgworks/native-postgres.sh
+tests/orgworks/native-gateway-worker.sh
+tests/orgworks/native-broker.sh
+tests/orgworks/native-recovery-package.sh
+python3 -m unittest discover -s tests -p 'test_recovery_bundle.py'
+python3 scripts/check_documentation.py
+make release-check
+```
+
+Set the Python, Node, Playwright and PostgreSQL locations as appropriate.
+The [operator guide](../../operations/orgworks.md) lists the Test3 browser
+configuration and access procedure. Private credentials, raw browser data
+and service logs stay outside the repository.
