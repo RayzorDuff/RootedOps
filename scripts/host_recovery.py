@@ -236,7 +236,7 @@ def prepare(output,rallly_path=None,hostname_suffix="-test",link_env=True):
        'outbound':'internal Docker networks; no production SMTP/OAuth/payment credentials',
        'acceptance':'pending operator clean-host startup, restore and reboot validation'}
     private_write(output/'receipt.json',json.dumps(receipt,indent=2)+'\n')
-    private_write(output/'README.txt','Issue #22 full-stack TEST configuration.\nNo services started. Credentials are private.\nRun: python3 scripts/host_recovery.py validate '+str(output)+'\nThen: python3 scripts/host_recovery.py start '+str(output)+'\nExternal integrations require operator configuration; see doc/fresh-host-recovery.md.\n')
+    private_write(output/'README.txt','Issue #22 full-stack TEST configuration.\nNo services started. Credentials are private.\nRun: python3 scripts/host_recovery.py validate '+str(output)+'\nThen: python3 scripts/host_recovery.py start '+str(output)+'\nExternal integrations require operator configuration; see docs/operations/backup-and-recovery.md.\n')
     print('Prepared full-stack test configuration; no credentials printed or services started.')
 
 

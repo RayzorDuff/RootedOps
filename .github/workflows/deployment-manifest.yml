@@ -1,10 +1,10 @@
 name: Deployment manifest integrity
 on:
   pull_request:
-    paths: ['doc/deployment/**', '.github/workflows/deployment-manifest.yml']
+    paths: ['config/deployment/**', '.github/workflows/deployment-manifest.yml']
   push:
     branches: ['docs/coordinated-production', 'feature/27-test3-capacity-matrix']
-    paths: ['doc/deployment/**', '.github/workflows/deployment-manifest.yml']
+    paths: ['config/deployment/**', '.github/workflows/deployment-manifest.yml']
 permissions:
   contents: read
 jobs:
@@ -20,7 +20,7 @@ jobs:
           python3 - <<'PYTHON'
           import hashlib,json
           from pathlib import Path
-          manifest=json.loads(Path('doc/deployment/manifest.json').read_text())
+          manifest=json.loads(Path('config/deployment/manifest.json').read_text())
           entries=manifest.get('migrations',[])+manifest.get('workflows',[])+manifest.get('erp_components',[])
           if 'artifact' in manifest: entries.append(manifest['artifact'])
           assert entries, 'empty candidate inventory'

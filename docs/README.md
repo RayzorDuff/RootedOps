@@ -1,0 +1,32 @@
+# Documentation
+
+Choose the task you want to complete. Current instructions live here; historical engineering records are supporting context, not a second set of deployment commands.
+
+## Start here
+
+| Task | Guide |
+| --- | --- |
+| Understand RootedOps and its related projects | [Project overview](../README.md) |
+| Evaluate an empty installation | [Getting started](../GETTING_STARTED.md) |
+| Install a new production environment | [Install](../INSTALL.md) |
+| Understand settings and where they are stored | [Configuration](CONFIGURATION.md) |
+| Find a routine operating procedure | [Operations](OPERATIONS.md) |
+| Recover an existing system | [Backup and recovery](operations/backup-and-recovery.md) |
+| Change versions or roll back | [Upgrading](UPGRADING.md) |
+| Diagnose a problem | [Troubleshooting](TROUBLESHOOTING.md) |
+
+## Operate a service
+
+- [Accounting and payroll](operations/accounting-and-payroll.md)
+- [Commerce integrations](operations/commerce.md)
+- [Websites and approved publication](operations/websites-and-publication.md)
+- [Identity and access](operations/identity-and-access.md)
+- [Optional and separately deployed services](operations/optional-services.md)
+
+## Develop and understand
+
+[Architecture](ARCHITECTURE.md) explains ownership and system relationships. [SPEC](SPEC.md) indexes maintained contracts. [Development](DEVELOPMENT.md) covers the working/release/documentation conventions; [Contributing](../CONTRIBUTING.md) defines review expectations and [AGENTS.md](../AGENTS.md) gives agents concise instructions.
+
+[Decisions](engineering/decisions/README.md), [acceptance records](engineering/acceptance/README.md) and the [engineering archive](engineering/archive/README.md) preserve rationale and scoped evidence. They do not replace current task guides.
+
+For version changes, read the root [Changelog](../CHANGELOG.md), [published releases](https://github.com/RayzorDuff/RootedOps/releases) and [release-directory index](../releases/README.md). Source schemas, examples, manifests and fixtures remain adjacent to their code consumers.

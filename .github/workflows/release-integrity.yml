@@ -1,7 +1,7 @@
 name: Release integrity
 on:
   pull_request:
-    paths: ['VERSION', 'README.md', 'CONTRIBUTING.md', '.env.example', 'doc/CHANGELOG.md', 'doc/RELEASE_PROCESS.md', 'releases/**', 'scripts/validate_coordinated_release.py', 'backup/**', 'tests/test_backup_commerce_timer_fence.py', '.github/workflows/release-integrity.yml']
+    paths: ['VERSION', 'README.md', 'CONTRIBUTING.md', '.env.example', 'CHANGELOG.md', 'docs/DEVELOPMENT.md', 'scripts/write_coordinated_release_receipt.py', 'tests/test_coordinated_release.py', 'releases/**', 'scripts/validate_coordinated_release.py', 'backup/**', 'tests/test_backup_commerce_timer_fence.py', '.github/workflows/release-integrity.yml']
 permissions:
   contents: read
 jobs:
@@ -17,6 +17,7 @@ jobs:
       - run: python3 -m pip install PyYAML==6.0.2
       - run: make release-check
       - run: python3 scripts/validate_coordinated_release.py
+      - run: python3 -m unittest discover -s tests -p 'test_coordinated_release.py' -v
       - run: python3 -m unittest discover -s tests -p 'test_backup_commerce_timer_fence.py' -v
       - run: python3 -m unittest discover -s tests -p 'test_recovery_bundle.py' -v
       - run: python3 -m unittest discover -s tests -p 'test_test3_backup.py' -v
