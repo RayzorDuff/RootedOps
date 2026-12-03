@@ -40,9 +40,20 @@ Google documents the [team dashboard invitation and cancellation path](https://s
 Keep an administrator checkpoint until a supported Essentials Starter API is
 verified. Membership removal does not imply deletion of the Google identity.
 PurelyMail documents [per-protocol app passwords and independent revocation](https://support.purelymail.com/support/solutions/articles/159000412945).
-Its referenced API documentation returned 404 on direct retrieval during
-assessment. Confirm current creation, listing and revocation schemas, API
-key scope and credential correlation before automating. Native clients should
+The [official OpenAPI specification](https://news.purelymail.com/api/index.html)
+uses the account-level `Purelymail-Api-Token` header. `createUser` takes
+`userName`, `domainName`, and `password`; explicitly set
+`sendWelcomeEmail: false` for a separately approved creation. `listUser`
+returns mailbox addresses (documented cap 1,000), so it cannot by itself
+prove a mailbox belongs to a specific request. `createAppPassword` takes
+`userHandle` and an optional `name`, and returns `result.appPassword`.
+`deleteAppPassword` requires the full mailbox address in `userName` and the
+original `appPassword`. The published creation schema exposes no scope
+parameter and the spec exposes no app-password listing endpoint. Treat
+scope enforcement and lost-secret reconciliation as manual administrator
+checkpoints until a supported API is verified. Never retry credential
+creation blindly. Store revocation material only in an approved secret
+broker, referenced by a non-secret identifier. Native clients should
 receive independent IMAP/SMTP credentials where approved and use only their
 needed scopes. Webmail requires the mailbox's own login. For first access use
 an approved out-of-band one-time handoff to the verified user, then require
