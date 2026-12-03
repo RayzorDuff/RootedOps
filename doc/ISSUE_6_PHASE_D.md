@@ -1,5 +1,5 @@
 # Issue #6 Phase D — Payroll-to-NACHA pre-export plan
 
-Phase D connects submitted ERPNext Payroll Entries and Salary Slips to the Phase C NACHA formatter through a read-only pre-export planning workflow. It separates ACH from non-ACH employees, validates protected employee ACH configuration, reconciles ACH credits to Salary Slip net pay, and exercises the formatter/control-total validation without returning, downloading, or persisting a NACHA file.
+This is a compatibility reference. Current instructions are in [the maintained guide](../docs/operations/accounting-and-payroll.md).
 
-The Phase D UI requires an explicit NACHA Profile and effective ACH date. The date is operator-supplied because bank-specific lead-time, cutoff, weekend, holiday, and settlement rules have not yet been certified. Balanced/offset files remain deferred until the bank specification confirms the required behavior.
+[Original source record](../docs/engineering/archive/source/doc/ISSUE_6_PHASE_D.md) is preserved as historical engineering context; its deployment commands and status are not current operating instructions.

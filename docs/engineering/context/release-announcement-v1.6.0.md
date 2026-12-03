@@ -17,6 +17,6 @@ Use a reviewed upgrade plan for your existing installation. A version change alo
 
 ## Known limitations
 
-Grouped backups provide consistency within dependency groups, not a globally atomic snapshot. Grouped mode and timer fencing are enabled in the deployed installation; the first unattended execution remains routine operational observation. End-to-end commerce/payment reconciliation, carrier integration, optional document storage and other application-specific acceptance retain their separately documented limits.
+Grouped backups provide consistency within dependency groups, not a globally atomic snapshot. End-to-end commerce/payment reconciliation, carrier integration, optional document storage and other application-specific acceptance retain their separately documented limits.
 
 Production systems still require administrator-managed credentials, access controls and external-provider configuration.

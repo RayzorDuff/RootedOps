@@ -31,7 +31,7 @@ Use the operational checkout and its existing private `.env`. The script loads t
 | `BACKUP_FENCE_COMMERCE_TIMERS` | Enable the two supported commerce timer safeguards; source default is `false`. |
 | `BACKUP_COMMERCE_DRAIN_SECONDS` | Shared writer-drain timeout; default `300` seconds. |
 
-The deployed installation has grouped mode and timer fencing enabled following v1.6.0 adoption. These are installation settings, not new defaults for every checkout. An explicitly supplied `BACKUP_QUIESCE_MODE` takes priority over `.env`; check scheduler overrides when confirming the effective mode.
+Choose these settings for your installation after reviewing writers and recovery requirements. They are not inferred from another deployment. An explicitly supplied `BACKUP_QUIESCE_MODE` takes priority over `.env`; check scheduler overrides when confirming the effective mode.
 
 Maintain the existing schedule through its actual scheduler. Do not add a second cron entry while troubleshooting. Ensure staging has room for SQL dumps, archives and any custom images, and that the backup account can reach its configured remote. An unavailable required mount or changed inventory should fail the backup rather than produce a partial substitute.
 
@@ -136,7 +136,7 @@ The report path must be new. Check database counts, required keys, exact images 
 
 Before application startup, inspect saved datasource destinations and disable recovered workflows, workers, scheduled tasks and outbound integrations. Preserve internal networking and test-only signing. Environment variables alone do not rewrite URLs stored inside Appsmith, n8n or application databases.
 
-There is no generic safe "start everything" command for recovered production data. Use a reviewed service-by-service startup plan and verify authenticated application access before enabling more writers. **Do not run `host_recovery.py start` on the recovered environment.** For persistent execution across disconnects, use the existing [orchestration reference](../../doc/persistent-recovery-orchestration.md); its historical stage descriptions are not a current deployment status. The [engineering review](../engineering/context/documentation-review.md) records this remaining procedure-consolidation boundary.
+There is no generic safe "start everything" command for recovered production data. Use a reviewed service-by-service startup plan and verify authenticated application access before enabling more writers. **Do not run `host_recovery.py start` on the recovered environment.** For persistent execution across disconnects, the existing controller uses sealed plans, explicit startup hooks and durable receipts described in [recovery contracts](../engineering/specifications/recovery.md). The [source record index](../engineering/archive/README.md) retains detailed transport/fixture recipes for maintainers; they must be reconciled with the chosen target and current source.
 
 ## Failure handling and rollback
 
@@ -146,8 +146,6 @@ If grouped capture causes an operational problem, return the private mode settin
 
 After a crash, inspect actual container and timer states against the pre-run record; restore only previously active services. Do not start a timer merely because it exists or is enabled. A recovery rollback is a separate reviewed data operation and must account for writes made since the selected backup.
 
-## Established acceptance and routine observation
+## Verify your protection plan
 
-The published baseline has supervised production grouped-backup acceptance and independent isolated Test3 recovery acceptance. They establish different facts: one verified capture/publication and service recovery on the source installation; the other verified restoration on independent targets.
-
-Grouped mode and integrated timer fencing are enabled in production. The first unattended execution of integrated fencing has not yet been observed in the acceptance record. It is routine monitoring, not an outstanding development/release gate. See the [accepted operational disposition](https://github.com/RayzorDuff/RootedOps/issues/160#issuecomment-7391668261). No new capture or restore was run to prepare this guide.
+Confirm successful capture, remote verification and service recovery on your installation. Plan independent isolated restoration at an appropriate interval; data, authenticated application and external-provider checks have different scopes. Existing project acceptance is retained in [engineering acceptance records](../engineering/acceptance/README.md), including its limitations. Do not treat another installation's acceptance as a substitute for your own operational monitoring.

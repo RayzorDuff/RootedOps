@@ -32,7 +32,7 @@ This is an evaluation path, not a turnkey production installer. RootedOps does n
 
 If you are recovering an existing installation, start with [Backup and recovery](docs/operations/backup-and-recovery.md). Recovery follows a different sequence: restore and verify data before starting application writers. Do not use the empty-install startup command on restored data.
 
-Production deployment remains an administrator-led process using reviewed configuration, private credentials, appropriate network access and application-specific setup.
+For a new production environment, follow [INSTALL](INSTALL.md). It covers the existing administrator-led procedure, including private configuration, domains, TLS, service initialization and initial accounts.
 
 ## Find the right documentation
 
@@ -41,7 +41,7 @@ The [documentation index](docs/README.md) separates evaluation, operating proced
 - [Getting started](GETTING_STARTED.md): prepare and inspect an isolated evaluation installation.
 - [Backup and recovery](docs/operations/backup-and-recovery.md): configure protection, monitor backups and recover safely.
 - [Contributing](CONTRIBUTING.md): change review and validation expectations.
-- [Changelog](doc/CHANGELOG.md) and [releases](https://github.com/RayzorDuff/RootedOps/releases): changes and published milestones.
+- [Changelog](CHANGELOG.md) and [releases](https://github.com/RayzorDuff/RootedOps/releases): changes and published milestones.
 
 ## Related projects
 

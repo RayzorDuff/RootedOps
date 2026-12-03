@@ -1,5 +1,5 @@
 # Issue #6 Phase C — NACHA formatter and validator
 
-The Phase C engine is intentionally independent of Frappe payroll records. It accepts a validated NACHA profile and synthetic ACH credit data, constructs fixed-width records, calculates control totals and entry hashes, pads to the NACHA blocking factor, and independently validates the resulting file.
+This is a compatibility reference. Current instructions are in [the maintained guide](../docs/operations/accounting-and-payroll.md).
 
-Production payroll integration and bank-certified parameters are deferred to later phases.
+[Original source record](../docs/engineering/archive/source/doc/ISSUE_6_PHASE_C.md) is preserved as historical engineering context; its deployment commands and status are not current operating instructions.

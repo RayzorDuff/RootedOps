@@ -82,4 +82,4 @@ The [documentation index](docs/README.md) points to service references. Applicat
 
 ## Current usability limits
 
-The bootstrap prepares the whole supported environment rather than a small selectable evaluation. Host capacity requirements, hostname-dependent access and application-specific first-run setup still need a simpler installation reference. These are documented limits, not instructions to disable isolation or substitute the production Compose startup command.
+The bootstrap prepares the whole supported environment rather than a small selectable evaluation. Host capacity and hostname-dependent application setup remain installation considerations. For a new production environment use [INSTALL](INSTALL.md); [Troubleshooting](docs/TROUBLESHOOTING.md) identifies the remaining usability limits. Do not disable isolation or substitute production startup commands for this evaluation path.

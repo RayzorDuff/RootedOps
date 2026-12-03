@@ -29,4 +29,14 @@ For infrastructure or service changes, enumerate affected Compose services and e
 
 ## Release identity
 
-Routine PRs use Git SHAs and `doc/CHANGELOG.md` Unreleased entries. Do not bump VERSION or add a release directory per PR. Follow [the release policy](doc/RELEASE_PROCESS.md) for reviewed milestones; concurrent OrgWorks and other feature branches adopt it after normal integration.
+Routine PRs use Git SHAs and `CHANGELOG.md` Unreleased entries. Do not bump VERSION or add a release directory per PR. Follow [the release policy](docs/DEVELOPMENT.md#release-maintenance) for reviewed milestones; concurrent OrgWorks and other feature branches adopt it after normal integration.
+
+## Documentation maintenance
+
+Start from `docs/README.md`. Update the existing authoritative task guide or reference when behavior changes instead of creating a new issue-specific document by default. Use descriptive topic names and write for someone without the previous conversations. Keep instructions, specifications, decisions and scoped acceptance separate.
+
+Preserve detailed rationale/history in indexed engineering records, clearly marked non-authoritative. Inspect full contents and code/CI/backup consumers before relocating a document; retain compatibility references where needed. Examples, fixtures and machine contracts stay beside consumers unless a move is justified. Do not copy private configuration or evidence into a public directory.
+
+Run `python3 scripts/check_documentation.py`, release/changelog checks and appropriate focused checks. Review command examples against existing implementation without executing production/restore operations merely for prose changes. Automated correctness is necessary but does not establish readability: perform a fresh-reader walkthrough.
+
+Future formal release notes should be concise human announcements used as the GitHub Release body. Keep engineering closeout elsewhere. Historical release tags, assets, source records and archive hashes remain immutable. Owner review is required before merge or published-release edits.

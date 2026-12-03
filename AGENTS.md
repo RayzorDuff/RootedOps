@@ -11,14 +11,14 @@ RootedOps owns shared infrastructure, deployment/recovery tooling, ERPNext exten
 - ERPNext behavior: `erpnext/apps/`; supported operator utilities: `erpnext/scripts/` and `erpnext/README_SCRIPTS.md`.
 - Commerce contracts: `integrations/commerce/README.md` and the relevant implementation; database lineage remains application-owned.
 - Backup/recovery user procedure: `docs/operations/backup-and-recovery.md`. Implementation: `backup/`, `scripts/host_recovery.py`, `scripts/recovery_bundle.py`, `scripts/full_restore.py`, `scripts/recovery_acceptance.py` and orchestration helpers.
-- Release rules: `doc/RELEASE_PROCESS.md`; canonical changelog remains `doc/CHANGELOG.md` until its path dependencies are migrated.
-- Detailed context and proposed destinations: `docs/engineering/context/documentation-review.md` and its machine-readable inventory. Existing `erpnext/CHATGPT_HANDOFF.*` are historical continuation records, not competing instructions overriding current source or this file.
+- Release rules: `docs/DEVELOPMENT.md#release-maintenance`; root `CHANGELOG.md` is canonical.
+- Detailed context: `docs/engineering/context/documentation-review.md`, the source archive index and recorded inventories. Legacy handoff paths are compatibility references, not competing instructions.
 
-A consolidated architecture overview, specification index and ADR directory are proposed in the documentation index. Until approved and written, use the concrete sources above; do not pretend those proposed files exist.
+Architecture: `docs/ARCHITECTURE.md`. Maintained contracts: `docs/SPEC.md`. Durable decisions: `docs/engineering/decisions/`. Current task instructions take priority over archived rollout/status text.
 
 ## Development and verification
 
-Use a topic branch for substantial or operational changes. Follow `CONTRIBUTING.md`; its final-merge rule applies. The current editorial pilot specifically requires a **draft** PR despite the normal ready-for-review convention. Do not self-merge.
+Use a topic branch for substantial or operational changes. Follow `CONTRIBUTING.md`; its final-merge rule applies. Do not self-merge.
 
 Useful existing checks:
 
@@ -26,6 +26,7 @@ Useful existing checks:
 make validate
 python3 scripts/validate_release.py
 python3 scripts/validate_coordinated_release.py
+python3 scripts/check_documentation.py
 python3 -m unittest discover -s tests -p 'test_<affected_topic>.py' -v
 git diff --check
 git diff --stat
@@ -42,7 +43,7 @@ A repository edit does not authorize host deployment, migrations, account provis
 
 The Ubuntu bootstrap creates an isolated evaluation/recovery target. Fresh empty startup and restoring existing data are different paths. Never start restored application writers before the required isolation, routing and data checks. Preserve original snapshots/keys, failed target state, drift detection and exact image identity; never delete a marker to manufacture a clean target.
 
-Production grouped backups and integrated timer fencing are adopted. First unattended execution is routine monitoring, not a new release gate. Treat historical "pending" text as scoped to its original checkpoint, and retain distinctions between capture, independent restore, application and external-provider acceptance.
+Distinguish source defaults from installation-specific settings. Preserve the scope of capture, independent restoration, application and external-provider acceptance; old checkpoint language is historical.
 
 ## Release and documentation policy
 
@@ -50,4 +51,6 @@ Routine development uses Git SHAs and an Unreleased changelog entry. Do not bump
 
 Update an existing authoritative guide when behavior changes. User-facing guides explain the current task without issue history, acceptance metrics or prior-chat assumptions. Technical contracts, ADRs and scoped evidence belong in engineering material; use descriptive topic names for maintained procedures and link to deeper detail.
 
-This editorial pilot stops after the inventory and six representative documents. Do not begin bulk migration, change version numbers or edit the published release body until the operator accepts the drafts. RootedOps alone is in scope; other repositories adopt the convention after this review. Proposed destinations are not authority to move files: first inspect script, test, installer, archive and CI consumers.
+New current procedures use topic names, not issue/date names. Index decisions and scoped acceptance separately. Archive superseded instructions with original identities/hashes and clear non-authoritative status; inspect all dynamic/operational consumers before relocation. Keep human release notes concise and use them as the GitHub announcement; detailed closeout stays in engineering context.
+
+Do not incorporate concurrent OrgWorks, MailFlow or commerce work without explicit scope. Other repositories retain their own review/release decisions. A documentation change does not authorize a version bump, final tag or production action.
