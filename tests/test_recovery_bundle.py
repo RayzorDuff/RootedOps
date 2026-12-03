@@ -733,7 +733,7 @@ class NightlyScriptTests(unittest.TestCase):
     def fixture(self, root):
         import shutil
         checkout = root / 'RootedOps'
-        for file in ('backup/backup-stack.sh', 'backup/volume-tools.sh', 'scripts/recovery_bundle.py',
+        for file in ('backup/backup-stack.sh', 'backup/volume-tools.sh', 'backup/commerce-timer-fence.sh', 'scripts/recovery_bundle.py',
                      'docker/docker-compose.yml', 'docker/scheduling/tymeslot.compose.yml'):
             dest = checkout / file
             dest.parent.mkdir(parents=True, exist_ok=True)
