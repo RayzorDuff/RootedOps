@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.5.45] - 2026-12-03
+
+- Keep native Codex tooling opt-in and host-only, using reviewed Node 24.23.0/npm 11.21.3 and locked Codex 0.172.0 with official artifact checksums and npm integrity pins.
+- Install as the non-root operator under a private user-local versioned prefix, persist Bash PATH and preserve authentication/approval configuration. Add idempotence, lock/failure/version regressions and fresh Ubuntu non-root install/tmux CI.
+- Reconcile merged recovery/orchestration predecessors; default bootstrap and offline guests remain unchanged. Interactive sign-in and fresh native permission behavior remain operator acceptance. No tag or host rollout.
+
 ## [1.5.44] - 2026-12-03
 
 - Integrate six scoped native application producers with existing WordPress/browser infrastructure, native Authentik fingerprints, authenticated NocoDB records and local-only n8n CLI execution. Missing browser fixtures/tests remain explicit blockers.

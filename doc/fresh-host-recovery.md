@@ -53,6 +53,118 @@ operator checks. After restart/reboot, rerun `status` and compare the inventory.
 A successful CLI exit is not application acceptance: verify authenticated setup,
 HTTP responses, database contents and reboot behavior for every service.
 
+### Optional native Codex operator tooling
+
+For a fresh operator-managed test Linode, bootstrap can also install Node.js,
+npm, tmux and the reviewed Codex CLI version:
+
+```bash
+sudo bash linode_bootstrap.sh "$PWD/.test-deployment" --with-codex
+```
+
+The flag is opt-in; omit it for offline guest preparation and unattended
+recovery targets. New host installations use official checksum-pinned Node
+24.23.0 (Krypton LTS, supported through April 2028), bundled npm 11.21.3 and
+locked `@openai/codex@0.172.0` including its platform-package integrity hashes.
+Root installs prerequisites/tmux only. Node/npm/Codex installation and version
+execution run as the invoking non-root operator, under a private versioned
+`$HOME/.local/share/rootedops-native-tools` prefix and managed `$HOME/.local/bin`
+wrappers. Bash profiles receive an idempotent PATH block; an existing tmux
+server still retains its earlier environment, so open a new login shell/socket.
+
+The optional package path waits for dpkg locks and boundedly retries only an
+apt **index-lock acquisition** failure. It never deletes locks or kills package
+owners. The installer serializes user-local installation, verifies artifacts and
+versions before publication, preserves failures privately and refuses to replace
+unmanaged local tools. Repeat installation verifies the existing bundle. No
+sign-in, token copying, sudoers or sandbox/approval changes are performed.
+
+[Native operator acceptance](native-codex-operator-acceptance.md) records official
+sources, fresh Ubuntu non-root CI, known Test3 behavior and the small remaining
+interactive procedure. Historical Test3 used Node18.19.1/npm9.2.0 successfully,
+but Node18 is upstream EOL and is not the new bootstrap default. CI does not
+establish initial interactive authentication or future approval behavior. Do not
+rerun full bootstrap on an already restored host just to install tooling.
+
+Start the operator session from the repository:
+
+```bash
+cd ~/RootedOps
+tmux new -s rootedops-recovery
+codex
+```
+
+Authenticate interactively as the operator. Detach tmux with Ctrl-b d and
+reattach with `tmux attach -t rootedops-recovery`. Retain normal sandbox and
+approval controls. Do not expose private recovery files, raw logs or credentials
+to model inputs; use sanitized diagnostic summaries. Do not enable guest
+networking for Codex. Update the pinned version through a reviewed change.
+Do not rerun full bootstrap on an already restored host just to install tooling.
+
+Codex authentication and GitHub write authentication are separate. Check
+`codex login status` locally and verify the intended GitHub write channel before
+publishing. Test3 had working Codex login and GitHub connector publication.
+Native HTTPS Git publishing lacked a GitHub credential.
+
+On December 1, Test3 ran Node 18.19.1, npm 9.2.0, tmux 3.4 and Codex CLI
+0.172.0. The pinned npm package declares Node >=16 and published the Linux x64
+binary package. Two installs in the same separate operator-owned prefix and
+execution in a detached tmux session each returned CLI version 0.172.0.
+`bash -n` validated the bootstrap script. That historical run did not validate the new installer. The new fresh-user
+Ubuntu CI and synthetic package-lock contention tests cover repository-side
+installation; initial interactive sign-in and a complete new-host Linode
+bootstrap remain separately scoped operator observations.
+
+The earlier resumed native conversation repeatedly requested command approvals
+with Full Access and ask-for-approval never selected. In the fresh December 1
+conversation, routine commands, authorized noninteractive sudo and the offline
+guest-agent validator ran without interactive Codex approvals. A recursive
+cleanup command was rejected by the runtime. This observation covers the fresh
+conversation and does not establish the cause of the earlier behavior or the
+behavior of a future resume. Keep the bootstrap approval defaults.
+
+### Persistent native recovery sessions
+
+On the authorized Test3 host, start the terminal with
+`tmux new -s rootedops-recovery` and reattach it with
+`tmux attach -t rootedops-recovery`. Confirm Node.js, npm, the pinned Codex
+CLI and tmux are available as the operator. Confirm Codex authentication
+and Git write access independently. Test3 used the connected GitHub
+publication channel because native HTTPS Git lacked write authentication.
+Keep private evidence on the host, and publish reviewed summaries only.
+
+Use a persistent native process for work that must survive a terminal
+disconnect. Before starting it, check the exact host, VM, image and input
+identities, isolation, available RAM and disk, and any existing controller.
+An exclusive start marker or lock prevents duplicate execution. Store host
+and guest PIDs, target identifiers, UTC timestamps, and a named stage in
+private machine-readable files. Capture full diagnostics in an owner-only
+directory. A completion receipt should record the exact exit status or signal,
+the failed stage if applicable, and each acceptance assertion. Write it
+atomically after the corresponding process has exited.
+
+On reconnect, inspect the existing controller and guest receipts first.
+A vanished terminal or missing result does not authorize relaunching a
+stage. If a process failed, preserve its logs, disks and markers. Verify
+the completed prerequisites and the first unapplied step before selecting
+a bounded continuation. Keep data restoration, application checks, input
+checksum checks and graceful shutdown as distinct receipts. A follow-on
+controller may advance only after the matching prerequisite receipts pass.
+On Test3, this kept Candidate B stopped after Candidate C failed and kept
+host reboot gated while recovery was active.
+
+Software-emulated guests can spend hours loading images and minutes
+validating archives. Confirm progress using phase receipts, PID state and
+bounded read-only probes. Use measured host resources to sequence heavy
+guests. In the Test3 rehearsal, MariaDB's temporary startup exceeded the
+stock wait before credential setup. A restart then reported healthy while
+root authentication still failed. The approved isolated retry preserves
+the failed volume, uses the exact pinned image on a separate volume with
+a longer startup allowance, and requires an authenticated readiness check
+before SQL import. Keep this recovery adjustment scoped to the guest.
+No fresh bootstrap, approval override, or host reboot is needed to recover
+the terminal connection.
+
 ### Private first-run access
 
 On the deployment host, use the generated Compose project to locate the
