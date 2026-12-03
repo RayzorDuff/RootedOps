@@ -61,6 +61,14 @@ def image_record(component, reference, image, source_sha):
             'source_revision': source_sha}
 
 
+def validate_records(records):
+    backend, frontend = records['backend'], records['frontend']
+    if backend['platform'] != frontend['platform']:
+        raise ValueError('MailFlow component image platforms differ')
+    if backend['base_images']['node'] != frontend['base_images']['node']:
+        raise ValueError('MailFlow component Node base images differ')
+
+
 def checked(command):
     try:
         return subprocess.check_output(command, text=True, stderr=subprocess.PIPE)
@@ -95,6 +103,7 @@ def main():
             # operator can retrieve it. Use the same anonymous registry verifier.
             if not registry_matches(reference, inspected[0], lambda ref: registry_json(['docker'], anonymous, ref)):
                 raise ValueError('Anonymous recovery image identity does not match')
+    validate_records(records)
     receipt = {'format_version': 1, 'source_revision': args.source_sha, 'images': records,
                'anonymous_registry_verified': True, 'services_started': False}
     args.output.parent.mkdir(parents=True, exist_ok=True, mode=0o700)

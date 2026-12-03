@@ -12,14 +12,19 @@ namespace="${MAILFLOW_REGISTRY_NAMESPACE:-ghcr.io/rayzorduff}"
 release="$DEV/releases/$SHA"
 [[ -f $release/build-images.json ]] || { echo "Build both images first"; exit 2; }
 [[ ! -e $release/registry.json ]] || { echo "Existing accepted receipt; do not republish"; exit 2; }
+node_base=
 for component in backend frontend; do
     local_image="rootedops/mailflow-$component:dev-$SHORT"
+    expected_id=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))[["backend","frontend"].index(sys.argv[2])]["Id"])' "$release/build-images.json" "$component")
+    [[ $(docker image inspect --format '{{.Id}}' "$local_image") == "$expected_id" ]] || { echo "Local image differs from the recorded paired build"; exit 2; }
     for label in org.opencontainers.image.revision org.rootedops.image.node-base; do
         value=$(docker image inspect --format "{{index .Config.Labels \"$label\"}}" "$local_image")
         if [[ $label == org.opencontainers.image.revision ]]; then
             [[ $value == "$SHA" ]] || { echo "Image source mismatch"; exit 2; }
         else
             [[ $value =~ @sha256:[a-f0-9]{64}$ ]] || { echo "Release image base must be immutable"; exit 2; }
+            [[ -z $node_base || $node_base == "$value" ]] || { echo "Paired images use different Node bases"; exit 2; }
+            node_base=$value
         fi
     done
     if [[ $component == frontend ]]; then

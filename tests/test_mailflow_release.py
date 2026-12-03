@@ -41,6 +41,14 @@ class MailFlowReleaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 release.image_record('backend', self.backend, dict(image, **changed), self.sha)
 
+    def test_pair_rejects_platform_or_node_base_mismatch(self):
+        backend = {'platform': 'linux/amd64', 'base_images': {'node': 'node@sha256:' + '1' * 64}}
+        frontend = {'platform': 'linux/amd64', 'base_images': {'node': 'node@sha256:' + '1' * 64}}
+        release.validate_records({'backend': backend, 'frontend': frontend})
+        for changed in [{'platform': 'linux/arm64'}, {'base_images': {'node': 'node@sha256:' + '2' * 64}}]:
+            with self.assertRaises(ValueError):
+                release.validate_records({'backend': backend, 'frontend': dict(frontend, **changed)})
+
     def test_restore_clears_only_mailflow_transient_state(self):
         from unittest.mock import Mock
         from full_restore import Recovery
