@@ -3,6 +3,10 @@
 set -eu
 cd "$(dirname "$0")/../.."
 umask 077
+evaluation=${ORGWORKS_EVALUATION_SECONDS:-0}
+case "$evaluation" in ''|*[!0-9]*) exit 2 ;; esac
+[ "$evaluation" -le 3600 ] || exit 2
+export ORGWORKS_EVALUATION_SECONDS="$evaluation"
 fixture=$(mktemp -d /tmp/orgworks-authentik.XXXXXXXX)
 name=${fixture##*/}
 python_bin=${ORGWORKS_PYTHON:-python3}
@@ -17,8 +21,9 @@ appsmith=
 worker=
 gateway_pid=
 proxy_pid=
+relay_pid=
 cleanup() {
-    for process in "$gateway_pid" "$proxy_pid"; do
+    for process in "$relay_pid" "$gateway_pid" "$proxy_pid"; do
         if [ -n "$process" ]; then sudo -n kill "$process" 2>/dev/null || true; fi
     done
     for container in "$appsmith" "$worker" "$auth_server" "$auth_worker" "$db"; do
@@ -34,20 +39,30 @@ password=$(openssl rand -hex 24)
 key=$(openssl rand -hex 48)
 bootstrap=$(openssl rand -hex 32)
 bootstrap_password=$(openssl rand -hex 16)
+printf 'POSTGRES_DB=authentik\nPOSTGRES_PASSWORD=%s\n' "$password" >"$fixture/postgres.env"
+cat >"$fixture/authentik.env" <<ENV
+AUTHENTIK_POSTGRESQL__HOST=db
+AUTHENTIK_POSTGRESQL__NAME=authentik
+AUTHENTIK_POSTGRESQL__USER=postgres
+AUTHENTIK_POSTGRESQL__PASSWORD=$password
+AUTHENTIK_SECRET_KEY=$key
+AUTHENTIK_ERROR_REPORTING__ENABLED=false
+AUTHENTIK_BOOTSTRAP_TOKEN=$bootstrap
+AUTHENTIK_BOOTSTRAP_PASSWORD=$bootstrap_password
+ENV
 db=$(sudo -n docker run -d --pull never --network "$network" --network-alias db \
-    -e POSTGRES_DB=authentik -e "POSTGRES_PASSWORD=$password" postgres:16)
+    --env-file "$fixture/postgres.env" postgres:16)
 auth_run() {
     sudo -n docker run -d --pull never --network "$network" --memory 2g --cpus 2 \
-        -e AUTHENTIK_POSTGRESQL__HOST=db -e AUTHENTIK_POSTGRESQL__NAME=authentik \
-        -e AUTHENTIK_POSTGRESQL__USER=postgres -e "AUTHENTIK_POSTGRESQL__PASSWORD=$password" \
-        -e "AUTHENTIK_SECRET_KEY=$key" -e AUTHENTIK_ERROR_REPORTING__ENABLED=false \
-        -e "AUTHENTIK_BOOTSTRAP_TOKEN=$bootstrap" -e "AUTHENTIK_BOOTSTRAP_PASSWORD=$bootstrap_password" "$auth_image" "$1"
+        --env-file "$fixture/authentik.env" "$auth_image" "$1"
 }
 auth_worker=$(auth_run worker)
 auth_server=$(auth_run server)
 appsmith=$(sudo -n docker run -d --pull never --network "$network" --memory 4g --cpus 2 \
     -e APPSMITH_DISABLE_TELEMETRY=true -e APPSMITH_DISABLE_INTERCOM=true appsmith/appsmith-ce:v2.4.2)
 printf '%s' "$bootstrap" >"$fixture/token"
+unlink "$fixture/postgres.env"
+unlink "$fixture/authentik.env"
 unset password key bootstrap bootstrap_password
 pid=$(sudo -n docker inspect "$auth_server" --format '{{.State.Pid}}')
 attempt=0
@@ -141,7 +156,7 @@ worker=$(sudo -n docker run -d --pull never --network "$network" --entrypoint sh
     -e N8N_DIAGNOSTICS_ENABLED=false -e N8N_VERSION_NOTIFICATIONS_ENABLED=false \
     -e EXECUTIONS_DATA_SAVE_ON_ERROR=none -e EXECUTIONS_DATA_SAVE_ON_SUCCESS=none \
     -e EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS=false \
-    -v "$PWD/n8n:/workflows:ro" "$n8n_image" -c 'sleep 900')
+    -v "$PWD/n8n:/workflows:ro" "$n8n_image" -c 'sleep "$1"' worker-lifetime "$((900 + evaluation))")
 sudo -n docker cp "$fixture/credentials.json" "$worker:/tmp/credentials.json"
 if ! sudo -n docker exec "$worker" sh -ec '
     n8n import:credentials --input=/tmp/credentials.json
@@ -171,9 +186,9 @@ printf '%s\n' '127.0.0.1 localhost appsmith.orgworks.test panel.orgworks.test' >
 sudo -n nsenter -n -t "$pid" unshare --mount --propagation private sh -ec '
     mount --bind "$1" /etc/hosts
     shift
-    exec runuser -u "$1" -- env "$2" "$3" tests/orgworks/native-browser-worker.cjs "$4"
+    exec runuser -u "$1" -- env "$2" "$3" "$4" tests/orgworks/native-browser-worker.cjs "$5"
 ' isolated-browser "$fixture/hosts" "$(id -un)" \
-    "ORGWORKS_PLAYWRIGHT=${ORGWORKS_PLAYWRIGHT:-playwright}" "$node_bin" "$fixture" \
+    "ORGWORKS_PLAYWRIGHT=${ORGWORKS_PLAYWRIGHT:-playwright}" "ORGWORKS_EVALUATION_SECONDS=$evaluation" "$node_bin" "$fixture" \
     >"$fixture/browser.log" 2>&1 &
 browser_pid=$!
 await_browser() {
@@ -203,3 +218,24 @@ cat "$fixture/browser.log"
 test "$(sql -d orgworks -Atc 'SELECT count(*) FROM orgworks_synthetic.mailbox')" = 2
 test "$(sql -d orgworks -Atc "SELECT count(*) FROM orgworks.request WHERE created_by = approved_by AND (organization,created_by) IN (('dank','10000000-0000-4000-8000-000000000002'), ('psyche','10000000-0000-4000-8000-000000000001'))")" = 2
 test "$(sql -d orgworks -Atc "SELECT count(*) FROM orgworks.audit WHERE step='collaboration' AND state='completed' AND actor='10000000-0000-4000-8000-000000000002'")" = 1
+
+if [ "$evaluation" -gt 0 ]; then
+    native "$python_bin" tests/orgworks/evaluation_relay.py "$fixture" >"$fixture/relay.log" 2>&1 &
+    runner=$!
+    attempt=0
+    until [ -f "$fixture/relay.pid" ]; do
+        kill -0 "$runner" 2>/dev/null || exit 1
+        attempt=$((attempt + 1))
+        [ "$attempt" -lt 20 ] || exit 1
+        sleep 1
+    done
+    relay_pid=$(cat "$fixture/relay.pid")
+    printf 'OrgWorks evaluation ready. Private access directory %s\n' "$fixture"
+    until [ "$evaluation" -le 0 ] || [ -f "$fixture/stop" ]; do
+        if [ "$(sql -d orgworks -Atc "SELECT EXISTS (SELECT FROM orgworks.step WHERE state = 'pending' AND name = 'mailbox')")" = t ]; then
+            tick
+        fi
+        sleep 5
+        evaluation=$((evaluation - 5))
+    done
+fi

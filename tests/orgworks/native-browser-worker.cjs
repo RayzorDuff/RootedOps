@@ -46,6 +46,12 @@ async function check() {
         assert.match(pageId, /^[0-9a-f]{24}$/);
 
         const launch = origin + '/app/orgworks/email-and-authentication-provisioning-' + pageId;
+        if (Number(process.env.ORGWORKS_EVALUATION_SECONDS) > 0) {
+            writeFileSync(fixture + '/operator-access.json', JSON.stringify({
+                appsmith: {url: launch, username: 'orgworks-operator@example.com', password},
+                authentik: {global: users.global, restricted: users.restricted},
+            }), {mode: 0o600});
+        }
         const storageState = await page.context().storageState();
         const frame = 'iframe[title="OrgWorks provisioning"]';
         const previewPath = panel + '/v1/organizations/dank/preview';
