@@ -304,3 +304,34 @@ The bounded continuation uses a verified, read-only, manifest-exact view
 and the unchanged validator on the existing offline guest. B data and
 application acceptance and controlled reboot remain pending. C acceptance
 remains valid. PR171 remains gated and global backup mode is the rollback.
+
+### Adoption and rollback checklist
+
+- After B independent data, application, checksum and shutdown receipts pass,
+  review PR168 recovery prerequisites before PR172 and PR169. Review PR171
+  against those accepted contracts. Keep the existing global schedule and
+  verified destinations through the review. Repository CI and native
+  independent recovery are distinct gates.
+- For a separately approved rollout, record the exact producer revision,
+  current schedule and effective `BACKUP_QUIESCE_MODE`. Retain the latest
+  verified global capture and the known-good global configuration. First
+  run one supervised grouped capture to an approved distinct destination
+  with `BACKUP_QUIESCE_MODE=grouped`. Validate the full manifest, checksums,
+  image platforms, volume inventory, required keys and independent restore
+  and application receipts before proposing a schedule change.
+- Record group stop/capture/resume timestamps, original versus final writer
+  sets, command exit, destination completeness, disk headroom and end-user
+  probes. Alert on any failure, missing receipt, stalled group, source-writer
+  drift, incomplete destination or failed application probe. Compare measured
+  interruption with the recorded global baseline. Record maintenance responses
+  separately from application readiness.
+- On a failed gate, cancel further grouped runs, preserve the failed capture
+  and logs, and restore the reviewed global schedule and
+  `BACKUP_QUIESCE_MODE=global`. Verify the prior writer set, user-facing
+  services and a new global capture with a complete receipt before resuming
+  normal operations. Preserve all earlier inputs and accepted disks.
+
+PR176 at `c23184289acf657ffe6287b56854716951999eec` is a separate draft.
+Its current-head orchestration and Fresh host recovery CI passed
+(46886544229 and 46886544289). Its native acceptance remains separate from
+this rehearsal. The B inventory finding was recorded in issue #175.
