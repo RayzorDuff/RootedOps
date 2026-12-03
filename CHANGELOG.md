@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Add OrgWorks email and authentication provisioning with organization-scoped approvals, a private Authentik panel, credential delivery controls and encrypted recovery for isolated evaluation.
+
 - Replace mixed product/setup/history documentation with the approved product introduction, evaluation tutorial, administrator-led installation, current operations and maintained technical/developer references.
 - Move the canonical changelog to the repository root, preserve full historical contents/Unreleased text in the source archive and update release tooling and consolidated historical lookup.
 - Archive v1.4.1–v1.4.9 without changing their bytes, extending the indexed development-release archive to 44 directories; preserve detailed engineering context and published identities.

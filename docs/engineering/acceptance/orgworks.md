@@ -24,6 +24,13 @@ have been superseded by the fuller browser and isolated recovery tests.
   reconciliation without repeated delivery, rotation, scoped revocation,
   restricted SQL permissions and secret-free command output and status.
   Provider adapter tests use synthetic responses.
+- Closeout reran native browser-to-worker acceptance before opening the
+  bounded Test3 evaluation. The Appsmith, Authentik and panel endpoints
+  responded through owner-only sockets. The encrypted recovery harness
+  separately verified that restored broker and worker permissions remain
+  detached, pending user work is preserved, and the revoked credential
+  and entitlement path stays revoked. The shared nightly script fixture
+  also staged and published the encrypted payload byte-for-byte.
 - [Fresh Host Recovery CI](https://github.com/RayzorDuff/RootedOps/actions/runs/47207121730)
   passed for the baseline. Live mailbox mutation, Google consent and
   MailFlow attachment remain separate acceptance gates.

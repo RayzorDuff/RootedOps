@@ -786,10 +786,15 @@ class NightlyScriptTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             checkout, env = self.fixture(root)
+            sidecar = root / 'orgworks.age'
+            sidecar.write_bytes(b'age-encryption.org/v1\nfixture-ciphertext')
+            env['BACKUP_ORGWORKS_PACKAGE'] = str(sidecar)
             result = subprocess.run(['bash', str(checkout / 'backup/backup-stack.sh')], env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             backup = next(p for p in (root / 'remote').iterdir() if p.is_dir() and not p.is_symlink())
             inventory = bundle.validate_bundle(backup)
+            self.assertEqual(inventory['orgworks_recovery'], bundle.ORGWORKS_PACKAGE)
+            self.assertEqual((backup / bundle.ORGWORKS_PACKAGE).read_bytes(), sidecar.read_bytes())
             self.assertEqual(inventory['non_data_mounts'], [bundle.RALLLY_NULL_CA])
             self.assertEqual(inventory['groups']['dank'], 'installed')
             self.assertEqual(inventory['image_summary']['archived_images'], 2)
