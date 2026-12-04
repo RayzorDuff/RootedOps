@@ -159,3 +159,41 @@ The browser and datasource probes used synthetic Appsmith accounts. They
 establish request propagation behavior. The separate OrgWorks gateway
 security regressions cover its existing Authentik session and authorization
 path. The experiment did not connect these native actions to that gateway.
+
+### Protected published viewer
+
+A follow-up used stock Appsmith CE 2.4.2, real disposable Authentik, the
+OrgWorks gateway and a separate synthetic viewer reverse proxy on an
+internal network. The editor account imported and published an app with
+a native input, button and REST query using the normal Make application
+public setting. The viewer proxy presented the Authentik-backed OrgWorks
+browser session to the gateway for admission and stripped cookies before
+forwarding to Appsmith. An unauthenticated browser received HTTP 401.
+A synthetic employee with no OrgWorks administrator grant received
+HTTP 403. This exercised gateway-backed admission, with no separate
+Authentik proxy group policy configured.
+
+A global and a Dank-restricted administrator rendered the published
+widgets in separate browsers. Appsmith reported both as anonymous users.
+The viewer forwarded the exact app entry, static resources, app-specific
+consolidated viewer boot and page lookup, the anonymous profile query,
+and the allowlisted action execution. Requests to the editor and
+workspace routes were denied. No WebSocket route was needed for this
+fixture. This is an observed route set for CE 2.4.2 and one app, with a
+production multi-app and WebSocket policy still to validate.
+
+Each viewer obtained a synthetic Authentik access token by authorization
+code with PKCE in the harness and supplied it to the native query.
+The same Rooted Psyche workspace query succeeded for the global
+administrator and returned HTTP 403 for the Dank-only administrator.
+The complete bearer was visible in the input and in the native Appsmith
+execution request. It was absent from the two action response envelopes.
+The harness did not establish server retention behavior. Logging out of
+the OrgWorks browser session denied that viewer access while the other
+viewer remained signed in. In a read-only control the other browser
+submitted the first viewer's still-valid bearer after logout. The API
+returned HTTP 200 with the original viewer's authority. The edge session
+and bearer were therefore not bound to the same person. Direct-origin,
+Authentik group removal, issuer revocation and token-expiry acceptance
+were not completed. Token acquisition and transfer were test
+harness controls. No operator-facing token bootstrap was deployed.

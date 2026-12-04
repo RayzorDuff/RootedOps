@@ -199,3 +199,29 @@ identity integration under RootedOps shared integration ownership and
 OrgWorks-specific grants under OrgWorks. Do not activate commercial
 functionality or consume proprietary source.
 [Server build](https://github.com/appsmithorg/appsmith/blob/v2.4.2/app/server/build.sh)
+
+### Published viewer with external admission
+
+The disposable stock CE viewer demonstrates a legitimate separation
+between developer login and application viewer admission. Public Appsmith
+publication cannot itself confer sensitive access. Prefer dedicated viewer
+origins, explicit application and action allowlists, a separately
+restricted editor origin, and a private Appsmith upstream. Pin viewer
+requests to the intended app and page, including consolidated boot calls.
+Treat native action inputs as user-controlled and always authorize the
+resolved operation at the protected gateway.
+
+The documented custom-authentication pattern can transport an individual
+token through a native query. The Test3 fixture verified this against the
+real OrgWorks API, and also showed that the bearer is present in the
+Appsmith action request. The plain bearer path does not bind a request to
+the same Authentik session admitted at the edge. The Test3 control accepted
+a still-valid bearer from a different authorized viewer after its owner
+logged out. Keep this avenue ahead of
+a source patch, with a trusted same-session authorization bridge and
+request-bound proofs still required before enabling provisioning. Do not
+persist access or refresh tokens in Appsmith state. Keep the production
+editor and publication settings outside this experiment.
+[Appsmith custom authentication](https://docs.appsmith.com/advanced-concepts/custom-authentication)
+[Appsmith permissions](https://docs.appsmith.com/advanced-concepts/granular-access-control/reference/permissions)
+[Appsmith embedding documentation](https://docs.appsmith.com/advanced-concepts/embed-appsmith-into-existing-application)
