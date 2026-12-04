@@ -64,6 +64,67 @@ class Destination:
             raise BrokerError("destination_unavailable") from None
 
 
+class MailFlowMachine(Destination):
+    BASE = "/api/machine/v1/managed-mailboxes"
+
+    def __init__(self, origin, token, ca_file=None):
+        super().__init__(origin, token, ca_file)
+        if not token.startswith("mfam_"):
+            raise BrokerError("invalid_machine_credential")
+
+    def request(self, path, *, payload=None, operation=None):
+        headers = {"Authorization": "Bearer " + self.token, "Content-Type": "application/json"}
+        if operation is not None:
+            headers["Idempotency-Key"] = str(operation)
+        request = Request(self.origin + self.BASE + path, headers=headers,
+                          data=None if payload is None else json.dumps(payload).encode())
+        try:
+            with self.opener.open(request, timeout=5) as response:
+                data = response.read(16385)
+            if len(data) > 16384:
+                raise ValueError
+            result = json.loads(data)
+            assignment = str(UUID(result["id"]))
+            if result["status"] not in ("pending", "attached", "blocked", "revoked"):
+                raise ValueError
+            return assignment, result["email_address"], result["status"]
+        except (OSError, ValueError, TypeError, KeyError):
+            raise BrokerError("machine_operation_unavailable") from None
+
+    def deliver(self, job, binding, credential):
+        action = job["action"]
+        if (binding["operation"] != job["id"] or binding["request_id"] != job["request_id"]
+                or binding["mailbox"] != job["mailbox"]):
+            raise BrokerError("machine_binding_conflict")
+        configuration = binding.get("configuration", {})
+        fields = {"name", "imap_host", "imap_port", "smtp_host", "smtp_port", "smtp_tls",
+                  "auth_user", "smtp_auth_user"}
+        if not isinstance(configuration, dict) or set(configuration) - fields:
+            raise BrokerError("invalid_connection_configuration")
+        if action == "issue":
+            target = binding["target"]
+            if set(target) not in ({"userId"}, {"inviteId"}, {"providerId", "subject"}):
+                raise BrokerError("invalid_machine_target")
+            path = ""
+            payload = {"target": target, "configuration": {
+                **configuration, "email_address": job["mailbox"], "auth_pass": credential}}
+        else:
+            assignment = str(UUID(binding["assignment_id"]))
+            if self.request("/" + assignment)[:2] != (assignment, job["mailbox"]):
+                raise BrokerError("unverified_assignment")
+            path = "/" + assignment + "/" + action
+            payload = ({"deleteCachedMail": True} if action == "revoke" else
+                       {"configuration": {**configuration, "email_address": job["mailbox"],
+                                          "auth_pass": credential}})
+        assignment, mailbox, _ = self.request(path, payload=payload, operation=job["id"])
+        current = self.request("/" + assignment)
+        if mailbox != job["mailbox"] or current[:2] != (assignment, mailbox):
+            raise BrokerError("unverified_assignment")
+        if current[2] not in ({"revoked"} if action == "revoke" else {"pending", "attached"}):
+            raise BrokerError("unverified_assignment_state")
+        return assignment, current[2]
+
+
 def verify_receipt(receipt, job):
     if not isinstance(receipt, dict) or receipt.get("operation") != job["id"]:
         raise BrokerError("invalid_destination_receipt")
@@ -90,6 +151,19 @@ def confirm(connection, operation, job):
         raise BrokerError("credential_receipt_conflict")
 
 
+def operator_envelope(import_file, operation, job):
+    envelope = json.loads(read_private(import_file))
+    if (not isinstance(envelope, dict) or set(envelope) != {"operation", "credential", "prior_revoked"}
+            or envelope["operation"] != str(operation)
+            or type(envelope["prior_revoked"]) is not bool
+            or envelope["prior_revoked"] != (job["action"] in ("rotate", "revoke"))
+            or (job["action"] == "revoke" and envelope["credential"] is not None)
+            or (job["action"] != "revoke" and
+                (not isinstance(envelope["credential"], str) or not envelope["credential"]))):
+        raise BrokerError("invalid_operator_import")
+    return envelope
+
+
 def run(connection, destination, operation, organization, import_file=None):
     job = locked_action(connection, operation, organization)
     if job["state"] == "confirmed":
@@ -107,15 +181,7 @@ def run(connection, destination, operation, organization, import_file=None):
 
     # The protected import is an operator-confirmed capability for this exact
     # operation. The broker never invokes a provider password creation API.
-    envelope = json.loads(read_private(import_file))
-    if (not isinstance(envelope, dict) or set(envelope) != {"operation", "credential", "prior_revoked"}
-            or envelope["operation"] != str(operation)
-            or type(envelope["prior_revoked"]) is not bool
-            or envelope["prior_revoked"] != (job["action"] in ("rotate", "revoke"))
-            or (job["action"] == "revoke" and envelope["credential"] is not None)
-            or (job["action"] != "revoke" and
-                (not isinstance(envelope["credential"], str) or not envelope["credential"]))):
-        raise BrokerError("invalid_operator_import")
+    envelope = operator_envelope(import_file, operation, job)
 
     # Commit the attempt marker before the network call. After a crash or a
     # lost response, every later invocation is read-only reconciliation.
@@ -136,6 +202,28 @@ def run(connection, destination, operation, organization, import_file=None):
     return "confirmed"
 
 
+def run_mailflow(connection, destination, operation, organization, binding, import_file):
+    job = locked_action(connection, operation, organization)
+    if job["state"] == "confirmed":
+        return {"state": "confirmed"}
+    if import_file is None:
+        return {"state": job["state"]}
+    envelope = operator_envelope(import_file, operation, job)
+    connection.execute("SELECT orgworks.broker_begin(%s)", (operation,))
+    with connection.transaction():
+        job = locked_action(connection, operation, organization)
+        if job["state"] == "confirmed":
+            return {"state": "confirmed"}
+        if job["state"] != "ambiguous":
+            raise BrokerError("credential_receipt_conflict")
+        # MailFlow persists a keyed fingerprint and receipt. Supplying the exact
+        # protected import again may replay the same operation, but changed
+        # intent conflicts and current status is checked before confirmation.
+        assignment, status = destination.deliver(job, binding, envelope["credential"])
+        confirm(connection, operation, job)
+        return {"state": "confirmed", "assignment": assignment, "assignment_state": status}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path)
@@ -144,17 +232,27 @@ def main():
     args = parser.parse_args()
     try:
         config = json.loads(read_private(args.config))
-        if (set(config) - {"database_file", "destination_token_file", "organization", "destination_origin", "ca_file"}
+        if (set(config) - {"database_file", "destination_token_file", "organization", "destination_origin", "ca_file", "mailflow_binding_file"}
                 or config["organization"] != "dank"):
             raise BrokerError("unsupported_broker_configuration")
         token = read_private(config["destination_token_file"]).decode().strip()
         if not token or not token.isascii() or any(char.isspace() for char in token):
             raise BrokerError("invalid_destination_token")
-        destination = Destination(config["destination_origin"], token, config.get("ca_file"))
+        binding_file = config.get("mailflow_binding_file")
+        if binding_file:
+            destination = MailFlowMachine(config["destination_origin"], token, config.get("ca_file"))
+            binding = json.loads(read_private(binding_file))
+        else:
+            destination = Destination(config["destination_origin"], token, config.get("ca_file"))
         dsn = read_private(config["database_file"]).decode().strip()
         with psycopg.connect(dsn, autocommit=True, connect_timeout=5) as connection:
-            result = run(connection, destination, args.operation, config["organization"], args.operator_import)
-        print(json.dumps({"operation": str(args.operation), "state": result}))
+            if binding_file:
+                result = run_mailflow(connection, destination, args.operation, config["organization"],
+                                      binding, args.operator_import)
+            else:
+                result = {"state": run(connection, destination, args.operation, config["organization"],
+                                       args.operator_import)}
+        print(json.dumps({"operation": str(args.operation), **result}))
     except (BrokerError, OSError, ValueError, TypeError, KeyError, psycopg.Error):
         print(json.dumps({"operation": str(args.operation), "state": "review_required"}))
         return 1

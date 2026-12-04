@@ -37,6 +37,7 @@ const instructions = {
 };
 let base, services = [], preview, selected, pageBefore, busy = false;
 let formRevision = 0;
+let refreshActive = false;
 
 async function api(path, method = "GET", body) {
     const response = await fetch(path, {
@@ -154,6 +155,8 @@ async function loadRequests(older = false) {
 async function switchOrganization() {
     base = "/v1/organizations/" + organization.value;
     selected = undefined;
+    refreshActive = false;
+    form.elements.email.placeholder = organization.value === "dank" ? "name@dankmushrooms.net" : "name@rootedpsyche.org";
     services = [];
     get("requests").replaceChildren();
     get("older").hidden = true;
@@ -235,6 +238,20 @@ function confirmAction(message, action) {
     accept.focus();
 }
 
+function dependencyOrder(steps) {
+    const pending = [...steps];
+    const ordered = [];
+    const placed = new Set();
+    while (pending.length) {
+        const next = pending.findIndex(step => (step.prerequisites || []).every(name => placed.has(name)));
+        if (next < 0) return [...ordered, ...pending];
+        const [step] = pending.splice(next, 1);
+        placed.add(step.name);
+        ordered.push(step);
+    }
+    return ordered;
+}
+
 async function openRequest(path) {
     const detail = await api(path);
     selected = path;
@@ -243,9 +260,19 @@ async function openRequest(path) {
     get("detail-title").textContent = [detail.display_name, detail.email].join(" · ");
     const body = get("detail-results");
     body.replaceChildren();
-    append(body, "p", detail.approved ? "Approved" : "Awaiting approval");
+    append(body, "p", detail.approved ? "Approval complete" : "Awaiting approval");
+    const steps = dependencyOrder(detail.steps);
+    const next = steps.find(step => ["awaiting_admin", "awaiting_user", "intervention"].includes(step.state));
+    const complete = steps.every(step => ["completed", "skipped"].includes(step.state));
+    const revoked = steps.some(step => step.state === "revoked");
+    refreshActive = detail.approved && !complete && !revoked;
+    if (detail.approved) {
+        append(body, "p", revoked ? "Access revoked" : complete ? "Provisioning complete" :
+            next ? "Provisioning needs attention" : "Provisioning in progress");
+        if (next) append(body, "p", "Next action: " + (labels[next.name] || next.name));
+    }
     append(body, "p", detail.association ? "Associated with an existing member" : "New person request");
-    list(body, "Provisioning steps", detail.steps.map(stepText));
+    list(body, "Provisioning steps", steps.map(stepText));
     list(body, "Entitlements", detail.entitlements.map(item => `${labels[item.name]} · ${item.revoked ? "Revoked" : "Active"}`));
     if (detail.credential_actions.length || detail.offboarding.length) {
         list(body, "Lifecycle", [...detail.credential_actions.map(item => `${item.action} · ${states[item.state] || item.state}`),
@@ -310,3 +337,11 @@ get("logout").addEventListener("click", run(async () => {
     location.reload();
 }));
 run(switchOrganization)();
+
+setInterval(async () => {
+    if (!refreshActive || busy || document.hidden || get("confirmation").childElementCount) return;
+    busy = true;
+    try { await openRequest(selected); }
+    catch { refreshActive = false; }
+    finally { busy = false; }
+}, 15000);

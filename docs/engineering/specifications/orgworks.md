@@ -168,7 +168,26 @@ for provider authorization requirements. [MailFlow #144](https://github.com/Rayz
 and [managed mailbox PR #2](https://github.com/RayzorDuff/MailFlow/pull/2)
 track the isolated integration and reviewed deployment. MailFlow PR #2 provides browser administrator operations and reusable server-side operations. Its internal attachment hook runs only after normal admission and MFA. The external machine interface remains a separate dependency.
 
-## Proposed MailFlow machine interface
+## MailFlow machine interface
+
+MailFlow's fork PR #3 implements the v1 administrative machine contract
+used by the optional private broker transport. Its published [API
+reference](https://github.com/RayzorDuff/mailflow/blob/eed0af83bf660966f3a899bcd3cba05acb982fce/docs/admin-machine-provisioning.md)
+is authoritative for authentication, exact operations, response fields
+and idempotency. This is an isolated integration and is not permission
+to provision actual provider accounts.
+
+The broker uses the ledger's operation UUID as the machine idempotency
+key. A scoped MailFlow bearer and private operator binding establish
+delivery authority. Assignment IDs are checked against the request
+mailbox before any rotate or revoke, and the current server reference
+is checked before confirmation. A successful pending assignment is a
+credential delivery receipt and still requires normal MailFlow
+authentication before attachment. Identity and organization checkpoints
+remain independent. The design considerations below record the prior
+proposal and inform future automation review.
+
+### Machine interface design considerations
 
 Use a separate machine identity registry and administrative credential
 audience. Evaluate short-lived opaque tokens backed by server-side hashed

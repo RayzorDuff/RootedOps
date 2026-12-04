@@ -10,7 +10,9 @@ from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Requ
 
 # Exact reviewed compatibility build. Public endpoints establish deployment
 # identity but cannot inspect administrator or machine API permissions.
-INTERACTIVE_REVISIONS = frozenset({"34b1bf92db532cd56eb2a220f3f8bcd7eedbc360",
+MACHINE_REVISIONS = frozenset({"8afaffc37a99958085f1278a541eab5a25f76975",
+                               "eed0af83bf660966f3a899bcd3cba05acb982fce"})
+INTERACTIVE_REVISIONS = MACHINE_REVISIONS | frozenset({"34b1bf92db532cd56eb2a220f3f8bcd7eedbc360",
                                    "06a7d4397578e6a8c98ab5ee00195757e22faf27"})
 
 
@@ -69,7 +71,8 @@ def discover(origin, expected_revision, oidc_slug, *, ca_file=None, opener=None)
             "managed_entitlement": "unsupported_by_reviewed_interface",
             "interactive_managed_mailbox": ("reviewed_browser_admin" if expected_revision in INTERACTIVE_REVISIONS
                                             else "unverified"),
-            "external_machine_api": "unavailable"}
+            "external_machine_api": ("reviewed_v1_requires_scoped_credential" if expected_revision in MACHINE_REVISIONS
+                                     else "unavailable")}
 
 
 def main():

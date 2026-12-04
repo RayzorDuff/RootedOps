@@ -5,6 +5,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 ## [Unreleased]
 
 - Add OrgWorks email and authentication provisioning with organization-scoped approvals, a private Authentik panel, credential delivery controls and encrypted recovery for isolated evaluation. The operator workspace includes service planning, existing-member lookup, request history and entitlement review.
+
 ## [1.7.0] - 2026-12-03
 
 - Replace mixed product/setup/history documentation with the approved product introduction, evaluation tutorial, administrator-led installation, current operations and maintained technical/developer references.

@@ -227,3 +227,48 @@ the read-only command first. A missing receipt for an ambiguous action
 requires provider and destination review. Preserve the same operation
 identifier until it is resolved. Do not issue another application password
 to clear a hold.
+
+### On-demand integrated Test3 evaluation
+
+Run the start command from the Test3 development checkout as its owner.
+
+```sh
+cd /home/rootedops/RootedOps-OrgWorks
+tests/orgworks/operator-evaluation.sh start
+```
+
+The launcher checks the local MailFlow image pair identity and waits for
+a disposable OrgWorks ledger and isolated MailFlow service. The fixture
+uses synthetic recipients, an internal Docker network and private Unix
+sockets. Read the newly generated `/home/rootedops/orgworks-operator-access.txt`
+for exact SSH and macOS Chrome commands, certificate pins, synthetic
+credential paths and cleanup deadlines. The useful window is approximately
+four hours after the pair becomes ready. Use the `status` or `stop`
+argument to inspect or end it. Start again after expiry to get new paths
+and certificates.
+
+Open the seeded Dank Mushrooms request in OrgWorks and verify mailbox
+creation, administrator checkpoint history and the recorded credential
+operation. Open MailFlow as the synthetic `machine` recipient to inspect
+attachment for that request. The workflow uses synthetic providers and
+the actual MailFlow machine API. Its loopback test mailbox host does not
+offer message transport. Inspect MailFlow's managed mailbox and machine
+credential panels with the local synthetic administrator. The fixture
+invalidates its startup machine credential after verification. New
+operator-created requests require an explicitly approved private machine
+binding and credential for provider-side execution.
+
+### MailFlow broker configuration
+
+Configure `mailflow_binding_file` on the private broker to opt into
+MailFlow v1. Use a MailFlow-issued scoped machine credential and a
+verified TLS origin. The protected binding names the exact operation,
+request and mailbox, a permitted recipient for issue or the known
+assignment ID for rotation and revocation, and the approved connection
+configuration. Retain it with the exact protected import until the
+operation is reconciled. On a lost response, resubmit the same approved
+binding and import. The broker preserves the operation UUID as the
+MailFlow idempotency key and confirms current assignment status before
+recording successful credential delivery. Pending means that MailFlow
+still requires completed normal sign-in. Keep the returned assignment
+reference for future lifecycle operations.
