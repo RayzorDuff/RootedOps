@@ -42,3 +42,58 @@ unexpected Host values and overwrite inbound forwarding and identity
 headers. Exclude callback query strings, cookies and authorization headers
 from logging and tracing. Do not publicly expose the upstream Appsmith or
 gateway listeners around the reviewed HTTPS entry points.
+
+## Native Appsmith correction
+
+The provisioning UI in the current evaluation is the gateway panel.
+The checked-in Appsmith export provides the application and page shell.
+The evaluation binder replaces the canvas with one iframe. All provisioning
+forms, queries, history, checkpoints and lifecycle controls run in the
+gateway panel. The previous choice kept the gateway cookie on its own
+origin and preserved verified actor attribution while evaluating Community
+Edition. The panel remains a functional reference. Native provisioning
+through the Appsmith editor and published page remains unaccepted.
+See [#178](https://github.com/RayzorDuff/RootedOps/issues/178) and
+[PR #181](https://github.com/RayzorDuff/RootedOps/pull/181).
+
+MushroomProcess stores native widgets and queries in its Appsmith export.
+SignatureGate-Appsmith stores native pages and separately declared datasources.
+These establish authoring patterns. Their existing datasource definitions do
+not establish an Authentik issuer and subject for every OrgWorks call.
+[#151](https://github.com/RayzorDuff/RootedOps/issues/151) tracks the shared
+identity question.
+
+In Appsmith CE 2.4.2, the authorization-code datasource callback persists
+the token in datasource storage keyed by datasource and environment. Native
+queries therefore cannot use that configuration to forward each viewer's
+identity. Proxy authentication on ingress also does not attach viewer identity
+to the separate server-side datasource request. Appsmith documents a
+server-side session email placeholder. Even where available, that email lacks
+the verified Authentik issuer, subject and session continuity needed here.
+[Appsmith CE source](https://github.com/appsmithorg/appsmith/blob/v2.4.2/app/server/appsmith-server/src/main/java/com/appsmith/server/solutions/ce/AuthenticationServiceCEImpl.java)
+[Appsmith REST datasource documentation](https://docs.appsmith.com/connect-data/reference/rest-api)
+
+The preferred investigation is an identity-aware Appsmith action integration
+that can associate each allowed datasource invocation with a verified viewer
+session. A proxy on its own cannot correlate the two requests. A maintained
+Appsmith hook or extension would need to attest the action and intended
+gateway audience, use an immutable issuer/subject, and support single-use
+proofs, session checks and logout. The gateway must still enforce organization
+and action permissions using PostgreSQL. Verify supported extension hooks in
+the deployed version before committing to this design.
+
+A separate browser-mediated, single-use authorization handoff is another
+candidate. It requires a supported path to bind the handoff to the originating
+Appsmith user and exact action, and tests showing that platform execution
+records and client state cannot expose a redeemable grant. A same-origin
+browser action interface could also work if Appsmith exposes a supported
+cookie-aware browser call from native widget actions. Confirm that hook and
+test CSRF, replay, session isolation and sign-out before enabling it. A paid
+OIDC login feature would still need proof of per-query actor propagation and
+is outside the Community Edition requirement.
+
+The current panel remains available for regression comparison. No native
+mutation control should be enabled until two simultaneous sessions and a
+restricted organization admin can independently demonstrate correct actor
+attribution, scope enforcement, logout and replay rejection on the published
+app and the gateway.

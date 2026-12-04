@@ -244,9 +244,10 @@ tests/orgworks/operator-evaluation.sh start
 The launcher checks the local MailFlow image pair identity and waits for
 a disposable OrgWorks ledger and isolated MailFlow service. The fixture
 uses synthetic recipients, an internal Docker network and private Unix
-sockets. Read the newly generated `/home/rootedops/orgworks-operator-access.txt`
-for exact SSH and macOS Chrome commands, certificate pins, synthetic
-credential paths and cleanup deadlines. The useful window is approximately
+sockets. Use the `access` argument to retrieve current SSH and macOS Chrome commands,
+certificate pins, private credential retrieval commands and cleanup deadlines.
+Use `launcher` to retrieve the Mac shell launcher. Both commands require an
+active evaluation and owner-only forwarding sockets. The useful window is approximately
 four hours after the pair becomes ready. Use the `status` or `stop`
 argument to inspect or end it. Start again after expiry to get new paths
 and certificates.
@@ -269,7 +270,12 @@ MailFlow v1. Use a MailFlow-issued scoped machine credential and a
 verified TLS origin. The protected binding names the exact operation,
 request and mailbox, a permitted recipient for issue or the known
 assignment ID for rotation and revocation, and the approved connection
-configuration. Retain it with the exact protected import until the
+configuration. Set up broker isolation, the trusted MailFlow origin and the
+organization’s credential custody once per environment. Review the recipient
+and operation authorization for each binding. The operator form and request
+approval currently do not generate a private binding or grant MailFlow
+permissions. Do not configure a broad machine grant to bypass this review.
+Retain the binding with the exact protected import until the
 operation is reconciled. On a lost response, resubmit the same approved
 binding and import. The broker preserves the operation UUID as the
 MailFlow idempotency key and confirms current assignment status before

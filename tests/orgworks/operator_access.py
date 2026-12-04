@@ -1,16 +1,19 @@
 import base64
 import hashlib
 import json
-import os
 import stat
 import subprocess
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 org, mf = map(Path, sys.argv[1:3])
 org_end, mf_end = (datetime.fromisoformat(item) for item in sys.argv[3:5])
+operation = sys.argv[5]
+expiration = min(org_end, mf_end)
+if datetime.now(timezone.utc) >= expiration:
+    sys.exit("Evaluation expired. Stop the remaining services and start a fresh evaluation.")
 host = "rootedops@172.234.222.160"
 forwards = [
     (18444, org / "appsmith.sock"), (18443, org / "panel.sock"),
@@ -18,8 +21,12 @@ forwards = [
     (19443, mf / "identity.sock"),
 ]
 for _, socket in forwards:
-    assert stat.S_ISSOCK(socket.stat().st_mode)
-    assert socket.stat().st_mode & 0o077 == 0
+    try:
+        mode = socket.stat().st_mode
+    except FileNotFoundError:
+        sys.exit("Evaluation socket missing. Check status and start a fresh evaluation.")
+    if not stat.S_ISSOCK(mode) or mode & 0o077:
+        sys.exit("Evaluation socket is not owner-only.")
 pins = []
 for cert in (org / "server.crt", org / "certificate.pem", mf / "tls.pem"):
     key = subprocess.check_output(["openssl", "x509", "-in", cert, "-pubkey", "-noout"])
@@ -34,6 +41,10 @@ chrome = f"""open -na 'Google Chrome' --args \\
   --ignore-certificate-errors-spki-list='{",".join(pins)}'"""
 launcher = f'''#!/bin/sh
 set -eu
+if [ "$(date +%s)" -ge {int(expiration.timestamp())} ]; then
+    printf '%s\n' 'Evaluation expired. Retrieve a fresh launcher after starting the evaluation.' >&2
+    exit 1
+fi
 socket_dir=$(mktemp -d /tmp/orgworks-ssh.XXXXXX)
 close_tunnel() {{
     ssh -S "$socket_dir/tunnel" -O exit {host} >/dev/null 2>&1 || true
@@ -58,7 +69,7 @@ ssh {host} 'cd /home/rootedops/RootedOps-OrgWorks && tests/orgworks/operator-eva
 Check status or stop the pair with the same command and the status or stop argument.
 
 Run this one-line launcher on your Mac to open both applications:
-launch=$(mktemp /tmp/orgworks-operator.XXXXXX) && ssh {host} 'cat /home/rootedops/orgworks-operator-launch.sh' > "$launch" && sh "$launch"
+launch=$(mktemp /tmp/orgworks-operator.XXXXXX) && ssh {host} 'cd /home/rootedops/RootedOps-OrgWorks && tests/orgworks/operator-evaluation.sh launcher' > "$launch" && sh "$launch"
 
 Or open the tunnel in one Mac terminal:
 ssh -o ExitOnForwardFailure=yes -N \\
@@ -88,12 +99,4 @@ Scheduled automatic cleanup in Mountain Time:
 Close Chrome and end the local SSH tunnel when done. To stop and clean up the isolated evaluation early:
 ssh {host} 'cd /home/rootedops/RootedOps-OrgWorks && tests/orgworks/operator-evaluation.sh stop'
 '''
-os.umask(0o077)
-for name, content in [("orgworks-operator-access.txt", guide),
-                      ("orgworks-operator-launch.sh", launcher)]:
-    target = Path.home() / name
-    temp = target.with_suffix(".new")
-    temp.write_text(content)
-    temp.chmod(0o600)
-    temp.replace(target)
-print(guide)
+print(launcher if operation == "launcher" else guide, end="")
