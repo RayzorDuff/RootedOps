@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Add a macOS OpenCode handoff for stdin-driven local Ollama inference, with fail-closed provider checks and private execution receipts.
+
 ## [1.7.0] - 2026-12-03
 
 - Replace mixed product/setup/history documentation with the approved product introduction, evaluation tutorial, administrator-led installation, current operations and maintained technical/developer references.

@@ -22,6 +22,49 @@ History-preservation checks require the recorded commits/tags to be fetched; CI 
 
 Review documentation examples against CLI parsers, Compose definitions and installed-version behavior. The supplemental `integrations/commerce/validation/` harness uses an isolated pinned PGlite database; it is not a replacement for native database acceptance. Historical detailed setup/API recipes remain accessible through the engineering index, with their original source identity.
 
+## Local OpenCode handoff on macOS
+
+Run the tools from the repository with Python 3 and OpenCode 2.4.4 on PATH. Use a
+trusted Ollama service on `127.0.0.1:11434` that reports cloud features disabled
+through `/api/status` and already has the selected model. Ollama supports local-only
+operation with `OLLAMA_NO_CLOUD=1` in its server environment. The scripts make no
+changes to the service or installed configuration.
+
+```bash
+./scripts/rootedops_doctor.sh
+printf '%s\n' 'Summarize the following development notes.' 'Add focused unit coverage.' |
+  ./scripts/ollama_handoff.sh -
+./scripts/ollama_handoff.sh RootedOps --workspace "$HOME/GitHub" --prompt 'Suggest a test plan.'
+python3 -m unittest discover -s tests -p 'test_ollama_tooling.py' -v
+```
+
+Use `-` for the current Git checkout or supply one checkout name under
+`--workspace` (default `WORKSPACE` or `~/GitHub`). The prompt comes from stdin
+through EOF unless you pass `--prompt`. The default model is
+`qwen3.5-opencode:16k`; set `--model` or `OPENCODE_MODEL` to select another
+installed local tag. `--context` sets the OpenCode context budget (default 16384).
+Ollama's actual context is set by its service or model configuration.
+
+Supply the material you want reviewed in the prompt. The checkout is recorded
+in the receipt. OpenCode runs from a disposable directory with an isolated
+configuration and a tool-deny policy. Model replies appear on stdout after event
+verification, and the receipt path appears on stderr. Receipts use mode 0600
+under `~/Library/Logs/rootedops` (mode 0700). They contain run metadata and exit
+status. Prompts, model output and raw child diagnostics are excluded.
+
+The macOS sandbox limits outbound TCP connections to loopback, permits execution of the
+selected OpenCode binary, and limits writes to the disposable directory and
+`/dev/null`. OpenCode's standalone server needs a separate loopback port.
+The adapter also requires Ollama's cloud-disabled status and a local model listing
+with a digest. These checks rely on the identity and truthful responses of the
+service bound to that port. OpenCode's tool policy is an application control.
+The process still runs as your user with ordinary file-read access. Use a trusted
+binary and host. The tests exercise tool denial and local sandbox controls.
+Other loopback services remain reachable by the OpenCode process. SSH, GitHub and
+production authorization are outside the adapter's contract.
+A forcibly terminated adapter can leave an empty or incomplete receipt. Use the
+completed receipt and a zero CLI exit status to verify success.
+
 ## Documentation maintenance
 
 Update an existing authoritative guide rather than creating a new issue/date-named instruction file by default. Human-facing pages must work without prior conversations. Keep task procedures, configuration reference, specifications, decisions and acceptance distinct. Use descriptive topic names and link to deeper context only where useful.
