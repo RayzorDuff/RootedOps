@@ -14,9 +14,11 @@ for the platform-wide identity architecture.
 
 The browser-only gateway mode uses the confidential Authentik OAuth client,
 authorization code with PKCE, a verified issuer and dedicated audience, and
-an opaque host-only session cookie. The gateway retains the access token in
-process memory for at most five minutes or until its earlier token expiry.
-It requests no refresh scope. Each authenticated API request checks token
+an opaque host-only session cookie. The gateway retains the access token
+only in process memory. The session expires after five minutes or at the
+earlier token expiry. Expired sessions cannot authorize requests and the
+store prunes expired entries before saving new sessions. The gateway
+requests no refresh scope. Each authenticated API request checks token
 activity with Authentik and resolves current organization permissions.
 Explicit application logout deletes the local session before attempting
 provider token revocation. It leaves the Authentik sign-in session available

@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { randomBytes } = require('node:crypto');
+const { randomBytes, randomUUID } = require('node:crypto');
 const { createReadStream, readFileSync, writeFileSync, existsSync } = require('node:fs');
 const { chromium } = require(process.env.ORGWORKS_PLAYWRIGHT || 'playwright');
 
@@ -167,6 +167,12 @@ async function check() {
             stepOrder.findIndex(text => text.startsWith("Google Essentials invitation")));
         writeFileSync(fixture + '/remove-org-grant', '');
         await awaitStage('org-grant-removed');
+        const createPath = panel + '/v1/organizations/dank/requests';
+        const deniedIntent = {
+            ...intent, email: 'denied-after-removal@dankmushrooms.net',
+            display_name: 'Synthetic Denied Request', idempotency_key: randomUUID(),
+        };
+        assert.equal((await call(restricted, createPath, deniedIntent)).status(), 403);
         assert.equal((await call(restricted, previewPath, intent)).status(), 403);
         assert.equal((await restricted.tab.request.get(panel + '/v1/organizations/dank/workspace')).status(), 403);
         assert.equal((await call(global, psychePath, psycheIntent)).status(), 200);
@@ -177,6 +183,7 @@ async function check() {
         await restricted.embedded.getByRole('button', {name:'End OrgWorks session'}).click();
         await restricted.embedded.getByRole('link', {name:'Sign in with Authentik'}).waitFor();
         await restricted.context.addCookies([replay]);
+        assert.equal((await call(restricted, createPath, deniedIntent)).status(), 401);
         assert.equal((await call(restricted, previewPath, intent)).status(), 401);
         assert.equal((await call(global, psychePath, psycheIntent)).status(), 200);
         assert.equal((await restricted.tab.request.get(panel + '/v1/organizations/psyche/workspace')).status(), 401);

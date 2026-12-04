@@ -194,9 +194,12 @@ browser_pid=$!
 await_browser() {
     attempt=0
     while [ ! -f "$fixture/$1" ]; do
-        kill -0 "$browser_pid" 2>/dev/null || { cat "$fixture/browser.log"; exit 1; }
+        if ! kill -0 "$browser_pid" 2>/dev/null || [ "$attempt" -ge 120 ]; then
+            printf 'Isolated OrgWorks browser did not reach the %s stage\n' "$1" >&2
+            cat "$fixture/browser.log"
+            exit 1
+        fi
         attempt=$((attempt+1))
-        [ "$attempt" -lt 120 ] || { cat "$fixture/browser.log"; exit 1; }
         sleep 1
     done
 }
