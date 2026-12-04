@@ -9,10 +9,10 @@ from flask import Flask, g, jsonify, request
 from psycopg.rows import dict_row
 from werkzeug.exceptions import BadRequest
 
-from browser_session import BrowserSession
+from browser_session import BrowserSession, access_subject
 
 
-def create_app(issuer, audience, jwks_url, dsn, *, tls_context=None, panel=None):
+def create_app(issuer, audience, jwks_url, dsn, *, tls_context=None, panel=None, browser_only=False):
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 16384
     for url in (issuer, jwks_url):
@@ -33,6 +33,8 @@ def create_app(issuer, audience, jwks_url, dsn, *, tls_context=None, panel=None)
         )
 
     browser = BrowserSession(issuer, audience, tls_context=tls_context, **panel) if panel else None
+    if browser_only and (not browser or not browser.check_revocation):
+        raise ValueError("Browser-only transport requires an OAuth session with revocation checks")
     if browser:
         app.register_blueprint(browser.routes(validate_token))
 
@@ -40,10 +42,12 @@ def create_app(issuer, audience, jwks_url, dsn, *, tls_context=None, panel=None)
     def authenticate():
         if request.blueprint == "browser" or request.endpoint == "static":
             return None
+        if browser_only and "Authorization" in request.headers:
+            return jsonify(error="authentication_required"), 401
         if browser and not request.headers.get("Authorization"):
             if request.host_url.rstrip("/") != browser.origin:
                 return jsonify(error="invalid_origin"), 400
-            item = browser.current()
+            item = browser.authorized()
             if not item:
                 return jsonify(error="authentication_required"), 401
             if request.method != "GET" and not browser.csrf(item):
@@ -58,16 +62,10 @@ def create_app(issuer, audience, jwks_url, dsn, *, tls_context=None, panel=None)
             return jsonify(error="invalid_token"), 401
         # Authentik inserts uid, azp and scope when encoding an access token.
         # A signed ID token from the same client does not authorize API access.
-        scope = claims.get("scope")
-        if (
-            claims.get("azp") != audience
-            or not isinstance(claims.get("uid"), str)
-            or not claims["uid"]
-            or not isinstance(scope, str)
-            or "openid" not in scope.split()
-        ):
+        subject = access_subject(claims, audience)
+        if not subject:
             return jsonify(error="invalid_token"), 401
-        return resolve(claims["sub"])
+        return resolve(subject)
 
     def resolve(subject):
         g.db = psycopg.connect(dsn, connect_timeout=5, row_factory=dict_row)
@@ -232,11 +230,13 @@ def create_app(issuer, audience, jwks_url, dsn, *, tls_context=None, panel=None)
 
 def from_environment():
     panel = None
+    browser_only = os.environ.get("ORGWORKS_BROWSER_ONLY") == "1"
     if os.environ.get("ORGWORKS_PANEL_ORIGIN"):
         panel = {
             "origin": os.environ["ORGWORKS_PANEL_ORIGIN"],
             "parent": os.environ["ORGWORKS_APPSMITH_ORIGIN"],
             "secret": os.environ["ORGWORKS_OIDC_CLIENT_SECRET"],
+            "check_revocation": browser_only,
             "return_url": os.environ.get("ORGWORKS_APPSMITH_RETURN_URL"),
         }
     return create_app(
@@ -244,5 +244,5 @@ def from_environment():
         os.environ["ORGWORKS_OIDC_AUDIENCE"],
         os.environ["ORGWORKS_OIDC_JWKS_URL"],
         os.environ["ORGWORKS_GATEWAY_DSN"],
-        panel=panel,
+        panel=panel, browser_only=browser_only,
     )

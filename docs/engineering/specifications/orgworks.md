@@ -226,3 +226,22 @@ managed-mailbox server operations. New authorization scopes and runtime changes 
 manual administrator checkpoint after identity prerequisites and does not
 record an entitlement from that checkpoint. The HTTPS broker simulator
 remains available for isolated testing.
+
+### MailFlow credential issuance checkpoint
+
+The supported MailFlow v1 assignment API accepts existing, explicitly scoped
+machine credentials. Issuance, replacement and recipient grant administration
+belong to the separate interactive MailFlow administrator interface. The
+broker uses its imported grant for assignment creation, status, rotation and
+revocation under the approved organization binding. Keep credential issuance
+at the existing administrator checkpoint and continue other eligible work.
+
+A provider-side enhancement would be needed only to automate this checkpoint.
+Review that capability with MailFlow independently of OrgWorks. It would
+require an administrator-authorized issuance or grant-management interface
+with a separate principal and explicit ceilings for provider, recipient or
+assignment, permitted operations and expiry. Include revocation, auditable
+administrator attribution, safe repeated requests and one-time secret
+delivery to the private broker. Existing assignment credentials retain their
+current scope. Production rollout does not depend on adding this interface
+if interactive issuance remains acceptable.

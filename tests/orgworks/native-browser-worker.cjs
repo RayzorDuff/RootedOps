@@ -165,6 +165,11 @@ async function check() {
         const stepOrder = await restricted.embedded.locator("#provisioning-steps li").allTextContents();
         assert(stepOrder.findIndex(text => text.startsWith("Organizational mailbox")) <
             stepOrder.findIndex(text => text.startsWith("Google Essentials invitation")));
+        writeFileSync(fixture + '/remove-org-grant', '');
+        await awaitStage('org-grant-removed');
+        assert.equal((await call(restricted, previewPath, intent)).status(), 403);
+        assert.equal((await restricted.tab.request.get(panel + '/v1/organizations/dank/workspace')).status(), 403);
+        assert.equal((await call(global, psychePath, psycheIntent)).status(), 200);
         const replay = (await restricted.context.cookies(panel)).find(cookie => cookie.name === '__Host-orgworks-session');
         assert(replay?.httpOnly && replay.secure);
         assert(!(await restricted.context.cookies(origin)).some(cookie =>

@@ -1,4 +1,4 @@
-"""OIDC browser session for the OrgWorks panel embedded by Appsmith CE."""
+"""Confidential OAuth client and server-side OrgWorks browser sessions."""
 
 import hashlib
 import json
@@ -10,7 +10,7 @@ from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 import jwt
-from flask import Blueprint, abort, make_response, redirect, render_template, request
+from flask import Blueprint, abort, current_app, make_response, redirect, render_template, request
 
 COOKIE = "__Host-orgworks-session"
 LIFETIME = 300
@@ -29,8 +29,17 @@ def https_origin(value):
     return value
 
 
+def access_subject(claims, audience):
+    scope = claims.get("scope")
+    uid = claims.get("uid")
+    if (claims.get("azp") == audience and isinstance(uid, str) and uid
+            and isinstance(scope, str) and "openid" in scope.split()):
+        return claims["sub"]
+    return None
+
+
 class BrowserSession:
-    def __init__(self, issuer, audience, secret, origin, parent, tls_context=None, return_url=None, synthetic=False):
+    def __init__(self, issuer, audience, secret, origin, parent, tls_context=None, return_url=None, synthetic=False, check_revocation=False):
         self.issuer = issuer
         self.audience = audience
         self.secret = secret
@@ -38,6 +47,7 @@ class BrowserSession:
         self.parent = https_origin(parent)
         self.return_url = return_url
         self.synthetic = synthetic
+        self.check_revocation = check_revocation
         if return_url and not callable(return_url):
             self.appsmith_target()
         if urlsplit(self.origin).hostname == urlsplit(self.parent).hostname:
@@ -46,6 +56,8 @@ class BrowserSession:
         authority = https_origin(f"{issuer_parts.scheme}://{issuer_parts.netloc}")
         self.authorize = authority + "/application/o/authorize/"
         self.exchange = authority + "/application/o/token/"
+        self.introspection = authority + "/application/o/introspect/"
+        self.revocation = authority + "/application/o/revoke/"
         self.callback = self.origin + "/panel/callback"
         self.opener = build_opener(NoRedirect(), HTTPSHandler(context=tls_context))
         self.entries = {}
@@ -89,6 +101,29 @@ class BrowserSession:
         key = request.cookies.get(COOKIE, "")
         item = self._get(key)
         return item if item and "subject" in item else None
+
+    def token_request(self, url, **fields):
+        return self.opener.open(Request(url, data=urlencode({
+            "client_id": self.audience, "client_secret": self.secret, **fields,
+        }).encode(), headers={"Content-Type": "application/x-www-form-urlencoded"}), timeout=5)
+
+    def authorized(self):
+        item = self.current()
+        if not item or not self.check_revocation:
+            return item
+        try:
+            with self.token_request(self.introspection, token=item["access_token"],
+                                    token_type_hint="access_token") as response:
+                claims = json.loads(response.read(65536))
+        except (OSError, ValueError):
+            abort(503)
+        if not isinstance(claims, dict):
+            abort(503)
+        if claims.get("active") is not True:
+            self._get(request.cookies[COOKIE], remove=True)
+            return None
+        # Recheck after the provider call in case another request logged out.
+        return self.current()
 
     def csrf(self, item):
         supplied = request.headers.get("X-OrgWorks-CSRF", "")
@@ -140,23 +175,21 @@ class BrowserSession:
             code = request.args.get("code")
             if not code:
                 abort(400)
-            exchange = Request(self.exchange, data=urlencode({
-                "grant_type": "authorization_code", "client_id": self.audience,
-                "client_secret": self.secret, "redirect_uri": self.callback, "code": code,
-                "code_verifier": pending["verifier"],
-            }).encode(), headers={"Content-Type": "application/x-www-form-urlencoded"})
             try:
-                with self.opener.open(exchange, timeout=8) as response:
+                with self.token_request(self.exchange, grant_type="authorization_code",
+                                        redirect_uri=self.callback, code=code,
+                                        code_verifier=pending["verifier"]) as response:
                     tokens = json.loads(response.read(65536))
                 identity = validate(tokens["id_token"])
                 access = validate(tokens["access_token"])
                 if (identity.get("nonce") != pending["nonce"] or identity["sub"] != access["sub"]
-                        or access.get("azp") != self.audience or not access.get("uid")):
+                        or not access_subject(access, self.audience)):
                     abort(401)
-            except (OSError, ValueError, KeyError, jwt.PyJWTError):
+            except (OSError, ValueError, KeyError, TypeError, jwt.PyJWTError):
                 abort(401)
             key = self._save(subject=access["sub"], csrf=secrets.token_urlsafe(32),
-                             expiry=min(access["exp"], time.time() + LIFETIME))
+                             expiry=min(access["exp"], time.time() + LIFETIME),
+                             **({"access_token": tokens["access_token"]} if self.check_revocation else {}))
             target = pending["return_target"] or "/panel/"
             return self.cookie(redirect(target), key)
 
@@ -165,7 +198,15 @@ class BrowserSession:
             item = self.current()
             if not item or not self.csrf(item):
                 abort(403)
-            self._get(request.cookies[COOKIE], remove=True)
+            removed = self._get(request.cookies[COOKIE], remove=True)
+            if removed and self.check_revocation:
+                try:
+                    with self.token_request(self.revocation, token=removed["access_token"],
+                                            token_type_hint="access_token"):
+                        pass
+                except OSError:
+                    # Local termination is immediate even when the provider is unavailable.
+                    current_app.logger.warning("OrgWorks OAuth token revocation request failed")
             response = make_response("", 204)
             response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="Lax")
             return response

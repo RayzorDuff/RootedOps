@@ -1,5 +1,44 @@
 # OrgWorks browser identity and recovery boundary
 
+
+## Accepted architecture
+
+OrgWorks targets the official Appsmith Community Edition. Developers and
+platform administrators use native Appsmith authentication through a private
+editor ingress. Operational users enter the published native application
+through Authentik admission. The OrgWorks gateway separately resolves the
+individual actor and checks organization permissions in PostgreSQL. Editor
+SSO is outside initial acceptance. The standalone reference panel remains
+available during native implementation. See [#139](https://github.com/RayzorDuff/RootedOps/issues/139)
+for the platform-wide identity architecture.
+
+The browser-only gateway mode uses the confidential Authentik OAuth client,
+authorization code with PKCE, a verified issuer and dedicated audience, and
+an opaque host-only session cookie. The gateway retains the access token in
+process memory for at most five minutes or until its earlier token expiry.
+It requests no refresh scope. Each authenticated API request checks token
+activity with Authentik and resolves current organization permissions.
+Explicit application logout deletes the local session before attempting
+provider token revocation. It leaves the Authentik sign-in session available
+for a fresh application login. Provider outages fail API authorization
+closed. A request already authorized when logout or revocation occurs can
+finish. Removing a ledger grant denies later operations through that grant.
+Confirm separate Authentik application-policy removal and IdP session
+termination behavior against a deployed viewer before acceptance.
+
+The approved viewer experiment established published boot and native query
+execution. The checked-in browser-only mode prevents that experiment's
+bearer transport from authorizing against the gateway. Appsmith JSObject fetch
+omits cookies, and normal server-side REST actions do not see the browser
+cookie. An individually authenticated native action handoff remains open.
+Keep access tokens, session cookies and provider secrets out of widget inputs,
+Appsmith storage, query bindings, action requests and execution records.
+Validate both successful and failed action traces when the native handoff
+is available. The isolated fixture currently exercises the reference panel
+using browser-only mode.
+
+## Reference layout
+
 The reference layout embeds the gateway's URL panel using the fixed-layout
 Appsmith CE 2.4.2 Iframe widget. Appsmith hosts the private page. The panel
 owns the provisioning controls and calls its own HTTPS API. Run the panel on
@@ -21,7 +60,7 @@ or the browser blocks embedded cookies.
 The browser navigates to Authentik in a top-level tab. The gateway performs
 the authorization-code exchange with PKCE, validates one-time state and the
 ID-token nonce, checks the issuer, dedicated audience and JWKS signature,
-and binds the access token to the same subject. It discards both tokens
+and binds the access token to the same subject. In the original reference configuration it discards both tokens
 before returning a random, host-only, HttpOnly, Secure cookie. No token or
 proxy identity header is sent into Appsmith or its datasource state. Cookie
 requests use the panel's exact HTTPS origin and a per-session CSRF token for

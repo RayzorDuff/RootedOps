@@ -192,7 +192,8 @@ def serve_panel():
     app = create_app(issuer, client["client_id"], issuer + "jwks/", dsn, tls_context=context,
                      panel={"secret": client["client_secret"], "origin": "https://panel.orgworks.test:18443",
                             "parent": "https://appsmith.orgworks.test:18444",
-                            "return_url": appsmith_target, "synthetic": True})
+                            "return_url": appsmith_target, "synthetic": True, "check_revocation": True},
+                     browser_only=True)
     server = make_server("127.0.0.1", 18443, app, ssl_context=(
         str(fixture / "server.crt"), str(fixture / "server.key")
     ), threaded=True, request_handler=QuietRequests)

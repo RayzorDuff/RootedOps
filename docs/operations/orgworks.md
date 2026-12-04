@@ -241,6 +241,11 @@ cd /home/rootedops/RootedOps-OrgWorks
 tests/orgworks/operator-evaluation.sh start
 ```
 
+The launcher opens the OrgWorks reference panel and MailFlow. Native
+published OrgWorks is pending acceptance. Use the private Appsmith login
+to access the reference page in the fixture, then use the appropriate
+synthetic Authentik identity in the panel.
+
 The launcher checks the local MailFlow image pair identity and waits for
 a disposable OrgWorks ledger and isolated MailFlow service. The fixture
 uses synthetic recipients, an internal Docker network and private Unix
@@ -260,8 +265,7 @@ the actual MailFlow machine API. Its loopback test mailbox host does not
 offer message transport. Inspect MailFlow's managed mailbox and machine
 credential panels with the local synthetic administrator. The fixture
 invalidates its startup machine credential after verification. New dispatches need a scoped machine credential and an approved recipient
-association. The evaluation disables its startup machine credential after
-verification. Use the seeded request for inspection.
+association. Use the seeded request for inspection.
 
 ### MailFlow broker configuration
 

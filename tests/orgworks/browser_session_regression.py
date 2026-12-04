@@ -6,7 +6,9 @@ from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 
 from flask import Flask
+from werkzeug.exceptions import ServiceUnavailable
 from browser_session import BrowserSession, COOKIE
+from orgworks_gateway import create_app
 
 
 ORIGIN = "https://panel.orgworks.test"
@@ -27,7 +29,7 @@ class BrowserSessionTests(unittest.TestCase):
         if token == "fixture-id":
             return dict(claims, nonce=self.nonce)
         assert token == "fixture-access"
-        return dict(claims, azp="orgworks", uid="fixture")
+        return dict(claims, azp="orgworks", uid="fixture", scope="openid")
 
     def login(self, query_string="", target="/panel/"):
         redirect = self.client.get("/panel/login" + query_string, base_url=ORIGIN)
@@ -63,6 +65,49 @@ class BrowserSessionTests(unittest.TestCase):
         self.assertEqual(response.status_code, 204)
         self.client.set_cookie(COOKIE, cookie.value, domain="panel.orgworks.test")
         self.assertIn(b"Sign in with Authentik", self.client.get("/panel/", base_url=ORIGIN).data)
+
+    def test_provider_revocation_and_outage(self):
+        self.browser.check_revocation = True
+        self.login()
+        cookie = self.client.get_cookie(COOKIE, domain="panel.orgworks.test")
+        with self.app.test_request_context("/", base_url=ORIGIN, headers={"Cookie": f"{COOKIE}={cookie.value}"}):
+            with patch.object(self.browser, "token_request", return_value=io.BytesIO(b'{"active":true}')) as check:
+                self.assertEqual(self.browser.authorized()["subject"], "synthetic-subject")
+                check.assert_called_once_with(self.browser.introspection, token="fixture-access",
+                                              token_type_hint="access_token")
+            with patch.object(self.browser, "token_request", side_effect=OSError):
+                with self.assertRaises(ServiceUnavailable):
+                    self.browser.authorized()
+            self.assertIsNotNone(self.browser.current())
+            with patch.object(self.browser, "token_request", return_value=io.BytesIO(b'{"active":false}')):
+                self.assertIsNone(self.browser.authorized())
+            self.assertIsNone(self.browser.current())
+
+    def test_logout_revokes_provider_token_and_keeps_termination_on_failure(self):
+        self.browser.check_revocation = True
+        self.login()
+        cookie = self.client.get_cookie(COOKIE, domain="panel.orgworks.test")
+        session = self.browser._get(cookie.value)
+        with self.assertLogs(self.app.logger, level="WARNING") as logs:
+            with patch.object(self.browser, "token_request", side_effect=OSError("sensitive detail")) as revoke:
+                response = self.client.post("/panel/logout", base_url=ORIGIN,
+                    headers={"Origin": ORIGIN, "X-OrgWorks-CSRF": session["csrf"]})
+                self.assertEqual(response.status_code, 204)
+                revoke.assert_called_once_with(self.browser.revocation, token="fixture-access",
+                                               token_type_hint="access_token")
+            self.assertNotIn("sensitive detail", str(logs.output))
+        self.assertIsNone(self.browser._get(cookie.value))
+
+    def test_browser_only_never_falls_back_to_bearer(self):
+        issuer = "https://auth.orgworks.test/application/o/orgworks/"
+        with self.assertRaises(ValueError):
+            create_app(issuer, "orgworks", issuer + "jwks/", "", browser_only=True)
+        app = create_app(issuer, "orgworks", issuer + "jwks/", "", browser_only=True,
+            panel={"secret": "fixture", "origin": ORIGIN, "parent": PARENT, "check_revocation": True})
+        with app.test_client() as client:
+            response = client.get("/v1/organizations/dank/workspace", base_url=ORIGIN,
+                                  headers={"Authorization": "Bearer fixture"})
+            self.assertEqual(response.status_code, 401)
 
     def test_return_uses_only_the_configured_appsmith_application(self):
         target = PARENT + "/app/orgworks/workspace"

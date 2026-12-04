@@ -223,6 +223,10 @@ while [ "$(sql -d orgworks -Atc "
     tick
 done
 touch "$fixture/completed"
+await_browser remove-org-grant
+sql -d orgworks -c "DELETE FROM orgworks.administrator
+    WHERE organization='dank' AND actor='10000000-0000-4000-8000-000000000002'"
+touch "$fixture/org-grant-removed"
 wait "$browser_pid" || { cat "$fixture/browser.log"; exit 1; }
 cat "$fixture/browser.log"
 test "$(sql -d orgworks -Atc 'SELECT count(*) FROM orgworks_synthetic.mailbox')" = 2
@@ -230,6 +234,8 @@ test "$(sql -d orgworks -Atc "SELECT count(*) FROM orgworks.request WHERE create
 test "$(sql -d orgworks -Atc "SELECT count(*) FROM orgworks.audit WHERE step='collaboration' AND state='completed' AND actor='10000000-0000-4000-8000-000000000002'")" = 1
 
 if [ "$evaluation" -gt 0 ]; then
+    sql -d orgworks -c "INSERT INTO orgworks.administrator (organization, actor)
+        VALUES ('dank', '10000000-0000-4000-8000-000000000002')"
     native "$python_bin" tests/orgworks/evaluation_relay.py "$fixture" >"$fixture/relay.log" 2>&1 &
     runner=$!
     attempt=0

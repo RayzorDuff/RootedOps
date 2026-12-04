@@ -78,17 +78,18 @@ ssh -o ExitOnForwardFailure=yes -N \\
 Launch Chrome in another Mac terminal:
 {chrome}
 
-OrgWorks: {org_url}
+Native published OrgWorks: pending acceptance and unavailable in this evaluation.
+Private Appsmith reference page: {org_url}
+Standalone OrgWorks reference panel: https://panel.orgworks.test:18443/panel/
 MailFlow: {mf_url}
-Standalone OrgWorks panel: https://panel.orgworks.test:18443/panel/
 
 Read the synthetic credentials privately in your terminal:
 ssh {host} 'cat {org}/operator-access.json'
 ssh {host} 'cat {mf}/mailflow-access.json'
 
-OrgWorks: Sign in to Appsmith and use Sign in with Authentik inside its panel with the global synthetic login. Authentik returns to Appsmith. Appsmith and Authentik use separate sessions. If the panel session expires, reload and sign in again. If embedding blocks it, open the standalone panel link. Select either organization and try a fresh synthetic address in its domain. Select a preset or individual services and run Dry run. Submit, approve and refresh the request. Reopen it from Request inventory to inspect entitlements and history. Existing person looks up active members in the selected organization. Where available, inspect the pending lifecycle controls without entering any credential. User activation waits for user-side evidence.
+OrgWorks reference panel: Sign in to Appsmith and use Sign in with Authentik inside its panel with the global synthetic login. Authentik returns to Appsmith. Appsmith and Authentik use separate sessions. If the panel session expires, reload and sign in again. If embedding blocks it, open the standalone panel link. Select either organization and try a fresh synthetic address in its domain. Select a preset or individual services and run Dry run. Submit, approve and refresh the request. Reopen it from Request inventory to inspect entitlements and history. Existing person looks up active members in the selected organization. Where available, inspect the pending lifecycle controls without entering any credential. User activation waits for user-side evidence.
 
-The startup acceptance creates a synthetic Dank Mushrooms request through Appsmith, processes it with the worker, and hands its planned credential to the private broker. The broker creates a pending MailFlow assignment for a dedicated exact Authentik identity, then the fixture signs in as that identity and verifies attachment. The machine credential is disabled after startup checks. New sandbox requests can be planned and approved in OrgWorks, but their provider-side broker dispatch still needs an approved private binding and scoped credential.
+The startup acceptance creates a synthetic Dank Mushrooms request through the reference panel, processes it with the worker, and hands its planned credential to the private broker. The broker creates a pending MailFlow assignment for a dedicated exact Authentik identity, then the fixture signs in as that identity and verifies attachment. The machine credential is disabled after startup checks. New sandbox requests can be planned and approved in OrgWorks, but their provider-side broker dispatch still needs an approved private binding and scoped credential.
 
 MailFlow: Select Authentik and use the machine synthetic login to inspect the startup assignment. Use the existing or new synthetic credentials to inspect the unrelated accounts. Sign out to switch accounts. Use local_admin for native managed mailbox and machine credential administration. Keep external providers and Google consent outside this isolated evaluation.
 
