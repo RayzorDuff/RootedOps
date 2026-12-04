@@ -226,10 +226,25 @@ form.addEventListener("submit", run(async () => {
     feedback.textContent = "Dry run complete";
 }));
 
+function confirmAction(message, action) {
+    const box = get("confirmation");
+    box.replaceChildren();
+    append(box, "p", message);
+    const accept = append(box, "button", "Confirm");
+    const cancel = append(box, "button", "Cancel");
+    accept.addEventListener("click", run(async () => {
+        box.replaceChildren();
+        await action();
+    }));
+    cancel.addEventListener("click", () => box.replaceChildren());
+    accept.focus();
+}
+
 async function openRequest(path) {
     const detail = await api(path);
     selected = path;
     get("detail").hidden = false;
+    get("confirmation").replaceChildren();
     get("detail-title").textContent = [detail.display_name, detail.email].join(" · ");
     const body = get("detail-results");
     body.replaceChildren();
@@ -254,11 +269,12 @@ async function openRequest(path) {
     for (const operation of detail.credential_operations) {
         const button = append(actions, "button", `Plan credential ${operation === "issue" ? "issuance" : operation === "rotate" ? "rotation" : "revocation"}`);
         button.type = "button";
-        button.addEventListener("click", run(async () => {
-            if (!confirm("Record a credential action for administrator reconciliation?")) return;
-            await api(path + "/credential-actions", "POST", {operation, idempotency_key: crypto.randomUUID()});
-            await openRequest(path);
-        }));
+        button.addEventListener("click", () => {
+            confirmAction("Record this credential action for administrator reconciliation?", async () => {
+                await api(path + "/credential-actions", "POST", {operation, idempotency_key: crypto.randomUUID()});
+                await openRequest(path);
+            });
+        });
     }
 }
 
@@ -285,12 +301,14 @@ get("acknowledge").addEventListener("click", run(async () => {
     await api(selected + "/steps/collaboration/acknowledge", "POST");
     await openRequest(selected);
 }));
-get("offboard").addEventListener("click", run(async () => {
-    if (!confirm("Revoke this person’s access for the selected organization? Provider actions may remain pending.")) return;
-    await api(selected + "/offboard", "POST");
-    await loadRequests();
-    await openRequest(selected);
-}));
+get("offboard").addEventListener("click", () => {
+    const path = selected;
+    confirmAction("Revoke this person’s access for the selected organization? Provider actions may remain pending.", async () => {
+        await api(path + "/offboard", "POST");
+        await loadRequests();
+        await openRequest(path);
+    });
+});
 get("logout").addEventListener("click", run(async () => {
     await api("/panel/logout", "POST");
     location.reload();

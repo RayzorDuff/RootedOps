@@ -148,11 +148,11 @@ async function check() {
         }
         await restricted.tab.setViewportSize({width: 390, height: 844});
         assert.equal(await restricted.embedded.locator('body').evaluate(body => body.scrollWidth <= body.clientWidth), true);
-        restricted.tab.once('dialog', dialog => dialog.accept());
         await restricted.embedded.getByRole('button', {name:'Plan credential issuance'}).click();
+        await restricted.embedded.getByRole('button', {name:'Confirm', exact:true}).click();
         await restricted.embedded.getByText('issue · Administrator action required').waitFor();
-        global.tab.once('dialog', dialog => dialog.accept());
         await global.embedded.getByRole('button', {name:'Revoke organization access'}).click();
+        await global.embedded.getByRole('button', {name:'Confirm', exact:true}).click();
         await global.embedded.getByText('Organizational mailbox · Revoked', {exact:true}).waitFor();
         const replay = (await restricted.context.cookies(panel)).find(cookie => cookie.name === '__Host-orgworks-session');
         assert(replay?.httpOnly && replay.secure);
