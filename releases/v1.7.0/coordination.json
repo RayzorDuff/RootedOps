@@ -37,7 +37,7 @@
       "previous_tag": "v1.3.0",
       "previous_commit": "f4bddc5c5407aeffabe65642563d4dbb70e7bf96",
       "candidate_branch": "release/2026.12.1",
-      "candidate_commit": "2c6f9d7e5dae06a05ecb13a35deb589db4e50482"
+      "candidate_commit": "45767d901d0331203560309e9a4a8196ab3f2415"
     },
     "SignatureGate-Appsmith": {
       "repository": "RayzorDuff/SignatureGate-Appsmith",
@@ -47,7 +47,7 @@
       "previous_tag": "v1.3.0",
       "previous_commit": "cf27467b10e0b6dcf25dbba8f788b8007cc00000",
       "candidate_branch": "release/2026.12.1",
-      "candidate_commit": "05036902e7ea8b92ec9f458c29e00a7f715a11f7"
+      "candidate_commit": "373225147ef46b49e04241e491ee18a9fe335a62"
     }
   },
   "compatibility": {
