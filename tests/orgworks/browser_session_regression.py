@@ -29,8 +29,8 @@ class BrowserSessionTests(unittest.TestCase):
         assert token == "fixture-access"
         return dict(claims, azp="orgworks", uid="fixture")
 
-    def login(self):
-        redirect = self.client.get("/panel/login", base_url=ORIGIN)
+    def login(self, query_string="", target="/panel/"):
+        redirect = self.client.get("/panel/login" + query_string, base_url=ORIGIN)
         query = parse_qs(urlsplit(redirect.location).query)
         self.nonce = query["nonce"][0]
         state = query["state"][0]
@@ -38,6 +38,7 @@ class BrowserSessionTests(unittest.TestCase):
         with patch.object(self.browser.opener, "open", return_value=io.BytesIO(tokens)):
             callback = self.client.get(f"/panel/callback?code=fixture-code&state={state}", base_url=ORIGIN)
         self.assertEqual(callback.status_code, 302)
+        self.assertEqual(callback.location, target)
         self.assertNotIn("fixture-access", str(callback.headers))
         return state
 
@@ -62,6 +63,15 @@ class BrowserSessionTests(unittest.TestCase):
         self.assertEqual(response.status_code, 204)
         self.client.set_cookie(COOKIE, cookie.value, domain="panel.orgworks.test")
         self.assertIn(b"Sign in with Authentik", self.client.get("/panel/", base_url=ORIGIN).data)
+
+    def test_return_uses_only_the_configured_appsmith_application(self):
+        target = PARENT + "/app/orgworks/workspace"
+        self.browser.return_url = target
+        self.login("?return=app&next=https://untrusted.invalid/", target)
+        for invalid in ("https://untrusted.invalid/app/orgworks", PARENT + "/unrelated"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                BrowserSession("https://auth.orgworks.test", "orgworks", "fixture",
+                               ORIGIN, PARENT, return_url=invalid)
 
     def test_same_host_different_port_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "dedicated panel hostname"):

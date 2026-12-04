@@ -1,103 +1,292 @@
 "use strict";
 
-const form = document.querySelector("form");
+const get = id => document.getElementById(id);
+const form = get("provision");
 const csrf = document.querySelector('meta[name="csrf"]').content;
-const feedback = document.querySelector("#feedback");
-const result = document.querySelector("#result");
-const submit = document.querySelector("#submit");
-const approve = document.querySelector("#approve");
-const refresh = document.querySelector("#refresh");
-const acknowledge = document.querySelector("#acknowledge");
-let preview;
-let submitted;
+const feedback = get("feedback");
+const organization = get("organization");
+const profile = form.elements.profile;
+const member = get("member");
+const nameField = form.elements.display_name;
+const labels = {
+    mailbox: "Organizational mailbox", mailbox_access: "Initial webmail access",
+    collaboration: "Google Essentials invitation", activation: "Google account activation",
+    identity: "Authentik identity", mailflow: "MailFlow mailbox authorization",
+    contacts: "Google Contacts consent", credential_scope: "Scoped mailbox credential",
+};
+const states = {
+    planned: "Planned", pending: "Queued", running: "Running", blocked: "Waiting for prerequisites",
+    completed: "Completed", skipped: "Skipped", awaiting_admin: "Administrator action required",
+    awaiting_user: "User action required", retryable: "Failed · retry queued",
+    intervention: "Failed · review required", revoked: "Revoked", pending_provider: "Provider action pending",
+    ambiguous: "Uncertain outcome · reconcile before retrying", confirmed: "Confirmed",
+};
+const providerNames = {
+    purelymail: "PurelyMail", google_workspace: "Google Workspace", google_essentials: "Google Essentials",
+    authentik: "Authentik", google_contacts: "Google Contacts", mailflow_managed: "Managed MailFlow",
+    mailflow_gmail: "MailFlow Gmail",
+};
+const instructions = {
+    mailbox_access: "The account holder verifies initial webmail access using the approved private handoff.",
+    collaboration: "Record the administrator’s invitation after verifying the intended organizational address.",
+    activation: "The account holder signs in to Google to finish activation.",
+    identity: "The account holder signs in through the approved Authentik source.",
+    contacts: "The account holder authorizes Google Contacts separately.",
+    mailflow: "The account holder authorizes Gmail in MailFlow when available.",
+    credential_scope: "Review the provider’s credential capabilities. Scoped issuance is unavailable.",
+};
+let base, services = [], preview, selected, pageBefore, busy = false;
 
 async function api(path, method = "GET", body) {
     const response = await fetch(path, {
-        method,
-        headers: { "Content-Type": "application/json", "X-OrgWorks-CSRF": csrf },
-        body: body === undefined ? undefined : JSON.stringify(body),
-        redirect: "error",
+        method, headers: {"Content-Type": "application/json", "X-OrgWorks-CSRF": csrf},
+        body: body === undefined ? undefined : JSON.stringify(body), redirect: "error",
     });
     if (!response.ok) {
-        const error = await response.json();
-        throw new Error(error.error || "request_failed");
+        const messages = {
+            400: "Check the request fields.",
+            401: "Your OrgWorks session expired. Reload the page to sign in again.",
+            403: "You do not have access to this organization or action.",
+            404: "This request is unavailable.",
+            409: "The request conflicts with its current state. Refresh and check prerequisites.",
+        };
+        throw new Error(messages[response.status] || "OrgWorks is temporarily unavailable.");
     }
     return response.status === 204 ? null : response.json();
 }
 
 function run(callback) {
     return async event => {
-        event.preventDefault();
+        event?.preventDefault();
+        if (busy) return;
+        busy = true;
+        organization.disabled = true;
         feedback.textContent = "";
-        try {
-            await callback();
-        } catch (error) {
-            feedback.textContent = error.message;
+        try { await callback(); }
+        catch (error) { feedback.textContent = error.message; }
+        finally {
+            busy = false;
+            organization.disabled = false;
         }
     };
 }
 
-function show(steps) {
-    result.textContent = steps.map(step =>
-        [step.name, step.provider, step.state || step.checkpoint || "planned"].join(" · ")
-    ).join("\n");
+function append(parent, tag, text) {
+    const element = document.createElement(tag);
+    element.textContent = text;
+    parent.append(element);
+    return element;
 }
 
-function clearSelection() {
+function list(parent, title, entries) {
+    append(parent, "h4", title);
+    const ul = append(parent, "ul", "");
+    for (const entry of entries.length ? entries : ["None recorded"]) append(ul, "li", entry);
+}
+
+function stepText(step) {
+    const state = step.state || "planned";
+    const waiting = step.state || step.checkpoint;
+    const notes = [labels[step.name] || step.name, providerNames[step.provider] || step.provider, states[state] || state];
+    if (step.prerequisites?.length) notes.push("Requires " + step.prerequisites.map(key => labels[key] || key).join(", "));
+    if (waiting?.startsWith("awaiting_") && instructions[step.name]) notes.push(instructions[step.name]);
+    return notes.join(" · ");
+}
+
+function resetPreview() {
     preview = undefined;
-    submitted = undefined;
-    submit.disabled = true;
-    approve.disabled = true;
-    refresh.disabled = true;
-    acknowledge.disabled = true;
+    get("submit").disabled = true;
+    get("preview").replaceChildren();
 }
 
-form.addEventListener("input", clearSelection);
+function available(service) {
+    return service.provider !== "mailflow_managed";
+}
+
+function defaults() {
+    const preset = profile.value === "onboarding" ?
+        ["mailbox", "mailbox_access", "collaboration", "activation"] : ["mailbox"];
+    for (const option of get("service-options").querySelectorAll("input")) {
+        option.checked = preset.includes(option.value);
+    }
+}
+
+function renderServices() {
+    const options = get("service-options");
+    options.replaceChildren();
+    for (const service of services) {
+        const label = append(options, "label", "");
+        const input = append(label, "input", "");
+        input.type = "checkbox";
+        input.name = "service";
+        input.value = service.name;
+        input.disabled = !available(service);
+        append(label, "span", labels[service.name] + (input.disabled ? " · Unavailable" : ""));
+        input.addEventListener("change", () => {
+            profile.value = "custom";
+            if (!input.checked) return;
+            const require = key => {
+                const prerequisite = options.querySelector(`[value="${CSS.escape(key)}"]`);
+                prerequisite.checked = true;
+                services.find(item => item.name === key).prerequisites.forEach(require);
+            };
+            service.prerequisites.forEach(require);
+        });
+    }
+    defaults();
+}
+
+async function loadRequests(older = false) {
+    const page = await api(base + "/workspace" + (older ? "?before=" + encodeURIComponent(pageBefore) : ""));
+    services = page.services;
+    if (!older) get("requests").replaceChildren();
+    if (!older && !page.requests.length) append(get("requests"), "p", "No requests in this organization.");
+    for (const row of page.requests) {
+        const summary = row.approved_at ? row.states.map(state => states[state] || state).join(", ") : "Awaiting approval";
+        const item = append(get("requests"), "button", `${row.display_name} · ${row.email} · ${summary}`);
+        item.type = "button";
+        item.addEventListener("click", run(async () => {
+            await openRequest(base + "/requests/" + row.id);
+            get("detail-title").focus();
+        }));
+    }
+    pageBefore = page.requests.at(-1)?.sequence;
+    get("older").hidden = page.requests.length < 25;
+}
+
+async function switchOrganization() {
+    base = "/v1/organizations/" + organization.value;
+    selected = undefined;
+    services = [];
+    get("requests").replaceChildren();
+    get("older").hidden = true;
+    get("detail").hidden = true;
+    get("detail-results").replaceChildren();
+    member.replaceChildren();
+    get("member-query").value = "";
+    resetPreview();
+    renderServices();
+    get("dry-run").disabled = true;
+    await loadRequests();
+    renderServices();
+    get("dry-run").disabled = false;
+}
+
+function personMode() {
+    const existing = get("person-mode").value === "existing";
+    get("lookup").hidden = !existing;
+    nameField.readOnly = existing;
+    nameField.value = "";
+    resetPreview();
+}
+
+organization.addEventListener("change", run(switchOrganization));
+get("older").addEventListener("click", run(() => loadRequests(true)));
+get("person-mode").addEventListener("change", personMode);
+profile.addEventListener("change", () => { if (profile.value !== "custom") defaults(); });
+form.addEventListener("input", resetPreview);
+member.addEventListener("change", () => { nameField.value = member.selectedOptions[0]?.dataset.name || ""; });
+get("find").addEventListener("click", run(async () => {
+    member.replaceChildren();
+    nameField.value = "";
+    resetPreview();
+    const {people} = await api(base + "/people/search", "POST", {query: get("member-query").value});
+    append(member, "option", "Choose an active organization member").value = "";
+    for (const person of people) {
+        const option = append(member, "option", `${person.display_name} · ${person.mailboxes.join(", ") || "No recorded mailbox"} · ${person.linked ? "Linked identity" : "No linked identity"}`);
+        option.value = person.id;
+        option.dataset.name = person.display_name;
+    }
+    feedback.textContent = people.length ? "Select the person explicitly before previewing." : "No active members matched.";
+}));
+
 form.addEventListener("submit", run(async () => {
-    clearSelection();
+    resetPreview();
     const fields = new FormData(form);
-    const org = fields.get("organization");
+    const existing = get("person-mode").value === "existing";
+    if (existing && !member.value) throw new Error("Select the existing person to associate.");
     const email = fields.get("email");
-    const services = fields.get("profile") === "mailbox" ? ["mailbox"] :
-        org === "dank" ? ["mailbox", "mailbox_access", "collaboration", "activation"] : ["mailbox", "activation"];
-    const base = "/v1/organizations/" + encodeURIComponent(org);
-    const plan = await api(base + "/preview", "POST", { email, services });
-    show(plan.steps);
-    preview = { base, email, services, display_name: fields.get("display_name"), idempotency_key: crypto.randomUUID() };
-    submit.disabled = false;
+    const requested = fields.getAll("service");
+    const plan = await api(base + "/preview", "POST", {email, services: requested});
+    const previewPanel = get("preview");
+    append(previewPanel, "p", [nameField.value, email,
+        existing ? "Associate with the selected member" : "Create a new person record"].join(" · "));
+    list(previewPanel, "Planned services", plan.steps.map(stepText));
+    list(previewPanel, "Skipped services", services.filter(item => !requested.includes(item.name))
+        .map(item => labels[item.name] + (available(item) ? "" : " · unavailable")));
+    preview = {email, services: requested, display_name: nameField.value, idempotency_key: crypto.randomUUID()};
+    if (existing) preview.existing_person = member.value;
+    get("submit").disabled = false;
     feedback.textContent = "Dry run complete";
 }));
 
-submit.addEventListener("click", run(async () => {
-    const { base, ...intent } = preview;
-    const created = await api(base + "/requests", "POST", intent);
-    submitted = base + "/requests/" + created.id;
-    submit.disabled = true;
-    approve.disabled = false;
-    refresh.disabled = false;
-    feedback.textContent = "Request submitted";
-}));
-
-async function refreshStatus() {
-    const detail = await api(submitted);
-    show(detail.steps);
-    acknowledge.disabled = !detail.steps.some(step => step.name === "collaboration" && step.state === "awaiting_admin");
+async function openRequest(path) {
+    const detail = await api(path);
+    selected = path;
+    get("detail").hidden = false;
+    get("detail-title").textContent = [detail.display_name, detail.email].join(" · ");
+    const body = get("detail-results");
+    body.replaceChildren();
+    append(body, "p", detail.approved ? "Approved" : "Awaiting approval");
+    append(body, "p", detail.association ? "Associated with an existing member" : "New person request");
+    list(body, "Provisioning steps", detail.steps.map(stepText));
+    list(body, "Entitlements", detail.entitlements.map(item => `${labels[item.name]} · ${item.revoked ? "Revoked" : "Active"}`));
+    if (detail.credential_actions.length || detail.offboarding.length) {
+        list(body, "Lifecycle", [...detail.credential_actions.map(item => `${item.action} · ${states[item.state] || item.state}`),
+            ...detail.offboarding.map(item => `${labels[item.step]} · ${states[item.state] || item.state}`)]);
+    }
+    list(body, "Recent history", detail.history.map(item => [
+        new Date(item.recorded_at).toLocaleString(), labels[item.step] || "Request",
+        states[item.state] || item.state, item.actor || "Worker",
+    ].join(" · ")));
+    get("approve").disabled = detail.approved;
+    get("refresh").disabled = false;
+    get("acknowledge").hidden = !detail.steps.some(step => step.name === "collaboration" && step.state === "awaiting_admin");
+    get("offboard").hidden = !detail.can_offboard;
+    const actions = get("credential-actions");
+    actions.replaceChildren();
+    for (const operation of detail.credential_operations) {
+        const button = append(actions, "button", `Plan credential ${operation === "issue" ? "issuance" : operation === "rotate" ? "rotation" : "revocation"}`);
+        button.type = "button";
+        button.addEventListener("click", run(async () => {
+            if (!confirm("Record a credential action for administrator reconciliation?")) return;
+            await api(path + "/credential-actions", "POST", {operation, idempotency_key: crypto.randomUUID()});
+            await openRequest(path);
+        }));
+    }
 }
 
-approve.addEventListener("click", run(async () => {
-    await api(submitted + "/approve", "POST");
-    approve.disabled = true;
+get("submit").addEventListener("click", run(async () => {
+    if (!preview) return;
+    const created = await api(base + "/requests", "POST", preview);
+    resetPreview();
+    await loadRequests();
+    await openRequest(base + "/requests/" + created.id);
+    get("detail-title").focus();
+    feedback.textContent = "Request submitted";
+}));
+get("approve").addEventListener("click", run(async () => {
+    await api(selected + "/approve", "POST");
+    await loadRequests();
+    await openRequest(selected);
     feedback.textContent = "Request approved";
-    await refreshStatus();
 }));
-
-refresh.addEventListener("click", run(refreshStatus));
-acknowledge.addEventListener("click", run(async () => {
-    await api(submitted + "/steps/collaboration/acknowledge", "POST");
-    await refreshStatus();
+get("refresh").addEventListener("click", run(async () => {
+    await loadRequests();
+    await openRequest(selected);
 }));
-
-document.querySelector("#logout").addEventListener("click", run(async () => {
+get("acknowledge").addEventListener("click", run(async () => {
+    await api(selected + "/steps/collaboration/acknowledge", "POST");
+    await openRequest(selected);
+}));
+get("offboard").addEventListener("click", run(async () => {
+    if (!confirm("Revoke this person’s access for the selected organization? Provider actions may remain pending.")) return;
+    await api(selected + "/offboard", "POST");
+    await loadRequests();
+    await openRequest(selected);
+}));
+get("logout").addEventListener("click", run(async () => {
     await api("/panel/logout", "POST");
     location.reload();
 }));
+run(switchOrganization)();

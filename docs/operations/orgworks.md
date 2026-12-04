@@ -53,7 +53,7 @@ one hour. A stop marker releases the resources earlier.
 ```sh
 python3 -m venv /tmp/orgworks-178-venv
 /tmp/orgworks-178-venv/bin/pip install -r integrations/orgworks/gateway/requirements.txt
-ORGWORKS_EVALUATION_SECONDS=3600 \
+ORGWORKS_EVALUATION_SECONDS=14820 \
   ORGWORKS_PYTHON=/tmp/orgworks-178-venv/bin/python \
   ORGWORKS_NODE_BIN=/home/rootedops/test3-tools/node-v22.16.0-linux-x64/bin/node \
   ORGWORKS_PLAYWRIGHT=/home/rootedops/SignatureGate/e2e/node_modules/playwright \
@@ -88,12 +88,28 @@ chromium --user-data-dir="$(mktemp -d)"   --host-resolver-rules='MAP appsmith.or
 Read `operator-access.json` from that directory through your authorized SSH
 session. It holds the Appsmith URL and the short-lived synthetic operator
 passwords. Keep it private. Open the recorded Appsmith URL, sign in to
-Appsmith, then use **Sign in with Authentik** in the panel and return to the
-Appsmith URL. For a new evaluation, choose an unused synthetic address with
-the selected organization's domain. Submit and approve a mailbox-only request,
-then refresh its status after the worker runs. The onboarding profile can
-pause for real-world actions represented by checkpoints. The initial
-automated harness has already exercised synthetic checkpoint resumption.
+Appsmith, then use **Sign in with Authentik** in the panel. Deployments with a
+configured `ORGWORKS_APPSMITH_RETURN_URL` return to that Appsmith application
+after sign-in. The gateway accepts an exact application URL on the configured
+Appsmith origin, selected by server configuration. Appsmith and the panel
+still have individual sessions. If the browser blocks the panel's
+host-only cookie in the embedded context, use the dedicated panel directly. For a new evaluation, choose an unused synthetic address with the selected
+organization's domain. Use **Existing person** to find an active member in
+that organization and select the person explicitly. The profile presets
+cover mailbox-only and mailbox with activation. **Choose services** lets
+you select individual services, with prerequisite checks in the ledger.
+Preview before submitting, then open the saved request to approve it.
+**Request inventory** reopens existing requests and shows recent history,
+entitlements, and outstanding work. **Refresh status** reads the latest
+worker state. After a verified Essentials invitation, record the
+administrator checkpoint when prompted. User-side steps require their own
+evidence. The panel cannot attest user consent or issue scoped passwords.
+
+When a supported credential action is available, the panel records it for
+administrator reconciliation. Organization access revocation records local
+revocation and pending provider actions. Use the observed state to verify
+completion. Individual application-role grants and managed MailFlow attachment
+require their separate supported integrations.
 Close the local browser profile and SSH tunnel after evaluation. To stop
 early, create the `stop` file within the private evaluation directory.
 For the transient Test3 service named `orgworks-178-evaluation`, use

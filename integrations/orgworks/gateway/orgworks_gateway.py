@@ -128,6 +128,22 @@ def create_app(issuer, audience, jwks_url, dsn, *, tls_context=None, panel=None)
             return jsonify(error="request_conflict_or_invalid_intent"), 409
         return jsonify(error="ledger_unavailable"), 503
 
+    @app.get("/v1/organizations/<org>/workspace")
+    def workspace(org):
+        before = request.args.get("before")
+        if before is not None and (not before.isascii() or not before.isdecimal() or len(before) > 18):
+            raise BadRequest
+        return jsonify(g.db.execute("SELECT orgworks.workspace(%s, %s, %s) AS result",
+                                    (g.actor, org, before)).fetchone()["result"])
+
+    @app.post("/v1/organizations/<org>/people/search")
+    def people(org):
+        query = data(("query",))["query"]
+        if not isinstance(query, str) or not 2 <= len(query.strip()) <= 160:
+            raise BadRequest
+        return jsonify(people=g.db.execute("SELECT * FROM orgworks.lookup_member(%s, %s, %s)",
+                                           (g.actor, org, query.strip())).fetchall())
+
     @app.post("/v1/organizations/<org>/preview")
     def preview(org):
         email, services = intent(data(("email", "services")))
@@ -165,7 +181,10 @@ def create_app(issuer, audience, jwks_url, dsn, *, tls_context=None, panel=None)
         lifecycle = g.db.execute(
             "SELECT orgworks.lifecycle_status(%s, %s, %s) AS lifecycle", (g.actor, org, request_id)
         ).fetchone()["lifecycle"]
-        return jsonify(result | lifecycle)
+        inventory = g.db.execute(
+            "SELECT orgworks.request_inventory(%s, %s, %s) AS inventory", (g.actor, org, request_id)
+        ).fetchone()["inventory"]
+        return jsonify(result | lifecycle | inventory)
 
     @app.post("/v1/organizations/<org>/requests/<uuid:request_id>/approve")
     def approve(org, request_id):
@@ -218,6 +237,7 @@ def from_environment():
             "origin": os.environ["ORGWORKS_PANEL_ORIGIN"],
             "parent": os.environ["ORGWORKS_APPSMITH_ORIGIN"],
             "secret": os.environ["ORGWORKS_OIDC_CLIENT_SECRET"],
+            "return_url": os.environ.get("ORGWORKS_APPSMITH_RETURN_URL"),
         }
     return create_app(
         os.environ["ORGWORKS_OIDC_ISSUER"],

@@ -46,6 +46,7 @@ async function check() {
         assert.match(pageId, /^[0-9a-f]{24}$/);
 
         const launch = origin + '/app/orgworks/email-and-authentication-provisioning-' + pageId;
+        writeFileSync(fixture + "/appsmith-return", launch, {mode: 0o600});
         if (Number(process.env.ORGWORKS_EVALUATION_SECONDS) > 0) {
             writeFileSync(fixture + '/operator-access.json', JSON.stringify({
                 appsmith: {url: launch, username: 'orgworks-operator@example.com', password},
@@ -73,8 +74,7 @@ async function check() {
             await tab.getByPlaceholder('Please enter your password').fill(passwd);
             await tab.getByRole('button', {name:'Continue', exact:true}).click();
             await tab.getByRole('button', {name:/continue|authorize|allow/i}).first().click();
-            await tab.waitForURL(panel + '/panel/');
-            await tab.goto(launch);
+            await tab.waitForURL(launch);
             const embedded = tab.frameLocator(frame);
             await embedded.getByRole('button', {name:'Dry run'}).waitFor();
             const csrf = await embedded.locator('meta[name=csrf]').getAttribute('content');
@@ -95,6 +95,8 @@ async function check() {
         const psycheIntent = {...intent, email: 'browser@rootedpsyche.org'};
         assert.equal((await call(restricted, psychePath, psycheIntent)).status(), 403);
         assert.equal((await call(global, psychePath, psycheIntent)).status(), 200);
+        assert.equal((await restricted.tab.request.get(panel + '/v1/organizations/psyche/workspace')).status(), 403);
+        assert.equal((await call(restricted, panel + '/v1/organizations/psyche/people/search', {query: 'Browser'})).status(), 403);
 
         async function provision(actor, org, email) {
             const inside = actor.embedded;
@@ -112,6 +114,18 @@ async function check() {
 
         await provision(restricted, 'dank', intent.email);
         await provision(global, 'psyche', psycheIntent.email);
+        await global.tab.reload();
+        await global.embedded.getByRole('button', {name: /browser@rootedpsyche.org/}).click();
+        await global.embedded.getByRole('heading', {name: 'Recent history'}).waitFor();
+        await global.embedded.getByLabel('Person', {exact:true}).selectOption('existing');
+        await global.embedded.getByLabel('Member name or organizational email').fill('Synthetic Browser');
+        await global.embedded.getByRole('button', {name:'Find members'}).click();
+        const existing = global.embedded.locator('#member option').nth(1);
+        await existing.waitFor({state:'attached'});
+        await global.embedded.locator('#member').selectOption(await existing.getAttribute('value'));
+        await global.embedded.getByLabel('Organizational email').fill('linked-test@rootedpsyche.org');
+        await global.embedded.getByRole('button', {name:'Dry run'}).click();
+        await global.embedded.getByText(/Associate with the selected member/).waitFor();
         writeFileSync(fixture + '/approved', '');
         async function awaitStage(stage) {
             for (let count = 0; count < 120; count += 1) {
@@ -122,15 +136,23 @@ async function check() {
         }
         await awaitStage('checkpoint');
         await restricted.embedded.getByRole('button', {name:'Refresh status'}).click();
-        await restricted.embedded.getByText(/collaboration · google_essentials · awaiting_admin/).waitFor();
+        await restricted.embedded.getByText(/Google Essentials invitation · Google Essentials · Administrator action required/).waitFor();
         await restricted.embedded.getByRole('button', {name:'Record Essentials invitation'}).click();
-        await restricted.embedded.getByText(/collaboration · google_essentials · completed/).waitFor();
+        await restricted.embedded.getByText(/Google Essentials invitation · Google Essentials · Completed/).waitFor();
         writeFileSync(fixture + '/acknowledged', '');
         await awaitStage('completed');
         for (const actor of [restricted, global]) {
             await actor.embedded.getByRole('button', {name:'Refresh status'}).click();
-            await actor.embedded.getByText(/activation · .* · awaiting_user/).waitFor();
+            await actor.embedded.getByText(/Google account activation · .* · User action required/).waitFor();
         }
+        await restricted.tab.setViewportSize({width: 390, height: 844});
+        assert.equal(await restricted.embedded.locator('body').evaluate(body => body.scrollWidth <= body.clientWidth), true);
+        restricted.tab.once('dialog', dialog => dialog.accept());
+        await restricted.embedded.getByRole('button', {name:'Plan credential issuance'}).click();
+        await restricted.embedded.getByText('issue · Administrator action required').waitFor();
+        global.tab.once('dialog', dialog => dialog.accept());
+        await global.embedded.getByRole('button', {name:'Revoke organization access'}).click();
+        await global.embedded.getByText('Organizational mailbox · Revoked', {exact:true}).waitFor();
         const replay = (await restricted.context.cookies(panel)).find(cookie => cookie.name === '__Host-orgworks-session');
         assert(replay?.httpOnly && replay.secure);
         assert(!(await restricted.context.cookies(origin)).some(cookie =>
@@ -140,6 +162,8 @@ async function check() {
         await restricted.context.addCookies([replay]);
         assert.equal((await call(restricted, previewPath, intent)).status(), 401);
         assert.equal((await call(global, psychePath, psycheIntent)).status(), 200);
+        assert.equal((await restricted.tab.request.get(panel + '/v1/organizations/psyche/workspace')).status(), 401);
+        assert.equal((await call(restricted, panel + '/v1/organizations/psyche/people/search', {query: 'Browser'})).status(), 401);
         console.log('Appsmith browser-to-worker passed for both organizations with independent Authentik sessions');
     } finally {
         await browser.close();

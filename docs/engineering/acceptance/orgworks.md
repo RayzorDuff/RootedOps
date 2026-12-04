@@ -66,3 +66,15 @@ redirect selection and OAuth state tests stayed synthetic and made no
 Google provider calls. The native OrgWorks provisioning acceptance above and
 the MailFlow capability check cover separate operations. The managed API is
 required before testing the complete broker-to-MailFlow mutation path.
+
+
+## Operator interface feedback
+
+During the first operator session, Appsmith access, individual Authentik
+sign-in, both organization previews, Rooted Psyche submission and dependency
+status were demonstrated. Operator acceptance was partial. Test3 service
+logs show MailFlow cleanup completed at 23:53:53 UTC on December 3, 2026
+and OrgWorks cleanup at 00:02:50 UTC on December 4, 2026. Their private
+forwarding directories were removed. SSH forwarding failures after cleanup
+are consistent with the sockets becoming unavailable. The evidence does
+not establish the cause of any earlier application error.

@@ -178,9 +178,16 @@ def serve_panel():
     password = (fixture / "gateway-password").read_text()
     host = (fixture / "db-address").read_text().strip()
     dsn = f"host={host} dbname=orgworks user=gateway_login password={password}"
+    def appsmith_target():
+        try:
+            return (fixture / "appsmith-return").read_text().strip()
+        except FileNotFoundError:
+            return None
+
     app = create_app(issuer, client["client_id"], issuer + "jwks/", dsn, tls_context=context,
                      panel={"secret": client["client_secret"], "origin": "https://panel.orgworks.test:18443",
-                            "parent": "https://appsmith.orgworks.test:18444"})
+                            "parent": "https://appsmith.orgworks.test:18444",
+                            "return_url": appsmith_target, "synthetic": True})
     server = make_server("127.0.0.1", 18443, app, ssl_context=(
         str(fixture / "server.crt"), str(fixture / "server.key")
     ), threaded=True, request_handler=QuietRequests)

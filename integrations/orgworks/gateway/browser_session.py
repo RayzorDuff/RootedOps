@@ -30,12 +30,16 @@ def https_origin(value):
 
 
 class BrowserSession:
-    def __init__(self, issuer, audience, secret, origin, parent, tls_context=None):
+    def __init__(self, issuer, audience, secret, origin, parent, tls_context=None, return_url=None, synthetic=False):
         self.issuer = issuer
         self.audience = audience
         self.secret = secret
         self.origin = https_origin(origin)
         self.parent = https_origin(parent)
+        self.return_url = return_url
+        self.synthetic = synthetic
+        if return_url and not callable(return_url):
+            self.appsmith_target()
         if urlsplit(self.origin).hostname == urlsplit(self.parent).hostname:
             raise ValueError("Use a dedicated panel hostname for host-only cookies")
         issuer_parts = urlsplit(issuer)
@@ -46,6 +50,15 @@ class BrowserSession:
         self.opener = build_opener(NoRedirect(), HTTPSHandler(context=tls_context))
         self.entries = {}
         self.lock = Lock()
+
+    def appsmith_target(self):
+        value = self.return_url() if callable(self.return_url) else self.return_url
+        if not value:
+            return None
+        target = urlsplit(value)
+        if f"{target.scheme}://{target.netloc}" != self.parent or not target.path.startswith("/app/"):
+            raise ValueError("Panel return must target the configured Appsmith application")
+        return value
 
     def _get(self, key, remove=False):
         with self.lock:
@@ -98,15 +111,18 @@ class BrowserSession:
         @panel.get("/panel/")
         def home():
             item = self.current()
-            return render_template("panel.html", csrf=item["csrf"] if item else None)
+            return render_template("panel.html", csrf=item["csrf"] if item else None, synthetic=self.synthetic,
+                                   embedded_return=bool(self.appsmith_target()))
 
         @panel.get("/panel/login")
         def login():
             # Complete sign-in in a top-level tab. The IdP need not allow framing.
+            target = self.appsmith_target() if request.args.get("return") == "app" else None
             if self.current():
-                return redirect("/panel/")
+                return redirect(target or "/panel/")
             state, verifier, nonce = (secrets.token_urlsafe(32) for _ in range(3))
-            key = self._save(expiry=time.time() + LIFETIME, state=state, verifier=verifier, nonce=nonce)
+            key = self._save(expiry=time.time() + LIFETIME, state=state, verifier=verifier, nonce=nonce,
+                             return_target=target)
             challenge = urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
             url = self.authorize + "?" + urlencode({
                 "client_id": self.audience, "redirect_uri": self.callback, "response_type": "code",
@@ -141,7 +157,8 @@ class BrowserSession:
                 abort(401)
             key = self._save(subject=access["sub"], csrf=secrets.token_urlsafe(32),
                              expiry=min(access["exp"], time.time() + LIFETIME))
-            return self.cookie(redirect("/panel/"), key)
+            target = pending["return_target"] or "/panel/"
+            return self.cookie(redirect(target), key)
 
         @panel.post("/panel/logout")
         def logout():

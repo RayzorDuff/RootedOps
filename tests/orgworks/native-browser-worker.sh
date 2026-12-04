@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../.."
 umask 077
 evaluation=${ORGWORKS_EVALUATION_SECONDS:-0}
 case "$evaluation" in ''|*[!0-9]*) exit 2 ;; esac
-[ "$evaluation" -le 3600 ] || exit 2
+[ "$evaluation" -le 15000 ] || exit 2
 export ORGWORKS_EVALUATION_SECONDS="$evaluation"
 fixture=$(mktemp -d /tmp/orgworks-authentik.XXXXXXXX)
 name=${fixture##*/}
@@ -231,11 +231,17 @@ if [ "$evaluation" -gt 0 ]; then
     done
     relay_pid=$(cat "$fixture/relay.pid")
     printf 'OrgWorks evaluation ready. Private access directory %s\n' "$fixture"
-    until [ "$evaluation" -le 0 ] || [ -f "$fixture/stop" ]; do
-        if [ "$(sql -d orgworks -Atc "SELECT EXISTS (SELECT FROM orgworks.step WHERE state = 'pending' AND name = 'mailbox')")" = t ]; then
+    deadline=$(($(date +%s) + evaluation))
+    until [ "$(date +%s)" -ge "$deadline" ] || [ -f "$fixture/stop" ]; do
+        if [ "$(sql -d orgworks -Atc "SELECT EXISTS (
+            SELECT FROM orgworks.step s JOIN orgworks.request r ON r.id = s.request_id
+            WHERE r.approved_at IS NOT NULL AND (s.state IN ('pending','retryable')
+                OR (s.state = 'running' AND s.lease_until <= clock_timestamp()))
+              AND NOT EXISTS (SELECT FROM orgworks.dependency d JOIN orgworks.step p
+                ON (p.request_id,p.name) = (d.request_id,d.prerequisite)
+                WHERE (d.request_id,d.step) = (s.request_id,s.name) AND p.state <> 'completed'))")" = t ]; then
             tick
         fi
         sleep 5
-        evaluation=$((evaluation - 5))
     done
 fi
