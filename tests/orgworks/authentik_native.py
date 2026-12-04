@@ -75,16 +75,21 @@ def prepare_oauth(panel=False):
     user = api("core/users/", {"username": username, "name": "Native OIDC Operator",
                               "type": "internal", "is_active": True})["pk"]
     api(f"core/users/{user}/set_password/", {"password": password})
-    for _ in range(45):
+    required_flows = {
+        "default-authentication-flow", "default-provider-authorization-explicit-consent",
+        "default-provider-invalidation-flow",
+    }
+    for _ in range(60):
         flows = {entry["slug"]: entry["pk"] for entry in api("flows/instances/?page_size=100")["results"]}
         mappings = api("propertymappings/provider/scope/")["results"]
         openid = next((entry["pk"] for entry in mappings if entry.get("scope_name") == "openid"), None)
-        if openid and "default-provider-authorization-explicit-consent" in flows:
+        certificates = api("crypto/certificatekeypairs/")["results"]
+        if openid and required_flows <= flows.keys() and certificates:
             break
         time.sleep(2)
     else:
         raise RuntimeError("Authentik default blueprints did not finish installing")
-    cert = api("crypto/certificatekeypairs/")["results"][0]["pk"]
+    cert = certificates[0]["pk"]
     client_secret = secrets.token_urlsafe(32)
     client_id = "orgworks-oidc-fixture"
     callback = "https://panel.orgworks.test:18443/panel/callback" if panel else "https://127.0.0.1:9443/orgworks-fixture-callback/"
