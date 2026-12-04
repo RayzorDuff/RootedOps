@@ -25,6 +25,14 @@ BEGIN
     IF (SELECT count(*) FROM orgworks.plan(dank_actor, 'dank', 'synthetic@dankmushrooms.net', ARRAY['mailbox'])) <> 1 THEN
         RAISE EXCEPTION 'Mailbox-only dry-run expanded its scope';
     END IF;
+    IF NOT EXISTS (
+        SELECT FROM orgworks.plan(dank_actor, 'dank', 'synthetic@dankmushrooms.net',
+            ARRAY['mailbox','mailbox_access','collaboration','activation','identity','credential_scope','mailflow'])
+        WHERE name = 'mailflow' AND checkpoint = 'awaiting_admin'
+          AND prerequisites @> ARRAY['identity','credential_scope']
+    ) THEN
+        RAISE EXCEPTION 'Managed MailFlow must wait for identity and scoped credentials before administrator action';
+    END IF;
     BEGIN
         PERFORM FROM orgworks.status(dank_actor, 'psyche');
         RAISE EXCEPTION 'Cross-organization read allowed';

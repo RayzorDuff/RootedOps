@@ -78,3 +78,20 @@ and OrgWorks cleanup at 00:02:50 UTC on December 4, 2026. Their private
 forwarding directories were removed. SSH forwarding failures after cleanup
 are consistent with the sockets becoming unavailable. The evidence does
 not establish the cause of any earlier application error.
+
+## Managed MailFlow compatibility
+
+Test3 verified the deployed compatibility revision
+`34b1bf92db532cd56eb2a220f3f8bcd7eedbc360` and its Authentik provider.
+The isolated MailFlow administrator session assigned an existing user,
+held invitation and exact OIDC targets pending, and exercised retry,
+credential rotation and revocation while preserving an unrelated personal
+mailbox. These are MailFlow interactive operations.
+
+The OrgWorks deployment probe reported the reviewed interactive capability
+and unavailable machine interface. OrgWorks plans managed attachment as
+an administrator checkpoint gated by identity and scoped credentials. The
+gateway exposes no path to attest this checkpoint as an automated
+entitlement. Native OrgWorks browser-to-worker validation passed separately
+for both profiles. The operator's previously recorded acceptance remains
+partial.

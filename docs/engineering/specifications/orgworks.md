@@ -166,4 +166,45 @@ See the [Google Directory groups API](https://developers.google.com/workspace/ad
 and [group members API](https://developers.google.com/workspace/admin/directory/reference/rest/v1/members)
 for provider authorization requirements. [MailFlow #144](https://github.com/RayzorDuff/RootedOps/issues/144)
 and [managed mailbox PR #2](https://github.com/RayzorDuff/MailFlow/pull/2)
-track the absent production entitlement interface.
+track the isolated integration and reviewed deployment. MailFlow PR #2 provides browser administrator operations and reusable server-side operations. Its internal attachment hook runs only after normal admission and MFA. The external machine interface remains a separate dependency.
+
+## Proposed MailFlow machine interface
+
+Use a separate machine identity registry and administrative credential
+audience. Evaluate short-lived opaque tokens backed by server-side hashed
+storage and immediate revocation. Define independent permission scopes for
+create, read, credential replacement, retry and revoke. Enforce mailbox and
+principal ownership at the server boundary. Interactive sessions and
+personal tokens are ineligible for this interface.
+
+The proposed versioned contract has assignment creation, assignment or
+receipt lookup, credential replacement, retry and revocation operations.
+A create request targets exactly one existing user ID, invitation ID or
+configured OIDC provider ID plus exact issuer and subject. Already linked
+users require affirmative reconciliation of stored immutable identities.
+Email matches are insufficient. Invitation and federation targets remain
+pending until existing admission and MFA complete. Keep operator approvals
+and provider account creation in OrgWorks.
+
+Bind idempotency to machine principal, operation, authorization scope and
+canonical request. Exact repeats return the same sanitized receipt. Reject
+changed intent and rate-limit operations per principal. Credential
+replacement must be a generation-fenced operation with secrets delivered
+by the broker over TLS. Keep secrets out of audit and receipts. Publish
+state, assignment ID, operation receipt and credential generation only.
+Before replay after an ambiguous response, reconcile the stable operation.
+Revocation fences pending attachment, removes local managed access and
+disconnects the account without modifying other mailboxes or provider mail.
+
+Test stolen or revoked tokens, mistaken issuer or subject, cross-scope
+operations, user consent and MFA, concurrent replacement and revocation,
+stale caches and sessions, sanitized audit attribution and restoration.
+Restored credentials should fail closed until reauthorized. Reconcile
+post-cutoff revocations before resuming any operation.
+
+Keep the machine API in an independent MailFlow topic based on reviewed
+managed-mailbox server operations. Its authorization, endpoint paths and
+test contract require separate approval. OrgWorks currently records a
+manual administrator checkpoint after identity prerequisites and does not
+record an entitlement from that checkpoint. The HTTPS broker simulator
+remains available for isolated testing.

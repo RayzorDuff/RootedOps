@@ -108,8 +108,12 @@ evidence. The panel cannot attest user consent or issue scoped passwords.
 When a supported credential action is available, the panel records it for
 administrator reconciliation. Organization access revocation records local
 revocation and pending provider actions. Use the observed state to verify
-completion. Individual application-role grants and managed MailFlow attachment
-require their separate supported integrations.
+completion. Individual application-role grants require their separate
+integration. On supported MailFlow builds, administrators can create, rotate
+and revoke assignments interactively in MailFlow. OrgWorks records the
+manual checkpoint after identity prerequisites. Confirm any action in
+MailFlow itself. The external machine API is required for automatic
+attachment, credential delivery and reconciliation.
 Close the local browser profile and SSH tunnel after evaluation. To stop
 early, create the `stop` file within the private evaluation directory.
 For the transient Test3 service named `orgworks-178-evaluation`, use
@@ -164,7 +168,9 @@ python3 integrations/orgworks/providers/mailflow_capabilities.py "$MAILFLOW_ORIG
 ```
 
 Pass `--ca-file` for the isolated evaluation CA. The probe checks health,
-the exact build revision and the named OIDC provider. Sign in individually
+the exact build revision and the named OIDC provider. Reviewed revisions
+can report browser administrator support from the pinned build identity.
+The probe has no provider administration credential or mutation capability. Sign in individually
 through MailFlow. Google mailbox authorization is a separate MailFlow user
 action. Keep Google Contacts consent separate. Provisioning can continue
 while the managed MailFlow step is pending.

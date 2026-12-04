@@ -8,6 +8,12 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
 
+# Exact reviewed compatibility build. Public endpoints establish deployment
+# identity but cannot inspect administrator or machine API permissions.
+INTERACTIVE_REVISIONS = frozenset({"34b1bf92db532cd56eb2a220f3f8bcd7eedbc360",
+                                   "06a7d4397578e6a8c98ab5ee00195757e22faf27"})
+
+
 class MailFlowUnavailable(RuntimeError):
     """A sanitized deployment or contract mismatch."""
 
@@ -60,7 +66,10 @@ def discover(origin, expected_revision, oidc_slug, *, ca_file=None, opener=None)
     return {"version": version, "revision": expected_revision,
             "identity": "individual_oidc_login_available",
             "google_mailbox": "user_authorization_required",
-            "managed_entitlement": "unsupported_by_reviewed_interface"}
+            "managed_entitlement": "unsupported_by_reviewed_interface",
+            "interactive_managed_mailbox": ("reviewed_browser_admin" if expected_revision in INTERACTIVE_REVISIONS
+                                            else "unverified"),
+            "external_machine_api": "unavailable"}
 
 
 def main():

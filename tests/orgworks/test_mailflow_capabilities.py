@@ -27,6 +27,13 @@ class MailFlowDiscoveryTests(unittest.TestCase):
         self.assertEqual(result["managed_entitlement"], "unsupported_by_reviewed_interface")
         self.assertNotIn("hidden", str(result))
 
+    def test_reviewed_compatibility_build_allows_only_interactive_management(self):
+        revision = "34b1bf92db532cd56eb2a220f3f8bcd7eedbc360"
+        result = self.discover([{"status": "ok"}, {"version": "4.5.2", "sha": revision},
+                                {"providers": [{"slug": "authentik"}]}], expected=revision)
+        self.assertEqual(result["interactive_managed_mailbox"], "reviewed_browser_admin")
+        self.assertEqual(result["external_machine_api"], "unavailable")
+
     def test_refuses_unmatched_deployment_and_provider(self):
         with self.assertRaisesRegex(MailFlowUnavailable, "revision_mismatch"):
             self.discover([{"status": "ok"}, {"version": "4.5.2", "sha": "b" * 40}])

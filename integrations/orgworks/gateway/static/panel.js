@@ -32,7 +32,7 @@ const instructions = {
     activation: "The account holder signs in to Google to finish activation.",
     identity: "The account holder signs in through the approved Authentik source.",
     contacts: "The account holder authorizes Google Contacts separately.",
-    mailflow: "The account holder authorizes Gmail in MailFlow when available.",
+    mailflow: "Use the approved MailFlow administrator interface for managed assignments, or have the account holder authorize Gmail when applicable. Reconcile the result in MailFlow.",
     credential_scope: "Review the provider’s credential capabilities. Scoped issuance is unavailable.",
 };
 let base, services = [], preview, selected, pageBefore, busy = false;
@@ -101,10 +101,6 @@ function resetPreview() {
     get("preview").replaceChildren();
 }
 
-function available(service) {
-    return service.provider !== "mailflow_managed";
-}
-
 function defaults() {
     const preset = profile.value === "onboarding" ?
         ["mailbox", "mailbox_access", "collaboration", "activation"] : ["mailbox"];
@@ -122,8 +118,7 @@ function renderServices() {
         input.type = "checkbox";
         input.name = "service";
         input.value = service.name;
-        input.disabled = !available(service);
-        append(label, "span", labels[service.name] + (input.disabled ? " · Unavailable" : ""));
+        append(label, "span", labels[service.name] + (service.provider === "mailflow_managed" ? " · Administrator action" : ""));
         input.addEventListener("change", () => {
             profile.value = "custom";
             if (!input.checked) return;
@@ -219,7 +214,7 @@ form.addEventListener("submit", run(async () => {
         existing ? "Associate with the selected member" : "Create a new person record"].join(" · "));
     list(previewPanel, "Planned services", plan.steps.map(stepText));
     list(previewPanel, "Skipped services", services.filter(item => !requested.includes(item.name))
-        .map(item => labels[item.name] + (available(item) ? "" : " · unavailable")));
+        .map(item => labels[item.name]));
     preview = {email, services: requested, display_name: displayName, idempotency_key: crypto.randomUUID()};
     if (person) preview.existing_person = person;
     get("submit").disabled = false;
