@@ -305,8 +305,9 @@ get("offboard").addEventListener("click", () => {
     const path = selected;
     confirmAction("Revoke this person’s access for the selected organization? Provider actions may remain pending.", async () => {
         await api(path + "/offboard", "POST");
-        await loadRequests();
+        feedback.textContent = "Organization access revoked locally. Review pending provider actions below.";
         await openRequest(path);
+        await loadRequests();
     });
 });
 get("logout").addEventListener("click", run(async () => {
