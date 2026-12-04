@@ -84,6 +84,7 @@ function list(parent, title, entries) {
     append(parent, "h4", title);
     const ul = append(parent, "ul", "");
     for (const entry of entries.length ? entries : ["None recorded"]) append(ul, "li", entry);
+    return ul;
 }
 
 function stepText(step) {
@@ -272,7 +273,7 @@ async function openRequest(path) {
         if (next) append(body, "p", "Next action: " + (labels[next.name] || next.name));
     }
     append(body, "p", detail.association ? "Associated with an existing member" : "New person request");
-    list(body, "Provisioning steps", steps.map(stepText));
+    list(body, "Provisioning steps", steps.map(stepText)).id = "provisioning-steps";
     list(body, "Entitlements", detail.entitlements.map(item => `${labels[item.name]} · ${item.revoked ? "Revoked" : "Active"}`));
     if (detail.credential_actions.length || detail.offboarding.length) {
         list(body, "Lifecycle", [...detail.credential_actions.map(item => `${item.action} · ${states[item.state] || item.state}`),

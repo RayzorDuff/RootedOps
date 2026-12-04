@@ -144,7 +144,7 @@ async function check() {
         await awaitStage('completed');
         for (const actor of [restricted, global]) {
             await actor.embedded.getByRole('button', {name:'Refresh status'}).click();
-            await actor.embedded.getByText(/Google account activation · .* · User action required/).waitFor();
+            await actor.embedded.locator("#provisioning-steps").getByText(/Google account activation · .* · User action required/).waitFor();
         }
         await restricted.tab.setViewportSize({width: 390, height: 844});
         assert.equal(await restricted.embedded.locator('body').evaluate(body => body.scrollWidth <= body.clientWidth), true);
@@ -159,6 +159,9 @@ async function check() {
         const detail = await global.tab.request.get(offboarded.url().replace(/\/offboard$/, ''));
         assert.equal(detail.status(), 200);
         assert((await detail.json()).entitlements.some(entitlement => entitlement.name === 'mailbox' && entitlement.revoked));
+        const stepOrder = await restricted.embedded.locator("#provisioning-steps li").allTextContents();
+        assert(stepOrder.findIndex(text => text.startsWith("Organizational mailbox")) <
+            stepOrder.findIndex(text => text.startsWith("Google Essentials invitation")));
         const replay = (await restricted.context.cookies(panel)).find(cookie => cookie.name === '__Host-orgworks-session');
         assert(replay?.httpOnly && replay.secure);
         assert(!(await restricted.context.cookies(origin)).some(cookie =>
