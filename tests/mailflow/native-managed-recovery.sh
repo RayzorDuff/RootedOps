@@ -40,10 +40,13 @@ age -d -i "$scratch/identity" "$scratch/mailflow.age" |
 docker exec "$target" psql -q -v ON_ERROR_STOP=1 -U postgres -d mailflow -c 'TRUNCATE sessions, kv_store'
 grep -E '^ENCRYPTION_KEY=[a-f0-9]{64}$' "$fixture/backend.env" > "$scratch/verify.env"
 cat "$scratch/postgres.env" >> "$scratch/verify.env"
-docker run --rm -i --pull never --network "$target_net"     --env-file "$scratch/verify.env" --entrypoint node "$candidate" --input-type=module - <<'JS'
+sed -n 's/^POSTGRES_PASSWORD=/DB_PASSWORD=/p' "$scratch/postgres.env" >> "$scratch/verify.env"
+docker run --rm -i --pull never --network "$target_net"     --env-file "$scratch/verify.env" -e DB_HOST=restored -e DB_USER=postgres --entrypoint node "$candidate" --input-type=module - <<'JS'
 import assert from 'node:assert/strict';
 import pg from 'pg';
 import {decrypt, isEncrypted} from './src/services/encryption.js';
+import {revokeManagedMailbox} from './src/services/managedMailboxes.js';
+import {pool} from './src/services/db.js';
 const db = new pg.Client({host: 'restored', user: 'postgres', database: 'mailflow',
   password: process.env.POSTGRES_PASSWORD});
 await db.connect();
@@ -55,11 +58,30 @@ assert.equal(await scalar("SELECT count(*) FROM email_accounts WHERE email_addre
 assert.equal(await scalar("SELECT count(*) FROM email_accounts WHERE email_address='personal@fixture.invalid' AND managed_mailbox_id IS NULL"), 1);
 assert.equal(await scalar("SELECT count(*) FROM sessions"), 0);
 assert.equal(await scalar("SELECT count(*) FROM kv_store"), 0);
-const {rows} = await db.query("SELECT a.auth_pass, m.configuration->>'auth_pass' AS config_pass FROM email_accounts a JOIN managed_mailboxes m ON m.id=a.managed_mailbox_id WHERE a.email_address='oidc@fixture.invalid'");
+const {rows} = await db.query("SELECT a.id, m.id AS assignment_id, a.auth_pass, m.configuration->>'auth_pass' AS config_pass FROM email_accounts a JOIN managed_mailboxes m ON m.id=a.managed_mailbox_id WHERE a.email_address='oidc@fixture.invalid'");
 assert.equal(rows.length, 1);
 assert(isEncrypted(rows[0].auth_pass) && isEncrypted(rows[0].config_pass));
 assert(/^[a-f0-9]{48}$/.test(decrypt(rows[0].auth_pass)));
 assert.equal(decrypt(rows[0].auth_pass), decrypt(rows[0].config_pass));
-await db.end();
 console.log('Isolated encrypted managed restore passed: revoked, pending, personal and attached state preserved; sessions and OAuth state cleared; original key decrypts credentials.');
+// Seed marker rows only in the offline restored database. The actual
+// application revocation then exercises both foreign-key boundaries.
+const targetAccounts = "email_address IN ('personal@fixture.invalid','oidc@fixture.invalid')";
+await db.query(`INSERT INTO messages (account_id,uid,folder,subject)
+    SELECT id,1,'INBOX','Synthetic recovery marker' FROM email_accounts WHERE ${targetAccounts}`);
+await db.query(`INSERT INTO scheduled_messages (user_id,account_id,client_key,status,send_at,due_at)
+    SELECT user_id,id,gen_random_uuid(),'paused',now()+interval '1 day',now()+interval '1 day'
+    FROM email_accounts WHERE ${targetAccounts}`);
+const removed = await revokeManagedMailbox(rows[0].assignment_id);
+assert.deepEqual(removed.map(account => account.id), [rows[0].id]);
+const countFor = async (table, id) => Number((await db.query(
+    `SELECT count(*) FROM ${table} WHERE account_id=$1`, [id])).rows[0].count);
+const personal = (await db.query("SELECT id FROM email_accounts WHERE email_address='personal@fixture.invalid'")).rows[0];
+for (const table of ['messages', 'scheduled_messages']) {
+    assert.equal(await countFor(table, rows[0].id), 0);
+    assert.equal(await countFor(table, personal.id), 1);
+}
+await db.end();
+await pool.end();
+console.log('Managed revocation removed local cached and scheduled rows for the assigned account only.');
 JS

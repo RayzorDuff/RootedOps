@@ -98,8 +98,13 @@ The matched pair passed isolated startup, official-baseline upgrade,
 preservation of the original user and account identifiers and encrypted
 OAuth token, restore with original key after clearing sessions and temporary
 OAuth state, and official backend startup against the pre-binding rollback
-copy. Combined backend regression passed 4,973 tests, with three existing
-skips. Both production and development dependency audits returned zero findings.
+copy. On Node 22.23.5 with disposable PostgreSQL 16.16, combined backend
+regression passed 4,973 tests, with three existing skips. The frontend
+passed 4,881 tests across 551 suites, with no failures or skips. Both lints,
+backend plugin-boundary lint and the production build passed. Full and
+production dependency audits returned zero findings. The device-code
+assertion and the worker exit interruption from the earlier PR #1-only run
+did not recur in this run of the combined revision.
 
 The final-image scan still surfaced one critical and 36 high backend
 findings and five high frontend findings. The critical match is in the
@@ -129,3 +134,37 @@ original key without printing it. The restored app server was kept
 offline. The combined PostgreSQL suite covers completed MFA attachment,
 provider-side mock boundaries, cached-mail removal, personal mailbox
 conflict, and managed application backup/restore.
+
+The offline restore also seeded marker cache and scheduled rows for both the
+managed and personal accounts. The candidate revoke operation removed only
+the managed account's local rows. The restored scheduler and mail connections
+remained offline.
+
+Migration 0082 was confirmed on upgrade. An additional rollback check
+started both official 4.5.1 components from the pre-binding database and
+verified frontend-to-backend health routing. The official frontend digest
+was `sha256:bda596d18aabb510a3e88d82871e5b709914666c2ee5347e58e2169f2c9ba1c1`.
+Both official components reported revision
+`3c6b67e836e7ee9da28cfd10f5a9907092c8041b` in their source labels.
+
+### Runtime hardening
+
+A separate combined-source hardening commit
+`3c2f7b4eedfe2d72df02cb2f8c9b9a8b787e6eec` removed build-time package
+managers from the backend runtime and required fixed Alpine BusyBox and
+OpenSSL packages. The fork review commit
+`ba9230b8622e5c0d55f445d07027c7eae846538c` has the same Git tree.
+The local image provenance refers to the tested local commit.
+
+| Component | Hardened local Linux amd64 image ID | Trivy result |
+| --- | --- | --- |
+| Backend | `sha256:2dbf324fd913e9f95b191c7981a3a6f377b73c3de9773aaded58cc0160612db0` | Zero critical, zero high, one medium |
+| Frontend | `sha256:80063c8cd82f22075e52786c892355d15d0c358fd69e504863c2c5dffac95194` | Two high, eight medium, one unknown |
+
+The hardened pair used the same immutable bases. Its image startup,
+migration 0082, baseline upgrade, encrypted restore and official backend
+rollback startup passed. The frontend remaining highs are in Caddy
+`v2.11.9`, `CVE-2026-116587` in go-jose and
+`CVE-2026-78661` in x/net. The current Alpine Caddy package reproduced
+both binary findings. Distribution remains gated on a reviewed Caddy
+remediation or security disposition and independent registry recovery.
