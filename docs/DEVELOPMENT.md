@@ -41,7 +41,7 @@ python3 -m unittest discover -s tests -p 'test_ollama_tooling.py' -v
 Use `-` for the current Git checkout or supply one checkout name under
 `--workspace` (default `WORKSPACE` or `~/GitHub`). The prompt comes from stdin
 through EOF unless you pass `--prompt`. The default model is
-`qwen3.5-opencode:16k`; set `--model` or `OPENCODE_MODEL` to select another
+`qwen2.5-coder:7b`; set `--model` or `OPENCODE_MODEL` to select another
 installed local tag. `--context` sets the OpenCode context budget (default 16384).
 Ollama's actual context is set by its service or model configuration. The
 OpenCode run defaults to a 300-second deadline. Change it with `--timeout`.

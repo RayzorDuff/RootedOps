@@ -17,7 +17,7 @@ import time
 import uuid
 
 
-DEFAULT_MODEL = "qwen3.5-opencode:16k"
+DEFAULT_MODEL = "qwen2.5-coder:7b"
 ENDPOINT = "http://127.0.0.1:11434"
 PROVIDER = "rootedops-ollama"
 SANDBOX = "/usr/bin/sandbox-exec"
