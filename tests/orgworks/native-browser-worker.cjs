@@ -104,6 +104,9 @@ async function check() {
             await inside.getByLabel('Individual name').fill('Synthetic Browser Employee');
             await inside.getByLabel('Organizational email', {exact:true}).fill(email);
             await inside.locator('select[name=profile]').selectOption('onboarding');
+            if (Number(process.env.ORGWORKS_EVALUATION_SECONDS) > 0 && org === 'dank') {
+                await inside.locator('input[name=service][value=mailflow]').check();
+            }
             await inside.getByRole('button', {name:'Dry run'}).click();
             await inside.getByText('Dry run complete').waitFor();
             await inside.getByRole('button', {name:'Submit request'}).click();

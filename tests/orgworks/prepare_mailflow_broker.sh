@@ -15,7 +15,9 @@ BEGIN;
 CREATE ROLE machine_broker_fixture LOGIN PASSWORD '$password';
 GRANT USAGE ON SCHEMA orgworks TO machine_broker_fixture;
 GRANT EXECUTE ON FUNCTION orgworks.broker_action(uuid), orgworks.broker_begin(uuid),
-    orgworks.broker_confirm(uuid,uuid) TO machine_broker_fixture;
+    orgworks.broker_confirm(uuid,uuid), orgworks.broker_mailflow_route(uuid,text,uuid,text),
+    orgworks.broker_mailflow_pin(uuid,text,uuid,text), orgworks.broker_mailflow_confirm(uuid,uuid)
+    TO machine_broker_fixture;
 INSERT INTO orgworks.broker_principal VALUES ('machine_broker_fixture', 'dank');
 COMMIT;
 SQL
@@ -25,5 +27,6 @@ sudo -n docker exec "$db" psql -X -At -U postgres -v ON_ERROR_STOP=1 -d orgworks
     WHERE r.email='browser@dankmushrooms.net' AND c.action='issue' AND c.state='awaiting_admin'
 " > "$fixture/machine-broker-job"
 [[ $(wc -l < "$fixture/machine-broker-job") == 1 ]]
+printf '%s\n' "$db" > "$fixture/machine-broker-db"
 printf 'host=%s dbname=orgworks user=machine_broker_fixture password=%s\n' \
     "$(cat "$fixture/db-address")" "$password" > "$fixture/machine-broker-dsn"

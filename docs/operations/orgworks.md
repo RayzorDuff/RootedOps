@@ -259,38 +259,44 @@ attachment for that request. The workflow uses synthetic providers and
 the actual MailFlow machine API. Its loopback test mailbox host does not
 offer message transport. Inspect MailFlow's managed mailbox and machine
 credential panels with the local synthetic administrator. The fixture
-invalidates its startup machine credential after verification. New
-operator-created requests require an explicitly approved private machine
-binding and credential for provider-side execution.
+invalidates its startup machine credential after verification. New dispatches need a scoped machine credential and an approved recipient
+association. The evaluation disables its startup machine credential after
+verification. Use the seeded request for inspection.
 
 ### MailFlow broker configuration
 
-Configure `mailflow_binding_file` on the private broker to opt into
-MailFlow v1. Use a MailFlow-issued scoped machine credential and a
-verified TLS origin. The protected binding names the exact operation,
-request and mailbox, a permitted recipient for issue or the known
-assignment ID for rotation and revocation, and the approved connection
-configuration. Set up broker isolation, the trusted MailFlow origin and the
-organization’s credential custody once per environment. Review the recipient
-and operation authorization for each binding. The operator form and request
-approval currently do not generate a private binding or grant MailFlow
-permissions. Do not configure a broad machine grant to bypass this review.
-Retain the binding with the exact protected import until the
-operation is reconciled. On a lost response, resubmit the same approved
-binding and import. The broker preserves the operation UUID as the
-MailFlow idempotency key and confirms current assignment status before
-recording successful credential delivery. Pending means that MailFlow
-still requires completed normal sign-in. Keep the returned assignment
-reference for future lifecycle operations.
+Apply the OrgWorks migrations before granting the dedicated broker login
+access. Keep the broker disabled on restored systems until the fencing and
+credential replacement checks have passed. Configure a verified TLS MailFlow
+origin, the private machine credential and `mailflow_policy_file` once per
+organization. The owner-only policy contains the expected OrgWorks identity
+`issuer`, MailFlow `provider_id` and approved non-secret IMAP/SMTP
+`configuration`. The broker derives the authentication username from
+the approved organizational mailbox.
 
-For a future broker binding workflow, use an approved ledger operation
-as the source of the operation UUID, organization and mailbox. Derive
-connection settings from a reviewed organization profile. Resolve the
-recipient against an approved immutable Authentik association and the
-matching MailFlow provider before issuance. Use the recorded assignment
-ID for rotation or revocation. Recheck authorization and intent before
-dispatch and keep the provider credential import in the private broker.
-This design still requires a trusted binding writer and destination
-policy review. The current workflow requires the protected binding and
-import files and does not automate credential issuance when the provider
-requires administrator action.
+Register each approved recipient once in `orgworks.mailflow_recipient`.
+A row associates the organization's existing ledger issuer and subject with
+the MailFlow OIDC provider and its verified subject. Keep writes with the
+authorized deployment operator. Never infer the association from email or
+assume two OIDC clients have identical subjects. Grant the scoped broker
+login access to the broker functions only. The operator must separately
+issue a MailFlow credential with explicit recipient or assignment grants.
+The machine API cannot mint its own credentials or expand those grants.
+
+Select MailFlow on the provisioning request and approve it. Plan the credential
+operation after the mailbox is reconciled. Supply the protected provider
+credential import to the broker for that operation after completing the
+provider's administrator checkpoint. No per-operation MailFlow binding file
+is needed for policy-based dispatch. The broker pins the resolved non-secret
+intent before contacting MailFlow. Retain the exact protected import for
+reconciliation. On an ambiguous result, retry the same approved operation
+and import. The broker uses the operation UUID as the idempotency key and
+checks current assignment status. A pending assignment requires the
+recipient to complete ordinary MailFlow authentication.
+
+For policy-routed credentials the broker records the assignment ID with the
+confirmed operation and derives later rotation and revocation routes from
+that record. An existing legacy configuration can keep using
+`mailflow_binding_file`. The broker rejects configurations selecting both
+modes. Legacy assignments without a recorded policy delivery still require
+their previously approved explicit binding for lifecycle operations.

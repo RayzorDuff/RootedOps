@@ -1,6 +1,7 @@
 """Private OrgWorks credential delivery CLI. Output only sanitized state."""
 
 import argparse
+import hashlib
 import json
 import os
 import ssl
@@ -202,14 +203,41 @@ def run(connection, destination, operation, organization, import_file=None):
     return "confirmed"
 
 
-def run_mailflow(connection, destination, operation, organization, binding, import_file):
+def derive_mailflow_binding(connection, operation, job, policy, origin):
+    if set(policy) != {"issuer", "provider_id", "configuration"}:
+        raise BrokerError("invalid_mailflow_policy")
+    provider_id = UUID(policy["provider_id"])
+    route = connection.execute("SELECT orgworks.broker_mailflow_route(%s,%s,%s,%s)",
+                               (operation, policy["issuer"], provider_id, origin)).fetchone()[0]
+    return {"operation": job["id"], "request_id": job["request_id"], "mailbox": job["mailbox"],
+            "configuration": {**policy["configuration"], "auth_user": job["mailbox"]}, **route}
+
+
+def run_mailflow(connection, destination, operation, organization, binding, import_file, *, policy=None):
     job = locked_action(connection, operation, organization)
     if job["state"] == "confirmed":
         return {"state": "confirmed"}
     if import_file is None:
         return {"state": job["state"]}
     envelope = operator_envelope(import_file, operation, job)
-    connection.execute("SELECT orgworks.broker_begin(%s)", (operation,))
+
+    def derived_and_pinned(current):
+        derived = derive_mailflow_binding(connection, operation, current, policy, destination.origin)
+        intent = json.dumps({"origin": destination.origin, "binding": derived}, sort_keys=True,
+                            separators=(",", ":"))
+        digest = hashlib.sha256(intent.encode()).hexdigest()
+        if not connection.execute("SELECT orgworks.broker_mailflow_pin(%s,%s,%s,%s)",
+                                  (operation, digest, UUID(policy["provider_id"]), destination.origin)).fetchone()[0]:
+            raise BrokerError("machine_binding_changed")
+        return derived
+
+    with connection.transaction():
+        job = locked_action(connection, operation, organization)
+        if job["state"] == "confirmed":
+            return {"state": "confirmed"}
+        if policy is not None:
+            derived_and_pinned(job)
+        connection.execute("SELECT orgworks.broker_begin(%s)", (operation,))
     with connection.transaction():
         job = locked_action(connection, operation, organization)
         if job["state"] == "confirmed":
@@ -219,8 +247,14 @@ def run_mailflow(connection, destination, operation, organization, binding, impo
         # MailFlow persists a keyed fingerprint and receipt. Supplying the exact
         # protected import again may replay the same operation, but changed
         # intent conflicts and current status is checked before confirmation.
+        if policy is not None:
+            binding = derived_and_pinned(job)
         assignment, status = destination.deliver(job, binding, envelope["credential"])
-        confirm(connection, operation, job)
+        if policy is None:
+            confirm(connection, operation, job)
+        elif not connection.execute("SELECT orgworks.broker_mailflow_confirm(%s,%s)",
+                                    (operation, UUID(assignment))).fetchone()[0]:
+            raise BrokerError("credential_receipt_conflict")
         return {"state": "confirmed", "assignment": assignment, "assignment_state": status}
 
 
@@ -232,16 +266,22 @@ def main():
     args = parser.parse_args()
     try:
         config = json.loads(read_private(args.config))
-        if (set(config) - {"database_file", "destination_token_file", "organization", "destination_origin", "ca_file", "mailflow_binding_file"}
+        if (set(config) - {"database_file", "destination_token_file", "organization", "destination_origin", "ca_file", "mailflow_binding_file", "mailflow_policy_file"}
                 or config["organization"] != "dank"):
             raise BrokerError("unsupported_broker_configuration")
         token = read_private(config["destination_token_file"]).decode().strip()
         if not token or not token.isascii() or any(char.isspace() for char in token):
             raise BrokerError("invalid_destination_token")
         binding_file = config.get("mailflow_binding_file")
-        if binding_file:
+        policy_file = config.get("mailflow_policy_file")
+        if binding_file and policy_file:
+            raise BrokerError("conflicting_mailflow_configuration")
+        if binding_file or policy_file:
             destination = MailFlowMachine(config["destination_origin"], token, config.get("ca_file"))
-            binding = json.loads(read_private(binding_file))
+            binding = json.loads(read_private(binding_file)) if binding_file else None
+            policy = json.loads(read_private(policy_file)) if policy_file else None
+            if policy_file and not isinstance(policy, dict):
+                raise BrokerError("invalid_mailflow_policy")
         else:
             destination = Destination(config["destination_origin"], token, config.get("ca_file"))
         dsn = read_private(config["database_file"]).decode().strip()

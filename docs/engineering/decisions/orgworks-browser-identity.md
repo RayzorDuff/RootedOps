@@ -145,3 +145,57 @@ and review of upstream extension options. Paid SSO would require separate
 approval and evidence that a verified viewer identity reaches each action.
 This decision does not adopt a custom build, paid edition, or protocol
 interception in deployed OrgWorks.
+
+### Minimal-maintenance options
+
+Keep access control, Appsmith session establishment, workspace admission,
+API action identity and OrgWorks role enforcement distinct. Authentik forward
+auth in Nginx can enforce access before Appsmith. Preserve the official local
+Appsmith sign-in and a separately restricted emergency administration route.
+The proxy can verify both sessions and register an immutable association,
+but stock datasource requests do not carry either session to the gateway.
+The tested app-level handoff likewise lacks a binding at redemption.
+An external relay is viable for investigation only if it owns the action
+protocol, binds both sessions and the resolved outgoing action, strips
+client actor claims and fences direct origin. That protocol is version
+specific and has no demonstrated supported contract.
+
+CE 2.4.2 exposes Google and GitHub client registration and a Google callback
+setting. Those settings belong to those providers. The CE custom client
+registration manager returns no custom registration. Form login and the
+social sign-ins are legitimate native session entrypoints. They provide
+no supported external session minting or Authentik provider alias.
+No provider impersonation or interception was attempted.
+[CE settings](https://github.com/appsmithorg/appsmith/blob/v2.4.2/app/server/appsmith-server/src/main/resources/application-ce.properties)
+[CE registration manager](https://github.com/appsmithorg/appsmith/blob/v2.4.2/app/server/appsmith-server/src/main/java/com/appsmith/server/authentication/oauth2clientrepositories/ce/CustomOauth2ClientRepositoryManagerCEImpl.java)
+
+The shipped image separates the Java server JAR from a PF4J datasource
+plugin directory. The workspace plugin installation method activates a
+registered catalog entry. Upstream's plugin contribution procedure also
+adds a catalog migration. The plugin execution interface receives a
+connection, execution DTO and configuration. It does not declare a
+trusted viewer principal or an authentication provider extension. Depending
+on Spring's internal reactive security context or modifying the catalog
+outside the supported build would be release-specific, even if a custom JAR
+could load. No plugin with verified per-user authorization was demonstrated.
+[CE plugin configuration](https://github.com/appsmithorg/appsmith/blob/v2.4.2/app/server/appsmith-server/src/main/java/com/appsmith/server/configurations/PluginConfiguration.java)
+[Plugin executor](https://github.com/appsmithorg/appsmith/blob/v2.4.2/app/server/appsmith-interfaces/src/main/java/com/appsmith/external/plugins/PluginExecutor.java)
+
+| Option | Maintenance boundary and decision |
+| --- | --- |
+| Forward auth and native session | Official image and existing Nginx/Authentik, zero CE changes. Useful for entry protection and dual-session association. Native action identity remains open. |
+| External action relay | Official image and one independent relay, zero CE changes. Depends on private action request encoding and needs a version-matched compatibility suite and direct-origin fencing. Remains unaccepted. |
+| Datasource JAR | One potential plugin module plus catalog registration. No supported principal or authentication extension was found. No independent plugin upgrade or rollback contract was verified. |
+| Pinned server attestation patch | Prefer one server module at the action execution/transport boundary, plus a small independent session and identity service if needed. The build script packages the Java backend and plugins separately. A transport-only change should allow retaining the official frontend, subject to a verified server artifact build and runtime test. No patch size, build time or resource measurement exists yet. |
+| Full fork or commercial SSO | Full fork deferred. Commercial SSO would require approval and still needs proof of action-level propagation. |
+
+For a server-only candidate, maintain an explicit patch against the
+Apache-licensed CE sources, pin and scan the complete deployed image,
+rebuild and rerun the native two-user acceptance suite on each upstream
+security update, and test rollback using the official distribution with the
+native privileged datasource disabled. Preserve existing sessions and app
+ownership through dual verification with stable account IDs. Keep reusable
+identity integration under RootedOps shared integration ownership and
+OrgWorks-specific grants under OrgWorks. Do not activate commercial
+functionality or consume proprietary source.
+[Server build](https://github.com/appsmithorg/appsmith/blob/v2.4.2/app/server/build.sh)
