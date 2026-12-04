@@ -210,8 +210,18 @@ SQL
 tick
 touch "$fixture/checkpoint"
 await_browser acknowledged
-tick
-tick
+attempt=0
+while [ "$(sql -d orgworks -Atc "
+    SELECT count(*) FROM orgworks.step
+    WHERE name = 'activation' AND state = 'awaiting_user'
+")" -ne 2 ]; do
+    attempt=$((attempt + 1))
+    if [ "$attempt" -gt 6 ]; then
+        echo 'Synthetic activation checkpoints did not both become ready' >&2
+        exit 1
+    fi
+    tick
+done
 touch "$fixture/completed"
 wait "$browser_pid" || { cat "$fixture/browser.log"; exit 1; }
 cat "$fixture/browser.log"
