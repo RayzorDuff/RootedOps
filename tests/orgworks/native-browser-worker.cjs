@@ -118,7 +118,7 @@ async function check() {
         await global.embedded.locator('select[name=organization]').selectOption('psyche');
         await global.embedded.getByRole('button', {name: /browser@rootedpsyche.org/}).click();
         await global.embedded.getByRole('heading', {name: 'Recent history'}).waitFor();
-        await global.embedded.getByLabel('Person', {exact:true}).selectOption('existing');
+        await global.embedded.locator('#person-mode').selectOption('existing');
         await global.embedded.getByLabel('Member name or organizational email').fill('Synthetic Browser');
         await global.embedded.getByRole('button', {name:'Find members'}).click();
         const existing = global.embedded.locator('#member option').nth(1);
@@ -172,6 +172,7 @@ async function check() {
 }
 
 check().catch(error => {
-    console.error('OrgWorks browser-worker check failed:', error.message.split('\n')[0]);
+    const source = error.stack?.split('\n').find(line => /native-browser-worker\.cjs:[0-9]+:/.test(line));
+    console.error('OrgWorks browser-worker check failed:', error.message.split('\n')[0], source?.trim() || '');
     process.exitCode = 1;
 });
