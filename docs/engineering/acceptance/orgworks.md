@@ -95,3 +95,31 @@ gateway exposes no path to attest this checkpoint as an automated
 entitlement. Native OrgWorks browser-to-worker validation passed separately
 for both profiles. The operator's previously recorded acceptance remains
 partial.
+
+## Three-feature MailFlow evaluation
+
+Test3 matched the corrected MailFlow revision
+`8afaffc37a99958085f1278a541eab5a25f76975` and the reviewed runtime trees.
+The Appsmith browser authenticated with Authentik and produced an approved
+request in the PostgreSQL ledger. Actual n8n processed the synthetic mailbox
+step. The private broker dispatched the fixture's explicitly approved
+credential operation to the real MailFlow v1 API. The broker returned a
+pending exact OIDC assignment. Normal first recipient authentication
+attached it. The evaluator derived the recipient subject from the exact
+MailFlow Authentik configuration and did not assume email or cross-client
+subject equivalence.
+
+MailFlow native acceptance covered read, idempotent replay and conflict,
+scope and recipient rejection, managed credential rotation, revocation and
+machine-policy invalidation. Native OrgWorks status rendering was verified
+for both organizations with dependency ordering. The credential lease,
+membership and organization approval remain ledger-backed. The private
+broker handoff in this fixture is separate from automatic dispatch for a
+new operator-created request. Credential import, provider identity evidence,
+and organization offboarding still require the reviewed provider bindings.
+The test host did not establish real mail connectivity or Google consent.
+
+The on-demand launcher was exercised from clean synthetic databases,
+verified exact local images, and generated current owner-only sockets,
+certificate pins and a bounded operator window. Operator acceptance is
+separate from this automated result.
