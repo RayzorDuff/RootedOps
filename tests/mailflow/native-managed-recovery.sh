@@ -37,7 +37,9 @@ done
 docker exec "$target" pg_isready -h 127.0.0.1 -U postgres -d mailflow >/dev/null
 age -d -i "$scratch/identity" "$scratch/mailflow.age" |
     docker exec -i "$target" pg_restore --exit-on-error --no-owner -U postgres -d mailflow
-docker exec "$target" psql -q -v ON_ERROR_STOP=1 -U postgres -d mailflow -c 'TRUNCATE sessions, kv_store'
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+docker exec -i "$target" psql -q -v ON_ERROR_STOP=1 -U postgres -d mailflow \
+    < "$script_dir/../../scripts/mailflow_restore_transient.sql"
 grep -E '^ENCRYPTION_KEY=[a-f0-9]{64}$' "$fixture/backend.env" > "$scratch/verify.env"
 cat "$scratch/postgres.env" >> "$scratch/verify.env"
 sed -n 's/^POSTGRES_PASSWORD=/DB_PASSWORD=/p' "$scratch/postgres.env" >> "$scratch/verify.env"
@@ -58,6 +60,12 @@ assert.equal(await scalar("SELECT count(*) FROM email_accounts WHERE email_addre
 assert.equal(await scalar("SELECT count(*) FROM email_accounts WHERE email_address='personal@fixture.invalid' AND managed_mailbox_id IS NULL"), 1);
 assert.equal(await scalar("SELECT count(*) FROM sessions"), 0);
 assert.equal(await scalar("SELECT count(*) FROM kv_store"), 0);
+if ((await db.query("SELECT to_regclass('public.admin_machine_credentials') AS name")).rows[0].name) {
+    assert.equal(await scalar("SELECT count(*) FROM schema_migrations WHERE version='0083_admin_machine_credentials'"), 1);
+    assert.equal(await scalar("SELECT count(*) FROM admin_machine_credentials"), 0);
+    assert(await scalar("SELECT count(*) FROM admin_machine_clients") > 0);
+    assert(await scalar("SELECT count(*) FROM admin_machine_requests") > 0);
+}
 const {rows} = await db.query("SELECT a.id, m.id AS assignment_id, a.auth_pass, m.configuration->>'auth_pass' AS config_pass FROM email_accounts a JOIN managed_mailboxes m ON m.id=a.managed_mailbox_id WHERE a.email_address='oidc@fixture.invalid'");
 assert.equal(rows.length, 1);
 assert(isEncrypted(rows[0].auth_pass) && isEncrypted(rows[0].config_pass));

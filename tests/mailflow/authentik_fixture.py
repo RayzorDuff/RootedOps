@@ -37,7 +37,7 @@ def main(mode, fixture, evaluation):
         return result[key]
 
     users = {}
-    for label in ("existing", "new", "denied", "pending"):
+    for label in ("existing", "new", "denied", "pending", "machine"):
         username = f"mf-fixture-{suffix}-{label}"
         domain = "outside.invalid" if label == "denied" else "mailflow-fixture.invalid"
         email = f"{username}@{domain}"

@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
 const { basename } = require("node:path");
-const { randomBytes } = require("node:crypto");
+const { randomBytes, randomUUID } = require("node:crypto");
 const { readFileSync, writeFileSync } = require("node:fs");
 const { chromium } = require(process.env.MAILFLOW_PLAYWRIGHT || "playwright");
 const fixture = process.argv[2];
@@ -197,6 +198,81 @@ async function run() {
             assert(remaining.some(account => account.id === personalAccount.id));
             assert(!remaining.some(account => account.id === assignment.account_id));
             assert.equal((await admitted.context.request.get(origin + "/api/accounts/" + assignment.account_id + "/folders")).status(), 404);
+            const machineAdmin = "/api/admin/machine-credentials";
+            const policy = await admin.request.get(origin + machineAdmin);
+            if (policy.status() === 200) {
+                const empty = await policy.json();
+                assert.deepEqual(empty.clients, []);
+                assert.equal(empty.enabled, false);
+                const headers = {Origin: origin, "X-Requested-With": "MailFlow"};
+                const enabled = await admin.request.put(origin + machineAdmin + "/policy", {
+                    headers, data: {enabled: true, password},
+                });
+                assert.equal(enabled.status(), 200, "enable machine policy");
+                const futureTarget = {providerId, subject: inputs.users.machine.subject};
+                const issued = await post(admin, machineAdmin, {
+                    name: "Synthetic provisioning client", password, expiresInDays: 1,
+                    scopes: ["mailboxes:create", "mailboxes:status", "mailboxes:rotate", "mailboxes:revoke"],
+                    targets: [{userId: admitted.user.id}, futureTarget],
+                });
+                assert.equal(issued.status(), 201, "issue scoped machine credential");
+                const grant = await issued.json();
+                assert(grant.token.startsWith("mfam_"));
+                const path = "/api/machine/v1/managed-mailboxes";
+                const request = (method, suffix, data, key = randomUUID(), token = grant.token) =>
+                    admin.request.fetch(origin + path + suffix, {
+                        method, data, headers: {Authorization: "Bearer " + token, "Idempotency-Key": key},
+                    });
+                const configuration = config("machine@fixture.invalid");
+                const intent = {target: {userId: admitted.user.id}, configuration};
+                const key = randomUUID();
+                assert.equal((await request("POST", "", {...intent, target: {userId: existing.user.id}})).status(), 403);
+                const created = await request("POST", "", intent, key);
+                assert.equal(created.status(), 201, "machine create");
+                const managed = await created.json();
+                assert.equal(managed.status, "attached");
+                assert.equal((await (await request("POST", "", intent, key)).json()).id, managed.id);
+                assert.equal((await request("POST", "", {...intent, configuration: {...configuration, name: "Changed"}}, key)).status(), 409);
+                assert.equal((await request("POST", "/" + managed.id + "/retry", {})).status(), 403);
+                assert.equal((await request("POST", "/" + managed.id + "/rotate", {
+                    configuration: {...configuration, auth_pass: nextCredential},
+                })).status(), 200);
+                const revoked = await request("POST", "/" + managed.id + "/revoke", {deleteCachedMail: true});
+                assert.equal(revoked.status(), 200);
+                assert.equal((await (await request("GET", "/" + managed.id)).json()).status, "revoked");
+                assert(!(await accounts(admitted.context)).some(account => account.id === managed.account_id));
+                assert((await accounts(admitted.context)).some(account => account.id === personalAccount.id));
+                if (process.env.ORGWORKS_MACHINE_RUNNER) {
+                    const delivered = JSON.parse(execFileSync(process.env.ORGWORKS_BROKER_PYTHON,
+                        [process.env.ORGWORKS_MACHINE_RUNNER, process.env.ORGWORKS_BROKER_FIXTURE, fixture], {
+                            encoding: "utf8", input: JSON.stringify({
+                                token: grant.token, target: futureTarget, credential,
+                                configuration: {name: "OrgWorks synthetic mailbox", imap_host: syntheticHost,
+                                    smtp_host: syntheticHost, imap_port: 993, smtp_port: 587,
+                                    smtp_tls: "STARTTLS", auth_user: "browser@dankmushrooms.net"},
+                            }),
+                        }));
+                    assert.equal(delivered.state, "confirmed");
+                    assert.equal(delivered.assignment_state, "pending");
+                    assert(!(await accounts(admitted.context)).some(account => account.email_address === "browser@dankmushrooms.net"));
+                    const recipient = await login(inputs.users.machine, true);
+                    assert((await accounts(recipient.context)).some(account => account.email_address === "browser@dankmushrooms.net"));
+                    const afterLogin = await request("GET", "/" + delivered.assignment);
+                    assert.equal((await afterLogin.json()).status, "attached");
+                    console.log("OrgWorks browser-worker ledger and private broker delivered a pending exact OIDC assignment to the MailFlow machine API. Normal first login attached it.");
+                }
+                const list = await admin.request.get(origin + machineAdmin);
+                assert.equal(list.status(), 200);
+                assert(!(await list.text()).includes(grant.token));
+                const disabled = await admin.request.put(origin + machineAdmin + "/policy", {
+                    headers, data: {enabled: false},
+                });
+                assert.equal(disabled.status(), 200, "disable machine policy");
+                assert.equal((await request("GET", "/" + managed.id)).status(), 401);
+                console.log("MailFlow native machine API passed: empty/populated inventory, scope and target denial, idempotency, rotate, revoke, and policy invalidation.");
+            } else {
+                assert.equal(policy.status(), 404, "machine inventory endpoint");
+            }
             console.log("MailFlow native managed mailbox passed: browser-session administrator, personal preservation, OIDC and invitation pending targets, repeated login, rotation, retry and revocation");
         }
         const logout = await post(admitted.context, "/api/auth/logout", {});

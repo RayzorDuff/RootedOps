@@ -168,3 +168,41 @@ rollback startup passed. The frontend remaining highs are in Caddy
 `CVE-2026-78661` in x/net. The current Alpine Caddy package reproduced
 both binary findings. Distribution remains gated on a reviewed Caddy
 remediation or security disposition and independent registry recovery.
+
+## Final three-feature compatibility
+
+The published source is `8afaffc37a99958085f1278a541eab5a25f76975`.
+The backend tree `44023b1b440b8c3fa387b73049514c8f2fdf2a92` and frontend
+source tree `ee61abaaa4e02ad91b947ebca440452c3660a6df` match the published
+execution evidence. Corrected PR #2 and PR #3 are ancestors of this
+candidate, along with frozen PR #1 and the refreshed two-feature branch.
+The separate acceptance execution passed 5,012 backend tests with three
+inherited skips and 4,938 frontend tests. Test3 reused that evidence and
+repeated build, focused native lifecycle and production dependency audit
+checks. Both production dependency audits reported zero findings.
+
+The exact Linux amd64 pair uses the immutable Node and Caddy bases listed
+above. Backend image ID is
+`sha256:9c841f4c98e60ebe105a3897934c67601875681fbc8ff92ecd02aaf010fc48e5`
+and frontend ID is
+`sha256:e9c17f8f7e93096965648c5cfddded8ab0c526c3eb6bb32f922585f39ba67f66`.
+Official baseline upgrade, encrypted restore and matched rollback routing
+passed. The Test3 machine API exercised inventory, scoped recipient and
+permission denial, idempotent replay and conflict, rotation and
+revocation, and API policy invalidation. Same-host restore removes
+machine credential hashes along with sessions and temporary OAuth state
+before serving requests and retains machine client and receipt state.
+
+The exact pair's final Trivy scan reported one critical and 36 high
+backend findings and five high frontend findings. The separate local
+hardening build `3fe623310801a4a1565a9f716375936983abbc13` reduces this to
+zero critical or high backend findings and two high frontend findings.
+The remaining binaries include Caddy's go-jose v3 and x/net HTML parser
+dependencies. The Test3 frontend serves static assets and proxies HTTP
+behind an owner-only local tunnel with Caddy TLS disabled. No path to
+untrusted key or HTML parsing was demonstrated in that configuration.
+This is isolation evidence and leaves release security disposition open.
+The [Go JOSE advisory](https://github.com/advisories/GHSA-mgcc-cww5-fp2q)
+lists no fix in v3. The [Go x/net advisory](https://pkg.go.dev/vuln/GO-2026-6860)
+identifies v0.62.0 as the fixed boundary. Registry publication, independent
+fresh-host recovery and approved live provider tests remain separate.

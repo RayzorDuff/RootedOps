@@ -128,9 +128,11 @@ printf '%s\n' '127.0.0.1 localhost mailflow.orgworks.test auth-mailflow.orgworks
 sudo -n nsenter -n -t "$pid" unshare --mount --propagation private sh -ec '
     mount --bind "$1" /etc/hosts
     shift
-    exec runuser -u "$1" -- env "$2" "$3" "$4" tests/mailflow/native-oidc.cjs "$5"
+    exec runuser -u "$1" -- env "$2" "$3" "$6" "$7" "$8" "$4" tests/mailflow/native-oidc.cjs "$5"
 ' mf-native "$scratch/hosts" "$(id -un)" \
-    "MAILFLOW_PLAYWRIGHT=${MAILFLOW_PLAYWRIGHT:-playwright}" "MAILFLOW_SOURCE_SHA=$MAILFLOW_SOURCE_SHA" "$node" "$scratch"
+    "MAILFLOW_PLAYWRIGHT=${MAILFLOW_PLAYWRIGHT:-playwright}" "MAILFLOW_SOURCE_SHA=$MAILFLOW_SOURCE_SHA" "$node" "$scratch" \
+    "ORGWORKS_MACHINE_RUNNER=${ORGWORKS_MACHINE_RUNNER:-}" "ORGWORKS_BROKER_PYTHON=${ORGWORKS_BROKER_PYTHON:-}" \
+    "ORGWORKS_BROKER_FIXTURE=$MAILFLOW_EVAL_DIR"
 if [[ -n "${ORGWORKS_PROBE:-}" ]]; then
     sudo -n nsenter -n -t "$pid" unshare --mount --propagation private sh -ec '
         mount --bind "$1" /etc/hosts
