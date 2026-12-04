@@ -1,6 +1,6 @@
 # RootedOps
 
-Current version: **1.6.0**.
+Current version: **1.7.0**.
 
 RootedOps is a self-hosted operations platform for organizations that run their business tools together. It brings databases, automation, internal applications, accounting and websites into a managed Docker environment, with shared deployment, backup and recovery procedures.
 

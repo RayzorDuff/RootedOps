@@ -22,6 +22,7 @@ paths = [p for p in ROOT.rglob('*.md')
          if '.git' not in p.parts and 'node_modules' not in p.parts
          and not p.is_relative_to(ROOT / 'docs/engineering/archive/source')
          and not p.is_relative_to(ROOT / 'releases')]
+paths += [ROOT / f'releases/v{(ROOT / "VERSION").read_text().strip()}/RELEASE_NOTES.md']
 paths += [ROOT / 'releases/README.md', ROOT / 'releases/archive/1.4.x/README.md',
           ROOT / 'releases/archive/1.5.x/README.md', ROOT / 'releases/archive/coordinated/README.md']
 for path in paths:

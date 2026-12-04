@@ -57,9 +57,9 @@ for series in ('1.4.x', '1.5.x'):
             assert hashlib.sha256(p.read_bytes()).hexdigest() == expected, p
             assert p.read_bytes() == git_bytes(ROOT, archive['accepted_tree'], record['original_path'] + '/' + relative), p
 assert archive_count == 44, archive_count
-assert (ROOT / manifest['recovery']['rollback_metadata']).is_file()
-assert manifest['recovery']['global_fallback_required'] is True
 if historical:
+    assert (ROOT / manifest['recovery']['rollback_metadata']).is_file()
+    assert manifest['recovery']['global_fallback_required'] is True
     assert manifest['new_release_migrations'] == []
 for section in ('artifacts', 'migrations', 'compatible_workflows', 'erp_components'):
     for entry in manifest.get(section, []):
@@ -78,7 +78,33 @@ if args.workspace and 'appsmith' in manifest:
                if historical else (base / 'appsmith/EXPORT_PROVENANCE.json').read_bytes())
     provenance = manifest['appsmith']['SignatureGate-Appsmith']['provenance']
     assert provenance == json.loads(content)
-    assert provenance['sourceCommit'] == components['SignatureGate-Appsmith']['accepted_base']
+    runtime_source = manifest['appsmith']['SignatureGate-Appsmith'].get(
+        'runtime_source_commit', components['SignatureGate-Appsmith']['accepted_base'])
+    assert provenance['sourceCommit'] == runtime_source
+# Compact inventories protect runtime bytes without repeating thousands of file records.
+for inventory in manifest.get('runtime_inventories', []):
+    repo = inventory['repository']
+    if repo != 'RootedOps' and not args.workspace:
+        continue
+    base = ROOT if repo == 'RootedOps' else args.workspace / repo
+    revision = inventory['previous_commit']
+    previous = subprocess.check_output(['git', 'ls-tree', '-rz', '--name-only', revision, '--',
+                                        *inventory['prefixes']], cwd=base).decode().split('\0')
+    current = subprocess.check_output(['git', 'ls-files', '-z', '--', *inventory['prefixes']],
+                                     cwd=base).decode().split('\0')
+    def included(path):
+        return (path and path not in inventory.get('exclude_paths', [])
+                and not any(path.endswith(suffix) for suffix in inventory.get('exclude_suffixes', []))
+                and not any(path.startswith(prefix) for prefix in inventory.get('exclude_prefixes', [])))
+    def digest(paths, old):
+        records = []
+        for path in sorted(filter(included, paths)):
+            data = git_bytes(base, revision, path) if old else (base / path).read_bytes()
+            records.append(path + '\0' + hashlib.sha256(data).hexdigest() + '\n')
+        return len(records), hashlib.sha256(''.join(records).encode()).hexdigest()
+    expected = (inventory['files'], inventory['sha256'])
+    assert digest(previous, True) == expected, (repo, 'previous runtime inventory')
+    assert digest(current, False) == expected, (repo, 'candidate runtime inventory')
 print(('Historical coordination (six original records and published manifest hash)' if historical else 'Explicit future candidate')
       + f', {archive_count} release archives and artifact checks passed'
       + (' across all components.' if args.workspace else ' (RootedOps scope).'))

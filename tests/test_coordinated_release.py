@@ -64,6 +64,41 @@ class CoordinationTests(unittest.TestCase):
             version.write_bytes(original)
             candidate.unlink()
 
+    def test_documentation_candidate_needs_no_new_recovery_gate(self):
+        version = (self.repo / 'VERSION').read_text().strip()
+        manifest = {'release': 'documentation', 'components': {'RootedOps': {
+            'version': version, 'proposed_tag': 'v' + version,
+            'accepted_base': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=self.repo, text=True).strip()}},
+            'new_release_migrations': []}
+        candidate = self.repo / 'candidate.json'
+        candidate.write_text(json.dumps(manifest))
+        try:
+            result = self.run_validator('--manifest', candidate)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        finally:
+            candidate.unlink()
+
+    def test_runtime_inventory_detects_changed_bytes(self):
+        revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=self.repo, text=True).strip()
+        path = next(str(p.relative_to(self.repo)) for p in (self.repo / 'backup').rglob('*.sh'))
+        data = (self.repo / path).read_bytes()
+        digest = hashlib.sha256((path + '\0' + hashlib.sha256(data).hexdigest() + '\n').encode()).hexdigest()
+        version = (self.repo / 'VERSION').read_text().strip()
+        manifest = {'release': 'documentation', 'components': {'RootedOps': {
+            'version': version, 'proposed_tag': 'v' + version, 'accepted_base': revision}},
+            'runtime_inventories': [{'repository': 'RootedOps', 'previous_commit': revision,
+                'prefixes': [path], 'files': 1, 'sha256': digest}]}
+        candidate = self.repo / 'candidate.json'
+        candidate.write_text(json.dumps(manifest))
+        try:
+            result = self.run_validator('--manifest', candidate)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            (self.repo / path).write_bytes(data + b'changed runtime')
+            self.assertNotEqual(self.run_validator('--manifest', candidate).returncode, 0)
+        finally:
+            (self.repo / path).write_bytes(data)
+            candidate.unlink()
+
     def test_modified_archive_is_rejected(self):
         path = self.repo / 'releases/archive/coordinated/2026.12/REVIEW.md'
         original = path.read_bytes()

@@ -17,6 +17,12 @@ jobs:
       - run: python3 -m pip install PyYAML==6.0.2
       - run: make release-check
       - run: python3 scripts/validate_coordinated_release.py
+      - name: Validate current coordination when present
+        run: |
+          manifest="releases/v$(cat VERSION)/coordination.json"
+          if [ -f "$manifest" ]; then
+            python3 scripts/validate_coordinated_release.py --manifest "$manifest"
+          fi
       - run: python3 -m unittest discover -s tests -p 'test_coordinated_release.py' -v
       - run: python3 -m unittest discover -s tests -p 'test_backup_commerce_timer_fence.py' -v
       - run: python3 -m unittest discover -s tests -p 'test_recovery_bundle.py' -v
