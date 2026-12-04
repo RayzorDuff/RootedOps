@@ -97,3 +97,51 @@ mutation control should be enabled until two simultaneous sessions and a
 restricted organization admin can independently demonstrate correct actor
 attribution, scope enforcement, logout and replay rejection on the published
 app and the gateway.
+
+### Test3 feasibility and decision
+
+[Test3 browser and HTTP observations](../acceptance/orgworks.md#native-appsmith-identity-feasibility)
+confirm that stock CE does not expose individual Authentik identity at
+either tested native action boundary. The Java session service can resolve
+an authenticated Appsmith user during action ACL checks. The REST executor
+receives the action DTO, datasource and configuration, with no verified
+Authentik principal. In the JavaScript worker the fetch override always
+sets `credentials: "omit"` after applying caller options.
+[Action executor source](https://github.com/appsmithorg/appsmith/blob/v2.4.2/app/server/appsmith-server/src/main/java/com/appsmith/server/solutions/ce/ActionExecutionSolutionCEImpl.java)
+[Worker fetch source](https://github.com/appsmithorg/appsmith/blob/v2.4.2/app/client/src/workers/Evaluation/fns/overrides/fetch.ts)
+
+The preferred next architecture for review is server-side attestation at
+the REST action transport boundary, using an upstream supported hook if
+one can be made available. Scope a prototype to published actions and
+operator-configured gateway destinations. Establish the immutable Appsmith
+instance/user ID association with an Authentik issuer and subject through
+an explicit flow proving both authenticated sessions. A trusted issuer
+would mint a short-lived, one-use proof for the actual action ID, gateway
+audience, method, route and resolved payload digest. The gateway would
+check the linked session, consume the proof atomically, and authorize the
+action against current organization grants. Proofs should be added
+immediately before transport and excluded from action data, telemetry,
+browser responses and persisted credentials.
+
+An ingress relay could resolve the Appsmith session and mint a similar
+proof. Carrying it through the observed multipart action endpoint would
+require ownership of that version-specific protocol, exact action and
+environment allowlists, tamper-proof binding to the outgoing request, and
+network controls around direct origin and datasource egress. A native
+browser fetch change would require an explicit same-origin allowlist and
+a dedicated application origin. It would expand the worker's current
+credential boundary and would still need independent gateway origin,
+CSRF and role checks. A broad change to include cookies is inappropriate.
+
+The browser-mediated test allowed pre-use transfer across browser sessions.
+A secure version needs proof of possession tied to the originating session
+and exact operation, in addition to one-use, expiry and audience checks.
+Avoid placing an authorization code in a URL or in ordinary Appsmith
+execution state. The demonstrated handoff is unsuitable for production.
+
+A source-based solution needs a pinned, reproducible CE build, an image
+scan, a two-user authorization and redaction regression on every upgrade,
+and review of upstream extension options. Paid SSO would require separate
+approval and evidence that a verified viewer identity reaches each action.
+This decision does not adopt a custom build, paid edition, or protocol
+interception in deployed OrgWorks.

@@ -282,3 +282,15 @@ MailFlow idempotency key and confirms current assignment status before
 recording successful credential delivery. Pending means that MailFlow
 still requires completed normal sign-in. Keep the returned assignment
 reference for future lifecycle operations.
+
+For a future broker binding workflow, use an approved ledger operation
+as the source of the operation UUID, organization and mailbox. Derive
+connection settings from a reviewed organization profile. Resolve the
+recipient against an approved immutable Authentik association and the
+matching MailFlow provider before issuance. Use the recorded assignment
+ID for rotation or revocation. Recheck authorization and intent before
+dispatch and keep the provider credential import in the private broker.
+This design still requires a trusted binding writer and destination
+policy review. The current workflow requires the protected binding and
+import files and does not automate credential issuance when the provider
+requires administrator action.

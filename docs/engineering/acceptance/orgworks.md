@@ -123,3 +123,39 @@ The on-demand launcher was exercised from clean synthetic databases,
 verified exact local images, and generated current owner-only sockets,
 certificate pins and a bounded operator window. Operator acceptance is
 separate from this automated result.
+
+## Native Appsmith identity feasibility
+
+The Test3 experiment used the unmodified Appsmith CE 2.4.2 image
+`sha256:ec74dfc5136c72f75581012226d56963dded0e5492e1153b7c35b3441072c49f`.
+A disposable application was imported and published with ordinary button
+widgets, one REST query and a browser JavaScript action. Two independently
+authenticated local Appsmith users loaded the same published page in separate
+Chromium contexts. A separate synthetic HTTP peer observed the datasource
+requests on an internal Docker network. Appsmith's outbound request filter
+remained enabled. It rejected the initial loopback datasource as designed.
+
+| Experiment | Observed result |
+| --- | --- |
+| Published native REST query | Both executions reached the isolated peer. The protected peer returned HTTP 401 and Appsmith reported that downstream failure in its HTTP 200 action response. |
+| Reverse proxy and action context | The action ingress received the Appsmith session cookie and a synthetic identity header. It received a multipart execution request. The outgoing REST request contained neither the cookie nor the ingress header. |
+| Editable actor claim | Both REST requests sent the same client-controlled actor value. The protected peer rejected both. |
+| Server-side email placeholder | This saved REST header was transmitted literally as `<<APPSMITH_USER_EMAIL>>` on this image and action configuration. This test does not establish behavior on another version or datasource configuration. |
+| Ordinary browser control | The same-origin probe resolved each distinct Appsmith session through `/api/v1/users/me`. The anonymous control received HTTP 401. |
+| Native JavaScript fetch | Both published action invocations reached the same-origin probe with credentials absent and received HTTP 401, despite passing `credentials: "include"`. |
+
+A second published fixture tested a browser-mediated handoff. An ordinary
+browser request with a valid Appsmith session obtained a synthetic opaque
+approval expiring after 15 seconds. A native widget redeemed it through
+Appsmith JavaScript. Each of two users produced a distinct synthetic actor
+attribution. Both repeat redemptions returned HTTP 403 and an anonymous
+issuance attempt returned HTTP 401. An unused approval submitted from a
+different anonymous browser context nevertheless returned HTTP 200 under
+the originating actor. The short lifetime and one-use check did not prove
+session possession at redemption. The deliberately read-only probe never
+called a provisioning endpoint.
+
+The browser and datasource probes used synthetic Appsmith accounts. They
+establish request propagation behavior. The separate OrgWorks gateway
+security regressions cover its existing Authentik session and authorization
+path. The experiment did not connect these native actions to that gateway.
