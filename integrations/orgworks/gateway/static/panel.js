@@ -36,6 +36,7 @@ const instructions = {
     credential_scope: "Review the provider’s credential capabilities. Scoped issuance is unavailable.",
 };
 let base, services = [], preview, selected, pageBefore, busy = false;
+let formRevision = 0;
 
 async function api(path, method = "GET", body) {
     const response = await fetch(path, {
@@ -94,6 +95,7 @@ function stepText(step) {
 }
 
 function resetPreview() {
+    formRevision += 1;
     preview = undefined;
     get("submit").disabled = true;
     get("preview").replaceChildren();
@@ -207,15 +209,19 @@ form.addEventListener("submit", run(async () => {
     if (existing && !member.value) throw new Error("Select the existing person to associate.");
     const email = fields.get("email");
     const requested = fields.getAll("service");
+    const displayName = nameField.value;
+    const person = existing ? member.value : undefined;
+    const revision = formRevision;
     const plan = await api(base + "/preview", "POST", {email, services: requested});
+    if (formRevision !== revision) return;
     const previewPanel = get("preview");
-    append(previewPanel, "p", [nameField.value, email,
+    append(previewPanel, "p", [displayName, email,
         existing ? "Associate with the selected member" : "Create a new person record"].join(" · "));
     list(previewPanel, "Planned services", plan.steps.map(stepText));
     list(previewPanel, "Skipped services", services.filter(item => !requested.includes(item.name))
         .map(item => labels[item.name] + (available(item) ? "" : " · unavailable")));
-    preview = {email, services: requested, display_name: nameField.value, idempotency_key: crypto.randomUUID()};
-    if (existing) preview.existing_person = member.value;
+    preview = {email, services: requested, display_name: displayName, idempotency_key: crypto.randomUUID()};
+    if (person) preview.existing_person = person;
     get("submit").disabled = false;
     feedback.textContent = "Dry run complete";
 }));

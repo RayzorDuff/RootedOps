@@ -102,7 +102,7 @@ async function check() {
             const inside = actor.embedded;
             await inside.locator('select[name=organization]').selectOption(org);
             await inside.getByLabel('Individual name').fill('Synthetic Browser Employee');
-            await inside.getByLabel('Organizational email').fill(email);
+            await inside.getByLabel('Organizational email', {exact:true}).fill(email);
             await inside.locator('select[name=profile]').selectOption('onboarding');
             await inside.getByRole('button', {name:'Dry run'}).click();
             await inside.getByText('Dry run complete').waitFor();
@@ -115,6 +115,7 @@ async function check() {
         await provision(restricted, 'dank', intent.email);
         await provision(global, 'psyche', psycheIntent.email);
         await global.tab.reload();
+        await global.embedded.locator('select[name=organization]').selectOption('psyche');
         await global.embedded.getByRole('button', {name: /browser@rootedpsyche.org/}).click();
         await global.embedded.getByRole('heading', {name: 'Recent history'}).waitFor();
         await global.embedded.getByLabel('Person', {exact:true}).selectOption('existing');
@@ -123,7 +124,7 @@ async function check() {
         const existing = global.embedded.locator('#member option').nth(1);
         await existing.waitFor({state:'attached'});
         await global.embedded.locator('#member').selectOption(await existing.getAttribute('value'));
-        await global.embedded.getByLabel('Organizational email').fill('linked-test@rootedpsyche.org');
+        await global.embedded.getByLabel('Organizational email', {exact:true}).fill('linked-test@rootedpsyche.org');
         await global.embedded.getByRole('button', {name:'Dry run'}).click();
         await global.embedded.getByText(/Associate with the selected member/).waitFor();
         writeFileSync(fixture + '/approved', '');

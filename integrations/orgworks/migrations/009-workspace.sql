@@ -1,6 +1,8 @@
 BEGIN;
 SET LOCAL search_path = orgworks, pg_catalog;
 
+CREATE INDEX audit_request_sequence ON audit (request_id, id);
+
 CREATE FUNCTION workspace(actor_id uuid, org text, before_id bigint) RETURNS jsonb
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, orgworks AS $$
 BEGIN
