@@ -1,0 +1,253 @@
+{
+  "release": "2026.12.1",
+  "milestone": "Documentation and Usability",
+  "scope": [
+    "documentation and editorial improvements",
+    "indexed historical preservation",
+    "documentation validation",
+    "release tooling and metadata",
+    "byte-preserved machine-input relocation and consumer paths"
+  ],
+  "components": {
+    "RootedOps": {
+      "repository": "RayzorDuff/RootedOps",
+      "version": "1.7.0",
+      "proposed_tag": "v1.7.0",
+      "accepted_base": "28719a155da708bdea631f1d0a9b31dfb4a8444c",
+      "previous_tag": "v1.6.0",
+      "previous_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "candidate_branch": "release/2026.12.1",
+      "candidate_resolution": "Reviewed release PR head recorded externally; final annotated tag and receipt resolve the exact merge commit without a circular self-SHA."
+    },
+    "MushroomProcess": {
+      "repository": "RayzorDuff/MushroomProcess",
+      "version": "1.4.0",
+      "proposed_tag": "v1.4.0",
+      "accepted_base": "98742602707b83e563bc96a51211b0259091823f",
+      "previous_tag": "v1.3.0",
+      "previous_commit": "54c3a89f48515cce1d83aad26fa9be60fb528783",
+      "candidate_branch": "release/2026.12.1",
+      "candidate_commit": "f265e9597d11467de9f05ccb3dbe0a533fb64562"
+    },
+    "SignatureGate": {
+      "repository": "RayzorDuff/SignatureGate",
+      "version": "1.4.0",
+      "proposed_tag": "v1.4.0",
+      "accepted_base": "9072e005d6b1f58cdbe4a4cb7f43b5e396cc57c5",
+      "previous_tag": "v1.3.0",
+      "previous_commit": "f4bddc5c5407aeffabe65642563d4dbb70e7bf96",
+      "candidate_branch": "release/2026.12.1",
+      "candidate_commit": "2c6f9d7e5dae06a05ecb13a35deb589db4e50482"
+    },
+    "SignatureGate-Appsmith": {
+      "repository": "RayzorDuff/SignatureGate-Appsmith",
+      "version": "1.4.0",
+      "proposed_tag": "v1.4.0",
+      "accepted_base": "7da8397270532dcfcedcafab75253096976bbb4e",
+      "previous_tag": "v1.3.0",
+      "previous_commit": "cf27467b10e0b6dcf25dbba8f788b8007cc00000",
+      "candidate_branch": "release/2026.12.1",
+      "candidate_commit": "05036902e7ea8b92ec9f458c29e00a7f715a11f7"
+    }
+  },
+  "compatibility": {
+    "versions": {
+      "RootedOps": "1.7.0",
+      "MushroomProcess": "1.4.0",
+      "SignatureGate": "1.4.0",
+      "SignatureGate-Appsmith": "1.4.0"
+    },
+    "relationship": "Runtime contracts unchanged from the preceding published component tags. These versions formalize the accepted documentation baseline."
+  },
+  "new_release_migrations": [],
+  "adoption": {
+    "database_migrations_required": false,
+    "container_recreation_required": false,
+    "appsmith_import_required": false,
+    "n8n_publication_required": false,
+    "credential_changes_required": false,
+    "additional_recovery_acceptance_required": false,
+    "source_checkout_update": "optional for documentation; custom source consumers must use maintained relocated input paths"
+  },
+  "historical_baseline": {
+    "release": "2026.12",
+    "manifest": "releases/archive/coordinated/2026.12/manifest.json",
+    "manifest_sha256": "525a4b834b11d968a64047939d1a00d8d10d79e580f963752049224912e2f0b3",
+    "receipt": "https://github.com/RayzorDuff/RootedOps/releases/download/v1.6.0/2026.12-release-receipt.json",
+    "receipt_sha256": "0647da93f60320e969af22a61319bbd8514f84b0e480b16e3aba2a92bfc17e57",
+    "policy": "Immutable history, independently validated; no superseded acceptance gates are reopened."
+  },
+  "appsmith": {
+    "SignatureGate-Appsmith": {
+      "runtime_source_commit": "a4550b04b955b74a993334a8ccd0456d59a3be1f",
+      "provenance": {
+        "schemaVersion": 1,
+        "sourceRepository": "RayzorDuff/SignatureGate-Appsmith",
+        "sourceCommit": "a4550b04b955b74a993334a8ccd0456d59a3be1f",
+        "productionDescriptorCommit": "8497c9aee48dcc640854db693b1954c05e457b1d",
+        "productionDescriptorSHA256": "49ee160f1a5bb8070d4416bbdce06ca3a10261c8a56cfc22afa7cbaaa8e42714",
+        "exportSHA256": "ee26d58474d845ea295d71379fd4923da45fb8ae80160fc53825d86ef7e41370",
+        "applicationName": "Rooted Psyche Membership Ops",
+        "pages": 17,
+        "actions": 475,
+        "collections": 30,
+        "postgresActionCount": 235,
+        "productionDatasource": "signaturegate-postgres",
+        "runtimeVerified": false
+      },
+      "release_metadata_only": true
+    }
+  },
+  "artifacts": [
+    {
+      "repository": "SignatureGate",
+      "path": "appsmith/Rooted Psyche Membership Ops.json",
+      "sha256": "ee26d58474d845ea295d71379fd4923da45fb8ae80160fc53825d86ef7e41370"
+    },
+    {
+      "repository": "SignatureGate",
+      "path": "appsmith/EXPORT_PROVENANCE.json",
+      "sha256": "b51f8e1bf91b8753370576fc792ca43088423c81d2d44ed9c61992edd3718b7e"
+    },
+    {
+      "repository": "SignatureGate",
+      "path": "db/schema.sql",
+      "sha256": "10b8db87c144a6044842082e3e165618c1feb7d86e93d4506cad77f2be8b8275"
+    },
+    {
+      "repository": "SignatureGate",
+      "path": "config/deployment/manifest.json",
+      "sha256": "c73fab5d484a944a9637d8d986a6543642f4904e247796bfaf6d8ba0aa396924"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "appsmith/MushroomProcess.json",
+      "sha256": "e07e31412b2311f312e0ed71bfa01684fe54a1150706c1ec5929363388737fe5"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "config/deployment/manifest.json",
+      "sha256": "dbe18fe7b22c7b939b262bf35196f83061268519f085a0e4e0abea9f2daa72a7"
+    },
+    {
+      "repository": "RootedOps",
+      "path": "config/deployment/manifest.json",
+      "sha256": "d2f5cdd5ae759e43dfedd501c4201800dbe01098a13c5006af1369431f036967"
+    },
+    {
+      "repository": "RootedOps",
+      "path": "LINODE_SETUP.md",
+      "sha256": "42cf29ee929db3a9f700293c44a6c1c3b2b892510bbad124fe207199bdc45c8a"
+    },
+    {
+      "repository": "SignatureGate-Appsmith",
+      "path": "application.json",
+      "sha256": "684ea3826e282d29e8a75c832092e7d3a64f73466691e90279a0635cea947de7"
+    },
+    {
+      "repository": "SignatureGate-Appsmith",
+      "path": "metadata.json",
+      "sha256": "18c4fb19923df0d3dcf904960476ef9454ff341448b5c4d09b0ee66381d83153"
+    },
+    {
+      "repository": "SignatureGate-Appsmith",
+      "path": "theme.json",
+      "sha256": "826f464316307224dab065c197af2bcbbb564e93cd4128b8015982955d932451"
+    }
+  ],
+  "runtime_inventories": [
+    {
+      "repository": "RootedOps",
+      "previous_commit": "c07e954dade41dd22bf4939141fc5fb86d1a5f0b",
+      "prefixes": [
+        "backup",
+        "erpnext/apps",
+        "wordpress/plugins",
+        "integrations",
+        "docker",
+        "nginx"
+      ],
+      "exclude_suffixes": [
+        ".md"
+      ],
+      "exclude_paths": [
+        "docker/scheduling/rallly.env.example"
+      ],
+      "exclude_prefixes": [],
+      "files": 237,
+      "sha256": "868f449ee03e360187be90bdd3a6020d7720f7c27a8606496a002d0bc389756b"
+    },
+    {
+      "repository": "MushroomProcess",
+      "previous_commit": "54c3a89f48515cce1d83aad26fa9be60fb528783",
+      "prefixes": [
+        "schema",
+        "appsmith",
+        "n8n",
+        "print-daemon"
+      ],
+      "exclude_suffixes": [
+        ".md"
+      ],
+      "exclude_paths": [
+        "schema/pgsql/operations/deployment_readonly.sql"
+      ],
+      "exclude_prefixes": [
+        "appsmith/spec/"
+      ],
+      "files": 313,
+      "sha256": "a8daa714151563acd0170b40f841ab0703ad5e117d61baf043747e3cd4d14569"
+    },
+    {
+      "repository": "SignatureGate",
+      "previous_commit": "f4bddc5c5407aeffabe65642563d4dbb70e7bf96",
+      "prefixes": [
+        "db",
+        "appsmith",
+        "n8n"
+      ],
+      "exclude_suffixes": [
+        ".md"
+      ],
+      "exclude_paths": [
+        "db/operations/deployment_readonly.sql"
+      ],
+      "exclude_prefixes": [],
+      "files": 98,
+      "sha256": "018be19d49eb0809d4240ada016e762a6e58381f2ae682ab7d410afc99f90a0d"
+    },
+    {
+      "repository": "SignatureGate-Appsmith",
+      "previous_commit": "cf27467b10e0b6dcf25dbba8f788b8007cc00000",
+      "prefixes": [
+        "pages",
+        "datasources",
+        "application.json",
+        "metadata.json",
+        "theme.json",
+        "config",
+        "navigation",
+        "jslibs"
+      ],
+      "exclude_suffixes": [
+        ".md"
+      ],
+      "exclude_paths": [],
+      "exclude_prefixes": [],
+      "files": 1260,
+      "sha256": "b23b5c8c02ef01ba9a6f4b38c17e6726a5c4207b219978692dfeb868bda02e9a"
+    }
+  ],
+  "relocation_notes": [
+    "Deployment inventories retain exact bytes at config/deployment/manifest.json in RootedOps, MushroomProcess and SignatureGate.",
+    "Discovery SQL moved byte-for-byte to schema/pgsql/operations/deployment_readonly.sql (MushroomProcess) and db/operations/deployment_readonly.sql (SignatureGate).",
+    "RootedOps commerce fixtures moved byte-for-byte to tests/fixtures/commerce; two consumers use the new path. Other runtime-adjacent changes are documentation comments/help only.",
+    "LINODE_SETUP.md remains the backup payload compatibility exception; linode-setup-md.tgz identity and backup format are unchanged."
+  ],
+  "receipt": {
+    "writer": "scripts/write_coordinated_release_receipt.py",
+    "manifest_path": "releases/v1.7.0/coordination.json",
+    "asset_name": "2026.12.1-release-receipt.json",
+    "resolution": "After approved merges and annotated tags; exact tagged commits and tagged manifest SHA256; exclusive output and no asset replacement."
+  }
+}
