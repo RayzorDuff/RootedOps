@@ -125,4 +125,20 @@ docker rm -f -v "$backend"
 docker run -d --name "$backend" --network-alias backend "${backend_args[@]}" -e DB_NAME=mailflow_rollback "$MAILFLOW_BASELINE_BACKEND_IMAGE"
 wait_backend
 echo 'SYNTHETIC_BASELINE_ROLLBACK_STARTUP_PASSED'
+if [[ -n "${MAILFLOW_BASELINE_FRONTEND_IMAGE:-}" ]]; then
+    [[ $MAILFLOW_BASELINE_FRONTEND_IMAGE =~ @sha256:[a-f0-9]{64}$ ]]
+    label='{{index .Config.Labels "org.opencontainers.image.revision"}}'
+    baseline_revision=$(docker image inspect --format "$label" "$MAILFLOW_BASELINE_BACKEND_IMAGE")
+    [[ "$baseline_revision" =~ ^[a-f0-9]{40}$ ]]
+    [[ $(docker image inspect --format "$label" "$MAILFLOW_BASELINE_FRONTEND_IMAGE") == "$baseline_revision" ]]
+    docker rm -f -v "$frontend"
+    docker run -d --pull never --name "$frontend" --network "$net" --cpus=1 --memory=256m \
+        -e TLS_MODE=off -e BACKEND_HOST=backend "$MAILFLOW_BASELINE_FRONTEND_IMAGE"
+    for attempt in $(seq 1 30); do
+        docker exec "$frontend" wget -qO- http://127.0.0.1:2080/api/health >/dev/null 2>&1 && break
+        sleep 2
+    done
+    docker exec "$frontend" wget -qO- http://127.0.0.1:2080/api/health >/dev/null
+    echo 'SYNTHETIC_BASELINE_MATCHED_ROLLBACK_PASSED'
+fi
 echo "Synthetic matched-image startup, upgrade, credential/config backup and restoration passed ($SHA). Log: $log"
