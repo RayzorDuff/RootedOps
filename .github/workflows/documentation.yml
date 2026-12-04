@@ -19,8 +19,17 @@ jobs:
       - run: python3 scripts/validate_coordinated_release.py
       - name: Validate current coordination when present
         run: |
-          manifest="releases/v$(cat VERSION)/coordination.json"
+          tag="v$(cat VERSION)"
+          manifest="releases/$tag/coordination.json"
           if [ -f "$manifest" ]; then
-            python3 scripts/validate_coordinated_release.py --manifest "$manifest"
+            if git show-ref --verify --quiet "refs/tags/$tag"; then
+              git show "refs/tags/$tag:$manifest" | cmp - "$manifest"
+              published="$RUNNER_TEMP/rootedops-published-release"
+              git worktree add --detach "$published" "refs/tags/$tag"
+              trap 'git worktree remove "$published"' EXIT
+              (cd "$published" && python3 scripts/validate_coordinated_release.py --manifest "$manifest")
+            else
+              python3 scripts/validate_coordinated_release.py --manifest "$manifest"
+            fi
           fi
       - run: git diff --check
