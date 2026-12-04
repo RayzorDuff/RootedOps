@@ -203,28 +203,32 @@ await_browser() {
         sleep 1
     done
 }
+advance_until() {
+    attempts=0
+    while [ "$(sql -d orgworks -Atc "$2")" != t ]; do
+        attempts=$((attempts + 1))
+        if [ "$attempts" -gt 8 ]; then
+            printf 'Synthetic OrgWorks worker did not reach the %s checkpoint\n' "$1" >&2
+            exit 1
+        fi
+        tick
+    done
+}
 await_browser approved
-tick
-tick
-tick
+advance_until mailbox-access "SELECT EXISTS (
+    SELECT FROM orgworks.step WHERE name = 'mailbox_access' AND state = 'awaiting_user'
+)"
 sql -d orgworks <<'SQL'
 UPDATE orgworks.step SET state = 'completed' WHERE name = 'mailbox_access' AND state = 'awaiting_user';
 SQL
-tick
+advance_until collaboration "SELECT EXISTS (
+    SELECT FROM orgworks.step WHERE name = 'collaboration'
+    AND provider = 'google_essentials' AND state = 'awaiting_admin'
+)"
 touch "$fixture/checkpoint"
 await_browser acknowledged
-attempt=0
-while [ "$(sql -d orgworks -Atc "
-    SELECT count(*) FROM orgworks.step
-    WHERE name = 'activation' AND state = 'awaiting_user'
-")" -ne 2 ]; do
-    attempt=$((attempt + 1))
-    if [ "$attempt" -gt 6 ]; then
-        echo 'Synthetic activation checkpoints did not both become ready' >&2
-        exit 1
-    fi
-    tick
-done
+advance_until activation "SELECT count(*) = 2 FROM orgworks.step
+    WHERE name = 'activation' AND state = 'awaiting_user'"
 touch "$fixture/completed"
 await_browser remove-org-grant
 sql -d orgworks -c "DELETE FROM orgworks.administrator
