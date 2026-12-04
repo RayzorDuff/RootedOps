@@ -5,6 +5,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 ## [Unreleased]
 
 - Verify matched MailFlow custom image builds, isolated upgrade and recovery, and immutable image-pair deployment preflight.
+## [1.7.0] - 2026-12-03
 
 - Replace mixed product/setup/history documentation with the approved product introduction, evaluation tutorial, administrator-led installation, current operations and maintained technical/developer references.
 - Move the canonical changelog to the repository root, preserve full historical contents/Unreleased text in the source archive and update release tooling and consolidated historical lookup.
