@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -137,21 +138,41 @@ def sandbox_command(binary, directory, *arguments):
 
 
 def verify_opencode(binary, directory, env):
-    result = subprocess.run(sandbox_command(binary, directory, "--version"), cwd=directory,
-                            env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+    try:
+        result = subprocess.run(sandbox_command(binary, directory, "--version"), cwd=directory,
+                                env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+    except subprocess.TimeoutExpired as exc:
+        raise HandoffError("OpenCode version probe timed out") from exc
     if result.returncode or result.stdout.strip() != b"opencode v2.4.4":
         raise HandoffError("OpenCode 2.4.4 must be runnable inside the macOS sandbox")
 
 
-def run_opencode(binary, model, context, prompt, receipt):
+def execute(command, *, cwd, env, prompt, timeout):
+    with subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          start_new_session=True) as process:
+        try:
+            stdout, _ = process.communicate(prompt, timeout=timeout)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            # Standalone OpenCode launches its own server inside this process group.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.communicate()
+            raise
+        return subprocess.CompletedProcess(command, process.returncode, stdout)
+
+
+def run_opencode(binary, model, context, prompt, timeout, receipt):
     with tempfile.TemporaryDirectory(prefix="rootedops-opencode-") as temp:
         directory = str(Path(temp).resolve())
         env = isolated_env(directory, model, context)
         verify_opencode(binary, directory, env)
-        result = subprocess.run(
+        result = execute(
             sandbox_command(binary, directory, "run", "--standalone", "--format", "json",
                             "--agent", "handoff", "--model", f"{PROVIDER}/{model}"),
-            cwd=directory, env=env, input=prompt.encode("utf-8"), capture_output=True,
+            cwd=directory, env=env, prompt=prompt.encode("utf-8"), timeout=timeout,
         )
     receipt["child_exit_code"] = result.returncode
     if result.returncode:
@@ -198,10 +219,13 @@ def arguments():
                         default=os.environ.get("WORKSPACE") or Path.home() / "GitHub")
     parser.add_argument("--model", default=os.environ.get("OPENCODE_MODEL") or DEFAULT_MODEL)
     parser.add_argument("--context", type=int, default=16384, help="OpenCode context budget")
+    parser.add_argument("--timeout", type=int, default=300, help="OpenCode run deadline in seconds")
     parser.add_argument("--prompt", help="supply text instead of reading stdin to EOF")
     args = parser.parse_args()
     if args.context < 4:
         parser.error("--context must be at least 4")
+    if args.timeout < 1:
+        parser.error("--timeout must be positive")
     return args
 
 
@@ -214,6 +238,7 @@ def main():
         "schema_version": 1, "run_id": session, "adapter": "opencode-ollama",
         "provider": "ollama", "model": args.model, "context_budget": args.context,
         "started_at": datetime.now(timezone.utc).isoformat(), "child_exit_code": None,
+        "timeout_seconds": args.timeout,
     }
     try:
         directory = private_log_dir()
@@ -237,12 +262,15 @@ def main():
                     raise HandoffError("OpenCode 2.4.4 is required on PATH")
                 receipt["model_digest"] = verify_model(args.model)
                 status, messages = run_opencode(str(Path(binary).resolve()), args.model,
-                                                args.context, prompt, receipt)
+                                                args.context, prompt, args.timeout, receipt)
                 if status:
                     print(f"OpenCode failed with exit status {status}", file=sys.stderr)
             except HandoffError as exc:
                 print(exc, file=sys.stderr)
-            except (OSError, ValueError, subprocess.TimeoutExpired):
+            except subprocess.TimeoutExpired:
+                status = 124
+                print("OpenCode exceeded its execution deadline", file=sys.stderr)
+            except (OSError, ValueError):
                 print("Handoff could not read its input or run OpenCode", file=sys.stderr)
             except KeyboardInterrupt:
                 status = 130

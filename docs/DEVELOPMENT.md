@@ -43,7 +43,9 @@ Use `-` for the current Git checkout or supply one checkout name under
 through EOF unless you pass `--prompt`. The default model is
 `qwen3.5-opencode:16k`; set `--model` or `OPENCODE_MODEL` to select another
 installed local tag. `--context` sets the OpenCode context budget (default 16384).
-Ollama's actual context is set by its service or model configuration.
+Ollama's actual context is set by its service or model configuration. The
+OpenCode run defaults to a 300-second deadline. Change it with `--timeout`.
+A deadline expiry stops the private OpenCode process group and returns 124.
 
 Supply the material you want reviewed in the prompt. The checkout is recorded
 in the receipt. OpenCode runs from a disposable directory with an isolated

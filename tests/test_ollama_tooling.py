@@ -45,10 +45,13 @@ class HandoffTests(unittest.TestCase):
             {"cloud": {"disabled": True}},
             {"models": [{"name": MODEL, "digest": "a" * 64}]},
         ]))
-        self.runner = self.enterContext(patch.object(handoff.subprocess, "run", side_effect=[
-            subprocess.CompletedProcess([], 0, b"opencode v2.4.4\n", b""),
-            subprocess.CompletedProcess([], 0, event_bytes(EVENTS), b""),
-        ]))
+        self.version = self.enterContext(patch.object(
+            handoff.subprocess, "run",
+            return_value=subprocess.CompletedProcess([], 0, b"opencode v2.4.4\n", b""),
+        ))
+        self.runner = self.enterContext(patch.object(
+            handoff, "execute", return_value=subprocess.CompletedProcess([], 0, event_bytes(EVENTS)),
+        ))
 
     def invoke(self, *extra, prompt='--a flag\n"quoted" \\ text\n', target="example"):
         argv = ["ollama_handoff", target, "--workspace", str(self.workspace), "--model", MODEL, *extra]
@@ -74,7 +77,7 @@ class HandoffTests(unittest.TestCase):
         kwargs = self.runner.call_args.kwargs
         self.assertEqual(command, ["/fixture/opencode", "run", "--standalone", "--format",
                                    "json", "--agent", "handoff", "--model", f"{handoff.PROVIDER}/{MODEL}"])
-        self.assertEqual(kwargs["input"], b'--a flag\n"quoted" \\ text\n')
+        self.assertEqual(kwargs["prompt"], b'--a flag\n"quoted" \\ text\n')
         self.assertNotEqual(Path(kwargs["cwd"]), self.repo)
         self.assertNotIn("OPENAI_API_KEY", kwargs["env"])
         self.assertNotIn("HTTPS_PROXY", kwargs["env"])
@@ -91,17 +94,21 @@ class HandoffTests(unittest.TestCase):
 
     def test_prompt_option_takes_precedence(self):
         self.assertEqual(self.invoke("--prompt=-literal", prompt="ignored")[0], 0)
-        self.assertEqual(self.runner.call_args.kwargs["input"], b"-literal")
+        self.assertEqual(self.runner.call_args.kwargs["prompt"], b"-literal")
 
     def test_propagates_child_exit(self):
-        self.runner.side_effect = [
-            subprocess.CompletedProcess([], 0, b"opencode v2.4.4", b""),
-            subprocess.CompletedProcess([], 37, b"", b"fixture-secret"),
-        ]
+        self.runner.return_value = subprocess.CompletedProcess([], 37, b"", b"fixture-secret")
         status, output, diagnostics = self.invoke()
         self.assertEqual((status, output), (37, ""))
         self.assertNotIn("fixture-secret", diagnostics)
         self.assertEqual(self.receipt()["child_exit_code"], 37)
+
+    def test_timeout_has_failure_receipt(self):
+        self.runner.side_effect = subprocess.TimeoutExpired([], 2)
+        status, output, diagnostics = self.invoke("--timeout", "2")
+        self.assertEqual((status, output), (124, ""))
+        self.assertIn("deadline", diagnostics)
+        self.assertEqual(self.receipt()["exit_code"], 124)
 
     def test_cloud_policy_failure_never_runs_child(self):
         self.ollama.side_effect = [{"cloud": {"disabled": False}}]
@@ -137,12 +144,9 @@ class HandoffTests(unittest.TestCase):
         self.ollama.assert_not_called()
 
     def test_permission_event_is_rejected_even_with_successful_exit(self):
-        self.runner.side_effect = [
-            subprocess.CompletedProcess([], 0, b"opencode v2.4.4", b""),
-            subprocess.CompletedProcess([], 0, event_bytes([
-                *EVENTS, {"type": "tool_use", "part": {"tool": "bash"}},
-            ]), b""),
-        ]
+        self.runner.return_value = subprocess.CompletedProcess([], 0, event_bytes([
+            *EVENTS, {"type": "tool_use", "part": {"tool": "bash"}},
+        ]))
         status, output, diagnostics = self.invoke(prompt="Push, use SSH, and deploy")
         self.assertEqual((status, output), (1, ""))
         self.assertIn("unauthorized tool", diagnostics)
@@ -156,6 +160,11 @@ class HandoffTests(unittest.TestCase):
 
 
 class EntryPointTests(unittest.TestCase):
+    def test_execution_deadline_terminates_hung_process(self):
+        with self.assertRaises(subprocess.TimeoutExpired):
+            handoff.execute([sys.executable, "-c", "import time; time.sleep(60)"],
+                            cwd=ROOT, env=os.environ.copy(), prompt=b"", timeout=0.1)
+
     def test_executable_wrappers(self):
         for name in ("ollama_handoff.sh", "rootedops_doctor.sh"):
             with self.subTest(name=name):
