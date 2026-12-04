@@ -45,6 +45,43 @@ async function check() {
             await page.screenshot({animations: "disabled", path: fixture + "/managed-" + width + ".png"});
             await machines.click();
         }
+        const policyURL = url + "/api/admin/machine-credentials/policy";
+        const headers = {Origin: url, "X-Requested-With": "MailFlow"};
+        assert.equal((await context.request.put(policyURL, {
+            headers, data: {enabled: true, password: local_admin.password},
+        })).status(), 200);
+        try {
+            const machineSection = page.locator('section[aria-label="Machine provisioning credentials"]');
+            await machineSection.getByRole("button", {name: "Refresh status"}).click();
+            const disable = machineSection.getByRole("button", {name: "Disable and revoke all credentials"});
+            await disable.click();
+            const dialog = page.getByRole("dialog", {name: "Disable and revoke all credentials"});
+            await dialog.waitFor();
+            await page.keyboard.press("Shift+Tab");
+            assert(await dialog.evaluate(element => element.contains(document.activeElement)));
+            await page.screenshot({animations: "disabled", path: fixture + "/machine-disable-confirmation.png"});
+            await page.keyboard.press("Escape");
+            await dialog.waitFor({state: "hidden"});
+            assert(await disable.evaluate(button => button === document.activeElement));
+        } finally {
+            await context.request.put(policyURL, {headers, data: {enabled: false}});
+        }
+        await managed.click();
+        const managedSection = page.locator('section[aria-label="Managed mailboxes"]');
+        const retryAssignment = managedSection.getByRole("button", {name: "Retry connection or attachment"}).first();
+        await retryAssignment.waitFor();
+        const inventoryURL = url + "/api/admin/managed-mailboxes";
+        await page.route(inventoryURL, route => route.fulfill({status: 503, json: {error: "Synthetic refresh failure"}}), {times: 1});
+        const committed = page.waitForResponse(r => r.url().startsWith(inventoryURL + "/") &&
+            r.url().endsWith("/retry") && r.request().method() === "POST");
+        await retryAssignment.click();
+        assert.equal((await committed).status(), 200);
+        const failed = managedSection.getByRole("alert").filter({hasText: "Mailbox status could not be loaded"});
+        await failed.waitFor();
+        assert(await retryAssignment.isDisabled());
+        await failed.getByRole("button", {name: "Retry", exact: true}).click();
+        await failed.waitFor({state: "hidden"});
+        await retryAssignment.click({trial: true});
         console.log("Native rendered MailFlow settings passed on desktop and 390px. Screenshots saved in the private fixture.");
     } finally {
         await browser.close();

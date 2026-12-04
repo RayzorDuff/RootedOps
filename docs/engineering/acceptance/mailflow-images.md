@@ -206,3 +206,16 @@ The [Go JOSE advisory](https://github.com/advisories/GHSA-mgcc-cww5-fp2q)
 lists no fix in v3. The [Go x/net advisory](https://pkg.go.dev/vuln/GO-2026-6860)
 identifies v0.62.0 as the fixed boundary. Registry publication, independent
 fresh-host recovery and approved live provider tests remain separate.
+
+Native rendered settings verified the real OIDC `providers` envelope,
+managed mailbox and machine inventories behind the frontend proxy, and
+desktop and 390-pixel layouts. A controlled inventory refresh failure
+after a committed retry left stale mutation controls disabled. Refresh
+retry recovered. The machine disable confirmation contained keyboard focus
+and Escape restored focus to its trigger. Sanitized synthetic screenshots
+are retained privately on Test3.
+
+The hardened local backend image ID is
+`sha256:77ed96213e6b6fe3f9b57013237c84977fc2a7c2687e0462d20efa54f50cc56f`.
+The hardened local frontend image ID is
+`sha256:92445646199059581035694ce141393e26b0e73475e0fd571a2b34965d01a2b9`.
