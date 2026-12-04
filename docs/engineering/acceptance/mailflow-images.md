@@ -79,3 +79,53 @@ the fixture tears down the MailFlow resources when it exits.
 
 Live Google consent, live mailbox protocols, and managed entitlement
 attachment remain separate gates.
+
+## Combined compatibility candidate
+
+The original two MailFlow branches stay independently reviewable. The exact
+combined compatibility revision tested on Test3 was
+`34b1bf92db532cd56eb2a220f3f8bcd7eedbc360`. It contains the standalone
+managed runtime fix `7b7c16e74596ec89f509ff024ff8e964666211f0` and the
+Google OAuth feature. The combined images used the same immutable Node and
+Caddy inputs and official baseline listed above.
+
+| Component | Local Linux amd64 image ID |
+| --- | --- |
+| Backend | `sha256:de491bc8cdb394a678f167270d78d287c5e429f2172a48904c46db9b0515a0c9` |
+| Frontend | `sha256:d77c3d58f655672750fea1be7c220beadf38cd70c1b33ee0a5db663690f7c89d` |
+
+The matched pair passed isolated startup, official-baseline upgrade,
+preservation of the original user and account identifiers and encrypted
+OAuth token, restore with original key after clearing sessions and temporary
+OAuth state, and official backend startup against the pre-binding rollback
+copy. Combined backend regression passed 4,973 tests, with three existing
+skips. Both production and development dependency audits returned zero findings.
+
+The final-image scan still surfaced one critical and 36 high backend
+findings and five high frontend findings. The critical match is in the
+runtime's bundled npm tree. Alpine BusyBox and OpenSSL findings require
+fixed packages in the final filesystem, while Caddy's compiled Go
+dependencies require a separately reviewed base update. Findings were
+retained. Distribution by registry digest and independent fresh-host
+custom image recovery remain open. The isolated images were kept local.
+
+In the paired isolated application evaluation, migration 0082 was present
+once. The browser authenticated through synthetic Authentik and confirmed
+the existing user ID and independent new admission. In signed
+administrator sessions the candidate assigned an existing MailFlow user,
+held an invitation and an exact OIDC target pending, and attached the OIDC
+assignment once when that user logged in. Rotation kept the account ID,
+retry did not duplicate it, ordinary users were denied administrator
+access, and revocation denied access through the same user session while
+preserving the unrelated personal account. The fixture used only internal
+addresses and did not emulate delivery or publicly reachable IMAP/SMTP.
+
+`tests/mailflow/native-managed-recovery.sh` captured the synthetic database
+in an age-encrypted archive and restored it to an independent database on
+an internal network on the same host. It verified pending, attached and
+revoked assignments, preserved the personal mailbox, cleared sessions and
+OAuth temporary state, and decrypted the managed credential with the
+original key without printing it. The restored app server was kept
+offline. The combined PostgreSQL suite covers completed MFA attachment,
+provider-side mock boundaries, cached-mail removal, personal mailbox
+conflict, and managed application backup/restore.

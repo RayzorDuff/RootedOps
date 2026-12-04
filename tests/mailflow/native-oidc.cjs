@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { basename } = require("node:path");
 const { randomBytes } = require("node:crypto");
 const { readFileSync, writeFileSync } = require("node:fs");
 const { chromium } = require(process.env.MAILFLOW_PLAYWRIGHT || "playwright");
@@ -29,7 +30,13 @@ async function run() {
             require_email_verified: true, idp_enforces_mfa: false,
         });
         assert.equal(creation.status(), 200, "OIDC provider configuration");
-        assert(!(await creation.text()).includes(inputs.secret), "secret in provider response");
+        const providerBody = await creation.text();
+        assert(!providerBody.includes(inputs.secret), "secret in provider response");
+        const provider = JSON.parse(providerBody);
+        const managedPath = "/api/admin/managed-mailboxes";
+        const managedProbe = await admin.request.get(origin + managedPath);
+        assert([200, 404].includes(managedProbe.status()), "managed route discovery");
+        const managedEnabled = managedProbe.status() === 200;
         const version = await admin.request.get(origin + "/api/version");
         assert.equal((await version.json()).sha, process.env.MAILFLOW_SOURCE_SHA);
 
@@ -128,10 +135,74 @@ async function run() {
         await login(inputs.users.denied, false);
         const repeat = await login(inputs.users.new, true);
         assert.equal(repeat.user.id, admitted.user.id);
+        if (managedEnabled) {
+            const configuredProviders = await admin.request.get(origin + "/api/admin/oidc");
+            const providerList = await configuredProviders.json();
+            const providerId = provider.id ?? (providerList.providers ?? providerList).find(item => item.slug === "authentik").id;
+            const syntheticHost = basename(fixture) + "-db";
+            const credential = randomBytes(24).toString("hex");
+            const nextCredential = randomBytes(24).toString("hex");
+            const config = email => ({
+                name: "Synthetic MailFlow mailbox", email_address: email,
+                imap_host: syntheticHost, imap_port: 993,
+                smtp_host: syntheticHost, smtp_port: 587, smtp_tls: "STARTTLS",
+                auth_user: email, auth_pass: credential,
+            });
+            const accounts = async context => {
+                const result = await context.request.get(origin + "/api/accounts");
+                assert.equal(result.status(), 200, "account inventory");
+                return result.json();
+            };
+            async function assign(target, configuration, expected) {
+                const response = await post(admin, managedPath, {target, configuration});
+                assert.equal(response.status(), 201, "managed assignment creation");
+                const body = await response.text();
+                assert(!body.includes(credential) && !body.includes("enc:v1:"));
+                const assignment = JSON.parse(body);
+                assert.equal(assignment.status, expected, "managed assignment state");
+                return assignment;
+            }
+            const unauthorized = await admitted.context.request.get(origin + managedPath);
+            assert.equal(unauthorized.status(), 403);
+            const personalReply = await post(admitted.context, "/api/accounts", config("personal@fixture.invalid"));
+            assert.equal(personalReply.status(), 200, "create unrelated personal account");
+            const personalAccount = await personalReply.json();
+            const managedConfig = config("assigned@fixture.invalid");
+            const assignment = await assign({userId: admitted.user.id}, managedConfig, "attached");
+            assert.equal((await accounts(admitted.context)).filter(account => account.id === assignment.account_id).length, 1);
+            assert(!(await accounts(existing.context)).some(account => account.id === assignment.account_id));
+            assert.equal((await post(admin, managedPath + "/" + assignment.id + "/retry", {})).status(), 200);
+            const rotation = await admin.request.put(origin + managedPath + "/" + assignment.id, {
+                headers: {Origin: origin, "X-Requested-With": "MailFlow"},
+                data: {configuration: {...managedConfig, auth_pass: nextCredential}},
+            });
+            assert.equal(rotation.status(), 200, "credential rotation");
+            const rotated = await rotation.text();
+            assert(!rotated.includes(nextCredential) && !rotated.includes(credential));
+            assert.equal(JSON.parse(rotated).account_id, assignment.account_id);
+            const exact = await assign({providerId, subject: inputs.users.pending.subject}, config("oidc@fixture.invalid"), "pending");
+            assert.equal(exact.issuer, inputs.issuer);
+            const pendingUser = await login(inputs.users.pending, true);
+            assert.equal((await accounts(pendingUser.context)).length, 1);
+            const pendingAgain = await login(inputs.users.pending, true);
+            assert.equal((await accounts(pendingAgain.context)).length, 1);
+            const invitation = await post(admin, "/api/admin/invites", {email: "invite@fixture.invalid"});
+            assert(invitation.ok(), "synthetic invite creation");
+            const invites = await admin.request.get(origin + "/api/admin/invites");
+            const invite = (await invites.json()).invites.find(item => item.email === "invite@fixture.invalid");
+            await assign({inviteId: invite.id}, config("invited@fixture.invalid"), "pending");
+            const revoke = await post(admin, managedPath + "/" + assignment.id + "/revoke", {deleteCachedMail: true});
+            assert.equal(revoke.status(), 200, "managed revocation");
+            const remaining = await accounts(admitted.context);
+            assert(remaining.some(account => account.id === personalAccount.id));
+            assert(!remaining.some(account => account.id === assignment.account_id));
+            assert.equal((await admitted.context.request.get(origin + "/api/accounts/" + assignment.account_id + "/folders")).status(), 404);
+            console.log("MailFlow native managed mailbox passed: browser-session administrator, personal preservation, OIDC and invitation pending targets, repeated login, rotation, retry and revocation");
+        }
         const logout = await post(admitted.context, "/api/auth/logout", {});
         assert.equal(logout.status(), 200);
         assert.equal((await admitted.context.request.get(origin + "/api/auth/me")).status(), 401);
-        writeFileSync(fixture + "/mailflow-access.json", JSON.stringify({url: origin, users: inputs.users}), {mode: 0o600});
+        writeFileSync(fixture + "/mailflow-access.json", JSON.stringify({url: origin, users: inputs.users, fixture_mail_host: basename(fixture) + "-db", local_admin: {username: inputs.users.existing.email, password}}), {mode: 0o600});
         console.log("MailFlow Authentik OIDC accepted: existing user preserved, new regular user admitted once, foreign domain denied, logout invalidated the session");
     } finally {
         await browser.close();

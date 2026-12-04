@@ -66,6 +66,11 @@ docker exec "$pg" createdb -U postgres mailflow_rollback
 docker exec -i "$pg" psql -v ON_ERROR_STOP=1 -U postgres -d mailflow_rollback < "$dump" >/dev/null
 docker run -d --name "$backend" --network-alias backend "${backend_args[@]}" -e DB_NAME=mailflow_test "$candidate"
 wait_backend
+if git cat-file -e "$SHA:backend/migrations/0082_managed_mailboxes.sql" 2>/dev/null; then
+    [[ $(docker exec "$pg" psql -At -U postgres -d mailflow_test \
+        -c "SELECT count(*) FROM schema_migrations WHERE version='0082_managed_mailboxes'") == 1 ]]
+    echo 'SYNTHETIC_MANAGED_MAILBOX_MIGRATION_0082_PASSED'
+fi
 docker run --rm -i --name "$probe" "${backend_args[@]}" --entrypoint node "$candidate" --input-type=module - <<'JS'
 import pg from 'pg';
 import assert from 'node:assert/strict';

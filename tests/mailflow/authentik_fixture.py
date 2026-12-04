@@ -37,7 +37,7 @@ def main(mode, fixture, evaluation):
         return result[key]
 
     users = {}
-    for label in ("existing", "new", "denied"):
+    for label in ("existing", "new", "denied", "pending"):
         username = f"mf-fixture-{suffix}-{label}"
         domain = "outside.invalid" if label == "denied" else "mailflow-fixture.invalid"
         email = f"{username}@{domain}"
@@ -45,7 +45,7 @@ def main(mode, fixture, evaluation):
         user = create("core/users/", {"username": username, "name": username, "email": email,
                                        "type": "internal", "is_active": True})
         api(f"core/users/{user}/set_password/", "POST", {"password": password})
-        users[label] = {"username": username, "email": email, "password": password}
+        users[label] = {"username": username, "email": email, "password": password, "subject": str(user)}
     approved = [user["username"] for user in users.values()]
     scope = create("propertymappings/provider/scope/", {
         "name": f"MailFlow isolated email assertion {suffix}", "scope_name": "email",

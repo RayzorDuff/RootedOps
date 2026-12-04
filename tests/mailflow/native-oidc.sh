@@ -20,7 +20,7 @@ frontend=
 proxy=
 relay=
 keep=${MAILFLOW_EVAL_SECONDS:-0}
-[[ "$keep" =~ ^[0-9]+$ && "$keep" -le 1200 ]]
+[[ "$keep" =~ ^[0-9]+$ && "$keep" -le 14400 ]]
 docker() { sudo -n docker "$@"; }
 native() { sudo -n nsenter -n -t "$pid" runuser -u "$(id -un)" -- "$@"; }
 cleanup() {
