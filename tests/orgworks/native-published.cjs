@@ -70,10 +70,16 @@ async function login(browser, role, launch) {
     const [username, password] = users[role];
     await page.locator("input[name=uidField]").fill(username);
     await page.getByRole("button", {name: "Log in", exact: true}).click();
-    await page.getByPlaceholder("Please enter your password").fill(password);
-    await page.getByRole("button", {name: "Continue", exact: true}).click();
-    await page.getByRole("button", {name: /continue|authorize|allow/i}).first().click();
-    await page.waitForURL(role === "employee" ? gateway + "/panel/" : launch);
+    const passwordInput = page.getByPlaceholder("Please enter your password");
+    await passwordInput.fill(password);
+    await page.getByRole("button", {name: "Continue", exact: true}).press("Enter");
+    await passwordInput.waitFor({state: "hidden"});
+    const returned = role === "employee" ? gateway + "/panel/" : launch;
+    const consent = page.getByRole("button", {name: /continue|authorize|allow/i}).first();
+    await Promise.any([
+        page.waitForURL(returned),
+        consent.press("Enter").then(() => page.waitForURL(returned)),
+    ]);
     if (role !== "employee") {
         await page.getByText("OrgWorks connected", {exact: true}).waitFor();
         assert.equal((await (await page.request.get(viewer + "/api/v1/users/me")).json()).data.email, "anonymousUser");
@@ -93,8 +99,14 @@ async function button(page, name, label) {
 }
 
 async function select(page, name, option) {
-    await widget(page, name).locator("[role=combobox], .rc-select-selector, .bp3-popover-target").first().click();
-    await page.getByText(option, {exact: true}).last().click();
+    const control = widget(page, name);
+    const dropdown = page.locator(".select-popover-wrapper:visible").last();
+    if (!await dropdown.isVisible()) {
+        await control.getByTestId("selectbutton.btn.main").click({timeout: 10000});
+    }
+    await dropdown.getByText(option, {exact: true}).click({timeout: 12000}).catch(() => {
+        throw new Error("Native selection failed: " + name + " · " + option);
+    });
 }
 
 async function waitStage(stage) {
@@ -107,12 +119,11 @@ async function waitStage(stage) {
 
 async function provision(page, org, email) {
     await select(page, "Organization", org === "dank" ? "Dank Mushrooms, LLC" : "Rooted Psyche");
-    await button(page, "Load organization", "OrgWorks connected");
+    await button(page, "Load organization", "Organization workspace loaded");
     await widget(page, "IndividualName").locator("input").fill("Synthetic Browser Employee");
     await widget(page, "MailboxAddress").locator("input").fill(email);
-    await select(page, "Services", "activation");
-    if (evaluation && org === "dank") await select(page, "Services", "mailflow");
-    await page.keyboard.press("Escape");
+    await widget(page, "ServiceActivation").locator("label:has(input[type=checkbox])").click();
+    if (evaluation && org === "dank") await widget(page, "ServiceMailflow").locator("label:has(input[type=checkbox])").click();
     await button(page, "Dry run", "Dry run complete");
     await button(page, "Submit request", "Request submitted");
     await button(page, "Approve request", "Request approved");
@@ -124,19 +135,25 @@ async function check() {
     const browser = await chromium.launch();
     try {
         const launch = await publish(browser);
+        console.log("Private Appsmith editor and published fixture configured");
         const anonymous = await browser.newPage({ignoreHTTPSErrors: true});
         assert.equal((await anonymous.request.get(launch)).status(), 401);
         await anonymous.close();
         const restricted = await login(browser, "restricted", launch);
+        console.log("Restricted Authentik viewer admitted");
         const global = await login(browser, "global", launch);
+        console.log("Global Authentik viewer admitted");
         const employee = await login(browser, "employee", launch);
         assert.equal((await employee.request.get(launch)).status(), 403);
         await employee.close();
+        console.log("Native viewer admission and private editor checks passed");
 
         await select(restricted, "Organization", "Rooted Psyche");
         await restricted.getByText("Organization access denied", {exact: true}).waitFor();
+        console.log("Cross-organization request was denied");
         await provision(restricted, "dank", "browser@dankmushrooms.net");
         await provision(global, "psyche", "browser@rootedpsyche.org");
+        console.log("Native dry run, submission, approval and inventory passed for both organizations");
         writeFileSync(fixture + "/approved", "");
         await waitStage("checkpoint");
         await button(restricted, "Refresh status");
@@ -151,7 +168,7 @@ async function check() {
         }
         await select(restricted, "CredentialAction", "issue");
         await button(restricted, "Plan credential action", "Credential action recorded");
-        await widget(global, "ConfirmOffboard").locator("label").click();
+        await widget(global, "ConfirmOffboard").locator("label:has(input[type=checkbox])").click();
         await button(global, "Revoke organization access", "Organization access revoked");
         await widget(global, "EntitlementInventory").getByText(/mailbox · revoked/).waitFor();
 

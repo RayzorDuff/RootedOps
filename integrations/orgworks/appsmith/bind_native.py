@@ -33,7 +33,8 @@ def bind_native(export, gateway_origin):
     state = f"({current} ? {message}.state : {{}})"
     request = f"{state}.request"
     organization = widgets["Organization"]
-    organization["defaultOptionValue"] = "dank"
+    organization.update(defaultOptionValue="dank", isFilterable=True,
+                        dynamicPropertyPathList=[{"key": "sourceData"}])
 
     def command(operation, *, body="undefined", request_id="undefined"):
         return (
@@ -57,7 +58,9 @@ def bind_native(export, gateway_origin):
     def select(name, label_text, columns, rows, source, *, multiple=False):
         kind = "MULTI_SELECT_WIDGET_V2" if multiple else "SELECT_WIDGET"
         item = widget(name, kind, columns, rows, labelText=label_text, labelPosition="Top",
-                      optionLabel="label", optionValue="value")
+                      optionLabel="label", optionValue="value", isFilterable=True,
+                      placeholderText="Choose " + label_text.lower(),
+                      dynamicPropertyPathList=[{"key": "sourceData"}])
         binding(item, "sourceData", source)
         return item
 
@@ -66,7 +69,19 @@ def bind_native(export, gateway_origin):
     binding(transport, "onMessageReceived",
             f"{valid} && {message}?.operation === 'session' && {message}?.status === 200"
             f" ? {command('workspace')} : undefined", trigger=True)
-    binding(organization, "onOptionChange", command("workspace"), trigger=True)
+    service_names = {
+        "mailbox": "Mailbox", "mailbox_access": "Mailbox access",
+        "collaboration": "Collaboration", "activation": "Activation",
+        "identity": "Identity", "mailflow": "MailFlow", "contacts": "Contacts",
+        "credential_scope": "Credential scope",
+    }
+
+    def service_widget(name):
+        return "Service" + name.title().replace("_", "")
+
+    reset = "".join(f"resetWidget('{service_widget(name)}'); " for name in service_names)
+    binding(organization, "onOptionChange",
+            "resetWidget('ConfirmOffboard'); " + reset + command("workspace"), trigger=True)
     controls = [
         label("SessionStatus", (1, 6),
               f"!({valid}) ? 'Connecting to OrgWorks' : "
@@ -81,15 +96,23 @@ def bind_native(export, gateway_origin):
         button("Logout", "End OrgWorks session", (48, 63), (8, 13), "logout"),
         widgets["IndividualName"], widgets["MailboxAddress"],
     ]
-    services = select("Services", "Services", (1, 32), (23, 30),
-                      f"({state}.workspace?.services || []).map(x => ({{label:x.name.replace(/_/g,' '),value:x.name}}))",
-                      multiple=True)
-    services["defaultOptionValue"] = []
+    service_widgets = []
+    for index, (name, title) in enumerate(service_names.items()):
+        left = 1 + 16 * (index % 4)
+        top = 23 + 4 * (index // 4)
+        checkbox = widget(service_widget(name), "CHECKBOX_WIDGET", (left, min(left + 16, 63)),
+                          (top, top + 4), label=title, defaultCheckedState=False)
+        binding(checkbox, "isVisible", f"!!{state}.workspace?.services?.some(row => row.name === '{name}')")
+        service_widgets.append(checkbox)
+    selected = "[" + ",".join(
+        f"{service_widget(name)}.isChecked ? '{name}' : null" for name in service_names
+    ) + "].filter(Boolean)"
     people = select("ExistingPerson", "Existing member (optional)", (32, 48), (23, 30),
                     f"({state}.people?.people || []).map(x => ({{label:x.display_name,value:x.id}}))")
     service_dependencies = (
-        "(() => { const selected = new Set(Services.selectedOptionValues || []); "
+        "(() => { "
         f"const profile = {state}.workspace?.services || []; "
+        f"const selected = new Set(({selected}).filter(name => profile.some(row => row.name === name))); "
         "for (const name of selected) for (const dependency of "
         "profile.find(row => row.name === name)?.prerequisites || []) selected.add(dependency); "
         "return [...selected]; })()"
@@ -98,9 +121,11 @@ def bind_native(export, gateway_origin):
     submission = ("{...(" + intent + "),display_name:IndividualName.text,"
                   "...(ExistingPerson.selectedOptionValue ? {existing_person:ExistingPerson.selectedOptionValue} : {})}")
     request_id = f"{request}?.id"
-    ready_to_submit = f"{current} && Services.selectedOptionValues?.length > 0"
+    ready_to_submit = f"{current} && !!{state}.workspace && ({selected}).length > 0"
     controls += [
-        services, people,
+        *service_widgets,
+        label("WorkspaceStatus", (32, 36), f"{state}.workspace ? 'Organization workspace loaded' : ''"),
+        people,
         button("FindMember", "Find by name", (48, 63), (25, 30), "people",
                body="{query:IndividualName.text}", enabled="IndividualName.text.length >= 2"),
         button("DryRun", "Dry run", (1, 16), (31, 36), "preview", body=intent, enabled=ready_to_submit),
@@ -111,7 +136,8 @@ def bind_native(export, gateway_origin):
     ]
     inventory = select("RequestInventory", "Request inventory", (1, 34), (49, 56),
                        f"({state}.workspace?.requests || []).map(x => ({{label:x.email,value:x.id}}))")
-    binding(inventory, "onOptionChange", command("status", request_id="RequestInventory.selectedOptionValue"),
+    binding(inventory, "onOptionChange",
+            "resetWidget('ConfirmOffboard'); " + command("status", request_id="RequestInventory.selectedOptionValue"),
             trigger=True)
     controls += [
         inventory,
@@ -143,7 +169,12 @@ def bind_native(export, gateway_origin):
               f"({request}?.history || []).slice(0,8).map(x => x.step + ' · ' + x.state).join('\\n')"),
         transport,
     ]
-    canvas.update(children=controls, bottomRow=1150, minHeight=1150)
+    keep_position = {item["widgetName"] for item in service_widgets} | {"WorkspaceStatus"}
+    for item in controls:
+        if item["topRow"] >= 23 and item["widgetName"] not in keep_position:
+            item["topRow"] += 14
+            item["bottomRow"] += 14
+    canvas.update(children=controls, bottomRow=1290, minHeight=1290)
     export["exportedApplication"]["name"] = "OrgWorks Native"
     return export
 
