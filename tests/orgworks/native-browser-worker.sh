@@ -7,6 +7,16 @@ evaluation=${ORGWORKS_EVALUATION_SECONDS:-0}
 case "$evaluation" in ''|*[!0-9]*) exit 2 ;; esac
 [ "$evaluation" -le 15000 ] || exit 2
 export ORGWORKS_EVALUATION_SECONDS="$evaluation"
+published=${ORGWORKS_NATIVE_PUBLISHED:-0}
+case "$published" in 0|1) ;; *) exit 2 ;; esac
+native_origin=
+browser_script=tests/orgworks/native-browser-worker.cjs
+binder=bind_panel.py
+if [ "$published" -eq 1 ]; then
+    native_origin=https://panel.orgworks.test:18446
+    browser_script=tests/orgworks/native-published.cjs
+    binder=bind_native.py
+fi
 fixture=$(mktemp -d /tmp/orgworks-authentik.XXXXXXXX)
 name=${fixture##*/}
 python_bin=${ORGWORKS_PYTHON:-python3}
@@ -21,9 +31,10 @@ appsmith=
 worker=
 gateway_pid=
 proxy_pid=
+viewer_pid=
 relay_pid=
 cleanup() {
-    for process in "$relay_pid" "$gateway_pid" "$proxy_pid"; do
+    for process in "$relay_pid" "$viewer_pid" "$gateway_pid" "$proxy_pid"; do
         if [ -n "$process" ]; then sudo -n kill "$process" 2>/dev/null || true; fi
     done
     for container in "$appsmith" "$worker" "$auth_server" "$auth_worker" "$db"; do
@@ -135,7 +146,7 @@ sudo -n nsenter -n -t "$pid" nginx -p "$fixture" -c "$fixture/nginx.conf"
 proxy_pid=$(cat "$fixture/nginx.pid")
 sudo -n nsenter -n -t "$pid" runuser -u "$(id -un)" -- env \
   "PYTHONPATH=$PWD/integrations/orgworks/providers:$PWD/integrations/orgworks/gateway" \
-  "$python_bin" tests/orgworks/authentik_native.py "$fixture" panel_serve >"$fixture/gateway.log" 2>&1 &
+  "ORGWORKS_NATIVE_ORIGIN=$native_origin" "$python_bin" tests/orgworks/authentik_native.py "$fixture" panel_serve >"$fixture/gateway.log" 2>&1 &
 gateway_launcher=$!
 attempt=0
 while [ ! -f "$fixture/gateway.pid" ]; do
@@ -145,7 +156,19 @@ while [ ! -f "$fixture/gateway.pid" ]; do
     sleep 1
 done
 gateway_pid=$(cat "$fixture/gateway.pid")
-"$python_bin" integrations/orgworks/appsmith/bind_panel.py https://panel.orgworks.test:18443 "$fixture/bound.json"
+"$python_bin" integrations/orgworks/appsmith/"$binder" https://panel.orgworks.test:18443 "$fixture/bound.json"
+if [ "$published" -eq 1 ]; then
+    native "$node_bin" tests/orgworks/native-viewer.cjs "$fixture" "$app_address" >"$fixture/viewer.log" 2>&1 &
+    viewer_launcher=$!
+    attempt=0
+    until [ -f "$fixture/viewer.pid" ]; do
+        kill -0 "$viewer_launcher" 2>/dev/null || exit 1
+        attempt=$((attempt + 1))
+        [ "$attempt" -lt 15 ] || exit 1
+        sleep 1
+    done
+    viewer_pid=$(cat "$fixture/viewer.pid")
+fi
 cat >"$fixture/credentials.json" <<JSON
 [{"id":"OrgWorksFixture1","name":"OrgWorks synthetic ledger","type":"postgres","data":{"host":"db","database":"orgworks","user":"worker_login","password":"$worker_password","port":5432,"ssl":"disable"}}]
 JSON
@@ -186,9 +209,9 @@ printf '%s\n' '127.0.0.1 localhost appsmith.orgworks.test panel.orgworks.test' >
 sudo -n nsenter -n -t "$pid" unshare --mount --propagation private sh -ec '
     mount --bind "$1" /etc/hosts
     shift
-    exec runuser -u "$1" -- env "$2" "$3" "$4" tests/orgworks/native-browser-worker.cjs "$5"
+    exec runuser -u "$1" -- env "$2" "$3" "$4" "$5" "$6"
 ' isolated-browser "$fixture/hosts" "$(id -un)" \
-    "ORGWORKS_PLAYWRIGHT=${ORGWORKS_PLAYWRIGHT:-playwright}" "ORGWORKS_EVALUATION_SECONDS=$evaluation" "$node_bin" "$fixture" \
+    "ORGWORKS_PLAYWRIGHT=${ORGWORKS_PLAYWRIGHT:-playwright}" "ORGWORKS_EVALUATION_SECONDS=$evaluation" "$node_bin" "$browser_script" "$fixture" \
     >"$fixture/browser.log" 2>&1 &
 browser_pid=$!
 await_browser() {

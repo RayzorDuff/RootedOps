@@ -109,6 +109,24 @@ class BrowserSessionTests(unittest.TestCase):
                                   headers={"Authorization": "Bearer fixture"})
             self.assertEqual(response.status_code, 401)
 
+    def test_native_transport_is_opt_in_and_has_a_dedicated_frame_origin(self):
+        issuer = "https://auth.orgworks.test/application/o/orgworks/"
+        viewer = "https://viewer.orgworks.test"
+        settings = {"secret": "fixture", "origin": ORIGIN, "parent": PARENT,
+                    "native_origin": viewer, "check_revocation": True}
+        with self.assertRaises(ValueError):
+            create_app(issuer, "orgworks", issuer + "jwks/", "", panel=settings)
+        app = create_app(issuer, "orgworks", issuer + "jwks/", "",
+                         panel=settings, browser_only=True)
+        with app.test_client() as http:
+            response = http.get("/panel/native-transport", base_url=ORIGIN)
+            self.assertEqual(response.status_code, 200)
+            self.assertIn(f"frame-ancestors {viewer}", response.headers["Content-Security-Policy"])
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            self.assertIn(b'name="orgworks-csrf" content=""', response.data)
+            self.assertNotIn(PARENT, response.headers["Content-Security-Policy"])
+        self.assertEqual(self.client.get("/panel/native-transport", base_url=ORIGIN).status_code, 404)
+
     def test_return_uses_only_the_configured_appsmith_application(self):
         target = PARENT + "/app/orgworks/workspace"
         self.browser.return_url = target

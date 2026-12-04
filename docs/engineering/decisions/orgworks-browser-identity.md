@@ -39,6 +39,36 @@ Validate both successful and failed action traces when the native handoff
 is available. The isolated fixture currently exercises the reference panel
 using browser-only mode.
 
+## Native browser transport
+
+The isolated native candidate uses Appsmith's fixed-layout URL widget only
+to load a blank gateway transport document. The Appsmith inputs, selections,
+buttons, request inventory and status widgets remain native. Appsmith sends
+operation data through its documented `postWindowMessage` interface. The
+transport matches the dedicated viewer origin and parent window, then makes
+a same-origin browser request to one of the existing gateway routes. The
+gateway continues to verify the session, CSRF, resolved actor and current
+organization access. The transport returns results through the widget's
+documented message interface. The cookie, CSRF value, OAuth token and provider
+credentials stay outside Appsmith bindings and action records.
+
+The viewer ingress exposes the published page, its view-only boot resources
+and static assets. It strips browser authentication before forwarding to
+Appsmith and uses the gateway's current organization grant for admission.
+Reserve the viewer origin for this application and keep the raw Appsmith
+listener and developer editor private. The Test3 fixture uses separate ports
+on the gateway hostname for viewer admission. Keep same-site browser cookie
+behavior and narrowly scoped frame permissions when reviewing a deployment.
+
+These operations use browser HTTP queries. Appsmith's server-side REST
+datasource does not receive the gateway session. The Custom Widget document
+uses an opaque sandbox origin with its default settings, and its documented
+model and event interface does not convey the browser session. The
+transport uses the URL widget's separate HTTPS origin and retains the usual
+Appsmith sandbox settings. The standalone panel remains a regression surface.
+
+[Appsmith widget messaging guide](https://docs.appsmith.com/build-apps/how-to-guides/Communicate-Between-an-App-and-Iframe)
+
 ## Reference layout
 
 The reference layout embeds the gateway's URL panel using the fixed-layout

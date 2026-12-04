@@ -241,10 +241,13 @@ cd /home/rootedops/RootedOps-OrgWorks
 tests/orgworks/operator-evaluation.sh start
 ```
 
-The launcher opens the OrgWorks reference panel and MailFlow. Native
-published OrgWorks is pending acceptance. Use the private Appsmith login
-to access the reference page in the fixture, then use the appropriate
-synthetic Authentik identity in the panel.
+The default launcher opens the OrgWorks reference panel and MailFlow.
+Use the private Appsmith login to access the reference page, then use a
+synthetic Authentik identity in the panel. Add `native` before `start`,
+`access`, `launcher`, `status` or `stop` to select the separate published
+native fixture. Its operational link uses Authentik, and its private editor
+uses the separate Appsmith developer login. The standalone reference panel
+is also available in that fixture.
 
 The launcher checks the local MailFlow image pair identity and waits for
 a disposable OrgWorks ledger and isolated MailFlow service. The fixture

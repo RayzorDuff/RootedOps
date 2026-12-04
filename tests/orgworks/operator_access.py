@@ -15,11 +15,16 @@ expiration = min(org_end, mf_end)
 if datetime.now(timezone.utc) >= expiration:
     sys.exit("Evaluation expired. Stop the remaining services and start a fresh evaluation.")
 host = "rootedops@172.234.222.160"
+org_access = json.loads((org / "operator-access.json").read_text())
+native = org_access.get("native")
+command = "tests/orgworks/operator-evaluation.sh" + (" native" if native else "")
 forwards = [
     (18444, org / "appsmith.sock"), (18443, org / "panel.sock"),
     (9443, org / "authentik.sock"), (18445, mf / "mailflow.sock"),
     (19443, mf / "identity.sock"),
 ]
+if native:
+    forwards.append((18446, org / "viewer.sock"))
 for _, socket in forwards:
     try:
         mode = socket.stat().st_mode
@@ -33,7 +38,8 @@ for cert in (org / "server.crt", org / "certificate.pem", mf / "tls.pem"):
     der = subprocess.check_output(["openssl", "pkey", "-pubin", "-outform", "DER"], input=key)
     pins.append(base64.b64encode(hashlib.sha256(der).digest()).decode())
 args = " \\\n".join(f'  -L "127.0.0.1:{port}:{socket}"' for port, socket in forwards)
-org_url = json.loads((org / "operator-access.json").read_text())["appsmith"]["url"]
+editor_url = org_access["appsmith"]["url"]
+org_url = native["url"] if native else editor_url
 mf_url = json.loads((mf / "mailflow-access.json").read_text())["url"]
 chrome = f"""open -na 'Google Chrome' --args \\
   --user-data-dir="$(mktemp -d /tmp/orgworks-chrome.XXXXXX)" \\
@@ -61,15 +67,29 @@ read -r reply
 '''
 def mountain(value):
     return value.astimezone(ZoneInfo("America/Denver")).strftime("%B %d, %Y at %I:%M:%S %p %Z")
+access_urls = (
+    f"Native published OrgWorks: {org_url}\nPrivate Appsmith developer editor: {editor_url}"
+    if native else
+    f"Native published OrgWorks: available through the separate native evaluation.\n"
+    f"Private Appsmith reference page: {editor_url}"
+)
+org_instructions = (
+    "Open Native published OrgWorks and sign in with either synthetic Authentik identity. "
+    "Use the private Appsmith developer editor only for authoring. "
+    "The standalone reference panel is available for comparison."
+    if native else
+    "Sign in to the private Appsmith reference page, then follow its Authentik sign-in link. "
+    "Open the standalone reference panel if the browser blocks embedded cookies."
+)
 guide = f'''OrgWorks and MailFlow Test3 operator evaluation
 
 Start the isolated pair from your Mac when ready. This command waits for both applications and writes fresh forwarding details:
-ssh {host} 'cd /home/rootedops/RootedOps-OrgWorks && tests/orgworks/operator-evaluation.sh start'
+ssh {host} 'cd /home/rootedops/RootedOps-OrgWorks && {command} start'
 
 Check status or stop the pair with the same command and the status or stop argument.
 
 Run this one-line launcher on your Mac to open both applications:
-launch=$(mktemp /tmp/orgworks-operator.XXXXXX) && ssh {host} 'cd /home/rootedops/RootedOps-OrgWorks && tests/orgworks/operator-evaluation.sh launcher' > "$launch" && sh "$launch"
+launch=$(mktemp /tmp/orgworks-operator.XXXXXX) && ssh {host} 'cd /home/rootedops/RootedOps-OrgWorks && {command} launcher' > "$launch" && sh "$launch"
 
 Or open the tunnel in one Mac terminal:
 ssh -o ExitOnForwardFailure=yes -N \\
@@ -78,8 +98,7 @@ ssh -o ExitOnForwardFailure=yes -N \\
 Launch Chrome in another Mac terminal:
 {chrome}
 
-Native published OrgWorks: pending acceptance and unavailable in this evaluation.
-Private Appsmith reference page: {org_url}
+{access_urls}
 Standalone OrgWorks reference panel: https://panel.orgworks.test:18443/panel/
 MailFlow: {mf_url}
 
@@ -87,9 +106,12 @@ Read the synthetic credentials privately in your terminal:
 ssh {host} 'cat {org}/operator-access.json'
 ssh {host} 'cat {mf}/mailflow-access.json'
 
-OrgWorks reference panel: Sign in to Appsmith and use Sign in with Authentik inside its panel with the global synthetic login. Authentik returns to Appsmith. Appsmith and Authentik use separate sessions. If the panel session expires, reload and sign in again. If embedding blocks it, open the standalone panel link. Select either organization and try a fresh synthetic address in its domain. Select a preset or individual services and run Dry run. Submit, approve and refresh the request. Reopen it from Request inventory to inspect entitlements and history. Existing person looks up active members in the selected organization. Where available, inspect the pending lifecycle controls without entering any credential. User activation waits for user-side evidence.
+{org_instructions}
+Choose an organization and select services. Try a fresh synthetic address in its domain.
+Run Dry run, then submit and approve. Use Request inventory to review status,
+checkpoints and entitlements. User activation waits for user-side evidence.
 
-The startup acceptance creates a synthetic Dank Mushrooms request through the reference panel, processes it with the worker, and hands its planned credential to the private broker. The broker creates a pending MailFlow assignment for a dedicated exact Authentik identity, then the fixture signs in as that identity and verifies attachment. The machine credential is disabled after startup checks. New sandbox requests can be planned and approved in OrgWorks, but their provider-side broker dispatch still needs an approved private binding and scoped credential.
+The startup acceptance creates a synthetic Dank Mushrooms request through the selected OrgWorks interface, processes it with the worker, and hands its planned credential to the private broker. The broker creates a pending MailFlow assignment for a dedicated exact Authentik identity, then the fixture signs in as that identity and verifies attachment. The machine credential is disabled after startup checks. New sandbox requests can be planned and approved in OrgWorks, but their provider-side broker dispatch still needs an approved private binding and scoped credential.
 
 MailFlow: Select Authentik and use the machine synthetic login to inspect the startup assignment. Use the existing or new synthetic credentials to inspect the unrelated accounts. Sign out to switch accounts. Use local_admin for native managed mailbox and machine credential administration. Keep external providers and Google consent outside this isolated evaluation.
 
@@ -98,6 +120,6 @@ Scheduled automatic cleanup in Mountain Time:
   OrgWorks: {mountain(org_end)}
 
 Close Chrome and end the local SSH tunnel when done. To stop and clean up the isolated evaluation early:
-ssh {host} 'cd /home/rootedops/RootedOps-OrgWorks && tests/orgworks/operator-evaluation.sh stop'
+ssh {host} 'cd /home/rootedops/RootedOps-OrgWorks && {command} stop'
 '''
 print(launcher if operation == "launcher" else guide, end="")

@@ -6,6 +6,13 @@ root=$PWD
 revision=8afaffc37a99958085f1278a541eab5a25f76975
 org_unit=orgworks-final-evaluation
 mail_unit=mailflow-final-evaluation
+native=0
+if [[ ${1:-} == native ]]; then
+    shift
+    native=1
+    org_unit=orgworks-native-evaluation
+    mail_unit=mailflow-native-evaluation
+fi
 case "${1:-status}" in
     status) systemctl --user --no-pager show -p Id -p ActiveState "$org_unit" "$mail_unit"; exit ;;
     stop)
@@ -18,7 +25,7 @@ case "${1:-status}" in
 esac
 umask 077
 if [[ $1 == start ]]; then
-    exec 9>"$HOME/.orgworks-final-evaluation.lock"
+    exec 9>"$HOME/.$org_unit.lock"
     flock -n 9
     infra=$(realpath "$root/../RootedOps-MailFlow")
     for item in backend frontend; do
@@ -36,13 +43,14 @@ if [[ $1 == start ]]; then
         systemd-run --user --unit "$org_unit" --collect --property=WorkingDirectory="$root" \
             --property=KillMode=mixed --property=RuntimeMaxSec=15400 \
             --setenv=ORGWORKS_EVALUATION_SECONDS=14820 --setenv=ORGWORKS_PYTHON="$python_bin" \
+            --setenv=ORGWORKS_NATIVE_PUBLISHED="$native" \
             --setenv=ORGWORKS_NODE_BIN="$node_bin" --setenv=ORGWORKS_PLAYWRIGHT="$playwright" \
             "$root/tests/orgworks/native-browser-worker.sh"
     fi
 else
     for unit in "$org_unit" "$mail_unit"; do
         systemctl --user is-active --quiet "$unit" || {
-            echo "Evaluation inactive. Run tests/orgworks/operator-evaluation.sh start." >&2
+            echo 'Evaluation inactive. Run the corresponding start command.' >&2
             exit 1
         }
     done

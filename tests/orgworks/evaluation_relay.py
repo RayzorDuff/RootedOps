@@ -30,7 +30,10 @@ async def relay(reader, writer, port):
 async def serve(directory):
     os.umask(0o077)
     servers = []
-    for name, port in (("appsmith", 18444), ("panel", 18443), ("authentik", 9443)):
+    sockets = [("appsmith", 18444), ("panel", 18443), ("authentik", 9443)]
+    if (directory / "viewer.pid").is_file():
+        sockets.append(("viewer", 18446))
+    for name, port in sockets:
         async def connect(reader, writer, target=port):
             await relay(reader, writer, target)
         servers.append(await asyncio.start_unix_server(connect, path=directory / (name + ".sock")))

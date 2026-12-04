@@ -35,6 +35,8 @@ def create_app(issuer, audience, jwks_url, dsn, *, tls_context=None, panel=None,
     browser = BrowserSession(issuer, audience, tls_context=tls_context, **panel) if panel else None
     if browser_only and (not browser or not browser.check_revocation):
         raise ValueError("Browser-only transport requires an OAuth session with revocation checks")
+    if browser and browser.native_origin and not browser_only:
+        raise ValueError("Native transport requires browser-only authorization")
     if browser:
         app.register_blueprint(browser.routes(validate_token))
 
@@ -86,9 +88,10 @@ def create_app(issuer, audience, jwks_url, dsn, *, tls_context=None, panel=None,
         response.headers["Cache-Control"] = "no-store"
         response.headers["Referrer-Policy"] = "no-referrer"
         if browser:
+            parent = (browser.native_origin or "'none'") if request.endpoint == "browser.native_transport" else browser.parent
             response.headers["Content-Security-Policy"] = (
                 f"default-src 'none'; script-src 'self'; connect-src 'self'; "
-                f"style-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors {browser.parent}"
+                f"style-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors {parent}"
             )
         return response
 
@@ -125,6 +128,14 @@ def create_app(issuer, audience, jwks_url, dsn, *, tls_context=None, panel=None,
         if error.sqlstate in {"23505", "P0001", "23514", "P0002"}:
             return jsonify(error="request_conflict_or_invalid_intent"), 409
         return jsonify(error="ledger_unavailable"), 503
+
+    @app.get("/v1/viewer/admission")
+    def viewer_admission():
+        if not browser or not browser.native_origin:
+            return "", 404
+        allowed = g.db.execute("SELECT orgworks.has_organization_access(%s) AS allowed",
+                               (g.actor,)).fetchone()["allowed"]
+        return ("", 204) if allowed else ("", 403)
 
     @app.get("/v1/organizations/<org>/workspace")
     def workspace(org):
@@ -237,6 +248,8 @@ def from_environment():
             "parent": os.environ["ORGWORKS_APPSMITH_ORIGIN"],
             "secret": os.environ["ORGWORKS_OIDC_CLIENT_SECRET"],
             "check_revocation": browser_only,
+            "native_origin": os.environ.get("ORGWORKS_NATIVE_ORIGIN"),
+            "native_return_url": os.environ.get("ORGWORKS_NATIVE_RETURN_URL"),
             "return_url": os.environ.get("ORGWORKS_APPSMITH_RETURN_URL"),
         }
     return create_app(

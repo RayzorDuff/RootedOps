@@ -39,13 +39,17 @@ def access_subject(claims, audience):
 
 
 class BrowserSession:
-    def __init__(self, issuer, audience, secret, origin, parent, tls_context=None, return_url=None, synthetic=False, check_revocation=False):
+    def __init__(self, issuer, audience, secret, origin, parent, tls_context=None, return_url=None, synthetic=False, check_revocation=False, native_origin=None, native_return_url=None):
         self.issuer = issuer
         self.audience = audience
         self.secret = secret
         self.origin = https_origin(origin)
         self.parent = https_origin(parent)
+        self.native_origin = https_origin(native_origin) if native_origin else None
+        if self.native_origin == self.origin:
+            raise ValueError("Use separate viewer and gateway origins")
         self.return_url = return_url
+        self.native_return_url = native_return_url
         self.synthetic = synthetic
         self.check_revocation = check_revocation
         if return_url and not callable(return_url):
@@ -63,12 +67,14 @@ class BrowserSession:
         self.entries = {}
         self.lock = Lock()
 
-    def appsmith_target(self):
-        value = self.return_url() if callable(self.return_url) else self.return_url
+    def appsmith_target(self, *, native=False):
+        configured = self.native_return_url if native else self.return_url
+        origin = self.native_origin if native else self.parent
+        value = configured() if callable(configured) else configured
         if not value:
             return None
         target = urlsplit(value)
-        if f"{target.scheme}://{target.netloc}" != self.parent or not target.path.startswith("/app/"):
+        if f"{target.scheme}://{target.netloc}" != origin or not target.path.startswith("/app/"):
             raise ValueError("Panel return must target the configured Appsmith application")
         return value
 
@@ -149,10 +155,19 @@ class BrowserSession:
             return render_template("panel.html", csrf=item["csrf"] if item else None, synthetic=self.synthetic,
                                    embedded_return=bool(self.appsmith_target()))
 
+        @panel.get("/panel/native-transport")
+        def native_transport():
+            if not self.native_origin:
+                abort(404)
+            item = self.authorized()
+            return render_template("native_transport.html", parent=self.native_origin,
+                                   csrf=item["csrf"] if item else "")
+
         @panel.get("/panel/login")
         def login():
             # Complete sign-in in a top-level tab. The IdP need not allow framing.
-            target = self.appsmith_target() if request.args.get("return") == "app" else None
+            destination = request.args.get("return")
+            target = self.appsmith_target(native=destination == "native") if destination in {"app", "native"} else None
             if self.current():
                 return redirect(target or "/panel/")
             state, verifier, nonce = (secrets.token_urlsafe(32) for _ in range(3))

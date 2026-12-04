@@ -8,6 +8,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 - Add a browser-only OrgWorks gateway mode that checks Authentik token revocation and terminates application sessions independently.
 
+- Add a Test3 published OrgWorks fixture with native Appsmith controls and the existing cookie-authenticated gateway.
+
 ## [1.7.0] - 2026-12-03
 
 - Replace mixed product/setup/history documentation with the approved product introduction, evaluation tutorial, administrator-led installation, current operations and maintained technical/developer references.
