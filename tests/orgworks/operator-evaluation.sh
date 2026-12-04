@@ -65,7 +65,8 @@ if ! systemctl --user is-active --quiet "$mail_unit"; then
         --setenv=MAILFLOW_EVAL_DIR="$org" --setenv=MAILFLOW_EVAL_SECONDS="$remaining" \
         --setenv=MAILFLOW_SOURCE_SHA="$revision" --setenv=MAILFLOW_NODE="$node_bin" \
         --setenv=MAILFLOW_PLAYWRIGHT="$playwright" --setenv=ORGWORKS_BROKER_PYTHON="$python_bin" \
-        --setenv=ORGWORKS_MACHINE_RUNNER="$root/tests/orgworks/native_mailflow_broker.py" "$infra/tests/mailflow/native-oidc.sh"
+        --setenv=ORGWORKS_MACHINE_RUNNER="$root/tests/orgworks/native_mailflow_broker.py" \
+        --setenv=ORGWORKS_PROBE="$root/integrations/orgworks/providers/mailflow_capabilities.py" "$infra/tests/mailflow/native-oidc.sh"
 fi
 mail_line=$(ready_line "$mail_unit")
 mail=${mail_line##* }

@@ -166,7 +166,7 @@ See the [Google Directory groups API](https://developers.google.com/workspace/ad
 and [group members API](https://developers.google.com/workspace/admin/directory/reference/rest/v1/members)
 for provider authorization requirements. [MailFlow #144](https://github.com/RayzorDuff/RootedOps/issues/144)
 and [managed mailbox PR #2](https://github.com/RayzorDuff/MailFlow/pull/2)
-track the isolated integration and reviewed deployment. MailFlow PR #2 provides browser administrator operations and reusable server-side operations. Its internal attachment hook runs only after normal admission and MFA. The external machine interface remains a separate dependency.
+track the isolated integration and reviewed deployment. MailFlow PR #2 provides browser administrator operations and reusable server-side operations. Its internal attachment hook runs only after normal admission and MFA. The separately reviewed MailFlow PR #3 implements the machine interface described below.
 
 ## MailFlow machine interface
 
@@ -222,8 +222,7 @@ Restored credentials should fail closed until reauthorized. Reconcile
 post-cutoff revocations before resuming any operation.
 
 Keep the machine API in an independent MailFlow topic based on reviewed
-managed-mailbox server operations. Its authorization, endpoint paths and
-test contract require separate approval. OrgWorks currently records a
+managed-mailbox server operations. New authorization scopes and runtime changes require separate review. OrgWorks currently records a
 manual administrator checkpoint after identity prerequisites and does not
 record an entitlement from that checkpoint. The HTTPS broker simulator
 remains available for isolated testing.

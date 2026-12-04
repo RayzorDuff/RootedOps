@@ -154,11 +154,13 @@ target the approved existing principal and explicit organization groups.
 
 The scoped PurelyMail app-password creation and lost-response hold remain
 administrator checkpoints. The broker can deliver an externally verified
-credential using an approved destination operation. Live managed attachment
-requires MailFlow's supported automation-authenticated idempotent entitlement
-API, plus verification of attach, read, rotate and revoke and of user/session
-invalidation. Until that interface is accepted, leave the MailFlow step
-pending and the credential transfer disabled for the pilot.
+credential through the reviewed MailFlow v1 machine API. Before enabling a
+live broker binding, review the exact destination release and grant only
+the required operations and approved MailFlow recipient. Verify the MailFlow
+provider, issuer and subject separately from the OrgWorks login identity.
+Keep the pilot pending until the production deployment, release security,
+independent recovery and live-provider change are approved. The Test3
+assignment proves the application contract with synthetic credentials.
 
 A deployment operator can run the read-only capability probe from a trusted
 network when reviewing a pinned MailFlow deployment.
@@ -169,8 +171,10 @@ python3 integrations/orgworks/providers/mailflow_capabilities.py "$MAILFLOW_ORIG
 
 Pass `--ca-file` for the isolated evaluation CA. The probe checks health,
 the exact build revision and the named OIDC provider. Reviewed revisions
-can report browser administrator support from the pinned build identity.
-The probe has no provider administration credential or mutation capability. Sign in individually
+can report browser administrator and v1 machine API support from the
+pinned build identity. Check the machine policy and scoped credential
+separately. The probe has no provider administration credential or mutation
+capability. Sign in individually
 through MailFlow. Google mailbox authorization is a separate MailFlow user
 action. Keep Google Contacts consent separate. Provisioning can continue
 while the managed MailFlow step is pending.

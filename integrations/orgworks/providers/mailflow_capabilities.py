@@ -68,7 +68,8 @@ def discover(origin, expected_revision, oidc_slug, *, ca_file=None, opener=None)
     return {"version": version, "revision": expected_revision,
             "identity": "individual_oidc_login_available",
             "google_mailbox": "user_authorization_required",
-            "managed_entitlement": "unsupported_by_reviewed_interface",
+            "managed_entitlement": ("reviewed_machine_api_requires_scoped_grant" if expected_revision in MACHINE_REVISIONS
+                                    else "unsupported_by_reviewed_interface"),
             "interactive_managed_mailbox": ("reviewed_browser_admin" if expected_revision in INTERACTIVE_REVISIONS
                                             else "unverified"),
             "external_machine_api": ("reviewed_v1_requires_scoped_credential" if expected_revision in MACHINE_REVISIONS
