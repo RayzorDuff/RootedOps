@@ -5,6 +5,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 ## [Unreleased]
 
 - Add a macOS OpenCode handoff for stdin-driven local Ollama inference, with fail-closed provider checks and private execution receipts.
+- Add the provider-neutral `mac-ai-handoff` foundation (`scripts/mac_ai/`, `scripts/mac_ai_handoff.sh`) with versioned task, receipt, lifecycle, eligibility, and continuation contracts, explicit provider selection, read-only `status`/`doctor` interfaces, and Ollama adapter integration.
 
 ## [1.7.0] - 2026-12-03
 

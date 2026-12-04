@@ -67,6 +67,46 @@ production authorization are outside the adapter's contract.
 A forcibly terminated adapter can leave an empty or incomplete receipt. Use the
 completed receipt and a zero CLI exit status to verify success.
 
+### Provider-neutral mac-ai-handoff foundation
+
+`scripts/mac_ai_handoff.sh` (backed by `scripts/mac_ai/`) provides the
+provider-neutral contract and CLI foundation above the local Ollama adapter:
+
+```bash
+./scripts/mac_ai_handoff.sh status
+./scripts/mac_ai_handoff.sh doctor --provider ollama
+./scripts/mac_ai_handoff.sh run - --provider ollama --beneficiary rootedops-shared-rooted-psyche --prompt 'Suggest a test plan.'
+python3 -m unittest discover -s tests -p 'test_mac_ai_handoff.py' -v
+```
+
+The common contract separates execution agent, inference provider, model,
+non-secret auth profile, organization eligibility, execution location, available
+allowance, operational authorization, and task lifecycle/continuation
+(`pending`, `running`, `completed`, `failed`, `interrupted`, `quota-exhausted`,
+`awaiting-approval`, `resumable`). Continuation records preserve completed work,
+Git revision/branch, worktree identity, validation results, and outstanding
+requirements.
+
+Registered providers in this increment:
+
+- `ollama` (`implemented`): wraps the verified local OpenCode 2.4.4 + Ollama adapter.
+- `openai-chatgpt`, `openrouter-free`, `opencode-hosted-free`, `google-antigravity`, `google-gemini-api`, `google-jules` (`planned`): registered capability metadata only; `doctor` and `run` fail closed without external API calls or silent fallback.
+
+Organization-restricted Google allowances (`google-antigravity`,
+`google-gemini-api`, `google-jules`) evaluate eligibility from the intended task
+`--beneficiary` (`rooted-psyche`, `signaturegate-nonprofit`,
+`rootedops-shared-rooted-psyche`, `opsworks-shared-rooted-psyche`), not the
+repository name alone. Excluded (`mushroomprocess`, `dank-mushrooms-only`,
+`personal`, `commercial-only`) and `unknown` beneficiaries fail closed.
+
+Planned future compatibility (documented only, not implemented in this
+increment): automatic provider routing, Codex quota discovery, Antigravity quota
+discovery using `agy usage` (building on Antigravity CLI 1.5.24 `stream-json`
+conversation IDs, tool events, token usage, and final status), Gemini API and
+OpenRouter integration, Jules asynchronous cloud task submission, Mac resource
+monitoring, Test3 build/test offloading, and automatic cross-provider
+continuation.
+
 ## Documentation maintenance
 
 Update an existing authoritative guide rather than creating a new issue/date-named instruction file by default. Human-facing pages must work without prior conversations. Keep task procedures, configuration reference, specifications, decisions and acceptance distinct. Use descriptive topic names and link to deeper context only where useful.
