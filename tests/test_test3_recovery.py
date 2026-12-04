@@ -129,7 +129,12 @@ class OptionalRestoreTests(unittest.TestCase):
     def test_optional_sql_uses_fixed_database_identities_and_starts_only_databases(self):
         with tempfile.TemporaryDirectory() as d:
             recovery,output=self.run_fixture(Path(d))
-            self.assertEqual([c.args for c in recovery.dc.call_args_list],[('core','up','-d','--no-deps',service) for service in restore.OPTIONAL_PG])
+            starts=[c.args for c in recovery.dc.call_args_list if c.args[1]=='up']
+            self.assertEqual(starts,[('core','up','-d','--no-deps',service) for service in restore.OPTIONAL_PG])
+            cleanups=[c.args for c in recovery.dc.call_args_list if c.args[1]=='exec']
+            self.assertEqual(len(cleanups),1)
+            self.assertEqual(cleanups[0][:4],('core','exec','-T','mailflow-postgres'))
+            self.assertIn('TRUNCATE TABLE sessions, kv_store;',cleanups[0][-1])
             for call,(service,(user,database)) in zip(recovery.sql.call_args_list,restore.OPTIONAL_PG.items()):
                 self.assertEqual(call.args,('core',service+'.sql.gz',['exec','-T',service,'psql','-v','ON_ERROR_STOP=1','-U',user,'-d',database]))
             env=restore.read_env(output/'.env')
