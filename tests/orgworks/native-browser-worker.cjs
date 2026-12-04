@@ -152,8 +152,13 @@ async function check() {
         await restricted.embedded.getByRole('button', {name:'Confirm', exact:true}).click();
         await restricted.embedded.getByText('issue · Administrator action required').waitFor();
         await global.embedded.getByRole('button', {name:'Revoke organization access'}).click();
+        const offboardResponse = global.tab.waitForResponse(response => response.url().endsWith('/offboard'));
         await global.embedded.getByRole('button', {name:'Confirm', exact:true}).click();
-        await global.embedded.getByText('Organizational mailbox · Revoked', {exact:true}).waitFor();
+        const offboarded = await offboardResponse;
+        assert.equal(offboarded.status(), 202);
+        const detail = await global.tab.request.get(offboarded.url().replace(/\/offboard$/, ''));
+        assert.equal(detail.status(), 200);
+        assert((await detail.json()).entitlements.some(entitlement => entitlement.name === 'mailbox' && entitlement.revoked));
         const replay = (await restricted.context.cookies(panel)).find(cookie => cookie.name === '__Host-orgworks-session');
         assert(replay?.httpOnly && replay.secure);
         assert(!(await restricted.context.cookies(origin)).some(cookie =>
