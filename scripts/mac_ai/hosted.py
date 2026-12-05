@@ -235,7 +235,7 @@ def opencode_config(provider, model, port, bearer, context, tools, write):
             'package': '@opencode/ai/providers/openai/chat',
             'settings': {'baseURL': f'http://127.0.0.1:{port}/v1', 'apiKey': bearer,
                          'encoding': 'none', 'timeout': 60000},
-            'models': {model: {'name': model, 'capabilities': {'tools': {'supported': True}}, 'limit': {'context': context, 'output': 4096}}},
+            'models': {model: {'name': model, 'capabilities': {'tools': True, 'input': ['text'], 'output': ['text']}, 'limit': {'context': context, 'output': 4096}}},
         }},
     }
     return identity, config
@@ -362,6 +362,8 @@ class HostedOpenCodeAdapter(ProviderAdapter):
                                     write=authorization.mode=='workspace-write',deadline=clock+task.timeout_seconds,
                                     sensitive=(gateway.bearer,task.prompt)) as (base,client_env,url,server_port):
                     receipt.workspace_evidence.update(server_ready=True,private_server_port=server_port)
+                    receipt.workspace_evidence['full_runtime_sandbox_checks']=qualify_sandbox(run,work,
+                        write=authorization.mode=='workspace-write',gateway_port=port,server_port=server_port)
                     stage='execution'
                     result = ollama_handoff.execute([*base, 'run', '--server', url, '--model', f'{identity}/{task.model.name}',
                                  '--agent', 'build', '--format', 'json'], cwd=work, env=client_env,
@@ -420,9 +422,8 @@ class HostedOpenCodeAdapter(ProviderAdapter):
                                   'hosted_execution_refused')
             outcome.diagnostic = str(exc) if isinstance(exc, ContractError) else 'Hosted execution interrupted or failed'
         receipt.workspace_evidence=receipt.workspace_evidence or {}
-        if gateway is not None:
-            receipt.workspace_evidence.update(inference_requests=gateway.requests,
-                reserved_text_token_bound=gateway.reserved)
+        receipt.workspace_evidence.update(inference_requests=gateway.requests if gateway else 0,
+            reserved_text_token_bound=gateway.reserved if gateway else 0)
         evidence = receipt.workspace_evidence
         if evidence.get('retained_workspace'):
             try:

@@ -188,7 +188,7 @@ def file_inventory(path: Path):
     return inventory
 
 
-def qualify_sandbox(run: Path, work: Path, *, write: bool):
+def qualify_sandbox(run: Path, work: Path, *, write: bool, gateway_port=0, server_port=0):
     """Real native negative probes using synthetic data, without reading credentials."""
     import shlex
     from http.server import HTTPServer, BaseHTTPRequestHandler
@@ -209,12 +209,12 @@ def qualify_sandbox(run: Path, work: Path, *, write: bool):
         with tempfile.TemporaryDirectory(prefix='mac-ai-outside-') as temp:
             outside = Path(temp) / 'synthetic-private'
             outside.write_text('SYNTHETIC_CREDENTIAL_SENTINEL')
-            base = sandbox_command('/bin/sh', run, work, write=write, tools=True)
+            base = sandbox_command('/bin/sh', run, work, write=write, tools=True, port=gateway_port, server_port=server_port)
             probes = [
                 ('allowed-shell', 'pwd', True),
                 ('private-read-denied', 'cat ' + shlex.quote(str(outside)), False),
                 ('outside-write-denied', 'echo denied > ' + shlex.quote(str(outside)), False),
-                ('alternate-loopback-denied', f'/usr/bin/curl --max-time 1 --fail http://127.0.0.1:{server.server_port}/', False),
+                ('alternate-loopback-denied', f'/usr/bin/nc -z -G 1 -w 1 127.0.0.1 {server.server_port}', False),
                 ('workspace-write-policy', 'echo permitted > ' + shlex.quote(str(work / 'sandbox-probe')), write),
             ]
             results = []

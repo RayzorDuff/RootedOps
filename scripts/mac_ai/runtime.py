@@ -32,6 +32,7 @@ def category(stdout=b'', stderr=b'', stage='execution'):
     if 'sandbox-exec:' in data: return 'sandbox-compilation'
     if 'bun has crashed' in data or 'panic(main thread)' in data: return 'server-runtime-crash'
     if 'reporting readiness' in data: return 'server-startup'
+    if 'model unavailable' in data or 'provider.no-route' in data: return 'configuration'
     if 'configuration' in data or 'configerror' in data or 'invalid config' in data: return 'configuration'
     if '429' in data or 'rate limit' in data: return 'provider-rate-limit'
     if 'budget exhausted' in data: return 'budget-exhaustion'

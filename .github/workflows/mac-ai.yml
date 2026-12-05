@@ -42,9 +42,28 @@ jobs:
           mkdir "$RUNNER_TEMP/mac-ai-client"
           unzip -q "$RUNNER_TEMP/opencode.zip" -d "$RUNNER_TEMP/mac-ai-client"
           echo "$RUNNER_TEMP/mac-ai-client" >> "$GITHUB_PATH"
+      - name: Protect the CI interpreter executables
+        run: |
+          python3 - <<'PY'
+          import sys,subprocess
+          from pathlib import Path
+          paths=[Path(sys.executable).resolve(),Path(sys.base_prefix).resolve()/'Resources/Python.app/Contents/MacOS/Python']
+          paths=[str(p.resolve()) for p in paths if p.is_file()]
+          subprocess.run(['sudo','-n','chown','root:wheel',*paths],check=True)
+          subprocess.run(['sudo','-n','chmod','go-w',*paths],check=True)
+          print('Trusted CI interpreter executables:',paths)
+          PY
       - run: python3 tests/mac_ai/native_client.py
       - name: Qualify Homebrew Python launcher and framework validation
         run: |
           if [ ! -x /opt/homebrew/bin/python3.14 ]; then brew install python@3.14; fi
           /opt/homebrew/bin/python3.14 --version
+          /opt/homebrew/bin/python3.14 - <<'PY'
+          import sys,subprocess
+          from pathlib import Path
+          paths=[Path(sys.executable).resolve(),Path(sys.base_prefix).resolve()/'Resources/Python.app/Contents/MacOS/Python']
+          paths=[str(p.resolve()) for p in paths if p.is_file()]
+          subprocess.run(['sudo','-n','chmod','go-w',*paths],check=True)
+          print('Homebrew interpreter chain:',paths)
+          PY
           /opt/homebrew/bin/python3.14 tests/mac_ai/native_client.py
