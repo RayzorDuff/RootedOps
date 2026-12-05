@@ -16,7 +16,7 @@ from .continuation import ContinuationRecord, ValidationOutcome, collect_git_wor
 from .eligibility import EligibilityDecision
 from .hosted import parse_events
 from .lifecycle import TaskLifecycleState
-from .local_gateway import LocalInferenceGateway
+from .local_gateway import LocalInferenceGateway, _forward_to_ollama
 from .providers import DoctorReport, DoctorRequest, ExecutionOutcome, ProviderAdapter, ProviderCapability
 from .runtime import RuntimeFailure, category, private_diagnostics, private_server
 from .safety import (
@@ -47,7 +47,30 @@ SUPPORTED_OLLAMA_MODELS = (
     "mimo-opencode:16k",
     "gemma4-opencode:16k",
     "qwen2.5-coder:7b",
+    "gpt-oss-mac-ai:16k",
 )
+DELL_MODEL = "gpt-oss-mac-ai:16k"
+DELL_DIGEST = "458a60afb7e97083760850020b418e1847442fa49889a6605941c3aeb6a4d84a"
+DELL_PORT = 11435
+
+
+def verify_inference_model(model: str) -> str:
+    if model != DELL_MODEL:
+        return ollama_handoff.verify_model(model)
+    digest = ollama_handoff.verify_model(model, port=DELL_PORT)
+    if digest != DELL_DIGEST:
+        raise ContractError("Dell model does not match the operator-approved digest")
+    return digest
+
+
+def inference_gateway_options(model: str) -> dict:
+    if model != DELL_MODEL:
+        return {}
+    return {
+        "verify_model": verify_inference_model,
+        "forward": lambda body, timeout: _forward_to_ollama(body, timeout, port=DELL_PORT),
+    }
+
 
 
 def ollama_opencode_config(
@@ -58,6 +81,7 @@ def ollama_opencode_config(
     write: bool,
     gateway_url: str,
     gateway_token: str,
+    timeout_ms: int = 60000,
 ) -> tuple[str, dict[str, Any]]:
     """Build an OpenCode configuration that can reach only the parent gateway."""
     if (not re.fullmatch(r"http://127\.0\.0\.1:[1-9][0-9]{0,4}/v1", gateway_url)
@@ -97,7 +121,7 @@ def ollama_opencode_config(
                     "baseURL": gateway_url,
                     "apiKey": gateway_token,
                     "encoding": "none",
-                    "timeout": 60000,
+                    "timeout": timeout_ms,
                 },
                 "models": {
                     model: {
@@ -120,9 +144,9 @@ def ollama_opencode_config(
 
 
 def _ollama_env(state: Path, model: str, context: int, *, tools: bool, write: bool,
-                gateway_url: str, gateway_token: str) -> tuple[str, dict[str, str]]:
+                gateway_url: str, gateway_token: str, timeout_ms: int = 60000) -> tuple[str, dict[str, str]]:
     identity, config = ollama_opencode_config(model, context, tools=tools, write=write,
-                                             gateway_url=gateway_url, gateway_token=gateway_token)
+                                             gateway_url=gateway_url, gateway_token=gateway_token, timeout_ms=timeout_ms)
     env = {
         k: v
         for k, v in ollama_handoff.isolated_env(str(state), model, context).items()
@@ -146,7 +170,7 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
     def doctor(self, request: DoctorRequest) -> DoctorReport:
         model = request.model or self._capability.default_model or ollama_handoff.DEFAULT_MODEL
         checks: list[str] = []
-        available = [{"name": m, "local": True} for m in SUPPORTED_OLLAMA_MODELS]
+        available = [{"name": m, "local": True, "inference_host": "dell-lan" if m == DELL_MODEL else "mac"} for m in SUPPORTED_OLLAMA_MODELS]
         try:
             binary = ollama_handoff.shutil.which("opencode")
             if binary is None:
@@ -154,7 +178,7 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
             binary = str(Path(binary).resolve())
             checks.append("opencode-binary-found")
 
-            model_digest = ollama_handoff.verify_model(model)
+            model_digest = verify_inference_model(model)
             checks.append("ollama-cloud-disabled-and-local-model-verified")
 
             with tempfile.TemporaryDirectory(prefix="rootedops-doctor-") as temp:
@@ -165,7 +189,7 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
                 state.mkdir(mode=0o700)
                 with LocalInferenceGateway(model, model_digest, context_tokens=request.context_budget or 16384,
                                            max_output_tokens=min(4096, max(256, (request.context_budget or 16384) // 4)),
-                                           timeout_seconds=15) as gateway:
+                                           timeout_seconds=15, **inference_gateway_options(model)) as gateway:
                     _, env = _ollama_env(state, model, request.context_budget, tools=False, write=False,
                                          gateway_url=gateway.base_url, gateway_token=gateway.token)
                     base = sandbox_command(binary, run, work, write=False, port=gateway.port, tools=False)
@@ -252,6 +276,8 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
         evidence: dict[str, Any] = {
             "endpoint": "parent-held-loopback-gateway",
             "cloud_disabled_required": True,
+            "inference_host": "dell-lan" if task.model.name == DELL_MODEL else "mac",
+            "upstream_loopback_port": DELL_PORT if task.model.name == DELL_MODEL else OLLAMA_HOST_PORT,
         }
         before: dict[str, str] = {}
 
@@ -260,7 +286,9 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
             if binary is None:
                 raise ollama_handoff.HandoffError("OpenCode 2.4.4 is required on PATH")
             binary = str(Path(binary).resolve())
-            model_digest = ollama_handoff.verify_model(task.model.name)
+            model_digest = verify_inference_model(task.model.name)
+            if task.model.digest and task.model.digest != model_digest:
+                raise ContractError("Requested model digest does not match verified model")
 
             run = safe_directory(Path.home() / "Library/Application Support/RootedOps/MacAI/runs") / run_id
             run.mkdir(mode=0o700)
@@ -278,6 +306,7 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
                 context_tokens=context_budget,
                 max_output_tokens=min(4096, max(256, context_budget // 4)),
                 timeout_seconds=task.timeout_seconds,
+                **inference_gateway_options(task.model.name),
             ) as gateway:
                 write_mode = authorization.mode == "workspace-write"
                 evidence.update(gateway_inference_only=True, gateway_model_digest=model_digest)
@@ -300,6 +329,7 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
                     write=write_mode,
                     gateway_url=gateway.base_url,
                     gateway_token=gateway.token,
+                    timeout_ms=task.timeout_seconds * 1000,
                 )
                 base = sandbox_command(
                     binary,

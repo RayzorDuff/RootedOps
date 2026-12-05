@@ -27,11 +27,14 @@ class GatewayError(ContractError):
     """A safe inference gateway policy or transport failure."""
 
 
-def _forward_to_ollama(body: bytes, timeout: float) -> tuple[int, dict[str, str], bytes]:
+def _forward_to_ollama(body: bytes, timeout: float, *, port: int = OLLAMA_PORT) -> tuple[int, dict[str, str], bytes]:
     """Send one request to the fixed loopback chat endpoint; never follow redirects."""
     if timeout <= 0:
         raise TimeoutError
-    connection = http.client.HTTPConnection(OLLAMA_HOST, OLLAMA_PORT, timeout=min(timeout, 1.0))
+    if port not in (OLLAMA_PORT, 11435):
+        raise GatewayError("Unapproved Ollama upstream port")
+    deadline = time.monotonic() + timeout
+    connection = http.client.HTTPConnection(OLLAMA_HOST, port, timeout=timeout)
     try:
         connection.request("POST", OLLAMA_PATH, body=body,
                            headers={"Content-Type": "application/json", "Accept": "application/json"})
@@ -39,19 +42,20 @@ def _forward_to_ollama(body: bytes, timeout: float) -> tuple[int, dict[str, str]
         if 300 <= response.status < 400:
             return response.status, {}, b""
         result = bytearray()
-        deadline = time.monotonic() + timeout
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError
             if connection.sock is not None:
-                connection.sock.settimeout(min(remaining, 1.0))
+                connection.sock.settimeout(remaining)
             part = response.read1(min(65536, MAX_RESPONSE_BYTES + 1 - len(result)))
             if not part:
                 break
             result.extend(part)
             if len(result) > MAX_RESPONSE_BYTES:
                 return 502, {}, b""
+        if time.monotonic() >= deadline:
+            raise TimeoutError
         return response.status, {"content-type": response.getheader("Content-Type", "")}, bytes(result)
     finally:
         connection.close()

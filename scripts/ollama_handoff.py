@@ -45,9 +45,11 @@ class HandoffError(Exception):
     pass
 
 
-def ollama_json(path):
+def ollama_json(path, *, port=11434):
     # A direct socket ignores HTTP proxy settings and never follows redirects.
-    connection = http.client.HTTPConnection("127.0.0.1", 11434, timeout=5)
+    if port not in (11434, 11435):
+        raise HandoffError("Unapproved Ollama loopback port")
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     try:
         connection.request("GET", path)
         response = connection.getresponse()
@@ -58,19 +60,20 @@ def ollama_json(path):
             raise ValueError
         return data
     except (OSError, http.client.HTTPException, ValueError) as exc:
-        raise HandoffError(f"Cannot verify Ollama {path} at {ENDPOINT}") from exc
+        raise HandoffError(f"Cannot verify Ollama {path} at loopback port {port}") from exc
     finally:
         connection.close()
 
 
-def verify_model(model):
+def verify_model(model, *, port=11434):
     if (not re.fullmatch(r"[\w][\w./:-]*:[\w.-]+", model, re.ASCII)
             or model.lower().endswith("cloud")):
         raise HandoffError("Specify a tagged local Ollama model")
-    policy = ollama_json("/api/status").get("cloud")
+    query = ollama_json if port == 11434 else lambda path: ollama_json(path, port=port)
+    policy = query("/api/status").get("cloud")
     if not isinstance(policy, dict) or policy.get("disabled") is not True:
         raise HandoffError("Ollama must explicitly report cloud inference disabled")
-    models = ollama_json("/api/tags").get("models")
+    models = query("/api/tags").get("models")
     if isinstance(models, list):
         for entry in models:
             if isinstance(entry, dict) and entry.get("name") == model:

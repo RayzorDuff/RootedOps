@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -115,6 +116,51 @@ class LocalGatewayTests(unittest.TestCase):
         headers = {"Authorization": "Bearer " + gateway.token, "Content-Type": "application/json"}
         now[0] = 2
         self.assertEqual(gateway.dispatch(GATEWAY_PATH, headers, request())[0], 504)
+
+
+class DellInferenceTests(unittest.TestCase):
+    def test_exact_dell_model_routes_to_tunnel_and_pinned_digest(self):
+        from mac_ai import ollama_local as adapter
+        with patch.object(adapter.ollama_handoff, "verify_model", return_value=adapter.DELL_DIGEST) as verify:
+            self.assertEqual(adapter.verify_inference_model(adapter.DELL_MODEL), adapter.DELL_DIGEST)
+            verify.assert_called_once_with(adapter.DELL_MODEL, port=11435)
+        with patch.object(adapter.ollama_handoff, "verify_model", return_value="a" * 64):
+            with self.assertRaisesRegex(adapter.ContractError, "approved digest"):
+                adapter.verify_inference_model(adapter.DELL_MODEL)
+        with patch.object(adapter, "_forward_to_ollama", return_value=(200, {}, b"ok")) as forward:
+            adapter.inference_gateway_options(adapter.DELL_MODEL)["forward"](b"request", 300)
+            forward.assert_called_once_with(b"request", 300, port=11435)
+        self.assertEqual(adapter.inference_gateway_options(MODEL), {})
+
+    def test_dell_policy_and_catalog_use_same_tunnel(self):
+        import ollama_handoff
+        from mac_ai.ollama_local import DELL_MODEL, DELL_DIGEST
+        with patch.object(ollama_handoff, "ollama_json", side_effect=[
+            {"cloud": {"disabled": True}},
+            {"models": [{"name": DELL_MODEL, "digest": DELL_DIGEST}]},
+        ]) as query:
+            self.assertEqual(ollama_handoff.verify_model(DELL_MODEL, port=11435), DELL_DIGEST)
+            self.assertEqual([call.kwargs["port"] for call in query.call_args_list], [11435, 11435])
+        with patch.object(ollama_handoff, "ollama_json", return_value={"cloud": {"disabled": False}}):
+            with self.assertRaises(ollama_handoff.HandoffError):
+                ollama_handoff.verify_model(DELL_MODEL, port=11435)
+
+    def test_upstream_header_timeout_allows_slow_inference(self):
+        from mac_ai.local_gateway import _forward_to_ollama
+        with patch("mac_ai.local_gateway.http.client.HTTPConnection") as connect:
+            response = connect.return_value.getresponse.return_value
+            response.status = 200
+            response.read1.side_effect = [b"{}", b""]
+            _forward_to_ollama(b"{}", 300, port=11435)
+            connect.assert_called_once_with("127.0.0.1", 11435, timeout=300)
+
+    def test_client_timeout_matches_assignment(self):
+        from mac_ai.ollama_local import ollama_opencode_config, DELL_MODEL
+        identity, config = ollama_opencode_config(DELL_MODEL, 16384, tools=True, write=True,
+            gateway_url="http://127.0.0.1:48321/v1", gateway_token="x" * 32, timeout_ms=900000)
+        settings = config["providers"][identity]["settings"]
+        self.assertEqual(settings["timeout"], 900000)
+        self.assertNotIn("11435", settings["baseURL"])
 
 
 if __name__ == "__main__":

@@ -177,7 +177,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         root = Path(temp).resolve()
         (root / "workspace").mkdir()
         (root / "state").mkdir()
-        gateway_port = 11434 if args.provider == "ollama" else 0
+        gateway_port = 0  # Raw Ollama ports must never be admitted to the agent sandbox.
         for write in (False, True):
             print(
                 json.dumps(
