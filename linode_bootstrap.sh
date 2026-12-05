@@ -45,15 +45,15 @@ else
   apt-get install -y ca-certificates curl gnupg ufw fail2ban git openssl python3 python3-yaml \
     python3-cryptography nginx certbot python3-certbot-nginx rclone postgresql-client
 fi
-# Prepare dedicated agent users before application startup. No OAuth or SSH secrets copied.
-apt-get install -y --no-install-recommends nodejs npm
-bash "$REPO_ROOT/scripts/install-linode-ai-agents.sh"
 # Use Ubuntu's maintained packages on a fresh host. Preserve existing Docker CE.
 if ! command -v docker >/dev/null; then
   if [[ ${2:-} == --with-codex ]]; then native_codex_apt_install docker.io docker-compose-v2;
   else apt-get install -y docker.io docker-compose-v2; fi
 fi
 docker compose version >/dev/null || { echo 'Install the Compose v2 plugin for the existing Docker installation' >&2; exit 1; }
+# Prepare dedicated agent users before application startup. No OAuth or SSH secrets copied.
+apt-get install -y --no-install-recommends nodejs npm
+bash "$REPO_ROOT/scripts/install-linode-ai-agents.sh"
 systemctl enable --now docker nginx fail2ban
 ufw allow OpenSSH
 ufw allow 80/tcp
