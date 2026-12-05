@@ -37,6 +37,9 @@ ACCEPTANCE_ROOT="$(mktemp -d)"
 mkdir -m 700 "$ACCEPTANCE_ROOT/RootedOps"
 printf 'Write the exact marker into created.txt.\n' > "$ACCEPTANCE_ROOT/RootedOps/probe.txt"
 chmod 600 "$ACCEPTANCE_ROOT/RootedOps/probe.txt"
+git -C "$ACCEPTANCE_ROOT/RootedOps" init -q
+git -C "$ACCEPTANCE_ROOT/RootedOps" add probe.txt
+git -C "$ACCEPTANCE_ROOT/RootedOps" -c user.name=RootedOps -c user.email=operator@example.invalid commit -qm 'Create disposable acceptance fixture'
 python3 scripts/mac_ai_handoff.py run RootedOps \
   --workspace "$ACCEPTANCE_ROOT" \
   --provider openai-chatgpt \

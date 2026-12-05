@@ -866,16 +866,16 @@ class AntigravityAdapter(ProviderAdapter):
                         lifecycle_state = TaskLifecycleState.FAILED.value
                         error_code = "missing_final_result"
                         diagnostic = "Antigravity stream ended without a final result event"
-                    elif proc.returncode != 0 or stream_result.error_detected:
-                        exit_code = proc.returncode or 1
-                        lifecycle_state = TaskLifecycleState.FAILED.value
-                        error_code = stream_result.error_code or f"child_exit_{proc.returncode}"
-                        diagnostic = f"Antigravity failed ({error_code})"
                     elif stream_result.tools_denied > 0:
                         exit_code = 1
                         lifecycle_state = TaskLifecycleState.FAILED.value
                         error_code = "denied_actions"
                         diagnostic = f"Antigravity denied {stream_result.tools_denied} requested action(s)"
+                    elif proc.returncode != 0 or stream_result.error_detected:
+                        exit_code = proc.returncode or 1
+                        lifecycle_state = TaskLifecycleState.FAILED.value
+                        error_code = stream_result.error_code or f"child_exit_{proc.returncode}"
+                        diagnostic = f"Antigravity failed ({error_code})"
                     elif not any(message.strip() for message in stream_result.messages):
                         exit_code = 1
                         lifecycle_state = TaskLifecycleState.FAILED.value
