@@ -63,10 +63,38 @@ def _loaded_profiles(root: Path) -> set[str]:
     return _profile_names(path.read_text(encoding="utf-8"))
 
 
-def _private_json(path: Path, value: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if path.parent.is_symlink() or path.is_symlink():
-        raise QualificationError("Qualification receipt path must not contain a symlink")
+def _private_json(path: Path, value: dict, *, trusted_root: Path = Path("/")) -> None:
+    trusted_root = trusted_root.resolve()
+    lexical = Path(os.path.abspath(path))
+    try:
+        relative = lexical.relative_to(Path(os.path.abspath(trusted_root)))
+    except ValueError as exc:
+        raise QualificationError("Qualification receipt is outside the managed root") from exc
+    path = trusted_root / relative
+    current = trusted_root
+    for component in relative.parent.parts:
+        current /= component
+        try:
+            current.lstat()
+        except FileNotFoundError:
+            current.mkdir(mode=0o700)
+        if current.is_symlink() or not current.is_dir():
+            raise QualificationError("Qualification receipt path contains an unsafe component")
+    parent_info = path.parent.stat()
+    if parent_info.st_uid != os.getuid() or stat.S_IMODE(parent_info.st_mode) & 0o077:
+        raise QualificationError("Qualification receipt directory must be owned and private")
+    if path.exists() or path.is_symlink():
+        if path.is_symlink() or not path.is_file():
+            raise QualificationError("Qualification receipt target is not a regular file")
+        info = path.stat()
+        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
+            raise QualificationError("Existing qualification receipt is not owned and private")
+        try:
+            existing = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise QualificationError("Existing qualification receipt is not valid JSON") from exc
+        if existing.get("schema") != 1 or existing.get("purpose") != "rootedops-linode-ai-sandbox":
+            raise QualificationError("Existing qualification receipt belongs to another purpose")
     fd, temp_name = tempfile.mkstemp(prefix=".linux-sandbox-", dir=path.parent)
     try:
         os.fchmod(fd, 0o600)
@@ -116,6 +144,9 @@ def reconcile(*, root: Path = Path("/"), runner: Callable = command, now: Callab
         if any(re.search(r"^\s*profile\s+" + re.escape(name) + r"(?:\s|/)", content, re.M) for name in EXPECTED_PROFILES):
             raise QualificationError(f"Conflicting operator AppArmor profile exists: {candidate}")
 
+    loaded = _loaded_profiles(root)
+    if not dest.exists() and loaded.intersection(EXPECTED_PROFILES):
+        raise QualificationError("Bubblewrap profiles are already loaded without the managed distro file; preserving active policy")
     installed = False
     if dest.exists() or dest.is_symlink():
         if dest.is_symlink() or not dest.is_file():
@@ -133,7 +164,6 @@ def reconcile(*, root: Path = Path("/"), runner: Callable = command, now: Callab
         os.chmod(dest, 0o644)
         installed = True
 
-    loaded = _loaded_profiles(root)
     if loaded != set(EXPECTED_PROFILES):
         if loaded.intersection(EXPECTED_PROFILES):
             raise QualificationError("Only some required Bubblewrap profiles are loaded; refusing to replace an active profile")
@@ -158,6 +188,8 @@ def reconcile(*, root: Path = Path("/"), runner: Callable = command, now: Callab
         raise QualificationError(f"{SYSCTL} changed during qualification; required value is 1")
 
     result = {
+        "schema": 1,
+        "purpose": "rootedops-linode-ai-sandbox",
         "qualified_at": now(dt.timezone.utc).isoformat(),
         "distribution": "Ubuntu 24.04",
         "packages": package_versions,
@@ -169,7 +201,7 @@ def reconcile(*, root: Path = Path("/"), runner: Callable = command, now: Callab
         "account_probes": results,
         "native_agent_sandbox_acceptance": "separate and not implied",
     }
-    _private_json(root / str(RECEIPT).lstrip("/"), result)
+    _private_json(root.resolve() / str(RECEIPT).lstrip("/"), result, trusted_root=root)
     return result
 
 

@@ -95,6 +95,14 @@ class LinodeAiSandboxTests(unittest.TestCase):
                 sandbox.reconcile(root=self.root, runner=self.runner)
         self.assertEqual(dest.read_bytes(), modified)
 
+    def test_loaded_profile_without_managed_file_is_not_claimed_or_replaced(self):
+        self.profiles_path.write_text("bwrap (enforce)\nunpriv_bwrap (enforce)\n")
+        with patch.object(sandbox.os, "geteuid", return_value=0):
+            with self.assertRaisesRegex(sandbox.QualificationError, "already loaded without the managed distro file"):
+                sandbox.reconcile(root=self.root, runner=self.runner)
+        self.assertFalse((self.root / str(sandbox.DEST).lstrip("/")).exists())
+        self.assertFalse(any(call[0] == "apparmor_parser" for call in self.calls))
+
     def test_global_restriction_must_stay_enabled(self):
         def disabled(argv, *, capture=True):
             if argv[:3] == ["sysctl", "-n", sandbox.SYSCTL]:
