@@ -153,6 +153,61 @@ class GroqProviderTests(unittest.TestCase):
             req.assert_not_called()
 
 
+class RuncrateProviderTests(unittest.TestCase):
+    def test_registry_and_attestation(self):
+        from mac_ai.adapters import build_default_registry
+        self.assertIsInstance(build_default_registry().get('runcrate-free'), hosted.HostedOpenCodeAdapter)
+        for env in ({'MAC_AI_RUNCRATE_KEY': 'synthetic'},
+                    {'MAC_AI_RUNCRATE_FREE_TIER': 'confirmed'}):
+            with patch.dict(os.environ, env, clear=True), patch.object(hosted, 'request_json') as req:
+                with self.assertRaises(ContractError):
+                    hosted.discover('runcrate-free')
+                req.assert_not_called()
+
+    def test_exact_free_catalog(self):
+        entry = {'id': hosted.RUNCRATE_MODEL, 'free_tier': True}
+        with patch.dict(os.environ, {'MAC_AI_RUNCRATE_KEY': 'synthetic',
+                                     'MAC_AI_RUNCRATE_FREE_TIER': 'confirmed'}, clear=True):
+            with patch.object(hosted, 'request_json', return_value={'data': [
+                    entry, {**entry, 'free_tier': False}, {**entry, 'id': 'paid'}]}) as req:
+                models = hosted.discover('runcrate-free')
+                req.assert_called_once_with('api.runcrate.ai', '/v1/models')
+        self.assertEqual(len(models), 1)
+        self.assertEqual(models[0]['name'], hosted.RUNCRATE_MODEL)
+        self.assertEqual(models[0]['context'], 16384)
+        self.assertIsNone(models[0]['zero_price'])
+
+    def test_exact_endpoint_and_no_retry_after_overload(self):
+        model = hosted.RUNCRATE_MODEL
+        gateway = hosted.BudgetGateway('runcrate-free', model, max_requests=4,
+            max_tokens=30000, deadline=hosted.time.monotonic()+30, key='synthetic')
+        headers = {'Authorization': 'Bearer ' + gateway.bearer}
+        body = {'model': model, 'messages': [], 'tools': [
+            {'type': 'function', 'function': {'name': 'test'}}]}
+        with patch.object(hosted, 'request_json', return_value={'model': model}) as req:
+            gateway.dispatch('/v1/chat/completions', body, headers)
+            self.assertEqual(req.call_args.args, ('api.runcrate.ai', '/v1/chat/completions'))
+            self.assertEqual(req.call_args.kwargs['headers'], {'Authorization': 'Bearer synthetic'})
+            self.assertFalse(req.call_args.kwargs['body']['stream'])
+        with patch.object(hosted, 'request_json', side_effect=ContractError('Provider HTTP 529')) as req:
+            for _ in range(2):
+                with self.assertRaisesRegex(ContractError, '529'):
+                    gateway.dispatch('/v1/chat/completions', body, headers)
+            self.assertEqual(req.call_count, 1)
+
+    def test_reject_unapproved_model_and_remote_tools(self):
+        with self.assertRaises(ContractError):
+            hosted.BudgetGateway('runcrate-free', 'paid', max_requests=1,
+                max_tokens=10000, deadline=hosted.time.monotonic()+30, key='synthetic')
+        gateway = hosted.BudgetGateway('runcrate-free', hosted.RUNCRATE_MODEL,
+            max_requests=1, max_tokens=10000, deadline=hosted.time.monotonic()+30, key='synthetic')
+        with patch.object(hosted, 'request_json') as req:
+            with self.assertRaises(ContractError):
+                gateway.dispatch('/v1/chat/completions', {'model': hosted.RUNCRATE_MODEL,
+                    'tools': [{'type': 'browser_search'}]}, {'Authorization': 'Bearer ' + gateway.bearer})
+            req.assert_not_called()
+
+
 class WorkspaceTests(unittest.TestCase):
     def setUp(self):
         self.temp = str(Path(self.enterContext(tempfile.TemporaryDirectory())).resolve())

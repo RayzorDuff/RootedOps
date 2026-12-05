@@ -28,6 +28,16 @@ from .safety import safe_directory, atomic_private, export_source, file_inventor
 from .runtime import private_server, private_diagnostics, RuntimeFailure, category
 
 GROQ_MODEL = 'openai/gpt-oss-120b'
+RUNCRATE_MODEL = 'deepseek-ai/DeepSeek-V4.1-Flash'
+
+
+def runcrate_key():
+    if os.environ.get('MAC_AI_RUNCRATE_FREE_TIER') != 'confirmed':
+        raise ContractError('Confirm Runcrate free allowance, Extra usage disabled and no funded balance; set MAC_AI_RUNCRATE_FREE_TIER=confirmed')
+    key = os.environ.get('MAC_AI_RUNCRATE_KEY')
+    if not key or not key.strip():
+        raise ContractError('Set MAC_AI_RUNCRATE_KEY explicitly')
+    return key
 
 
 def groq_key():
@@ -42,6 +52,7 @@ def groq_key():
 
 
 ENDPOINTS = {
+    'runcrate-free': ('api.runcrate.ai', '/v1/models', '/v1/chat/completions', 'MAC_AI_RUNCRATE_KEY'),
     'groq-free': ('api.groq.com', '/openai/v1/models', '/openai/v1/chat/completions', 'MAC_AI_GROQ_KEY'),
     'openrouter-free': ('openrouter.ai', '/api/v1/models', '/api/v1/chat/completions', 'MAC_AI_OPENROUTER_KEY'),
     'opencode-hosted-free': ('opencode.ai', '/inference/v1/models', '/inference/openai/v1/chat/completions', None),
@@ -83,6 +94,16 @@ def qualify_model(provider, item):
     name = item.get('id')
     if not isinstance(name, str) or not name or any(x in name for x in ('latest', 'auto', '~')):
         return None
+    if provider == 'runcrate-free':
+        if name != RUNCRATE_MODEL or item.get('free_tier') is not True:
+            return None
+        # The published model supports long context; deliberately constrain
+        # initial qualification to 16K rather than assume catalog schema.
+        context = item.get('context_length', item.get('context_window', 16384))
+        if type(context) is not int or context < 1:
+            return None
+        return {'name': name, 'tools': True, 'context': min(context, 16384),
+                'zero_price': None, 'free_tier_attestation_required': True}
     if provider == 'groq-free':
         # Exact documented local-function-capable model; catalog availability
         # is not a price quote. The operator must attest the account Free plan.
@@ -116,6 +137,8 @@ def qualify_model(provider, item):
 
 def discover(provider):
     host, catalog, _, _ = ENDPOINTS[provider]
+    if provider == 'runcrate-free':
+        runcrate_key()  # Public catalog is not account billing verification.
     data = (request_json(host, catalog, headers={'Authorization': 'Bearer ' + groq_key()})
             if provider == 'groq-free' else request_json(host, catalog))
     items = data.get('data')
@@ -129,6 +152,8 @@ class BudgetGateway:
     def __init__(self, provider, model, *, max_requests, max_tokens, deadline, key=None):
         if provider == 'groq-free' and (model != GROQ_MODEL or not key):
             raise ContractError('Groq requires the exact approved model and parent credential')
+        if provider == 'runcrate-free' and (model != RUNCRATE_MODEL or not key):
+            raise ContractError('Runcrate requires the exact approved model and parent credential')
         self.provider, self.model = provider, model
         self.max_requests, self.max_tokens = max_requests, max_tokens
         self.deadline, self.key = deadline, key
@@ -143,7 +168,7 @@ class BudgetGateway:
                 raise ContractError('Gateway path or authorization refused')
             if body.get('model') != self.model or 'models' in body or 'route' in body:
                 raise ContractError('Unapproved model or routing refused')
-            if self.provider == 'groq-free' and self.failure:
+            if self.provider in ('groq-free', 'runcrate-free') and self.failure:
                 raise ContractError(self.failure)
             if self.requests >= self.max_requests or time.monotonic() >= self.deadline:
                 raise ContractError('Request or time budget exhausted')
@@ -170,12 +195,12 @@ class BudgetGateway:
                     if not isinstance(content, list) or any(not isinstance(p, dict) or p.get('type') != 'text'
                                                           or not isinstance(p.get('text'), str) for p in content):
                         raise ContractError('Only text inference is approved')
-            if self.provider == 'groq-free':
+            if self.provider in ('groq-free', 'runcrate-free'):
                 tools = body.get('tools', [])
                 if not isinstance(tools, list) or any(
                         not isinstance(t, dict) or t.get('type') != 'function'
                         or not isinstance(t.get('function'), dict) for t in tools):
-                    raise ContractError('Groq permits local function tools only')
+                    raise ContractError('Provider permits local function tools only')
             body['stream'] = False
             body['max_tokens'] = output_cap
             for forbidden in ('max_completion_tokens', 'plugins', 'web_search_options', 'transforms', 'provider', 'user'):
@@ -197,7 +222,7 @@ class BudgetGateway:
                 result = request_json(host, endpoint, body=body, headers=upstream_headers,
                                       timeout=max(1, min(60, self.deadline - time.monotonic())))
             except ContractError as exc:
-                if self.provider == 'groq-free':
+                if self.provider in ('groq-free', 'runcrate-free'):
                     self.failure = str(exc)
                 raise
             actual = result.get('model')
@@ -332,6 +357,8 @@ class HostedOpenCodeAdapter(ProviderAdapter):
             return DoctorReport(self.capability.provider_id, ready, 'ready' if ready else 'unhealthy',
                                 ('Groq active model verified; Free plan operator-attested, not API-verified; native acceptance pending'
                                  if self.capability.provider_id == 'groq-free' else
+                                 'Runcrate free-tier model verified; no extra usage operator-attested; native acceptance pending'
+                                 if self.capability.provider_id == 'runcrate-free' else
                                  'Catalog verified; native sandbox and OpenCode required'),
                                 allowance=AllowanceState('unknown', 'provider-does-not-publish-remaining-free-quota').to_dict(),
                                 available_models=models)
@@ -341,7 +368,7 @@ class HostedOpenCodeAdapter(ProviderAdapter):
     def execute(self, task, authorization, eligibility):
         run_id, started, clock = str(uuid.uuid4()), utc_now_iso(), time.monotonic()
         receipt = ExecutionReceipt(run_id, task.task_id, 'opencode', task.provider_id, task.model,
-                    AuthProfile(task.auth_profile, 'explicit-environment' if task.provider_id in ('openrouter-free', 'groq-free') else 'signed-out-native-client'),
+                    AuthProfile(task.auth_profile, 'explicit-environment' if task.provider_id in ('openrouter-free', 'groq-free', 'runcrate-free') else 'signed-out-native-client'),
                     eligibility.to_dict(), task.execution_location,
                     AllowanceState('unknown', 'provider-does-not-publish-remaining-free-quota'),
                     authorization, 'failed', started, repository=task.repository)
@@ -368,7 +395,9 @@ class HostedOpenCodeAdapter(ProviderAdapter):
             if not isinstance(model['context'], int) or model['context'] < (task.model.context_budget or 16384):
                 raise ContractError('Requested context exceeds verified model capability')
             env_name = ENDPOINTS[task.provider_id][3]
-            key = groq_key() if task.provider_id == 'groq-free' else (os.environ.get(env_name) if env_name else None)
+            key = (runcrate_key() if task.provider_id == 'runcrate-free' else
+                   groq_key() if task.provider_id == 'groq-free' else
+                   (os.environ.get(env_name) if env_name else None))
             if env_name and not key:
                 raise ContractError(f'Set {env_name} explicitly; existing auth stores are never read')
             run = safe_directory(Path.home() / 'Library/Application Support/RootedOps/MacAI/runs') / run_id
@@ -470,6 +499,12 @@ class HostedOpenCodeAdapter(ProviderAdapter):
         receipt.workspace_evidence.update(inference_requests=gateway.requests if gateway else 0,
             reserved_text_token_bound=gateway.reserved if gateway else 0)
         evidence = receipt.workspace_evidence
+        if gateway and gateway.failure:
+            # Only expose a fixed-format numeric upstream status, never raw provider data.
+            for code in (400, 401, 402, 403, 404, 408, 413, 422, 429, 500, 502, 503, 504, 529):
+                if gateway.failure == f'Provider HTTP {code}':
+                    evidence['upstream_http_status'] = code
+                    break
         if evidence.get('retained_workspace'):
             try:
                 after = file_inventory(Path(evidence['retained_workspace']))
