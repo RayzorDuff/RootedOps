@@ -187,6 +187,19 @@ class GitHubCIMonitorTests(unittest.TestCase):
             github_ci._private_receipt(loose / "receipt.json", {"status": "passed"})
         self.assertEqual(loose.stat().st_mode & 0o777, 0o755)
 
+    def test_sticky_shared_temp_root_is_allowed_only_with_private_child(self):
+        root = Path(self.temp.name) / "shared-temp"
+        root.mkdir(mode=0o700)
+        root.chmod(0o1777)
+        path = root / "private" / "receipt.json"
+        with patch.object(github_ci.tempfile, "gettempdir", return_value=str(root)):
+            github_ci._private_receipt(path, {"status": "passed"})
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
+            path.parent.chmod(0o755)
+            with self.assertRaisesRegex(github_ci.MonitorError, "non-private"):
+                github_ci._validate_existing_receipt_tree(path)
+
     def test_existing_receipt_symlink_and_nonprivate_file_are_rejected(self):
         target = self.receipt.parent / "target.json"
         self.receipt.parent.mkdir(mode=0o700)

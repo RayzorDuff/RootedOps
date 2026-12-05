@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -308,13 +309,24 @@ def _safe_receipt_location(path: Path) -> tuple[Path, Path]:
     return root, candidate
 
 
+def _safe_receipt_root(root: Path, info: os.stat_result) -> bool:
+    """Accept a private root or the OS sticky shared temp root; descendants stay private."""
+    if os.path.islink(root) or not os.path.isdir(root):
+        return False
+    if root == Path.home().absolute():
+        return info.st_uid == os.getuid() and not (info.st_mode & 0o022)
+    if root != Path(tempfile.gettempdir()).absolute():
+        return False
+    if info.st_uid == os.getuid() and not (info.st_mode & 0o077):
+        return True
+    return bool(info.st_mode & stat.S_ISVTX and info.st_mode & 0o002)
+
+
 def _validate_existing_receipt_tree(path: Path) -> bool:
     """Validate existing components without following links or changing modes."""
     root, path = _safe_receipt_location(path)
     root_info = root.lstat()
-    is_home = root == Path.home().absolute()
-    if (os.path.islink(root) or not os.path.isdir(root) or root_info.st_uid != os.getuid()
-            or (root_info.st_mode & 0o077 if not is_home else root_info.st_mode & 0o022)):
+    if not _safe_receipt_root(root, root_info):
         raise MonitorError("Receipt root must be an owned safe directory")
     directory = root
     for component in path.parent.relative_to(root).parts:
@@ -341,11 +353,7 @@ def _private_receipt(path: Path, payload: dict) -> None:
         root_info = root.lstat()
     except OSError as exc:
         raise MonitorError("Receipt root is unavailable") from exc
-    is_home = root == Path.home().absolute()
-    private_mode_required = not is_home
-    if (not root_info or not os.path.isdir(root) or os.path.islink(root)
-            or root_info.st_uid != os.getuid()
-            or (root_info.st_mode & 0o077 if private_mode_required else root_info.st_mode & 0o022)):
+    if not root_info or not _safe_receipt_root(root, root_info):
         raise MonitorError("Receipt root must be an owned private directory")
 
     directory = root
