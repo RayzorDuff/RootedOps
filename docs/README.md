@@ -25,6 +25,8 @@ Choose the task you want to complete. Current instructions live here; historical
 
 ## Develop and understand
 
+- [Monitor GitHub pull request checks](operations/mac-ai-github-ci.md)
+
 [Architecture](ARCHITECTURE.md) explains ownership and system relationships. [SPEC](SPEC.md) indexes maintained contracts. [Development](DEVELOPMENT.md) covers the working/release/documentation conventions; [Contributing](../CONTRIBUTING.md) defines review expectations and [AGENTS.md](../AGENTS.md) gives agents concise instructions.
 
 [Decisions](engineering/decisions/README.md), [acceptance records](engineering/acceptance/README.md) and the [engineering archive](engineering/archive/README.md) preserve rationale and scoped evidence. They do not replace current task guides.
