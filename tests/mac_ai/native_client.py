@@ -39,15 +39,29 @@ def main():
             identity, config=opencode_config('opencode-hosted-free','synthetic-free',server.server_port,'synthetic-only',16384,True,True)
             env=ollama_handoff.isolated_env(str(state),'synthetic-free',16384)
             env.update(OPENCODE_CONFIG_CONTENT=json.dumps(config),OPENCODE_CONFIG_DIR=str(state/'config'),OPENCODE_PRINT_LOGS='1')
-            command=[*sandbox_command(binary,run,work,write=True,port=server.server_port,tools=True),
-                     'run','--standalone','--model',f'{identity}/synthetic-free','--agent','build','--format','json']
-            p=subprocess.run(command,cwd=work,env=env,input=b'Respond SYNTHETIC_OK',capture_output=True,timeout=60)
-            # This CI-only fixture has no real secrets, repository content or upstream.
-            output=(p.stdout+b'\n'+p.stderr).decode(errors='replace')[-16000:]
-            output=output.replace('synthetic-only','[redacted]').replace('Respond SYNTHETIC_OK','[synthetic prompt]')
-            output=re.sub(r'(?i)(Bearer|Basic)\s+[\w+/=._-]+',r'\1 [redacted]',output)
-            print(json.dumps({'exit':p.returncode,'requests':len(requests),'diagnostic':output}))
-            assert p.returncode==0 and requests, 'Actual client did not complete a synthetic request'
+            base=sandbox_command(binary,run,work,write=True,port=server.server_port,tools=True)
+            for label, extra in [('baseline',''), ('host-info','(allow mach-host*)'),
+                                 ('shared-memory','(allow ipc-posix-shm)'),
+                                 ('map-code','(allow file-map-executable (subpath (param "RUN")))')]:
+                cmd=list(base)
+                index=cmd.index('-p')+1
+                cmd[index]=cmd[index].replace('(deny default)','(deny default (with report))')+'\n'+extra
+                try:
+                    p=subprocess.run([*cmd,'serve','--stdio','--hostname','127.0.0.1','--port','0'],
+                           cwd=work,env=env,input=b'',capture_output=True,timeout=15)
+                    out=(p.stdout+b'\n'+p.stderr).decode(errors='replace')[-10000:]
+                    out=out.replace('synthetic-only','[redacted]')
+                    out=re.sub(r'(?i)(Bearer|Basic)\s+[\w+/=._-]+',r'\1 [redacted]',out)
+                    print(json.dumps({'variant':label,'exit':p.returncode,'diagnostic':out}),flush=True)
+                except subprocess.TimeoutExpired:
+                    print(json.dumps({'variant':label,'timeout':True}),flush=True)
+            if sys.platform=='darwin':
+                probe=subprocess.run(['sudo','-n','/usr/bin/log','show','--last','2m','--style','compact',
+                    '--predicate','(process == "kernel" OR process == "sandboxd") AND eventMessage CONTAINS "opencode"'],
+                    capture_output=True,timeout=15)
+                print(probe.stdout.decode(errors='replace')[-16000:],flush=True)
+            raise AssertionError('Diagnostic qualification only; full lifecycle remains required')
+
     finally:
         server.shutdown();server.server_close();thread.join(timeout=3)
 
