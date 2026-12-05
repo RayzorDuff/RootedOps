@@ -91,6 +91,7 @@ class ModelAndGatewayTests(unittest.TestCase):
     def test_v2_profile_isolated_and_exact(self):
         identity, config = hosted.opencode_config('openrouter-free', MODEL, 1234, 'ephemeral', 16384, True, False)
         self.assertNotIn('provider', config)
+        self.assertEqual(config['small_model'], f'{identity}/{MODEL}')
         self.assertEqual(list(config['providers'][identity]['models']), [MODEL])
         self.assertEqual(config['policies'][0], {'action': 'provider.use', 'resource': '*', 'effect': 'deny'})
         self.assertNotIn({'action': 'edit', 'resource': '*', 'effect': 'allow'}, config['permissions'])
@@ -288,6 +289,7 @@ class InstallerIntegrityTests(unittest.TestCase):
             root = Path(temp).resolve()
             original = root / 'original'
             original.mkdir(mode=0o755)
+            original.chmod(0o755)
             (root / 'alias').symlink_to(original, target_is_directory=True)
             with self.assertRaises(installer.InstallerError):
                 installer.init_private_receipt_dir(root / 'alias/reports')

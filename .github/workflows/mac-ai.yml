@@ -22,6 +22,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
+      - name: Protect the CI interpreter executables
+        if: runner.os == 'macOS'
+        run: |
+          python3 - <<'PY'
+          import sys,subprocess
+          from pathlib import Path
+          paths=[Path(sys.executable).resolve(),Path(sys.base_prefix).resolve()/'Resources/Python.app/Contents/MacOS/Python']
+          paths=[str(p.resolve()) for p in paths if p.is_file()]
+          subprocess.run(['sudo','-n','chown','root:wheel',*paths],check=True)
+          subprocess.run(['sudo','-n','chmod','go-w',*paths],check=True)
+          print('Trusted CI interpreter executables:',paths)
+          PY
       - run: python3 -m unittest discover -s tests -p 'test_mac_ai_*.py' -v
       - run: python3 -m unittest discover -s tests -p 'test_ollama_tooling.py' -v
       - run: git diff --check

@@ -225,6 +225,7 @@ def opencode_config(provider, model, port, bearer, context, tools, write):
         permissions += [{'action': 'edit', 'resource': '*', 'effect': 'allow'}]
     config = {
         '$schema': 'https://opencode.ai/config.json', 'model': f'{identity}/{model}',
+        'small_model': f'{identity}/{model}',
         'update': 'disable', 'snapshots': False, 'formatter': False,
         'permissions': permissions,
         'policies': [{'action': 'provider.use', 'resource': '*', 'effect': 'deny'},
