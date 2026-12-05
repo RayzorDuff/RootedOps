@@ -336,7 +336,7 @@ class ConsolidatedOllamaTests(unittest.TestCase):
     def test_supported_models_and_strict_config(self):
         self.assertEqual(
             ollama_local.SUPPORTED_OLLAMA_MODELS,
-            ("qwen3.5-opencode:16k", "mimo-opencode:16k", "gemma4-opencode:16k", "qwen2.5-coder:7b", "gpt-oss-mac-ai:16k"),
+            ("qwen3.5-opencode:16k", "mimo-opencode:16k", "gemma4-opencode:16k", "qwen2.5-coder:7b", "gpt-oss-mac-ai:16k", "gpt-oss-mac-ai:32k"),
         )
         identity, cfg = ollama_local.ollama_opencode_config(
             "gemma4-opencode:16k", 16384, tools=True, write=True,

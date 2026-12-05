@@ -169,6 +169,29 @@ class DellInferenceTests(unittest.TestCase):
             forward.assert_called_once_with(b"request", 300, port=11435)
         self.assertEqual(adapter.inference_gateway_options(MODEL), {})
 
+    def test_dell_32k_route_digest_and_context_ceiling(self):
+        from mac_ai import ollama_local as adapter
+        model = "gpt-oss-mac-ai:32k"
+        digest = "1a1598a63d162fab710db9243f19b8968d022179593a3233a833a04aa6e20f0c"
+        with patch.object(adapter.ollama_handoff, "verify_model", return_value=digest) as verify:
+            self.assertEqual(adapter.verify_inference_model(model), digest)
+            verify.assert_called_once_with(model, port=11435)
+        with patch.object(adapter.ollama_handoff, "verify_model", return_value=adapter.DELL_DIGEST):
+            with self.assertRaises(adapter.ContractError):
+                adapter.verify_inference_model(model)
+        adapter.verify_context_budget(model, 32768)
+        with self.assertRaises(adapter.ContractError):
+            adapter.verify_context_budget(model, 32769)
+        with patch.object(adapter, "_forward_to_ollama", return_value=(200, {}, b"ok")) as forward:
+            adapter.inference_gateway_options(model)["forward"](b"request", 300)
+            forward.assert_called_once_with(b"request", 300, port=11435)
+
+    def test_context_rejection_is_not_authentication_failure(self):
+        from mac_ai.ollama_local import local_failure_category
+        event = {"type": "error", "error": {"status": 413, "response": {"body": json.dumps(
+            {"error": {"type": "rootedops_local_gateway", "code": "context_limit_exceeded"}})}}}
+        self.assertEqual(local_failure_category(json.dumps(event).encode(), b""), "context_limit_exceeded")
+
     def test_dell_policy_and_catalog_use_same_tunnel(self):
         import ollama_handoff
         from mac_ai.ollama_local import DELL_MODEL, DELL_DIGEST

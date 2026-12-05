@@ -48,23 +48,52 @@ SUPPORTED_OLLAMA_MODELS = (
     "gemma4-opencode:16k",
     "qwen2.5-coder:7b",
     "gpt-oss-mac-ai:16k",
+    "gpt-oss-mac-ai:32k",
 )
 DELL_MODEL = "gpt-oss-mac-ai:16k"
 DELL_DIGEST = "458a60afb7e97083760850020b418e1847442fa49889a6605941c3aeb6a4d84a"
 DELL_PORT = 11435
+DELL_MODELS = {
+    DELL_MODEL: (DELL_DIGEST, 16384),
+    "gpt-oss-mac-ai:32k": ("1a1598a63d162fab710db9243f19b8968d022179593a3233a833a04aa6e20f0c", 32768),
+}
+
+
+def verify_context_budget(model: str, context: int) -> None:
+    if model in DELL_MODELS and not 1 <= context <= DELL_MODELS[model][1]:
+        raise ContractError("Context budget exceeds approved Dell model configuration")
 
 
 def verify_inference_model(model: str) -> str:
-    if model != DELL_MODEL:
+    if model not in DELL_MODELS:
         return ollama_handoff.verify_model(model)
     digest = ollama_handoff.verify_model(model, port=DELL_PORT)
-    if digest != DELL_DIGEST:
+    if digest != DELL_MODELS[model][0]:
         raise ContractError("Dell model does not match the operator-approved digest")
     return digest
 
 
+def local_failure_category(stdout: bytes, stderr: bytes) -> str:
+    # Only classify recognized structured local gateway errors; do not expose text.
+    for line in stdout.splitlines():
+        try:
+            event = ollama_handoff.json.loads(line)
+            if event.get("type") != "error":
+                continue
+            error = event.get("error", {})
+            body = ollama_handoff.json.loads(error.get("response", {}).get("body", ""))
+            detail = body.get("error", {})
+            if detail.get("type") == "rootedops_local_gateway":
+                code = detail.get("code")
+                if code in ("context_limit_exceeded", "output_limit_exceeded", "request_too_large"):
+                    return code
+        except (ValueError, TypeError, AttributeError):
+            continue
+    return category(stdout, stderr, "execution")
+
+
 def inference_gateway_options(model: str) -> dict:
-    if model != DELL_MODEL:
+    if model not in DELL_MODELS:
         return {}
     return {
         "verify_model": verify_inference_model,
@@ -170,7 +199,7 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
     def doctor(self, request: DoctorRequest) -> DoctorReport:
         model = request.model or self._capability.default_model or ollama_handoff.DEFAULT_MODEL
         checks: list[str] = []
-        available = [{"name": m, "local": True, "inference_host": "dell-lan" if m == DELL_MODEL else "mac"} for m in SUPPORTED_OLLAMA_MODELS]
+        available = [{"name": m, "local": True, "inference_host": "dell-lan" if m in DELL_MODELS else "mac"} for m in SUPPORTED_OLLAMA_MODELS]
         try:
             binary = ollama_handoff.shutil.which("opencode")
             if binary is None:
@@ -178,6 +207,7 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
             binary = str(Path(binary).resolve())
             checks.append("opencode-binary-found")
 
+            verify_context_budget(model, request.context_budget)
             model_digest = verify_inference_model(model)
             checks.append("ollama-cloud-disabled-and-local-model-verified")
 
@@ -276,8 +306,8 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
         evidence: dict[str, Any] = {
             "endpoint": "parent-held-loopback-gateway",
             "cloud_disabled_required": True,
-            "inference_host": "dell-lan" if task.model.name == DELL_MODEL else "mac",
-            "upstream_loopback_port": DELL_PORT if task.model.name == DELL_MODEL else OLLAMA_HOST_PORT,
+            "inference_host": "dell-lan" if task.model.name in DELL_MODELS else "mac",
+            "upstream_loopback_port": DELL_PORT if task.model.name in DELL_MODELS else OLLAMA_HOST_PORT,
         }
         before: dict[str, str] = {}
 
@@ -286,6 +316,7 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
             if binary is None:
                 raise ollama_handoff.HandoffError("OpenCode 2.4.4 is required on PATH")
             binary = str(Path(binary).resolve())
+            verify_context_budget(task.model.name, context_budget)
             model_digest = verify_inference_model(task.model.name)
             if task.model.digest and task.model.digest != model_digest:
                 raise ContractError("Requested model digest does not match verified model")
@@ -383,7 +414,7 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
                     if result.returncode:
                         backend_session_id, tool_status = parse_partial_events(result.stdout)
                         raise RuntimeFailure(
-                            category(result.stdout, result.stderr, "execution"),
+                            local_failure_category(result.stdout, result.stderr),
                             "Inspect private client diagnostics; no hosted fallback was attempted.",
                             result.returncode,
                         )
