@@ -15,6 +15,7 @@ from .eligibility import UNKNOWN_BENEFICIARY, evaluate_eligibility
 from .providers import DoctorRequest, ProviderRegistry
 from .schema import (
     AUTHORIZATION_MODES,
+    EFFORT_LEVELS,
     ContractError,
     ModelSpec,
     OperationalAuthorization,
@@ -158,6 +159,7 @@ def handle_run(args: argparse.Namespace, registry: ProviderRegistry) -> int:
         prompt=prompt,
         execution_location=cap.execution_location,
         timeout_seconds=args.timeout,
+        effort=args.effort,
         authorization=authorization,
     )
 
@@ -212,6 +214,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=os.environ.get("WORKSPACE") or Path.home() / "GitHub",
     )
     run_p.add_argument("--model", help="model identifier")
+    run_p.add_argument("--effort", choices=EFFORT_LEVELS, help="reasoning effort level")
     run_p.add_argument("--context", type=int, default=16384, help="context budget")
     run_p.add_argument("--timeout", type=int, default=300, help="execution deadline in seconds")
     run_p.add_argument("--prompt", help="supply prompt text instead of reading stdin")

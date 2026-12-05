@@ -75,8 +75,10 @@ provider-neutral contract and CLI foundation above the local Ollama adapter:
 ```bash
 ./scripts/mac_ai_handoff.sh status
 ./scripts/mac_ai_handoff.sh doctor --provider ollama
+./scripts/mac_ai_handoff.sh doctor --provider google-antigravity --beneficiary rootedops-shared-rooted-psyche
 ./scripts/mac_ai_handoff.sh run - --provider ollama --beneficiary rootedops-shared-rooted-psyche --prompt 'Suggest a test plan.'
-python3 -m unittest discover -s tests -p 'test_mac_ai_handoff.py' -v
+./scripts/mac_ai_handoff.sh run - --provider google-antigravity --beneficiary rootedops-shared-rooted-psyche --effort low --timeout 60 --prompt 'Summarize repository status.'
+python3 -m unittest discover -s tests -p 'test_mac_ai_*.py' -v
 ```
 
 The common contract separates execution agent, inference provider, model,
@@ -90,22 +92,25 @@ requirements.
 Registered providers in this increment:
 
 - `ollama` (`implemented`): wraps the verified local OpenCode 2.4.4 + Ollama adapter.
-- `openai-chatgpt`, `openrouter-free`, `opencode-hosted-free`, `google-antigravity`, `google-gemini-api`, `google-jules` (`planned`): registered capability metadata only; `doctor` and `run` fail closed without external API calls or silent fallback.
+- `google-antigravity` (`implemented`): wraps the verified Antigravity CLI (`agy` 1.5.24) adapter with `--sandbox`, `--effort`, `--model`, `--output-format stream-json`, `--print-timeout`, `agy usage` quota discovery and reset timestamps, `agy models` discovery, conversation ID capture, tool execution status, token usage metadata, and continuation records. Never uses `--dangerously-skip-permissions`. Note: `--sandbox` and prompt restrictions do not establish complete credential or filesystem isolation because the `agy` process runs as the local user with access to its OAuth session and Google backend.
+- `openai-chatgpt`, `openrouter-free`, `opencode-hosted-free`, `google-gemini-api` (`planned`): registered capability metadata only; `doctor` and `run` fail closed without external API calls or silent fallback.
 
 Organization-restricted Google allowances (`google-antigravity`,
-`google-gemini-api`, `google-jules`) evaluate eligibility from the intended task
+`google-gemini-api`) evaluate eligibility from the intended task
 `--beneficiary` (`rooted-psyche`, `signaturegate-nonprofit`,
 `rootedops-shared-rooted-psyche`, `opsworks-shared-rooted-psyche`), not the
 repository name alone. Excluded (`mushroomprocess`, `dank-mushrooms-only`,
-`personal`, `commercial-only`) and `unknown` beneficiaries fail closed.
+`personal`, `commercial-only`) and `unknown` beneficiaries fail closed before
+dispatch.
+
+Antigravity CLI help also exposes `--remote-agent` (with `--project`),
+`--remote-control`, and `agy remote-control <start|status|stop>`; remote agents
+are not launched or enabled in this increment.
 
 Planned future compatibility (documented only, not implemented in this
-increment): automatic provider routing, Codex quota discovery, Antigravity quota
-discovery using `agy usage` (building on Antigravity CLI 1.5.24 `stream-json`
-conversation IDs, tool events, token usage, and final status), Gemini API and
-OpenRouter integration, Jules asynchronous cloud task submission, Mac resource
-monitoring, Test3 build/test offloading, and automatic cross-provider
-continuation.
+increment): automatic provider routing, Codex quota discovery, Gemini API and
+OpenRouter integration, Mac resource monitoring, Test3 build/test offloading,
+and automatic cross-provider continuation.
 
 ## Documentation maintenance
 

@@ -171,10 +171,10 @@ class ProviderAndEligibilityTests(unittest.TestCase):
                 "opencode-hosted-free",
                 "google-antigravity",
                 "google-gemini-api",
-                "google-jules",
             },
         )
         agy = registry.get("google-antigravity").capability
+        self.assertEqual(agy.implementation_status, "implemented")
         self.assertTrue(agy.organization_restricted)
         self.assertTrue(agy.supports_stream_json)
         self.assertTrue(agy.supports_conversation_id)
@@ -291,7 +291,7 @@ class CliIntegrationTests(unittest.TestCase):
         self.assertTrue(json.loads(out)["healthy"])
 
         code, out, _ = self.invoke(
-            "doctor", "--provider", "google-antigravity", "--beneficiary", "rooted-psyche", "--json"
+            "doctor", "--provider", "google-gemini-api", "--beneficiary", "rooted-psyche", "--json"
         )
         self.assertEqual(code, 1)
         report = json.loads(out)

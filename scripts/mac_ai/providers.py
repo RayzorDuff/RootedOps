@@ -60,9 +60,11 @@ class DoctorReport:
     checks: tuple[str, ...] = ()
     capability: Optional[dict[str, Any]] = None
     eligibility: Optional[dict[str, Any]] = None
+    allowance: Optional[dict[str, Any]] = None
+    available_models: Optional[list[dict[str, Any]]] = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload = {
             "provider_id": self.provider_id,
             "healthy": self.healthy,
             "status": self.status,
@@ -71,6 +73,11 @@ class DoctorReport:
             "capability": self.capability,
             "eligibility": self.eligibility,
         }
+        if self.allowance is not None:
+            payload["allowance"] = self.allowance
+        if self.available_models is not None:
+            payload["available_models"] = list(self.available_models)
+        return payload
 
 
 @dataclass
@@ -207,7 +214,7 @@ def builtin_capabilities() -> tuple[ProviderCapability, ...]:
             inference_provider="google-antigravity",
             execution_location="local-mac",
             auth_mechanism="google-oauth",
-            implementation_status="planned",
+            implementation_status="implemented",
             organization_restricted=True,
             policy_scope="rooted-psyche-google-allowance",
             allowed_beneficiaries=ELIGIBLE_BENEFICIARIES,
@@ -216,7 +223,8 @@ def builtin_capabilities() -> tuple[ProviderCapability, ...]:
             supports_conversation_id=True,
             supports_token_usage=True,
             supports_continuation=True,
-            notes="CLI 1.5.24 stream-json interface provides conversation IDs, tool events, token usage, and final status; agy usage quota discovery planned.",
+            default_model="default",
+            notes="Verified agy 1.5.24 adapter with --sandbox, --effort, --output-format stream-json, --print-timeout, agy usage quota discovery, and agy models discovery.",
         ),
         ProviderCapability(
             provider_id="google-gemini-api",
@@ -231,22 +239,6 @@ def builtin_capabilities() -> tuple[ProviderCapability, ...]:
             allowed_beneficiaries=ELIGIBLE_BENEFICIARIES,
             supports_paid_spending=False,
             notes="Future adapter; requires free-tier/allowance guard and Rooted Psyche eligibility.",
-        ),
-        ProviderCapability(
-            provider_id="google-jules",
-            display_name="Google Jules cloud development",
-            execution_agent="jules-cloud",
-            inference_provider="google-jules",
-            execution_location="cloud-hosted",
-            auth_mechanism="google-oauth",
-            implementation_status="planned",
-            organization_restricted=True,
-            policy_scope="rooted-psyche-google-allowance",
-            allowed_beneficiaries=ELIGIBLE_BENEFICIARIES,
-            supports_paid_spending=False,
-            supports_async_submission=True,
-            supports_continuation=True,
-            notes="Future asynchronous cloud task submission adapter; requires Rooted Psyche eligibility.",
         ),
     )
 

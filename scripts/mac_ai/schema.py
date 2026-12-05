@@ -13,16 +13,20 @@ CONTINUATION_SCHEMA_VERSION = 1
 EXECUTION_LOCATIONS = ("local-mac", "remote-test3", "cloud-hosted")
 AUTHORIZATION_MODES = ("read-only", "workspace-write", "operator-approved", "denied")
 ALLOWANCE_STATUSES = ("unlimited-local", "available", "exhausted", "unknown", "restricted")
+EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 
 FORBIDDEN_RECEIPT_KEYS = frozenset({
     "prompt",
+    "raw_prompt",
     "output",
     "messages",
+    "source_content",
     "raw_diagnostics",
     "api_key",
     "token",
     "secret",
     "password",
+    "credential",
     "credentials",
 })
 
@@ -97,6 +101,7 @@ class AllowanceState:
     status: str
     source: str
     remaining_hint: Optional[str] = None
+    reset_at: Optional[str] = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -109,7 +114,12 @@ class AllowanceState:
             raise ContractError(f"AllowanceState.status must be one of {ALLOWANCE_STATUSES}")
         if not isinstance(source, str) or not source.strip():
             raise ContractError("AllowanceState.source must be a nonempty string")
-        return cls(status=status, source=source, remaining_hint=data.get("remaining_hint"))
+        return cls(
+            status=status,
+            source=source,
+            remaining_hint=data.get("remaining_hint"),
+            reset_at=data.get("reset_at"),
+        )
 
 
 @dataclass(frozen=True)
@@ -154,6 +164,7 @@ class TaskSpec:
     prompt: str
     execution_location: str = "local-mac"
     timeout_seconds: int = 300
+    effort: Optional[str] = None
     authorization: OperationalAuthorization = field(default_factory=OperationalAuthorization)
     continuation_id: Optional[str] = None
     schema_version: int = TASK_SCHEMA_VERSION
@@ -169,6 +180,8 @@ class TaskSpec:
             raise ContractError(f"TaskSpec.execution_location must be one of {EXECUTION_LOCATIONS}")
         if not isinstance(self.timeout_seconds, int) or self.timeout_seconds < 1:
             raise ContractError("TaskSpec.timeout_seconds must be positive")
+        if self.effort is not None and self.effort not in EFFORT_LEVELS:
+            raise ContractError(f"TaskSpec.effort must be one of {EFFORT_LEVELS}")
         if not isinstance(self.prompt, str) or not self.prompt.strip():
             raise ContractError("TaskSpec.prompt must be nonempty")
 
@@ -183,6 +196,7 @@ class TaskSpec:
             "repository": self.repository,
             "execution_location": self.execution_location,
             "timeout_seconds": self.timeout_seconds,
+            "effort": self.effort,
             "authorization": self.authorization.to_dict(),
             "continuation_id": self.continuation_id,
         }
@@ -212,6 +226,8 @@ class ExecutionReceipt:
     duration_ms: Optional[int] = None
     timeout_seconds: Optional[int] = None
     error_code: Optional[str] = None
+    tool_status: Optional[dict[str, Any]] = None
+    token_usage: Optional[dict[str, Any]] = None
     schema_version: int = RECEIPT_SCHEMA_VERSION
 
     def to_dict(self) -> dict[str, Any]:
@@ -237,6 +253,8 @@ class ExecutionReceipt:
             "duration_ms": self.duration_ms,
             "timeout_seconds": self.timeout_seconds,
             "error_code": self.error_code,
+            "tool_status": self.tool_status,
+            "token_usage": self.token_usage,
         }
         validate_receipt_dict(payload)
         return payload

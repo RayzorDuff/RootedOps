@@ -9,6 +9,7 @@ import uuid
 
 import ollama_handoff
 
+from .antigravity import AntigravityAdapter
 from .continuation import ContinuationRecord, ValidationOutcome, collect_git_worktree_identity
 from .eligibility import EligibilityDecision
 from .lifecycle import TaskLifecycleState
@@ -233,6 +234,8 @@ def build_default_registry() -> ProviderRegistry:
     for cap in builtin_capabilities():
         if cap.provider_id == "ollama":
             registry.register(OllamaOpenCodeAdapter(cap))
+        elif cap.provider_id == "google-antigravity":
+            registry.register(AntigravityAdapter(cap))
         else:
             registry.register(PlannedProviderAdapter(cap))
     return registry
