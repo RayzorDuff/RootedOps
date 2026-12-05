@@ -5,6 +5,8 @@ on:
       - 'linode_bootstrap.sh'
       - 'scripts/install_native_codex.py'
       - 'scripts/install-native-codex.sh'
+      - 'scripts/install-linode-ai-agents.sh'
+      - 'tests/test_linode_ai_agents.py'
       - 'tools/native-codex/**'
       - 'tests/test_native_codex_bootstrap.py'
       - '.github/workflows/native-codex-bootstrap.yml'
@@ -24,7 +26,8 @@ jobs:
         run: |
           (umask 0002; python -m unittest discover -s tests -p 'test_native_codex_bootstrap.py' -v)
           (umask 0077; python -m unittest discover -s tests -p 'test_native_codex_bootstrap.py' -v)
-      - run: bash -n linode_bootstrap.sh scripts/install-native-codex.sh
+      - run: bash -n linode_bootstrap.sh scripts/install-native-codex.sh scripts/install-linode-ai-agents.sh
+      - run: python -m unittest discover -s tests -p 'test_linode_ai_agents.py' -v
       - run: python -m py_compile scripts/install_native_codex.py
       - run: python scripts/validate_release.py
   fresh-user-install:

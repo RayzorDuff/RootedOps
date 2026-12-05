@@ -97,6 +97,8 @@ Recovery restores data into a **fresh, isolated target**, not over an operating 
 
 Use the preparation steps in [Getting started](../../GETTING_STARTED.md) through bootstrap and validation only. **Stop before its empty-install `start` command.** Existing containers, volumes and restore markers are not a clean recovery target.
 
+The shared bootstrap provisions the three native AI agent accounts and binaries on every fresh Test* or production recovery host. See [native development agents](../../GETTING_STARTED.md#native-development-agents). OAuth login, SSH public-key enrollment and identity verification are explicit post-bootstrap steps, not restored application payloads. Do not archive agent homes or copy live authentication stores into recovery targets. If restoring an already prepared host, verify the binaries and permissions; run the standalone reviewed provisioning script if missing. Do not run the full bootstrap over a live deployment.
+
 Use the reviewed source compatible with the backup. A newer code checkout is not permission to migrate recovered data. Preserve the original ERP site, n8n/Appsmith encryption, identity, mail and scheduling keys required by the inventory. Do not source an archived `.env` as shell code or replace missing keys with fresh ones.
 
 ### 2. Download and validate a complete snapshot

@@ -25,7 +25,7 @@ source /etc/os-release
 [[ "$ID" == ubuntu && "$VERSION_ID" == 24.04 ]] || {
   echo 'Supported bootstrap target: Ubuntu 24.04 LTS' >&2; exit 1;
 }
-# Optional host-only operator tooling; offline recovery guests keep the base bootstrap.
+# Dedicated agent accounts are part of host bootstrap; the separate operator Codex installer remains optional.
 # Pass --with-codex after the deployment directory.
 if [[ ${2:-} != "" && ${2:-} != --with-codex ]]; then
   echo 'Second argument must be --with-codex or omitted.' >&2; exit 1
@@ -45,6 +45,9 @@ else
   apt-get install -y ca-certificates curl gnupg ufw fail2ban git openssl python3 python3-yaml \
     python3-cryptography nginx certbot python3-certbot-nginx rclone postgresql-client
 fi
+# Prepare dedicated agent users before application startup. No OAuth or SSH secrets copied.
+apt-get install -y --no-install-recommends nodejs npm
+bash "$REPO_ROOT/scripts/install-linode-ai-agents.sh"
 # Use Ubuntu's maintained packages on a fresh host. Preserve existing Docker CE.
 if ! command -v docker >/dev/null; then
   if [[ ${2:-} == --with-codex ]]; then native_codex_apt_install docker.io docker-compose-v2;
