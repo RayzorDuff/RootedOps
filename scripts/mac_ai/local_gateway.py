@@ -114,8 +114,9 @@ class LocalInferenceGateway:
             return self._error(400, "invalid_json")
         if not isinstance(request, dict) or request.get("model") != self.model:
             return self._error(403, "model_not_authorized")
-        if request.get("stream", False) is not False:
-            return self._error(400, "streaming_not_supported")
+        stream = request.get("stream", False)
+        if not isinstance(stream, bool):
+            return self._error(400, "invalid_stream_flag")
         messages = request.get("messages")
         if not isinstance(messages, list) or not messages or len(messages) > MAX_MESSAGES:
             return self._error(400, "messages_invalid")
@@ -141,8 +142,18 @@ class LocalInferenceGateway:
         remaining = self._deadline - self._clock()
         if remaining <= 0:
             return self._error(504, "deadline_exceeded")
+        # Buffer one bounded upstream completion and adapt it to SSE for OpenCode.
+        # Never let the caller select an upstream path, model or output limit.
+        allowed = {"model", "messages", "tools", "tool_choice", "temperature",
+                   "top_p", "stop", "seed", "presence_penalty", "frequency_penalty",
+                   "parallel_tool_calls", "reasoning_effort"}
+        upstream = {key: value for key, value in request.items() if key in allowed}
+        upstream["stream"] = False
+        upstream["max_tokens"] = output_value
         try:
-            status, response_headers, response_body = self._forward(body, min(remaining, self.timeout_seconds))
+            status, response_headers, response_body = self._forward(
+                json.dumps(upstream, ensure_ascii=False).encode("utf-8"),
+                min(remaining, self.timeout_seconds))
         except (OSError, http.client.HTTPException, TimeoutError):
             return self._error(502, "local_inference_unavailable")
         if 300 <= status < 400 or not 200 <= status < 300:
@@ -158,7 +169,44 @@ class LocalInferenceGateway:
         response_type = response_headers.get("content-type", "application/json").split(";", 1)[0].lower()
         if response_type and response_type != "application/json":
             return self._error(502, "invalid_local_response")
+        if stream:
+            try:
+                response_body = self._completion_as_sse(result)
+            except (KeyError, TypeError, ValueError):
+                return self._error(502, "invalid_local_completion")
+            if len(response_body) > MAX_RESPONSE_BYTES:
+                return self._error(502, "response_too_large")
+            return 200, {"Content-Type": "text/event-stream", "Cache-Control": "no-store"}, response_body
         return 200, {"Content-Type": "application/json", "Cache-Control": "no-store"}, response_body
+
+    @staticmethod
+    def _completion_as_sse(result: dict) -> bytes:
+        """Convert a complete OpenAI-compatible response to bounded SSE chunks."""
+        choices = result["choices"]
+        if not isinstance(choices, list) or len(choices) != 1:
+            raise ValueError("Expected one completion")
+        choice = choices[0]
+        message = choice["message"]
+        finish_reason = choice["finish_reason"]
+        if not isinstance(message, dict) or not isinstance(finish_reason, str) or not finish_reason:
+            raise ValueError("Incomplete completion")
+        delta = {key: value for key, value in message.items()
+                 if key in ("role", "content", "reasoning", "reasoning_content", "refusal", "tool_calls")
+                 and value is not None}
+        if "tool_calls" in delta:
+            calls = delta["tool_calls"]
+            if not isinstance(calls, list) or any(not isinstance(call, dict) for call in calls):
+                raise ValueError("Invalid tool calls")
+            delta["tool_calls"] = [{**call, "index": i} for i, call in enumerate(calls)]
+        common = {"id": result.get("id", "chatcmpl-rootedops-local"),
+                  "object": "chat.completion.chunk",
+                  "created": result.get("created", 0), "model": result["model"]}
+        first = {**common, "choices": [{"index": 0, "delta": delta, "finish_reason": None}]}
+        finish = {**common, "choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}]}
+        if isinstance(result.get("usage"), dict):
+            finish["usage"] = result["usage"]
+        return ("data: " + json.dumps(first) + "\n\ndata: " + json.dumps(finish)
+                + "\n\ndata: [DONE]\n\n").encode("utf-8")
 
     @staticmethod
     def _error(status: int, code: str) -> tuple[int, dict[str, str], bytes]:

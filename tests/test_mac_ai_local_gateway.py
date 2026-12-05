@@ -77,13 +77,50 @@ class LocalGatewayTests(unittest.TestCase):
         self.assertEqual(len(self.forwarded), 2)
 
     def test_streaming_and_content_limits_are_rejected(self):
-        self.assertEqual(self.dispatch(body=request(stream=True))[0], 400)
+        self.assertEqual(self.dispatch(body=request(stream="true"))[0], 400)
         self.assertEqual(self.dispatch(body=request(max_tokens=257))[0], 413)
         self.assertEqual(self.dispatch(body=request(max_completion_tokens=257))[0], 413)
         too_much = request(messages=[{"role": "user", "content": "x" * 2048}])
         self.assertEqual(self.dispatch(body=too_much)[0], 413)
         self.assertEqual(self.dispatch(body=b"x" * 1_000_001)[0], 413)
         self.assertEqual(self.forwarded, [])
+
+    def test_streaming_client_receives_buffered_text_and_tools(self):
+        for message, reason in [
+            ({"role": "assistant", "content": "hello", "reasoning_content": "thought"}, "stop"),
+            ({"role": "assistant", "content": None, "tool_calls": [
+                {"id": "call_1", "type": "function", "function": {"name": "shell", "arguments": "{}"}}
+            ]}, "tool_calls"),
+        ]:
+            upstream = {"model": MODEL, "id": "completion", "choices": [
+                {"index": 0, "message": message, "finish_reason": reason}],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 3, "total_tokens": 15}}
+            def forward(body, timeout):
+                data = json.loads(body)
+                self.assertIs(data["stream"], False)
+                self.assertEqual(data["max_tokens"], 64)
+                self.assertNotIn("stream_options", data)
+                self.assertNotIn("options", data)
+                return 200, {"content-type": "application/json"}, json.dumps(upstream).encode()
+            self.gateway._forward = forward
+            status, headers, body = self.dispatch(body=request(stream=True,
+                stream_options={"include_usage": True}, options={"num_predict": -1}))
+            self.assertEqual(status, 200)
+            self.assertEqual(headers["Content-Type"], "text/event-stream")
+            parts = body.decode().split("\n\n")
+            first = json.loads(parts[0][6:])
+            finish = json.loads(parts[1][6:])
+            self.assertEqual(first["model"], MODEL)
+            self.assertEqual(finish["choices"][0]["finish_reason"], reason)
+            self.assertEqual(finish["usage"]["total_tokens"], 15)
+            self.assertEqual(parts[2], "data: [DONE]")
+            if reason == "tool_calls":
+                self.assertEqual(first["choices"][0]["delta"]["tool_calls"][0]["index"], 0)
+            else:
+                self.assertEqual(first["choices"][0]["delta"]["content"], "hello")
+
+    def test_stream_rejects_incomplete_completion(self):
+        self.assertEqual(self.dispatch(body=request(stream=True))[0], 502)
 
     def test_only_json_requests_and_well_formed_messages_are_forwarded(self):
         self.assertEqual(self.dispatch(headers={**self.headers, "Content-Type": "text/plain"})[0], 415)

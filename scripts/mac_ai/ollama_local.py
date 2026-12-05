@@ -14,7 +14,7 @@ import ollama_handoff
 
 from .continuation import ContinuationRecord, ValidationOutcome, collect_git_worktree_identity
 from .eligibility import EligibilityDecision
-from .hosted import parse_events
+from .hosted import parse_events, parse_partial_events
 from .lifecycle import TaskLifecycleState
 from .local_gateway import LocalInferenceGateway, _forward_to_ollama
 from .providers import DoctorReport, DoctorRequest, ExecutionOutcome, ProviderAdapter, ProviderCapability
@@ -381,6 +381,7 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
                         sensitive=(client_env.get("OPENCODE_PASSWORD", ""), task.prompt, gateway.token),
                     )
                     if result.returncode:
+                        backend_session_id, tool_status = parse_partial_events(result.stdout)
                         raise RuntimeFailure(
                             category(result.stdout, result.stderr, "execution"),
                             "Inspect private client diagnostics; no hosted fallback was attempted.",
