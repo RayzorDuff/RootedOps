@@ -97,6 +97,8 @@ class RemoteConfigAndSshTests(unittest.TestCase):
         self.assertEqual(profile.port, 2222)
         with patch.object(remote, "find_ssh_binary", return_value="/usr/bin/ssh"):
             cmd = remote.build_ssh_base_command(profile)
+        self.assertIn("-T", cmd)
+        self.assertIn("RequestTTY=no", cmd)
         self.assertIn("BatchMode=yes", cmd)
         self.assertIn("StrictHostKeyChecking=yes", cmd)
         self.assertIn("IdentitiesOnly=yes", cmd)
@@ -128,6 +130,21 @@ class RemoteConfigAndSshTests(unittest.TestCase):
         bad_cfg.chmod(0o600)
         with self.assertRaisesRegex(ContractError, "ai-dank"):
             remote.load_remote_profile("dank", bad_cfg)
+
+    def test_truncated_archive_refused_before_extraction(self):
+        profile = remote.load_remote_profile("dank", self.cfg_file)
+        result = subprocess.CompletedProcess([], 0, b"partial", b"")
+        result.stdout_truncated = True
+        dest = self.root / "truncated"
+        with patch.object(remote, "run_ssh_command", return_value=result):
+            with self.assertRaisesRegex(ContractError, "truncated"):
+                remote.retrieve_remote_workspace(profile, ".local/share/rootedops-mac-ai/runs/test", dest)
+        self.assertFalse(dest.exists())
+
+    def test_dot_run_ids_refused(self):
+        for value in (".", ".."):
+            with self.assertRaises(ContractError):
+                remote.remote_run_relpath(value)
 
     def test_tar_pack_and_unpack_rejects_traversal_and_symlinks(self):
         src = self.root / "src"
@@ -263,7 +280,8 @@ class RemoteAgentExecutionTests(unittest.TestCase):
         self.assertEqual(payload["receipt"]["auth_profile"]["account_scope"], "dank@example.org")
         self.assertEqual(payload["receipt"]["execution_location"], "remote-linode")
         self.assertEqual(payload["receipt"]["workspace_evidence"]["changed_files"], ["fixture.py"])
-        cleanup_mock.assert_called_once()
+        cleanup_mock.assert_not_called()
+        self.assertTrue(payload["receipt"]["workspace_evidence"]["remote_retained"])
 
     def test_remote_codex_doctor_and_run_preserves_unknown_quota(self):
         codex_stream = (
@@ -310,7 +328,8 @@ class RemoteAgentExecutionTests(unittest.TestCase):
         self.assertEqual(payload["receipt"]["allowance"]["status"], "unknown")
         self.assertEqual(payload["receipt"]["tool_status"]["succeeded"], 1)
         self.assertEqual(payload["receipt"]["token_usage"], {"input_tokens": 12, "output_tokens": 6})
-        cleanup_mock.assert_called_once()
+        cleanup_mock.assert_not_called()
+        self.assertTrue(payload["receipt"]["workspace_evidence"]["remote_retained"])
 
 
 class ConsolidatedOllamaTests(unittest.TestCase):

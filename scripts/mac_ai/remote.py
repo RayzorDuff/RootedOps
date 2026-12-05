@@ -151,6 +151,8 @@ def build_ssh_base_command(profile: RemoteProfileConfig) -> list[str]:
     """Build a strict, batch-mode, public-key-only SSH command with no agent forwarding."""
     cmd = [
         find_ssh_binary(),
+        "-T",
+        "-o", "RequestTTY=no",
         "-o", "BatchMode=yes",
         "-o", "StrictHostKeyChecking=yes",
         "-o", "IdentitiesOnly=yes",
@@ -267,7 +269,7 @@ def unpack_tar_bytes_to_directory(tar_bytes: bytes, dest: Path) -> None:
 
 def remote_run_relpath(run_id: str) -> str:
     """Return the safe relative path under remote $HOME for a per-assignment workspace."""
-    if not RUN_ID_RE.fullmatch(run_id):
+    if run_id in (".", "..") or not RUN_ID_RE.fullmatch(run_id):
         raise ContractError("Invalid run_id for remote workspace")
     return f".local/share/rootedops-mac-ai/runs/{run_id}"
 
@@ -311,6 +313,8 @@ def retrieve_remote_workspace(
     proc = run_ssh_command(profile, cmd, timeout=timeout)
     if proc.returncode != 0:
         raise ContractError(f"Failed to retrieve remote workspace (exit {proc.returncode})")
+    if getattr(proc, "stdout_truncated", False):
+        raise ContractError("Returned workspace archive was truncated; remote workspace retained")
     unpack_tar_bytes_to_directory(proc.stdout, local_dest)
 
 

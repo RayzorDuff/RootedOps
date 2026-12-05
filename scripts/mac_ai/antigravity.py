@@ -1131,6 +1131,10 @@ class AntigravityAdapter(ProviderAdapter):
                     )
                 except (ContractError, OSError, subprocess.SubprocessError):
                     evidence["inspection_failed"] = True
+                    exit_code = 1
+                    lifecycle_state = TaskLifecycleState.FAILED.value
+                    error_code = "artifact-retrieval-failed"
+                    diagnostic = "Remote artifacts not recovered; remote workspace retained"
 
                 if messages:
                     atomic_private(run / "findings.txt", "\n".join(messages))
@@ -1152,7 +1156,10 @@ class AntigravityAdapter(ProviderAdapter):
                 diagnostic = str(exc)
             finally:
                 if remote_rel is not None:
-                    cleanup_remote_run(profile, remote_rel, kill_processes=True, remove_workspace=True)
+                    # Keep the remote workspace and logs until explicit operator reconciliation.
+                    # Do not signal a process using an agent-writable PID file.
+                    evidence["remote_retained"] = True
+                    evidence["remote_cleanup"] = "explicit-operator-review-required"
 
         duration_ms = round((time.monotonic() - started_monotonic) * 1000)
         receipt = ExecutionReceipt(
