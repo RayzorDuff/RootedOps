@@ -97,6 +97,62 @@ class ModelAndGatewayTests(unittest.TestCase):
         self.assertNotIn({'action': 'edit', 'resource': '*', 'effect': 'allow'}, config['permissions'])
 
 
+class GroqProviderTests(unittest.TestCase):
+    def test_explicit_registry_and_attestation(self):
+        from mac_ai.adapters import build_default_registry
+        adapter = build_default_registry().get('groq-free')
+        self.assertIsInstance(adapter, hosted.HostedOpenCodeAdapter)
+        with patch.dict(os.environ, {'MAC_AI_GROQ_KEY': 'synthetic'}, clear=True), patch.object(hosted, 'request_json') as req:
+            with self.assertRaises(ContractError):
+                hosted.discover('groq-free')
+            req.assert_not_called()
+        with patch.dict(os.environ, {'MAC_AI_GROQ_FREE_TIER': 'confirmed'}, clear=True), patch.object(hosted, 'request_json') as req:
+            with self.assertRaises(ContractError):
+                hosted.discover('groq-free')
+            req.assert_not_called()
+
+    def test_authenticated_catalog_is_not_billing_verification(self):
+        entry = {'id': hosted.GROQ_MODEL, 'active': True, 'context_window': 131072}
+        with patch.dict(os.environ, {'MAC_AI_GROQ_KEY': 'synthetic', 'MAC_AI_GROQ_FREE_TIER': 'confirmed'}, clear=True):
+            with patch.object(hosted, 'request_json', return_value={'data': [entry, {**entry, 'id': 'other'}, {**entry, 'active': False}]}) as req:
+                models = hosted.discover('groq-free')
+                req.assert_called_once_with('api.groq.com', '/openai/v1/models', headers={'Authorization': 'Bearer synthetic'})
+        self.assertEqual(len(models), 1)
+        self.assertIsNone(models[0]['zero_price'])
+        self.assertTrue(models[0]['free_tier_attestation_required'])
+
+    def test_groq_gateway_exact_endpoint_and_stop_on_429(self):
+        model = hosted.GROQ_MODEL
+        gateway = hosted.BudgetGateway('groq-free', model, max_requests=4,
+            max_tokens=20000, deadline=hosted.time.monotonic()+30, key='synthetic')
+        headers = {'Authorization': 'Bearer ' + gateway.bearer}
+        body = {'model': model, 'messages': [], 'tools': [{'type': 'function', 'function': {'name': 'test'}}]}
+        with patch.object(hosted, 'request_json', return_value={'model': model}) as req:
+            gateway.dispatch('/v1/chat/completions', body, headers)
+            self.assertEqual(req.call_args.args, ('api.groq.com', '/openai/v1/chat/completions'))
+            self.assertEqual(req.call_args.kwargs['headers'], {'Authorization': 'Bearer synthetic'})
+            self.assertEqual(req.call_args.kwargs['body']['max_completion_tokens'], 1024)
+            self.assertNotIn('max_tokens', req.call_args.kwargs['body'])
+            self.assertFalse(req.call_args.kwargs['body']['stream'])
+        with patch.object(hosted, 'request_json', side_effect=ContractError('Provider HTTP 429')) as req:
+            for _ in range(2):
+                with self.assertRaisesRegex(ContractError, '429'):
+                    gateway.dispatch('/v1/chat/completions', body, headers)
+            self.assertEqual(req.call_count, 1)
+        with self.assertRaises(ContractError):
+            hosted.BudgetGateway('groq-free', 'unapproved', max_requests=1,
+                max_tokens=10000, deadline=hosted.time.monotonic()+30, key='synthetic')
+
+    def test_groq_disallows_remote_tools(self):
+        gateway = hosted.BudgetGateway('groq-free', hosted.GROQ_MODEL, max_requests=1,
+            max_tokens=20000, deadline=hosted.time.monotonic()+30, key='synthetic')
+        with patch.object(hosted, 'request_json') as req:
+            with self.assertRaises(ContractError):
+                gateway.dispatch('/v1/chat/completions', {'model': hosted.GROQ_MODEL,
+                    'tools': [{'type': 'browser_search'}]}, {'Authorization': 'Bearer ' + gateway.bearer})
+            req.assert_not_called()
+
+
 class WorkspaceTests(unittest.TestCase):
     def setUp(self):
         self.temp = str(Path(self.enterContext(tempfile.TemporaryDirectory())).resolve())

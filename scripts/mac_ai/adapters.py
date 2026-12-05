@@ -242,7 +242,7 @@ def build_default_registry() -> ProviderRegistry:
             registry.register(AntigravityAdapter(cap))
         elif cap.provider_id == "openai-chatgpt":
             registry.register(NativeCodexAdapter(cap))
-        elif cap.provider_id in ("opencode-hosted-free", "openrouter-free"):
+        elif cap.provider_id in ("opencode-hosted-free", "openrouter-free", "groq-free"):
             registry.register(HostedOpenCodeAdapter(cap))
         else:
             registry.register(PlannedProviderAdapter(cap))

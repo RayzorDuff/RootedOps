@@ -14,7 +14,7 @@ from mac_ai.safety import qualify_sandbox
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--provider', choices=('opencode-hosted-free', 'openrouter-free'), required=True)
+    parser.add_argument('--provider', choices=('opencode-hosted-free', 'openrouter-free', 'groq-free'), required=True)
     parser.add_argument('--model', required=True, help='exact model selected from doctor catalog')
     parser.add_argument('--live', action='store_true', help='authorize three bounded synthetic free-inference tasks')
     args = parser.parse_args()
