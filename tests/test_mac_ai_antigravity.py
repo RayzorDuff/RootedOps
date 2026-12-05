@@ -340,6 +340,39 @@ class AntigravityExecutionTests(unittest.TestCase):
         self.assertEqual(payload["receipt"]["lifecycle_state"], "failed")
         self.assertEqual(payload["receipt"]["error_code"], "malformed_stream")
 
+    def test_zero_exit_denied_action_and_empty_success_are_failures(self):
+        cases = [
+            ("denied_actions", ndjson([
+                {"type": "system", "conversation_id": "conv_denied"},
+                {"type": "tool_use", "name": "run_command"},
+                {"type": "tool_result", "name": "run_command", "denied": True},
+                {"type": "result", "status": "SUCCESS", "response": ""},
+            ]), 1),
+            ("empty_response", ndjson([
+                {"type": "system", "conversation_id": "conv_empty"},
+                {"type": "result", "status": "SUCCESS", "response": ""},
+            ]), 0),
+        ]
+        for expected_error, stream, denied in cases:
+            with self.subTest(expected_error=expected_error), patch.object(
+                antigravity,
+                "run_agy_subprocess",
+                side_effect=[
+                    subprocess.CompletedProcess([], 0, USAGE_AVAILABLE, ""),
+                    subprocess.CompletedProcess([], 0, stream, ""),
+                ],
+            ):
+                code, out, _ = self.invoke(
+                    "run", "RootedOps", "--provider", "google-antigravity",
+                    "--beneficiary", "rooted-psyche", "--workspace", str(self.workspace),
+                    "--prompt", "Inspect a scoped change", "--json",
+                )
+            self.assertEqual(code, 1)
+            receipt = json.loads(out)["receipt"]
+            self.assertEqual(receipt["lifecycle_state"], "failed")
+            self.assertEqual(receipt["error_code"], expected_error)
+            self.assertEqual(receipt["tool_status"]["denied"], denied)
+
     def test_missing_final_result_fails_closed(self):
         partial = ndjson([
             {"type": "system", "conversation_id": "conv_partial"},
@@ -593,3 +626,4 @@ class AntigravityExecutionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

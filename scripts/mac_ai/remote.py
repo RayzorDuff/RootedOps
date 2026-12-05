@@ -2,18 +2,20 @@
 
 from dataclasses import dataclass
 import io
+import base64
 import json
 import os
 from pathlib import Path, PurePosixPath
 import re
 import shlex
+import signal
+import threading
 import shutil
 import stat
 import subprocess
+import textwrap
 import tarfile
 from typing import Any, Optional
-
-import ollama_handoff
 
 from .eligibility import AUTH_PROFILE_ACCOUNTS
 from .safety import safe_directory
@@ -180,20 +182,62 @@ def run_ssh_command(
     *,
     stdin_bytes: bytes = b"",
     timeout: int = 30,
+    stdout_limit: int = 2_000_000,
+    stderr_limit: int = 256_000,
 ) -> subprocess.CompletedProcess[bytes]:
-    """Run a single remote command over strict SSH with bounded output capture."""
+    """Run strict SSH with bounded capture independent of the local inference adapter."""
     cmd = [*build_ssh_base_command(profile), remote_command]
-    env = {
-        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-        "HOME": str(Path.home()),
-    }
-    return ollama_handoff.execute(
-        cmd,
-        cwd=str(Path.home()),
-        env=env,
-        prompt=stdin_bytes,
-        timeout=timeout,
-    )
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(Path.home())}
+    if any(isinstance(value, bool) or not isinstance(value, int) or value < 1 or value > 32_000_000
+           for value in (stdout_limit, stderr_limit)):
+        raise ValueError("SSH capture limits must be between 1 byte and 32 MB")
+    with subprocess.Popen(cmd, cwd=str(Path.home()), env=env, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True) as child:
+        buffers = [bytearray(), bytearray()]
+        limits = [stdout_limit, stderr_limit]
+        truncated = [False, False]
+        def drain(index, handle):
+            while True:
+                part = os.read(handle.fileno(), 65536)
+                if not part:
+                    break
+                remaining = limits[index] - len(buffers[index])
+                if remaining > 0:
+                    buffers[index].extend(part[:remaining])
+                if len(part) > remaining:
+                    truncated[index] = True
+        def feed():
+            try:
+                child.stdin.write(stdin_bytes)
+                child.stdin.close()
+            except (BrokenPipeError, OSError):
+                pass
+        threads = [threading.Thread(target=drain, args=(i, handle), daemon=True)
+                   for i, handle in enumerate((child.stdout, child.stderr))]
+        threads.append(threading.Thread(target=feed, daemon=True))
+        for thread in threads:
+            thread.start()
+        failure = None
+        try:
+            child.wait(timeout=timeout)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt) as exc:
+            failure = exc
+        finally:
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            child.wait()
+            for thread in threads:
+                thread.join(timeout=2)
+        stdout, stderr = map(bytes, buffers)
+        if isinstance(failure, subprocess.TimeoutExpired):
+            raise subprocess.TimeoutExpired(cmd, timeout, output=stdout, stderr=stderr)
+        if failure is not None:
+            raise failure
+        result = subprocess.CompletedProcess(cmd, child.returncode, stdout, stderr)
+        result.stdout_truncated, result.stderr_truncated = truncated
+        return result
 
 
 def probe_remote_identity(profile: RemoteProfileConfig, *, timeout: int = 20) -> str:
@@ -209,11 +253,27 @@ def probe_remote_identity(profile: RemoteProfileConfig, *, timeout: int = 20) ->
     return actual
 
 
+
+def probe_remote_bubblewrap(profile: RemoteProfileConfig, *, timeout: int = 20) -> None:
+    """Require a real per-account isolated Bubblewrap probe before native execution."""
+    command = (
+        "/usr/bin/bwrap --unshare-all --die-with-parent --ro-bind / / "
+        "--proc /proc --dev /dev --tmpfs /tmp /usr/bin/true"
+    )
+    proc = run_ssh_command(profile, command, timeout=timeout)
+    if proc.returncode != 0:
+        raise ContractError("Remote Bubblewrap account probe failed; native execution remains disabled")
+
 def pack_directory_to_tar_bytes(directory: Path) -> bytes:
     """Serialize regular files and directories in directory into a safe tar archive."""
     buf = io.BytesIO()
+    count = 0
+    total = 0
     with tarfile.open(fileobj=buf, mode="w") as tf:
         for path in sorted(directory.rglob("*")):
+            count += 1
+            if count > 10_000:
+                raise ContractError("Workspace contains too many transfer entries")
             rel = path.relative_to(directory).as_posix()
             if path.is_symlink():
                 raise ContractError(f"Refusing symlink in workspace transfer: {rel}")
@@ -223,7 +283,13 @@ def pack_directory_to_tar_bytes(directory: Path) -> bytes:
                 info.mode = 0o700
                 tf.addfile(info)
             elif path.is_file():
+                size = path.stat().st_size
+                total += size
+                if size < 0 or total > MAX_TAR_BYTES:
+                    raise ContractError("Workspace transfer exceeds size limit")
                 data = path.read_bytes()
+                if len(data) != size:
+                    raise ContractError("Workspace changed during transfer preparation")
                 info = tarfile.TarInfo(name=rel)
                 info.size = len(data)
                 info.mode = 0o700 if (path.stat().st_mode & 0o100) else 0o600
@@ -234,37 +300,134 @@ def pack_directory_to_tar_bytes(directory: Path) -> bytes:
 
 
 def unpack_tar_bytes_to_directory(tar_bytes: bytes, dest: Path) -> None:
-    """Safely extract regular files and directories from tar_bytes into dest."""
+    """Validate a complete bounded archive before extracting into an empty destination."""
     if len(tar_bytes) > MAX_TAR_BYTES:
         raise ContractError("Returned workspace archive exceeds size limit")
+    dest = Path(dest)
+    if dest.is_symlink():
+        raise ContractError("Archive destination must not be a symlink")
     dest.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if any(dest.iterdir()):
+        raise ContractError("Archive destination must be empty")
     dest_resolved = dest.resolve()
+    seen: set[str] = set()
+    selected: list[tuple[tarfile.TarInfo, str]] = []
+    total = 0
     with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:*") as tf:
-        for member in tf.getmembers():
+        members = tf.getmembers()
+        if len(members) > 10_000:
+            raise ContractError("Returned workspace archive has too many members")
+        for member in members:
             raw_name = member.name
             while raw_name.startswith("./"):
                 raw_name = raw_name[2:]
             if not raw_name or raw_name == ".":
                 continue
             parts = PurePosixPath(raw_name).parts
-            if member.name.startswith("/") or ".." in parts:
+            if "\\" in raw_name or raw_name.startswith("/") or ".." in parts:
                 raise ContractError(f"Unsafe path in returned archive: {member.name}")
             if any(p in (".git", ".ssh", ".aws", ".codex") for p in parts):
                 continue
-            target = (dest_resolved / raw_name).resolve()
+            normalized = PurePosixPath(*parts).as_posix()
+            if normalized in seen:
+                raise ContractError(f"Duplicate archive member: {member.name}")
+            seen.add(normalized)
+            target = (dest_resolved / normalized).resolve()
             if not target.is_relative_to(dest_resolved):
                 raise ContractError(f"Path escape in returned archive: {member.name}")
+            if not (member.isdir() or member.isfile()):
+                raise ContractError(f"Refusing non-regular archive member: {member.name}")
+            if member.isfile():
+                total += member.size
+                if member.size < 0 or total > MAX_TAR_BYTES:
+                    raise ContractError("Returned workspace contents exceed size limit")
+            selected.append((member, normalized))
+        # No filesystem writes occur until every member passes validation.
+        for member, relative in selected:
+            target = dest_resolved / relative
             if member.isdir():
                 target.mkdir(parents=True, exist_ok=True, mode=0o700)
-            elif member.isfile():
-                target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                extracted = tf.extractfile(member)
-                if extracted is None:
-                    continue
-                target.write_bytes(extracted.read())
-                target.chmod(0o700 if (member.mode & 0o100) else 0o600)
-            else:
-                raise ContractError(f"Refusing non-regular archive member: {member.name}")
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            extracted = tf.extractfile(member)
+            if extracted is None:
+                raise ContractError(f"Archive member has no data: {member.name}")
+            data = extracted.read(member.size + 1)
+            if len(data) != member.size:
+                raise ContractError(f"Incomplete archive member: {member.name}")
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+            target.chmod(0o700 if (member.mode & 0o100) else 0o600)
+
+
+def build_remote_supervisor(provider: str, remote_rel: str, args: list[str], timeout: int) -> str:
+    """Construct a remote supervisor which owns the child session and durable logs."""
+    if provider not in {"codex"}:
+        raise ContractError("Remote Antigravity is fail-closed: per-run trust and sandbox controls are not documented")
+    if isinstance(timeout, bool) or not 1 <= timeout <= 86_400:
+        raise ContractError("Remote execution deadline is outside supported bounds")
+    rel = remote_run_relpath(remote_rel.rsplit("/", 1)[-1])
+    if remote_rel != rel:
+        raise ContractError("Remote supervisor path is outside the managed run root")
+    payload = base64.b64encode(json.dumps({"args": args}).encode()).decode("ascii")
+    runner = textwrap.dedent("""\
+        import base64,json,os,signal,subprocess,sys,time
+        home=os.environ['HOME']; rel=sys.argv[1]; timeout=int(sys.argv[2]); state=os.path.join(home,rel,'state'); work=os.path.join(home,rel,'workspace')
+        os.makedirs(state,mode=0o700,exist_ok=True)
+        data=json.loads(base64.b64decode(sys.argv[3])); args=data['args']; args=[os.path.join(home,'.local/bin/codex') if a=='__CODEX_BIN__' else (work if a=='__WORKDIR__' else a) for a in args]
+        flags=os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,'O_NOFOLLOW',0)
+        out=os.fdopen(os.open(os.path.join(state,'stdout.ndjson'),flags,0o600),'wb',buffering=0)
+        err=os.fdopen(os.open(os.path.join(state,'stderr.log'),flags,0o600),'wb',buffering=0)
+        child=subprocess.Popen(args,cwd=work,env={'HOME':home,'PATH':os.path.join(home,'.local/bin')+':/usr/bin:/bin','TMPDIR':state},stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+        cancelled=[False]
+        def cancel(signum,frame):
+            cancelled[0]=True
+            try: os.killpg(child.pid,signal.SIGTERM)
+            except ProcessLookupError: pass
+        for sig in (signal.SIGHUP,signal.SIGINT,signal.SIGTERM): signal.signal(sig,cancel)
+        try: child.stdin.write(sys.stdin.buffer.read())
+        except BrokenPipeError: pass
+        finally: child.stdin.close()
+        deadline=time.monotonic()+timeout
+        import threading
+        overflow=[False]
+        def copy(src,dst,forward):
+            total=0
+            while True:
+                b=src.read(65536)
+                if not b: break
+                total+=len(b)
+                if total>2_000_000:
+                    overflow[0]=True; cancel(signal.SIGTERM,None); break
+                dst.write(b)
+                if forward:
+                    try: sys.stdout.buffer.write(b); sys.stdout.buffer.flush()
+                    except (BrokenPipeError,OSError): cancel(signal.SIGTERM,None); break
+        ts=[threading.Thread(target=copy,args=(child.stdout,out,True)),threading.Thread(target=copy,args=(child.stderr,err,False))]
+        for t in ts:t.start()
+        while child.poll() is None and not cancelled[0] and time.monotonic()<deadline: time.sleep(.1)
+        timed_out=child.poll() is None and not cancelled[0]
+        if child.poll() is None:
+            if not cancelled[0]: cancel(signal.SIGTERM,None)
+            time.sleep(2)
+            try: os.killpg(child.pid,signal.SIGKILL)
+            except ProcessLookupError: pass
+            child.wait(); code=124 if timed_out else (125 if overflow[0] else 130)
+        else: code=125 if overflow[0] else child.returncode
+        for t in ts:t.join()
+        report={'exit_code':code,'timed_out':timed_out,'cancelled':cancelled[0],
+                'output_limit_exceeded':overflow[0],'stdout_limit_bytes':2000000,
+                'stderr_limit_bytes':2000000,'finished_at':time.time()}
+        tmp=os.path.join(state,'.supervisor.json.tmp'); final=os.path.join(state,'supervisor.json')
+        fd=os.open(tmp,flags,0o600)
+        with os.fdopen(fd,'w') as f: json.dump(report,f); f.flush(); os.fsync(f.fileno())
+        os.replace(tmp,final)
+        sys.exit(code)
+    """)
+    encoded_runner = base64.b64encode(runner.encode()).decode("ascii")
+    code = "import base64;exec(compile(base64.b64decode(\'" + encoded_runner + "\'),\'remote-supervisor\',\'exec\'))"
+    return "python3 -c " + shlex.quote(code) + " " + shlex.quote(rel) + " " + str(timeout) + " " + shlex.quote(payload)
 
 
 def remote_run_relpath(run_id: str) -> str:
@@ -310,13 +473,23 @@ def retrieve_remote_workspace(
         f"tar -cf - --exclude=.git --exclude=.ssh --exclude=.codex "
         f"-C \"$HOME\"/{quoted_rel}/workspace ."
     )
-    proc = run_ssh_command(profile, cmd, timeout=timeout)
+    proc = run_ssh_command(profile, cmd, timeout=timeout, stdout_limit=MAX_TAR_BYTES + 1)
     if proc.returncode != 0:
         raise ContractError(f"Failed to retrieve remote workspace (exit {proc.returncode})")
     if getattr(proc, "stdout_truncated", False):
         raise ContractError("Returned workspace archive was truncated; remote workspace retained")
     unpack_tar_bytes_to_directory(proc.stdout, local_dest)
 
+
+
+def retrieve_remote_logs(profile: RemoteProfileConfig, remote_rel: str, local_dest: Path, *, timeout: int = 30) -> None:
+    """Recover bounded supervisor logs without deleting the remote run."""
+    quoted_rel = shlex.quote(remote_rel)
+    cmd = f"tar -cf - -C \"$HOME\"/{quoted_rel}/state stdout.ndjson stderr.log supervisor.json 2>/dev/null"
+    proc = run_ssh_command(profile, cmd, timeout=timeout, stdout_limit=4_100_000)
+    if proc.returncode != 0 or getattr(proc, "stdout_truncated", False):
+        raise ContractError("Failed to retrieve remote supervisor logs; remote run retained")
+    unpack_tar_bytes_to_directory(proc.stdout, local_dest)
 
 def cleanup_remote_run(
     profile: RemoteProfileConfig,
@@ -326,24 +499,8 @@ def cleanup_remote_run(
     remove_workspace: bool = True,
     timeout: int = 15,
 ) -> None:
-    """Best-effort remote process termination and private workspace cleanup."""
-    quoted_rel = shlex.quote(remote_rel)
-    parts: list[str] = []
-    if kill_processes:
-        parts.append(
-            f"if [ -f \"$HOME\"/{quoted_rel}/state/agent.pid ]; then "
-            f"pid=$(cat \"$HOME\"/{quoted_rel}/state/agent.pid 2>/dev/null || true); "
-            f"if [ -n \"$pid\" ]; then kill -TERM -\"$pid\" 2>/dev/null || kill -TERM \"$pid\" 2>/dev/null || true; "
-            f"sleep 1; kill -KILL -\"$pid\" 2>/dev/null || kill -KILL \"$pid\" 2>/dev/null || true; fi; fi"
-        )
-    if remove_workspace:
-        parts.append(f"rm -rf \"$HOME\"/{quoted_rel}")
-    if not parts:
-        return
-    try:
-        run_ssh_command(profile, " ; ".join(parts), timeout=timeout)
-    except (ContractError, OSError, subprocess.SubprocessError):
-        pass
+    """Refuse cleanup by default so operator evidence remains recoverable."""
+    raise ContractError("Remote run cleanup is disabled; preserve artifacts for explicit operator reconciliation")
 
 
 def run_remote_validation(
@@ -360,8 +517,11 @@ def run_remote_validation(
     quoted_rel = shlex.quote(remote_rel)
     quoted_argv = " ".join(shlex.quote(a) for a in argv)
     remote_cmd = (
-        f"cd \"$HOME\"/{quoted_rel}/workspace && "
-        f"env PATH=/usr/bin:/bin HOME=\"$HOME\"/{quoted_rel}/state {quoted_argv}"
+        f"command -v bwrap >/dev/null && bwrap --die-with-parent --unshare-user --unshare-pid --unshare-net "
+        f"--ro-bind / / --dir /work --dev /dev --proc /proc --tmpfs /tmp --tmpfs /home --tmpfs /root "
+        f"--bind \"$HOME\"/{quoted_rel}/workspace /work --chdir /work "
+        f"--setenv HOME /tmp --setenv PATH /usr/bin:/bin -- {quoted_argv}"
     )
     proc = run_ssh_command(profile, remote_cmd, timeout=timeout)
     return {"argv": argv, "exit_code": proc.returncode}
+
