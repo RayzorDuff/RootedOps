@@ -328,12 +328,17 @@ class EndToEndContractTests(unittest.TestCase):
             {'type': 'step_finish', 'sessionID': 'synthetic', 'part': {'reason': 'stop'}},
         ])
         def execute(command, **kw):
+            if '--version' in command:
+                return subprocess.CompletedProcess(command, 0, b'opencode v2.4.4')
             if 'run' in command:
                 (Path(kw['cwd']) / 'fixture.py').write_text('value = 2\n')
                 return subprocess.CompletedProcess(command, 0, events)
             return subprocess.CompletedProcess(command, 0, b'')
         real_run = subprocess.run
-        with patch.object(hosted, 'discover', return_value=[{'name': MODEL, 'tools': True, 'context': 32768}]), \
+        @contextlib.contextmanager
+        def synthetic_server(binary, run, work, env, **kwargs):
+            yield [binary], {**env, 'OPENCODE_PASSWORD': 'synthetic-session'}, 'http://127.0.0.1:12345', 12345
+        with patch.object(hosted, 'private_server', synthetic_server), patch.object(hosted, 'discover', return_value=[{'name': MODEL, 'tools': True, 'context': 32768}]), \
              patch.object(hosted.shutil, 'which', return_value='/fixture/opencode'), \
              patch.object(hosted.os, 'access', return_value=True), \
              patch.object(hosted, 'qualify_sandbox', return_value=['synthetic-probe-replay']), \

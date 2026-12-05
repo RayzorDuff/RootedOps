@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 
@@ -155,25 +156,47 @@ def verify_opencode(binary, directory, env):
 
 
 def execute(command, *, cwd, env, prompt, timeout):
+    """Capture bounded stdout/stderr, including on deadline or interruption."""
     with subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           start_new_session=True) as process:
-        try:
-            stdout, _ = process.communicate(prompt, timeout=timeout)
-        except (subprocess.TimeoutExpired, KeyboardInterrupt):
-            # Standalone OpenCode launches its own server inside this process group.
+        buffers = [bytearray(), bytearray()]
+        limits = [2_000_000, 256_000]
+        truncated = [False, False]
+        def drain(index, handle):
+            while True:
+                part = os.read(handle.fileno(), 65536)
+                if not part: break
+                buffers[index].extend(part)
+                if len(buffers[index]) > limits[index]:
+                    del buffers[index][:-limits[index]]
+                    truncated[index] = True
+        def feed():
             try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            process.communicate()
-            raise
-        # Terminate any detached-by-shell descendants in our process group on success too.
+                process.stdin.write(prompt)
+                process.stdin.close()
+            except (BrokenPipeError, OSError): pass
+        threads = [threading.Thread(target=drain, args=(i, handle), daemon=True)
+                   for i, handle in enumerate((process.stdout, process.stderr))]
+        threads.append(threading.Thread(target=feed, daemon=True))
+        for thread in threads: thread.start()
+        failure = None
         try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        return subprocess.CompletedProcess(command, process.returncode, stdout)
+            process.wait(timeout=timeout)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt) as exc:
+            failure = exc
+        finally:
+            try: os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError: pass
+            process.wait()
+            for thread in threads: thread.join(timeout=2)
+        stdout, stderr = map(bytes, buffers)
+        if isinstance(failure, subprocess.TimeoutExpired):
+            raise subprocess.TimeoutExpired(command, timeout, output=stdout, stderr=stderr)
+        if failure is not None: raise failure
+        result = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+        result.stdout_truncated, result.stderr_truncated = truncated
+        return result
 
 
 def run_opencode(binary, model, context, prompt, timeout, receipt):

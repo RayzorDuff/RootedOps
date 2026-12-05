@@ -110,7 +110,24 @@ def export_source(repo: Path, target: Path, scopes: tuple[str, ...]):
     return count
 
 
-def sandbox_command(binary: str, run: Path, work: Path, *, write=False, port=0, tools=False):
+def python_executables():
+    """Resolve only the current interpreter's trusted framework launcher chain."""
+    root=Path(sys.base_prefix).resolve()
+    paths=[Path(sys.executable).resolve()]
+    framework=root/'Resources/Python.app/Contents/MacOS/Python'
+    if sys.platform=='darwin' and framework.is_file():
+        resolved=framework.resolve()
+        if not resolved.is_relative_to(root):
+            raise ContractError('Python framework executable escapes interpreter prefix')
+        paths.append(resolved)
+    for path in paths:
+        info=path.stat()
+        if not path.is_file() or info.st_uid not in (0,os.getuid()) or info.st_mode & 0o022:
+            raise ContractError('Python executable must be trusted and not group/world writable')
+    return tuple(dict.fromkeys(paths))
+
+
+def sandbox_command(binary: str, run: Path, work: Path, *, write=False, port=0, tools=False, server_port=0):
     if not os.access('/usr/bin/sandbox-exec', os.X_OK):
         raise ContractError('macOS sandbox-exec is required; execution fails closed')
     # System executables and libraries only. User home, auth stores, Keychain,
@@ -132,22 +149,31 @@ def sandbox_command(binary: str, run: Path, work: Path, *, write=False, port=0, 
  (subpath "/opt/homebrew/lib") (subpath (param "PYTHON_ROOT"))
  (subpath "/Library/Developer/CommandLineTools")
  (subpath "/dev") (literal "/private/etc/localtime")
+ (subpath "/private/var/db/timezone")
  (subpath (param "RUN")) (literal (param "BINARY")))
 (allow file-write* (subpath (param "STATE")) (literal "/dev/null"))
 (allow process-exec (literal (param "BINARY")))
 '''
     if tools:
-        profile += '(allow process-exec (literal (param "PYTHON")))\n'
+        profile += '(allow process-exec (literal (param "PYTHON")) (literal (param "PYTHON_FRAMEWORK")))\n'
         profile += '(allow process-exec (subpath "/usr/bin") (subpath "/bin") (subpath "/usr/libexec"))\n'
     if write:
         profile += '(allow file-write* (subpath (param "WORK")))\n'
     if port:
         profile += '(allow network-outbound (remote tcp "localhost:' + str(port) + '"))\n'
-    # OpenCode standalone server binds loopback; outbound is restricted to broker.
-    profile += '(allow network-bind (local ip "localhost:*"))\n(allow network-inbound (local ip "localhost:*"))\n'
+    if server_port:
+        profile += f'(allow network-outbound (remote tcp "localhost:{server_port}"))\n'
+        profile += f'(allow network-bind (local ip "localhost:{server_port}"))\n'
+        profile += f'(allow network-inbound (local ip "localhost:{server_port}"))\n'
+    else:
+        # Kept for the operator's independent gateway-port regression. This
+        # permits binding only, never connecting to arbitrary loopback ports.
+        profile += '(allow network-bind (local ip "localhost:*"))\n(allow network-inbound (local ip "localhost:*"))\n'
+
     return ['/usr/bin/sandbox-exec', '-D', f'RUN={run}', '-D', f'STATE={run / "state"}',
             '-D', f'WORK={work}', '-D', f'BINARY={binary}',
-            '-D', f'PYTHON={Path(sys.executable).resolve()}',
+            '-D', f'PYTHON={python_executables()[0]}',
+            '-D', f'PYTHON_FRAMEWORK={python_executables()[-1]}',
             '-D', f'PYTHON_ROOT={Path(sys.base_prefix).resolve()}', '-p', profile, binary]
 
 

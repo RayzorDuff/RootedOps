@@ -23,7 +23,9 @@ import ollama_handoff
 from .providers import ProviderAdapter, DoctorReport
 from .schema import (AllowanceState, AuthProfile, ContractError, ExecutionReceipt, utc_now_iso)
 from .providers import ExecutionOutcome
-from .safety import safe_directory, atomic_private, export_source, file_inventory, sandbox_command, qualify_sandbox, LoopbackHTTPServer
+from .safety import safe_directory, atomic_private, export_source, file_inventory, sandbox_command, qualify_sandbox, LoopbackHTTPServer, python_executables
+
+from .runtime import private_server, private_diagnostics, RuntimeFailure, category
 
 ENDPOINTS = {
     'openrouter-free': ('openrouter.ai', '/api/v1/models', '/api/v1/chat/completions', 'MAC_AI_OPENROUTER_KEY'),
@@ -181,12 +183,25 @@ class BudgetGateway:
                         raise ContractError('Invalid request body')
                     data = gateway.dispatch(self.path, body, self.headers)
                     payload = json.dumps(data).encode()
+                    stream = body.get('stream') is True
+                    if stream:
+                        choice=data['choices'][0]
+                        delta=choice['message']
+                        if delta.get('tool_calls'):
+                            delta={**delta,'tool_calls':[{**call,'index':i} for i,call in enumerate(delta['tool_calls'])]}
+                        chunk={'id':data.get('id','chatcmpl-mac-ai'),'object':'chat.completion.chunk',
+                               'created':data.get('created',0),'model':data['model'],
+                               'choices':[{'index':0,'delta':delta,'finish_reason':None}]}
+                        finish={**chunk,'choices':[{'index':0,'delta':{},'finish_reason':choice.get('finish_reason','stop')}],
+                                'usage':data.get('usage',{})}
+                        payload=('data: '+json.dumps(chunk)+'\n\ndata: '+json.dumps(finish)+'\n\ndata: [DONE]\n\n').encode()
                     self.send_response(200)
                 except (ContractError, ValueError, OSError) as exc:
+                    stream = False
                     gateway.failure = str(exc) if isinstance(exc, ContractError) else 'Invalid gateway request'
                     payload = json.dumps({'error': {'message': 'Mac AI gateway refused request'}}).encode()
                     self.send_response(403)
-                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Type', 'text/event-stream' if stream else 'application/json')
                 self.send_header('Content-Length', str(len(payload)))
                 self.end_headers()
                 self.wfile.write(payload)
@@ -220,7 +235,7 @@ def opencode_config(provider, model, port, bearer, context, tools, write):
             'package': '@opencode/ai/providers/openai/chat',
             'settings': {'baseURL': f'http://127.0.0.1:{port}/v1', 'apiKey': bearer,
                          'encoding': 'none', 'timeout': 60000},
-            'models': {model: {'name': model, 'limit': {'context': context, 'output': 4096}}},
+            'models': {model: {'name': model, 'capabilities': {'tools': {'supported': True}}, 'limit': {'context': context, 'output': 4096}}},
         }},
     }
     return identity, config
@@ -235,8 +250,11 @@ def parse_events(raw, allow_tools):
             event = json.loads(line)
         except ValueError as exc:
             raise ContractError('Invalid OpenCode JSON event') from exc
-        if not isinstance(event, dict) or event.get('type') == 'error':
-            raise ContractError('OpenCode execution error')
+        if not isinstance(event, dict):
+            raise RuntimeFailure('configuration','The client emitted an invalid event envelope.')
+        if event.get('type') == 'error':
+            raise RuntimeFailure(category(line if isinstance(line,bytes) else line.encode()),
+                                 'Inspect bounded private client diagnostics for the structured error.')
         if event.get('sessionID'):
             sessions.add(event['sessionID'])
         part = event.get('part', {})
@@ -283,6 +301,8 @@ class HostedOpenCodeAdapter(ProviderAdapter):
                     AllowanceState('unknown', 'provider-does-not-publish-remaining-free-quota'),
                     authorization, 'failed', started, repository=task.repository)
         outcome = ExecutionOutcome(1, receipt)
+        gateway = None
+        stage = 'preflight'
         try:
             if not eligibility.eligible or authorization.mode not in ('read-only', 'workspace-write'):
                 raise ContractError('Task eligibility or authorization refused')
@@ -328,32 +348,49 @@ class HostedOpenCodeAdapter(ProviderAdapter):
                 env['OPENCODE_CONFIG_CONTENT'] = json.dumps(config)
                 # Prevent startup from reading ancestor/project configuration.
                 env['OPENCODE_CONFIG_DIR'] = str(state / 'config')
+                stage='version-verification'
                 base = sandbox_command(binary, run, work, write=authorization.mode == 'workspace-write',
                                        port=port, tools=authorization.allow_tools)
-                probe = subprocess.run([*base, '--version'], cwd=state, env=env, capture_output=True, timeout=15)
+                probe = ollama_handoff.execute([*base, '--version'], cwd=state, env=env, prompt=b'', timeout=15)
+                receipt.workspace_evidence['version_exit_code']=probe.returncode
+                private_diagnostics(run,'version',probe,sensitive=(gateway.bearer,task.prompt))
                 if probe.returncode or probe.stdout.strip() != b'opencode v2.4.4':
-                    raise ContractError('OpenCode 2.4.4 sandbox startup could not be verified')
-                result = ollama_handoff.execute([*base, 'run', '--standalone', '--model', f'{identity}/{task.model.name}',
-                             '--agent', 'build', '--format', 'json'], cwd=work, env=env,
-                             prompt=task.prompt.encode(), timeout=max(1, task.timeout_seconds - (time.monotonic() - clock)))
-                receipt.child_exit_code = result.returncode
-                if result.returncode or gateway.failure:
-                    raise ContractError(gateway.failure or 'OpenCode child failed')
-                outcome.messages, receipt.backend_session_id, receipt.tool_status = parse_events(result.stdout, authorization.allow_tools)
+                    raise RuntimeFailure('version-verification','The pinned client version could not be verified.',probe.returncode)
+                stage='server-startup'
+                env['OPENCODE_PRINT_LOGS']='1'
+                with private_server(binary,run,work,env,gateway_port=port,tools=authorization.allow_tools,
+                                    write=authorization.mode=='workspace-write',deadline=clock+task.timeout_seconds,
+                                    sensitive=(gateway.bearer,task.prompt)) as (base,client_env,url,server_port):
+                    receipt.workspace_evidence.update(server_ready=True,private_server_port=server_port)
+                    stage='execution'
+                    result = ollama_handoff.execute([*base, 'run', '--server', url, '--model', f'{identity}/{task.model.name}',
+                                 '--agent', 'build', '--format', 'json'], cwd=work, env=client_env,
+                                 prompt=task.prompt.encode(), timeout=max(1, task.timeout_seconds - (time.monotonic() - clock)))
+                    receipt.child_exit_code = result.returncode
+                    receipt.workspace_evidence['client_diagnostics']=private_diagnostics(run,'client',result,
+                        sensitive=(gateway.bearer,client_env['OPENCODE_PASSWORD'],task.prompt))
+                    if result.returncode or gateway.failure:
+                        raise RuntimeFailure(category(result.stdout,result.stderr,'execution') if not gateway.failure else
+                                             category(gateway.failure.encode(),stage='provider-transport'),
+                                             'Inspect private client diagnostics and gateway counts; no provider fallback was attempted.',result.returncode)
+                    outcome.messages, receipt.backend_session_id, receipt.tool_status = parse_events(result.stdout, authorization.allow_tools)
                 atomic_private(run / 'findings.txt', '\n'.join(outcome.messages))
                 receipt.workspace_evidence['findings_path'] = str(run / 'findings.txt')
+            stage='independent-validation'
             validations = []
             for command in task.validation_commands:
                 argv = shlex.split(command)
                 if not argv or Path(argv[0]).name != argv[0]:
                     raise ContractError('Validation executable must be a system command name')
-                executable = str(Path(sys.executable).resolve()) if argv[0] == 'python3' else shutil.which(argv[0], path='/usr/bin:/bin')
+                executable = str(python_executables()[-1]) if argv[0] == 'python3' else shutil.which(argv[0], path='/usr/bin:/bin')
                 if not executable:
                     raise ContractError('Validation executable unavailable in isolated system PATH')
                 validation_base = sandbox_command(executable, run, work, write=authorization.mode == 'workspace-write', tools=True)
                 result = ollama_handoff.execute([*validation_base, *argv[1:]], cwd=work, env=env, prompt=b'',
                          timeout=max(1, task.timeout_seconds - (time.monotonic() - clock)))
+                private_diagnostics(run,'validation-'+str(len(validations)),result,sensitive=(gateway.bearer,task.prompt))
                 validations.append({'argv': argv, 'exit_code': result.returncode})
+                receipt.workspace_evidence['validations']=validations
             receipt.workspace_evidence['validations'] = validations
             if any(v['exit_code'] for v in validations):
                 raise ContractError('Independent validation failed')
@@ -364,10 +401,17 @@ class HostedOpenCodeAdapter(ProviderAdapter):
             outcome.exit_code, receipt.lifecycle_state = 0, 'completed'
         except (ContractError, OSError, subprocess.SubprocessError, KeyboardInterrupt) as exc:
             timeout = isinstance(exc, subprocess.TimeoutExpired)
+            if timeout and 'run' in locals():
+                private_diagnostics(run,'deadline',subprocess.CompletedProcess([],124,exc.stdout or b'',exc.stderr or b''),
+                                    sensitive=((gateway.bearer if gateway else ''),task.prompt))
             outcome.exit_code = 124 if timeout else 130 if isinstance(exc, KeyboardInterrupt) else 1
             receipt.lifecycle_state = 'interrupted' if outcome.exit_code in (124, 130) else 'failed'
             detail = str(exc) if isinstance(exc, ContractError) else ''
-            receipt.error_code = ('timeout' if timeout else
+            if isinstance(exc, RuntimeFailure):
+                receipt.child_exit_code=exc.exit_code
+            receipt.error_code = (exc.category if isinstance(exc, RuntimeFailure) else
+                                  stage+'-timeout' if timeout else
+                                  'independent-validation' if stage=='independent-validation' else
                                   'provider_rate_limited' if 'HTTP 429' in detail else
                                   'provider_authentication_required' if any(f'HTTP {code}' in detail for code in (401, 403)) else
                                   'budget_exhausted' if 'budget exhausted' in detail else
@@ -375,7 +419,11 @@ class HostedOpenCodeAdapter(ProviderAdapter):
                                   'model_not_approved' if 'model' in detail.lower() else
                                   'hosted_execution_refused')
             outcome.diagnostic = str(exc) if isinstance(exc, ContractError) else 'Hosted execution interrupted or failed'
-        evidence = receipt.workspace_evidence or {}
+        receipt.workspace_evidence=receipt.workspace_evidence or {}
+        if gateway is not None:
+            receipt.workspace_evidence.update(inference_requests=gateway.requests,
+                reserved_text_token_bound=gateway.reserved)
+        evidence = receipt.workspace_evidence
         if evidence.get('retained_workspace'):
             try:
                 after = file_inventory(Path(evidence['retained_workspace']))

@@ -1,10 +1,10 @@
 name: Mac AI operator
 on:
   pull_request:
-    paths: ['scripts/mac_ai/**', 'scripts/mac_ai_handoff*', 'scripts/install_mac_ai_handoff.py', 'scripts/ollama*', 'tests/test_mac_ai*', 'tests/test_ollama_tooling.py', '.github/workflows/mac-ai.yml']
+    paths: ['scripts/mac_ai/**', 'scripts/mac_ai_handoff*', 'scripts/install_mac_ai_handoff.py', 'scripts/ollama*', 'tests/test_mac_ai*', 'tests/mac_ai/**', 'tests/test_ollama_tooling.py', '.github/workflows/mac-ai.yml']
   push:
     branches: ['develop/mac-ai-contract']
-    paths: ['scripts/mac_ai/**', 'scripts/mac_ai_handoff*', 'scripts/install_mac_ai_handoff.py', 'scripts/ollama*', 'tests/test_mac_ai*', 'tests/test_ollama_tooling.py', '.github/workflows/mac-ai.yml']
+    paths: ['scripts/mac_ai/**', 'scripts/mac_ai_handoff*', 'scripts/install_mac_ai_handoff.py', 'scripts/ollama*', 'tests/test_mac_ai*', 'tests/mac_ai/**', 'tests/test_ollama_tooling.py', '.github/workflows/mac-ai.yml']
 permissions:
   contents: read
 jobs:
@@ -43,3 +43,8 @@ jobs:
           unzip -q "$RUNNER_TEMP/opencode.zip" -d "$RUNNER_TEMP/mac-ai-client"
           echo "$RUNNER_TEMP/mac-ai-client" >> "$GITHUB_PATH"
       - run: python3 tests/mac_ai/native_client.py
+      - name: Qualify Homebrew Python launcher and framework validation
+        run: |
+          if [ ! -x /opt/homebrew/bin/python3.14 ]; then brew install python@3.14; fi
+          /opt/homebrew/bin/python3.14 --version
+          /opt/homebrew/bin/python3.14 tests/mac_ai/native_client.py
