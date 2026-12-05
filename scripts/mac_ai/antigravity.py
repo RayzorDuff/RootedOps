@@ -196,6 +196,10 @@ def parse_agy_usage(raw_output: str) -> AllowanceState:
             )
 
     entries = _extract_quota_entries(parsed)
+    bucket_evidence = tuple({key: entry[key] for key in
+                             ('id', 'name', 'group', 'window', 'remaining_fraction', 'remainingFraction', 'reset_time', 'reset_at')
+                             if key in entry and isinstance(entry[key], (str, int, float))}
+                            for entry in entries)
     reset_at = _extract_reset_at(parsed) if isinstance(parsed, dict) else None
     exhausted_count = 0
     available_count = 0
@@ -243,17 +247,17 @@ def parse_agy_usage(raw_output: str) -> AllowanceState:
         hint = "0% remaining" if min_pct == 0 else "quota exhausted"
         if min_bucket_desc:
             hint = f"{hint} ({min_bucket_desc})"
-        return AllowanceState(status="exhausted", source="agy-usage", remaining_hint=hint, reset_at=reset_at)
+        return AllowanceState(status="exhausted", source="agy-usage", remaining_hint=hint, reset_at=reset_at, buckets=bucket_evidence)
     if invalid_count > 0 and available_count == 0:
-        return AllowanceState(status="unknown", source="agy-usage", remaining_hint="quota-fields-missing", reset_at=reset_at)
+        return AllowanceState(status="unknown", source="agy-usage", remaining_hint="quota-fields-missing", reset_at=reset_at, buckets=bucket_evidence)
     if invalid_count > 0:
-        return AllowanceState(status="unknown", source="agy-usage", remaining_hint="partial-invalid-quota", reset_at=reset_at)
+        return AllowanceState(status="unknown", source="agy-usage", remaining_hint="partial-invalid-quota", reset_at=reset_at, buckets=bucket_evidence)
     if available_count > 0:
         hint = f"{min_pct}% min remaining" if min_pct is not None else "quota available"
         if min_bucket_desc:
             hint = f"{hint} ({min_bucket_desc})"
-        return AllowanceState(status="available", source="agy-usage", remaining_hint=hint, reset_at=reset_at)
-    return AllowanceState(status="unknown", source="agy-usage", remaining_hint="quota-fields-missing", reset_at=reset_at)
+        return AllowanceState(status="available", source="agy-usage", remaining_hint=hint, reset_at=reset_at, buckets=bucket_evidence)
+    return AllowanceState(status="unknown", source="agy-usage", remaining_hint="quota-fields-missing", reset_at=reset_at, buckets=bucket_evidence)
 
 
 def parse_agy_models(raw_output: str) -> list[dict[str, Any]]:
@@ -554,6 +558,10 @@ def build_agy_command(
     return cmd
 
 
+def require_qualified_identity_and_isolation():
+    raise ContractError('Antigravity dispatch blocked: authenticated organization identity and credential isolation are unqualified; no allowance consumed')
+
+
 class AntigravityAdapter(ProviderAdapter):
     """Provider adapter for the native Google Antigravity CLI (agy)."""
 
@@ -614,7 +622,7 @@ class AntigravityAdapter(ProviderAdapter):
                 available_models=models,
             )
 
-        if allowance.status == "exhausted":
+        if allowance.status != "available":
             return DoctorReport(
                 provider_id=self._capability.provider_id,
                 healthy=False,
@@ -642,9 +650,9 @@ class AntigravityAdapter(ProviderAdapter):
 
         return DoctorReport(
             provider_id=self._capability.provider_id,
-            healthy=True,
-            status="ready",
-            summary="Antigravity CLI, quota check, and private receipt directory passed",
+            healthy=False,
+            status="unhealthy",
+            summary="CLI prerequisites found; dispatch blocked pending verified account identity and credential isolation",
             checks=tuple(checks),
             capability=self._capability.to_dict(),
             allowance=allowance.to_dict(),
@@ -659,6 +667,7 @@ class AntigravityAdapter(ProviderAdapter):
     ) -> ExecutionOutcome:
         if not eligibility.eligible:
             raise ContractError(eligibility.reason)
+        require_qualified_identity_and_isolation()
         if authorization.allow_production or authorization.mode not in ("read-only", "workspace-write"):
             raise ContractError(
                 "Antigravity adapter only supports read-only or workspace-write authorization without production access"
@@ -668,9 +677,9 @@ class AntigravityAdapter(ProviderAdapter):
         started_monotonic = time.monotonic()
         started_at = utc_now_iso()
         auth_profile = AuthProfile(
-            profile_id="rooted-psyche-antigravity",
+            profile_id=task.auth_profile,
             mechanism=self._capability.auth_mechanism,
-            account_scope="rooted-psyche",
+            account_scope=None,
         )
         allowance = AllowanceState(status="unknown", source="agy-usage")
         exit_code = 1
@@ -694,7 +703,7 @@ class AntigravityAdapter(ProviderAdapter):
             except (OSError, subprocess.TimeoutExpired):
                 allowance = AllowanceState(status="unknown", source="agy-usage", remaining_hint="usage-check-failed")
 
-            if allowance.status == "exhausted":
+            if allowance.status != "available":
                 exit_code = 1
                 lifecycle_state = TaskLifecycleState.QUOTA_EXHAUSTED.value
                 error_code = "quota_exhausted"

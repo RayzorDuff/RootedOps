@@ -1,15 +1,18 @@
 """Accessible Markdown execution reports for mac-ai-handoff."""
 
 from datetime import datetime, timezone
+import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import uuid
 from typing import Any, Optional
 
 from .providers import ExecutionOutcome
-from .schema import TaskSpec
+from .schema import TaskSpec, ContractError
+from .safety import safe_directory, atomic_private
 
 DEFAULT_REPORT_DIR = Path.home() / "Documents" / "MacAI" / "Reports"
 SAFE_ID_RE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -26,26 +29,15 @@ def resolve_report_dir(report_dir: Optional[Path] = None) -> Path:
     env_dir = os.environ.get("MAC_AI_REPORT_DIR")
     if env_dir:
         return Path(env_dir).expanduser()
-    return DEFAULT_REPORT_DIR
+    return Path.home() / "Documents" / "MacAI" / "Reports"
 
 
 def ensure_safe_report_dir(report_dir: Path) -> Path:
     """Ensure report_dir exists, is owned by the current user, is not a symlink, and has 0700 permissions."""
-    if report_dir.is_symlink():
-        raise ReportError(f"Refusing symlinked report directory: {report_dir}")
-    if report_dir.exists():
-        if not report_dir.is_dir():
-            raise ReportError(f"Expected report directory, found non-directory: {report_dir}")
-        st = os.lstat(report_dir)
-        if st.st_uid != os.getuid():
-            raise ReportError(f"Report directory not owned by current user: {report_dir}")
-    else:
-        report_dir.mkdir(parents=True, mode=0o700)
-        st = os.lstat(report_dir)
-        if st.st_uid != os.getuid():
-            raise ReportError(f"Created report directory not owned by current user: {report_dir}")
-    os.chmod(report_dir, 0o700)
-    return report_dir
+    try:
+        return safe_directory(report_dir)
+    except ContractError as exc:
+        raise ReportError(str(exc)) from exc
 
 
 def _safe_slug(value: str, fallback: str = "run") -> str:
@@ -54,17 +46,14 @@ def _safe_slug(value: str, fallback: str = "run") -> str:
 
 
 def _atomic_write_private(dest: Path, content: str) -> None:
-    if dest.is_symlink():
-        raise ReportError(f"Refusing to write through symlinked report file: {dest}")
-    tmp_path = dest.parent / f".{dest.name}.tmp.{os.getpid()}"
     try:
-        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(content)
-        os.replace(tmp_path, dest)
-    finally:
-        if tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
+        atomic_private(dest, content, replace=dest.name == 'latest.md')
+    except ContractError as exc:
+        raise ReportError(str(exc)) from exc
+
+
+def json_safe(value):
+    return json.dumps(value, ensure_ascii=True).replace("`", "\\u0060")
 
 
 def render_execution_report(
@@ -83,6 +72,9 @@ def render_execution_report(
         outcome.continuation.to_dict()
         if outcome.continuation else {}
     )
+    before = r.get("git_before") or {}
+    after = r.get("git_after") or {}
+    evidence = r.get("workspace_evidence") or {}
     state = r.get("lifecycle_state", "unknown")
     model = r.get("model") or {}
     tools = r.get("tool_status") or {}
@@ -108,10 +100,14 @@ def render_execution_report(
         f"- **Exit Code**: {outcome.exit_code}",
         "",
         "## Git & Workspace State",
-        f"- **Recorded Git Revision**: {c.get('git_revision') or 'unknown'}",
+        f"- **Base Git Revision**: {before.get('revision') or 'unknown'}",
+        f"- **Final Git Revision**: {after.get('revision') or 'unknown'}",
         f"- **Branch**: {c.get('git_branch') or 'unknown'}",
         f"- **Worktree Dirty**: {c.get('worktree_dirty', 'unknown')}",
-        "- Base/final revision comparison and changed files: not independently captured.",
+        f"- **Source dirty before/after**: {before.get('dirty', 'unknown')} / {after.get('dirty', 'unknown')}",
+        f"- **Retained isolated workspace**: {evidence.get('retained_workspace') or 'none'}",
+        f"- **Changed files in isolated workspace**: {json_safe(evidence.get('changed_files', []))}",
+        f"- **Source worktree changes after run**: {json_safe(after.get('changed_files', []))}",
         "",
         "## Observed Tool & Validation Results",
     ]
@@ -123,6 +119,10 @@ def render_execution_report(
         if isinstance(value, (int, float)):
             lines.append(f"- {key}: {value}")
 
+    for item in evidence.get("validations", []):
+        lines.append(f"- Observed validation {item['argv']}: exit {item['exit_code']}")
+    if not evidence.get("validations"):
+        lines.append("- Independent validation: not run; agent statements are not test evidence.")
     for item in c.get("validation_results", []):
         lines.append(
             f"- {item.get('check', 'unknown')}: "
@@ -133,7 +133,8 @@ def render_execution_report(
         "",
         "## Agent-Reported Findings",
         "- Raw agent output omitted from shareable report.",
-        "- Review private execution evidence for detailed findings.",
+        "- Detailed findings remain in the retained workspace parent as findings.txt (private, unreviewed).",
+        "- Changed files and observed validations above are independently collected by the wrapper.",
         "",
         "## Blockers & Remaining Work",
         f"- Error code: {r.get('error_code') or 'none'}",
@@ -164,7 +165,7 @@ def write_execution_report(
     ts_slug = now.strftime("%Y%m%dT%H%M%SZ")
     ts_iso = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     provider_slug = _safe_slug(task.provider_id, "provider")
-    run_slug = _safe_slug(outcome.receipt.run_id, "run")[:16]
+    run_slug = _safe_slug(outcome.receipt.run_id, "run") + "-" + uuid.uuid4().hex[:12]
     filename = f"{ts_slug}-{provider_slug}-{run_slug}.md"
     report_path = target_dir / filename
     latest_path = target_dir / "latest.md"

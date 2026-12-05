@@ -87,6 +87,9 @@ class AntigravityExecutionTests(unittest.TestCase):
         self.enterContext(
             patch.dict(os.environ, {"HOME": temp, "GOOGLE_API_KEY": "synthetic-secret-value"})
         )
+        # Protocol replay only: dispatch is blocked in production until this
+        # native qualification gate has an implementation. No live inference.
+        self.enterContext(patch.object(antigravity, 'require_qualified_identity_and_isolation'))
         self.which = self.enterContext(
             patch.object(antigravity, "find_agy_binary", return_value="/fixture/agy")
         )
@@ -126,9 +129,9 @@ class AntigravityExecutionTests(unittest.TestCase):
                 "gemini-2.5-pro",
                 "--json",
             )
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)
         report = json.loads(out)
-        self.assertTrue(report["healthy"])
+        self.assertFalse(report["healthy"])
         self.assertEqual(report["allowance"]["status"], "available")
         self.assertEqual(report["allowance"]["reset_at"], "2026-12-05T00:00:00Z")
         self.assertEqual([m["name"] for m in report["available_models"]], ["gemini-2.5-pro", "gemini-2.5-flash"])

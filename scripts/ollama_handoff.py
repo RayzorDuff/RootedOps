@@ -28,6 +28,11 @@ PROFILE = """
 (allow network-bind (local ip "localhost:*"))
 (allow network-inbound (local ip "localhost:*"))
 (allow network-outbound (remote tcp "localhost:*"))
+(deny file-read*)
+(allow file-read* (subpath "/System") (subpath "/usr") (subpath "/bin")
+ (subpath "/Library/Apple") (subpath "/private/var/db/dyld")
+ (subpath "/dev") (literal "/private/etc/localtime")
+ (subpath (param "RUN_DIRECTORY")) (literal (param "OPENCODE_BINARY")))
 (deny process-exec)
 (allow process-exec (literal (param "OPENCODE_BINARY")))
 (deny file-write*)
@@ -77,6 +82,8 @@ def verify_model(model):
 
 def private_log_dir():
     path = Path.home() / "Library/Logs/rootedops"
+    if any(part.is_symlink() for part in [path, *path.parents]):
+        raise HandoffError("Symlink in receipt directory path")
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     info = path.lstat()
     if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
@@ -161,6 +168,11 @@ def execute(command, *, cwd, env, prompt, timeout):
                 pass
             process.communicate()
             raise
+        # Terminate any detached-by-shell descendants in our process group on success too.
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
         return subprocess.CompletedProcess(command, process.returncode, stdout)
 
 

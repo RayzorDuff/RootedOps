@@ -1,0 +1,27 @@
+name: Mac AI operator
+on:
+  pull_request:
+    paths: ['scripts/mac_ai/**', 'scripts/mac_ai_handoff*', 'scripts/install_mac_ai_handoff.py', 'scripts/ollama*', 'tests/test_mac_ai*', 'tests/test_ollama_tooling.py', '.github/workflows/mac-ai.yml']
+  push:
+    branches: ['develop/mac-ai-contract']
+    paths: ['scripts/mac_ai/**', 'scripts/mac_ai_handoff*', 'scripts/install_mac_ai_handoff.py', 'scripts/ollama*', 'tests/test_mac_ai*', 'tests/test_ollama_tooling.py', '.github/workflows/mac-ai.yml']
+permissions:
+  contents: read
+jobs:
+  regression:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-14]
+        python: ['3.12', '3.14']
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python3 -m unittest discover -s tests -p 'test_mac_ai_*.py' -v
+      - run: python3 -m unittest discover -s tests -p 'test_ollama_tooling.py' -v
+      - run: git diff --check

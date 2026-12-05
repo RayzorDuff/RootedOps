@@ -102,6 +102,7 @@ class AllowanceState:
     source: str
     remaining_hint: Optional[str] = None
     reset_at: Optional[str] = None
+    buckets: tuple[dict[str, Any], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -119,6 +120,7 @@ class AllowanceState:
             source=source,
             remaining_hint=data.get("remaining_hint"),
             reset_at=data.get("reset_at"),
+            buckets=tuple(data.get("buckets", ())),
         )
 
 
@@ -167,6 +169,13 @@ class TaskSpec:
     effort: Optional[str] = None
     authorization: OperationalAuthorization = field(default_factory=OperationalAuthorization)
     continuation_id: Optional[str] = None
+    validation_commands: tuple[str, ...] = ()
+    scopes: tuple[str, ...] = ()
+    approve_disclosure: bool = False
+    allow_unknown_allowance: bool = False
+    auth_profile: str = "default"
+    max_requests: int = 12
+    max_tokens: int = 200000
     schema_version: int = TASK_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
@@ -180,6 +189,8 @@ class TaskSpec:
             raise ContractError(f"TaskSpec.execution_location must be one of {EXECUTION_LOCATIONS}")
         if not isinstance(self.timeout_seconds, int) or self.timeout_seconds < 1:
             raise ContractError("TaskSpec.timeout_seconds must be positive")
+        if not 1 <= self.max_requests <= 100 or not 1024 <= self.max_tokens <= 2000000:
+            raise ContractError("Request/token budgets exceed permitted bounds")
         if self.effort is not None and self.effort not in EFFORT_LEVELS:
             raise ContractError(f"TaskSpec.effort must be one of {EFFORT_LEVELS}")
         if not isinstance(self.prompt, str) or not self.prompt.strip():
@@ -199,6 +210,12 @@ class TaskSpec:
             "effort": self.effort,
             "authorization": self.authorization.to_dict(),
             "continuation_id": self.continuation_id,
+            "scopes": list(self.scopes),
+            "approve_disclosure": self.approve_disclosure,
+            "allow_unknown_allowance": self.allow_unknown_allowance,
+            "auth_profile": self.auth_profile,
+            "max_requests": self.max_requests,
+            "max_tokens": self.max_tokens,
         }
 
 
@@ -228,6 +245,10 @@ class ExecutionReceipt:
     error_code: Optional[str] = None
     tool_status: Optional[dict[str, Any]] = None
     token_usage: Optional[dict[str, Any]] = None
+    continuation_record: Optional[dict[str, Any]] = None
+    workspace_evidence: Optional[dict[str, Any]] = None
+    git_before: Optional[dict[str, Any]] = None
+    git_after: Optional[dict[str, Any]] = None
     schema_version: int = RECEIPT_SCHEMA_VERSION
 
     def to_dict(self) -> dict[str, Any]:
@@ -255,6 +276,10 @@ class ExecutionReceipt:
             "error_code": self.error_code,
             "tool_status": self.tool_status,
             "token_usage": self.token_usage,
+            "workspace_evidence": self.workspace_evidence,
+            "continuation_record": self.continuation_record,
+            "git_before": self.git_before,
+            "git_after": self.git_after,
         }
         validate_receipt_dict(payload)
         return payload

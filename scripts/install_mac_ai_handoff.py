@@ -2,6 +2,11 @@
 """Non-destructive user-level installer for mac-ai-handoff."""
 
 import argparse
+import hashlib
+import json
+import shlex
+import subprocess
+import tempfile
 import os
 from pathlib import Path
 import stat
@@ -14,6 +19,8 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import ollama_handoff  # noqa: E402
+from mac_ai.safety import safe_directory, atomic_private
+from mac_ai.schema import ContractError
 
 MARKER = "# Managed by RootedOps mac-ai-handoff installer"
 COMMAND_NAME = "mac-ai-handoff"
@@ -24,6 +31,8 @@ class InstallerError(RuntimeError):
 
 
 def _check_safe_dir(path: Path, create: bool = False) -> None:
+    if any(p.is_symlink() for p in [path.absolute(), *path.absolute().parents]):
+        raise InstallerError("Symlink in managed directory path")
     if path.is_symlink():
         raise InstallerError(f"Refusing symlinked directory: {path}")
     if path.exists():
@@ -49,13 +58,71 @@ def init_private_receipt_dir(receipt_dir: Path) -> None:
 
 
 def _render_wrapper(repo_root: Path) -> str:
-    target = (repo_root / "scripts" / "mac_ai_handoff.py").resolve()
-    return (
-        "#!/usr/bin/env bash\n"
-        f"{MARKER}\n"
-        "set -euo pipefail\n"
-        f'exec python3 "{target}" "$@"\n'
-    )
+    target = repo_root / "scripts" / "mac_ai_handoff.py"
+    return ("#!/usr/bin/env bash\n" + MARKER + "\nset -euo pipefail\n" +
+            "exec python3 " + shlex.quote(str(target)) + ' "$@"\n')
+
+
+def _snapshot(bin_dir: Path, repo_root: Path):
+    def git(*args):
+        return subprocess.run(['git', '-C', str(repo_root), *args], check=True,
+                              capture_output=True).stdout
+    revision = git('rev-parse', 'HEAD').decode().strip()
+    # Install exact committed bytes, never mutable source or untracked files.
+    tree = git('ls-tree', '-rz', 'HEAD', 'scripts/mac_ai',
+               'scripts/mac_ai_handoff.py', 'scripts/ollama_handoff.py')
+    store = safe_directory(bin_dir.parent / 'share/rootedops-mac-ai')
+    target = store / revision
+    manifest = {'revision': revision, 'files': {}}
+    entries = []
+    for entry in tree.split(b'\0'):
+        if not entry:
+            continue
+        metadata, raw_path = entry.split(b'\t', 1)
+        mode, kind, oid = metadata.decode().split()
+        path = raw_path.decode()
+        if kind != 'blob' or mode not in ('100644', '100755'):
+            raise InstallerError('Install source must contain only regular files')
+        data = git('cat-file', 'blob', oid)
+        manifest['files'][path] = hashlib.sha256(data).hexdigest()
+        entries.append((path, data))
+    if 'scripts/mac_ai_handoff.py' not in manifest['files']:
+        raise InstallerError('Committed entrypoint missing')
+    if not target.exists():
+        staging = Path(tempfile.mkdtemp(prefix='.install-', dir=store))
+        try:
+            for path, data in entries:
+                dest = staging / path
+                dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                dest.write_bytes(data)
+                dest.chmod(0o600)
+            (staging / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+            (staging / 'manifest.json').chmod(0o600)
+            os.rename(staging, target)
+        finally:
+            if staging.exists():
+                import shutil
+                shutil.rmtree(staging)
+    _verify_snapshot(target, manifest)
+    return target, manifest
+
+
+def _verify_snapshot(target, expected=None):
+    safe_directory(target, create=False)
+    if (target / 'manifest.json').is_symlink():
+        raise InstallerError('Symlinked installation manifest')
+    manifest = json.loads((target / 'manifest.json').read_text())
+    if expected is not None and manifest != expected:
+        raise InstallerError('Installation manifest differs from committed source')
+    if manifest.get('revision') != target.name:
+        raise InstallerError('Installation revision mismatch')
+    for name, digest in manifest['files'].items():
+        if Path(name).is_absolute() or '..' in Path(name).parts:
+            raise InstallerError('Invalid installation manifest path')
+        dest = target / name
+        if dest.is_symlink() or hashlib.sha256(dest.read_bytes()).hexdigest() != digest:
+            raise InstallerError('Installed source integrity verification failed')
+    return manifest
 
 
 def _is_managed_wrapper(path: Path) -> bool:
@@ -65,7 +132,7 @@ def _is_managed_wrapper(path: Path) -> bool:
         content = path.read_text(encoding="utf-8")
     except OSError:
         return False
-    return MARKER in content
+    return content.startswith("#!/usr/bin/env bash\n" + MARKER + "\n") and path.stat().st_uid == os.getuid() and not path.stat().st_mode & 0o022
 
 
 def install_command(
@@ -80,6 +147,9 @@ def install_command(
     if not entrypoint.is_file():
         raise InstallerError(f"RootedOps entrypoint not found: {entrypoint}")
 
+    for component in [bin_dir, *bin_dir.absolute().parents]:
+        if component.is_symlink():
+            raise InstallerError("Symlink in bin directory path")
     if bin_dir.is_symlink():
         raise InstallerError(f"Refusing symlinked bin directory: {bin_dir}")
     if not bin_dir.exists():
@@ -100,17 +170,26 @@ def install_command(
                 f"{dest} is already installed; use 'upgrade' to update it"
             )
 
+    if bin_dir.stat().st_mode & 0o022:
+        raise InstallerError("Bin directory must not be group/world writable")
     init_private_receipt_dir(receipt_dir)
 
-    wrapper_text = _render_wrapper(repo_root)
-    tmp_path = bin_dir / f".{COMMAND_NAME}.tmp.{os.getpid()}"
+    snapshot, manifest = _snapshot(bin_dir, repo_root)
+    wrapper_text = _render_wrapper(snapshot)
+    # Preserve the prior managed wrapper for an atomic rollback.
+    state = safe_directory(bin_dir.parent / 'share/rootedops-mac-ai')
+    if dest.exists():
+        atomic_private(state / 'previous-wrapper', dest.read_text())
+    fd, name = tempfile.mkstemp(prefix='.mac-ai-wrapper-', dir=bin_dir)
     try:
-        tmp_path.write_text(wrapper_text, encoding="utf-8")
-        os.chmod(tmp_path, 0o755)
-        os.replace(tmp_path, dest)
+        with os.fdopen(fd, 'w') as handle:
+            handle.write(wrapper_text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(name, 0o755)
+        os.replace(name, dest)
     finally:
-        if tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
+        Path(name).unlink(missing_ok=True)
     return dest
 
 
@@ -124,6 +203,15 @@ def verify_installation(bin_dir: Path, receipt_dir: Path) -> list[str]:
         raise InstallerError(f"Command at {dest} is not managed by RootedOps installer")
     if not os.access(dest, os.X_OK):
         raise InstallerError(f"Command at {dest} is not executable")
+    text = dest.read_text()
+    command = shlex.split(text.splitlines()[-1])
+    if len(command) != 4 or command[:2] != ['exec', 'python3'] or command[-1] != '$@':
+        raise InstallerError('Wrapper target cannot be verified; upgrade required')
+    target = Path(command[2]).parent.parent
+    manifest = _verify_snapshot(target)
+    if text != _render_wrapper(target):
+        raise InstallerError('Wrapper differs from managed template')
+    checks.append(f"revision:{manifest['revision']}")
     checks.append(f"wrapper-ok:{dest}")
 
     _check_safe_dir(receipt_dir, create=False)
@@ -154,7 +242,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
     parser.add_argument(
         "action",
-        choices=("install", "upgrade", "verify", "uninstall"),
+        choices=("install", "upgrade", "verify", "rollback", "uninstall"),
         help="installer action",
     )
     parser.add_argument(
@@ -189,10 +277,27 @@ def main(argv: Optional[list[str]] = None) -> int:
             checks = verify_installation(args.bin_dir, receipt_dir)
             for c in checks:
                 print(c)
+        elif args.action == "rollback":
+            dest = args.bin_dir / COMMAND_NAME
+            if not _is_managed_wrapper(dest):
+                raise InstallerError('Refusing unrelated wrapper')
+            previous = safe_directory(args.bin_dir.parent / 'share/rootedops-mac-ai', create=False) / 'previous-wrapper'
+            content = previous.read_text()
+            command = shlex.split(content.splitlines()[-1])
+            target = Path(command[2]).parent.parent
+            _verify_snapshot(target)
+            if content != _render_wrapper(target):
+                raise InstallerError('Previous wrapper is not an immutable installation')
+            fd, name = tempfile.mkstemp(prefix='.mac-ai-rollback-', dir=args.bin_dir)
+            with os.fdopen(fd, 'w') as handle:
+                handle.write(content)
+            os.chmod(name, 0o755)
+            os.replace(name, dest)
+            print('Rolled back managed wrapper; retained all versions and reports')
         elif args.action == "uninstall":
             removed = uninstall_command(args.bin_dir)
             print("Uninstalled" if removed else "Not installed")
-    except InstallerError as exc:
+    except (InstallerError, ContractError, OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     return 0

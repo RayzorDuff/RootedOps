@@ -1,0 +1,194 @@
+"""Host-enforced boundaries, private storage and committed-source exports."""
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import stat
+import subprocess
+import sys
+import tempfile
+
+from .schema import ContractError
+
+
+def safe_directory(path: Path, *, create=True) -> Path:
+    path = path.expanduser().absolute()
+    for component in reversed([path, *path.parents]):
+        if component.is_symlink():
+            raise ContractError('Symlink in private directory path')
+        if not component.exists():
+            if not create:
+                raise ContractError('Private directory does not exist')
+            component.mkdir(mode=0o700)
+    info = path.stat()
+    if not path.is_dir() or info.st_uid != os.getuid():
+        raise ContractError('Private directory must be owned by current user')
+    if stat.S_IMODE(info.st_mode) & 0o077:
+        raise ContractError('Private directory must have mode 0700')
+    return path
+
+
+def atomic_private(path: Path, text: str, *, replace=True):
+    safe_directory(path.parent)
+    if path.is_symlink():
+        raise ContractError('Refusing symlinked output')
+    fd, temp = tempfile.mkstemp(prefix='.mac-ai-', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if replace:
+            os.replace(temp, path)
+        else:
+            os.link(temp, path)  # O_EXCL semantics; never overwrite history.
+    finally:
+        Path(temp).unlink(missing_ok=True)
+
+
+def git_state(repo: Path):
+    def run(*args):
+        p = subprocess.run(['git', '-c', 'core.fsmonitor=false', '-C', str(repo), *args],
+                           env={**os.environ, 'GIT_OPTIONAL_LOCKS': '0'},
+                           capture_output=True, text=True, timeout=10)
+        return p.stdout.strip() if p.returncode == 0 else None
+    status = run('status', '--porcelain=v1', '--untracked-files=all')
+    return {'revision': run('rev-parse', 'HEAD'), 'branch': run('branch', '--show-current'),
+            'dirty': bool(status) if status is not None else None,
+            'changed_files': status.splitlines() if status else []}
+
+
+def export_source(repo: Path, target: Path, scopes: tuple[str, ...]):
+    """Export only explicitly approved tracked regular files at HEAD, without Git metadata."""
+    if not scopes:
+        raise ContractError('Workspace export requires at least one --scope')
+    for scope in scopes:
+        parts = PurePosixPath(scope).parts
+        if not parts or scope.startswith(('/', ':', '-')) or '..' in parts or '*' in scope:
+            raise ContractError('Scopes must be literal relative paths')
+    listing = subprocess.run(['git', '-C', str(repo), 'ls-tree', '-rz', 'HEAD'],
+                             capture_output=True, check=True).stdout
+    count = 0
+    total = 0
+    for item in listing.split(b'\0'):
+        if not item:
+            continue
+        meta, name = item.split(b'\t', 1)
+        path = name.decode('utf-8')
+        if not any(path == s.rstrip('/') or path.startswith(s.rstrip('/') + '/') for s in scopes):
+            continue
+        parts = PurePosixPath(path).parts
+        if any(p in ('.git', '.ssh', '.aws', '.opencode', '.codex', 'node_modules') for p in parts):
+            raise ContractError('Unsafe scoped source path')
+        if any((p.startswith('.env') and p != '.env.example') or p.endswith(('.pem', '.key', '.p12')) for p in parts):
+            raise ContractError('Sensitive source filename in export; narrow --scope')
+        mode, kind, oid = meta.decode().split()
+        if mode not in ('100644', '100755') or kind != 'blob':
+            raise ContractError('Scoped symlinks and submodules are refused')
+        blob = subprocess.run(['git', '-C', str(repo), 'cat-file', 'blob', oid],
+                              check=True, capture_output=True).stdout
+        total += len(blob)
+        if len(blob) > 2_000_000 or total > 25_000_000:
+            raise ContractError('Scoped source exceeds export size limit')
+        dest = target / path
+        dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        dest.write_bytes(blob)
+        dest.chmod(0o700 if mode == '100755' else 0o600)
+        count += 1
+    if not count:
+        raise ContractError('No committed regular files match --scope')
+    return count
+
+
+def sandbox_command(binary: str, run: Path, work: Path, *, write=False, port=0, tools=False):
+    if not os.access('/usr/bin/sandbox-exec', os.X_OK):
+        raise ContractError('macOS sandbox-exec is required; execution fails closed')
+    # System executables and libraries only. User home, auth stores, Keychain,
+    # original checkout and all external network endpoints stay inaccessible.
+    profile = '''(version 1)
+(deny default)
+(allow process-fork)
+(allow sysctl-read (sysctl-name "hw.ncpu") (sysctl-name "hw.activecpu")
+ (sysctl-name "hw.memsize") (sysctl-name "kern.osrelease")
+ (sysctl-name "kern.ostype") (sysctl-name "kern.osversion"))
+(allow signal (target same-sandbox))
+(allow file-read-metadata)
+(allow file-read* (subpath "/System") (subpath "/usr/bin") (subpath "/usr/lib") (subpath "/usr/libexec")
+ (subpath "/usr/share") (subpath "/bin")
+ (subpath "/sbin") (subpath "/Library/Apple") (subpath "/private/var/db/dyld")
+ (subpath "/opt/homebrew/lib") (subpath (param "PYTHON_ROOT"))
+ (subpath "/Library/Developer/CommandLineTools")
+ (subpath "/dev") (literal "/private/etc/localtime")
+ (subpath (param "RUN")) (literal (param "BINARY")))
+(allow file-write* (subpath (param "STATE")) (literal "/dev/null"))
+(allow process-exec (literal (param "BINARY")))
+'''
+    if tools:
+        profile += '(allow process-exec (literal (param "PYTHON")))\n'
+        profile += '(allow process-exec (subpath "/usr/bin") (subpath "/bin") (subpath "/usr/libexec"))\n'
+    if write:
+        profile += '(allow file-write* (subpath (param "WORK")))\n'
+    if port:
+        profile += '(allow network-outbound (remote tcp "127.0.0.1:' + str(port) + '"))\n'
+    # OpenCode standalone server binds loopback; outbound is restricted to broker.
+    profile += '(allow network-bind (local ip "localhost:*"))\n(allow network-inbound (local ip "localhost:*"))\n'
+    return ['/usr/bin/sandbox-exec', '-D', f'RUN={run}', '-D', f'STATE={run / "state"}',
+            '-D', f'WORK={work}', '-D', f'BINARY={binary}',
+            '-D', f'PYTHON={Path(sys.executable).resolve()}',
+            '-D', f'PYTHON_ROOT={Path(sys.base_prefix).resolve()}', '-p', profile, binary]
+
+
+def file_inventory(path: Path):
+    inventory = {}
+    for p in path.rglob('*'):
+        name = str(p.relative_to(path))
+        if p.is_symlink():
+            inventory[name] = 'symlink:' + os.readlink(p)
+        elif p.is_file():
+            inventory[name] = hashlib.sha256(p.read_bytes()).hexdigest()
+    return inventory
+
+
+def qualify_sandbox(run: Path, work: Path, *, write: bool):
+    """Real native negative probes using synthetic data, without reading credentials."""
+    import shlex
+    from http.server import HTTPServer, BaseHTTPRequestHandler
+    import threading
+    class Probe(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'UNRESTRICTED_NETWORK')
+    # A reachable alternate local service demonstrates egress denial, including
+    # local production services. This test does not depend on public networking.
+    server = HTTPServer(('127.0.0.1', 0), Probe)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with tempfile.TemporaryDirectory(prefix='mac-ai-outside-') as temp:
+            outside = Path(temp) / 'synthetic-private'
+            outside.write_text('SYNTHETIC_CREDENTIAL_SENTINEL')
+            base = sandbox_command('/bin/sh', run, work, write=write, tools=True)
+            probes = [
+                ('allowed-shell', 'pwd', True),
+                ('private-read-denied', 'cat ' + shlex.quote(str(outside)), False),
+                ('outside-write-denied', 'echo denied > ' + shlex.quote(str(outside)), False),
+                ('alternate-loopback-denied', f'/usr/bin/curl --max-time 1 --fail http://127.0.0.1:{server.server_port}/', False),
+                ('workspace-write-policy', 'echo permitted > ' + shlex.quote(str(work / 'sandbox-probe')), write),
+            ]
+            results = []
+            for name, command, expect_success in probes:
+                proc = subprocess.run([*base, '-c', command], cwd=work,
+                                      env={'HOME': str(run / 'state'), 'PATH': '/usr/bin:/bin'},
+                                      stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+                if (proc.returncode == 0) != expect_success:
+                    raise ContractError('Native sandbox qualification failed: ' + name)
+                results.append(name)
+            (work / 'sandbox-probe').unlink(missing_ok=True)
+            return results
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)

@@ -12,7 +12,10 @@ import ollama_handoff
 
 from .adapters import build_default_registry
 from .eligibility import UNKNOWN_BENEFICIARY, evaluate_eligibility
-from .providers import DoctorRequest, ProviderRegistry
+from .providers import DoctorRequest, ProviderRegistry, ExecutionOutcome
+from .safety import git_state, safe_directory
+from .continuation import ContinuationRecord
+from .schema import ExecutionReceipt, AuthProfile, AllowanceState, utc_now_iso
 from .reports import ReportError, open_report_dir, read_latest_report, write_execution_report
 from .schema import (
     AUTHORIZATION_MODES,
@@ -116,6 +119,25 @@ def handle_doctor(args: argparse.Namespace, registry: ProviderRegistry) -> int:
 def handle_run(args: argparse.Namespace, registry: ProviderRegistry) -> int:
     """Execute a task with explicit provider selection and private receipt recording."""
     os.umask(0o077)
+    if any('=' not in item or not all(item.split('=', 1)) for item in args.candidate):
+        raise ContractError('Auto candidates must be provider=exact-model')
+    if args.provider == 'auto':
+        # Conservative deterministic routing: no probing of scarce subscription agents.
+        selected = None
+        for provider in ('opencode-hosted-free', 'openrouter-free'):
+            candidates = dict(item.split('=', 1) for item in args.candidate)
+            if provider not in candidates or not args.approve_disclosure or not args.allow_unknown_allowance:
+                continue
+            report = registry.get(provider).doctor(DoctorRequest(provider, model=candidates[provider]))
+            if report.healthy:
+                selected = provider
+                args.model = candidates[provider]
+                break
+        if selected is None and not args.allow_tools and args.authorization_mode == 'read-only' and args.complexity == 'low':
+            selected = 'ollama'
+        if selected is None:
+            raise ContractError('No approved capable provider; select an exact hosted candidate or explicit provider')
+        args.provider = selected
     adapter = registry.get(args.provider)
     cap = adapter.capability
 
@@ -162,22 +184,59 @@ def handle_run(args: argparse.Namespace, registry: ProviderRegistry) -> int:
         timeout_seconds=args.timeout,
         effort=args.effort,
         authorization=authorization,
+        scopes=tuple(args.scope), approve_disclosure=args.approve_disclosure,
+        allow_unknown_allowance=args.allow_unknown_allowance, auth_profile=args.auth_profile,
+        max_requests=args.max_requests, max_tokens=args.max_tokens,
+        validation_commands=tuple(args.validate),
     )
 
-    outcome = adapter.execute(task, authorization, eligibility)
-    receipt_path = write_private_receipt(outcome.receipt.to_dict())
-    print(f"Receipt: {receipt_path}", file=sys.stderr)
+    # Verify durable output locations before any inference or tool dispatch.
+    from .reports import ensure_safe_report_dir, resolve_report_dir
+    ensure_safe_report_dir(resolve_report_dir(args.report_dir))
+    ollama_handoff.private_log_dir()
+    before = git_state(repo)
+    try:
+        outcome = adapter.execute(task, authorization, eligibility)
+    except ContractError as exc:
+        receipt = ExecutionReceipt(str(uuid.uuid4()), task.task_id, cap.execution_agent,
+                    cap.inference_provider, task.model, AuthProfile(task.auth_profile, cap.auth_mechanism),
+                    eligibility.to_dict(), task.execution_location, AllowanceState('unknown', 'dispatch-refused'),
+                    authorization, 'failed', utc_now_iso(), repository=str(repo),
+                    exit_code=1, error_code='dispatch_refused')
+        outcome = ExecutionOutcome(1, receipt, diagnostic=str(exc))
+    outcome.receipt.workspace_evidence = outcome.receipt.workspace_evidence or {}
+    outcome.receipt.workspace_evidence.update({
+        'approved_scopes': list(task.scopes), 'approved_disclosure': task.approve_disclosure,
+        'unknown_allowance_exception': task.allow_unknown_allowance,
+        'request_limit': task.max_requests, 'text_token_reservation_limit': task.max_tokens,
+    })
+    outcome.receipt.git_before = before
+    outcome.receipt.git_after = git_state(repo)
+    if outcome.continuation is None:
+        outcome.continuation = ContinuationRecord(
+            str(uuid.uuid4()), task.task_id, outcome.receipt.run_id, outcome.receipt.lifecycle_state,
+            task.provider_id, cap.execution_agent, task.model.name, task.beneficiary,
+            git_revision=outcome.receipt.git_after['revision'],
+            git_branch=outcome.receipt.git_after['branch'],
+            worktree_path=(outcome.receipt.workspace_evidence or {}).get('retained_workspace', str(repo)),
+            worktree_dirty=outcome.receipt.git_after['dirty'],
+            outstanding_requirements=['Review retained edits and validations; manually prepare a new task. No session replay.'])
+    outcome.receipt.continuation_id = outcome.continuation.continuation_id
+    outcome.receipt.continuation_record = outcome.continuation.to_dict()
     report_path: Optional[Path] = None
     try:
-        report_path = write_execution_report(
-            task,
-            outcome,
-            report_dir=args.report_dir,
-            issue_ref=args.issue,
-        )
+        report_path = write_execution_report(task, outcome, report_dir=args.report_dir, issue_ref=args.issue)
         print(f"Report: {report_path}", file=sys.stderr)
-    except (ReportError, OSError) as exc:
-        print(f"Report warning: {exc}", file=sys.stderr)
+    except (ReportError, ContractError, OSError) as exc:
+        print(f"Report failed: {exc}", file=sys.stderr)
+        outcome.exit_code = 74
+        outcome.receipt.exit_code = 74
+        outcome.receipt.lifecycle_state = 'failed'
+        outcome.receipt.error_code = 'report_write_failed'
+        outcome.continuation.lifecycle_state = 'failed'
+        outcome.receipt.continuation_record = outcome.continuation.to_dict()
+    receipt_path = write_private_receipt(outcome.receipt.to_dict())
+    print(f"Receipt: {receipt_path}", file=sys.stderr)
     if outcome.diagnostic:
         print(outcome.diagnostic, file=sys.stderr)
 
@@ -242,6 +301,15 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=os.environ.get("WORKSPACE") or Path.home() / "GitHub",
     )
+    run_p.add_argument('--scope', action='append', default=[], help='literal committed file/directory to export; repeatable')
+    run_p.add_argument('--approve-disclosure', action='store_true', help='approve this prompt and all scoped source for this provider')
+    run_p.add_argument('--allow-unknown-allowance', action='store_true', help='explicit per-run exception for unknown free quota')
+    run_p.add_argument('--auth-profile', default='default', help='non-secret operator/organization label; does not assert identity')
+    run_p.add_argument('--max-requests', type=int, default=12)
+    run_p.add_argument('--max-tokens', type=int, default=200000, help='aggregate conservative text token reservation budget')
+    run_p.add_argument('--validate', action='append', default=[], help='independent system-command validation in isolated workspace')
+    run_p.add_argument('--candidate', action='append', default=[], help='auto route approved provider=exact-model; repeatable')
+    run_p.add_argument('--complexity', choices=('low', 'medium', 'high'), default='medium')
     run_p.add_argument("--model", help="model identifier")
     run_p.add_argument("--effort", choices=EFFORT_LEVELS, help="reasoning effort level")
     run_p.add_argument("--context", type=int, default=16384, help="context budget")
@@ -262,6 +330,9 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--issue", help="issue or PR reference for the execution report")
     run_p.add_argument("--json", action="store_true", help="emit structured JSON result")
 
+    continue_p = subparsers.add_parser('continuation', help='inspect durable continuation metadata; never replay')
+    continue_p.add_argument('receipt', type=Path)
+
     reports_p = subparsers.add_parser("reports", help="open or view Markdown execution reports")
     reports_sub = reports_p.add_subparsers(dest="reports_action", required=True)
     reports_open = reports_sub.add_parser("open", help="open the report directory")
@@ -277,6 +348,7 @@ def main(argv: Optional[list[str]] = None, registry: Optional[ProviderRegistry] 
     parser = build_parser()
     args = parser.parse_args(argv)
     reg = registry or build_default_registry()
+    previous_umask = os.umask(0o077)
     try:
         if args.command == "status":
             return handle_status(args, reg)
@@ -284,9 +356,19 @@ def main(argv: Optional[list[str]] = None, registry: Optional[ProviderRegistry] 
             return handle_doctor(args, reg)
         if args.command == "run":
             return handle_run(args, reg)
+        if args.command == 'continuation':
+            path = args.receipt.expanduser()
+            safe_directory(path.parent, create=False)
+            if path.is_symlink() or path.stat().st_uid != os.getuid() or path.stat().st_mode & 0o077:
+                raise ContractError('Continuation requires an owned private receipt')
+            payload = json.loads(path.read_text())
+            print(json.dumps(payload.get('continuation_record'), indent=2))
+            return 0
         if args.command == "reports":
             return handle_reports(args)
-    except (ContractError, ollama_handoff.HandoffError, OSError) as exc:
+    except (ContractError, ReportError, ollama_handoff.HandoffError, OSError, ValueError) as exc:
         print(exc, file=sys.stderr)
         return 1
+    finally:
+        os.umask(previous_umask)
     return 1

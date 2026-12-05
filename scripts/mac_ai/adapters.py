@@ -10,6 +10,8 @@ import uuid
 import ollama_handoff
 
 from .antigravity import AntigravityAdapter
+from .hosted import HostedOpenCodeAdapter
+from .codex import NativeCodexAdapter
 from .continuation import ContinuationRecord, ValidationOutcome, collect_git_worktree_identity
 from .eligibility import EligibilityDecision
 from .lifecycle import TaskLifecycleState
@@ -236,6 +238,10 @@ def build_default_registry() -> ProviderRegistry:
             registry.register(OllamaOpenCodeAdapter(cap))
         elif cap.provider_id == "google-antigravity":
             registry.register(AntigravityAdapter(cap))
+        elif cap.provider_id == "openai-chatgpt":
+            registry.register(NativeCodexAdapter(cap))
+        elif cap.provider_id in ("opencode-hosted-free", "openrouter-free"):
+            registry.register(HostedOpenCodeAdapter(cap))
         else:
             registry.register(PlannedProviderAdapter(cap))
     return registry
