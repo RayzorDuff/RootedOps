@@ -21,3 +21,36 @@ Qualification invokes the minimal isolated Bubblewrap probe separately under `ai
 After a host rebuild or disaster recovery, run the same reconciliation before qualifying or restoring native AI execution. Do not disable AppArmor's global unprivileged user-namespace restriction or reboot to make the probe pass. Preserve and resolve profile conflicts explicitly.
 
 The operator's verified production evidence is in [issue #191](https://github.com/RayzorDuff/RootedOps/issues/191#issuecomment-7445834406).
+
+## Native Codex acceptance
+
+Run these from the reviewed development checkout after the operator has selected the intended profile. They use the explicit configured remote identity and do not touch a production checkout. The second command creates a disposable workspace, asks Codex for one text response and one small file edit, then validates the edit in the independent networkless Bubblewrap workspace.
+
+```sh
+python3 scripts/mac_ai_handoff.py doctor \
+  --provider openai-chatgpt \
+  --beneficiary rooted-psyche \
+  --auth-profile rooted \
+  --json
+
+ACCEPTANCE_ROOT="$(mktemp -d)"
+mkdir -m 700 "$ACCEPTANCE_ROOT/RootedOps"
+printf 'Write the exact marker into created.txt.\n' > "$ACCEPTANCE_ROOT/RootedOps/probe.txt"
+chmod 600 "$ACCEPTANCE_ROOT/RootedOps/probe.txt"
+python3 scripts/mac_ai_handoff.py run RootedOps \
+  --workspace "$ACCEPTANCE_ROOT" \
+  --provider openai-chatgpt \
+  --beneficiary rooted-psyche \
+  --auth-profile rooted \
+  --scope probe.txt \
+  --approve-disclosure \
+  --allow-unknown-allowance \
+  --authorization-mode workspace-write \
+  --allow-tools \
+  --validate "python3 -c \"from pathlib import Path; assert Path('created.txt').read_text() == 'remote-codex-ok'\"" \
+  --timeout 180 \
+  --prompt 'Read probe.txt, return the marker as text, and create created.txt containing exactly remote-codex-ok. Make no other changes.' \
+  --json
+```
+
+Review the receipt for `lifecycle_state: completed`, `exit_code: 0`, one changed file (`created.txt`), a successful independent validation, and recovered remote log paths. A validation, timeout, cancellation or retrieval failure must remain failed and retain the remote run for review. This native execution acceptance is separate from the Linux prerequisite receipt and requires the operator's explicit allowance authorization; no fallback provider is used.
