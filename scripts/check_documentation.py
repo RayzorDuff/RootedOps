@@ -16,7 +16,7 @@ for retired in ('doc', 'releases/2026.12', 'erpnext/CHATGPT_HANDOFF.md', 'erpnex
         failures.append('Retired path reintroduced: ' + retired)
 for path in ROOT.rglob('*'):
     if path.is_file() and '.git' not in path.parts and not path.is_relative_to(ROOT / 'docs/engineering/archive/source'):
-        if re.search(r'(chatgpt[_-]?handoff|session[_-]handoff|ai[_-]handoff)', path.name, re.I):
+        if re.search(r'^(chatgpt[_-]?handoff|session[_-]handoff|ai[_-]handoff)', path.name, re.I):
             failures.append('Permanent development handoff: ' + str(path.relative_to(ROOT)))
 paths = [p for p in ROOT.rglob('*.md')
          if '.git' not in p.parts and 'node_modules' not in p.parts

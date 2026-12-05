@@ -4,6 +4,16 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Route local Ollama inference through a parent-held loopback gateway that verifies the exact local model and cloud-disabled state before dispatch.
+
+- Add a read-only GitHub PR and CI monitor that gates on an explicit required-check policy and exact head revision.
+
+- Harden Mac AI installation, scoped hosted execution, zero-price gateway budgets, private reports and continuation; add native security probes and Linux/macOS regression CI. Block subscription dispatch until identity/credential boundaries are qualified.
+
+- Add a macOS OpenCode handoff for stdin-driven local Ollama inference, with fail-closed provider checks and private execution receipts.
+- Add the provider-neutral `mac-ai-handoff` foundation (`scripts/mac_ai/`, `scripts/mac_ai_handoff.sh`) with versioned task, receipt, lifecycle, eligibility, and continuation contracts, explicit provider selection, read-only `status`/`doctor` interfaces, and Ollama adapter integration.
+- Add the native Google Antigravity CLI (`agy` 1.5.24) execution adapter (`scripts/mac_ai/antigravity.py`) with `--sandbox`, `--effort`, `--model`, `stream-json` event/tool/usage parsing, `agy usage` quota and reset timestamp discovery, Rooted Psyche beneficiary enforcement, and continuation metadata; remove discontinued Jules from active provider selection and documentation.
+
 ## [1.7.0] - 2026-12-03
 
 - Replace mixed product/setup/history documentation with the approved product introduction, evaluation tutorial, administrator-led installation, current operations and maintained technical/developer references.
