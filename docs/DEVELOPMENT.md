@@ -71,6 +71,45 @@ SignatureGate nonprofit work and shared RootedOps/OrgWorks work materially
 benefiting Rooted Psyche. An auth-profile label does not establish account identity.
 No individual entitlement pooling or account rotation is supported.
 
+### Provider and local model qualification
+
+The operator-qualified baseline is commit `f0ee1bdbb1d0383995763123d072d0ed5e4c244b`.
+OpenRouter Flint V1.1 Free passed native live text, shell and scoped edit with
+independent tests; a later larger engineering task failed. Do not equate
+synthetic acceptance with sustained development quality. OpenCode hosted
+`deepseek-v4.1-flash-free` remains catalog-qualified but transport-unqualified.
+Gemini Developer API direct and native OpenCode inference worked on the
+operator-confirmed free-tier project; the controlled Gemini adapter remains
+pending source review, rate pacing and multi-turn tool qualification.
+
+Use actual model capability and measured task outcomes to select a local model.
+On the 16 GB operator Mac, compare the existing Qwen 3.5 9B and Qwen 2.5 Coder
+7B with Gemma 4 12B and MiMo V2.6 9B in separate, explicitly approved runs.
+Start with a 16K context, one loaded model at a time; measure peak memory
+pressure, elapsed time, scope compliance, tool success, independent tests and
+reviewed correctness on the same fixed source/task. A model download or
+successful chat does not establish coding-agent readiness. Preserve the
+local-only text adapter boundary until native tool isolation is qualified.
+
+Hosted free options are conditional, not unlimited. As of 2026-12-05 the
+operator catalog showed no qualifying OpenRouter DeepSeek entry, but OpenCode
+still listed its free DeepSeek model. NVIDIA's V4 Flash, V4.1 Flash and
+V4 Flash 0731 hosted playgrounds reported deprecated endpoints despite older
+free-endpoint catalog labels. Do not register an executable NVIDIA DeepSeek
+adapter or provision a credential for a retired endpoint. Recheck current
+availability before qualification. Groq is a separate candidate; verify the
+actual account free tier and exact active model before adding an adapter.
+No paid fallback or billing activation is implied.
+
+Antigravity OAuth login, Workspace Gemini app benefits and Gemini Developer
+API project keys are separate entitlements. Google Workspace does not add
+Antigravity starter quota. Gemini Developer API rate limits are per project,
+not per key. Use explicit authentication profiles scoped to the genuine
+beneficiary organization; do not pool or rotate identities to evade limits.
+Keep credentials in the operator secret manager and outside source and agent
+prompts. Rate-aware execution must include auxiliary inference and repeated
+context, preserve deadlines and report partial results.
+
 ### Discover models and provide authentication
 
 ```bash
