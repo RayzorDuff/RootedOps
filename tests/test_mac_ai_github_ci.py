@@ -18,14 +18,15 @@ SHA = "a" * 40
 OTHER = "b" * 40
 REPO = "example/repo"
 APP = 15368
-CI = github_ci.CheckIdentity("check-run", "regression", APP, "Mac AI operator")
+CI = github_ci.CheckIdentity("check-run", "regression", APP, 440162329)
 STATUS = github_ci.CheckIdentity("commit-status", context="security/scan")
 
 
-def check(name="regression", conclusion="success", *, app=APP, workflow="Mac AI operator",
-          ident=1, status="completed", created="2026-12-05T00:00:00Z",
+def check(name="regression", conclusion="success", *, app=APP, workflow_id=440162329,
+          suite=100, ident=1, status="completed", created="2026-12-05T00:00:00Z",
           started="2026-12-05T00:00:01Z", head=SHA):
-    return {"id": ident, "name": name, "app_id": app, "workflow": workflow,
+    return {"id": ident, "name": name, "app_id": app, "workflow_id": workflow_id,
+            "check_suite_id": suite,
             "status": status, "conclusion": conclusion, "created_at": created,
             "started_at": started, "completed_at": created,
             "head_sha": head,
@@ -34,11 +35,12 @@ def check(name="regression", conclusion="success", *, app=APP, workflow="Mac AI 
 
 class FakeGH:
     def __init__(self, *, heads=None, checks=None, statuses=None, reviews=None,
-                 base_repo=REPO, pr_number=7, state="OPEN"):
+                 workflows=None, base_repo=REPO, pr_number=7, state="OPEN"):
         self.heads = list(heads or [SHA])
         self.checks = checks or []
         self.statuses = statuses or []
         self.reviews = reviews or []
+        self.workflows = workflows
         self.base_repo = base_repo
         self.pr_number = pr_number
         self.state = state
@@ -58,6 +60,13 @@ class FakeGH:
                       "baseRepository": {"nameWithOwner": self.base_repo}}
         elif any("check-runs" in arg for arg in args):
             output = self.checks
+        elif any("actions/runs" in arg for arg in args):
+            output = self.workflows if self.workflows is not None else [
+                {"check_suite_id":item.get("check_suite_id"), "workflow_id":item.get("workflow_id"),
+                 "path":f".github/workflows/{item.get('workflow_id')}.yml", "head_sha":SHA,
+                 "event":"pull_request"}
+                for item in self.checks
+            ]
         elif any(arg.split("?", 1)[0].endswith("/status") for arg in args):
             output = self.statuses
         elif any("/reviews" in arg for arg in args):
@@ -78,15 +87,29 @@ class GitHubCIMonitorTests(unittest.TestCase):
             return github_ci.monitor_pr(REPO, 7, SHA, required,
                                         receipt_path=self.receipt, runner=fake, **kwargs)
 
-    def test_identity_includes_app_workflow_and_name(self):
+    def test_identity_includes_app_workflow_id_and_name_from_real_api_join(self):
         fake = FakeGH(checks=[
             check(ident=1, conclusion="success"),
-            check(app=42, workflow="Other workflow", ident=2, conclusion="failure"),
+            check(app=42, workflow_id=440162330, suite=101, ident=2, conclusion="failure"),
+            check(app=APP, workflow_id=440162330, suite=102, ident=3, conclusion="failure"),
         ])
         result = self.monitor(fake)
         self.assertEqual(result["status"], "passed")
         self.assertEqual(result["checks"][CI.key]["state"], "success")
         self.assertEqual(len(result["checks"]), 1)
+
+    def test_missing_or_conflicting_workflow_provenance_cannot_pass(self):
+        record = check()
+        record["check_suite_id"] = 999
+        with patch.object(github_ci.shutil, "which", return_value="/usr/bin/gh"):
+            observed = github_ci._checks(REPO, SHA, runner=FakeGH(checks=[record], workflows=[]))
+        self.assertEqual(github_ci.evaluate_checks([CI], observed)["checks"][CI.key]["state"], "missing")
+
+        duplicate_suite = [check(workflow_id=440162329, suite=100),
+                           check(workflow_id=440162330, suite=100, ident=2)]
+        with patch.object(github_ci.shutil, "which", return_value="/usr/bin/gh"):
+            observed = github_ci._checks(REPO, SHA, runner=FakeGH(checks=duplicate_suite))
+        self.assertEqual(github_ci.evaluate_checks([CI], observed)["checks"][CI.key]["state"], "missing")
 
     def test_queued_rerun_without_started_at_supersedes_old_success(self):
         with patch.object(github_ci.shutil, "which", return_value="/usr/bin/gh"):
@@ -169,7 +192,7 @@ class GitHubCIMonitorTests(unittest.TestCase):
         self.assertEqual(done["resume_count"], 1)
         self.assertGreater(len(done["observations"]), before)
         self.assertEqual(done["observations"][:before], pending["observations"])
-        other_identity = github_ci.CheckIdentity("check-run", "other", APP, "Mac AI operator")
+        other_identity = github_ci.CheckIdentity("check-run", "other", APP, 440162329)
         with self.assertRaises(github_ci.MonitorError):
             self.monitor(FakeGH(checks=[check()]), required=(other_identity,))
 

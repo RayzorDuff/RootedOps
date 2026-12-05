@@ -22,7 +22,7 @@ MAX_TIMEOUT = 3600.0
 MAX_INTERVAL = 300.0
 MAX_POLLS = 400
 GH_OUTPUT_LIMIT = 1_000_000
-RECEIPT_SCHEMA = 2
+RECEIPT_SCHEMA = 3
 
 
 class MonitorError(Exception):
@@ -31,12 +31,12 @@ class MonitorError(Exception):
 
 @dataclass(frozen=True)
 class CheckIdentity:
-    """Approved, stable identity. Check-run IDs are deliberately not identities."""
+    """Approved stable identity mapped to GitHub's actual check/workflow APIs."""
 
     kind: str
     name: str = ""
     app_id: Optional[int] = None
-    workflow: Optional[str] = None
+    workflow_id: Optional[int] = None
     context: Optional[str] = None
 
     @classmethod
@@ -53,13 +53,15 @@ class CheckIdentity:
             kind = raw.get("kind")
             if kind == "check-run":
                 app_id = raw.get("app_id")
-                workflow = raw.get("workflow")
+                workflow_id = raw.get("workflow_id")
                 name = raw.get("name")
                 if isinstance(app_id, bool) or not isinstance(app_id, int) or app_id < 1:
                     raise MonitorError("Check-run identity requires the exact positive app_id")
-                if not isinstance(workflow, str) or not workflow.strip() or not isinstance(name, str) or not name.strip():
-                    raise MonitorError("Check-run identity requires exact workflow and name values")
-                identity = cls(kind, name.strip(), app_id, workflow.strip(), None)
+                if isinstance(workflow_id, bool) or not isinstance(workflow_id, int) or workflow_id < 1:
+                    raise MonitorError("Check-run identity requires the exact positive Actions workflow_id")
+                if not isinstance(name, str) or not name.strip():
+                    raise MonitorError("Check-run identity requires an exact name value")
+                identity = cls(kind, name.strip(), app_id, workflow_id, None)
             elif kind == "commit-status":
                 context = raw.get("context")
                 if not isinstance(context, str) or not context.strip():
@@ -68,11 +70,11 @@ class CheckIdentity:
             else:
                 raise MonitorError("Required check identity kind must be check-run or commit-status")
         if identity.kind == "check-run":
-            if (identity.app_id is None or identity.app_id < 1 or not identity.workflow
+            if (identity.app_id is None or identity.app_id < 1 or identity.workflow_id is None or identity.workflow_id < 1
                     or not identity.name or identity.context is not None):
                 raise MonitorError("Invalid check-run identity")
         elif identity.kind == "commit-status":
-            if not identity.context or identity.name or identity.app_id is not None or identity.workflow is not None:
+            if not identity.context or identity.name or identity.app_id is not None or identity.workflow_id is not None:
                 raise MonitorError("Invalid commit-status identity")
         else:
             raise MonitorError("Unsupported required check identity kind")
@@ -80,7 +82,7 @@ class CheckIdentity:
 
     def to_dict(self) -> dict:
         if self.kind == "check-run":
-            return {"kind": self.kind, "app_id": self.app_id, "workflow": self.workflow, "name": self.name}
+            return {"kind": self.kind, "app_id": self.app_id, "workflow_id": self.workflow_id, "name": self.name}
         return {"kind": self.kind, "context": self.context}
 
     @property
@@ -156,19 +158,45 @@ def _check_state(status: str, conclusion: Optional[str]) -> str:
 
 def _checks(repo: str, sha: str, *, runner: Callable = subprocess.run,
             deadline: Optional[float] = None, clock: Callable = time.monotonic) -> list[CheckState]:
-    check_query = "[.[] | .check_runs[] | {id,name,status,conclusion,created_at,started_at,completed_at,details_url,head_sha,app_id:.app.id,workflow:.check_suite.workflow_name}]"
+    # CheckRun.check_suite omits workflow_name in GitHub's REST schema. Join
+    # check_suite_id to Actions workflow runs to obtain the real workflow_id.
+    check_query = "[.[] | .check_runs[] | {id,name,status,conclusion,created_at,started_at,completed_at,details_url,head_sha,app_id:.app.id,check_suite_id:.check_suite.id}]"
     records = _json_output(["api", "--paginate", "--slurp",
         f"repos/{repo}/commits/{sha}/check-runs?per_page=100", "--jq", check_query],
         runner=runner, deadline=deadline, clock=clock)
     if not isinstance(records, list):
         raise MonitorError("GitHub returned invalid check-run data")
+    workflow_query = "[.[] | .workflow_runs[] | {check_suite_id,workflow_id,path,head_sha,event}]"
+    workflows = _json_output(["api", "--paginate", "--slurp",
+        f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100", "--jq", workflow_query],
+        runner=runner, deadline=deadline, clock=clock)
+    if not isinstance(workflows, list):
+        raise MonitorError("GitHub returned invalid Actions workflow-run data")
+    workflow_ids: dict[int, set[int]] = {}
+    for run in workflows:
+        if not isinstance(run, dict) or run.get("head_sha") != sha:
+            continue
+        try:
+            suite_id, workflow_id = int(run.get("check_suite_id")), int(run.get("workflow_id"))
+        except (TypeError, ValueError):
+            continue
+        if suite_id > 0 and workflow_id > 0:
+            workflow_ids.setdefault(suite_id, set()).add(workflow_id)
     by_identity: dict[str, list[dict]] = {}
     for item in records:
         if not isinstance(item, dict):
             continue
         try:
+            linked_workflows = workflow_ids.get(int(item.get("check_suite_id")), set())
+        except (TypeError, ValueError):
+            linked_workflows = set()
+        # Missing or conflicting workflow provenance cannot satisfy any
+        # approved check identity; omit it so the required identity stays missing.
+        if len(linked_workflows) != 1:
+            continue
+        try:
             identity = CheckIdentity.parse({"kind":"check-run", "app_id":item.get("app_id"),
-                "workflow":item.get("workflow"), "name":item.get("name")})
+                "workflow_id":next(iter(linked_workflows)), "name":item.get("name")})
         except MonitorError:
             continue
         by_identity.setdefault(identity.key, []).append(item)
@@ -516,7 +544,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--pr",required=True,type=int)
     parser.add_argument("--head",required=True,help="exact expected 40-character head commit SHA")
     parser.add_argument("--required-check",action="append",required=True,metavar="JSON",
-        help='approved identity JSON, e.g. \'{"kind":"check-run","app_id":15368,"workflow":"Mac AI operator","name":"native-client"}\'')
+        help='approved identity JSON, e.g. \'{"kind":"check-run","app_id":15368,"workflow_id":441555778,"name":"native-client"}\'')
     parser.add_argument("--allow-neutral",action="append",default=[],metavar="IDENTITY-JSON",
         help="canonical identity key whose neutral conclusion is explicitly accepted")
     parser.add_argument("--timeout",type=float,default=900)
