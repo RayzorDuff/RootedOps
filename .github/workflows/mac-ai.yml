@@ -25,3 +25,21 @@ jobs:
       - run: python3 -m unittest discover -s tests -p 'test_mac_ai_*.py' -v
       - run: python3 -m unittest discover -s tests -p 'test_ollama_tooling.py' -v
       - run: git diff --check
+  native-client:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Install checksum-pinned official client
+        run: |
+          curl --fail --location --output "$RUNNER_TEMP/opencode.zip" https://github.com/anomalyco/opencode/releases/download/v2.4.4/opencode-darwin-arm64.zip
+          echo "c625fe4af6a9351b80f11eecb3932a58484bd3c83dd71dfe4428fbe327317b7b  $RUNNER_TEMP/opencode.zip" | shasum -a 256 --check
+          mkdir "$RUNNER_TEMP/mac-ai-client"
+          unzip -q "$RUNNER_TEMP/opencode.zip" -d "$RUNNER_TEMP/mac-ai-client"
+          echo "$RUNNER_TEMP/mac-ai-client" >> "$GITHUB_PATH"
+      - run: python3 tests/mac_ai/native_client.py
