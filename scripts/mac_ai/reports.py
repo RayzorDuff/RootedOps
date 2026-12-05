@@ -138,6 +138,7 @@ def render_execution_report(
         "",
         "## Blockers & Remaining Work",
         f"- Error code: {r.get('error_code') or 'none'}",
+        f"- Wrapper diagnostic: {json_safe(outcome.diagnostic) if outcome.diagnostic else 'none'}",
         "",
         "## Continuation Reference",
         f"- Continuation ID: {c.get('continuation_id') or 'none'}",

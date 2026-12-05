@@ -340,6 +340,8 @@ class HostedOpenCodeAdapter(ProviderAdapter):
                 if result.returncode or gateway.failure:
                     raise ContractError(gateway.failure or 'OpenCode child failed')
                 outcome.messages, receipt.backend_session_id, receipt.tool_status = parse_events(result.stdout, authorization.allow_tools)
+                atomic_private(run / 'findings.txt', '\n'.join(outcome.messages))
+                receipt.workspace_evidence['findings_path'] = str(run / 'findings.txt')
             validations = []
             for command in task.validation_commands:
                 argv = shlex.split(command)
@@ -359,14 +361,19 @@ class HostedOpenCodeAdapter(ProviderAdapter):
             receipt.workspace_evidence['changed_files'] = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
             receipt.workspace_evidence['inference_requests'] = gateway.requests
             receipt.workspace_evidence['reserved_text_token_bound'] = gateway.reserved
-            # Raw model output remains private and never goes into shareable report.
-            atomic_private(run / 'findings.txt', '\n'.join(outcome.messages))
             outcome.exit_code, receipt.lifecycle_state = 0, 'completed'
         except (ContractError, OSError, subprocess.SubprocessError, KeyboardInterrupt) as exc:
             timeout = isinstance(exc, subprocess.TimeoutExpired)
             outcome.exit_code = 124 if timeout else 130 if isinstance(exc, KeyboardInterrupt) else 1
             receipt.lifecycle_state = 'interrupted' if outcome.exit_code in (124, 130) else 'failed'
-            receipt.error_code = 'timeout' if timeout else 'hosted_execution_refused'
+            detail = str(exc) if isinstance(exc, ContractError) else ''
+            receipt.error_code = ('timeout' if timeout else
+                                  'provider_rate_limited' if 'HTTP 429' in detail else
+                                  'provider_authentication_required' if any(f'HTTP {code}' in detail for code in (401, 403)) else
+                                  'budget_exhausted' if 'budget exhausted' in detail else
+                                  'sandbox_unavailable' if 'sandbox' in detail else
+                                  'model_not_approved' if 'model' in detail.lower() else
+                                  'hosted_execution_refused')
             outcome.diagnostic = str(exc) if isinstance(exc, ContractError) else 'Hosted execution interrupted or failed'
         evidence = receipt.workspace_evidence or {}
         if evidence.get('retained_workspace'):
