@@ -414,7 +414,7 @@ def build_remote_supervisor(provider: str, remote_rel: str, args: list[str], tim
             try: os.killpg(child.pid,signal.SIGKILL)
             except ProcessLookupError: pass
             child.wait(); code=124 if timed_out else (125 if overflow[0] else 130)
-        else: code=125 if overflow[0] else child.returncode
+        else: code=125 if overflow[0] else (130 if cancelled[0] else child.returncode)
         for t in ts:t.join()
         report={'exit_code':code,'timed_out':timed_out,'cancelled':cancelled[0],
                 'output_limit_exceeded':overflow[0],'stdout_limit_bytes':2000000,
