@@ -40,9 +40,9 @@ def main():
             env=ollama_handoff.isolated_env(str(state),'synthetic-free',16384)
             env.update(OPENCODE_CONFIG_CONTENT=json.dumps(config),OPENCODE_CONFIG_DIR=str(state/'config'),OPENCODE_PRINT_LOGS='1')
             base=sandbox_command(binary,run,work,write=True,port=server.server_port,tools=True)
-            for label, extra in [('baseline',''), ('host-info','(allow mach-host*)'),
-                                 ('shared-memory','(allow ipc-posix-shm)'),
-                                 ('map-code','(allow file-map-executable (subpath (param "RUN")))')]:
+            for label, extra in [('baseline',''),
+                                 ('timezone','(allow file-read* (subpath "/private/var/db/timezone"))'),
+                                 ('passwd','(allow file-read* (literal "/private/etc/passwd"))')]:
                 cmd=list(base)
                 index=cmd.index('-p')+1
                 cmd[index]=cmd[index]+'\n'+extra
