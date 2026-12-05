@@ -263,6 +263,16 @@ class CliIntegrationTests(unittest.TestCase):
                 return_value=None,
             )
         )
+        class FakeLocalGateway:
+            def __init__(self, *args, **kwargs):
+                self.base_url = "http://127.0.0.1:4097/v1"
+                self.port = 4097
+                self.token = "t" * 48
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+        self.enterContext(patch.object(ollama_local, "LocalInferenceGateway", FakeLocalGateway))
         self.enterContext(
             patch.object(
                 ollama_local,
@@ -444,3 +454,4 @@ class EntryPointTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
