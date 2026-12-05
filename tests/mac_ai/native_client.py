@@ -45,7 +45,7 @@ def main():
                                  ('map-code','(allow file-map-executable (subpath (param "RUN")))')]:
                 cmd=list(base)
                 index=cmd.index('-p')+1
-                cmd[index]=cmd[index].replace('(deny default)','(deny default (with report))')+'\n'+extra
+                cmd[index]=cmd[index]+'\n'+extra
                 try:
                     p=subprocess.run([*cmd,'serve','--stdio','--hostname','127.0.0.1','--port','0'],
                            cwd=work,env=env,input=b'',capture_output=True,timeout=15)
