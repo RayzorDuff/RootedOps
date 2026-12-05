@@ -1,0 +1,462 @@
+"""Consolidated local Ollama execution via the private OpenCode server/client engine."""
+
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import tempfile
+import time
+from typing import Any, Optional
+import uuid
+
+import ollama_handoff
+
+from .continuation import ContinuationRecord, ValidationOutcome, collect_git_worktree_identity
+from .eligibility import EligibilityDecision
+from .hosted import parse_events
+from .lifecycle import TaskLifecycleState
+from .providers import DoctorReport, DoctorRequest, ExecutionOutcome, ProviderAdapter, ProviderCapability
+from .runtime import RuntimeFailure, category, private_diagnostics, private_server
+from .safety import (
+    atomic_private,
+    export_source,
+    file_inventory,
+    python_executables,
+    qualify_sandbox,
+    safe_directory,
+    sandbox_command,
+)
+from .schema import (
+    AllowanceState,
+    AuthProfile,
+    ContractError,
+    ExecutionReceipt,
+    ModelSpec,
+    OperationalAuthorization,
+    TaskSpec,
+    utc_now_iso,
+)
+
+OLLAMA_HOST_PORT = 11434
+OLLAMA_BASE_URL = f"http://127.0.0.1:{OLLAMA_HOST_PORT}/v1"
+OLLAMA_PROVIDER_IDENTITY = "rootedops-ollama"
+SUPPORTED_OLLAMA_MODELS = (
+    "qwen3.5-opencode:16k",
+    "mimo-opencode:16k",
+    "gemma4-opencode:16k",
+    "qwen2.5-coder:7b",
+)
+
+
+def ollama_opencode_config(
+    model: str,
+    context: int,
+    *,
+    tools: bool,
+    write: bool,
+) -> tuple[str, dict[str, Any]]:
+    """Build an isolated OpenCode 2.4.4 configuration locked to local Ollama."""
+    permissions = [{"action": "*", "resource": "*", "effect": "deny"}]
+    if tools:
+        permissions.extend(
+            {"action": action, "resource": "*", "effect": "allow"}
+            for action in ("read", "glob", "grep", "shell")
+        )
+    if write:
+        permissions.append({"action": "edit", "resource": "*", "effect": "allow"})
+    config = {
+        "$schema": "https://opencode.ai/config.json",
+        "model": f"{OLLAMA_PROVIDER_IDENTITY}/{model}",
+        "small_model": f"{OLLAMA_PROVIDER_IDENTITY}/{model}",
+        "update": "disable",
+        "snapshots": False,
+        "formatter": False,
+        "permissions": permissions,
+        "policies": [
+            {"action": "provider.use", "resource": "*", "effect": "deny"},
+            {"action": "provider.use", "resource": OLLAMA_PROVIDER_IDENTITY, "effect": "allow"},
+            *[
+                {"action": action, "resource": "*", "effect": "deny"}
+                for action in ("mcp.use", "plugin.use", "skill.use", "websearch.use")
+            ],
+        ],
+        "providers": {
+            OLLAMA_PROVIDER_IDENTITY: {
+                "package": "@opencode/ai/providers/openai/chat",
+                "settings": {
+                    "baseURL": OLLAMA_BASE_URL,
+                    "apiKey": "ollama-local",
+                    "encoding": "none",
+                    "timeout": 60000,
+                },
+                "models": {
+                    model: {
+                        "name": model,
+                        "capabilities": {
+                            "tools": True,
+                            "input": ["text"],
+                            "output": ["text"],
+                        },
+                        "limit": {
+                            "context": context,
+                            "output": min(4096, max(256, context // 4)),
+                        },
+                    }
+                },
+            }
+        },
+    }
+    return OLLAMA_PROVIDER_IDENTITY, config
+
+
+def _ollama_env(state: Path, model: str, context: int, *, tools: bool, write: bool) -> tuple[str, dict[str, str]]:
+    identity, config = ollama_opencode_config(model, context, tools=tools, write=write)
+    env = {
+        k: v
+        for k, v in ollama_handoff.isolated_env(str(state), model, context).items()
+        if k != "OPENCODE_CONFIG_CONTENT"
+    }
+    env["OPENCODE_CONFIG_CONTENT"] = ollama_handoff.json.dumps(config)
+    env["OPENCODE_CONFIG_DIR"] = str(state / "config")
+    return identity, env
+
+
+class OllamaOpenCodeAdapter(ProviderAdapter):
+    """Adapter running local Ollama through the native-qualified OpenCode server/client engine."""
+
+    def __init__(self, cap: ProviderCapability) -> None:
+        self._capability = cap
+
+    @property
+    def capability(self) -> ProviderCapability:
+        return self._capability
+
+    def doctor(self, request: DoctorRequest) -> DoctorReport:
+        model = request.model or self._capability.default_model or ollama_handoff.DEFAULT_MODEL
+        checks: list[str] = []
+        available = [{"name": m, "local": True} for m in SUPPORTED_OLLAMA_MODELS]
+        try:
+            binary = ollama_handoff.shutil.which("opencode")
+            if binary is None:
+                raise ollama_handoff.HandoffError("OpenCode 2.4.4 is required on PATH")
+            binary = str(Path(binary).resolve())
+            checks.append("opencode-binary-found")
+
+            ollama_handoff.verify_model(model)
+            checks.append("ollama-cloud-disabled-and-local-model-verified")
+
+            with tempfile.TemporaryDirectory(prefix="rootedops-doctor-") as temp:
+                run = Path(temp).resolve()
+                work = run / "workspace"
+                state = run / "state"
+                work.mkdir(mode=0o700)
+                state.mkdir(mode=0o700)
+                _, env = _ollama_env(state, model, request.context_budget, tools=False, write=False)
+                base = sandbox_command(binary, run, work, write=False, port=OLLAMA_HOST_PORT, tools=False)
+                probe = ollama_handoff.execute([*base, "--version"], cwd=state, env=env, prompt=b"", timeout=15)
+                if probe.returncode or probe.stdout.strip() != b"opencode v2.4.4":
+                    raise ollama_handoff.HandoffError(
+                        "OpenCode 2.4.4 must be runnable inside the macOS sandbox"
+                    )
+            checks.append("opencode-sandbox-version-verified")
+
+            with tempfile.NamedTemporaryFile(dir=ollama_handoff.private_log_dir()):
+                pass
+            checks.append("private-receipt-directory-verified")
+        except (ollama_handoff.HandoffError, ContractError) as exc:
+            return DoctorReport(
+                provider_id=self._capability.provider_id,
+                healthy=False,
+                status="unhealthy",
+                summary=str(exc),
+                checks=tuple(checks),
+                capability=self._capability.to_dict(),
+                allowance=AllowanceState("unlimited-local", "local-ollama-policy").to_dict(),
+                available_models=available,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return DoctorReport(
+                provider_id=self._capability.provider_id,
+                healthy=False,
+                status="unhealthy",
+                summary="Could not verify OpenCode or the private receipt directory",
+                checks=tuple(checks),
+                capability=self._capability.to_dict(),
+                allowance=AllowanceState("unlimited-local", "local-ollama-policy").to_dict(),
+                available_models=available,
+            )
+
+        return DoctorReport(
+            provider_id=self._capability.provider_id,
+            healthy=True,
+            status="ready",
+            summary=f"OpenCode 2.4.4, local Ollama model {model}, and private engine passed",
+            checks=tuple(checks),
+            capability=self._capability.to_dict(),
+            allowance=AllowanceState("unlimited-local", "local-ollama-policy").to_dict(),
+            available_models=available,
+        )
+
+    def execute(
+        self,
+        task: TaskSpec,
+        authorization: OperationalAuthorization,
+        eligibility: EligibilityDecision,
+    ) -> ExecutionOutcome:
+        if not eligibility.eligible:
+            raise ContractError(eligibility.reason)
+        if authorization.allow_production or authorization.allow_network or authorization.mode not in (
+            "read-only",
+            "workspace-write",
+        ):
+            raise ContractError(
+                "Local OpenCode Ollama adapter only supports read-only or workspace-write authorization without network or production access"
+            )
+        if authorization.mode == "workspace-write" and not task.scopes:
+            raise ContractError("Local Ollama workspace-write requires at least one --scope")
+        if authorization.mode == "workspace-write" and not authorization.allow_tools:
+            raise ContractError("Local Ollama workspace-write requires --allow-tools")
+
+        run_id = str(uuid.uuid4())
+        started_monotonic = time.monotonic()
+        started_at = utc_now_iso()
+        context_budget = task.model.context_budget or 16384
+        auth_profile = AuthProfile(profile_id="local-none", mechanism="none-local")
+        allowance = AllowanceState(status="unlimited-local", source="local-ollama-policy")
+
+        exit_code = 1
+        child_exit_code: Optional[int] = None
+        backend_session_id: Optional[str] = None
+        tool_status: Optional[dict[str, Any]] = None
+        messages: list[str] = []
+        lifecycle_state = TaskLifecycleState.FAILED.value
+        error_code: Optional[str] = None
+        diagnostic: Optional[str] = None
+        model_digest = task.model.digest
+        evidence: dict[str, Any] = {
+            "endpoint": OLLAMA_BASE_URL,
+            "cloud_disabled_required": True,
+        }
+        before: dict[str, str] = {}
+
+        try:
+            binary = ollama_handoff.shutil.which("opencode")
+            if binary is None:
+                raise ollama_handoff.HandoffError("OpenCode 2.4.4 is required on PATH")
+            binary = str(Path(binary).resolve())
+            model_digest = ollama_handoff.verify_model(task.model.name)
+
+            run = safe_directory(Path.home() / "Library/Application Support/RootedOps/MacAI/runs") / run_id
+            run.mkdir(mode=0o700)
+            work = run / "workspace"
+            state = run / "state"
+            work.mkdir(mode=0o700)
+            state.mkdir(mode=0o700)
+
+            if task.scopes:
+                export_source(Path(task.repository), work, task.scopes)
+            before = file_inventory(work)
+            write_mode = authorization.mode == "workspace-write"
+            probes = qualify_sandbox(run, work, write=write_mode, gateway_port=OLLAMA_HOST_PORT)
+            evidence.update(
+                {
+                    "retained_workspace": str(work),
+                    "exported_files": sorted(before),
+                    "source": "committed HEAD; scoped files only" if task.scopes else "text-only",
+                    "sandbox_checks": probes,
+                }
+            )
+
+            identity, env = _ollama_env(
+                state,
+                task.model.name,
+                context_budget,
+                tools=authorization.allow_tools,
+                write=write_mode,
+            )
+            base = sandbox_command(
+                binary,
+                run,
+                work,
+                write=write_mode,
+                port=OLLAMA_HOST_PORT,
+                tools=authorization.allow_tools,
+            )
+            probe = ollama_handoff.execute([*base, "--version"], cwd=state, env=env, prompt=b"", timeout=15)
+            evidence["version_exit_code"] = probe.returncode
+            private_diagnostics(run, "version", probe, sensitive=(task.prompt,))
+            if probe.returncode or probe.stdout.strip() != b"opencode v2.4.4":
+                raise RuntimeFailure("version-verification", "The pinned client version could not be verified.", probe.returncode)
+
+            env["OPENCODE_PRINT_LOGS"] = "1"
+            deadline = started_monotonic + task.timeout_seconds
+            with private_server(
+                binary,
+                run,
+                work,
+                env,
+                gateway_port=OLLAMA_HOST_PORT,
+                tools=authorization.allow_tools,
+                write=write_mode,
+                deadline=deadline,
+                sensitive=(task.prompt,),
+            ) as (srv_base, client_env, url, server_port):
+                evidence.update(server_ready=True, private_server_port=server_port)
+                evidence["full_runtime_sandbox_checks"] = qualify_sandbox(
+                    run,
+                    work,
+                    write=write_mode,
+                    gateway_port=OLLAMA_HOST_PORT,
+                    server_port=server_port,
+                )
+                result = ollama_handoff.execute(
+                    [*srv_base, "run", "--server", url, "--model", f"{identity}/{task.model.name}", "--agent", "build", "--format", "json"],
+                    cwd=work,
+                    env=client_env,
+                    prompt=task.prompt.encode("utf-8"),
+                    timeout=max(1, task.timeout_seconds - (time.monotonic() - started_monotonic)),
+                )
+                child_exit_code = result.returncode
+                evidence["client_diagnostics"] = private_diagnostics(
+                    run,
+                    "client",
+                    result,
+                    sensitive=(client_env.get("OPENCODE_PASSWORD", ""), task.prompt),
+                )
+                if result.returncode:
+                    raise RuntimeFailure(
+                        category(result.stdout, result.stderr, "execution"),
+                        "Inspect private client diagnostics; no hosted fallback was attempted.",
+                        result.returncode,
+                    )
+                messages, backend_session_id, tool_status = parse_events(result.stdout, authorization.allow_tools)
+
+            atomic_private(run / "findings.txt", "\n".join(messages))
+            evidence["findings_path"] = str(run / "findings.txt")
+
+            validations: list[dict[str, Any]] = []
+            for command in task.validation_commands:
+                argv = shlex.split(command)
+                if not argv or Path(argv[0]).name != argv[0]:
+                    raise ContractError("Validation executable must be a system command name")
+                executable = (
+                    str(python_executables()[-1])
+                    if argv[0] == "python3"
+                    else shutil.which(argv[0], path="/usr/bin:/bin")
+                )
+                if not executable:
+                    raise ContractError("Validation executable unavailable in isolated system PATH")
+                val_base = sandbox_command(executable, run, work, write=write_mode, tools=True)
+                val_res = ollama_handoff.execute(
+                    [*val_base, *argv[1:]],
+                    cwd=work,
+                    env=env,
+                    prompt=b"",
+                    timeout=max(1, task.timeout_seconds - (time.monotonic() - started_monotonic)),
+                )
+                private_diagnostics(run, f"validation-{len(validations)}", val_res, sensitive=(task.prompt,))
+                validations.append({"argv": argv, "exit_code": val_res.returncode})
+            evidence["validations"] = validations
+            if any(v["exit_code"] for v in validations):
+                raise ContractError("Independent validation failed")
+
+            exit_code = 0
+            lifecycle_state = TaskLifecycleState.COMPLETED.value
+        except RuntimeFailure as exc:
+            exit_code = 1
+            child_exit_code = exc.exit_code
+            error_code = exc.category
+            diagnostic = str(exc)
+        except (ollama_handoff.HandoffError, ContractError) as exc:
+            exit_code = 1
+            error_code = "handoff_error"
+            diagnostic = str(exc)
+        except subprocess.TimeoutExpired:
+            exit_code = 124
+            lifecycle_state = TaskLifecycleState.INTERRUPTED.value
+            error_code = "timeout_expired"
+            diagnostic = "OpenCode exceeded its execution deadline"
+        except (OSError, ValueError):
+            exit_code = 1
+            error_code = "io_or_process_error"
+            diagnostic = "Handoff could not read its input or run OpenCode"
+        except KeyboardInterrupt:
+            exit_code = 130
+            lifecycle_state = TaskLifecycleState.INTERRUPTED.value
+            error_code = "keyboard_interrupt"
+            diagnostic = "Interrupted by operator"
+
+        if evidence.get("retained_workspace"):
+            try:
+                after = file_inventory(Path(evidence["retained_workspace"]))
+                evidence["changed_files"] = sorted(
+                    k for k in set(before) | set(after) if before.get(k) != after.get(k)
+                )
+            except OSError:
+                evidence["inspection_failed"] = True
+
+        duration_ms = round((time.monotonic() - started_monotonic) * 1000)
+        receipt = ExecutionReceipt(
+            run_id=run_id,
+            task_id=task.task_id,
+            execution_agent=self._capability.execution_agent,
+            inference_provider=self._capability.inference_provider,
+            model=ModelSpec(
+                name=task.model.name,
+                digest=model_digest,
+                context_budget=context_budget,
+            ),
+            auth_profile=auth_profile,
+            eligibility=eligibility.to_dict(),
+            execution_location=task.execution_location,
+            allowance=allowance,
+            authorization=authorization,
+            lifecycle_state=lifecycle_state,
+            started_at=started_at,
+            repository=task.repository,
+            backend_session_id=backend_session_id,
+            continuation_id=task.continuation_id,
+            child_exit_code=child_exit_code,
+            exit_code=exit_code,
+            duration_ms=duration_ms,
+            timeout_seconds=task.timeout_seconds,
+            error_code=error_code,
+            tool_status=tool_status,
+            workspace_evidence=evidence,
+        )
+
+        continuation: Optional[ContinuationRecord] = None
+        if lifecycle_state == TaskLifecycleState.INTERRUPTED.value:
+            git_info = collect_git_worktree_identity(Path(task.repository))
+            continuation = ContinuationRecord(
+                continuation_id=str(uuid.uuid4()),
+                task_id=task.task_id,
+                source_run_id=run_id,
+                lifecycle_state=TaskLifecycleState.INTERRUPTED.value,
+                provider_id=self._capability.provider_id,
+                execution_agent=self._capability.execution_agent,
+                model=task.model.name,
+                beneficiary=eligibility.beneficiary,
+                git_revision=git_info["git_revision"],
+                git_branch=git_info["git_branch"],
+                worktree_path=evidence.get("retained_workspace", git_info["worktree_path"]),
+                worktree_dirty=bool(evidence.get("changed_files")),
+                completed_work=[],
+                validation_results=[
+                    ValidationOutcome(
+                        check="ollama-opencode-run",
+                        status="failed",
+                        summary=diagnostic,
+                    )
+                ],
+                outstanding_requirements=["Review interruption cause and re-dispatch task"],
+                backend_session_id=receipt.backend_session_id,
+            )
+
+        return ExecutionOutcome(
+            exit_code=exit_code,
+            receipt=receipt,
+            messages=messages,
+            continuation=continuation,
+            diagnostic=diagnostic,
+        )
