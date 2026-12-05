@@ -13,6 +13,7 @@ import ollama_handoff
 from .adapters import build_default_registry
 from .eligibility import UNKNOWN_BENEFICIARY, evaluate_eligibility
 from .providers import DoctorRequest, ProviderRegistry
+from .reports import ReportError, open_report_dir, read_latest_report, write_execution_report
 from .schema import (
     AUTHORIZATION_MODES,
     EFFORT_LEVELS,
@@ -147,7 +148,7 @@ def handle_run(args: argparse.Namespace, registry: ProviderRegistry) -> int:
     authorization = OperationalAuthorization(
         mode=args.authorization_mode,
         allow_network=False,
-        allow_tools=False,
+        allow_tools=bool(args.allow_tools),
         allow_production=False,
     )
     task = TaskSpec(
@@ -166,6 +167,17 @@ def handle_run(args: argparse.Namespace, registry: ProviderRegistry) -> int:
     outcome = adapter.execute(task, authorization, eligibility)
     receipt_path = write_private_receipt(outcome.receipt.to_dict())
     print(f"Receipt: {receipt_path}", file=sys.stderr)
+    report_path: Optional[Path] = None
+    try:
+        report_path = write_execution_report(
+            task,
+            outcome,
+            report_dir=args.report_dir,
+            issue_ref=args.issue,
+        )
+        print(f"Report: {report_path}", file=sys.stderr)
+    except (ReportError, OSError) as exc:
+        print(f"Report warning: {exc}", file=sys.stderr)
     if outcome.diagnostic:
         print(outcome.diagnostic, file=sys.stderr)
 
@@ -173,6 +185,7 @@ def handle_run(args: argparse.Namespace, registry: ProviderRegistry) -> int:
         summary = {
             "exit_code": outcome.exit_code,
             "receipt_path": str(receipt_path),
+            "report_path": str(report_path) if report_path else None,
             "receipt": outcome.receipt.to_dict(),
             "messages": outcome.messages,
         }
@@ -183,6 +196,22 @@ def handle_run(args: argparse.Namespace, registry: ProviderRegistry) -> int:
         for message in outcome.messages:
             print(message)
     return outcome.exit_code
+
+
+def handle_reports(args: argparse.Namespace) -> int:
+    try:
+        if args.reports_action == "open":
+            target = open_report_dir(args.report_dir)
+            print(f"Opened {target}")
+            return 0
+        if args.reports_action == "latest":
+            content = read_latest_report(args.report_dir, copy_to_clipboard=bool(args.copy))
+            print(content)
+            return 0
+    except ReportError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    return 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -224,7 +253,22 @@ def build_parser() -> argparse.ArgumentParser:
         choices=AUTHORIZATION_MODES,
         help="explicit operational authorization mode",
     )
+    run_p.add_argument(
+        "--allow-tools",
+        action="store_true",
+        help="explicitly authorize tool execution within the selected authorization mode",
+    )
+    run_p.add_argument("--report-dir", type=Path, help="directory for Markdown execution reports")
+    run_p.add_argument("--issue", help="issue or PR reference for the execution report")
     run_p.add_argument("--json", action="store_true", help="emit structured JSON result")
+
+    reports_p = subparsers.add_parser("reports", help="open or view Markdown execution reports")
+    reports_sub = reports_p.add_subparsers(dest="reports_action", required=True)
+    reports_open = reports_sub.add_parser("open", help="open the report directory")
+    reports_open.add_argument("--report-dir", type=Path, help="report directory path")
+    reports_latest = reports_sub.add_parser("latest", help="display latest.md report")
+    reports_latest.add_argument("--report-dir", type=Path, help="report directory path")
+    reports_latest.add_argument("--copy", action="store_true", help="copy latest.md to macOS clipboard")
 
     return parser
 
@@ -240,6 +284,8 @@ def main(argv: Optional[list[str]] = None, registry: Optional[ProviderRegistry] 
             return handle_doctor(args, reg)
         if args.command == "run":
             return handle_run(args, reg)
+        if args.command == "reports":
+            return handle_reports(args)
     except (ContractError, ollama_handoff.HandoffError, OSError) as exc:
         print(exc, file=sys.stderr)
         return 1

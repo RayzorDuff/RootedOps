@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 import json
+import math
 from pathlib import Path
 import re
 import shutil
@@ -107,6 +108,29 @@ def _extract_quota_entries(payload: Any) -> list[dict[str, Any]]:
         return [item for item in payload if isinstance(item, dict)]
     if not isinstance(payload, dict):
         return []
+    # Antigravity 1.5.24 nested structure: command.data.groups[].buckets[]
+    command = payload.get("command")
+    if isinstance(command, dict):
+        data = command.get("data")
+        if isinstance(data, dict):
+            groups = data.get("groups")
+            if isinstance(groups, list):
+                buckets: list[dict[str, Any]] = []
+                for group in groups:
+                    if not isinstance(group, dict):
+                        continue
+                    group_name = group.get("name")
+                    group_buckets = group.get("buckets")
+                    if isinstance(group_buckets, list):
+                        for b in group_buckets:
+                            if isinstance(b, dict):
+                                entry = dict(b)
+                                if group_name and "group" not in entry:
+                                    entry["group"] = group_name
+                                buckets.append(entry)
+                if buckets:
+                    return buckets
+            return _extract_quota_entries(data)
     for key in ("quotas", "quotaBuckets", "buckets", "models"):
         val = payload.get(key)
         if isinstance(val, list):
@@ -119,17 +143,23 @@ def _extract_quota_entries(payload: Any) -> list[dict[str, Any]]:
 def _entry_remaining_ratio(entry: dict[str, Any]) -> Optional[float]:
     for key in ("remainingFraction", "remaining_fraction"):
         val = entry.get(key)
-        if isinstance(val, (int, float)):
-            return float(val)
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            fval = float(val)
+            if math.isnan(fval) or math.isinf(fval) or fval < 0.0 or fval > 1.0:
+                return None
+            return fval
     for key in ("remainingPercentage", "remaining_percent", "remainingPercent"):
         val = entry.get(key)
-        if isinstance(val, (int, float)):
-            return float(val) / 100.0
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            fval = float(val)
+            if math.isnan(fval) or math.isinf(fval) or fval < 0.0 or fval > 100.0:
+                return None
+            return fval / 100.0
     remaining = entry.get("remaining")
     limit = entry.get("limit")
-    if isinstance(remaining, (int, float)):
-        if isinstance(limit, (int, float)) and limit > 0:
-            return float(remaining) / float(limit)
+    if isinstance(remaining, (int, float)) and not isinstance(remaining, bool):
+        if isinstance(limit, (int, float)) and not isinstance(limit, bool) and limit > 0:
+            return max(0.0, min(1.0, float(remaining) / float(limit)))
         return 0.0 if remaining <= 0 else 1.0
     return None
 
@@ -156,35 +186,72 @@ def parse_agy_usage(raw_output: str) -> AllowanceState:
     if parsed is None:
         return AllowanceState(status="unknown", source="agy-usage", remaining_hint="unparseable-usage-output")
 
+    if isinstance(parsed, dict) and "status" in parsed:
+        top_status = str(parsed.get("status") or "").upper()
+        if top_status and top_status != "SUCCESS":
+            return AllowanceState(
+                status="unknown",
+                source="agy-usage",
+                remaining_hint=f"usage-status-{top_status.lower()}",
+            )
+
     entries = _extract_quota_entries(parsed)
     reset_at = _extract_reset_at(parsed) if isinstance(parsed, dict) else None
     exhausted_count = 0
     available_count = 0
+    invalid_count = 0
     min_pct: Optional[int] = None
+    min_ratio: Optional[float] = None
+    min_bucket_desc: Optional[str] = None
 
     for entry in entries:
-        if reset_at is None:
-            reset_at = _extract_reset_at(entry)
+        entry_reset = _extract_reset_at(entry)
+        if reset_at is None and entry_reset is not None:
+            reset_at = entry_reset
+        bucket_id = str(entry.get("id") or entry.get("name") or entry.get("group") or "").strip()
+        window = str(entry.get("window") or "").strip()
+        desc_parts = [p for p in (bucket_id, window) if p]
+        bucket_desc = ", ".join(desc_parts) if desc_parts else None
+
         if entry.get("exhausted") is True or entry.get("isExhausted") is True or entry.get("status") == "exhausted":
             exhausted_count += 1
             min_pct = 0
+            min_ratio = 0.0
+            min_bucket_desc = bucket_desc or min_bucket_desc
+            if entry_reset is not None:
+                reset_at = entry_reset
             continue
         ratio = _entry_remaining_ratio(entry)
         if ratio is not None:
             pct = max(0, min(100, round(ratio * 100)))
-            min_pct = pct if min_pct is None else min(min_pct, pct)
+            if min_ratio is None or ratio < min_ratio:
+                min_ratio = ratio
+                min_pct = pct
+                min_bucket_desc = bucket_desc
+                if entry_reset is not None:
+                    reset_at = entry_reset
             if ratio <= 0:
                 exhausted_count += 1
             else:
                 available_count += 1
         elif entry.get("status") == "available":
             available_count += 1
+        else:
+            invalid_count += 1
 
-    if exhausted_count > 0 and available_count == 0:
+    if exhausted_count > 0:
         hint = "0% remaining" if min_pct == 0 else "quota exhausted"
+        if min_bucket_desc:
+            hint = f"{hint} ({min_bucket_desc})"
         return AllowanceState(status="exhausted", source="agy-usage", remaining_hint=hint, reset_at=reset_at)
+    if invalid_count > 0 and available_count == 0:
+        return AllowanceState(status="unknown", source="agy-usage", remaining_hint="quota-fields-missing", reset_at=reset_at)
+    if invalid_count > 0:
+        return AllowanceState(status="unknown", source="agy-usage", remaining_hint="partial-invalid-quota", reset_at=reset_at)
     if available_count > 0:
         hint = f"{min_pct}% min remaining" if min_pct is not None else "quota available"
+        if min_bucket_desc:
+            hint = f"{hint} ({min_bucket_desc})"
         return AllowanceState(status="available", source="agy-usage", remaining_hint=hint, reset_at=reset_at)
     return AllowanceState(status="unknown", source="agy-usage", remaining_hint="quota-fields-missing", reset_at=reset_at)
 
@@ -236,8 +303,10 @@ def _normalize_token_usage(raw_usage: Any) -> Optional[dict[str, int]]:
     mapping = {
         "input_tokens": ("input_tokens", "inputTokens", "prompt_tokens", "promptTokens"),
         "output_tokens": ("output_tokens", "outputTokens", "completion_tokens", "completionTokens"),
+        "thinking_tokens": ("thinking_tokens", "thinkingTokens"),
+        "cache_read_tokens": ("cache_read_tokens", "cacheReadTokens", "cache_read_input_tokens"),
+        "cached_tokens": ("cached_tokens", "cachedTokens"),
         "total_tokens": ("total_tokens", "totalTokens"),
-        "cached_tokens": ("cached_tokens", "cachedTokens", "cache_read_input_tokens"),
     }
     normalized: dict[str, int] = {}
     for target_key, source_keys in mapping.items():
@@ -290,9 +359,20 @@ def _is_quota_error(event: dict[str, Any]) -> bool:
     return any(phrase in combined for phrase in ("quota exhausted", "quota exceeded", "insufficient quota", "rate limit"))
 
 
+def _extract_cid_from_obj(obj: Any) -> Optional[str]:
+    if not isinstance(obj, dict):
+        return None
+    for cid_key in ("conversation_id", "conversationId", "session_id", "sessionId", "sessionID"):
+        cid = obj.get(cid_key)
+        if isinstance(cid, str) and cid.strip():
+            return cid.strip()
+    return None
+
+
 def parse_agy_stream_json(stdout_text: str) -> AgyStreamResult:
     """Parse NDJSON output from agy --output-format stream-json."""
     result = AgyStreamResult()
+    tool_steps: dict[int, str] = {}
     for raw_line in stdout_text.splitlines():
         line = raw_line.strip()
         if not line:
@@ -309,14 +389,93 @@ def parse_agy_stream_json(stdout_text: str) -> AgyStreamResult:
             continue
 
         if result.conversation_id is None:
-            for cid_key in ("conversation_id", "conversationId", "session_id", "sessionId", "sessionID"):
-                cid = event.get(cid_key)
-                if isinstance(cid, str) and cid.strip():
-                    result.conversation_id = cid.strip()
-                    break
+            result.conversation_id = _extract_cid_from_obj(event)
 
+        event_name = str(event.get("event") or "").lower()
         event_type = str(event.get("type") or "").lower()
         subtype = str(event.get("subtype") or "").lower()
+
+        # Antigravity 1.5.24 protocol: {"event": "init"|"step_update"|"result", ...}
+        if event_name == "init":
+            init_payload = event.get("init")
+            if result.conversation_id is None:
+                result.conversation_id = _extract_cid_from_obj(init_payload)
+            continue
+
+        if event_name == "step_update":
+            step = event.get("step_update")
+            if not isinstance(step, dict):
+                result.malformed_events += 1
+                continue
+            if result.conversation_id is None:
+                result.conversation_id = _extract_cid_from_obj(step)
+            step_type = str(step.get("step_type") or "").lower()
+            if step_type == "tool":
+                step_index = step.get("step_index")
+                state = str(step.get("state") or "").upper()
+                tool_info = step.get("tool_info") if isinstance(step.get("tool_info"), dict) else {}
+                tool_name = step.get("tool_name") or tool_info.get("name")
+                if isinstance(tool_name, str) and tool_name.strip() and tool_name.strip() not in result.tool_names:
+                    result.tool_names.append(tool_name.strip())
+
+                outcome = "active"
+                if state in ("DENIED", "PERMISSION_DENIED") or tool_info.get("denied") is True or tool_info.get("permission_denied") is True:
+                    outcome = "denied"
+                elif state in ("ERROR", "FAILED") or tool_info.get("is_error") is True or bool(tool_info.get("error")):
+                    outcome = "failed"
+                elif state == "DONE":
+                    outcome = "succeeded"
+
+                if isinstance(step_index, int) and not isinstance(step_index, bool):
+                    prev = tool_steps.get(step_index)
+                    if prev is None:
+                        result.tools_attempted += 1
+                    if prev in (None, "active") and outcome != "active":
+                        if outcome == "denied":
+                            result.tools_denied += 1
+                        elif outcome == "failed":
+                            result.tools_failed += 1
+                        elif outcome == "succeeded":
+                            result.tools_succeeded += 1
+                    tool_steps[step_index] = outcome
+                else:
+                    if outcome == "active":
+                        result.tools_attempted += 1
+                    else:
+                        if result.tools_attempted == 0:
+                            result.tools_attempted += 1
+                        if outcome == "denied":
+                            result.tools_denied += 1
+                        elif outcome == "failed":
+                            result.tools_failed += 1
+                        elif outcome == "succeeded":
+                            result.tools_succeeded += 1
+            continue
+
+        if event_name == "result":
+            res_payload = event.get("result")
+            if not isinstance(res_payload, dict):
+                result.malformed_events += 1
+                continue
+            if result.conversation_id is None:
+                result.conversation_id = _extract_cid_from_obj(res_payload)
+            usage = _normalize_token_usage(res_payload.get("usage"))
+            if usage is not None:
+                result.token_usage = usage
+            res_status = str(res_payload.get("status") or "").upper()
+            response_text = res_payload.get("response")
+            if isinstance(response_text, str) and response_text and not result.messages:
+                result.messages.append(response_text)
+            result.has_final_result = True
+            if res_status != "SUCCESS":
+                result.error_detected = True
+                if _is_quota_error(res_payload) or _is_quota_error(event):
+                    result.quota_exhausted = True
+                    result.reset_at = result.reset_at or _extract_reset_at(res_payload) or _extract_reset_at(event)
+                    result.error_code = "quota_exhausted"
+                else:
+                    result.error_code = str(res_payload.get("error_code") or res_payload.get("code") or "agy_result_error")
+            continue
 
         if event_type in ("tool_use", "tool_call", "tool_start"):
             result.tools_attempted += 1
@@ -375,7 +534,12 @@ def build_agy_command(
     """Construct the sandboxed agy CLI command without skipping permission review."""
     cmd = [binary, "--sandbox"]
     if authorization.mode == "read-only":
-        cmd.extend(["--mode", "plan"])
+        if authorization.allow_tools:
+            # Use the CLI's default permission behavior.
+            # Read-only intent is not an enforced tool boundary.
+            pass
+        else:
+            cmd.extend(["--mode", "plan"])
     elif authorization.mode == "workspace-write":
         cmd.extend(["--mode", "accept-edits"])
     if task.effort:
@@ -572,8 +736,6 @@ class AntigravityAdapter(ProviderAdapter):
                     else:
                         exit_code = 0
                         lifecycle_state = TaskLifecycleState.COMPLETED.value
-                        if allowance.status == "unknown":
-                            allowance = AllowanceState(status="available", source="agy-execution")
                 except subprocess.TimeoutExpired:
                     exit_code = 124
                     lifecycle_state = TaskLifecycleState.INTERRUPTED.value

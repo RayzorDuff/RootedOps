@@ -90,6 +90,14 @@ class AntigravityExecutionTests(unittest.TestCase):
         self.which = self.enterContext(
             patch.object(antigravity, "find_agy_binary", return_value="/fixture/agy")
         )
+        isolated_test_report_dir = self.enterContext(
+            tempfile.TemporaryDirectory()
+        )
+        from unittest import mock
+        self.enterContext(mock.patch.dict(
+            "os.environ",
+            {"MAC_AI_REPORT_DIR": isolated_test_report_dir},
+        ))
 
     def invoke(self, *argv, stdin_text="Line one\nLine two"):
         stdout = io.StringIO()
@@ -441,6 +449,143 @@ class AntigravityExecutionTests(unittest.TestCase):
         payload = json.loads(out)
         self.assertEqual(payload["receipt"]["error_code"], "missing_executable")
         self.assertEqual(payload["receipt"]["lifecycle_state"], "failed")
+
+    def test_antigravity_1524_nested_quota_and_conservative_buckets(self) -> None:
+        nested = {
+            "status": "SUCCESS",
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [
+                        {
+                            "name": "Gemini Models",
+                            "buckets": [
+                                {
+                                    "id": "gemini-weekly",
+                                    "window": "weekly",
+                                    "remaining_fraction": 0.5490400195121765,
+                                    "reset_time": "2026-12-11T23:45:01Z",
+                                }
+                            ],
+                        }
+                    ]
+                },
+            },
+        }
+        state = antigravity.parse_agy_usage(json.dumps(nested))
+        self.assertEqual(state.status, "available")
+        self.assertIn("55% min remaining", state.remaining_hint or "")
+        self.assertIn("gemini-weekly", state.remaining_hint or "")
+        self.assertIn("weekly", state.remaining_hint or "")
+        self.assertEqual(state.reset_at, "2026-12-11T23:45:01Z")
+
+        # Multiple buckets: one exhausted -> conservatively exhausted
+        multi_exhausted = {
+            "status": "SUCCESS",
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [
+                        {
+                            "name": "Gemini Models",
+                            "buckets": [
+                                {"id": "b1", "window": "daily", "remaining_fraction": 0.0, "reset_time": "2026-12-05T00:00:00Z"},
+                                {"id": "b2", "window": "weekly", "remaining_fraction": 0.8},
+                            ],
+                        }
+                    ]
+                },
+            },
+        }
+        self.assertEqual(antigravity.parse_agy_usage(json.dumps(multi_exhausted)).status, "exhausted")
+
+        # Invalid fraction -> conservatively unknown
+        invalid_bucket = {
+            "status": "SUCCESS",
+            "command": {"name": "usage", "data": {"groups": [{"name": "G", "buckets": [{"id": "b1", "remaining_fraction": -0.5}]}]}},
+        }
+        self.assertEqual(antigravity.parse_agy_usage(json.dumps(invalid_bucket)).status, "unknown")
+
+    def test_antigravity_1524_stream_json_step_reconciliation_and_result(self) -> None:
+        stream = "\n".join([
+            json.dumps({"event": "init", "conversation_id": "test-session", "init": {"permission_mode": "request-review"}}),
+            json.dumps({
+                "event": "step_update",
+                "step_update": {
+                    "conversation_id": "test-session",
+                    "step_index": 2,
+                    "state": "ACTIVE",
+                    "step_type": "tool",
+                    "tool_name": "run_command",
+                    "tool_info": {"name": "run_command", "parameters": {"CommandLine": "pwd"}},
+                },
+            }),
+            json.dumps({
+                "event": "step_update",
+                "step_update": {
+                    "conversation_id": "test-session",
+                    "step_index": 2,
+                    "state": "DONE",
+                    "step_type": "tool",
+                    "tool_name": "run_command",
+                    "tool_info": {"name": "run_command", "output": "Command exited with code 0.\n\nCommand output:\n/tmp/test\n"},
+                },
+            }),
+            json.dumps({
+                "event": "result",
+                "result": {
+                    "conversation_id": "test-session",
+                    "status": "SUCCESS",
+                    "response": "The output is /tmp/test",
+                    "duration_seconds": 3.9,
+                    "usage": {
+                        "input_tokens": 12595,
+                        "output_tokens": 111,
+                        "thinking_tokens": 47,
+                        "cache_read_tokens": 8389,
+                        "total_tokens": 12706,
+                    },
+                },
+            }),
+        ])
+        parsed = antigravity.parse_agy_stream_json(stream)
+        self.assertEqual(parsed.conversation_id, "test-session")
+        self.assertTrue(parsed.has_final_result)
+        self.assertFalse(parsed.error_detected)
+        self.assertEqual(parsed.tools_attempted, 1)
+        self.assertEqual(parsed.tools_succeeded, 1)
+        self.assertEqual(parsed.tools_failed, 0)
+        self.assertEqual(parsed.tools_denied, 0)
+        self.assertEqual(parsed.tool_names, ["run_command"])
+        self.assertEqual(parsed.messages, ["The output is /tmp/test"])
+        self.assertEqual(parsed.token_usage["thinking_tokens"], 47)
+        self.assertEqual(parsed.token_usage["cache_read_tokens"], 8389)
+
+    def test_authorization_modes_and_no_allowance_inference(self) -> None:
+        from mac_ai.schema import ModelSpec, OperationalAuthorization, TaskSpec
+
+        base_task = TaskSpec(
+            task_id="t1",
+            provider_id="google-antigravity",
+            model=ModelSpec(name="default"),
+            beneficiary="rooted-psyche",
+            repository=str(self.repo),
+            prompt="pwd",
+            execution_location="cloud-hosted",
+        )
+        cmd_text = antigravity.build_agy_command("agy", base_task, OperationalAuthorization(mode="read-only", allow_tools=False))
+        self.assertIn("--sandbox", cmd_text)
+        self.assertEqual(cmd_text[cmd_text.index("--mode") + 1], "plan")
+
+        cmd_ro_tools = antigravity.build_agy_command("agy", base_task, OperationalAuthorization(mode="read-only", allow_tools=True))
+        self.assertIn("--sandbox", cmd_ro_tools)
+        self.assertNotIn("--mode", cmd_ro_tools)
+        self.assertIn("--sandbox", cmd_ro_tools)
+        self.assertNotIn("--dangerously-skip-permissions", cmd_ro_tools)
+
+        cmd_edit = antigravity.build_agy_command("agy", base_task, OperationalAuthorization(mode="workspace-write", allow_tools=True))
+        self.assertIn("--sandbox", cmd_edit)
+        self.assertEqual(cmd_edit[cmd_edit.index("--mode") + 1], "accept-edits")
 
 
 if __name__ == "__main__":

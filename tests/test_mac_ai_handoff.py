@@ -267,6 +267,14 @@ class CliIntegrationTests(unittest.TestCase):
                 return_value=subprocess.CompletedProcess([], 0, event_bytes(EVENTS)),
             )
         )
+        isolated_test_report_dir = self.enterContext(
+            tempfile.TemporaryDirectory()
+        )
+        from unittest import mock
+        self.enterContext(mock.patch.dict(
+            "os.environ",
+            {"MAC_AI_REPORT_DIR": isolated_test_report_dir},
+        ))
 
     def invoke(self, *argv, stdin_text="Inspect status"):
         stdout = io.StringIO()
