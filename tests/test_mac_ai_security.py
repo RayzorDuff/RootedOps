@@ -177,6 +177,96 @@ class QualificationGatesTests(unittest.TestCase):
 
 
 
+class NativeGatewayTests(unittest.TestCase):
+    @unittest.skipUnless(
+        sys.platform == "darwin",
+        "Real macOS sandbox required",
+    )
+    def test_native_gateway_port_is_allowed_and_other_port_denied(self):
+        from http.server import HTTPServer, BaseHTTPRequestHandler
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"SYNTHETIC_GATEWAY_OK")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp).resolve()
+            work = run / "workspace"
+            state = run / "state"
+            work.mkdir()
+            state.mkdir()
+
+            allowed = HTTPServer(("127.0.0.1", 0), Handler)
+            denied = HTTPServer(("127.0.0.1", 0), Handler)
+
+            servers = [allowed, denied]
+            threads = []
+
+            try:
+                for server in servers:
+                    thread = threading.Thread(
+                        target=server.serve_forever,
+                        daemon=True,
+                    )
+                    thread.start()
+                    threads.append(thread)
+
+                base = safety.sandbox_command(
+                    "/usr/bin/nc",
+                    run,
+                    work,
+                    port=allowed.server_port,
+                    tools=False,
+                )
+
+                def request(port):
+                    return subprocess.run(
+                        [
+                            *base,
+                            "-G", "2",
+                            "-w", "2",
+                            "127.0.0.1",
+                            str(port),
+                        ],
+                        cwd=state,
+                        env={
+                            "HOME": str(state),
+                            "PATH": "/usr/bin:/bin",
+                        },
+                        input=bytes([13, 10]).join([
+                            b"GET / HTTP/1.0",
+                            b"Host: localhost",
+                            b"",
+                            b"",
+                        ]),
+                        capture_output=True,
+                        timeout=5,
+                    )
+
+                result = request(allowed.server_port)
+                self.assertEqual(
+                    result.returncode, 0, result.stderr
+                )
+                self.assertIn(
+                    b"SYNTHETIC_GATEWAY_OK", result.stdout
+                )
+
+                result = request(denied.server_port)
+                self.assertNotEqual(result.returncode, 0)
+
+            finally:
+                for server in servers:
+                    server.shutdown()
+                    server.server_close()
+                for thread in threads:
+                    thread.join(timeout=3)
+
+
 class InstallerIntegrityTests(unittest.TestCase):
     def test_installed_command_is_independent_and_corruption_fails_verification(self):
         with tempfile.TemporaryDirectory(prefix='mac-ai-$-quote-') as temp:

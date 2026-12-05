@@ -142,7 +142,7 @@ def sandbox_command(binary: str, run: Path, work: Path, *, write=False, port=0, 
     if write:
         profile += '(allow file-write* (subpath (param "WORK")))\n'
     if port:
-        profile += '(allow network-outbound (remote tcp "127.0.0.1:' + str(port) + '"))\n'
+        profile += '(allow network-outbound (remote tcp "localhost:' + str(port) + '"))\n'
     # OpenCode standalone server binds loopback; outbound is restricted to broker.
     profile += '(allow network-bind (local ip "localhost:*"))\n(allow network-inbound (local ip "localhost:*"))\n'
     return ['/usr/bin/sandbox-exec', '-D', f'RUN={run}', '-D', f'STATE={run / "state"}',
