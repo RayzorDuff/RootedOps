@@ -3,6 +3,13 @@ import io
 import base64
 import ast
 import re
+import json
+import os
+import shlex
+import signal
+import subprocess
+import sys
+import time
 import sys
 import tarfile
 from pathlib import Path
@@ -29,6 +36,68 @@ class RemoteHardeningTests(unittest.TestCase):
         self.assertNotIn("agent.pid", runner)
         with self.assertRaisesRegex(ContractError, "Antigravity is fail-closed"):
             remote.build_remote_supervisor("antigravity", ".local/share/rootedops-mac-ai/runs/run-1", [], 30)
+
+    def _run_local_supervisor(self, script, timeout=10, cancel=False):
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            run_id = "run-supervisor"
+            rel = remote.remote_run_relpath(run_id)
+            state = home / rel / "state"
+            work = home / rel / "workspace"
+            state.mkdir(parents=True, mode=0o700)
+            work.mkdir(mode=0o700)
+            binary = home / ".local/bin/codex"
+            binary.parent.mkdir(parents=True)
+            binary.write_text(f"#!{sys.executable}\n" + script)
+            binary.chmod(0o700)
+            command = remote.build_remote_supervisor("codex", rel, ["__CODEX_BIN__"], 1)
+            argv = shlex.split(command)
+            argv[0] = sys.executable
+            proc = subprocess.Popen(argv, cwd=home, env={"HOME": str(home), "PATH": "/usr/bin:/bin"},
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    start_new_session=True)
+            proc.stdin.write(b"prompt")
+            proc.stdin.close()
+            proc.stdin = None
+            if cancel:
+                time.sleep(0.3)
+                proc.send_signal(signal.SIGHUP)
+            stdout, stderr = proc.communicate(timeout=timeout)
+            receipt_path = state / "supervisor.json"
+            if not receipt_path.exists():
+                raise AssertionError(f"supervisor exited {proc.returncode}: {stderr[-1000:]!r}")
+            receipt = json.loads(receipt_path.read_text())
+            logs = {"stdout": (state / "stdout.ndjson").read_bytes(),
+                    "stderr": (state / "stderr.log").read_bytes(),
+                    "stdout_size": (state / "stdout.ndjson").stat().st_size}
+            return proc.returncode, stdout, stderr, receipt, logs
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "remote process-group integration runs on Linux")
+    def test_supervisor_persists_logs_and_enforces_server_deadline(self):
+        code, stdout, stderr, receipt, state = self._run_local_supervisor(
+            "import time\nprint('started',flush=True)\nprint('diagnostic',file=__import__('sys').stderr,flush=True)\ntime.sleep(10)\n",
+            timeout=8,
+        )
+        self.assertEqual(code, 124)
+        self.assertTrue(receipt["timed_out"])
+        self.assertIn(b"started", stdout)
+        self.assertIn(b"diagnostic", state["stderr"])
+        self.assertLessEqual(state["stdout_size"], 2_000_000)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "remote process-group integration runs on Linux")
+    def test_supervisor_handles_transport_cancellation_and_output_overflow(self):
+        code, _, _, receipt, _ = self._run_local_supervisor(
+            "import time\nprint('started',flush=True)\ntime.sleep(10)\n", timeout=8, cancel=True
+        )
+        self.assertEqual(code, 130)
+        self.assertTrue(receipt["cancelled"])
+        code, stdout, _, receipt, state = self._run_local_supervisor(
+            "import sys\nsys.stdout.write('x'*2100000)\nsys.stdout.flush()\n", timeout=8
+        )
+        self.assertEqual(code, 125)
+        self.assertTrue(receipt["output_limit_exceeded"])
+        self.assertLessEqual(len(stdout), 2_000_000)
+        self.assertLessEqual(state["stdout_size"], 2_000_000)
 
     def test_remote_native_dispatch_requires_bubblewrap_probe(self):
         from unittest.mock import patch
