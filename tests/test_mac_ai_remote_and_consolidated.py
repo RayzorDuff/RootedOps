@@ -338,9 +338,11 @@ class ConsolidatedOllamaTests(unittest.TestCase):
             ollama_local.SUPPORTED_OLLAMA_MODELS,
             ("qwen3.5-opencode:16k", "mimo-opencode:16k", "gemma4-opencode:16k", "qwen2.5-coder:7b"),
         )
-        identity, cfg = ollama_local.ollama_opencode_config("gemma4-opencode:16k", 16384, tools=True, write=True)
+        identity, cfg = ollama_local.ollama_opencode_config(
+            "gemma4-opencode:16k", 16384, tools=True, write=True,
+            gateway_url="http://127.0.0.1:48321/v1", gateway_token="synthetic-token-" + "x" * 32)
         self.assertEqual(identity, "rootedops-ollama")
-        self.assertEqual(cfg["providers"][identity]["settings"]["baseURL"], "http://127.0.0.1:11434/v1")
+        self.assertEqual(cfg["providers"][identity]["settings"]["baseURL"], "http://127.0.0.1:48321/v1")
         actions = {p["action"]: p["effect"] for p in cfg["permissions"]}
         self.assertEqual(actions["shell"], "allow")
         self.assertEqual(actions["edit"], "allow")
@@ -371,6 +373,14 @@ class ConsolidatedOllamaTests(unittest.TestCase):
             def fake_server(*args, **kwargs):
                 yield ["/fixture/opencode"], {"OPENCODE_PASSWORD": "pw"}, "http://127.0.0.1:5001", 5001
 
+            @contextmanager
+            def fake_gateway(*args, **kwargs):
+                class Gateway:
+                    base_url = "http://127.0.0.1:41414/v1"
+                    token = "synthetic-gateway-token-" + "x" * 32
+                    port = 41414
+                yield Gateway()
+
             def fake_exec(cmd, *, cwd, **kwargs):
                 if "--version" in cmd:
                     return subprocess.CompletedProcess(cmd, 0, b"opencode v2.4.4\n", b"")
@@ -384,6 +394,7 @@ class ConsolidatedOllamaTests(unittest.TestCase):
                  patch.object(ollama_handoff, "verify_model", return_value="b" * 64), \
                  patch.object(ollama_local, "sandbox_command", side_effect=lambda b, r, w, **kw: [b]), \
                  patch.object(ollama_local, "qualify_sandbox", return_value=["allowed-shell"]), \
+                 patch.object(ollama_local, "LocalInferenceGateway", side_effect=fake_gateway), \
                  patch.object(ollama_local, "private_server", side_effect=fake_server), \
                  patch.object(ollama_local, "python_executables", return_value=(Path(sys.executable),)), \
                  patch.object(ollama_handoff, "execute", side_effect=fake_exec):
@@ -450,3 +461,4 @@ class AcceptanceAndDiagnosticTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

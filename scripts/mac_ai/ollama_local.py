@@ -1,6 +1,7 @@
 """Consolidated local Ollama execution via the private OpenCode server/client engine."""
 
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -15,6 +16,7 @@ from .continuation import ContinuationRecord, ValidationOutcome, collect_git_wor
 from .eligibility import EligibilityDecision
 from .hosted import parse_events
 from .lifecycle import TaskLifecycleState
+from .local_gateway import LocalInferenceGateway
 from .providers import DoctorReport, DoctorRequest, ExecutionOutcome, ProviderAdapter, ProviderCapability
 from .runtime import RuntimeFailure, category, private_diagnostics, private_server
 from .safety import (
@@ -38,7 +40,7 @@ from .schema import (
 )
 
 OLLAMA_HOST_PORT = 11434
-OLLAMA_BASE_URL = f"http://127.0.0.1:{OLLAMA_HOST_PORT}/v1"
+OLLAMA_UPSTREAM_BASE_URL = f"http://127.0.0.1:{OLLAMA_HOST_PORT}/v1"
 OLLAMA_PROVIDER_IDENTITY = "rootedops-ollama"
 SUPPORTED_OLLAMA_MODELS = (
     "qwen3.5-opencode:16k",
@@ -54,8 +56,16 @@ def ollama_opencode_config(
     *,
     tools: bool,
     write: bool,
+    gateway_url: str,
+    gateway_token: str,
 ) -> tuple[str, dict[str, Any]]:
-    """Build an isolated OpenCode 2.4.4 configuration locked to local Ollama."""
+    """Build an OpenCode configuration that can reach only the parent gateway."""
+    if (not re.fullmatch(r"http://127\.0\.0\.1:[1-9][0-9]{0,4}/v1", gateway_url)
+            or not gateway_token or len(gateway_token) < 32):
+        raise ContractError("A private loopback gateway URL and bearer token are required")
+    port = int(gateway_url.split(":")[2].split("/", 1)[0])
+    if port > 65535:
+        raise ContractError("Invalid local gateway port")
     permissions = [{"action": "*", "resource": "*", "effect": "deny"}]
     if tools:
         permissions.extend(
@@ -84,8 +94,8 @@ def ollama_opencode_config(
             OLLAMA_PROVIDER_IDENTITY: {
                 "package": "@opencode/ai/providers/openai/chat",
                 "settings": {
-                    "baseURL": OLLAMA_BASE_URL,
-                    "apiKey": "ollama-local",
+                    "baseURL": gateway_url,
+                    "apiKey": gateway_token,
                     "encoding": "none",
                     "timeout": 60000,
                 },
@@ -109,8 +119,10 @@ def ollama_opencode_config(
     return OLLAMA_PROVIDER_IDENTITY, config
 
 
-def _ollama_env(state: Path, model: str, context: int, *, tools: bool, write: bool) -> tuple[str, dict[str, str]]:
-    identity, config = ollama_opencode_config(model, context, tools=tools, write=write)
+def _ollama_env(state: Path, model: str, context: int, *, tools: bool, write: bool,
+                gateway_url: str, gateway_token: str) -> tuple[str, dict[str, str]]:
+    identity, config = ollama_opencode_config(model, context, tools=tools, write=write,
+                                             gateway_url=gateway_url, gateway_token=gateway_token)
     env = {
         k: v
         for k, v in ollama_handoff.isolated_env(str(state), model, context).items()
@@ -142,7 +154,7 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
             binary = str(Path(binary).resolve())
             checks.append("opencode-binary-found")
 
-            ollama_handoff.verify_model(model)
+            model_digest = ollama_handoff.verify_model(model)
             checks.append("ollama-cloud-disabled-and-local-model-verified")
 
             with tempfile.TemporaryDirectory(prefix="rootedops-doctor-") as temp:
@@ -151,13 +163,17 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
                 state = run / "state"
                 work.mkdir(mode=0o700)
                 state.mkdir(mode=0o700)
-                _, env = _ollama_env(state, model, request.context_budget, tools=False, write=False)
-                base = sandbox_command(binary, run, work, write=False, port=OLLAMA_HOST_PORT, tools=False)
-                probe = ollama_handoff.execute([*base, "--version"], cwd=state, env=env, prompt=b"", timeout=15)
-                if probe.returncode or probe.stdout.strip() != b"opencode v2.4.4":
-                    raise ollama_handoff.HandoffError(
-                        "OpenCode 2.4.4 must be runnable inside the macOS sandbox"
-                    )
+                with LocalInferenceGateway(model, model_digest, context_tokens=request.context_budget or 16384,
+                                           max_output_tokens=min(4096, max(256, (request.context_budget or 16384) // 4)),
+                                           timeout_seconds=15) as gateway:
+                    _, env = _ollama_env(state, model, request.context_budget, tools=False, write=False,
+                                         gateway_url=gateway.base_url, gateway_token=gateway.token)
+                    base = sandbox_command(binary, run, work, write=False, port=gateway.port, tools=False)
+                    probe = ollama_handoff.execute([*base, "--version"], cwd=state, env=env, prompt=b"", timeout=15)
+                    if probe.returncode or probe.stdout.strip() != b"opencode v2.4.4":
+                        raise ollama_handoff.HandoffError(
+                            "OpenCode 2.4.4 must be runnable inside the macOS sandbox"
+                        )
             checks.append("opencode-sandbox-version-verified")
 
             with tempfile.NamedTemporaryFile(dir=ollama_handoff.private_log_dir()):
@@ -234,7 +250,7 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
         diagnostic: Optional[str] = None
         model_digest = task.model.digest
         evidence: dict[str, Any] = {
-            "endpoint": OLLAMA_BASE_URL,
+            "endpoint": "parent-held-loopback-gateway",
             "cloud_disabled_required": True,
         }
         before: dict[str, str] = {}
@@ -256,80 +272,91 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
             if task.scopes:
                 export_source(Path(task.repository), work, task.scopes)
             before = file_inventory(work)
-            write_mode = authorization.mode == "workspace-write"
-            probes = qualify_sandbox(run, work, write=write_mode, gateway_port=OLLAMA_HOST_PORT)
-            evidence.update(
-                {
-                    "retained_workspace": str(work),
-                    "exported_files": sorted(before),
-                    "source": "committed HEAD; scoped files only" if task.scopes else "text-only",
-                    "sandbox_checks": probes,
-                }
-            )
-
-            identity, env = _ollama_env(
-                state,
+            with LocalInferenceGateway(
                 task.model.name,
-                context_budget,
-                tools=authorization.allow_tools,
-                write=write_mode,
-            )
-            base = sandbox_command(
-                binary,
-                run,
-                work,
-                write=write_mode,
-                port=OLLAMA_HOST_PORT,
-                tools=authorization.allow_tools,
-            )
-            probe = ollama_handoff.execute([*base, "--version"], cwd=state, env=env, prompt=b"", timeout=15)
-            evidence["version_exit_code"] = probe.returncode
-            private_diagnostics(run, "version", probe, sensitive=(task.prompt,))
-            if probe.returncode or probe.stdout.strip() != b"opencode v2.4.4":
-                raise RuntimeFailure("version-verification", "The pinned client version could not be verified.", probe.returncode)
+                model_digest,
+                context_tokens=context_budget,
+                max_output_tokens=min(4096, max(256, context_budget // 4)),
+                timeout_seconds=task.timeout_seconds,
+            ) as gateway:
+                write_mode = authorization.mode == "workspace-write"
+                evidence.update(gateway_inference_only=True, gateway_model_digest=model_digest)
+                evidence.update(endpoint=gateway.base_url, gateway_port=gateway.port)
+                probes = qualify_sandbox(run, work, write=write_mode, gateway_port=gateway.port)
+                evidence.update(
+                    {
+                        "retained_workspace": str(work),
+                        "exported_files": sorted(before),
+                        "source": "committed HEAD; scoped files only" if task.scopes else "text-only",
+                        "sandbox_checks": probes,
+                    }
+                )
 
-            env["OPENCODE_PRINT_LOGS"] = "1"
-            deadline = started_monotonic + task.timeout_seconds
-            with private_server(
-                binary,
-                run,
-                work,
-                env,
-                gateway_port=OLLAMA_HOST_PORT,
-                tools=authorization.allow_tools,
-                write=write_mode,
-                deadline=deadline,
-                sensitive=(task.prompt,),
-            ) as (srv_base, client_env, url, server_port):
-                evidence.update(server_ready=True, private_server_port=server_port)
-                evidence["full_runtime_sandbox_checks"] = qualify_sandbox(
+                identity, env = _ollama_env(
+                    state,
+                    task.model.name,
+                    context_budget,
+                    tools=authorization.allow_tools,
+                    write=write_mode,
+                    gateway_url=gateway.base_url,
+                    gateway_token=gateway.token,
+                )
+                base = sandbox_command(
+                    binary,
                     run,
                     work,
                     write=write_mode,
-                    gateway_port=OLLAMA_HOST_PORT,
-                    server_port=server_port,
+                    port=gateway.port,
+                    tools=authorization.allow_tools,
                 )
-                result = ollama_handoff.execute(
-                    [*srv_base, "run", "--server", url, "--model", f"{identity}/{task.model.name}", "--agent", "build", "--format", "json"],
-                    cwd=work,
-                    env=client_env,
-                    prompt=task.prompt.encode("utf-8"),
-                    timeout=max(1, task.timeout_seconds - (time.monotonic() - started_monotonic)),
-                )
-                child_exit_code = result.returncode
-                evidence["client_diagnostics"] = private_diagnostics(
+                probe = ollama_handoff.execute([*base, "--version"], cwd=state, env=env, prompt=b"", timeout=15)
+                evidence["version_exit_code"] = probe.returncode
+                private_diagnostics(run, "version", probe, sensitive=(task.prompt, gateway.token))
+                if probe.returncode or probe.stdout.strip() != b"opencode v2.4.4":
+                    raise RuntimeFailure("version-verification", "The pinned client version could not be verified.", probe.returncode)
+
+                env["OPENCODE_PRINT_LOGS"] = "1"
+                deadline = started_monotonic + task.timeout_seconds
+                with private_server(
+                    binary,
                     run,
-                    "client",
-                    result,
-                    sensitive=(client_env.get("OPENCODE_PASSWORD", ""), task.prompt),
-                )
-                if result.returncode:
-                    raise RuntimeFailure(
-                        category(result.stdout, result.stderr, "execution"),
-                        "Inspect private client diagnostics; no hosted fallback was attempted.",
-                        result.returncode,
+                    work,
+                    env,
+                    gateway_port=gateway.port,
+                    tools=authorization.allow_tools,
+                    write=write_mode,
+                    deadline=deadline,
+                    sensitive=(task.prompt, gateway.token),
+                ) as (srv_base, client_env, url, server_port):
+                    evidence.update(server_ready=True, private_server_port=server_port)
+                    evidence["full_runtime_sandbox_checks"] = qualify_sandbox(
+                        run,
+                        work,
+                        write=write_mode,
+                        gateway_port=gateway.port,
+                        server_port=server_port,
                     )
-                messages, backend_session_id, tool_status = parse_events(result.stdout, authorization.allow_tools)
+                    result = ollama_handoff.execute(
+                        [*srv_base, "run", "--server", url, "--model", f"{identity}/{task.model.name}", "--agent", "build", "--format", "json"],
+                        cwd=work,
+                        env=client_env,
+                        prompt=task.prompt.encode("utf-8"),
+                        timeout=max(1, task.timeout_seconds - (time.monotonic() - started_monotonic)),
+                    )
+                    child_exit_code = result.returncode
+                    evidence["client_diagnostics"] = private_diagnostics(
+                        run,
+                        "client",
+                        result,
+                        sensitive=(client_env.get("OPENCODE_PASSWORD", ""), task.prompt, gateway.token),
+                    )
+                    if result.returncode:
+                        raise RuntimeFailure(
+                            category(result.stdout, result.stderr, "execution"),
+                            "Inspect private client diagnostics; no hosted fallback was attempted.",
+                            result.returncode,
+                        )
+                    messages, backend_session_id, tool_status = parse_events(result.stdout, authorization.allow_tools)
 
             atomic_private(run / "findings.txt", "\n".join(messages))
             evidence["findings_path"] = str(run / "findings.txt")
@@ -460,3 +487,4 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
             continuation=continuation,
             diagnostic=diagnostic,
         )
+
