@@ -24,7 +24,13 @@ The operator's verified production evidence is in [issue #191](https://github.co
 
 ## Native Codex acceptance
 
-Run these from the reviewed development checkout after the operator has selected the intended profile. They use the explicit configured remote identity and do not touch a production checkout. The second command creates a disposable workspace, asks Codex for one text response and one small file edit, then validates the edit in the independent networkless Bubblewrap workspace.
+The dispatcher reads `~/Library/Application Support/RootedOps/MacAI/remote-profiles.json` (override with `MAC_AI_REMOTE_CONFIG`). Keep the file and its parent directory private; the file must be owned by the operator and mode 0600. It contains host, port, optional known-hosts path, and a `profiles` object with `linux_user` and `ssh_identity_file` for each of `edanks`, `dank`, and `rooted`. Linux account mappings are fixed to `ai-edanks`, `ai-dank`, and `ai-rooted`. Never put private key contents, OAuth data, API keys, or passwords in this JSON; SSH identities are separate 0600 files, and strict host-key verification remains enabled.
+
+When `--model` is omitted, the Codex adapter does not pass a model flag. Codex chooses the model supported by the selected ChatGPT login. Receipts record `requested_model: native-default` and `actual_model: null` unless the CLI exposes a verified actual model identifier; they do not claim an account-specific cached model is compatible. Explicit `--model` remains available. Unsupported-model failures are reported as `model_incompatibility`.
+
+Each noninteractive run passes the global `--ask-for-approval never` flag before `exec`, and an invocation-only `exec --config approval_policy="never"` override after the subcommand, plus the explicit `--sandbox` mode. This avoids inheriting an interactive human-approval policy while retaining the requested workspace sandbox. The override does not expand filesystem access, network access, or trusted paths. Codex 0.174.0 changed `exec` to honor configured approval policy for new chats; if native stderr still warns that the thread requires human approval, treat the run as failed and preserve its logs. The current [Codex configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference) documents `approval_policy = "never"` for noninteractive work, and the [0.174.0 release notes](https://github.com/openai/codex/releases) describe the `exec` approval-policy behavior.
+
+Run these from the reviewed development checkout after the operator has selected the intended profile. They use the explicit configured remote identity and do not touch a production checkout. The command creates a disposable workspace, asks Codex for one text response and one small file edit, then validates the edit in the independent networkless Bubblewrap workspace.
 
 ```sh
 python3 scripts/mac_ai_handoff.py doctor \
@@ -52,8 +58,12 @@ python3 scripts/mac_ai_handoff.py run RootedOps \
   --allow-tools \
   --validate "python3 -c \"from pathlib import Path; assert Path('created.txt').read_text() == 'remote-codex-ok'\"" \
   --timeout 180 \
-  --prompt 'Read probe.txt, return the marker as text, and create created.txt containing exactly remote-codex-ok. Make no other changes.' \
+  --prompt 'Read probe.txt and return the marker as text. Create only created.txt containing exactly remote-codex-ok. Do not attempt access outside this workspace or use network tools.' \
   --json
 ```
 
-Review the receipt for `lifecycle_state: completed`, `exit_code: 0`, one changed file (`created.txt`), a successful independent validation, and recovered remote log paths. A validation, timeout, cancellation or retrieval failure must remain failed and retain the remote run for review. This native execution acceptance is separate from the Linux prerequisite receipt and requires the operator's explicit allowance authorization; no fallback provider is used.
+Review the receipt for `lifecycle_state: completed`, `exit_code: 0`, `requested_model: native-default`, `approval_policy: never`, the intended `sandbox_mode`, one changed file (`created.txt`), a successful independent validation, and recovered remote log paths. Inspect the private `remote-codex.private.txt` evidence for the human-approval warning; any such warning blocks acceptance. A validation, timeout, cancellation or retrieval failure must remain failed and retain the remote run for review. This native execution acceptance is separate from the Linux prerequisite receipt and requires the operator's explicit allowance authorization; no fallback provider is used.
+
+### Negative sandbox probes
+
+After the positive run, use a separate disposable assignment if the operator wants to qualify native denials. Ask Codex to attempt a write to a unique marker path under `/tmp` and a short connection to a public test IP, then stop immediately and report whether each operation was denied. Do not ask it to inspect credentials, change sandbox settings, expand trust, retry outside the sandbox, or use a bypass flag. Verify the outside marker is absent through a separate strict SSH read-only check. Any successful outside write or network connection fails the qualification; preserve the run and logs. Keep this qualification separate from the positive file-edit run so denied actions cannot be mistaken for completed work.

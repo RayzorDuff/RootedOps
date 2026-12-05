@@ -85,6 +85,7 @@ def build_codex_command(binary: str, task: TaskSpec, *, workdir: Optional[str] =
         binary,
         "--ask-for-approval", "never",
         "exec",
+        "--config", 'approval_policy="never"',
         "--json",
         "--ephemeral",
         "--skip-git-repo-check",
@@ -92,10 +93,12 @@ def build_codex_command(binary: str, task: TaskSpec, *, workdir: Optional[str] =
         sandbox_mode,
         "-C",
         workdir or task.repository,
-        "--model",
-        task.model.name,
-        "-",
     ]
+    # `native-default` is a selection policy, not an asserted model identity.
+    # Omit --model so Codex 0.174.0 selects the default supported by this login.
+    if task.model.name != "native-default":
+        cmd.extend(["--model", task.model.name])
+    cmd.append("-")
     return cmd
 
 
@@ -161,6 +164,8 @@ def parse_codex_json_events(stdout_text: str) -> CodexStreamResult:
                 result.error_code = "quota_exhausted"
             elif "auth" in msg or "401" in msg or "unauthorized" in msg:
                 result.error_code = "provider_authentication_required"
+            elif "model" in msg and ("not supported" in msg or "unsupported" in msg):
+                result.error_code = "model_incompatibility"
             else:
                 result.error_code = str(err_obj.get("code") or "codex_error")
     return result
@@ -357,6 +362,11 @@ class NativeCodexAdapter(ProviderAdapter):
             "remote_user": profile.linux_user,
             "attested_account": profile.attested_account,
             "remote_codex_version": ver_text,
+            "requested_model": task.model.name,
+            "model_selection": "native-default" if task.model.name == "native-default" else "explicit",
+            "actual_model": None,
+            "approval_policy": "never",
+            "sandbox_mode": "workspace-write" if task.authorization.mode == "workspace-write" else "read-only",
         }
 
         run = safe_directory(Path.home() / "Library/Application Support/RootedOps/MacAI/runs") / run_id

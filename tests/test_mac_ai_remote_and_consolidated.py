@@ -23,7 +23,7 @@ from mac_ai import antigravity, codex, hosted, ollama_local, remote, runtime
 from mac_ai.cli import main as cli_main
 from mac_ai.eligibility import evaluate_profile_eligibility
 from mac_ai.providers import DoctorRequest, builtin_capabilities
-from mac_ai.schema import ContractError
+from mac_ai.schema import ContractError, ModelSpec, OperationalAuthorization, TaskSpec
 
 
 class ProfileEligibilityTests(unittest.TestCase):
@@ -53,6 +53,41 @@ class ProfileEligibilityTests(unittest.TestCase):
                 "unknown-profile", "rooted-psyche", organization_restricted=True, policy_scope="x"
             ).eligible
         )
+
+
+class NativeCodexCommandTests(unittest.TestCase):
+    def _task(self, model, *, mode="workspace-write"):
+        return TaskSpec(
+            task_id="codex-command-test", provider_id="openai-chatgpt",
+            model=ModelSpec(name=model), beneficiary="rooted-psyche", repository="/work/RootedOps",
+            prompt="synthetic prompt", authorization=OperationalAuthorization(mode=mode, allow_tools=True),
+        )
+
+    def test_uses_installed_cli_default_and_ephemeral_never_approval_override(self):
+        capability = next(c for c in builtin_capabilities() if c.provider_id == "openai-chatgpt")
+        self.assertIsNone(capability.default_model)
+        command = codex.build_codex_command("codex", self._task("native-default"), workdir="/work/run")
+        exec_index = command.index("exec")
+        self.assertEqual(command[1:3], ["--ask-for-approval", "never"])
+        self.assertGreater(command.index("--config"), exec_index)
+        self.assertEqual(command[command.index("--config") + 1], 'approval_policy="never"')
+        self.assertIn("--sandbox", command)
+        self.assertEqual(command[command.index("--sandbox") + 1], "workspace-write")
+        self.assertNotIn("--model", command)
+        self.assertEqual(command[-1], "-")
+        self.assertIn("--ephemeral", command)
+
+    def test_explicit_model_remains_explicit_and_read_only_is_preserved(self):
+        command = codex.build_codex_command("codex", self._task("account-model", mode="read-only"))
+        self.assertEqual(command[command.index("--model") + 1], "account-model")
+        self.assertEqual(command[command.index("--sandbox") + 1], "read-only")
+
+    def test_unsupported_chatgpt_model_failure_has_distinct_classification(self):
+        parsed = codex.parse_codex_json_events(
+            '{"type":"turn.failed","error":{"message":"The requested model is not supported when using Codex with a ChatGPT account"}}'
+        )
+        self.assertTrue(parsed.error_detected)
+        self.assertEqual(parsed.error_code, "model_incompatibility")
 
 
 class RemoteConfigAndSshTests(unittest.TestCase):

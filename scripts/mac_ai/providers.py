@@ -182,8 +182,8 @@ def builtin_capabilities() -> tuple[ProviderCapability, ...]:
             supports_stream_json=True,
             supports_token_usage=True,
             supports_continuation=True,
-            default_model="gpt-5.3-codex",
-            notes="SSH-based remote Codex CLI (0.174.0) with explicit profile isolation; no supported quota interface.",
+            default_model=None,
+            notes="SSH-based remote Codex CLI (0.174.0) with explicit profile isolation; uses the installed CLI default unless an explicit model is selected; no supported quota interface.",
         ),
         ProviderCapability(
             provider_id="runcrate-free",
