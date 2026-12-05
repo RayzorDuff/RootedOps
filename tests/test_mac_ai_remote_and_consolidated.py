@@ -23,7 +23,7 @@ from mac_ai import antigravity, codex, hosted, ollama_local, remote, runtime
 from mac_ai.cli import main as cli_main
 from mac_ai.eligibility import evaluate_profile_eligibility
 from mac_ai.providers import DoctorRequest, builtin_capabilities
-from mac_ai.schema import ContractError
+from mac_ai.schema import ContractError, ModelSpec, OperationalAuthorization, TaskSpec
 
 
 class ProfileEligibilityTests(unittest.TestCase):
@@ -53,6 +53,41 @@ class ProfileEligibilityTests(unittest.TestCase):
                 "unknown-profile", "rooted-psyche", organization_restricted=True, policy_scope="x"
             ).eligible
         )
+
+
+class NativeCodexCommandTests(unittest.TestCase):
+    def _task(self, model, *, mode="workspace-write"):
+        return TaskSpec(
+            task_id="codex-command-test", provider_id="openai-chatgpt",
+            model=ModelSpec(name=model), beneficiary="rooted-psyche", repository="/work/RootedOps",
+            prompt="synthetic prompt", authorization=OperationalAuthorization(mode=mode, allow_tools=True),
+        )
+
+    def test_uses_installed_cli_default_and_ephemeral_never_approval_override(self):
+        capability = next(c for c in builtin_capabilities() if c.provider_id == "openai-chatgpt")
+        self.assertIsNone(capability.default_model)
+        command = codex.build_codex_command("codex", self._task("native-default"), workdir="/work/run")
+        exec_index = command.index("exec")
+        self.assertEqual(command[1:3], ["--ask-for-approval", "never"])
+        self.assertGreater(command.index("--config"), exec_index)
+        self.assertEqual(command[command.index("--config") + 1], 'approval_policy="never"')
+        self.assertIn("--sandbox", command)
+        self.assertEqual(command[command.index("--sandbox") + 1], "workspace-write")
+        self.assertNotIn("--model", command)
+        self.assertEqual(command[-1], "-")
+        self.assertIn("--ephemeral", command)
+
+    def test_explicit_model_remains_explicit_and_read_only_is_preserved(self):
+        command = codex.build_codex_command("codex", self._task("account-model", mode="read-only"))
+        self.assertEqual(command[command.index("--model") + 1], "account-model")
+        self.assertEqual(command[command.index("--sandbox") + 1], "read-only")
+
+    def test_unsupported_chatgpt_model_failure_has_distinct_classification(self):
+        parsed = codex.parse_codex_json_events(
+            '{"type":"turn.failed","error":{"message":"The requested model is not supported when using Codex with a ChatGPT account"}}'
+        )
+        self.assertTrue(parsed.error_detected)
+        self.assertEqual(parsed.error_code, "model_incompatibility")
 
 
 class RemoteConfigAndSshTests(unittest.TestCase):
@@ -228,60 +263,18 @@ class RemoteAgentExecutionTests(unittest.TestCase):
             code = cli_main(list(argv))
         return code, stdout.getvalue(), stderr.getvalue()
 
-    def test_remote_antigravity_doctor_and_run(self):
-        agy_stream = (
-            '{"type":"init","session_id":"agy-remote-1"}\n'
-            '{"type":"message","role":"assistant","content":"REMOTE_AGY_OK"}\n'
-            '{"type":"result","status":"success","stats":{"input_tokens":10,"output_tokens":5}}\n'
-        ).encode("utf-8")
-
-        def fake_ssh(profile, remote_command, *, stdin_bytes=b"", timeout=30):
-            if remote_command == "id -un":
-                return subprocess.CompletedProcess([], 0, b"ai-dank\n", b"")
-            if "--version" in remote_command:
-                return subprocess.CompletedProcess([], 0, b"1.5.25\n", b"")
-            if "usage --json" in remote_command:
-                return subprocess.CompletedProcess([], 0, json.dumps({"remainingFraction": 0.9}).encode(), b"")
-            if "agy\" models" in remote_command:
-                return subprocess.CompletedProcess([], 0, b"default\n", b"")
-            if "tar -cf -" in remote_command:
-                tmp = self.home / "ret_src"
-                tmp.mkdir(exist_ok=True)
-                (tmp / "fixture.py").write_text("def add(a, b):\n    return a + b\n")
-                return subprocess.CompletedProcess([], 0, remote.pack_directory_to_tar_bytes(tmp), b"")
-            if "python3 -c" in remote_command:
-                return subprocess.CompletedProcess([], 0, agy_stream, b"")
-            return subprocess.CompletedProcess([], 0, b"", b"")
-
-        with patch.object(antigravity, "probe_remote_identity", return_value="ai-dank"), \
-             patch.object(antigravity, "run_ssh_command", side_effect=fake_ssh), \
-             patch.object(antigravity, "prepare_remote_workspace", return_value=".local/share/rootedops-mac-ai/runs/r1"), \
-             patch.object(antigravity, "retrieve_remote_workspace", side_effect=lambda p, r, d: (d / "fixture.py").write_text("def add(a, b):\n    return a + b\n")), \
-             patch.object(antigravity, "run_remote_validation", return_value={"argv": ["python3", "-m", "unittest"], "exit_code": 0}), \
-             patch.object(antigravity, "cleanup_remote_run") as cleanup_mock:
-            d_code, d_out, _ = self._invoke(
-                "doctor", "--provider", "google-antigravity", "--auth-profile", "dank",
-                "--beneficiary", "mushroomprocess", "--json",
-            )
-            self.assertEqual(d_code, 0)
-            self.assertTrue(json.loads(d_out)["healthy"])
-
-            r_code, r_out, _ = self._invoke(
+    def test_remote_antigravity_fails_closed_without_per_run_trust(self):
+        with patch.object(antigravity, "load_remote_profile") as profile_mock:
+            code, out, err = self._invoke(
                 "run", "MushroomProcess", "--workspace", str(self.workspace),
                 "--provider", "google-antigravity", "--auth-profile", "dank",
                 "--beneficiary", "mushroomprocess", "--approve-disclosure",
                 "--authorization-mode", "workspace-write", "--allow-tools",
-                "--scope", "fixture.py", "--validate", "python3 -m unittest",
-                "--prompt", "Fix add()", "--json",
+                "--scope", "fixture.py", "--prompt", "Fix add()", "--json",
             )
-        self.assertEqual(r_code, 0)
-        payload = json.loads(r_out)
-        self.assertEqual(payload["receipt"]["auth_profile"]["profile_id"], "dank")
-        self.assertEqual(payload["receipt"]["auth_profile"]["account_scope"], "dank@example.org")
-        self.assertEqual(payload["receipt"]["execution_location"], "remote-linode")
-        self.assertEqual(payload["receipt"]["workspace_evidence"]["changed_files"], ["fixture.py"])
-        cleanup_mock.assert_not_called()
-        self.assertTrue(payload["receipt"]["workspace_evidence"]["remote_retained"])
+        self.assertNotEqual(code, 0)
+        self.assertIn("per-run trust and sandbox override", out + err)
+        profile_mock.assert_not_called()
 
     def test_remote_codex_doctor_and_run_preserves_unknown_quota(self):
         codex_stream = (
@@ -303,10 +296,11 @@ class RemoteAgentExecutionTests(unittest.TestCase):
             return subprocess.CompletedProcess([], 0, b"", b"")
 
         with patch.object(codex, "probe_remote_identity", return_value="ai-rooted"), \
+             patch.object(codex, "probe_remote_bubblewrap"), \
              patch.object(codex, "run_ssh_command", side_effect=fake_ssh), \
              patch.object(codex, "prepare_remote_workspace", return_value=".local/share/rootedops-mac-ai/runs/r2"), \
              patch.object(codex, "retrieve_remote_workspace"), \
-             patch.object(codex, "cleanup_remote_run") as cleanup_mock:
+             patch.object(codex, "retrieve_remote_logs"):
             d_code, d_out, _ = self._invoke(
                 "doctor", "--provider", "openai-chatgpt", "--auth-profile", "rooted",
                 "--beneficiary", "rooted-psyche", "--json",
@@ -328,8 +322,8 @@ class RemoteAgentExecutionTests(unittest.TestCase):
         self.assertEqual(payload["receipt"]["allowance"]["status"], "unknown")
         self.assertEqual(payload["receipt"]["tool_status"]["succeeded"], 1)
         self.assertEqual(payload["receipt"]["token_usage"], {"input_tokens": 12, "output_tokens": 6})
-        cleanup_mock.assert_not_called()
         self.assertTrue(payload["receipt"]["workspace_evidence"]["remote_retained"])
+        self.assertEqual(payload["receipt"]["workspace_evidence"]["remote_logs"].split("/")[-1], "remote_logs")
 
 
 class ConsolidatedOllamaTests(unittest.TestCase):
@@ -461,4 +455,5 @@ class AcceptanceAndDiagnosticTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
 

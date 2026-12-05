@@ -25,10 +25,12 @@ from .eligibility import AUTH_PROFILE_ACCOUNTS, EligibilityDecision
 from .lifecycle import TaskLifecycleState
 from .providers import DoctorReport, DoctorRequest, ExecutionOutcome, ProviderAdapter, ProviderCapability
 from .remote import (
-    cleanup_remote_run,
+    build_remote_supervisor,
     load_remote_profile,
     prepare_remote_workspace,
     probe_remote_identity,
+    probe_remote_bubblewrap,
+    retrieve_remote_logs,
     retrieve_remote_workspace,
     run_remote_validation,
     run_ssh_command,
@@ -83,6 +85,7 @@ def build_codex_command(binary: str, task: TaskSpec, *, workdir: Optional[str] =
         binary,
         "--ask-for-approval", "never",
         "exec",
+        "--config", 'approval_policy="never"',
         "--json",
         "--ephemeral",
         "--skip-git-repo-check",
@@ -90,10 +93,12 @@ def build_codex_command(binary: str, task: TaskSpec, *, workdir: Optional[str] =
         sandbox_mode,
         "-C",
         workdir or task.repository,
-        "--model",
-        task.model.name,
-        "-",
     ]
+    # `native-default` is a selection policy, not an asserted model identity.
+    # Omit --model so Codex 0.174.0 selects the default supported by this login.
+    if task.model.name != "native-default":
+        cmd.extend(["--model", task.model.name])
+    cmd.append("-")
     return cmd
 
 
@@ -159,6 +164,8 @@ def parse_codex_json_events(stdout_text: str) -> CodexStreamResult:
                 result.error_code = "quota_exhausted"
             elif "auth" in msg or "401" in msg or "unauthorized" in msg:
                 result.error_code = "provider_authentication_required"
+            elif "model" in msg and ("not supported" in msg or "unsupported" in msg):
+                result.error_code = "model_incompatibility"
             else:
                 result.error_code = str(err_obj.get("code") or "codex_error")
     return result
@@ -322,6 +329,7 @@ class NativeCodexAdapter(ProviderAdapter):
 
         profile = load_remote_profile(task.auth_profile)
         probe_remote_identity(profile)
+        probe_remote_bubblewrap(profile)
 
         ver_proc = run_ssh_command(profile, '"$HOME/.local/bin/codex" --version', timeout=20)
         ver_text = ver_proc.stdout.decode("utf-8", errors="replace").strip()
@@ -354,6 +362,11 @@ class NativeCodexAdapter(ProviderAdapter):
             "remote_user": profile.linux_user,
             "attested_account": profile.attested_account,
             "remote_codex_version": ver_text,
+            "requested_model": task.model.name,
+            "model_selection": "native-default" if task.model.name == "native-default" else "explicit",
+            "actual_model": None,
+            "approval_policy": "never",
+            "sandbox_mode": "workspace-write" if task.authorization.mode == "workspace-write" else "read-only",
         }
 
         run = safe_directory(Path.home() / "Library/Application Support/RootedOps/MacAI/runs") / run_id
@@ -369,33 +382,16 @@ class NativeCodexAdapter(ProviderAdapter):
         evidence["returned_workspace"] = str(returned_work)
 
         remote_rel: Optional[str] = None
+        workspace_retrieved = False
         try:
             remote_rel = prepare_remote_workspace(profile, run_id, work)
             evidence["remote_workspace"] = remote_rel
             codex_args = build_codex_command("__CODEX_BIN__", task, workdir="__WORKDIR__")
-            args_b64 = base64.b64encode(json.dumps(codex_args).encode("utf-8")).decode("ascii")
-            prompt_b64 = base64.b64encode(task.prompt.encode("utf-8")).decode("ascii")
-            quoted_rel = shlex.quote(remote_rel)
-            py_runner = (
-                "import base64,json,os,subprocess,sys;"
-                "rel=sys.argv[1];"
-                "home=os.environ['HOME'];"
-                "run_dir=os.path.join(home,rel);"
-                "workdir=os.path.join(run_dir,'workspace');"
-                "pid_file=os.path.join(run_dir,'state','agent.pid');"
-                "open(pid_file,'w').write(str(os.getpid()));"
-                "args=json.loads(base64.b64decode(sys.argv[2]));"
-                "args=[os.path.join(home,'.local','bin','codex') if a=='__CODEX_BIN__' else (workdir if a=='__WORKDIR__' else a) for a in args];"
-                "prompt=base64.b64decode(sys.stdin.read());"
-                "env={'HOME':home,'PATH':os.path.join(home,'.local','bin')+':/usr/bin:/bin','TMPDIR':os.path.join(run_dir,'state')};"
-                "p=subprocess.run(args,cwd=workdir,env=env,input=prompt);"
-                "sys.exit(p.returncode)"
-            )
-            remote_cmd = f"python3 -c {shlex.quote(py_runner)} {quoted_rel} {shlex.quote(args_b64)}"
+            remote_cmd = build_remote_supervisor("codex", remote_rel, codex_args, task.timeout_seconds)
             proc = run_ssh_command(
                 profile,
                 remote_cmd,
-                stdin_bytes=prompt_b64.encode("ascii"),
+                stdin_bytes=task.prompt.encode("utf-8"),
                 timeout=task.timeout_seconds + 15,
             )
             child_exit_code = proc.returncode
@@ -404,9 +400,31 @@ class NativeCodexAdapter(ProviderAdapter):
             )
             stdout_text = proc.stdout.decode("utf-8", errors="replace")
             stream_result = parse_codex_json_events(stdout_text)
+            if proc.returncode == 124:
+                exit_code = 124
+                lifecycle_state = TaskLifecycleState.INTERRUPTED.value
+                error_code = "timeout_expired"
+                diagnostic = "Remote Codex exceeded its server-side execution deadline"
+            elif proc.returncode == 130:
+                exit_code = 130
+                lifecycle_state = TaskLifecycleState.INTERRUPTED.value
+                error_code = "remote_cancelled"
+                diagnostic = "Remote Codex supervisor cancelled its process group"
+            elif proc.returncode == 125:
+                exit_code = 1
+                lifecycle_state = TaskLifecycleState.FAILED.value
+                error_code = "output_limit_exceeded"
+                diagnostic = "Remote Codex exceeded its bounded stdout or stderr limit"
             messages = stream_result.messages
 
-            if stream_result.malformed_events > 0:
+            if proc.returncode in (124, 130, 125):
+                pass
+            elif getattr(proc, "stdout_truncated", False) or getattr(proc, "stderr_truncated", False):
+                exit_code = 1
+                lifecycle_state = TaskLifecycleState.FAILED.value
+                error_code = "output_limit_exceeded"
+                diagnostic = "Remote Codex output exceeded the bounded capture limit"
+            elif stream_result.malformed_events > 0:
                 exit_code = 1
                 lifecycle_state = TaskLifecycleState.FAILED.value
                 error_code = "malformed_stream"
@@ -452,6 +470,7 @@ class NativeCodexAdapter(ProviderAdapter):
                 evidence["changed_files"] = sorted(
                     k for k in set(before) | set(after) if before.get(k) != after.get(k)
                 )
+                workspace_retrieved = True
             except (ContractError, OSError, subprocess.SubprocessError):
                 evidence["inspection_failed"] = True
                 exit_code = 1
@@ -479,8 +498,29 @@ class NativeCodexAdapter(ProviderAdapter):
             diagnostic = str(exc)
         finally:
             if remote_rel is not None:
-                # Keep the remote workspace and logs until explicit operator reconciliation.
-                # Do not signal a process using an agent-writable PID file.
+                # Recovery is attempted on success, failure, deadline, and interruption.
+                if not workspace_retrieved:
+                    try:
+                        retrieve_remote_workspace(profile, remote_rel, returned_work)
+                        after = file_inventory(returned_work)
+                        evidence["changed_files"] = sorted(
+                            k for k in set(before) | set(after) if before.get(k) != after.get(k)
+                        )
+                        workspace_retrieved = True
+                    except (ContractError, OSError, subprocess.SubprocessError):
+                        evidence["inspection_failed"] = True
+                logs = run / "remote_logs"
+                logs.mkdir(mode=0o700, exist_ok=True)
+                try:
+                    retrieve_remote_logs(profile, remote_rel, logs)
+                    evidence["remote_logs"] = str(logs)
+                except (ContractError, OSError, subprocess.SubprocessError):
+                    evidence["remote_logs_retrieval_failed"] = True
+                if evidence.get("inspection_failed") or evidence.get("remote_logs_retrieval_failed"):
+                    exit_code = 1
+                    lifecycle_state = TaskLifecycleState.FAILED.value
+                    error_code = "artifact-retrieval-failed"
+                    diagnostic = "Remote artifacts not fully recovered; remote workspace retained"
                 evidence["remote_retained"] = True
                 evidence["remote_cleanup"] = "explicit-operator-review-required"
 
@@ -552,3 +592,4 @@ class NativeCodexAdapter(ProviderAdapter):
             continuation=continuation,
             diagnostic=diagnostic,
         )
+

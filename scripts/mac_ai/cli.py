@@ -177,6 +177,10 @@ def handle_run(args: argparse.Namespace, registry: ProviderRegistry) -> int:
         raise ContractError("Supply a nonempty prompt via stdin or --prompt")
 
     model_name = args.model or cap.default_model
+    if model_name is None and cap.provider_id == "openai-chatgpt":
+        # Let the authenticated native Codex installation choose its supported
+        # default. Do not pin an account-incompatible model in shared metadata.
+        model_name = "native-default"
     if not model_name:
         raise ContractError(f"Specify --model for provider '{cap.provider_id}'")
 

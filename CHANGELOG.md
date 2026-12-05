@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Harden #191 remote Codex supervision, bounded durable evidence recovery, fail-closed Antigravity qualification, and Ubuntu Linode Bubblewrap provisioning/recovery checks.
+
 - Route local Ollama inference through a parent-held loopback gateway that verifies the exact local model and cloud-disabled state before dispatch.
 
 - Add a read-only GitHub PR and CI monitor that gates on an explicit required-check policy and exact head revision.
@@ -40,3 +42,4 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 - Resolve payroll payment lifecycle status from Salary Slip-linked accounting records and support reviewed replacement attempts after cancellation.
 
 Earlier focused releases and exact historical changes remain in the preserved changelog and versioned release records. Historical phase entries describe their original scope; they do not imply later production/provider acceptance.
+

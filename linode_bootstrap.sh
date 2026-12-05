@@ -54,6 +54,7 @@ docker compose version >/dev/null || { echo 'Install the Compose v2 plugin for t
 # Prepare dedicated agent users before application startup. No OAuth or SSH secrets copied.
 apt-get install -y --no-install-recommends nodejs npm
 bash "$REPO_ROOT/scripts/install-linode-ai-agents.sh"
+python3 "$REPO_ROOT/scripts/linode_ai_sandbox.py" reconcile
 systemctl enable --now docker nginx fail2ban
 ufw allow OpenSSH
 ufw allow 80/tcp
