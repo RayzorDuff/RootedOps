@@ -98,7 +98,7 @@ class ModelAndGatewayTests(unittest.TestCase):
 
 class WorkspaceTests(unittest.TestCase):
     def setUp(self):
-        self.temp = self.enterContext(tempfile.TemporaryDirectory())
+        self.temp = str(Path(self.enterContext(tempfile.TemporaryDirectory())).resolve())
         self.root = Path(self.temp)
         self.repo = self.root / 'repo'
         self.repo.mkdir()
@@ -151,10 +151,10 @@ class QualificationGatesTests(unittest.TestCase):
         child.assert_not_called()
     def test_native_hosted_gate_produces_private_report_without_inference(self):
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             repo = root / 'repo'
             (repo / '.git').mkdir(parents=True)
-            with patch.dict(os.environ, {'HOME': temp, 'MAC_AI_REPORT_DIR': str(root / 'Reports')}), \
+            with patch.dict(os.environ, {'HOME': str(Path(temp).resolve()), 'MAC_AI_REPORT_DIR': str(root / 'Reports')}), \
                  patch.object(hosted, 'discover') as discover, \
                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 result = main(['run', 'repo', '--workspace', temp, '--provider', 'openrouter-free',
@@ -180,7 +180,7 @@ class QualificationGatesTests(unittest.TestCase):
 class InstallerIntegrityTests(unittest.TestCase):
     def test_installed_command_is_independent_and_corruption_fails_verification(self):
         with tempfile.TemporaryDirectory(prefix='mac-ai-$-quote-') as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             command = installer.install_command(root / 'bin', ROOT, root / 'receipts')
             wrapper = command.read_text()
             self.assertNotIn(str(ROOT), wrapper)
@@ -195,7 +195,7 @@ class InstallerIntegrityTests(unittest.TestCase):
 
     def test_installer_refuses_receipt_symlink_without_chmod_target(self):
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             original = root / 'original'
             original.mkdir(mode=0o755)
             (root / 'alias').symlink_to(original, target_is_directory=True)
@@ -205,7 +205,7 @@ class InstallerIntegrityTests(unittest.TestCase):
 
 class EndToEndContractTests(unittest.TestCase):
     def setUp(self):
-        self.temp = self.enterContext(tempfile.TemporaryDirectory())
+        self.temp = str(Path(self.enterContext(tempfile.TemporaryDirectory())).resolve())
         self.home = Path(self.temp)
         self.repo = self.home / 'repo'
         (self.repo / '.git').mkdir(parents=True)

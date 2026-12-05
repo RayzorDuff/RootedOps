@@ -78,14 +78,14 @@ class AntigravityParsingTests(unittest.TestCase):
 
 class AntigravityExecutionTests(unittest.TestCase):
     def setUp(self):
-        temp = self.enterContext(tempfile.TemporaryDirectory())
+        temp = str(Path(self.enterContext(tempfile.TemporaryDirectory())).resolve())
         self.home = Path(temp)
         self.workspace = self.home / "projects"
         self.repo = self.workspace / "RootedOps"
         (self.repo / ".git").mkdir(parents=True)
         self.addCleanup(os.umask, os.umask(0o022))
         self.enterContext(
-            patch.dict(os.environ, {"HOME": temp, "GOOGLE_API_KEY": "synthetic-secret-value"})
+            patch.dict(os.environ, {"HOME": str(Path(temp).resolve()), "GOOGLE_API_KEY": "synthetic-secret-value"})
         )
         # Protocol replay only: dispatch is blocked in production until this
         # native qualification gate has an implementation. No live inference.
@@ -99,7 +99,7 @@ class AntigravityExecutionTests(unittest.TestCase):
         from unittest import mock
         self.enterContext(mock.patch.dict(
             "os.environ",
-            {"MAC_AI_REPORT_DIR": isolated_test_report_dir},
+            {"MAC_AI_REPORT_DIR": str(Path(isolated_test_report_dir).resolve())},
         ))
 
     def invoke(self, *argv, stdin_text="Line one\nLine two"):

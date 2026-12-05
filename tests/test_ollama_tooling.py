@@ -30,14 +30,14 @@ def event_bytes(events):
 
 class HandoffTests(unittest.TestCase):
     def setUp(self):
-        temp = self.enterContext(tempfile.TemporaryDirectory())
+        temp = str(Path(self.enterContext(tempfile.TemporaryDirectory())).resolve())
         self.home = Path(temp)
         self.workspace = self.home / "projects"
         self.repo = self.workspace / "example"
         (self.repo / ".git").mkdir(parents=True)
         self.addCleanup(os.umask, os.umask(0o022))
         self.enterContext(patch.dict(os.environ, {
-            "HOME": temp, "OPENAI_API_KEY": "fixture-secret", "HTTPS_PROXY": "fixture-proxy",
+            "HOME": str(Path(temp).resolve()), "OPENAI_API_KEY": "fixture-secret", "HTTPS_PROXY": "fixture-proxy",
         }))
         self.enterContext(patch.object(handoff.shutil, "which", return_value="/fixture/opencode"))
         self.enterContext(patch.object(handoff, "sandbox_command", side_effect=lambda binary, directory, *args: [binary, *args]))

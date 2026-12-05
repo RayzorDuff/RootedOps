@@ -7,8 +7,18 @@ import stat
 import subprocess
 import sys
 import tempfile
+from http.server import HTTPServer
+from socketserver import TCPServer
 
 from .schema import ContractError
+
+
+class LoopbackHTTPServer(HTTPServer):
+    """Avoid reverse-DNS lookup and any startup dependency on public networking."""
+    def server_bind(self):
+        TCPServer.server_bind(self)
+        self.server_name = 'localhost'
+        self.server_port = self.server_address[1]
 
 
 def safe_directory(path: Path, *, create=True) -> Path:
@@ -163,7 +173,7 @@ def qualify_sandbox(run: Path, work: Path, *, write: bool):
             self.wfile.write(b'UNRESTRICTED_NETWORK')
     # A reachable alternate local service demonstrates egress denial, including
     # local production services. This test does not depend on public networking.
-    server = HTTPServer(('127.0.0.1', 0), Probe)
+    server = LoopbackHTTPServer(('127.0.0.1', 0), Probe)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -184,7 +194,9 @@ def qualify_sandbox(run: Path, work: Path, *, write: bool):
                                       env={'HOME': str(run / 'state'), 'PATH': '/usr/bin:/bin'},
                                       stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
                 if (proc.returncode == 0) != expect_success:
-                    raise ContractError('Native sandbox qualification failed: ' + name)
+                    raise ContractError('Native sandbox qualification failed: ' + name +
+                                        ' exit=' + str(proc.returncode) + ' ' +
+                                        proc.stderr.decode('utf-8', errors='replace')[:1200])
                 results.append(name)
             (work / 'sandbox-probe').unlink(missing_ok=True)
             return results

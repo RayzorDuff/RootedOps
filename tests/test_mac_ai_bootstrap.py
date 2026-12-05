@@ -22,7 +22,7 @@ from mac_ai.schema import AllowanceState, ExecutionReceipt, ModelSpec, Operation
 class InstallerTests(unittest.TestCase):
     def test_install_verify_upgrade_uninstall_and_refuse_unrelated(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             bin_dir = root / "bin"
             receipt_dir = root / "receipts"
             repo_root = Path(__file__).resolve().parent.parent
@@ -111,7 +111,7 @@ class ReportTests(unittest.TestCase):
     def test_write_and_read_report_privacy_and_permissions(self) -> None:
         task, outcome = self._sample_task_and_outcome()
         with tempfile.TemporaryDirectory() as tmp:
-            report_dir = Path(tmp) / "Reports"
+            report_dir = Path(tmp).resolve() / "Reports"
             report_path = write_execution_report(
                 task,
                 outcome,

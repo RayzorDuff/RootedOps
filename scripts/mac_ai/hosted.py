@@ -23,7 +23,7 @@ import ollama_handoff
 from .providers import ProviderAdapter, DoctorReport
 from .schema import (AllowanceState, AuthProfile, ContractError, ExecutionReceipt, utc_now_iso)
 from .providers import ExecutionOutcome
-from .safety import safe_directory, atomic_private, export_source, file_inventory, sandbox_command, qualify_sandbox
+from .safety import safe_directory, atomic_private, export_source, file_inventory, sandbox_command, qualify_sandbox, LoopbackHTTPServer
 
 ENDPOINTS = {
     'openrouter-free': ('openrouter.ai', '/api/v1/models', '/api/v1/chat/completions', 'MAC_AI_OPENROUTER_KEY'),
@@ -190,7 +190,7 @@ class BudgetGateway:
                 self.send_header('Content-Length', str(len(payload)))
                 self.end_headers()
                 self.wfile.write(payload)
-        server = HTTPServer(('127.0.0.1', 0), Handler)
+        server = LoopbackHTTPServer(('127.0.0.1', 0), Handler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:

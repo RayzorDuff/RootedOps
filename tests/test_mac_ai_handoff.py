@@ -228,13 +228,13 @@ class ProviderAndEligibilityTests(unittest.TestCase):
 
 class CliIntegrationTests(unittest.TestCase):
     def setUp(self):
-        temp = self.enterContext(tempfile.TemporaryDirectory())
+        temp = str(Path(self.enterContext(tempfile.TemporaryDirectory())).resolve())
         self.home = Path(temp)
         self.workspace = self.home / "projects"
         self.repo = self.workspace / "RootedOps"
         (self.repo / ".git").mkdir(parents=True)
         self.addCleanup(os.umask, os.umask(0o022))
-        self.enterContext(patch.dict(os.environ, {"HOME": temp, "OPENAI_API_KEY": "secret-val"}))
+        self.enterContext(patch.dict(os.environ, {"HOME": str(Path(temp).resolve()), "OPENAI_API_KEY": "secret-val"}))
         self.enterContext(patch.object(ollama_handoff.shutil, "which", return_value="/fixture/opencode"))
         self.enterContext(
             patch.object(
@@ -273,7 +273,7 @@ class CliIntegrationTests(unittest.TestCase):
         from unittest import mock
         self.enterContext(mock.patch.dict(
             "os.environ",
-            {"MAC_AI_REPORT_DIR": isolated_test_report_dir},
+            {"MAC_AI_REPORT_DIR": str(Path(isolated_test_report_dir).resolve())},
         ))
 
     def invoke(self, *argv, stdin_text="Inspect status"):
