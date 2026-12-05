@@ -11,7 +11,12 @@ import uuid
 import ollama_handoff
 
 from .adapters import build_default_registry
-from .eligibility import UNKNOWN_BENEFICIARY, evaluate_eligibility
+from .eligibility import (
+    AUTH_PROFILE_ACCOUNTS,
+    UNKNOWN_BENEFICIARY,
+    evaluate_eligibility,
+    evaluate_profile_eligibility,
+)
 from .providers import DoctorRequest, ProviderRegistry, ExecutionOutcome
 from .safety import git_state, safe_directory
 from .continuation import ContinuationRecord
@@ -61,13 +66,18 @@ def handle_status(args: argparse.Namespace, registry: ProviderRegistry) -> int:
     entries = []
     for cap in capabilities:
         entry = cap.to_dict()
-        if args.beneficiary is not None:
-            decision = evaluate_eligibility(
+        if args.beneficiary is not None or args.auth_profile is not None:
+            decision = evaluate_profile_eligibility(
+                args.auth_profile,
+                args.beneficiary,
                 organization_restricted=cap.organization_restricted,
                 policy_scope=cap.policy_scope,
-                beneficiary=args.beneficiary,
             )
             entry["eligibility_preview"] = decision.to_dict()
+            if args.auth_profile is not None:
+                entry["auth_profile"] = args.auth_profile
+                if args.auth_profile in AUTH_PROFILE_ACCOUNTS:
+                    entry["remote_linux_account"] = AUTH_PROFILE_ACCOUNTS[args.auth_profile]
         entries.append(entry)
 
     if args.json:
@@ -90,10 +100,11 @@ def handle_doctor(args: argparse.Namespace, registry: ProviderRegistry) -> int:
     """Read-only prerequisite check for an explicitly selected provider."""
     adapter = registry.get(args.provider)
     cap = adapter.capability
-    eligibility = evaluate_eligibility(
+    eligibility = evaluate_profile_eligibility(
+        args.auth_profile,
+        args.beneficiary,
         organization_restricted=cap.organization_restricted,
         policy_scope=cap.policy_scope,
-        beneficiary=args.beneficiary,
     )
     report = adapter.doctor(
         DoctorRequest(
@@ -101,6 +112,7 @@ def handle_doctor(args: argparse.Namespace, registry: ProviderRegistry) -> int:
             model=args.model,
             beneficiary=args.beneficiary,
             context_budget=args.context,
+            auth_profile=args.auth_profile,
         )
     )
     payload = report.to_dict()
@@ -142,10 +154,11 @@ def handle_run(args: argparse.Namespace, registry: ProviderRegistry) -> int:
     cap = adapter.capability
 
     repo = resolve_repository(args.repo, args.workspace)
-    eligibility = evaluate_eligibility(
+    eligibility = evaluate_profile_eligibility(
+        args.auth_profile,
+        args.beneficiary,
         organization_restricted=cap.organization_restricted,
         policy_scope=cap.policy_scope,
-        beneficiary=args.beneficiary,
         repository_name=repo.name,
     )
     if not eligibility.eligible:
@@ -283,12 +296,14 @@ def build_parser() -> argparse.ArgumentParser:
     status_p = subparsers.add_parser("status", help="show registered providers and capabilities (read-only)")
     status_p.add_argument("--provider", help="inspect one registered provider")
     status_p.add_argument("--beneficiary", help="preview organization eligibility for a beneficiary")
+    status_p.add_argument("--auth-profile", help="preview eligibility for an explicit authentication profile (edanks, dank, rooted)")
     status_p.add_argument("--json", action="store_true", help="emit JSON output")
 
     doctor_p = subparsers.add_parser("doctor", help="run read-only prerequisite checks for a provider")
     doctor_p.add_argument("--provider", required=True, help="explicit provider identifier")
     doctor_p.add_argument("--model", help="model identifier to verify")
     doctor_p.add_argument("--beneficiary", default=UNKNOWN_BENEFICIARY, help="intended task beneficiary")
+    doctor_p.add_argument("--auth-profile", default="default", help="explicit authentication profile (edanks, dank, rooted)")
     doctor_p.add_argument("--context", type=int, default=16384, help="context budget")
     doctor_p.add_argument("--json", action="store_true", help="emit JSON output")
 

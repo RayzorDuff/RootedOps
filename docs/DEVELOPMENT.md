@@ -58,10 +58,10 @@ that mutable wrapper is deliberately refused. No shell startup file is changed.
 | --- | --- | --- |
 | `opencode-hosted-free` | Shared bounded OpenCode engine; native acceptance pending | Exact live zero-price catalog entry; signed-out official client; disclosure approval; explicit unknown-quota exception |
 | `openrouter-free` | Same engine; public catalog discovery exercised without inference | Exact `:free` catalog entry with zero known charges; explicit key; disclosure approval; explicit unknown-quota exception |
-| `ollama` | Local text-only adapter; tools and workspace writes refused | Cloud-disabled trusted loopback service and verified installed tagged model |
-| `google-antigravity` | Usage/model discovery and real protocol fixtures retained; execution blocked | Authenticated organization identity and credential isolation remain unqualified |
-| `openai-chatgpt` | Native login-status doctor and exec command contract; execution blocked | Credential isolation and supported quota discovery remain unqualified |
-| `google-gemini-api` | Planned; execution blocked | Separate eligibility, privacy and free-tier qualification required |
+| `ollama` | Consolidated local OpenCode server/client engine; supports `read-only` text and scoped `workspace-write` with `--allow-tools` and `--validate` | Cloud-disabled trusted loopback service (`127.0.0.1:11434`) and verified installed tagged model (`qwen3.5-opencode:16k`, `mimo-opencode:16k`, `gemma4-opencode:16k`, `qwen2.5-coder:7b`) |
+| `google-antigravity` | SSH-based remote execution (`remote-linode`) with explicit profile isolation (`edanks`, `dank`, `rooted`) and `agy` protocol parser | Private `remote-profiles.json`, strict SSH host verification, remote identity/version/usage check, beneficiary-to-profile match, `--approve-disclosure` |
+| `openai-chatgpt` | SSH-based remote execution (`remote-linode`) with explicit profile isolation (`edanks`, `dank`, `rooted`) and Codex JSONL parser | Private `remote-profiles.json`, strict SSH host verification, `codex-cli 0.174.0`, `codex login status`, `--approve-disclosure`, `--allow-unknown-allowance` |
+| `google-gemini-api` | Planned; execution blocked (unfinished integration in separate Mac checkout) | Separate eligibility, privacy and free-tier qualification required; reconcile against `ProviderAdapter`, `evaluate_profile_eligibility`, `ExecutionReceipt`, `runtime.py`, and `mac_ai_acceptance.py` |
 
 `implemented` in the capability inventory means source exists; it does not assert
 native acceptance or dispatch readiness. Doctor returns a failing exit status for
@@ -80,7 +80,16 @@ synthetic acceptance with sustained development quality. OpenCode hosted
 `deepseek-v4.1-flash-free` remains catalog-qualified but transport-unqualified.
 Gemini Developer API direct and native OpenCode inference worked on the
 operator-confirmed free-tier project; the controlled Gemini adapter remains
-pending source review, rate pacing and multi-turn tool qualification.
+in a separate operator Mac checkout pending source review, rate pacing and
+multi-turn tool qualification. When reconciling that checkout with this engine,
+preserve compatibility with these interfaces:
+
+- `ProviderAdapter` (`doctor(DoctorRequest)`, `execute(TaskSpec, OperationalAuthorization, EligibilityDecision)`) and `ProviderRegistry` in `scripts/mac_ai/providers.py`
+- `evaluate_profile_eligibility(...)` in `scripts/mac_ai/eligibility.py` (using `DoctorRequest.auth_profile` and `TaskSpec.auth_profile`)
+- `ExecutionReceipt` (`EXECUTION_LOCATIONS`, `workspace_evidence`, `tool_status`, `token_usage`, `continuation_record`) in `scripts/mac_ai/schema.py`
+- `RuntimeFailure`, `category(...)`, and `private_diagnostics(...)` in `scripts/mac_ai/runtime.py`
+- `safe_directory`, `export_source`, `qualify_sandbox`, and `file_inventory` in `scripts/mac_ai/safety.py`
+- `classify_failure(...)` and `ACCEPTANCE_PROVIDERS` in `scripts/mac_ai_acceptance.py`
 
 Use actual model capability and measured task outcomes to select a local model.
 On the 16 GB operator Mac, compare the existing Qwen 3.5 9B and Qwen 2.5 Coder
@@ -232,8 +241,10 @@ inside each receipt. It never automatically resumes sessions or repeats side eff
 
 ```bash
 python3 -m unittest discover -s tests -p 'test_mac_ai_*.py' -v
-python3 -m unittest discover -s tests -p 'test_ollama_tooling.py' -v
-python3 scripts/mac_ai_acceptance.py --provider openrouter-free --model "$APPROVED_MODEL"
+python3 -m unittest tests/test_ollama_tooling.py tests/test_native_codex_bootstrap.py tests/test_linode_ai_agents.py -v
+python3 scripts/mac_ai_acceptance.py --provider ollama --model qwen3.5-opencode:16k
+python3 scripts/mac_ai_acceptance.py --provider ollama --model qwen3.5-opencode:16k --live
+python3 scripts/mac_ai_acceptance.py --provider runcrate-free --model deepseek-ai/DeepSeek-V4.1-Flash --stage edit --edit-max-requests 12 --live
 python3 scripts/mac_ai_acceptance.py --provider openrouter-free --model "$APPROVED_MODEL" --live
 ```
 

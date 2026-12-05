@@ -1,10 +1,12 @@
 """Native Google Antigravity CLI (agy) execution adapter."""
 
+import base64
 from dataclasses import dataclass, field
 import json
 import math
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -15,7 +17,7 @@ import uuid
 import ollama_handoff
 
 from .continuation import ContinuationRecord, ValidationOutcome, collect_git_worktree_identity
-from .eligibility import EligibilityDecision
+from .eligibility import AUTH_PROFILE_ACCOUNTS, EligibilityDecision
 from .lifecycle import TaskLifecycleState
 from .providers import (
     DoctorReport,
@@ -24,6 +26,17 @@ from .providers import (
     ProviderAdapter,
     ProviderCapability,
 )
+from .remote import (
+    cleanup_remote_run,
+    load_remote_profile,
+    prepare_remote_workspace,
+    probe_remote_identity,
+    retrieve_remote_workspace,
+    run_remote_validation,
+    run_ssh_command,
+)
+from .runtime import private_diagnostics
+from .safety import atomic_private, export_source, file_inventory, safe_directory
 from .schema import (
     AllowanceState,
     AuthProfile,
@@ -573,6 +586,8 @@ class AntigravityAdapter(ProviderAdapter):
         return self._capability
 
     def doctor(self, request: DoctorRequest) -> DoctorReport:
+        if request.auth_profile in AUTH_PROFILE_ACCOUNTS:
+            return self._remote_doctor(request)
         checks: list[str] = []
         binary = find_agy_binary()
         if binary is None:
@@ -659,6 +674,124 @@ class AntigravityAdapter(ProviderAdapter):
             available_models=models,
         )
 
+    def _remote_doctor(self, request: DoctorRequest) -> DoctorReport:
+        checks: list[str] = []
+        try:
+            profile = load_remote_profile(request.auth_profile)
+            checks.append("remote-profile-config-verified")
+            probe_remote_identity(profile)
+            checks.append("remote-ssh-identity-verified")
+        except (ContractError, OSError, subprocess.SubprocessError) as exc:
+            return DoctorReport(
+                provider_id=self._capability.provider_id,
+                healthy=False,
+                status="unhealthy",
+                summary=str(exc),
+                checks=tuple(checks),
+                capability=self._capability.to_dict(),
+            )
+
+        agy_version = "unknown"
+        try:
+            ver_proc = run_ssh_command(profile, '"$HOME/.local/bin/agy" --version', timeout=20)
+            if ver_proc.returncode != 0:
+                return DoctorReport(
+                    provider_id=self._capability.provider_id,
+                    healthy=False,
+                    status="unhealthy",
+                    summary=f"Remote agy binary check failed (exit {ver_proc.returncode})",
+                    checks=tuple(checks),
+                    capability=self._capability.to_dict(),
+                )
+            agy_version = ver_proc.stdout.decode("utf-8", errors="replace").strip() or "unknown"
+            checks.append("remote-agy-version-verified")
+        except (ContractError, OSError, subprocess.SubprocessError) as exc:
+            return DoctorReport(
+                provider_id=self._capability.provider_id,
+                healthy=False,
+                status="unhealthy",
+                summary=f"Remote agy version check failed: {exc}",
+                checks=tuple(checks),
+                capability=self._capability.to_dict(),
+            )
+
+        allowance = AllowanceState(status="unknown", source="agy-usage")
+        try:
+            usage_proc = run_ssh_command(profile, '"$HOME/.local/bin/agy" usage --json', timeout=25)
+            if usage_proc.returncode == 0:
+                allowance = parse_agy_usage(usage_proc.stdout.decode("utf-8", errors="replace"))
+                checks.append("agy-usage-checked")
+            else:
+                allowance = AllowanceState(status="unknown", source="agy-usage", remaining_hint=f"exit-{usage_proc.returncode}")
+        except (ContractError, OSError, subprocess.SubprocessError):
+            allowance = AllowanceState(status="unknown", source="agy-usage", remaining_hint="usage-check-failed")
+
+        models: list[dict[str, Any]] = []
+        try:
+            models_proc = run_ssh_command(profile, '"$HOME/.local/bin/agy" models', timeout=25)
+            if models_proc.returncode == 0:
+                models = parse_agy_models(models_proc.stdout.decode("utf-8", errors="replace"))
+                checks.append("agy-models-checked")
+        except (ContractError, OSError, subprocess.SubprocessError):
+            pass
+
+        try:
+            with tempfile.NamedTemporaryFile(dir=ollama_handoff.private_log_dir()):
+                pass
+            checks.append("private-receipt-directory-verified")
+        except (ollama_handoff.HandoffError, OSError):
+            return DoctorReport(
+                provider_id=self._capability.provider_id,
+                healthy=False,
+                status="unhealthy",
+                summary="Could not verify the private receipt directory",
+                checks=tuple(checks),
+                capability=self._capability.to_dict(),
+                allowance=allowance.to_dict(),
+                available_models=models,
+            )
+
+        if allowance.status != "available":
+            return DoctorReport(
+                provider_id=self._capability.provider_id,
+                healthy=False,
+                status="unhealthy",
+                summary="Antigravity quota is exhausted or unavailable",
+                checks=tuple(checks),
+                capability=self._capability.to_dict(),
+                allowance=allowance.to_dict(),
+                available_models=models,
+            )
+
+        if request.model and request.model != "default" and models:
+            known = {m["name"] for m in models}
+            if request.model not in known:
+                return DoctorReport(
+                    provider_id=self._capability.provider_id,
+                    healthy=False,
+                    status="unhealthy",
+                    summary=f"Requested model '{request.model}' was not found in remote agy models",
+                    checks=tuple(checks),
+                    capability=self._capability.to_dict(),
+                    allowance=allowance.to_dict(),
+                    available_models=models,
+                )
+
+        acct_label = profile.attested_account or "operator-attested"
+        return DoctorReport(
+            provider_id=self._capability.provider_id,
+            healthy=True,
+            status="ready",
+            summary=(
+                f"Remote Antigravity ({agy_version}) ready for profile '{profile.profile_id}' "
+                f"({profile.linux_user}@{profile.host}; account={acct_label})"
+            ),
+            checks=tuple(checks),
+            capability=self._capability.to_dict(),
+            allowance=allowance.to_dict(),
+            available_models=models,
+        )
+
     def execute(
         self,
         task: TaskSpec,
@@ -667,6 +800,8 @@ class AntigravityAdapter(ProviderAdapter):
     ) -> ExecutionOutcome:
         if not eligibility.eligible:
             raise ContractError(eligibility.reason)
+        if task.auth_profile in AUTH_PROFILE_ACCOUNTS:
+            return self._remote_execute(task, authorization, eligibility)
         require_qualified_identity_and_isolation()
         if authorization.allow_production or authorization.mode not in ("read-only", "workspace-write"):
             raise ContractError(
@@ -818,6 +953,265 @@ class AntigravityAdapter(ProviderAdapter):
                 validation_results=[
                     ValidationOutcome(
                         check="antigravity-cli-run",
+                        status="failed",
+                        summary=diagnostic,
+                    )
+                ],
+                outstanding_requirements=outstanding,
+                backend_session_id=stream_result.conversation_id,
+            )
+
+        return ExecutionOutcome(
+            exit_code=exit_code,
+            receipt=receipt,
+            messages=messages,
+            continuation=continuation,
+            diagnostic=diagnostic,
+        )
+
+    def _remote_execute(
+        self,
+        task: TaskSpec,
+        authorization: OperationalAuthorization,
+        eligibility: EligibilityDecision,
+    ) -> ExecutionOutcome:
+        if authorization.allow_production or authorization.mode not in ("read-only", "workspace-write"):
+            raise ContractError(
+                "Antigravity adapter only supports read-only or workspace-write authorization without production access"
+            )
+        if not task.approve_disclosure:
+            raise ContractError(
+                "Remote Antigravity disclosure requires --approve-disclosure for prompt and any exported files"
+            )
+
+        profile = load_remote_profile(task.auth_profile)
+        probe_remote_identity(profile)
+
+        run_id = str(uuid.uuid4())
+        started_monotonic = time.monotonic()
+        started_at = utc_now_iso()
+        auth_profile = AuthProfile(
+            profile_id=profile.profile_id,
+            mechanism=self._capability.auth_mechanism,
+            account_scope=profile.attested_account or f"linux:{profile.linux_user}",
+        )
+        allowance = AllowanceState(status="unknown", source="agy-usage")
+        exit_code = 1
+        child_exit_code: Optional[int] = None
+        messages: list[str] = []
+        lifecycle_state = TaskLifecycleState.FAILED.value
+        error_code: Optional[str] = None
+        diagnostic: Optional[str] = None
+        stream_result = AgyStreamResult()
+        evidence: dict[str, Any] = {
+            "remote_host": profile.host,
+            "remote_user": profile.linux_user,
+            "attested_account": profile.attested_account,
+        }
+
+        ver_proc = run_ssh_command(profile, '"$HOME/.local/bin/agy" --version', timeout=20)
+        if ver_proc.returncode != 0:
+            raise ContractError(f"Remote agy binary check failed (exit {ver_proc.returncode})")
+        evidence["remote_agy_version"] = ver_proc.stdout.decode("utf-8", errors="replace").strip()
+
+        try:
+            usage_proc = run_ssh_command(profile, '"$HOME/.local/bin/agy" usage --json', timeout=25)
+            if usage_proc.returncode == 0:
+                allowance = parse_agy_usage(usage_proc.stdout.decode("utf-8", errors="replace"))
+        except (ContractError, OSError, subprocess.SubprocessError):
+            allowance = AllowanceState(status="unknown", source="agy-usage", remaining_hint="usage-check-failed")
+
+        run = safe_directory(Path.home() / "Library/Application Support/RootedOps/MacAI/runs") / run_id
+        run.mkdir(mode=0o700)
+        work = run / "workspace"
+        returned_work = run / "returned_workspace"
+        work.mkdir(mode=0o700)
+        returned_work.mkdir(mode=0o700)
+        if task.scopes:
+            export_source(Path(task.repository), work, task.scopes)
+        before = file_inventory(work)
+        evidence["exported_files"] = sorted(before)
+        evidence["returned_workspace"] = str(returned_work)
+
+        if allowance.status != "available":
+            lifecycle_state = TaskLifecycleState.QUOTA_EXHAUSTED.value
+            error_code = "quota_exhausted"
+            diagnostic = "Antigravity quota is exhausted or unavailable before dispatch"
+        else:
+            remote_rel: Optional[str] = None
+            try:
+                remote_rel = prepare_remote_workspace(profile, run_id, work)
+                evidence["remote_workspace"] = remote_rel
+                agy_args = build_agy_command("__AGY_BIN__", task, authorization)
+                # Replace -p <prompt> with stdin-supplied prompt inside remote python wrapper
+                prompt_idx = agy_args.index("-p")
+                args_without_prompt = agy_args[:prompt_idx] + agy_args[prompt_idx + 2 :]
+                args_b64 = base64.b64encode(json.dumps(args_without_prompt).encode("utf-8")).decode("ascii")
+                prompt_b64 = base64.b64encode(task.prompt.encode("utf-8")).decode("ascii")
+                quoted_rel = shlex.quote(remote_rel)
+                py_runner = (
+                    "import base64,json,os,subprocess,sys;"
+                    "rel=sys.argv[1];"
+                    "home=os.environ['HOME'];"
+                    "run_dir=os.path.join(home,rel);"
+                    "pid_file=os.path.join(run_dir,'state','agent.pid');"
+                    "open(pid_file,'w').write(str(os.getpid()));"
+                    "args=json.loads(base64.b64decode(sys.argv[2]));"
+                    "args[0]=os.path.join(home,'.local','bin','agy');"
+                    "prompt=base64.b64decode(sys.stdin.read()).decode('utf-8');"
+                    "args.extend(['-p',prompt]);"
+                    "env={'HOME':home,'PATH':os.path.join(home,'.local','bin')+':/usr/bin:/bin','TMPDIR':os.path.join(run_dir,'state')};"
+                    "p=subprocess.run(args,cwd=os.path.join(run_dir,'workspace'),env=env,stdin=subprocess.DEVNULL);"
+                    "sys.exit(p.returncode)"
+                )
+                remote_cmd = (
+                    f"python3 -c {shlex.quote(py_runner)} {quoted_rel} {shlex.quote(args_b64)}"
+                )
+                proc = run_ssh_command(
+                    profile,
+                    remote_cmd,
+                    stdin_bytes=prompt_b64.encode("ascii"),
+                    timeout=task.timeout_seconds + 15,
+                )
+                child_exit_code = proc.returncode
+                evidence["client_diagnostics"] = private_diagnostics(
+                    run, "remote-agy", proc, sensitive=(task.prompt,)
+                )
+                stdout_text = proc.stdout.decode("utf-8", errors="replace")
+                stream_result = parse_agy_stream_json(stdout_text)
+                messages = stream_result.messages
+
+                if stream_result.quota_exhausted:
+                    exit_code = proc.returncode or 1
+                    lifecycle_state = TaskLifecycleState.QUOTA_EXHAUSTED.value
+                    error_code = "quota_exhausted"
+                    diagnostic = "Antigravity quota exhausted during remote execution"
+                    allowance = AllowanceState(
+                        status="exhausted",
+                        source="agy-stream-json",
+                        remaining_hint="quota exhausted",
+                        reset_at=stream_result.reset_at or allowance.reset_at,
+                    )
+                elif stream_result.malformed_events > 0:
+                    exit_code = 1
+                    lifecycle_state = TaskLifecycleState.FAILED.value
+                    error_code = "malformed_stream"
+                    diagnostic = f"Antigravity emitted {stream_result.malformed_events} malformed stream-json event(s)"
+                elif not stream_result.has_final_result:
+                    exit_code = proc.returncode or 1
+                    lifecycle_state = TaskLifecycleState.FAILED.value
+                    error_code = "missing_final_result"
+                    diagnostic = "Antigravity stream ended without a final result event"
+                elif proc.returncode != 0 or stream_result.error_detected:
+                    exit_code = proc.returncode or 1
+                    lifecycle_state = TaskLifecycleState.FAILED.value
+                    error_code = stream_result.error_code or f"child_exit_{proc.returncode}"
+                    diagnostic = f"Remote Antigravity failed ({error_code})"
+                else:
+                    exit_code = 0
+                    lifecycle_state = TaskLifecycleState.COMPLETED.value
+
+                if exit_code == 0 and task.validation_commands:
+                    validations = [
+                        run_remote_validation(profile, remote_rel, cmd, timeout=min(120, task.timeout_seconds))
+                        for cmd in task.validation_commands
+                    ]
+                    evidence["validations"] = validations
+                    if any(v["exit_code"] != 0 for v in validations):
+                        exit_code = 1
+                        lifecycle_state = TaskLifecycleState.FAILED.value
+                        error_code = "independent-validation"
+                        diagnostic = "Independent validation failed in remote workspace"
+
+                try:
+                    retrieve_remote_workspace(profile, remote_rel, returned_work)
+                    after = file_inventory(returned_work)
+                    evidence["changed_files"] = sorted(
+                        k for k in set(before) | set(after) if before.get(k) != after.get(k)
+                    )
+                except (ContractError, OSError, subprocess.SubprocessError):
+                    evidence["inspection_failed"] = True
+
+                if messages:
+                    atomic_private(run / "findings.txt", "\n".join(messages))
+                    evidence["findings_path"] = str(run / "findings.txt")
+            except subprocess.TimeoutExpired:
+                exit_code = 124
+                lifecycle_state = TaskLifecycleState.INTERRUPTED.value
+                error_code = "timeout_expired"
+                diagnostic = "Remote Antigravity exceeded its execution deadline"
+            except KeyboardInterrupt:
+                exit_code = 130
+                lifecycle_state = TaskLifecycleState.INTERRUPTED.value
+                error_code = "keyboard_interrupt"
+                diagnostic = "Interrupted by operator"
+            except (ContractError, OSError, subprocess.SubprocessError) as exc:
+                exit_code = 1
+                lifecycle_state = TaskLifecycleState.FAILED.value
+                error_code = "remote_execution_error"
+                diagnostic = str(exc)
+            finally:
+                if remote_rel is not None:
+                    cleanup_remote_run(profile, remote_rel, kill_processes=True, remove_workspace=True)
+
+        duration_ms = round((time.monotonic() - started_monotonic) * 1000)
+        receipt = ExecutionReceipt(
+            run_id=run_id,
+            task_id=task.task_id,
+            execution_agent=self._capability.execution_agent,
+            inference_provider=self._capability.inference_provider,
+            model=ModelSpec(
+                name=task.model.name,
+                digest=task.model.digest,
+                context_budget=task.model.context_budget,
+            ),
+            auth_profile=auth_profile,
+            eligibility=eligibility.to_dict(),
+            execution_location="remote-linode",
+            allowance=allowance,
+            authorization=authorization,
+            lifecycle_state=lifecycle_state,
+            started_at=started_at,
+            repository=task.repository,
+            backend_session_id=stream_result.conversation_id,
+            continuation_id=task.continuation_id,
+            child_exit_code=child_exit_code,
+            exit_code=exit_code,
+            duration_ms=duration_ms,
+            timeout_seconds=task.timeout_seconds,
+            error_code=error_code,
+            tool_status=stream_result.tool_status_dict(),
+            token_usage=stream_result.token_usage,
+            workspace_evidence=evidence,
+        )
+
+        continuation: Optional[ContinuationRecord] = None
+        if lifecycle_state in (TaskLifecycleState.INTERRUPTED.value, TaskLifecycleState.QUOTA_EXHAUSTED.value) or (
+            lifecycle_state == TaskLifecycleState.FAILED.value and stream_result.conversation_id is not None
+        ):
+            git_info = collect_git_worktree_identity(Path(task.repository))
+            outstanding = (
+                ["Wait for quota reset and manually re-dispatch task"]
+                if lifecycle_state == TaskLifecycleState.QUOTA_EXHAUSTED.value
+                else ["Review interruption or failure cause and manually re-dispatch task"]
+            )
+            continuation = ContinuationRecord(
+                continuation_id=str(uuid.uuid4()),
+                task_id=task.task_id,
+                source_run_id=run_id,
+                lifecycle_state=lifecycle_state,
+                provider_id=self._capability.provider_id,
+                execution_agent=self._capability.execution_agent,
+                model=task.model.name,
+                beneficiary=eligibility.beneficiary,
+                git_revision=git_info["git_revision"],
+                git_branch=git_info["git_branch"],
+                worktree_path=str(returned_work),
+                worktree_dirty=bool(evidence.get("changed_files")),
+                completed_work=[],
+                validation_results=[
+                    ValidationOutcome(
+                        check="antigravity-remote-run",
                         status="failed",
                         summary=diagnostic,
                     )

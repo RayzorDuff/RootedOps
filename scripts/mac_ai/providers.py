@@ -47,6 +47,7 @@ class DoctorRequest:
     model: Optional[str] = None
     beneficiary: Optional[str] = None
     context_budget: int = 16384
+    auth_profile: str = "default"
 
 
 @dataclass(frozen=True)
@@ -172,14 +173,17 @@ def builtin_capabilities() -> tuple[ProviderCapability, ...]:
             display_name="OpenAI Codex (ChatGPT auth)",
             execution_agent="codex-cli",
             inference_provider="openai-chatgpt",
-            execution_location="local-mac",
+            execution_location="remote-linode",
             auth_mechanism="chatgpt-oauth",
             implementation_status="implemented",
-            organization_restricted=False,
-            policy_scope="chatgpt-subscription",
+            organization_restricted=True,
+            policy_scope="profile-isolated-remote",
             supports_paid_spending=False,
+            supports_stream_json=True,
+            supports_token_usage=True,
             supports_continuation=True,
-            notes="Doctor/auth and command contract implemented; dispatch blocked pending credential isolation and quota qualification.",
+            default_model="gpt-5.3-codex",
+            notes="SSH-based remote Codex CLI (0.174.0) with explicit profile isolation; no supported quota interface.",
         ),
         ProviderCapability(
             provider_id="runcrate-free",
@@ -238,7 +242,7 @@ def builtin_capabilities() -> tuple[ProviderCapability, ...]:
             display_name="Google Antigravity CLI",
             execution_agent="antigravity-cli",
             inference_provider="google-antigravity",
-            execution_location="local-mac",
+            execution_location="remote-linode",
             auth_mechanism="google-oauth",
             implementation_status="implemented",
             organization_restricted=True,
@@ -250,7 +254,7 @@ def builtin_capabilities() -> tuple[ProviderCapability, ...]:
             supports_token_usage=True,
             supports_continuation=True,
             default_model="default",
-            notes="agy protocol parser retained; dispatch blocked pending verified organization identity and credential isolation.",
+            notes="SSH-based remote Antigravity CLI (agy) with explicit profile isolation and agy protocol parser.",
         ),
         ProviderCapability(
             provider_id="google-gemini-api",

@@ -35,10 +35,12 @@ def category(stdout=b'', stderr=b'', stage='execution'):
     if 'model unavailable' in data or 'provider.no-route' in data: return 'configuration'
     if 'configuration' in data or 'configerror' in data or 'invalid config' in data: return 'configuration'
     if '429' in data or 'rate limit' in data: return 'provider-rate-limit'
+    if 'provider http 402' in data or 'allowance' in data or 'quota' in data or 'insufficient_quota' in data: return 'upstream-allowance-exhausted'
     if 'budget exhausted' in data: return 'budget-exhaustion'
     if '401' in data or 'unauthorized' in data: return 'provider-authentication'
     if '403' in data or 'forbidden' in data: return 'provider-access'
-    if 'econnrefused' in data or 'could not reach server' in data: return 'readiness-ipc'
+    if 'unapproved model' in data or 'provider http 400' in data or 'provider http 404' in data or 'provider http 422' in data: return 'model-incompatibility'
+    if 'schema verification failed' in data or 'econnrefused' in data or 'could not reach server' in data: return 'provider-transport'
     if 'tool' in data and ('error' in data or 'denied' in data): return 'tool-execution'
     return stage
 

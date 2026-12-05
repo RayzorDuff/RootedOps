@@ -10,7 +10,7 @@ TASK_SCHEMA_VERSION = 1
 RECEIPT_SCHEMA_VERSION = 1
 CONTINUATION_SCHEMA_VERSION = 1
 
-EXECUTION_LOCATIONS = ("local-mac", "remote-test3", "cloud-hosted")
+EXECUTION_LOCATIONS = ("local-mac", "remote-test3", "remote-linode", "cloud-hosted")
 AUTHORIZATION_MODES = ("read-only", "workspace-write", "operator-approved", "denied")
 ALLOWANCE_STATUSES = ("unlimited-local", "available", "exhausted", "unknown", "restricted")
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")

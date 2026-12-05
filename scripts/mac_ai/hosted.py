@@ -222,8 +222,7 @@ class BudgetGateway:
                 result = request_json(host, endpoint, body=body, headers=upstream_headers,
                                       timeout=max(1, min(60, self.deadline - time.monotonic())))
             except ContractError as exc:
-                if self.provider in ('groq-free', 'runcrate-free'):
-                    self.failure = str(exc)
+                self.failure = str(exc)
                 raise
             actual = result.get('model')
             approved_response_ids = {self.model}
@@ -307,6 +306,31 @@ def opencode_config(provider, model, port, bearer, context, tools, write):
         }},
     }
     return identity, config
+
+
+def parse_partial_events(raw):
+    """Best-effort extraction of session_id and tool_status even when execution fails."""
+    sessions = set()
+    tools = {'attempted': 0, 'succeeded': 0, 'failed': 0, 'denied': 0}
+    for line in (raw.decode('utf-8', errors='replace') if isinstance(raw, bytes) else raw).splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        if event.get('sessionID'):
+            sessions.add(event['sessionID'])
+        if event.get('type') == 'tool_use':
+            tools['attempted'] += 1
+            status = (event.get('part') or {}).get('state', {}).get('status')
+            if status == 'completed':
+                tools['succeeded'] += 1
+            elif status == 'denied':
+                tools['denied'] += 1
+            else:
+                tools['failed'] += 1
+    return (sessions.pop() if len(sessions) == 1 else None), tools
 
 
 def parse_events(raw, allow_tools):
@@ -446,6 +470,11 @@ class HostedOpenCodeAdapter(ProviderAdapter):
                     receipt.workspace_evidence['client_diagnostics']=private_diagnostics(run,'client',result,
                         sensitive=(gateway.bearer,client_env['OPENCODE_PASSWORD'],task.prompt))
                     if result.returncode or gateway.failure:
+                        partial_sid, partial_tools = parse_partial_events(result.stdout)
+                        if partial_sid:
+                            receipt.backend_session_id = partial_sid
+                        if partial_tools['attempted'] > 0:
+                            receipt.tool_status = partial_tools
                         raise RuntimeFailure(category(result.stdout,result.stderr,'execution') if not gateway.failure else
                                              category(gateway.failure.encode(),stage='provider-transport'),
                                              'Inspect private client diagnostics and gateway counts; no provider fallback was attempted.',result.returncode)

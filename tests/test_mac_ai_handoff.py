@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import ollama_handoff
 from mac_ai.adapters import build_default_registry
+from mac_ai import ollama_local
 from mac_ai.cli import main as cli_main
 from mac_ai.continuation import (
     ContinuationRecord,
@@ -262,11 +263,34 @@ class CliIntegrationTests(unittest.TestCase):
                 return_value=None,
             )
         )
+        self.enterContext(
+            patch.object(
+                ollama_local,
+                "sandbox_command",
+                side_effect=lambda binary, run, work, **kw: [binary],
+            )
+        )
+        self.enterContext(
+            patch.object(
+                ollama_local,
+                "qualify_sandbox",
+                return_value=["allowed-shell"],
+            )
+        )
+        from contextlib import contextmanager
+        @contextmanager
+        def fake_private_server(*args, **kwargs):
+            yield ["/fixture/opencode"], {"OPENCODE_PASSWORD": "secret"}, "http://127.0.0.1:4096", 4096
+        self.enterContext(patch.object(ollama_local, "private_server", side_effect=fake_private_server))
+        def fake_execute(cmd, **kwargs):
+            if "--version" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, b"opencode v2.4.4\n", b"")
+            return subprocess.CompletedProcess(cmd, 0, event_bytes(EVENTS), b"")
         self.runner = self.enterContext(
             patch.object(
                 ollama_handoff,
                 "execute",
-                return_value=subprocess.CompletedProcess([], 0, event_bytes(EVENTS)),
+                side_effect=fake_execute,
             )
         )
         isolated_test_report_dir = self.enterContext(
@@ -404,7 +428,7 @@ class CliIntegrationTests(unittest.TestCase):
             "Should fail",
         )
         self.assertEqual(code, 1)
-        self.assertIn("read-only", err)
+        self.assertIn("--scope", err)
         self.runner.assert_not_called()
 
 class EntryPointTests(unittest.TestCase):

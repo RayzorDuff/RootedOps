@@ -36,7 +36,7 @@ for dir in "$HOME/.local" "$HOME/.local/bin" "$HOME/GitHub" "$HOME/.codex" "$HOM
   mkdir -p "$dir"
   [[ -O "$dir" && -d "$dir" ]] || exit 1
 done
-chmod 700 "$HOME/.codex" "$HOME/.ssh" "$HOME/GitHub"
+chmod 700 "$HOME/.local" "$HOME/.local/bin" "$HOME/.codex" "$HOME/.ssh" "$HOME/GitHub"
 export PATH="$HOME/.local/bin:/usr/bin:/bin"
 # Reuse a working installed AGY; upstream installer discovers its current release.
 # Record actual version; this is not a pinned AGY artifact.
@@ -47,6 +47,8 @@ if [[ ! -x "$HOME/.local/bin/agy" ]]; then
   /bin/bash "$installer"
 fi
 "$HOME/.local/bin/agy" --help >/dev/null
+agy_version="$("$HOME/.local/bin/agy" --version 2>/dev/null || echo 'unknown')"
+printf 'Antigravity CLI version (unpinned upstream release): %s\n' "$agy_version"
 if [[ -x "$HOME/.local/bin/codex" ]]; then
   actual="$("$HOME/.local/bin/codex" --version)"
   [[ "$actual" == "codex-cli $version" ]] ||
@@ -66,8 +68,8 @@ agent_main() {
   [[ "$EUID" == 0 && $# == 0 ]] || { echo 'Run as root with no arguments on a reviewed Ubuntu host.' >&2; return 1; }
   source /etc/os-release
   [[ "$ID" == ubuntu && "$VERSION_ID" == 24.04 ]] || return 1
-  command -v node >/dev/null && command -v npm >/dev/null ||
-    { echo 'Install Ubuntu nodejs and npm first.' >&2; return 1; }
+  command -v node >/dev/null && command -v npm >/dev/null && command -v curl >/dev/null ||
+    { echo 'Install Ubuntu nodejs, npm, and curl first.' >&2; return 1; }
   for account in "${AGENT_ACCOUNTS[@]}"; do
     agent_account "$account"
     agent_install "$account"
