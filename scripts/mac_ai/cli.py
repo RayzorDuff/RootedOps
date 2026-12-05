@@ -22,6 +22,7 @@ from .safety import git_state, safe_directory
 from .continuation import ContinuationRecord
 from .schema import ExecutionReceipt, AuthProfile, AllowanceState, utc_now_iso
 from .reports import ReportError, open_report_dir, read_latest_report, write_execution_report
+from .objectives import ObjectiveError, plan_from_file, plan_ready_batch, schedule_preview
 from .schema import (
     AUTHORIZATION_MODES,
     EFFORT_LEVELS,
@@ -356,6 +357,13 @@ def build_parser() -> argparse.ArgumentParser:
     reports_latest.add_argument("--report-dir", type=Path, help="report directory path")
     reports_latest.add_argument("--copy", action="store_true", help="copy latest.md to macOS clipboard")
 
+    objective_p = subparsers.add_parser("objective", help="validate or preview a deterministic multi-assignment plan; never dispatches workers")
+    objective_sub = objective_p.add_subparsers(dest="objective_action", required=True)
+    objective_validate = objective_sub.add_parser("validate", help="validate a plan and its exact local Git baseline")
+    objective_validate.add_argument("plan", type=Path, help="JSON development objective plan")
+    objective_preview = objective_sub.add_parser("preview", help="show deterministic dependency/resource/quota scheduling")
+    objective_preview.add_argument("plan", type=Path, help="JSON development objective plan")
+
     return parser
 
 
@@ -381,7 +389,17 @@ def main(argv: Optional[list[str]] = None, registry: Optional[ProviderRegistry] 
             return 0
         if args.command == "reports":
             return handle_reports(args)
-    except (ContractError, ReportError, ollama_handoff.HandoffError, OSError, ValueError) as exc:
+        if args.command == "objective":
+            objective = plan_from_file(args.plan, verify_git=True)
+            if args.objective_action == "validate":
+                print(json.dumps({"valid": True, "objective_id": objective.objective_id,
+                                  "baseline_revision": objective.baseline_revision}, indent=2))
+                return 0
+            print(json.dumps({"objective_id": objective.objective_id,
+                              "ready_batch": plan_ready_batch(objective),
+                              "schedule_waves": schedule_preview(objective)}, indent=2))
+            return 0
+    except (ContractError, ReportError, ObjectiveError, ollama_handoff.HandoffError, OSError, ValueError) as exc:
         print(exc, file=sys.stderr)
         return 1
     finally:
