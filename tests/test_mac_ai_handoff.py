@@ -168,6 +168,7 @@ class ProviderAndEligibilityTests(unittest.TestCase):
                 "ollama",
                 "openai-chatgpt",
                 "openrouter-free",
+                "groq-free",
                 "opencode-hosted-free",
                 "google-antigravity",
                 "google-gemini-api",
