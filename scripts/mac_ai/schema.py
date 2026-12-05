@@ -189,6 +189,8 @@ class TaskSpec:
             raise ContractError(f"TaskSpec.execution_location must be one of {EXECUTION_LOCATIONS}")
         if not isinstance(self.timeout_seconds, int) or self.timeout_seconds < 1:
             raise ContractError("TaskSpec.timeout_seconds must be positive")
+        if self.validation_commands and not self.authorization.allow_tools:
+            raise ContractError("Independent command validation requires --allow-tools")
         if not 1 <= self.max_requests <= 100 or not 1024 <= self.max_tokens <= 2000000:
             raise ContractError("Request/token budgets exceed permitted bounds")
         if self.effort is not None and self.effort not in EFFORT_LEVELS:

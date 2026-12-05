@@ -133,7 +133,7 @@ def handle_run(args: argparse.Namespace, registry: ProviderRegistry) -> int:
                 selected = provider
                 args.model = candidates[provider]
                 break
-        if selected is None and not args.allow_tools and args.authorization_mode == 'read-only' and args.complexity == 'low':
+        if selected is None and not args.scope and not args.allow_tools and args.authorization_mode == 'read-only' and args.complexity == 'low':
             selected = 'ollama'
         if selected is None:
             raise ContractError('No approved capable provider; select an exact hosted candidate or explicit provider')

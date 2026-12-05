@@ -107,6 +107,8 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
     ) -> ExecutionOutcome:
         if not eligibility.eligible:
             raise ContractError(eligibility.reason)
+        if task.scopes:
+            raise ContractError("Local Ollama adapter accepts prompt text only; scoped source export is unsupported")
         if authorization.mode != "read-only" or authorization.allow_tools or authorization.allow_network:
             raise ContractError(
                 "Local OpenCode Ollama adapter only supports read-only authorization without tool or network access"

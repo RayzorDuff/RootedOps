@@ -350,7 +350,7 @@ class HostedOpenCodeAdapter(ProviderAdapter):
                 executable = str(Path(sys.executable).resolve()) if argv[0] == 'python3' else shutil.which(argv[0], path='/usr/bin:/bin')
                 if not executable:
                     raise ContractError('Validation executable unavailable in isolated system PATH')
-                validation_base = sandbox_command(executable, run, work, write=True, tools=True)
+                validation_base = sandbox_command(executable, run, work, write=authorization.mode == 'workspace-write', tools=True)
                 result = ollama_handoff.execute([*validation_base, *argv[1:]], cwd=work, env=env, prompt=b'',
                          timeout=max(1, task.timeout_seconds - (time.monotonic() - clock)))
                 validations.append({'argv': argv, 'exit_code': result.returncode})
