@@ -6,7 +6,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 - Route local Ollama inference through a parent-held loopback gateway that verifies the exact local model and cloud-disabled state before dispatch.
 
-- Add a read-only GitHub PR and CI monitor that gates on an explicit required-check policy and exact head revision.
+- Bind read-only GitHub PR CI acceptance to approved check identities, the exact repository/PR/revision, bounded polling, and private resumable evidence.
 
 - Harden Mac AI installation, scoped hosted execution, zero-price gateway budgets, private reports and continuation; add native security probes and Linux/macOS regression CI. Block subscription dispatch until identity/credential boundaries are qualified.
 
@@ -40,3 +40,4 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 - Resolve payroll payment lifecycle status from Salary Slip-linked accounting records and support reviewed replacement attempts after cancellation.
 
 Earlier focused releases and exact historical changes remain in the preserved changelog and versioned release records. Historical phase entries describe their original scope; they do not imply later production/provider acceptance.
+
