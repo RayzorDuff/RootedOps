@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Add a read-only GitHub PR and CI monitor that gates on an explicit required-check policy and exact head revision.
+
 - Harden Mac AI installation, scoped hosted execution, zero-price gateway budgets, private reports and continuation; add native security probes and Linux/macOS regression CI. Block subscription dispatch until identity/credential boundaries are qualified.
 
 - Add a macOS OpenCode handoff for stdin-driven local Ollama inference, with fail-closed provider checks and private execution receipts.
@@ -36,3 +38,4 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 - Resolve payroll payment lifecycle status from Salary Slip-linked accounting records and support reviewed replacement attempts after cancellation.
 
 Earlier focused releases and exact historical changes remain in the preserved changelog and versioned release records. Historical phase entries describe their original scope; they do not imply later production/provider acceptance.
+
