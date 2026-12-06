@@ -26,6 +26,7 @@ from .objectives import (ObjectiveError, integrate_reviewed_patch, plan_from_fil
                          prepare_objective, progress_report, record_progress, recover_assignment,
                          schedule_preview)
 from .checkpoint import capture_checkpoint, restore_checkpoint
+from .objective_validation import build_provider_runners, run_iterative_objective
 from .schema import (
     AUTHORIZATION_MODES,
     EFFORT_LEVELS,
@@ -290,7 +291,7 @@ def handle_reports(args: argparse.Namespace) -> int:
     return 1
 
 
-def handle_objective(args: argparse.Namespace) -> int:
+def handle_objective(args: argparse.Namespace, registry: Optional[ProviderRegistry] = None) -> int:
     if args.objective_action == "checkpoint-capture":
         result = capture_checkpoint(args.repository, args.destination)
         print(json.dumps({"checkpoint_manifest": str(result)}, indent=2))
@@ -303,7 +304,23 @@ def handle_objective(args: argparse.Namespace) -> int:
         print(json.dumps(progress_report(args.manifest), indent=2))
         return 0
     objective = plan_from_file(args.plan, verify_git=True) if hasattr(args, "plan") else None
-    if args.objective_action == "validate":
+    if args.objective_action == "execute":
+        if not args.authorize_parent_validation:
+            raise ObjectiveError("Parent validation execution requires --authorize-parent-validation")
+        commands_path = args.validation_commands.expanduser().absolute()
+        info = commands_path.stat()
+        if commands_path.is_symlink() or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ObjectiveError("Validation command registry must be an owner-only regular file")
+        commands = json.loads(commands_path.read_text())
+        if not isinstance(commands, dict):
+            raise ObjectiveError("Validation command registry must be a JSON object")
+        runners = build_provider_runners(objective, registry or build_default_registry(),
+                                         context_budget=args.context, timeout_seconds=args.worker_timeout)
+        result = run_iterative_objective(objective, args.manifest, runners, commands,
+                                         max_iterations=args.max_iterations,
+                                         command_timeout_seconds=args.validation_timeout)
+        print(json.dumps(result, indent=2))
+    elif args.objective_action == "validate":
         print(json.dumps({"valid": True, "objective_id": objective.objective_id,
                           "baseline_revision": objective.baseline_revision}, indent=2))
     elif args.objective_action == "preview":
@@ -405,6 +422,17 @@ def build_parser() -> argparse.ArgumentParser:
     objective_prepare = objective_sub.add_parser("prepare", help="create private independent assignment Git workspaces at the exact baseline")
     objective_prepare.add_argument("plan", type=Path)
     objective_prepare.add_argument("workspace_root", type=Path, help="pre-created owner-only directory")
+    objective_execute = objective_sub.add_parser("execute", help="run qualified workers with parent-controlled bounded validation")
+    objective_execute.add_argument("plan", type=Path)
+    objective_execute.add_argument("manifest", type=Path)
+    objective_execute.add_argument("--validation-commands", type=Path, required=True,
+                                   help="owner-only JSON mapping approved command IDs to exact argv")
+    objective_execute.add_argument("--authorize-parent-validation", action="store_true",
+                                   help="authorize this process to run the listed validation commands")
+    objective_execute.add_argument("--max-iterations", type=int, default=3, choices=range(1, 6))
+    objective_execute.add_argument("--worker-timeout", type=int, default=900)
+    objective_execute.add_argument("--validation-timeout", type=int, default=600)
+    objective_execute.add_argument("--context", type=int, default=16384)
     objective_progress = objective_sub.add_parser("progress", help="report persisted assignment states and ready work")
     objective_progress.add_argument("manifest", type=Path)
     objective_record = objective_sub.add_parser("record", help="record a truthful operator-supplied assignment state")
@@ -456,7 +484,7 @@ def main(argv: Optional[list[str]] = None, registry: Optional[ProviderRegistry] 
         if args.command == "reports":
             return handle_reports(args)
         if args.command == "objective":
-            return handle_objective(args)
+            return handle_objective(args, reg)
     except (ContractError, ReportError, ObjectiveError, ollama_handoff.HandoffError, OSError, ValueError) as exc:
         print(exc, file=sys.stderr)
         return 1
