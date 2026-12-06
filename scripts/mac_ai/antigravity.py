@@ -9,7 +9,9 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
+import threading
 import time
 from typing import Any, Optional
 import uuid
@@ -17,6 +19,7 @@ import uuid
 import ollama_handoff
 
 from .continuation import ContinuationRecord, ValidationOutcome, collect_git_worktree_identity
+from .antigravity_acp import ACPClient, ACPError, ACPTransport, start_remote_acp, stop_remote_acp
 from .eligibility import AUTH_PROFILE_ACCOUNTS, EligibilityDecision
 from .lifecycle import TaskLifecycleState
 from .providers import (
@@ -69,6 +72,7 @@ class AgyStreamResult:
     has_final_result: bool = False
     error_detected: bool = False
     error_code: Optional[str] = None
+    permission_mode: Optional[str] = None
     quota_exhausted: bool = False
     reset_at: Optional[str] = None
     malformed_events: int = 0
@@ -314,6 +318,27 @@ def parse_agy_models(raw_output: str) -> list[dict[str, Any]]:
     return models
 
 
+def parse_agy_tier(raw_output: str) -> Optional[str]:
+    """Return an explicitly reported account tier/plan ID without inference."""
+    try:
+        payload = json.loads(raw_output)
+    except (TypeError, ValueError):
+        return None
+    pending = [payload]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            for key, value in item.items():
+                if str(key).lower() in ("tierid", "tier_id", "subscriptiontier", "subscription_tier", "planid", "plan_id"):
+                    if isinstance(value, str) and value.strip() and len(value) <= 80:
+                        return value.strip()
+                if isinstance(value, (dict, list)):
+                    pending.append(value)
+        elif isinstance(item, list):
+            pending.extend(item[:100])
+    return None
+
+
 def _normalize_token_usage(raw_usage: Any) -> Optional[dict[str, int]]:
     if not isinstance(raw_usage, dict):
         return None
@@ -417,6 +442,10 @@ def parse_agy_stream_json(stdout_text: str) -> AgyStreamResult:
             init_payload = event.get("init")
             if result.conversation_id is None:
                 result.conversation_id = _extract_cid_from_obj(init_payload)
+            if isinstance(init_payload, dict):
+                permission_mode = init_payload.get("permission_mode") or init_payload.get("permissionMode")
+                if isinstance(permission_mode, str) and permission_mode.strip():
+                    result.permission_mode = permission_mode.strip()
             continue
 
         if event_name == "step_update":
@@ -476,6 +505,15 @@ def parse_agy_stream_json(stdout_text: str) -> AgyStreamResult:
                 continue
             if result.conversation_id is None:
                 result.conversation_id = _extract_cid_from_obj(res_payload)
+            denied_actions = res_payload.get("denied_actions") or res_payload.get("deniedActions") or []
+            if isinstance(denied_actions, list) and denied_actions:
+                result.tools_attempted = max(result.tools_attempted, len(denied_actions))
+                result.tools_denied = max(result.tools_denied, len(denied_actions))
+                for action in denied_actions:
+                    if isinstance(action, dict):
+                        name = action.get("tool") or action.get("name") or action.get("type")
+                        if isinstance(name, str) and name.strip() and name.strip() not in result.tool_names:
+                            result.tool_names.append(name.strip()[:128])
             usage = _normalize_token_usage(res_payload.get("usage"))
             if usage is not None:
                 result.token_usage = usage
@@ -547,8 +585,18 @@ def build_agy_command(
     binary: str,
     task: TaskSpec,
     authorization: OperationalAuthorization,
+    *,
+    workspace: Optional[str] = None,
 ) -> list[str]:
     """Construct the sandboxed agy CLI command without skipping permission review."""
+    trusted_workspace = str(Path(workspace).expanduser()) if workspace is not None else str(Path(task.repository).resolve())
+    session_settings = {
+        "toolPermission": "proceed-in-sandbox",
+        "enableTerminalSandbox": True,
+        "allowNonWorkspaceAccess": False,
+        "trustedWorkspaces": [trusted_workspace],
+        "useG1Credits": False,
+    }
     cmd = [binary, "--sandbox"]
     if authorization.mode == "read-only":
         if authorization.allow_tools:
@@ -559,6 +607,7 @@ def build_agy_command(
             cmd.extend(["--mode", "plan"])
     elif authorization.mode == "workspace-write":
         cmd.extend(["--mode", "accept-edits"])
+    cmd.extend(["--settings", json.dumps(session_settings, separators=(",", ":"))])
     if task.effort:
         cmd.extend(["--effort", task.effort])
     if task.model.name and task.model.name != "default":
@@ -578,8 +627,11 @@ def require_qualified_identity_and_isolation():
 class AntigravityAdapter(ProviderAdapter):
     """Provider adapter for the native Google Antigravity CLI (agy)."""
 
-    def __init__(self, cap: ProviderCapability) -> None:
+    def __init__(self, cap: ProviderCapability, *, transport: str = "print") -> None:
+        if transport not in ("print", "acp"):
+            raise ContractError("Antigravity transport must be print or acp")
         self._capability = cap
+        self._transport = transport
 
     @property
     def capability(self) -> ProviderCapability:
@@ -801,6 +853,8 @@ class AntigravityAdapter(ProviderAdapter):
         if not eligibility.eligible:
             raise ContractError(eligibility.reason)
         if task.auth_profile in AUTH_PROFILE_ACCOUNTS:
+            if self._transport == "acp":
+                return self._remote_execute_acp(task, authorization, eligibility)
             return self._remote_execute(task, authorization, eligibility)
         require_qualified_identity_and_isolation()
         if authorization.allow_production or authorization.mode not in ("read-only", "workspace-write"):
@@ -877,6 +931,21 @@ class AntigravityAdapter(ProviderAdapter):
                         lifecycle_state = TaskLifecycleState.FAILED.value
                         error_code = stream_result.error_code or f"child_exit_{proc.returncode}"
                         diagnostic = f"Antigravity failed ({error_code})"
+                    elif stream_result.tools_denied:
+                        exit_code = 1
+                        lifecycle_state = TaskLifecycleState.FAILED.value
+                        error_code = "sandbox-denied-action"
+                        diagnostic = "Antigravity denied one or more required actions"
+                    elif stream_result.tools_failed:
+                        exit_code = 1
+                        lifecycle_state = TaskLifecycleState.FAILED.value
+                        error_code = "tool-execution-failed"
+                        diagnostic = "Antigravity reported one or more failed tools"
+                    elif not any(message.strip() for message in messages):
+                        exit_code = 1
+                        lifecycle_state = TaskLifecycleState.FAILED.value
+                        error_code = "empty-response"
+                        diagnostic = "Antigravity completed without a nonempty response"
                     else:
                         exit_code = 0
                         lifecycle_state = TaskLifecycleState.COMPLETED.value
@@ -924,6 +993,9 @@ class AntigravityAdapter(ProviderAdapter):
             error_code=error_code,
             tool_status=stream_result.tool_status_dict(),
             token_usage=stream_result.token_usage,
+            workspace_evidence={"permission_mode": stream_result.permission_mode,
+                                "requested_sandbox": True,
+                                "trusted_workspace": str(Path(task.repository).resolve())},
         )
 
         continuation: Optional[ContinuationRecord] = None
@@ -968,6 +1040,225 @@ class AntigravityAdapter(ProviderAdapter):
             continuation=continuation,
             diagnostic=diagnostic,
         )
+
+    def _remote_execute_acp(
+        self,
+        task: TaskSpec,
+        authorization: OperationalAuthorization,
+        eligibility: EligibilityDecision,
+    ) -> ExecutionOutcome:
+        """Supervised ACP session over strict SSH with parent-owned recovery."""
+        if authorization.allow_production or authorization.mode not in ("read-only", "workspace-write"):
+            raise ContractError("Antigravity ACP supports only read-only/workspace-write and no production access")
+        if not task.approve_disclosure:
+            raise ContractError("Remote Antigravity disclosure requires explicit approval")
+        if task.validation_commands:
+            raise ContractError("ACP assignment validation must run through the separate parent validation runner")
+
+        profile = load_remote_profile(task.auth_profile)
+        probe_remote_identity(profile)
+        run_id = str(uuid.uuid4())
+        started = time.monotonic()
+        started_at = utc_now_iso()
+        auth_profile = AuthProfile(profile.profile_id, self._capability.auth_mechanism,
+                                   profile.attested_account or f"linux:{profile.linux_user}")
+        allowance = AllowanceState(status="unknown", source="agy-usage")
+        exit_code, child_exit_code = 1, None
+        lifecycle_state = TaskLifecycleState.FAILED.value
+        error_code: Optional[str] = None
+        diagnostic: Optional[str] = None
+        messages: list[str] = []
+        acp_result = None
+        remote_rel: Optional[str] = None
+        process: Optional[subprocess.Popen[bytes]] = None
+        stderr_capture = bytearray()
+        evidence: dict[str, Any] = {"remote_host": profile.host, "remote_user": profile.linux_user,
+                                    "attested_account": profile.attested_account,
+                                    "transport": "acp-v1-stdio", "os_isolation": "not-qualified-for-unattended-tools"}
+
+        try:
+            version = run_ssh_command(profile, '"$HOME/.local/bin/agy" --version', timeout=20)
+            if version.returncode != 0:
+                raise ContractError("Remote Antigravity version check failed")
+            evidence["remote_agy_version"] = version.stdout.decode("utf-8", "replace").strip()
+            usage = run_ssh_command(profile, '"$HOME/.local/bin/agy" usage --json', timeout=25)
+            usage_text = usage.stdout.decode("utf-8", "replace")
+            if usage.returncode == 0:
+                allowance = parse_agy_usage(usage_text)
+            evidence["allowance_observation"] = allowance.to_dict()
+            evidence["provider_tier"] = parse_agy_tier(usage_text) or "unknown"
+            inventory = run_ssh_command(profile, '"$HOME/.local/bin/agy" models', timeout=25)
+            models = parse_agy_models(inventory.stdout.decode("utf-8", "replace")) if inventory.returncode == 0 else []
+            evidence["available_models"] = models
+            if allowance.status != "available":
+                lifecycle_state = TaskLifecycleState.QUOTA_EXHAUSTED.value
+                error_code, diagnostic = "quota_unavailable", "Antigravity allowance is unavailable before ACP dispatch"
+            elif not any(item.get("name") == task.model.name for item in models):
+                error_code, diagnostic = "model_identity_mismatch", "Requested Antigravity model is absent from the authenticated catalog"
+            else:
+                run = safe_directory(Path.home() / "Library/Application Support/RootedOps/MacAI/runs") / run_id
+                run.mkdir(mode=0o700)
+                work, returned = run / "workspace", run / "returned_workspace"
+                work.mkdir(mode=0o700)
+                returned.mkdir(mode=0o700)
+                if task.scopes:
+                    export_source(Path(task.repository), work, task.scopes)
+                before = file_inventory(work)
+                evidence.update(exported_files=sorted(before), returned_workspace=str(returned))
+                remote_rel = prepare_remote_workspace(profile, run_id, work)
+                evidence["remote_workspace"] = remote_rel
+                home = run_ssh_command(profile, 'printf "%s\\n" "$HOME"', timeout=15)
+                remote_home = home.stdout.decode("utf-8", "strict").strip()
+                expected_home = "/root" if profile.linux_user == "root" else f"/home/{profile.linux_user}"
+                if home.returncode != 0 or remote_home != expected_home:
+                    raise ContractError("Could not resolve the authenticated remote home directory")
+                remote_cwd = str(Path(remote_home) / remote_rel / "workspace")
+                process = start_remote_acp(profile)
+
+                def drain_stderr():
+                    if process is None or process.stderr is None:
+                        return
+                    while True:
+                        data = process.stderr.read(4096)
+                        if not data:
+                            return
+                        if len(stderr_capture) < 256_000:
+                            stderr_capture.extend(data[:256_000 - len(stderr_capture)])
+
+                stderr_thread = threading.Thread(target=drain_stderr, name="rootedops-agy-acp-stderr", daemon=True)
+                stderr_thread.start()
+                transport = ACPTransport(process)
+
+                def operator_approval(request: dict[str, Any]) -> bool:
+                    if not authorization.allow_tools or not sys.stdin.isatty():
+                        return False
+                    details = json.dumps(request.get("tool_call", {}), ensure_ascii=True, indent=2)
+                    print("Antigravity requested this exact operation:\n" + details, file=sys.stderr)
+                    try:
+                        return input("Approve this single ACP operation? Type yes: ").strip() == "yes"
+                    except (EOFError, OSError):
+                        return False
+
+                client = ACPClient(transport, approval=operator_approval,
+                                   allow_tools=authorization.allow_tools and sys.stdin.isatty())
+                try:
+                    acp_result = client.run(cwd=remote_cwd, prompt=task.prompt,
+                                            model=task.model.name, timeout_seconds=task.timeout_seconds)
+                except TimeoutError:
+                    client.cancel()
+                    raise
+                finally:
+                    transport.close()
+                messages = list(acp_result.messages)
+                for result_item in acp_result.tool_outcomes:
+                    for key in ("content", "stdout", "output"):
+                        value = result_item.get(key)
+                        if isinstance(value, str) and value.strip():
+                            messages.append(value)
+                evidence["acp_session_id"] = acp_result.session_id
+                evidence["selected_model"] = acp_result.model
+                evidence["acp_agent_capabilities"] = acp_result.agent_capabilities
+                evidence["acp_config_options"] = acp_result.config_options
+                evidence["reported_context_tokens"] = acp_result.reported_context_tokens
+                evidence["tool_outcomes"] = acp_result.tool_outcomes
+                evidence["acp_events_path"] = str(run / "acp-events.json")
+                atomic_private(run / "acp-events.json", json.dumps(acp_result.events, indent=2))
+                if messages:
+                    atomic_private(run / "findings.txt", "\n".join(messages))
+                    evidence["findings_path"] = str(run / "findings.txt")
+                stream_result = AgyStreamResult(
+                    conversation_id=acp_result.session_id, messages=messages,
+                    tools_attempted=acp_result.tools_attempted,
+                    tools_succeeded=acp_result.tools_succeeded,
+                    tools_failed=acp_result.tools_failed, tools_denied=acp_result.tools_denied,
+                    tool_names=[str(item.get("name")) for item in acp_result.events
+                                if item.get("type") == "tool" and item.get("name")],
+                    token_usage=acp_result.token_usage, has_final_result=acp_result.stop_reason == "end_turn",
+                    error_detected=bool(acp_result.error), error_code=acp_result.error,
+                    permission_mode="acp-supervised-per-operation")
+                if process.stdin:
+                    process.stdin.close()
+                try:
+                    child_exit_code = process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    stop_remote_acp(process)
+                    child_exit_code = process.returncode
+                stderr_thread.join(timeout=1)
+                evidence["remote_client_diagnostics"] = private_diagnostics(
+                    run, "remote-agy-acp", subprocess.CompletedProcess(
+                        ["ssh", "agy", "acp"], child_exit_code or 0,
+                        stdout=json.dumps(acp_result.events).encode(), stderr=bytes(stderr_capture)),
+                    sensitive=(task.prompt,))
+
+                if not stream_result.has_final_result:
+                    error_code, diagnostic = "missing-final-result", "ACP prompt ended without end_turn"
+                elif child_exit_code not in (0, None):
+                    error_code, diagnostic = "remote-process-failed", "Antigravity ACP exited unsuccessfully"
+                elif stream_result.tools_denied:
+                    error_code, diagnostic = "permission-denied", "An ACP operation was rejected or cancelled"
+                elif stream_result.tools_failed or any(item.get("exit_code", 0) != 0 for item in acp_result.tool_outcomes):
+                    error_code, diagnostic = "tool-execution-failed", "An ACP tool reported a failed result"
+                elif acp_result.error:
+                    error_code, diagnostic = acp_result.error, "ACP did not return a complete, usable result"
+                else:
+                    exit_code, lifecycle_state = 0, TaskLifecycleState.COMPLETED.value
+                try:
+                    retrieve_remote_workspace(profile, remote_rel, returned)
+                    after = file_inventory(returned)
+                    evidence["changed_files"] = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+                except (ContractError, OSError, subprocess.SubprocessError):
+                    evidence["inspection_failed"] = True
+                    exit_code, lifecycle_state = 1, TaskLifecycleState.FAILED.value
+                    error_code, diagnostic = "artifact-retrieval-failed", "ACP artifacts were not recovered; remote workspace retained"
+                evidence["remote_retained"] = True
+        except subprocess.TimeoutExpired:
+            exit_code, lifecycle_state = 124, TaskLifecycleState.INTERRUPTED.value
+            error_code, diagnostic = "timeout_expired", "Antigravity ACP exceeded its task deadline"
+        except KeyboardInterrupt:
+            exit_code, lifecycle_state = 130, TaskLifecycleState.INTERRUPTED.value
+            error_code, diagnostic = "keyboard_interrupt", "Antigravity ACP was interrupted by the operator"
+        except (ACPError, ContractError, OSError, subprocess.SubprocessError, ValueError) as exc:
+            exit_code, lifecycle_state = 1, TaskLifecycleState.FAILED.value
+            error_code = "acp-execution-error"
+            diagnostic = str(exc)[:300]
+        finally:
+            if process is not None:
+                if process.poll() is None:
+                    stop_remote_acp(process)
+                if remote_rel:
+                    evidence["remote_retained"] = True
+                    evidence["remote_cleanup"] = "retained-for-explicit-reconciliation"
+
+        duration = round((time.monotonic() - started) * 1000)
+        acp_usage = acp_result.token_usage if acp_result else None
+        acp_session = acp_result.session_id if acp_result else None
+        receipt = ExecutionReceipt(
+            run_id=run_id, task_id=task.task_id, execution_agent=self._capability.execution_agent,
+            inference_provider=self._capability.inference_provider,
+            model=ModelSpec(name=task.model.name, digest=task.model.digest, context_budget=task.model.context_budget),
+            auth_profile=auth_profile, eligibility=eligibility.to_dict(), execution_location="remote-linode",
+            allowance=allowance, authorization=authorization, lifecycle_state=lifecycle_state,
+            started_at=started_at, repository=task.repository, backend_session_id=acp_session,
+            continuation_id=task.continuation_id, child_exit_code=child_exit_code, exit_code=exit_code,
+            duration_ms=duration, timeout_seconds=task.timeout_seconds, error_code=error_code,
+            tool_status=stream_result.tool_status_dict() if acp_result else None,
+            token_usage=acp_usage, workspace_evidence=evidence)
+        continuation = None
+        if lifecycle_state in (TaskLifecycleState.INTERRUPTED.value, TaskLifecycleState.QUOTA_EXHAUSTED.value) or (
+                lifecycle_state == TaskLifecycleState.FAILED.value and acp_session):
+            git_info = collect_git_worktree_identity(Path(task.repository))
+            continuation = ContinuationRecord(
+                continuation_id=str(uuid.uuid4()), task_id=task.task_id, source_run_id=run_id,
+                lifecycle_state=lifecycle_state, provider_id=self._capability.provider_id,
+                execution_agent=self._capability.execution_agent, model=task.model.name,
+                beneficiary=eligibility.beneficiary, git_revision=git_info["git_revision"],
+                git_branch=git_info["git_branch"], worktree_path=str(evidence.get("returned_workspace", "")),
+                worktree_dirty=bool(evidence.get("changed_files")),
+                validation_results=[ValidationOutcome(check="antigravity-acp", status="failed", summary=diagnostic)],
+                outstanding_requirements=["Review recovered ACP workspace and permission/tool evidence before continuing"],
+                backend_session_id=acp_session)
+        return ExecutionOutcome(exit_code=exit_code, receipt=receipt, messages=messages,
+                                continuation=continuation, diagnostic=diagnostic)
 
     def _remote_execute(
         self,
@@ -1042,7 +1333,8 @@ class AntigravityAdapter(ProviderAdapter):
             try:
                 remote_rel = prepare_remote_workspace(profile, run_id, work)
                 evidence["remote_workspace"] = remote_rel
-                agy_args = build_agy_command("__AGY_BIN__", task, authorization)
+                agy_args = build_agy_command("__AGY_BIN__", task, authorization,
+                                             workspace="__ROOTEDOPS_ASSIGNMENT_WORKSPACE__")
                 # Replace -p <prompt> with stdin-supplied prompt inside remote python wrapper
                 prompt_idx = agy_args.index("-p")
                 args_without_prompt = agy_args[:prompt_idx] + agy_args[prompt_idx + 2 :]
@@ -1054,9 +1346,11 @@ class AntigravityAdapter(ProviderAdapter):
                     "rel=sys.argv[1];"
                     "home=os.environ['HOME'];"
                     "run_dir=os.path.join(home,rel);"
+                    "workspace=os.path.join(run_dir,'workspace');"
                     "pid_file=os.path.join(run_dir,'state','agent.pid');"
                     "open(pid_file,'w').write(str(os.getpid()));"
                     "args=json.loads(base64.b64decode(sys.argv[2]));"
+                    "args=[a.replace('__ROOTEDOPS_ASSIGNMENT_WORKSPACE__',workspace) if isinstance(a,str) else a for a in args];"
                     "args[0]=os.path.join(home,'.local','bin','agy');"
                     "prompt=base64.b64decode(sys.stdin.read()).decode('utf-8');"
                     "args.extend(['-p',prompt]);"
@@ -1107,6 +1401,21 @@ class AntigravityAdapter(ProviderAdapter):
                     lifecycle_state = TaskLifecycleState.FAILED.value
                     error_code = stream_result.error_code or f"child_exit_{proc.returncode}"
                     diagnostic = f"Remote Antigravity failed ({error_code})"
+                elif stream_result.tools_denied:
+                    exit_code = 1
+                    lifecycle_state = TaskLifecycleState.FAILED.value
+                    error_code = "sandbox-denied-action"
+                    diagnostic = "Remote Antigravity denied one or more required actions"
+                elif stream_result.tools_failed:
+                    exit_code = 1
+                    lifecycle_state = TaskLifecycleState.FAILED.value
+                    error_code = "tool-execution-failed"
+                    diagnostic = "Remote Antigravity reported one or more failed tools"
+                elif not any(message.strip() for message in messages):
+                    exit_code = 1
+                    lifecycle_state = TaskLifecycleState.FAILED.value
+                    error_code = "empty-response"
+                    diagnostic = "Remote Antigravity completed without a nonempty response"
                 else:
                     exit_code = 0
                     lifecycle_state = TaskLifecycleState.COMPLETED.value

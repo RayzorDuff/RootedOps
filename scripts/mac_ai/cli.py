@@ -329,6 +329,8 @@ def build_parser() -> argparse.ArgumentParser:
     run_p.add_argument("--effort", choices=EFFORT_LEVELS, help="reasoning effort level")
     run_p.add_argument("--context", type=int, default=16384, help="context budget")
     run_p.add_argument("--timeout", type=int, default=300, help="execution deadline in seconds")
+    run_p.add_argument("--antigravity-transport", choices=("acp", "print"), default="acp",
+                       help="select ACP v1 (preferred) or legacy print-mode Antigravity execution")
     run_p.add_argument("--prompt", help="supply prompt text instead of reading stdin")
     run_p.add_argument(
         "--authorization-mode",
@@ -362,7 +364,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[list[str]] = None, registry: Optional[ProviderRegistry] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    reg = registry or build_default_registry()
+    reg = registry or build_default_registry(antigravity_transport=getattr(args, "antigravity_transport", "acp"))
     previous_umask = os.umask(0o077)
     try:
         if args.command == "status":

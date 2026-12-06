@@ -269,6 +269,7 @@ class RemoteAgentExecutionTests(unittest.TestCase):
             r_code, r_out, _ = self._invoke(
                 "run", "MushroomProcess", "--workspace", str(self.workspace),
                 "--provider", "google-antigravity", "--auth-profile", "dank",
+                "--antigravity-transport", "print",
                 "--beneficiary", "mushroomprocess", "--approve-disclosure",
                 "--authorization-mode", "workspace-write", "--allow-tools",
                 "--scope", "fixture.py", "--validate", "python3 -m unittest",
