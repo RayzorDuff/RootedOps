@@ -361,6 +361,17 @@ def summarize_partial_events(raw):
     return {'text': '\n'.join(text)[:64_000], 'tools': tools}
 
 
+def successful_response_failure(messages, tool_status):
+    """Fail closed when exit-zero output is empty or tool execution was incomplete."""
+    if tool_status.get('denied', 0):
+        return 'sandbox-denied-action'
+    if tool_status.get('failed', 0):
+        return 'tool-execution-failed'
+    if not any(isinstance(message, str) and message.strip() for message in messages):
+        return 'empty-response'
+    return None
+
+
 def parse_events(raw, allow_tools):
     messages, sessions = [], set()
     tools = {'attempted': 0, 'succeeded': 0, 'failed': 0, 'denied': 0}
@@ -388,7 +399,7 @@ def parse_events(raw, allow_tools):
                 raise ContractError('Unauthorized tool event')
             tools['attempted'] += 1
             status = part.get('state', {}).get('status')
-            tools['succeeded' if status == 'completed' else 'failed'] += 1
+            tools['succeeded' if status == 'completed' else 'denied' if status == 'denied' else 'failed'] += 1
     if not finished or len(sessions) != 1:
         raise ContractError('OpenCode did not report one completed session')
     return messages, sessions.pop(), tools

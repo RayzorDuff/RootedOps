@@ -14,7 +14,8 @@ import ollama_handoff
 
 from .continuation import ContinuationRecord, ValidationOutcome, collect_git_worktree_identity
 from .eligibility import EligibilityDecision
-from .hosted import parse_events, parse_partial_events
+from .hosted import (parse_events, parse_partial_events, summarize_partial_events,
+                     successful_response_failure)
 from .lifecycle import TaskLifecycleState
 from .local_gateway import LocalInferenceGateway, _forward_to_ollama
 from .providers import DoctorReport, DoctorRequest, ExecutionOutcome, ProviderAdapter, ProviderCapability
@@ -450,6 +451,18 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
                             result.returncode,
                         )
                     messages, backend_session_id, tool_status = parse_events(result.stdout, authorization.allow_tools)
+                    response_issue = successful_response_failure(messages, tool_status)
+                    if response_issue:
+                        partial = summarize_partial_events(result.stdout)
+                        if partial["text"]:
+                            partial_path = run / "partial-findings.incomplete.txt"
+                            atomic_private(partial_path, partial["text"])
+                            evidence["partial_findings_path"] = str(partial_path)
+                        evidence["partial_findings_state"] = "incomplete"
+                        evidence["partial_tool_events"] = partial["tools"]
+                        raise RuntimeFailure(response_issue,
+                            "OpenCode exited successfully but returned incomplete or empty work; inspect private evidence.",
+                            result.returncode)
 
             atomic_private(run / "findings.txt", "\n".join(messages))
             evidence["findings_path"] = str(run / "findings.txt")

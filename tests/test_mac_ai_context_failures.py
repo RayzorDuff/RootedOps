@@ -11,7 +11,8 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from mac_ai.hosted import parse_partial_events, summarize_partial_events
+from mac_ai.hosted import (parse_events, parse_partial_events, summarize_partial_events,
+                           successful_response_failure)
 from mac_ai.local_gateway import GATEWAY_PATH, LocalInferenceGateway
 from mac_ai.ollama_local import local_failure_category
 from mac_ai.runtime import category, stage_ripgrep
@@ -45,6 +46,20 @@ class ObservedOrgWorksFailureTests(unittest.TestCase):
         event = {"type":"error","error":{"response":{"status":413,"body":json.dumps({
             "error":{"type":"rootedops_local_gateway","code":"context_limit_exceeded"}})}}}
         self.assertEqual(local_failure_category(json.dumps(event).encode(), b"401"), "context_limit_exceeded")
+
+    def test_exit_zero_denied_actions_and_empty_response_are_not_success(self):
+        self.assertEqual(successful_response_failure(["partial"],
+            {"attempted": 1, "succeeded": 0, "failed": 0, "denied": 1}), "sandbox-denied-action")
+        self.assertEqual(successful_response_failure(["partial"],
+            {"attempted": 1, "succeeded": 0, "failed": 1, "denied": 0}), "tool-execution-failed")
+        self.assertEqual(successful_response_failure(["  "],
+            {"attempted": 0, "succeeded": 0, "failed": 0, "denied": 0}), "empty-response")
+        events = (b'{"type":"tool_use","sessionID":"s","part":{"tool":"read",'
+                  b'"state":{"status":"denied"}}}\n'
+                  b'{"type":"step_finish","sessionID":"s","part":{"reason":"stop"}}\n')
+        messages, _session, counts = parse_events(events, allow_tools=True)
+        self.assertEqual(messages, [])
+        self.assertEqual(counts, {"attempted":1,"succeeded":0,"failed":0,"denied":1})
 
     def test_context_budget_counts_tools_history_and_reserved_output_before_forward(self):
         forwarded = []
