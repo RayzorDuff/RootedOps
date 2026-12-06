@@ -38,6 +38,7 @@ GROUPS = {
     'librechat-kids': [('core', s, s) for s in ('librechat-kids-mongodb', 'librechat-kids')],
     'mailflow': [('core', s, s) for s in ('mailflow-postgres', 'mailflow-backend', 'mailflow-frontend')],
     'authentik': [('core', s, s) for s in ('authentik-postgres', 'authentik-server', 'authentik-worker')],
+    'omnigent': [('core', s, s) for s in ('omnigent-postgres', 'omnigent')],
     'scheduling': [('tymeslot', 'tymeslot', 'rootedops-tymeslot'),
                    ('rallly', 'web', 'rallly-selfhosted-web-1'),
                    ('rallly', 'db', 'rallly-selfhosted-db-1'),
@@ -50,6 +51,7 @@ VOLUME_SPECS = [
     ('core', 'n8n', '/home/node/.n8n', 'n8n_data.tgz'),
     ('core', 'appsmith', '/appsmith-stacks', 'appsmith_stacks.tgz'),
     ('core', 'authentik-server', '/data', 'authentik_data.tgz'),
+    ('core', 'omnigent', '/data', 'omnigent_data.tgz'),
     ('core', 'authentik-worker', '/certs', 'authentik_certs.tgz'),
     *[('core', 'erpnext-backend', '/home/frappe/frappe-bench/' + k,
        'erpnext_' + k + '.tgz') for k in ('sites', 'apps', 'logs')],
@@ -72,7 +74,7 @@ for suffix in ('', '-kids'):
           (('/app/data', 'data'), ('/app/uploads', 'uploads'), ('/app/api/logs', 'logs'))],
     ])
 PG = [('signaturegate-postgres', 'SIG'), ('mushroomprocess-bridge-postgres', 'MP_BRIDGE'),
-      ('listmonk-postgres', 'LISTMONK'), ('nocodb-meta-postgres', 'NC'), ('documenso-postgres', 'DOCUMENSO')]
+      ('listmonk-postgres', 'LISTMONK'), ('nocodb-meta-postgres', 'NC'), ('documenso-postgres', 'DOCUMENSO'), ('omnigent-postgres', 'OMNIGENT')]
 LIVE_DATABASES = {s for s, _ in PG} | {'mailflow-postgres', 'authentik-postgres', 'erpnext-db', 'rootedpsyche-wordpress-db', 'dank-wordpress-db'}
 DISPOSABLE_MOUNTS = {('documenso', '/home/nodejs/.cache/ms-playwright')}
 HEX_ID = re.compile(r'sha256:[0-9a-f]{64}')
@@ -460,7 +462,8 @@ def make_inventory(containers, volume_names, source_projects=None):
                         'librechat-kids': ('librechat_kids_',),
                         'scheduling': ('tymeslot_', 'rallly-selfhosted_'),
                         'mailflow': ('mailflow_postgres_data',),
-                         'authentik': ('authentik_pgdata', 'authentik_data', 'authentik_certs')}.get(group, ())
+                         'authentik': ('authentik_pgdata', 'authentik_data', 'authentik_certs'),
+                        'omnigent': ('omnigent_pgdata', 'omnigent_data')}.get(group, ())
             orphaned = any(any(p in v for p in prefixes) and not (group == 'librechat' and 'librechat_kids_' in v) for v in volume_names)
             if group in ('core', 'rootedpsyche') or orphaned:
                 raise ValueError('Missing source containers for installed group: ' + group)
