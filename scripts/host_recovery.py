@@ -23,7 +23,7 @@ DEFAULT_HOSTS={'erpnext':'erp-test.dankmushrooms.net','appsmith':'appsmith-test.
  'documenso':'documenso-test.dankmushrooms.net','listmonk':'listmonk-test.dankmushrooms.net',
  'librechat':'ai-test.dankmushrooms.net','kids-ai':'kids-ai-test.dankmushrooms.net',
  'qr':'qr-test.dankmushrooms.net','dank-wordpress':'shop-test.dankmushrooms.net',
- 'authentik':'auth-test.dankmushrooms.net','mailflow':'mail-test.dankmushrooms.net',
+ 'authentik':'auth-test.dankmushrooms.net','mailflow':'mail-test.dankmushrooms.net','omnigent':'omnigent-test.dankmushrooms.net',
  'rootedpsyche-wordpress':'www-test.rootedpsyche.org',
  'tymeslot':'schedule-test.rootedpsyche.org','rallly':'poll-test.rootedpsyche.org'}
 HOSTS=DEFAULT_HOSTS.copy()
@@ -89,6 +89,9 @@ def environment():
        WEBHOOK_URL='https://'+HOSTS['n8n']+'/',TYMESLOT_PUBLIC_HOST=HOSTS['tymeslot'],
        TYMESLOT_ENABLE_GOOGLE_AUTH='false',COMPOSE_PROFILES='',
        ROOTEDOPS_AUTHENTIK_PUBLIC_HOST=HOSTS['authentik'],
+       OMNIGENT_DOMAIN=HOSTS['omnigent'],OMNIGENT_PUBLIC_HOST=HOSTS['omnigent'],
+       OMNIGENT_OIDC_ISSUER='https://'+HOSTS['authentik']+'/application/o/omnigent/',
+       OMNIGENT_OIDC_CLIENT_ID='',OMNIGENT_OIDC_CLIENT_SECRET='',COMPOSE_PROFILES='',
        MAILFLOW_APP_URL='https://'+HOSTS['mailflow'],
        MAILFLOW_GOOGLE_CLIENT_ID='',MAILFLOW_GOOGLE_CLIENT_SECRET='',MAILFLOW_GOOGLE_REDIRECT_URI='',
        SCHEDULING_SMTP_USER='test@example.invalid',SCHEDULING_SMTP_PASSWORD=secrets.token_hex(16),
