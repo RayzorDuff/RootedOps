@@ -34,6 +34,10 @@ The `mail` and `identity` profiles are opt-in. Follow [identity and access](iden
 
 The core definitions include separate adult and child LibreChat instances with separate databases/keys. Configure actual public URLs and authorized model-provider credentials, claim initial accounts privately and restore intended registration settings. Child configuration must not inherit adult/developer tools or secrets. Search/RAG services are not implicitly part of this deployment. GitHub MCP credentials, when selected, should have narrowly scoped read access.
 
+## Omnigent
+
+The `omnigent` profile is opt-in and runs the shared Omnigent server (`v0.24.0`) with dedicated PostgreSQL storage, Authentik OIDC, loopback-only ingress, and separate native host runners. It does not replace existing LibreChat or Kids AI deployments. Follow [Omnigent operations](omnigent.md) for digest verification, private `.env` validation, native runner registration, and TestN restore boundaries.
+
 ## Minecraft
 
 The Minecraft profile is a separate family sidecar. Review EULA, actual transport, public address/ports and the persistent world path in current Compose before enabling it. It is not an HTTP application to route through Nginx. Do not infer network ports from historical Bedrock instructions: the current service defines additional transport mappings. World backups require the existing stop/capture/restart handling to avoid copying an active LevelDB world.

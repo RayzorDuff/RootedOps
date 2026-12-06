@@ -112,7 +112,7 @@ class VolumeArchiveTests(unittest.TestCase):
     def test_authentik_optional_archives_may_be_empty_without_weakening_required_volumes(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for name in ('authentik_data.tgz', 'authentik_certs.tgz', 'appsmith_stacks.tgz'):
+            for name in ('authentik_data.tgz', 'authentik_certs.tgz', 'omnigent_data.tgz', 'appsmith_stacks.tgz'):
                 path = root / name
                 with tarfile.open(path, 'w:gz') as archive:
                     folder = tarfile.TarInfo('./')
@@ -120,7 +120,7 @@ class VolumeArchiveTests(unittest.TestCase):
                     archive.addfile(folder)
                 command = ['bash', '-c', 'source backup/volume-tools.sh; validate_managed_volume_archive "$1"', 'test', str(path)]
                 result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
-                if name.startswith('authentik_'):
+                if name.startswith(('authentik_', 'omnigent_')):
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 else:
                     self.assertNotEqual(result.returncode, 0)
@@ -163,6 +163,28 @@ class InventoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Partially installed'):
             bundle.make_inventory(partial, [])
         self.assertIn('mailflow-postgres', bundle.LIVE_DATABASES)
+
+    def test_omnigent_optional_inventory_and_database_dump_contract(self):
+        absent = bundle.make_inventory(containers(set(bundle.GROUPS) - {'omnigent'}), [])
+        self.assertEqual(absent['groups']['omnigent'], 'not-installed')
+        self.assertNotIn('db/omnigent-postgres.sql.gz', absent['required_payloads'])
+        self.assertFalse(any('omnigent' in r['archive'] for r in absent['volumes']))
+        present = bundle.make_inventory(containers(), [])
+        self.assertEqual(present['groups']['omnigent'], 'installed')
+        self.assertIn('db/omnigent-postgres.sql.gz', present['required_payloads'])
+        archives = {r['archive'] for r in present['volumes']}
+        self.assertIn('volumes/omnigent_data.tgz', archives)
+        self.assertFalse(any('omnigent_pgdata' in a for a in archives))
+        partial = [c for c in containers() if c['Name'] != '/omnigent']
+        with self.assertRaisesRegex(ValueError, 'Partially installed'):
+            bundle.make_inventory(partial, [])
+        for orphan in ('docker_omnigent_pgdata', 'docker_omnigent_data'):
+            with self.assertRaisesRegex(ValueError, 'Missing source containers'):
+                bundle.make_inventory(containers(set(bundle.GROUPS) - {'omnigent'}), [orphan])
+        self.assertIn('omnigent-postgres', bundle.LIVE_DATABASES)
+        self.assertNotIn('omnigent-postgres', {s for s, _ in bundle.PG})
+        self.assertEqual(bundle.snapshot_group('core', 'omnigent'), 'chat')
+        self.assertEqual(bundle.snapshot_group('core', 'omnigent-postgres'), 'chat')
 
     def test_rallly_null_ca_is_recorded_as_non_data_and_never_archived(self):
         inventory = bundle.make_inventory(containers(), [])
@@ -755,7 +777,8 @@ class NightlyScriptTests(unittest.TestCase):
         for key in ('ERPNEXT_DB_ROOT_PASSWORD', 'ROOTEDPSYCHE_WP_DB_ROOT_PASSWORD', 'DANK_WP_DB_ROOT_PASSWORD'):
             values[key] = 'fixture'
         for key in ('MAILFLOW_ENCRYPTION_KEY', 'MAILFLOW_SESSION_SECRET', 'MAILFLOW_DB_PASSWORD',
-                    'ROOTEDOPS_AUTHENTIK_DB_PASSWORD', 'ROOTEDOPS_AUTHENTIK_SECRET_KEY'):
+                    'ROOTEDOPS_AUTHENTIK_DB_PASSWORD', 'ROOTEDOPS_AUTHENTIK_SECRET_KEY',
+                    'OMNIGENT_DB_PASSWORD', 'OMNIGENT_OIDC_COOKIE_SECRET'):
             values[key] = 'fixture'
         (checkout / '.env').write_text(''.join(k + '=' + v + '\n' for k, v in values.items()))
         state = containers()
