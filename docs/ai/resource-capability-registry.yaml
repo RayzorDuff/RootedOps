@@ -9,6 +9,16 @@ confidence_levels:
   source_reviewed: Code or configuration inspected; no native acceptance.
   native_accepted: Operator acceptance evidence for the named runtime and scope.
 resources:
+  - id: omnigent-control-plane
+    host: Primary production Linode (planned)
+    provider: Omnigent v0.24.0 self-hosted server
+    model: Native registered agents and configured model endpoints
+    capabilities: [persistent-sessions, browser-mobile-ui, multi-agent-handoff, native-runner-management]
+    qualification: documented
+    result: Candidate integration uses RootedOps Compose, Authentik OIDC, PostgreSQL, persistent artifacts and loopback-only proxying.
+    limits: No production deployment or native containment acceptance is claimed. Version image digest, complete backup/restore acceptance, mobile access, Dell Ollama and supervised ACP acceptance remain open.
+    evidence: https://github.com/RayzorDuff/RootedOps/pull/204
+
   - id: dell-windows-gpt-oss-20b
     host: Windows Dell
     provider: local
