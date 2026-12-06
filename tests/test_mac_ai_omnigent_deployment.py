@@ -2,11 +2,14 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 STACK = ROOT / "deploy" / "omnigent-eval"
+sys.path.insert(0, str(ROOT / "scripts"))
+from check_omnigent_eval_config import validate
 
 
 def env_values(text):
@@ -80,6 +83,35 @@ class OmnigentDeploymentTests(unittest.TestCase):
             self.assertIn(required, validator)
         self.assertIn("mode 0600", validator)
         self.assertNotIn("print(values", validator)
+
+    def test_validator_accepts_oidc_and_rejects_empty_or_non_oidc_config(self):
+        valid = {
+            "POSTGRES_PASSWORD": "a" * 64,
+            "OMNIGENT_OIDC_COOKIE_SECRET": "b" * 64,
+            "OMNIGENT_AUTH_ENABLED": "1",
+            "OMNIGENT_AUTH_PROVIDER": "oidc",
+            "OMNIGENT_DOMAIN": "evaluation.example.test",
+            "OMNIGENT_OIDC_ISSUER": "https://auth.example.test/application/o/omnigent/",
+            "OMNIGENT_OIDC_CLIENT_ID": "evaluation-client",
+            "OMNIGENT_OIDC_CLIENT_SECRET": "c" * 32,
+            "OMNIGENT_OIDC_ALLOWED_DOMAINS": "example.test",
+        }
+        validate(valid)
+        invalid = dict(valid, OMNIGENT_AUTH_PROVIDER="accounts")
+        with self.assertRaisesRegex(ValueError, "requires Omnigent OIDC"):
+            validate(invalid)
+        invalid = dict(valid, OMNIGENT_OIDC_ISSUER="http://auth.example.test/")
+        with self.assertRaisesRegex(ValueError, "HTTPS"):
+            validate(invalid)
+
+    def test_shell_scripts_parse_without_running_deployments(self):
+        for relative in (
+            "deploy/omnigent-eval/bootstrap.sh",
+            "scripts/backup_omnigent_eval.sh",
+            "scripts/restore_omnigent_eval.sh",
+            "scripts/install_omnigent_eval_host.sh",
+        ):
+            subprocess.run(["bash", "-n", str(ROOT / relative)], check=True)
 
     def test_recovery_scripts_keep_restore_non_executing(self):
         backup = (ROOT / "scripts" / "backup_omnigent_eval.sh").read_text()
