@@ -219,19 +219,58 @@ reached the following verified milestones:
 - Dank Mushrooms organization selection, automatic workspace load
   (`WorkspaceStatus` showing `Organization workspace loaded`), individual
   and mailbox entry, and native service checkbox selection.
+- Native **Dry run**, **Submit request**, **Approve request**, and
+  **Request inventory** selection passed for both Dank Mushrooms and
+  Rooted Psyche after correcting Playwright's button interaction target
+  for stock Appsmith CE `ButtonWidget` (details below).
+- The synthetic n8n worker advanced to the `collaboration · awaiting_admin`
+  checkpoint and the **Record Essentials invitation** button became
+  enabled (confirming `GatewayTransport.message.state.request.steps`
+  received the checkpoint state in the published page).
 
-The latest Test3 acceptance run stopped at the **Dry run** button click:
+#### Appsmith CE `ButtonWidget` pointer-event finding
 
-- Playwright resolved one visible, enabled `Dry run` button at
-  approximately `x=29.8125, y=508, width=289.1875, height=42` in a
-  `1280x720` viewport with `SessionStatus` showing `OrgWorks connected`
-  and `WorkspaceStatus` showing `Organization workspace loaded`.
-- `document.elementFromPoint` at the button center hit an obstructing
-  `<div class="sc-cTVMo hnxaco">` and Playwright reported that element
-  intercepting pointer events until timeout.
-- `tests/orgworks/native-browser-worker.sh` does not yet forward
-  `ORGWORKS_DIAGNOSTIC_DIR` into the isolated browser `env` invocation, so
-  diagnostic screenshots were not written on failure.
+Earlier runs timed out clicking **Dry run** (and previously **Load
+organization**) with Playwright reporting `<div class="sc-cTVMo hnxaco">`
+intercepting pointer events. `document.elementsFromPoint`, ancestor
+inspection, and full-page screenshot capture on stock Appsmith CE 2.4.2
+proved this was **not** an external widget overlap or layout collision:
+
+- `sc-cTVMo hnxaco` is the button widget's own parent `ButtonContainer`
+  (`DragContainer`) inside `.t--widget-buttonwidget.t--widget-dryrun`,
+  with identical bounding geometry (`x=29.8125, y=508, width=289.1875,
+  height=42`).
+- In stock Appsmith CE 2.4.2 (`app/client/src/widgets/ButtonWidget/component/DragContainer.tsx`),
+  `ButtonContainer` renders in all modes (`showInAllModes`, upstream
+  Appsmith PR #12372) with an `&:after { content: ""; position: absolute;
+  inset: 0; }` overlay on top of `<button>` and binds `onClick` directly
+  to `ButtonContainer`.
+- Real user mouse clicks hit `ButtonContainer::after` and fire
+  `ButtonContainer`'s `onClick` natively, whereas Playwright's
+  `getByRole("button").click()` fails its actionability check because
+  `elementFromPoint` returns the parent `ButtonContainer` rather than
+  `<button>` or a descendant.
+- Updating `tests/orgworks/native-published.cjs` to wait for `<button>`
+  to be visible and enabled and then perform a normal, unforced click on
+  its `ButtonContainer` (`control.locator("..")`) unblocked all native
+  button clicks without forced clicks, keyboard workarounds, or any
+  Appsmith fork.
+
+#### Current observed failure
+
+The latest isolated Test3 run stopped after both organizations completed
+dry run, submission, approval, and inventory selection:
+
+- `waitWidgetText(restricted, "Status", /collaboration · awaiting_admin/)`
+  timed out with `Status` rendering empty (`innerText: ""`,
+  `textContent: ""`).
+- Failure diagnostics captured `SessionStatus` (`"Status refreshed"`)
+  and `WorkspaceStatus` (`"Organization workspace loaded"`) rendering
+  normally, while all four multi-line `.map(...).join('\n')`
+  `TEXT_WIDGET` bindings (`Plan`, `Status`, `EntitlementInventory`,
+  `RequestHistory`) rendered empty (`""`), even though the **Record
+  Essentials invitation** button enabled from `request.steps` having
+  `collaboration · awaiting_admin`.
 - Additional transport behavior in
   `integrations/orgworks/gateway/static/native_transport.js` queued for
   verification includes incoming messages dropped while another operation
@@ -260,10 +299,13 @@ python3 scripts/check_documentation.py
 ```
 
 On an isolated Test3 host with cached images and Playwright installed,
-run the published native suite with:
+run the published native suite with (optionally setting a private
+`ORGWORKS_DIAGNOSTIC_DIR` outside the repository to retain failure
+screenshots):
 
 ```sh
 ORGWORKS_NATIVE_PUBLISHED=1 \
+  ORGWORKS_DIAGNOSTIC_DIR=/path/to/private/diagnostics \
   ORGWORKS_PYTHON=/tmp/orgworks-178-venv/bin/python \
   ORGWORKS_NODE_BIN=/home/rootedops/test3-tools/node-v22.16.0-linux-x64/bin/node \
   ORGWORKS_PLAYWRIGHT=/home/rootedops/SignatureGate/e2e/node_modules/playwright \

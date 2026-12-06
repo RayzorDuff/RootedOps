@@ -96,7 +96,17 @@ function widget(page, name) {
 async function button(page, name, label) {
     const control = page.getByRole("button", {name, exact: true});
     try {
-        await control.click();
+        await control.waitFor({state: "visible", timeout: 15000});
+        const deadline = Date.now() + 15000;
+        while (!(await control.isEnabled({timeout: 1000}).catch(() => false))) {
+            if (Date.now() >= deadline) {
+                throw new Error(`Native button ${JSON.stringify(name)} remained disabled`);
+            }
+            await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        // Stock Appsmith CE ButtonWidget wraps <button> in DragContainer (ButtonContainer)
+        // whose ::after overlay receives pointer events and dispatches onClick in all modes.
+        await control.locator("..").click({timeout: 15000});
     } catch (error) {
         const diagnostics = {
             button: name,
@@ -112,25 +122,41 @@ async function button(page, name, label) {
             const y = rect.top + rect.height / 2;
             const hit = document.elementFromPoint(x, y);
             const style = getComputedStyle(element);
+            const describe = node => {
+                if (!node) return null;
+                const r = node.getBoundingClientRect();
+                const s = getComputedStyle(node);
+                const widgetAncestor = node.closest("[class*=t--widget-]");
+                return {
+                    tag: node.tagName,
+                    id: node.id,
+                    className: String(node.className),
+                    role: node.getAttribute("role"),
+                    widget: widgetAncestor ? Array.from(widgetAncestor.classList).filter(c => c.startsWith("t--widget-")) : [],
+                    rect: {x: r.x, y: r.y, width: r.width, height: r.height},
+                    position: s.position,
+                    zIndex: s.zIndex,
+                    pointerEvents: s.pointerEvents,
+                    opacity: s.opacity,
+                    text: (node.innerText || "").slice(0, 80)
+                };
+            };
+            const stack = document.elementsFromPoint(x, y).slice(0, 8).map(describe);
+            const hitAncestors = [];
+            for (let cur = hit; cur && hitAncestors.length < 8; cur = cur.parentElement) {
+                hitAncestors.push({tag: cur.tagName, id: cur.id, className: String(cur.className).slice(0, 120)});
+            }
 
             return {
-                rect: {
-                    x: rect.x,
-                    y: rect.y,
-                    width: rect.width,
-                    height: rect.height
-                },
-                viewport: {
-                    width: innerWidth,
-                    height: innerHeight
-                },
+                rect: {x: rect.x, y: rect.y, width: rect.width, height: rect.height},
+                viewport: {width: innerWidth, height: innerHeight},
+                disabledAttr: element.hasAttribute("disabled"),
+                buttonClass: String(element.className),
                 pointerEvents: style.pointerEvents,
                 targetReceivesEvents: !!hit && element.contains(hit),
-                hit: hit ? {
-                    tag: hit.tagName,
-                    id: hit.id,
-                    className: String(hit.className)
-                } : null
+                hit: describe(hit),
+                hitAncestors,
+                stack
             };
         }).catch(() => null);
 
@@ -186,6 +212,22 @@ async function waitWidgetText(page, name, expected) {
         const actual = await control.innerText();
         if (expected.test(actual)) return;
         await new Promise(resolve => setTimeout(resolve, 300));
+    }
+    const dump = {};
+    for (const w of ["SessionStatus", "WorkspaceStatus", "Plan", "Status", "EntitlementInventory", "RequestHistory"]) {
+        const loc = widget(page, w);
+        dump[w] = {
+            innerText: await loc.innerText({timeout: 1000}).catch(() => "<err>"),
+            textContent: await loc.textContent({timeout: 1000}).catch(() => "<err>"),
+        };
+    }
+    console.error("Widget text dump on failure:", JSON.stringify(dump));
+    if (process.env.ORGWORKS_DIAGNOSTIC_DIR) {
+        await page.screenshot({
+            path: process.env.ORGWORKS_DIAGNOSTIC_DIR + "/wait-" + name + "-" + Date.now() + ".png",
+            fullPage: true,
+            timeout: 5000
+        }).catch(() => {});
     }
     throw new Error(`Native ${name} did not display ${expected}; current text: ${await control.innerText()}`);
 }

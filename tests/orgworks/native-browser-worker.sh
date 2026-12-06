@@ -209,9 +209,9 @@ printf '%s\n' '127.0.0.1 localhost appsmith.orgworks.test panel.orgworks.test' >
 sudo -n nsenter -n -t "$pid" unshare --mount --propagation private sh -ec '
     mount --bind "$1" /etc/hosts
     shift
-    exec runuser -u "$1" -- env "$2" "$3" "$4" "$5" "$6"
+    exec runuser -u "$1" -- env "$2" "$3" "$4" "$5" "$6" "$7"
 ' isolated-browser "$fixture/hosts" "$(id -un)" \
-    "ORGWORKS_PLAYWRIGHT=${ORGWORKS_PLAYWRIGHT:-playwright}" "ORGWORKS_EVALUATION_SECONDS=$evaluation" "$node_bin" "$browser_script" "$fixture" \
+    "ORGWORKS_PLAYWRIGHT=${ORGWORKS_PLAYWRIGHT:-playwright}" "ORGWORKS_EVALUATION_SECONDS=$evaluation" "ORGWORKS_DIAGNOSTIC_DIR=${ORGWORKS_DIAGNOSTIC_DIR:-}" "$node_bin" "$browser_script" "$fixture" \
     >"$fixture/browser.log" 2>&1 &
 browser_pid=$!
 await_browser() {
