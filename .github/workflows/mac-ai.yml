@@ -50,6 +50,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.14'
+      - name: Install Homebrew ripgrep for native sandbox qualification
+        run: brew install ripgrep
       - name: Install checksum-pinned official client
         run: |
           curl --fail --location --output "$RUNNER_TEMP/opencode.zip" https://github.com/anomalyco/opencode/releases/download/v2.4.4/opencode-darwin-arm64.zip
