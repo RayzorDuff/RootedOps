@@ -329,11 +329,6 @@ if [[ "$BACKUP_QUIESCE_MODE" == grouped ]]; then
         pg_dump_container "$(container_for signaturegate-postgres)" "$SIG_DB_USER" "$SIG_DB_NAME" "$SIG_DB_PASSWORD" "$BACKUP_DIR/db/signaturegate-postgres.sql.gz"
         pg_dump_container "$(container_for mushroomprocess-bridge-postgres)" "$MP_BRIDGE_DB_USER" "$MP_BRIDGE_DB_NAME" "$MP_BRIDGE_DB_PASSWORD" "$BACKUP_DIR/db/mushroomprocess-bridge-postgres.sql.gz"
         pg_dump_container "$(container_for nocodb-meta-postgres)" "$NC_DB_USER" "$NC_DB_NAME" "$NC_DB_PASSWORD" "$BACKUP_DIR/db/nocodb-meta-postgres.sql.gz"
-        if python3 "$REPO_ROOT/scripts/recovery_bundle.py" records "$BACKUP_DIR" --kind groups | grep -q '"omnigent": "installed"'; then
-          : "${OMNIGENT_DB_PASSWORD:?Omnigent DB password required for recoverable backup}"
-          : "${OMNIGENT_OIDC_COOKIE_SECRET:?Omnigent OIDC cookie secret required for recoverable backup}"
-          pg_dump_container "$(container_for omnigent-postgres)" omnigent omnigent "$OMNIGENT_DB_PASSWORD" "$BACKUP_DIR/db/omnigent-postgres.sql.gz"
-        fi
         mariadb_dump_all "$(container_for erpnext-db)" "$ERPNEXT_DB_ROOT_PASSWORD" "$BACKUP_DIR/db/erpnext-all-databases.sql.gz"
         rootedpsyche_db="$(python3 "$REPO_ROOT/scripts/recovery_bundle.py" records "$BACKUP_DIR" --kind rootedpsyche)"
         mariadb_dump_all "$rootedpsyche_db" "$ROOTEDPSYCHE_WP_DB_ROOT_PASSWORD" "$BACKUP_DIR/db/rootedpsyche-wordpress-all-databases.sql.gz"
@@ -361,7 +356,14 @@ if [[ "$BACKUP_QUIESCE_MODE" == grouped ]]; then
           pg_dump_container "$(container_for authentik-postgres)" authentik authentik "$ROOTEDOPS_AUTHENTIK_DB_PASSWORD" "$BACKUP_DIR/db/authentik-postgres.sql.gz"
         fi
         ;;
-      chat|scheduling) ;;
+      chat)
+        if python3 "$REPO_ROOT/scripts/recovery_bundle.py" records "$BACKUP_DIR" --kind groups | grep -q '"omnigent": "installed"'; then
+          : "${OMNIGENT_DB_PASSWORD:?Omnigent DB password required for recoverable backup}"
+          : "${OMNIGENT_OIDC_COOKIE_SECRET:?Omnigent OIDC cookie secret required for recoverable backup}"
+          pg_dump_container "$(container_for omnigent-postgres)" omnigent omnigent "$OMNIGENT_DB_PASSWORD" "$BACKUP_DIR/db/omnigent-postgres.sql.gz"
+        fi
+        ;;
+      scheduling) ;;
     esac
     # All named volumes and runtime binds are captured only while their
     # particular writer group is down; retain the same archive names.
@@ -441,6 +443,15 @@ if python3 "$REPO_ROOT/scripts/recovery_bundle.py" records "$BACKUP_DIR" --kind 
   : "${MAILFLOW_DB_PASSWORD:?MailFlow DB password required for recoverable backup}"
   pg_dump_container "$(container_for mailflow-postgres)" mailflow mailflow "$MAILFLOW_DB_PASSWORD" \
     "$BACKUP_DIR/db/mailflow-postgres.sql.gz"
+fi
+
+# Omnigent session history lives in PostgreSQL and artifacts/config live in /data.
+# The server container is paused above; PostgreSQL stays up for a consistent logical dump.
+if python3 "$REPO_ROOT/scripts/recovery_bundle.py" records "$BACKUP_DIR" --kind groups | grep -q '"omnigent": "installed"'; then
+  : "${OMNIGENT_DB_PASSWORD:?Omnigent DB password required for recoverable backup}"
+  : "${OMNIGENT_OIDC_COOKIE_SECRET:?Omnigent OIDC cookie secret required for recoverable backup}"
+  pg_dump_container "$(container_for omnigent-postgres)" omnigent omnigent "$OMNIGENT_DB_PASSWORD" \
+    "$BACKUP_DIR/db/omnigent-postgres.sql.gz"
 fi
 mariadb_dump_all "$(container_for erpnext-db)" "$ERPNEXT_DB_ROOT_PASSWORD" "$BACKUP_DIR/db/erpnext-all-databases.sql.gz"
 # WordPress is deployed with a separate Compose file but shares the default docker project.

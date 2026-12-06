@@ -73,7 +73,7 @@ validate_managed_volume_archive() {
     return
   fi
   case "${1##*/}" in
-    authentik_data.tgz|authentik_certs.tgz|erpnext_redis_cache_data.tgz|erpnext_redis_queue_data.tgz|librechat-data.tgz|librechat-uploads.tgz|librechat-logs.tgz|librechat-kids-data.tgz|librechat-kids-uploads.tgz|librechat-kids-logs.tgz|librechat-mongodb-config.tgz|librechat-kids-mongodb-config.tgz)
+    authentik_data.tgz|authentik_certs.tgz|omnigent_data.tgz|erpnext_redis_cache_data.tgz|erpnext_redis_queue_data.tgz|librechat-data.tgz|librechat-uploads.tgz|librechat-logs.tgz|librechat-kids-data.tgz|librechat-kids-uploads.tgz|librechat-kids-logs.tgz|librechat-mongodb-config.tgz|librechat-kids-mongodb-config.tgz)
       validate_volume_archive "$1" allow-empty ;;
     *) validate_volume_archive "$1" ;;
   esac

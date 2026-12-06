@@ -74,8 +74,8 @@ for suffix in ('', '-kids'):
           (('/app/data', 'data'), ('/app/uploads', 'uploads'), ('/app/api/logs', 'logs'))],
     ])
 PG = [('signaturegate-postgres', 'SIG'), ('mushroomprocess-bridge-postgres', 'MP_BRIDGE'),
-      ('listmonk-postgres', 'LISTMONK'), ('nocodb-meta-postgres', 'NC'), ('documenso-postgres', 'DOCUMENSO'), ('omnigent-postgres', 'OMNIGENT')]
-LIVE_DATABASES = {s for s, _ in PG} | {'mailflow-postgres', 'authentik-postgres', 'erpnext-db', 'rootedpsyche-wordpress-db', 'dank-wordpress-db'}
+      ('listmonk-postgres', 'LISTMONK'), ('nocodb-meta-postgres', 'NC'), ('documenso-postgres', 'DOCUMENSO')]
+LIVE_DATABASES = {s for s, _ in PG} | {'mailflow-postgres', 'authentik-postgres', 'omnigent-postgres', 'erpnext-db', 'rootedpsyche-wordpress-db', 'dank-wordpress-db'}
 DISPOSABLE_MOUNTS = {('documenso', '/home/nodejs/.cache/ms-playwright')}
 HEX_ID = re.compile(r'sha256:[0-9a-f]{64}')
 REGISTRY_REF = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9._:/-]*@sha256:[0-9a-f]{64}')
@@ -558,6 +558,8 @@ def make_inventory(containers, volume_names, source_projects=None):
         payloads.append('db/mailflow-postgres.sql.gz')
     if groups['authentik'] == 'installed':
         payloads.append('db/authentik-postgres.sql.gz')
+    if groups['omnigent'] == 'installed':
+        payloads.append('db/omnigent-postgres.sql.gz')
     if groups['scheduling'] == 'installed':
         payloads += ['bind_mounts/rallly-selfhosted-env.tgz', 'meta/tymeslot.compose.yml']
     payloads += [r['archive'] for r in volumes + binds]
@@ -618,7 +620,7 @@ SNAPSHOT_GROUPS = ('operations', 'documents', 'communications', 'identity', 'cha
 def snapshot_group(project, service):
     if project in ('tymeslot', 'rallly'):
         return 'scheduling'
-    if service.startswith('librechat'):
+    if service.startswith('librechat') or service.startswith('omnigent'):
         return 'chat'
     if service.startswith('authentik'):
         return 'identity'
@@ -757,6 +759,8 @@ def validate_bundle(backup):
         needed.add('db/mailflow-postgres.sql.gz')
     if manifest['groups']['authentik'] == 'installed':
         needed.add('db/authentik-postgres.sql.gz')
+    if manifest['groups']['omnigent'] == 'installed':
+        needed.add('db/omnigent-postgres.sql.gz')
     if manifest['groups']['scheduling'] == 'installed':
         needed |= {'bind_mounts/rallly-selfhosted-env.tgz', 'meta/tymeslot.compose.yml'}
     for index, record in enumerate(manifest['binds']):
