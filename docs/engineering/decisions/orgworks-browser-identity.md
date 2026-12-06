@@ -32,7 +32,7 @@ The approved viewer experiment established published boot and native query
 execution. The checked-in browser-only mode prevents that experiment's
 bearer transport from authorizing against the gateway. Appsmith JSObject fetch
 omits cookies, and normal server-side REST actions do not see the browser
-cookie. An individually authenticated native action handoff remains open.
+cookie. A handoff to Appsmith's server-side REST datasource remains open.
 Keep access tokens, session cookies and provider secrets out of widget inputs,
 Appsmith storage, query bindings, action requests and execution records.
 Validate both successful and failed action traces when the native handoff
@@ -114,9 +114,9 @@ headers. Exclude callback query strings, cookies and authorization headers
 from logging and tracing. Do not publicly expose the upstream Appsmith or
 gateway listeners around the reviewed HTTPS entry points.
 
-## Native Appsmith correction
+## Reference evaluation before the native browser transport
 
-The provisioning UI in the current evaluation is the gateway panel.
+The provisioning UI in the original evaluation is the gateway panel.
 The checked-in Appsmith export provides the application and page shell.
 The evaluation binder replaces the canvas with one iframe. All provisioning
 forms, queries, history, checkpoints and lifecycle controls run in the

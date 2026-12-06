@@ -55,9 +55,8 @@ def bind_native(export, gateway_origin):
         binding(item, "text", expression)
         return item
 
-    def select(name, label_text, columns, rows, source, *, multiple=False):
-        kind = "MULTI_SELECT_WIDGET_V2" if multiple else "SELECT_WIDGET"
-        item = widget(name, kind, columns, rows, labelText=label_text, labelPosition="Top",
+    def select(name, label_text, columns, rows, source):
+        item = widget(name, "SELECT_WIDGET", columns, rows, labelText=label_text, labelPosition="Top",
                       optionLabel="label", optionValue="value", isFilterable=True,
                       placeholderText="Choose " + label_text.lower(),
                       dynamicPropertyPathList=[{"key": "sourceData"}])
@@ -89,7 +88,7 @@ def bind_native(export, gateway_origin):
               f"{message}?.status === 403 ? 'Organization access denied' : "
               f"{message}?.status >= 400 ? 'OrgWorks could not complete this operation' : "
               f"({{preview:'Dry run complete', submit:'Request submitted', approve:'Request approved', "
-              "acknowledge:'Checkpoint recorded', offboard:'Organization access revoked', "
+              "status:'Status refreshed', acknowledge:'Checkpoint recorded', offboard:'Organization access revoked', "
               f"credential:'Credential action recorded'}}[{message}?.operation] || 'OrgWorks connected')"),
         organization,
         button("LoadWorkspace", "Load organization", (32, 48), (8, 13), "workspace"),

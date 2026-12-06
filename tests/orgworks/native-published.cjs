@@ -94,19 +94,100 @@ function widget(page, name) {
 }
 
 async function button(page, name, label) {
-    await page.getByRole("button", {name, exact: true}).press("Enter");
+    const control = page.getByRole("button", {name, exact: true});
+    try {
+        await control.click();
+    } catch (error) {
+        const diagnostics = {
+            button: name,
+            count: await control.count(),
+            visible: await control.first().isVisible().catch(() => false),
+            enabled: await control.first().isEnabled({timeout: 1000}).catch(() => false),
+            session: await widget(page, "SessionStatus").innerText({timeout: 1000}).catch(() => "unavailable"),
+            workspace: await widget(page, "WorkspaceStatus").innerText({timeout: 1000}).catch(() => "unavailable"),
+        };
+        diagnostics.geometry = await control.first().evaluate(element => {
+            const rect = element.getBoundingClientRect();
+            const x = rect.left + rect.width / 2;
+            const y = rect.top + rect.height / 2;
+            const hit = document.elementFromPoint(x, y);
+            const style = getComputedStyle(element);
+
+            return {
+                rect: {
+                    x: rect.x,
+                    y: rect.y,
+                    width: rect.width,
+                    height: rect.height
+                },
+                viewport: {
+                    width: innerWidth,
+                    height: innerHeight
+                },
+                pointerEvents: style.pointerEvents,
+                targetReceivesEvents: !!hit && element.contains(hit),
+                hit: hit ? {
+                    tag: hit.tagName,
+                    id: hit.id,
+                    className: String(hit.className)
+                } : null
+            };
+        }).catch(() => null);
+
+        console.error("Native button diagnostics:", JSON.stringify(diagnostics));
+        console.error("Full Playwright click failure:", error.message);
+
+        if (process.env.ORGWORKS_DIAGNOSTIC_DIR) {
+            const screenshot = process.env.ORGWORKS_DIAGNOSTIC_DIR
+                + "/native-button-" + Date.now() + ".png";
+            await page.screenshot({
+                path: screenshot,
+                fullPage: true,
+                timeout: 5000
+            }).then(() => {
+                console.error("Private browser screenshot:", screenshot);
+            }).catch(captureError => {
+                console.error("Screenshot capture failed:", captureError.message);
+            });
+        }
+
+        throw error;
+    }
+    const expectedStatus = label === "Organization access denied" ? /Organization access denied/
+        : label === "OrgWorks session ended" ? /OrgWorks session ended/
+            : label ? new RegExp(label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) : undefined;
+    const statusWidget = label === "Organization workspace loaded"
+        ? "WorkspaceStatus"
+        : "SessionStatus";
+    if (expectedStatus) await waitWidgetText(page, statusWidget, expectedStatus);
     if (label) await page.getByText(label, {exact: true}).waitFor();
 }
 
 async function select(page, name, option) {
     const control = widget(page, name);
-    const dropdown = page.locator(".select-popover-wrapper:visible").last();
-    if (!await dropdown.isVisible()) {
-        await control.getByTestId("selectbutton.btn.main").click({timeout: 10000});
+    await control.getByTestId("selectbutton.btn.main").click({timeout: 10000});
+    const dropdowns = page.locator(".select-popover-wrapper:visible");
+    await dropdowns.first().waitFor({state: "visible", timeout: 10000});
+    const matches = dropdowns.getByText(option, {exact: true});
+    try {
+        await matches.first().waitFor({state: "visible", timeout: 12000});
+        const count = await matches.count();
+        if (count !== 1) throw new Error(`expected one visible option, found ${count}`);
+        await matches.click({timeout: 12000});
+    } catch (error) {
+        throw new Error(`Native selection failed for ${name} option ${JSON.stringify(option)}: ${error.message}`);
     }
-    await dropdown.getByText(option, {exact: true}).click({timeout: 12000}).catch(() => {
-        throw new Error("Native selection failed: " + name + " · " + option);
-    });
+}
+
+async function waitWidgetText(page, name, expected) {
+    const control = widget(page, name);
+    await control.waitFor({state: "visible", timeout: 10000});
+    for (let i = 0; i < 30; i += 1) {
+        const actual = await control.innerText();
+        if (expected.test(actual)) return;
+        await new Promise(resolve => setTimeout(resolve, 300));
+    }
+    throw new Error(`Native ${name} did not display ${expected}; current text: ${await control.innerText()}`);
 }
 
 async function waitStage(stage) {
@@ -119,16 +200,21 @@ async function waitStage(stage) {
 
 async function provision(page, org, email) {
     await select(page, "Organization", org === "dank" ? "Dank Mushrooms, LLC" : "Rooted Psyche");
-    await button(page, "Load organization", "Organization workspace loaded");
+    console.log(`Milestone ${org}: organization selected`);
+    await waitWidgetText(page, "WorkspaceStatus", /Organization workspace loaded/);
+    console.log(`Milestone ${org}: workspace loaded`);
     await widget(page, "IndividualName").locator("input").fill("Synthetic Browser Employee");
     await widget(page, "MailboxAddress").locator("input").fill(email);
     await widget(page, "ServiceActivation").locator("label:has(input[type=checkbox])").click();
     if (evaluation && org === "dank") await widget(page, "ServiceMailflow").locator("label:has(input[type=checkbox])").click();
     await button(page, "Dry run", "Dry run complete");
+    console.log(`Milestone ${org}: preview complete`);
     await button(page, "Submit request", "Request submitted");
+    console.log(`Milestone ${org}: request submitted and inventory state received`);
     await button(page, "Approve request", "Request approved");
+    console.log(`Milestone ${org}: request approved and refreshed state received`);
     await select(page, "RequestInventory", email);
-    await widget(page, "Status").getByText(/mailbox/).waitFor();
+    console.log(`Milestone ${org}: request selected from inventory`);
 }
 
 async function check() {
@@ -156,21 +242,21 @@ async function check() {
         console.log("Native dry run, submission, approval and inventory passed for both organizations");
         writeFileSync(fixture + "/approved", "");
         await waitStage("checkpoint");
-        await button(restricted, "Refresh status");
-        await widget(restricted, "Status").getByText(/collaboration · awaiting_admin/).waitFor();
+        await button(restricted, "Refresh status", "Status refreshed");
+        await waitWidgetText(restricted, "Status", /collaboration · awaiting_admin/);
         await button(restricted, "Record Essentials invitation", "Checkpoint recorded");
         writeFileSync(fixture + "/acknowledged", "");
         await waitStage("completed");
         for (const page of [restricted, global]) {
-            await button(page, "Refresh status");
-            await widget(page, "Status").getByText(/activation · awaiting_user/).waitFor();
-            await widget(page, "EntitlementInventory").getByText(/mailbox · active/).waitFor();
+            await button(page, "Refresh status", "Status refreshed");
+            await waitWidgetText(page, "Status", /activation · awaiting_user/);
+            await waitWidgetText(page, "EntitlementInventory", /mailbox · active/);
         }
         await select(restricted, "CredentialAction", "issue");
         await button(restricted, "Plan credential action", "Credential action recorded");
         await widget(global, "ConfirmOffboard").locator("label:has(input[type=checkbox])").click();
         await button(global, "Revoke organization access", "Organization access revoked");
-        await widget(global, "EntitlementInventory").getByText(/mailbox · revoked/).waitFor();
+        await waitWidgetText(global, "EntitlementInventory", /mailbox · revoked/);
 
         writeFileSync(fixture + "/remove-org-grant", "");
         await waitStage("org-grant-removed");
