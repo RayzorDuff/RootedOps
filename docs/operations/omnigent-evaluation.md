@@ -45,7 +45,8 @@ The actual registry digests must be verified before a longer-lived installation.
 Start with ai-dank only. Run from a strict SSH login as that account, after the disposable server is reachable:
 
 ```bash
-bash scripts/install_omnigent_eval_host.sh https://<evaluation-hostname>
+EVAL_SERVER_URL="https://omnigent-eval.example.net"  # replace with the private evaluation hostname
+bash scripts/install_omnigent_eval_host.sh "$EVAL_SERVER_URL"
 ```
 
 The script installs upstream Omnigent from the `v0.24.0` tag in a version-specific virtual environment, uses a separate `~/.local/share/omnigent-eval-v0.24.0` data directory, performs that account's interactive sign-in, and asks upstream to enable its per-user host service. Existing Omnigent profiles remain separate. It refuses root. Do not run it with sudo or pass provider tokens. Review the service definition and file permissions before relying on it. Confirm the host reconnects after a server restart and after a per-user service restart. Use the upstream host controls from the same account: `omni host stop`, `omni host enable`, then `omni host status`. Repeat on ai-edanks and ai-rooted only after the first account passes; do not share their homes or host credentials.
@@ -81,7 +82,9 @@ Test3 is required as a parent-controlled validation target, not as an AI runner.
 Back up the evaluation stack to an existing private parent directory:
 
 ```bash
-bash scripts/backup_omnigent_eval.sh /var/backups/<private-rootedops-omnigent>
+PRIVATE_BACKUP_PARENT="/var/backups/rootedops-omnigent"
+mkdir -m 700 -p "$PRIVATE_BACKUP_PARENT"
+bash scripts/backup_omnigent_eval.sh "$PRIVATE_BACKUP_PARENT"
 ```
 
 The script stops only the evaluation Omnigent server while it captures a PostgreSQL logical dump and the artifact volume; it records the private config and revision, verifies checksums, then restarts the evaluation server. The destination parent must already be private. The backup contains authentication/session records and secrets; protect it as sensitive data.
