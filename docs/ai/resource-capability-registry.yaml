@@ -14,9 +14,16 @@ resources:
     provider: Omnigent v0.24.0 self-hosted server
     model: Native registered agents and configured model endpoints
     capabilities: [persistent-sessions, browser-mobile-ui, multi-agent-handoff, native-runner-management]
-    qualification: documented
-    result: Candidate integration uses RootedOps Compose, Authentik OIDC, PostgreSQL, persistent artifacts and loopback-only proxying.
-    limits: No production deployment or native containment acceptance is claimed. Version image digest, complete backup/restore acceptance, mobile access, Dell Ollama and supervised ACP acceptance remain open.
+    qualification: source_reviewed
+    result: >
+      Production candidate integrates into standard RootedOps Compose (profile omnigent) with Authentik OIDC,
+      PostgreSQL 16.14-alpine3.22, persistent /data volume, loopback NGINX/WebSocket proxying, backup/restore
+      inventory hooks, and pinned native host installer. Official multi-platform OCI index digests verified via
+      GHCR (sha256:c5d7fad37e08c5b65d4fce1433e13a982e55354f8742dff2c2368a9acee5b076) and Docker Hub
+      (sha256:786dab398303b8ce7cb76b407bb21ef2e4dfbbbd4c6abcf3d29b3130467ffdbc).
+    limits: >
+      No production deployment or native containment acceptance is claimed. Live browser/mobile OIDC,
+      native host reconnect, OS containment, Dell Ollama inference, and end-to-end backup/restore acceptance remain open.
     evidence: https://github.com/RayzorDuff/RootedOps/pull/204
 
   - id: dell-windows-gpt-oss-20b
@@ -45,8 +52,12 @@ resources:
     model: gemini-4-hydrogen-high
     capabilities: [text, multi-turn, supervised-shell]
     qualification: native_accepted
-    result: ACP session, structured usage, permission exchange, cancellation and exact approved wc command accepted. Account upgraded to Google AI Pro.
-    limits: Filesystem containment, scoped editing and unattended execution remain unqualified. No Gemini API key is needed for native OAuth.
+    result: >
+      Antigravity CLI 1.5.25 ACP session, structured usage, permission exchange, cancellation, and exact
+      approved wc command accepted. Account upgraded to Google AI Pro (Gemini 4 Hydrogen High).
+    limits: >
+      Filesystem containment, scoped editing, and unattended execution remain unqualified until independent
+      OS-level Bubblewrap/AppArmor containment passes. Uses supported native OAuth; no Gemini API key required.
     evidence: https://github.com/RayzorDuff/RootedOps/pull/203#issuecomment-7450580150
 
   - id: ai-dank-antigravity-print
@@ -65,7 +76,7 @@ resources:
     model: gemini-4-neon-high
     capabilities: [native-text, supervised-acp-under-qualification]
     qualification: source_reviewed
-    result: Operator reports the same Google AI Pro account; Mac and ai-dank report different model variants.
+    result: Operator reports the same Google AI Pro account; Mac reports Gemini 4 Neon (High) while ai-dank reports Gemini 4 Hydrogen (High).
     limits: These are two execution environments using one subscription and allowance pool, not independent quotas. Refresh live allowance before a task.
     evidence: https://github.com/RayzorDuff/RootedOps/pull/203
 
