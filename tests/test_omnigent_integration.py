@@ -67,6 +67,9 @@ class OmnigentConfigTests(unittest.TestCase):
         env_values = host_recovery.template()
         self.assertEqual(env_values["OMNIGENT_SERVER_IMAGE"], VERIFIED_SERVER_IMAGE)
         self.assertEqual(env_values["OMNIGENT_POSTGRES_IMAGE"], VERIFIED_POSTGRES_IMAGE)
+        self.assertEqual(env_values["OMNIGENT_PUBLIC_HOST"], "omnigent.dankmushrooms.net")
+        self.assertEqual(env_values["OMNIGENT_OIDC_ISSUER"], "https://auth.danks.store/application/o/omnigent/")
+        self.assertEqual(env_values["OMNIGENT_OIDC_ALLOWED_DOMAINS"], "")
         for secret in (
             "OMNIGENT_DB_PASSWORD",
             "OMNIGENT_OIDC_CLIENT_ID",

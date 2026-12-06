@@ -24,9 +24,9 @@ Both multi-platform OCI image index digests (used in `.env`) and platform-specif
 Re-verify directly on the production Linode before pulling:
 
 ```bash
-docker buildx imagetools inspect --raw \
+sudo docker buildx imagetools inspect --raw \
   "ghcr.io/omnigent-ai/omnigent-server:v0.24.0" | sha256sum
-docker buildx imagetools inspect --raw \
+sudo docker buildx imagetools inspect --raw \
   "postgres:16.14-alpine3.22" | sha256sum
 ```
 
@@ -41,39 +41,50 @@ The fail-closed checker (`scripts/check_omnigent_config.py`) rejects floating or
 
 ## Configuration, Authentik OIDC, and NGINX
 
-1. Check host capacity before enabling the profile (`free -h`, `df -h /var/lib/docker`, `docker stats --no-stream`) and confirm a verified current production backup exists.
+1. On the primary Linode, use the existing `dankmushrooms` deployment account and `~/RootedOps` checkout. Check host capacity before enabling the profile (`free -h`, `df -h /var/lib/docker`, `sudo docker stats --no-stream`) and confirm a verified current production backup exists.
 2. Create an Authentik OIDC provider and application for Omnigent:
    - Exact redirect URI: `https://omnigent.dankmushrooms.net/auth/callback`
-   - Issuer URL: `https://auth.dankmushrooms.net/application/o/omnigent/` (confirm exact metadata from Authentik)
+   - Issuer URL: `https://auth.danks.store/application/o/omnigent/` (confirm exact metadata from Authentik)
    - Scopes: `openid email profile`
    - Token endpoint auth method: `client_secret_post`
-   - Restrict application access to authorized operator accounts.
+   - Use an explicitly bound Authentik operator group. The Authentik administrator used to configure the provider is distinct from an ordinary user account, even when their email strings match. Choose the intended application login by its actual Authentik user/subject and verify the emitted email; do not assume an unprovisioned operator mailbox exists. Set `OMNIGENT_OIDC_ALLOWED_DOMAINS` privately to the actual authorized email domains (for example `edanks.com` if the selected verified login belongs to that domain). The email domain restriction supplements, not replaces, the Authentik application policy.
 3. Update the private mode-0600 RootedOps `.env` with the Omnigent keys from `.env.example`. Generate `OMNIGENT_DB_PASSWORD` and `OMNIGENT_OIDC_COOKIE_SECRET` independently using `openssl rand -hex 32`. Never pass secrets on command lines, in shell history, or in container images.
-4. Point `omnigent.dankmushrooms.net` to the production host, install the reviewed vhost from [nginx/production/omnigent.conf](../../nginx/production/omnigent.conf) (or embed [nginx/omnigent.conf.example](../../nginx/omnigent.conf.example) in an existing TLS server block), and provision TLS with Certbot. WebSocket upgrade headers (`Upgrade`, `Connection "upgrade"`), disabled proxy buffering, and long read/send timeouts are required for live sessions and tool streams.
+4. In Cloudflare's `dankmushrooms.net` DNS zone, add the `omnigent` A record pointing to the confirmed primary Linode IPv4 (initially DNS-only for the existing Certbot procedure); do not add AAAA unless verified. Keep the existing Authentik hostname `auth.danks.store` until its separate migration. Verify DNS with `dig +short A omnigent.dankmushrooms.net` and `dig +short AAAA omnigent.dankmushrooms.net`. Then install the reviewed vhost from [nginx/production/omnigent.conf](../../nginx/production/omnigent.conf) (or embed [nginx/omnigent.conf.example](../../nginx/omnigent.conf.example) in an existing TLS server block), and provision TLS with Certbot. WebSocket upgrade headers (`Upgrade`, `Connection "upgrade"`), disabled proxy buffering, and long read/send timeouts are required for live sessions and tool streams.
 
 Validate configuration before starting containers:
 
 ```bash
-cd /opt/RootedOps
+cd "$HOME/RootedOps"
 umask 077
+install -d -m 700 "$HOME/.config/rootedops"
+cp -p .env "$HOME/.config/rootedops/env.pre-omnigent.$(date -u +%Y%m%dT%H%M%SZ)"
 chmod 600 .env
+# Preserve all existing settings; add only the reviewed Omnigent keys.
+# Use the actual existing Compose project and any private overrides in this array.
+DC=(sudo docker compose --env-file "$PWD/.env" -f "$PWD/docker/docker-compose.yml")
+# Confirm the project and configuration files from existing container labels before proceeding.
+sudo docker inspect appsmith --format '{{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.project.config_files"}}'
+sudo ss -ltnp | grep ':18080' || true
 python3 scripts/check_omnigent_config.py --env-file .env
-docker compose --env-file .env -f docker/docker-compose.yml --profile omnigent config --quiet
+"${DC[@]}" --profile omnigent config --quiet
 ```
 
 ## Staged deployment sequence
 
-Run only after operator review, current backups, private `.env` completion, and digest confirmation:
+Run only after the approved integration is merged into main, current backups, private `.env` completion, and digest confirmation. Confirm a clean tracked working tree and the exact approved main revision; do not deploy from an unmerged feature branch. Use the same reviewed `DC` array throughout:
 
 ```bash
-OPERATOR_APPROVED_COMMIT="0000000000000000000000000000000000000000"
-git fetch origin
-git checkout --detach "$OPERATOR_APPROVED_COMMIT"
+git fetch origin main
+git status --short
+git switch main
+git merge --ff-only origin/main
+# Confirm HEAD equals the operator-approved merged revision before starting.
+git rev-parse HEAD
 python3 scripts/check_omnigent_config.py --env-file .env
-docker compose --env-file .env -f docker/docker-compose.yml --profile omnigent config --quiet
-docker compose --env-file .env -f docker/docker-compose.yml --profile omnigent pull omnigent-postgres omnigent
-docker compose --env-file .env -f docker/docker-compose.yml --profile omnigent up -d omnigent-postgres omnigent
-docker compose --env-file .env -f docker/docker-compose.yml --profile omnigent ps omnigent-postgres omnigent
+"${DC[@]}" --profile omnigent config --quiet
+"${DC[@]}" --profile omnigent pull omnigent-postgres omnigent
+"${DC[@]}" --profile omnigent up -d omnigent-postgres omnigent
+"${DC[@]}" --profile omnigent ps omnigent-postgres omnigent
 curl --fail --silent --show-error http://127.0.0.1:18080/health
 sudo nginx -t
 ```
@@ -81,12 +92,13 @@ sudo nginx -t
 Because OIDC claims do not automatically grant Omnigent administrator status, promote the operator email via the persistent `/data/admins` roster before first browser sign-in (additive; removing a line later does not demote):
 
 ```bash
-OPERATOR_ADMIN_EMAIL="operator@dankmushrooms.net"
-docker compose --env-file .env -f docker/docker-compose.yml --profile omnigent exec -T omnigent \
-  sh -ec 'printf "%s\n" "$1" >> /data/admins' _ "$OPERATOR_ADMIN_EMAIL"
+read -r -p "Verified email of the intended Omnigent administrator: " OPERATOR_ADMIN_EMAIL
+test -n "$OPERATOR_ADMIN_EMAIL"
+"${DC[@]}" --profile omnigent exec -T omnigent \
+  sh -ec 'touch /data/admins; grep -Fxq -- "$1" /data/admins || printf "%s\n" "$1" >> /data/admins' _ "$OPERATOR_ADMIN_EMAIL"
 ```
 
-Verify authenticated login and WebSocket streaming from a desktop and mobile browser before registering native hosts.
+Install the production NGINX vhost and obtain the TLS certificate before accepting credentials. Verify the bootstrap roster behavior against the pinned upstream release and confirm actual administrator status after login; do not assume matching email strings establish the same Authentik subject. Verify authenticated login and WebSocket streaming from a desktop and mobile browser before registering native hosts.
 
 ## Native runner installation and acceptance
 
@@ -94,12 +106,17 @@ Install and register one account at a time, starting with `ai-dank` over an inte
 
 ```bash
 OMNIGENT_SERVER_URL="https://omnigent.dankmushrooms.net"
-bash /opt/RootedOps/scripts/install_omnigent_host.sh "$OMNIGENT_SERVER_URL"
+# First transfer only scripts/install_omnigent_host.sh from the approved revision
+# into this account via the operator-authorized SSH connection; verify its SHA-256.
+# Do not grant ai-dank read access to the production checkout or its .env.
+bash "$HOME/install_omnigent_host.sh" "$OMNIGENT_SERVER_URL"
 ```
 
 The installer creates a user-owned mode-0700 virtual environment at `~/.local/opt/omnigent-v0.24.0`, enforces mode-0700 on `~/.omnigent` (or `$OMNIGENT_DATA_DIR`), installs the pinned `v0.24.0` tag, and invokes upstream `omnigent login`, `omni host enable`, and `omni host status`. Manage the per-user service with upstream commands (`omni host status`, `omni host stop`, `omni host enable`, `omni host disable`).
 
 Before registering `ai-edanks` or `ai-rooted`:
+
+Confirm `uv` is installed, the systemd user service has the intended PATH (including `~/.local/bin/agy`), and it reconnects after logout and server restart. Enable user lingering only for the approved runner if necessary.
 
 1. Confirm `ai-dank` uses its native Google AI Pro OAuth session (shared allowance pool with the Mac; do not treat as separate quotas) and retains Bubblewrap/AppArmor protections.
 2. Verify the Antigravity ACP harness runs `agy acp --stdio --sandbox` with structured per-command approval rather than silently falling back to print mode or unrestricted flags.
@@ -125,15 +142,15 @@ Before upgrading Omnigent or PostgreSQL:
 2. Pin the new version tags and registry-verified `@sha256` digests, review upstream migration notes, and test restore on isolated TestN with execution disabled.
 3. Update the private `.env` and recreate only `omnigent-postgres` and `omnigent`, keeping the prior digests and backup until acceptance passes.
 
-Rollback never removes volumes (`omnigent_pgdata`, `omnigent_data`):
+For first-install rollback, stop both new services using the same `DC` array, disable only the new NGINX site and reload after `sudo nginx -t`; disable any newly registered runner services. Preserve both volumes and the stopped containers for recovery inventory. Do not remove existing services or use `down -v`. If this leaves an installed but stopped optional group, reconcile the nightly backup behavior before the next scheduled backup. For subsequent upgrades, use the prior reviewed digest only when schema compatibility is established. Rollback never removes volumes (`omnigent_pgdata`, `omnigent_data`):
 
 ```bash
-cd /opt/RootedOps
-docker compose --env-file .env -f docker/docker-compose.yml --profile omnigent stop omnigent
+cd "$HOME/RootedOps"
+"${DC[@]}" --profile omnigent stop omnigent
 # Restore the previously approved image digest in the private .env.
 python3 scripts/check_omnigent_config.py --env-file .env
-docker compose --env-file .env -f docker/docker-compose.yml --profile omnigent up -d --no-deps omnigent
-docker compose --env-file .env -f docker/docker-compose.yml --profile omnigent ps omnigent
+"${DC[@]}" --profile omnigent up -d --no-deps omnigent
+"${DC[@]}" --profile omnigent ps omnigent
 curl --fail --silent --show-error http://127.0.0.1:18080/health
 ```
 
