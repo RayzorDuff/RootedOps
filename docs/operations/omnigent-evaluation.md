@@ -48,7 +48,7 @@ Start with ai-dank only. Run from a strict SSH login as that account, after the 
 bash scripts/install_omnigent_eval_host.sh https://<evaluation-hostname>
 ```
 
-The script installs upstream Omnigent from the `v0.24.0` tag in a version-specific virtual environment, uses a separate `~/.local/share/omnigent-eval-v0.24.0` data directory, performs that account's interactive sign-in, and asks upstream to enable its per-user host service. Existing Omnigent profiles remain separate. It refuses root. Do not run it with sudo or pass provider tokens. Review the service definition and file permissions before relying on it. Confirm the host reconnects after a server restart and after a per-user service restart. Repeat on ai-edanks and ai-rooted only after the first account passes; do not share their homes or host credentials.
+The script installs upstream Omnigent from the `v0.24.0` tag in a version-specific virtual environment, uses a separate `~/.local/share/omnigent-eval-v0.24.0` data directory, performs that account's interactive sign-in, and asks upstream to enable its per-user host service. Existing Omnigent profiles remain separate. It refuses root. Do not run it with sudo or pass provider tokens. Review the service definition and file permissions before relying on it. Confirm the host reconnects after a server restart and after a per-user service restart. Use the upstream host controls from the same account: `omni host stop`, `omni host enable`, then `omni host status`. Repeat on ai-edanks and ai-rooted only after the first account passes; do not share their homes or host credentials.
 
 ### Antigravity ACP
 
@@ -81,7 +81,7 @@ Test3 is required as a parent-controlled validation target, not as an AI runner.
 Back up the evaluation stack to an existing private parent directory:
 
 ```bash
-bash scripts/backup_omnigent_eval.sh /private/backup/rootedops
+bash scripts/backup_omnigent_eval.sh /var/backups/<private-rootedops-omnigent>
 ```
 
 The script stops only the evaluation Omnigent server while it captures a PostgreSQL logical dump and the artifact volume; it records the private config and revision, verifies checksums, then restarts the evaluation server. The destination parent must already be private. The backup contains authentication/session records and secrets; protect it as sensitive data.
@@ -89,7 +89,7 @@ The script stops only the evaluation Omnigent server while it captures a Postgre
 Prepare a restore into a new private directory:
 
 ```bash
-bash scripts/restore_omnigent_eval.sh /private/backup/rootedops/omnigent-eval-<UTC> /private/restore/omnigent-eval
+bash scripts/restore_omnigent_eval.sh /private/backup/rootedops/omnigent-eval-<UTC> /var/lib/<private-parent>/omnigent-eval-restore
 ```
 
 The script verifies the manifest, rotates the database and cookie secrets, switches the copied config to isolated local accounts, assigns port 18081, restores the database/artifacts into volumes for a distinct Compose project, then stops PostgreSQL. It does **not** start the Omnigent server or any runner. Inspect recovered sessions and host registrations before manually starting the restored server, and keep it loopback/private. Never point original native hosts at the restore URL. Validate conversation/history search, artifacts, interrupted sessions, and backup checksums before considering recovery accepted.
