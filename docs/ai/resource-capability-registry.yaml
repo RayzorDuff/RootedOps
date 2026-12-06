@@ -1,0 +1,105 @@
+schema_version: 1
+updated: 2026-12-06
+purpose: >
+  Platform-independent record of model/provider capabilities and operational
+  evidence. This is not an allocation policy and contains no credentials.
+confidence_levels:
+  documented: Upstream or operator documentation only.
+  source_reviewed: Code/configuration inspected, but not natively accepted.
+  native_accepted: Operator acceptance evidence for the named runtime and scope.
+resources:
+  - id: dell-windows-gpt-oss-20b
+    host: Windows Dell
+    provider: local
+    model: GPT-OSS 20B
+    capabilities: [text, shell, workspace-edit, independent-validation]
+    qualification: native_accepted
+    result: Passed native Mac AI text, shell, edit, and independent validation acceptance.
+    limits: Does not establish a need for a permanent Omnigent runner on the Dell.
+    evidence: https://github.com/RayzorDuff/RootedOps/issues/191
+
+  - id: ai-dank-codex
+    host: ai-dank
+    provider: Codex subscription
+    model: operator-selected Codex model
+    capabilities: [read-only-development, supervised-workspace-write]
+    qualification: native_accepted
+    result: Two substantive read-only OrgWorks assignments passed; partial workspace-write work was recovered.
+    limits: No general unattended containment qualification implied.
+    evidence: https://github.com/RayzorDuff/RootedOps/pull/201
+
+  - id: ai-dank-antigravity-acp
+    host: ai-dank
+    provider: Antigravity Starter Quota
+    model: gemini-4-hydrogen-high
+    capabilities: [text, multi-turn, supervised-shell]
+    qualification: native_accepted
+    result: ACP session, usage, structured permission exchange, cancellation, and explicitly approved wc command accepted.
+    limits: Filesystem containment and unattended execution remain unqualified.
+    evidence: https://github.com/RayzorDuff/RootedOps/pull/203
+
+  - id: ai-dank-antigravity-print
+    host: ai-dank
+    provider: Antigravity Starter Quota
+    model: gemini-4-hydrogen-high
+    capabilities: [text]
+    qualification: native_accepted
+    result: Inference returned, but native command was denied and the dispatcher correctly failed the assignment.
+    limits: No shell/edit capability qualified.
+    evidence: https://github.com/RayzorDuff/RootedOps/pull/203
+
+  - id: dell-ollama
+    host: Windows Dell
+    provider: local Ollama
+    model: operator-selected local models
+    capabilities: [inference]
+    qualification: source_reviewed
+    result: Inference gateway work is assigned separately; no execution-runner requirement established.
+    limits: Current gateway enforcement and model-by-model acceptance must be checked before use.
+    evidence: https://github.com/RayzorDuff/RootedOps/issues/192
+
+  - id: groq-gpt-oss-120b
+    host: hosted
+    provider: Groq free tier
+    model: GPT-OSS 120B
+    capabilities: [catalog-discovery]
+    qualification: source_reviewed
+    result: Authenticated catalog succeeded; direct text assignment failed after three request admissions.
+    limits: Do not infer assignment readiness from catalog authentication.
+    evidence: https://github.com/RayzorDuff/RootedOps/issues/188
+
+  - id: runcrate-deepseek-v4-flash
+    host: hosted
+    provider: Runcrate free tier
+    model: DeepSeek V4.1 Flash
+    capabilities: []
+    qualification: documented
+    result: Operator confirmed configuration; no successful assignment evidence is recorded here.
+    limits: Refresh allowance and runtime qualification at dispatch.
+    evidence: https://github.com/RayzorDuff/RootedOps/issues/188
+
+  - id: opencode-hosted-flint
+    host: hosted
+    provider: OpenCode free model
+    model: Flint
+    capabilities: []
+    qualification: source_reviewed
+    result: Previous text-only assignment failed.
+    limits: No successful execution evidence supplied.
+    evidence: https://github.com/RayzorDuff/RootedOps/issues/188
+
+  - id: mac-ripgrep-runtime
+    host: Mac
+    provider: local tool runtime
+    model: n/a
+    capabilities: [glob, grep, file-read]
+    qualification: source_reviewed
+    result: Native acceptance found staged ripgrep unable to load Homebrew PCRE2 under sandbox enforcement; PR 202 remains the remediation candidate.
+    limits: Do not claim native qualification until a candidate passes actual Mac acceptance.
+    evidence: https://github.com/RayzorDuff/RootedOps/pull/202
+
+observations:
+  - Timestamp each changing allowance, quota, catalog, and availability observation separately.
+  - Keep execution receipts and private diagnostics outside this public registry.
+  - Never store tokens, cookies, passwords, or credential files here.
+  - Record exact model/version, host, task capability, result, and evidence URL.
