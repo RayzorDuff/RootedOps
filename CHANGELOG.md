@@ -6,6 +6,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 - Route local Ollama inference through a parent-held loopback gateway that verifies the exact local model and cloud-disabled state before dispatch.
 
+- Add deterministic development-objective plans, concurrent mock-worker scheduling, private Git/source checkpoint recovery, scoped workspaces, progress receipts, reviewable patch recovery and explicitly authorized development-checkout integration.
+
 - Add a read-only GitHub PR and CI monitor that gates on an explicit required-check policy and exact head revision.
 
 - Harden Mac AI installation, scoped hosted execution, zero-price gateway budgets, private reports and continuation; add native security probes and Linux/macOS regression CI. Block subscription dispatch until identity/credential boundaries are qualified.

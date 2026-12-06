@@ -27,6 +27,8 @@ Choose the task you want to complete. Current instructions live here; historical
 
 [Architecture](ARCHITECTURE.md) explains ownership and system relationships. [SPEC](SPEC.md) indexes maintained contracts. [Development](DEVELOPMENT.md) covers the working/release/documentation conventions; [Contributing](../CONTRIBUTING.md) defines review expectations and [AGENTS.md](../AGENTS.md) gives agents concise instructions.
 
+For Mac AI assignment plans, resource eligibility, deterministic scheduling previews and scoped workspaces, see [Mac AI development objectives](operations/mac-ai-objectives.md).
+
 [Decisions](engineering/decisions/README.md), [acceptance records](engineering/acceptance/README.md) and the [engineering archive](engineering/archive/README.md) preserve rationale and scoped evidence. They do not replace current task guides.
 
 For version changes, read the root [Changelog](../CHANGELOG.md), [published releases](https://github.com/RayzorDuff/RootedOps/releases) and [release-directory index](../releases/README.md). Source schemas, examples, manifests and fixtures remain adjacent to their code consumers.
