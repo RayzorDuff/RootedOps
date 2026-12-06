@@ -891,7 +891,6 @@ volumes:
 networks:
   omnigent:
     driver: bridge
-    internal: true
   mailflow:
     driver: bridge
   identity:
