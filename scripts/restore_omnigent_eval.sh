@@ -39,6 +39,8 @@ if stat.S_IMODE(source.stat().st_mode) != 0o600:
 overrides = {
     "POSTGRES_PASSWORD": secrets.token_hex(32),
     "OMNIGENT_OIDC_COOKIE_SECRET": secrets.token_hex(32),
+    "OMNIGENT_ACCOUNTS_COOKIE_SECRET": secrets.token_hex(32),
+    "OMNIGENT_ACCOUNTS_BASE_URL": "http://127.0.0.1:18081",
     "OMNIGENT_AUTH_PROVIDER": "accounts",
     "OMNIGENT_AUTH_ENABLED": "1",
     "OMNIGENT_OIDC_ISSUER": "",
