@@ -1,0 +1,68 @@
+# Disposable Omnigent evaluation stack.
+# Pinned to Omnigent v0.24.0 and PostgreSQL 16.14 / Alpine 3.22.
+# Keep this separate from the production RootedOps Compose project.
+name: rootedops-omnigent-eval
+
+services:
+  postgres:
+    image: postgres:16.14-alpine3.22
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: omnigent
+      POSTGRES_USER: omnigent
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run bootstrap.sh and configure .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U omnigent -d omnigent"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    security_opt:
+      - no-new-privileges:true
+
+  omnigent:
+    image: ghcr.io/omnigent-ai/omnigent-server:v0.24.0
+    restart: unless-stopped
+    init: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://omnigent:${POSTGRES_PASSWORD}@postgres:5432/omnigent
+      ARTIFACT_DIR: /data/artifacts
+      OMNIGENT_ADMIN_CREDENTIALS_PATH: /data/admin-credentials
+      HOST: 0.0.0.0
+      PORT: "8000"
+      OMNIGENT_AUTH_ENABLED: "1"
+      OMNIGENT_AUTH_PROVIDER: oidc
+      OMNIGENT_OIDC_ISSUER: ${OMNIGENT_OIDC_ISSUER:?configure Authentik OIDC issuer in .env}
+      OMNIGENT_OIDC_CLIENT_ID: ${OMNIGENT_OIDC_CLIENT_ID:?configure Authentik OIDC client in .env}
+      OMNIGENT_OIDC_CLIENT_SECRET: ${OMNIGENT_OIDC_CLIENT_SECRET:?configure Authentik OIDC client secret in .env}
+      OMNIGENT_OIDC_TOKEN_ENDPOINT_AUTH_METHOD: client_secret_post
+      OMNIGENT_OIDC_COOKIE_SECRET: ${OMNIGENT_OIDC_COOKIE_SECRET:?run bootstrap.sh}
+      OMNIGENT_OIDC_SCOPES: "openid email profile"
+      OMNIGENT_OIDC_ALLOWED_DOMAINS: ${OMNIGENT_OIDC_ALLOWED_DOMAINS:?set an explicit allowed email domain in .env}
+      OMNIGENT_DOMAIN: ${OMNIGENT_DOMAIN:?set the evaluation hostname in .env}
+      OMNIGENT_OIDC_SESSION_TTL_HOURS: "8"
+    ports:
+      - "127.0.0.1:${OMNIGENT_EVAL_PORT:-18080}:8000"
+    volumes:
+      - artifact-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+volumes:
+  postgres-data:
+  artifact-data:
