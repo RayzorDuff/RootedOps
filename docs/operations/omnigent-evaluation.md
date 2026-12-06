@@ -99,7 +99,7 @@ Do not use `docker compose down -v` on either project except after explicit data
 ## Regression checks
 
 ```bash
-python3 -m unittest tests.test_mac_ai_omnigent_deployment -v
+python3 -m unittest discover -s tests -p 'test_mac_ai_omnigent_deployment.py' -v
 python3 scripts/check_omnigent_eval_config.py --help
 bash -n deploy/omnigent-eval/bootstrap.sh scripts/backup_omnigent_eval.sh scripts/restore_omnigent_eval.sh scripts/install_omnigent_eval_host.sh
 ```
