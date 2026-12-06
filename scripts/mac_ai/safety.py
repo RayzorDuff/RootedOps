@@ -214,6 +214,7 @@ def ripgrep_probe_commands(work: Path, rg_binary: str):
 
 def qualify_sandbox(run: Path, work: Path, *, write: bool, gateway_port=0, server_port=0, rg_binary=None):
     """Real native negative probes using synthetic data, without reading credentials."""
+    import shlex
     from http.server import HTTPServer, BaseHTTPRequestHandler
     import threading
     class Probe(BaseHTTPRequestHandler):

@@ -107,7 +107,8 @@ class RipgrepSandboxTests(unittest.TestCase):
             work.mkdir(mode=0o700)
             rg.write_text("fixture")
             rg.chmod(0o700)
-            with patch("mac_ai.safety.os.access", return_value=True):
+            with patch("mac_ai.safety.os.access", return_value=True), \
+                 patch("mac_ai.safety.python_executables", return_value=(Path("/usr/bin/python3"), Path("/usr/bin/python3"))):
                 command = sandbox_command("/usr/bin/opencode", run, work, tools=True, rg_binary=str(rg))
             profile = command[command.index("-p") + 1]
             self.assertIn('(allow process-exec (literal (param "RG_BINARY")))', profile)
