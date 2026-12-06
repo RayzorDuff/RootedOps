@@ -155,3 +155,6 @@ After a crash, inspect actual container and timer states against the pre-run rec
 ## Verify your protection plan
 
 Confirm successful capture, remote verification and service recovery on your installation. Plan independent isolated restoration at an appropriate interval; data, authenticated application and external-provider checks have different scopes. Existing project acceptance is retained in [engineering acceptance records](../engineering/acceptance/README.md), including its limitations. Do not treat another installation's acceptance as a substitute for your own operational monitoring.
+## Optional Omnigent service
+
+When Omnigent is installed, the recovery inventory includes its PostgreSQL database and `/data` artifact volume as the `omnigent` optional group. The nightly capture archives its database and artifacts with the standard bundle and retains required OIDC/database secrets in the protected backup metadata. Keep those backups access restricted. Fresh TestN configuration generates new secrets, blanks the OIDC client identity, assigns the test hostname, and leaves `COMPOSE_PROFILES` empty. Do not enable the Omnigent profile or attach production native hosts as part of data restore. See [Omnigent operations](omnigent.md) for service-specific upgrade, acceptance and rollback steps.
