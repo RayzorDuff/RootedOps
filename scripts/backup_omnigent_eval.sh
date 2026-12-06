@@ -30,7 +30,13 @@ started=1
 cp "$STACK/.env" "$target/.env"
 cp "$STACK/compose.yaml" "$target/compose.yaml"
 git -C "$ROOT" rev-parse HEAD > "$target/rootedops-revision.txt" 2>/dev/null || printf '%s\n' unknown > "$target/rootedops-revision.txt"
-printf '%s\n' 'Omnigent v0.24.0' 'PostgreSQL 16.14 Alpine 3.22' > "$target/image-versions.txt"
+{
+  printf '%s\n' 'Configured Omnigent: ghcr.io/omnigent-ai/omnigent-server:v0.24.0' 'Configured PostgreSQL: postgres:16.14-alpine3.22'
+  for service in postgres omnigent; do
+    container="$("${COMPOSE[@]}" ps -q "$service")"
+    docker inspect --format '{{.Config.Image}} {{.Image}}' "$container"
+  done
+} > "$target/image-versions.txt"
 (
   cd "$target"
   sha256sum .env compose.yaml database.dump artifacts.tar.gz rootedops-revision.txt image-versions.txt > SHA256SUMS
