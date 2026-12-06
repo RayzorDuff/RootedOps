@@ -796,12 +796,12 @@ services:
   # --- Omnigent shared agent workspace (explicitly opt-in after OIDC setup) ---
   omnigent-postgres:
     profiles: ["omnigent"]
-    image: ${OMNIGENT_POSTGRES_IMAGE:?set the reviewed immutable Postgres image reference}
+    image: ${OMNIGENT_POSTGRES_IMAGE:-invalid.invalid/postgres:review-required}
     container_name: omnigent-postgres
     environment:
       POSTGRES_DB: omnigent
       POSTGRES_USER: omnigent
-      POSTGRES_PASSWORD: ${OMNIGENT_DB_PASSWORD:?configure private Omnigent database password}
+      POSTGRES_PASSWORD: ${OMNIGENT_DB_PASSWORD:-}
     volumes:
       - omnigent_pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -814,7 +814,7 @@ services:
 
   omnigent:
     profiles: ["omnigent"]
-    image: ${OMNIGENT_SERVER_IMAGE:?set the reviewed immutable Omnigent image reference}
+    image: ${OMNIGENT_SERVER_IMAGE:-invalid.invalid/omnigent-server:review-required}
     container_name: omnigent
     init: true
     depends_on:
@@ -828,14 +828,14 @@ services:
       PORT: "8000"
       OMNIGENT_AUTH_ENABLED: "1"
       OMNIGENT_AUTH_PROVIDER: oidc
-      OMNIGENT_OIDC_ISSUER: ${OMNIGENT_OIDC_ISSUER:?configure the Authentik issuer}
-      OMNIGENT_OIDC_CLIENT_ID: ${OMNIGENT_OIDC_CLIENT_ID:?configure the Authentik client ID}
-      OMNIGENT_OIDC_CLIENT_SECRET: ${OMNIGENT_OIDC_CLIENT_SECRET:?configure the Authentik client secret}
+      OMNIGENT_OIDC_ISSUER: ${OMNIGENT_OIDC_ISSUER:-}
+      OMNIGENT_OIDC_CLIENT_ID: ${OMNIGENT_OIDC_CLIENT_ID:-}
+      OMNIGENT_OIDC_CLIENT_SECRET: ${OMNIGENT_OIDC_CLIENT_SECRET:-}
       OMNIGENT_OIDC_TOKEN_ENDPOINT_AUTH_METHOD: client_secret_post
-      OMNIGENT_OIDC_COOKIE_SECRET: ${OMNIGENT_OIDC_COOKIE_SECRET:?configure an independent cookie secret}
+      OMNIGENT_OIDC_COOKIE_SECRET: ${OMNIGENT_OIDC_COOKIE_SECRET:-}
       OMNIGENT_OIDC_SCOPES: "openid email profile"
-      OMNIGENT_OIDC_ALLOWED_DOMAINS: ${OMNIGENT_OIDC_ALLOWED_DOMAINS:?restrict allowed login domains}
-      OMNIGENT_DOMAIN: ${OMNIGENT_DOMAIN:?configure the public hostname}
+      OMNIGENT_OIDC_ALLOWED_DOMAINS: ${OMNIGENT_OIDC_ALLOWED_DOMAINS:-}
+      OMNIGENT_DOMAIN: ${OMNIGENT_DOMAIN:-}
       OMNIGENT_OIDC_SESSION_TTL_HOURS: "8"
     ports:
       - "127.0.0.1:${OMNIGENT_HTTP_PORT:-18080}:8000"
