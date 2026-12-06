@@ -6,6 +6,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 - Route local Ollama inference through a parent-held loopback gateway that verifies the exact local model and cloud-disabled state before dispatch.
 
+- Qualify ripgrep's exact Mach-O runtime dependencies before granting literal sandbox read access; add native nested glob, search, and read probes plus explicit tool-runtime doctor readiness.
+
 - Add a read-only GitHub PR and CI monitor that gates on an explicit required-check policy and exact head revision.
 
 - Harden Mac AI installation, scoped hosted execution, zero-price gateway budgets, private reports and continuation; add native security probes and Linux/macOS regression CI. Block subscription dispatch until identity/credential boundaries are qualified.

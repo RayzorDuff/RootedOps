@@ -395,7 +395,7 @@ class ConsolidatedOllamaTests(unittest.TestCase):
                  patch.object(ollama_local, "sandbox_command", side_effect=lambda b, r, w, **kw: [b]), \
                  patch.object(ollama_local, "stage_ripgrep", side_effect=lambda run: {
                      "path": str(Path(run) / "runtime/tool-bin/rg"), "version": "ripgrep 15.0.0",
-                     "sha256": "c" * 64}), \
+                     "sha256": "c" * 64, "dependencies": []}), \
                  patch.object(ollama_local, "qualify_sandbox", return_value=["allowed-shell"]), \
                  patch.object(ollama_local, "LocalInferenceGateway", side_effect=fake_gateway), \
                  patch.object(ollama_local, "private_server", side_effect=fake_server), \

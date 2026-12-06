@@ -31,6 +31,7 @@ from mac_ai.eligibility import (
 )
 from mac_ai.lifecycle import TaskLifecycleState, transition_state
 from mac_ai.providers import PlannedProviderAdapter, ProviderCapability
+from mac_ai.providers import DoctorRequest
 from mac_ai.schema import (
     AuthProfile,
     ContractError,
@@ -239,6 +240,11 @@ class CliIntegrationTests(unittest.TestCase):
         self.addCleanup(os.umask, os.umask(0o022))
         self.enterContext(patch.dict(os.environ, {"HOME": str(Path(temp).resolve()), "OPENAI_API_KEY": "secret-val"}))
         self.enterContext(patch.object(ollama_handoff.shutil, "which", return_value="/fixture/opencode"))
+        self.enterContext(patch.object(ollama_local, "stage_ripgrep", return_value={
+            "path": "/fixture/rg", "version": "ripgrep 16.0.0", "sha256": "b" * 64,
+            "dependencies": []}))
+        self.enterContext(patch.object(ollama_local, "qualify_ripgrep_sandbox", return_value=[
+            "ripgrep-glob-files", "ripgrep-grep-nested", "ripgrep-read-nested"]))
         self.enterContext(
             patch.object(
                 ollama_handoff,
@@ -341,6 +347,18 @@ class CliIntegrationTests(unittest.TestCase):
         report = json.loads(out)
         self.assertEqual(report["status"], "unimplemented")
         self.assertTrue(report["eligibility"]["eligible"])
+
+    def test_doctor_reports_missing_ripgrep_runtime_dependency_as_unhealthy(self):
+        adapter = ollama_local.OllamaOpenCodeAdapter(build_default_registry().get("ollama").capability)
+        missing_library = "/opt/homebrew/Cellar/pcre2/10.49/lib/libpcre2-8.0.dylib"
+        with patch.object(ollama_handoff.shutil, "which", return_value="/fixture/opencode"), \
+             patch.object(ollama_local, "verify_inference_model", return_value="a" * 64), \
+             patch.object(ollama_local, "stage_ripgrep",
+                          side_effect=ContractError(f"Ripgrep runtime dependency is missing: {missing_library}")):
+            report = adapter.doctor(DoctorRequest("ollama", model=MODEL, context_budget=16384))
+        self.assertFalse(report.healthy)
+        self.assertIn(missing_library, report.summary)
+        self.assertNotIn("native-ripgrep-glob-grep-read-sandbox-verified", report.checks)
 
     def test_run_ollama_writes_private_common_receipt(self):
         code, out, err = self.invoke(

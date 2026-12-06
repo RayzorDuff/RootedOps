@@ -25,6 +25,7 @@ from .safety import (
     export_source,
     file_inventory,
     python_executables,
+    qualify_ripgrep_sandbox,
     qualify_sandbox,
     safe_directory,
     sandbox_command,
@@ -222,6 +223,8 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
                 state = run / "state"
                 work.mkdir(mode=0o700)
                 state.mkdir(mode=0o700)
+                staged_ripgrep = stage_ripgrep(run)
+                checks.append("ripgrep-version-and-dependency-closure-verified")
                 with LocalInferenceGateway(model, model_digest, context_tokens=request.context_budget or 16384,
                                            max_output_tokens=min(4096, max(256, (request.context_budget or 16384) // 4)),
                                            timeout_seconds=15, **inference_gateway_options(model)) as gateway:
@@ -233,6 +236,9 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
                         raise ollama_handoff.HandoffError(
                             "OpenCode 2.4.4 must be runnable inside the macOS sandbox"
                         )
+                    qualify_ripgrep_sandbox(run, work, staged_ripgrep["path"],
+                                            staged_ripgrep["dependencies"])
+                    checks.append("native-ripgrep-glob-grep-read-sandbox-verified")
             checks.append("opencode-sandbox-version-verified")
 
             with tempfile.NamedTemporaryFile(dir=ollama_handoff.private_log_dir()):
@@ -265,7 +271,8 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
             provider_id=self._capability.provider_id,
             healthy=True,
             status="ready",
-            summary=f"OpenCode 2.4.4, local Ollama model {model}, and private engine passed",
+            summary=(f"OpenCode 2.4.4, local Ollama model {model}, verified ripgrep dependency closure, "
+                     "native nested glob/grep/read sandbox probes, and private engine passed"),
             checks=tuple(checks),
             capability=self._capability.to_dict(),
             allowance=AllowanceState("unlimited-local", "local-ollama-policy").to_dict(),
@@ -332,11 +339,23 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
             state = run / "state"
             work.mkdir(mode=0o700)
             state.mkdir(mode=0o700)
-            staged_ripgrep = stage_ripgrep(run) if authorization.allow_tools else None
+            try:
+                staged_ripgrep = stage_ripgrep(run) if authorization.allow_tools else None
+            except ContractError as exc:
+                evidence["preflight_failure"] = {"stage": "ripgrep-runtime", "reason": str(exc),
+                                                  "retained_workspace": str(work),
+                                                  "execution_artifact_directory": str(run)}
+                raise RuntimeFailure("tool-runtime-preflight", str(exc)) from exc
+            evidence["retained_workspace"] = str(work)
+            evidence["execution_artifact_directory"] = str(run)
             if staged_ripgrep:
                 evidence["sandbox_runtime"] = {"ripgrep_version": staged_ripgrep["version"],
                                                "ripgrep_sha256": staged_ripgrep["sha256"],
-                                               "ripgrep_staged_path": staged_ripgrep["path"]}
+                                               "ripgrep_staged_path": staged_ripgrep["path"],
+                                               "dependencies": [{"path": item["path"],
+                                                                 "load_paths": item["load_paths"],
+                                                                 "sha256": item["sha256"]}
+                                                                for item in staged_ripgrep["dependencies"]]}
 
             if task.scopes:
                 export_source(Path(task.repository), work, task.scopes)
@@ -362,7 +381,8 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
                 evidence.update(gateway_inference_only=True, gateway_model_digest=model_digest)
                 evidence.update(endpoint=gateway.base_url, gateway_port=gateway.port)
                 probes = qualify_sandbox(run, work, write=write_mode, gateway_port=gateway.port,
-                                         rg_binary=staged_ripgrep["path"] if staged_ripgrep else None)
+                                         rg_binary=staged_ripgrep["path"] if staged_ripgrep else None,
+                                         rg_dependencies=staged_ripgrep["dependencies"] if staged_ripgrep else ())
                 evidence.update(
                     {
                         "retained_workspace": str(work),
@@ -391,6 +411,8 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
                     write=write_mode,
                     port=gateway.port,
                     tools=authorization.allow_tools,
+                    rg_binary=staged_ripgrep["path"] if staged_ripgrep else None,
+                    rg_dependencies=staged_ripgrep["dependencies"] if staged_ripgrep else (),
                 )
                 probe = ollama_handoff.execute([*base, "--version"], cwd=state, env=env, prompt=b"", timeout=15)
                 evidence["version_exit_code"] = probe.returncode
@@ -411,6 +433,7 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
                     deadline=deadline,
                     sensitive=(task.prompt, gateway.token),
                     rg_binary=staged_ripgrep["path"] if staged_ripgrep else None,
+                    rg_dependencies=staged_ripgrep["dependencies"] if staged_ripgrep else (),
                 ) as (srv_base, client_env, url, server_port):
                     evidence.update(server_ready=True, private_server_port=server_port)
                     evidence["full_runtime_sandbox_checks"] = qualify_sandbox(
@@ -420,6 +443,7 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
                         gateway_port=gateway.port,
                         server_port=server_port,
                         rg_binary=staged_ripgrep["path"] if staged_ripgrep else None,
+                        rg_dependencies=staged_ripgrep["dependencies"] if staged_ripgrep else (),
                     )
                     result = ollama_handoff.execute(
                         [*srv_base, "run", "--server", url, "--model", f"{identity}/{task.model.name}", "--agent", "build", "--format", "json"],

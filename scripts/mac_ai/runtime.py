@@ -13,6 +13,7 @@ import signal
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 
@@ -67,12 +68,76 @@ def structured_error_category(stdout=b"", stderr=b""):
     return None
 
 
-def stage_ripgrep(run, *, runner=subprocess.run, which=shutil.which):
+def macho_runtime_dependencies(binary, *, runner=subprocess.run, trusted_roots=(Path("/opt/homebrew/Cellar"),), max_dependencies=32):
+    """Return a verified exact-path dependency closure for the staged Mach-O.
+
+    System libraries are already readable through the base profile. Non-system
+    dependencies are allowed only from the canonical Homebrew Cellar tree and
+    are returned as exact load and resolved paths with content digests. Unknown,
+    missing, mutable, or unresolved dependencies fail closed.
+    """
+    if sys.platform != "darwin":
+        return []
+    roots = tuple(Path(root).resolve() for root in trusted_roots)
+    pending = [Path(binary).resolve(strict=True)]
+    visited: set[Path] = set()
+    records: dict[Path, dict] = {}
+    while pending:
+        image = pending.pop()
+        if image in visited:
+            continue
+        visited.add(image)
+        try:
+            result = runner(["/usr/bin/otool", "-L", str(image)], stdin=subprocess.DEVNULL,
+                            capture_output=True, timeout=5, check=False)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ContractError("Ripgrep runtime dependency inspection failed") from exc
+        output = (result.stdout or b"").decode("utf-8", errors="replace")
+        if result.returncode:
+            raise ContractError("Ripgrep runtime dependency inspection failed")
+        for line in output.splitlines()[1:]:
+            match = re.match(r"^\s+(.+?) \(compatibility version [^)]+\)$", line)
+            if not match:
+                if line.strip():
+                    raise ContractError("Ripgrep has an unrecognized Mach-O dependency entry")
+                continue
+            load_path = match.group(1)
+            if load_path.startswith(("/System/Library/", "/usr/lib/")):
+                continue
+            if not load_path.startswith("/"):
+                raise ContractError("Ripgrep has an unresolved non-absolute runtime dependency")
+            requested = Path(load_path)
+            try:
+                resolved = requested.resolve(strict=True)
+            except OSError as exc:
+                raise ContractError(f"Ripgrep runtime dependency is missing: {load_path}") from exc
+            if not any(resolved.is_relative_to(root) for root in roots):
+                raise ContractError("Ripgrep runtime dependency is outside the trusted Homebrew Cellar")
+            info = resolved.stat()
+            if (not resolved.is_file() or info.st_size < 1 or info.st_size > 128_000_000
+                    or info.st_uid not in (0, os.getuid()) or info.st_mode & 0o022):
+                raise ContractError("Ripgrep runtime dependency is not a trusted read-only regular file")
+            digest = hashlib.sha256(resolved.read_bytes()).hexdigest()
+            entry = records.setdefault(resolved, {"load_paths": [], "path": str(resolved), "sha256": digest})
+            if entry["sha256"] != digest:
+                raise ContractError("Ripgrep runtime dependency changed during qualification")
+            if load_path not in entry["load_paths"]:
+                entry["load_paths"].append(load_path)
+            pending.append(resolved)
+            if len(records) > max_dependencies:
+                raise ContractError("Ripgrep runtime dependency closure exceeds the bounded limit")
+    return [records[path] for path in sorted(records, key=str)]
+
+
+def stage_ripgrep(run, *, runner=subprocess.run, which=shutil.which, dependency_resolver=macho_runtime_dependencies):
     """Copy a trusted host ripgrep into the private run and pin its bytes for that run."""
     source_name = which("rg")
     if not source_name:
         raise ContractError("A host ripgrep executable is required for sandboxed OpenCode glob/grep tools")
-    source = Path(source_name).resolve(strict=True)
+    try:
+        source = Path(source_name).resolve(strict=True)
+    except OSError as exc:
+        raise ContractError("Ripgrep executable disappeared before runtime staging") from exc
     info = source.stat()
     if (not source.is_file() or info.st_size < 1 or info.st_size > 64_000_000
             or info.st_uid not in (0, os.getuid())
@@ -100,7 +165,9 @@ def stage_ripgrep(run, *, runner=subprocess.run, which=shutil.which):
     first_line = (version.stdout or b"").decode("utf-8", errors="replace").splitlines()
     if version.returncode != 0 or not first_line or not re.fullmatch(r"ripgrep [0-9]+\.[0-9]+\.[0-9]+", first_line[0]):
         raise ContractError("Ripgrep version qualification failed")
-    return {"path": str(destination), "version": first_line[0], "sha256": digest}
+    dependencies = dependency_resolver(destination, runner=runner)
+    return {"path": str(destination), "version": first_line[0], "sha256": digest,
+            "dependencies": dependencies}
 
 
 class RuntimeFailure(ContractError):
@@ -182,11 +249,12 @@ def unused_port():
 
 
 @contextmanager
-def private_server(binary,run,work,env,*,gateway_port,tools,write,deadline,sensitive=(),rg_binary=None):
+def private_server(binary,run,work,env,*,gateway_port,tools,write,deadline,sensitive=(),rg_binary=None,
+                   rg_dependencies=()):
     port=unused_port();password=secrets.token_hex(32)
     server_env={**env,'OPENCODE_PASSWORD':password,'OPENCODE_PRINT_LOGS':'1'}
     base=sandbox_command(binary,run,work,write=write,port=gateway_port,tools=tools,
-                         server_port=port,rg_binary=rg_binary)
+                         server_port=port,rg_binary=rg_binary,rg_dependencies=rg_dependencies)
     command=[*base,'serve','--stdio','--hostname','127.0.0.1','--port',str(port)]
     process=subprocess.Popen(command,cwd=work,env=server_env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE,start_new_session=True)
