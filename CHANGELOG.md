@@ -6,7 +6,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 - Route local Ollama inference through a parent-held loopback gateway that verifies the exact local model and cloud-disabled state before dispatch.
 
-- Add deterministic development-objective validation and scheduling previews with resource eligibility, aggregate quota-domain admission, isolated scoped workspaces and reviewable patch generation; worker dispatch and integration remain outside this contract.
+- Add deterministic development-objective plans, concurrent mock-worker scheduling, private Git/source checkpoint recovery, scoped workspaces, progress receipts, reviewable patch recovery and explicitly authorized development-checkout integration.
 
 - Add a read-only GitHub PR and CI monitor that gates on an explicit required-check policy and exact head revision.
 

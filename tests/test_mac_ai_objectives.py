@@ -3,6 +3,8 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 
 import sys
@@ -10,8 +12,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from mac_ai.objectives import (
     DevelopmentObjective, ObjectiveError, changed_files, create_scoped_workspace,
-    create_text_patch, plan_ready_batch, schedule_preview,
+    create_text_patch, execute_ready_assignments, integrate_reviewed_patch, plan_ready_batch, prepare_objective,
+    progress_report, record_progress, recover_assignment, schedule_preview,
 )
+from mac_ai.checkpoint import capture_checkpoint, restore_checkpoint
 
 
 SHA = "a" * 40
@@ -31,6 +35,7 @@ def assignment(aid, resource_id, write, *, read=None, deps=None, requests=1, tok
     return {"id":aid,"prompt":f"Implement synthetic assignment {aid}","resource_id":resource_id,
             "beneficiary":BENEFICIARY,"depends_on":deps or [],"read_scopes":read or [],"write_scopes":write,
             "acceptance_criteria":[f"{aid} is complete"],"deliverables":[f"{aid} patch"],"validation":[],
+            "interface_contracts":[],
             "capabilities":capabilities or ["scoped-edit"],"request_budget":requests,"token_budget":tokens,
             "allow_unknown_allowance":unknown}
 
@@ -140,6 +145,8 @@ class ScopedWorkspaceTests(unittest.TestCase):
         subprocess.run(["git","-C",str(self.repo),"add","."],check=True)
         subprocess.run(["git","-C",str(self.repo),"-c","user.name=Test","-c","user.email=test@example.invalid","commit","-qm","baseline"],check=True)
         self.sha = subprocess.check_output(["git","-C",str(self.repo),"rev-parse","HEAD"],text=True).strip()
+        global SHA
+        SHA = self.sha
 
     def test_workspace_exports_only_scoped_source_without_git_metadata(self):
         parent = self.root / "private-workspaces"
@@ -173,6 +180,146 @@ class ScopedWorkspaceTests(unittest.TestCase):
         (workspace.path / "bad-link").symlink_to(self.repo / "private.txt")
         with self.assertRaisesRegex(ObjectiveError,"symlink"):
             changed_files(workspace,["src/module.py"])
+
+    def test_prepare_recover_validate_and_integrate_reviewed_assignment_patches(self):
+        assignments = [assignment("docs","dell-ollama",["docs"],read=["docs"]),
+                       assignment("source","codex-rooted",["src/module.py"],read=["src/module.py"])]
+        obj = plan(self.repo,assignments=assignments,order=["docs","source"])
+        root=self.root/"prepared-objective"
+        root.mkdir(mode=0o700)
+        manifest=prepare_objective(obj,root)
+        prepared=progress_report(manifest)
+        self.assertEqual(prepared["assignments"],{"docs":"prepared","source":"prepared"})
+        for aid in ("docs","source"):
+            workspace=root/aid
+            self.assertTrue((workspace/".git").is_dir())
+            self.assertEqual(subprocess.check_output(["git","-C",str(workspace),"remote"],text=True),"")
+
+        docs=root/"docs"
+        record_progress(manifest,"docs","dispatched")
+        record_progress(manifest,"docs","running")
+        (docs/"docs/readme.md").write_text("updated docs\n")
+        (docs/"docs/new.md").write_text("new docs\n")
+        docs_result=recover_assignment(obj,manifest,"docs")
+        self.assertEqual({item["path"] for item in docs_result["changed_files"]},{"docs/readme.md","docs/new.md"})
+        record_progress(manifest,"docs","validated",evidence="independent-check:pass")
+
+        target=self.root/"integration"
+        subprocess.run(["git","clone","--no-hardlinks",str(self.repo),str(target)],check=True,capture_output=True)
+        subprocess.run(["git","-C",str(target),"remote","remove","origin"],check=True)
+        subprocess.run(["git","-C",str(target),"checkout","-qb","codex/integration",self.sha],check=True,capture_output=True)
+        with self.assertRaisesRegex(ObjectiveError,"explicit --authorize-integration"):
+            integrate_reviewed_patch(obj,manifest,"docs",target,docs_result["patch_sha256"])
+        integrated=integrate_reviewed_patch(obj,manifest,"docs",target,docs_result["patch_sha256"],authorize=True)
+        self.assertEqual(integrated["changed_files"],["docs/new.md","docs/readme.md"])
+        self.assertEqual((target/"docs/readme.md").read_text(),"updated docs\n")
+        self.assertIn("A  docs/new.md",subprocess.check_output(["git","-C",str(target),"status","--short"],text=True))
+
+        source=root/"source"
+        record_progress(manifest,"source","dispatched")
+        record_progress(manifest,"source","running")
+        (source/"src/module.py").write_text("value = 2\n")
+        source_result=recover_assignment(obj,manifest,"source")
+        record_progress(manifest,"source","validated",evidence="independent-check:pass")
+        integrate_reviewed_patch(obj,manifest,"source",target,source_result["patch_sha256"],authorize=True)
+        self.assertEqual((target/"src/module.py").read_text(),"value = 2\n")
+
+    def test_integration_refuses_unreviewed_patch_and_dell_alias_concurrency(self):
+        with self.assertRaisesRegex(ObjectiveError,"measured capacity evidence"):
+            plan(self.repo,resources=[resource("alias","local",concurrency=2)])
+
+    def test_mock_workers_run_concurrently_in_distinct_scoped_workspaces(self):
+        dell = resource("dell", "local-dell", concurrency=1)
+        codex = resource("codex", "included-codex", billing="included-subscription")
+        codex["execution_location"] = "mac-execution-host"
+        assignments = [assignment("docs", "dell", ["docs/readme.md"], read=["docs/readme.md"]),
+                       assignment("source", "codex", ["src/module.py"], read=["src/module.py"])]
+        quotas = [{"id":"local-dell","allowance_state":"not-applicable","request_limit":None,"token_limit":None},
+                  {"id":"included-codex","allowance_state":"verified","request_limit":10,
+                   "token_limit":1000,"observed_at":"2026-12-05T00:00:00Z"}]
+        obj = plan(self.repo, assignments=assignments, resources=[dell, codex], quotas=quotas,
+                   order=["docs", "source"])
+        root = self.root / "concurrent-objective"
+        root.mkdir(mode=0o700)
+        manifest = prepare_objective(obj, root)
+        barrier = threading.Barrier(2, timeout=3)
+        seen = {}
+        integration = self.root / "integration-checkout-marker"
+        integration.write_text("must not be passed to workers\n")
+
+        def mock_runner(_resource, item, workspace, evidence_dir, cancel_event, deadline):
+            self.assertFalse(cancel_event.is_set())
+            self.assertLess(time.monotonic(), deadline)
+            self.assertNotEqual(Path(workspace), integration.parent)
+            seen[item.assignment_id] = (Path(workspace), Path(evidence_dir))
+            barrier.wait()
+            target = Path(workspace) / ("docs/readme.md" if item.assignment_id == "docs" else "src/module.py")
+            target.write_text(f"{item.assignment_id} worker output\n")
+            return {"status": "completed", "receipt_ref": f"mock:{item.assignment_id}"}
+
+        result = execute_ready_assignments(obj, manifest, {"dell": mock_runner, "codex": mock_runner})
+        self.assertEqual(set(result["dispatched"]), {"docs", "source"})
+        self.assertEqual({item["state"] for item in result["results"].values()}, {"recovered"})
+        self.assertNotEqual(seen["docs"][0], seen["source"][0])
+        self.assertNotEqual(seen["docs"][1], seen["source"][1])
+        self.assertEqual(stat_mode(seen["docs"][1]), 0o700)
+        self.assertEqual(integration.read_text(), "must not be passed to workers\n")
+        self.assertFalse((self.repo / "src/module.py").read_text().startswith("source worker"))
+        progress = progress_report(manifest)
+        self.assertEqual(progress["assignments"], {"docs": "recovered", "source": "recovered"})
+
+    def test_scheduler_rejects_out_of_scope_worker_output_and_preserves_workspace(self):
+        res = resource("dell", "local-dell")
+        obj = plan(self.repo, assignments=[assignment("docs", "dell", ["docs/readme.md"], read=["docs/readme.md"])],
+                   resources=[res], quotas=[{"id":"local-dell","allowance_state":"not-applicable",
+                                             "request_limit":None,"token_limit":None}])
+        root = self.root / "failed-objective"
+        root.mkdir(mode=0o700)
+        manifest = prepare_objective(obj, root)
+
+        def bad_worker(_resource, _item, workspace, _evidence, _cancel, _deadline):
+            (Path(workspace) / "src").mkdir()
+            (Path(workspace) / "src/outside.py").write_text("outside\n")
+            return {"status": "completed", "receipt_ref": "mock:bad-scope"}
+
+        result = execute_ready_assignments(obj, manifest, {"dell": bad_worker})
+        self.assertEqual(result["results"]["docs"]["state"], "failed")
+        self.assertTrue((root / "docs/src/outside.py").is_file())
+        self.assertEqual(progress_report(manifest)["assignments"]["docs"], "failed")
+
+    def test_checkpoint_recovers_bundle_staged_unstaged_and_untracked_source(self):
+        tracked = self.repo / "docs/readme.md"
+        tracked.write_text("staged version\n")
+        subprocess.run(["git", "-C", str(self.repo), "add", "docs/readme.md"], check=True)
+        tracked.write_text("worktree version\n")
+        (self.repo / "docs/new.md").write_text("untracked version\n")
+        parent = self.root / "checkpoints"
+        parent.mkdir(mode=0o700)
+        checkpoint = capture_checkpoint(self.repo, parent / "interrupted-run")
+        restored_parent = self.root / "restored"
+        restored_parent.mkdir(mode=0o700)
+        restored = restore_checkpoint(checkpoint, restored_parent / "assignment")
+        self.assertEqual(subprocess.check_output(["git", "-C", str(restored), "rev-parse", "HEAD"], text=True).strip(),
+                         self.sha)
+        self.assertIn("staged version", subprocess.check_output(["git", "-C", str(restored), "diff", "--cached"], text=True))
+        self.assertIn("worktree version", (restored / "docs/readme.md").read_text())
+        self.assertEqual((restored / "docs/new.md").read_text(), "untracked version\n")
+        self.assertEqual(subprocess.check_output(["git", "-C", str(restored), "remote"], text=True), "")
+
+    def test_checkpoint_rejects_tampered_artifacts(self):
+        parent = self.root / "checkpoints"
+        parent.mkdir(mode=0o700)
+        checkpoint = capture_checkpoint(self.repo, parent / "clean-run")
+        (parent / "clean-run" / "unstaged.patch").write_text("tampered\n")
+        restored_parent = self.root / "restore-reject"
+        restored_parent.mkdir(mode=0o700)
+        with self.assertRaisesRegex(ObjectiveError, "digest does not match"):
+            restore_checkpoint(checkpoint, restored_parent / "assignment")
+
+
+def stat_mode(path):
+    import stat
+    return stat.S_IMODE(Path(path).stat().st_mode)
 
 
 if __name__ == "__main__":

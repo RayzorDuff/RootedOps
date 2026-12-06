@@ -22,7 +22,10 @@ from .safety import git_state, safe_directory
 from .continuation import ContinuationRecord
 from .schema import ExecutionReceipt, AuthProfile, AllowanceState, utc_now_iso
 from .reports import ReportError, open_report_dir, read_latest_report, write_execution_report
-from .objectives import ObjectiveError, plan_from_file, plan_ready_batch, schedule_preview
+from .objectives import (ObjectiveError, integrate_reviewed_patch, plan_from_file, plan_ready_batch,
+                         prepare_objective, progress_report, record_progress, recover_assignment,
+                         schedule_preview)
+from .checkpoint import capture_checkpoint, restore_checkpoint
 from .schema import (
     AUTHORIZATION_MODES,
     EFFORT_LEVELS,
@@ -287,6 +290,42 @@ def handle_reports(args: argparse.Namespace) -> int:
     return 1
 
 
+def handle_objective(args: argparse.Namespace) -> int:
+    if args.objective_action == "checkpoint-capture":
+        result = capture_checkpoint(args.repository, args.destination)
+        print(json.dumps({"checkpoint_manifest": str(result)}, indent=2))
+        return 0
+    if args.objective_action == "checkpoint-restore":
+        result = restore_checkpoint(args.manifest, args.destination)
+        print(json.dumps({"restored_checkout": str(result)}, indent=2))
+        return 0
+    if args.objective_action == "progress":
+        print(json.dumps(progress_report(args.manifest), indent=2))
+        return 0
+    objective = plan_from_file(args.plan, verify_git=True) if hasattr(args, "plan") else None
+    if args.objective_action == "validate":
+        print(json.dumps({"valid": True, "objective_id": objective.objective_id,
+                          "baseline_revision": objective.baseline_revision}, indent=2))
+    elif args.objective_action == "preview":
+        print(json.dumps({"objective_id": objective.objective_id,
+                          "ready_batch": plan_ready_batch(objective),
+                          "schedule_waves": schedule_preview(objective)}, indent=2))
+    elif args.objective_action == "prepare":
+        manifest = prepare_objective(objective, args.workspace_root)
+        print(json.dumps({"objective_id": objective.objective_id, "manifest": str(manifest)}, indent=2))
+    elif args.objective_action == "recover":
+        result = recover_assignment(objective, args.manifest, args.assignment_id)
+        print(json.dumps(result, indent=2))
+    elif args.objective_action == "record":
+        result = record_progress(args.manifest, args.assignment_id, args.state, evidence=args.evidence)
+        print(json.dumps(result, indent=2))
+    elif args.objective_action == "integrate":
+        result = integrate_reviewed_patch(objective, args.manifest, args.assignment_id,
+            args.target_repo, args.reviewed_patch_sha256, authorize=args.authorize_integration)
+        print(json.dumps(result, indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="mac-ai-handoff",
@@ -357,12 +396,39 @@ def build_parser() -> argparse.ArgumentParser:
     reports_latest.add_argument("--report-dir", type=Path, help="report directory path")
     reports_latest.add_argument("--copy", action="store_true", help="copy latest.md to macOS clipboard")
 
-    objective_p = subparsers.add_parser("objective", help="validate or preview a deterministic multi-assignment plan; never dispatches workers")
+    objective_p = subparsers.add_parser("objective", help="manage deterministic Mac AI development objective workflows")
     objective_sub = objective_p.add_subparsers(dest="objective_action", required=True)
     objective_validate = objective_sub.add_parser("validate", help="validate a plan and its exact local Git baseline")
     objective_validate.add_argument("plan", type=Path, help="JSON development objective plan")
     objective_preview = objective_sub.add_parser("preview", help="show deterministic dependency/resource/quota scheduling")
     objective_preview.add_argument("plan", type=Path, help="JSON development objective plan")
+    objective_prepare = objective_sub.add_parser("prepare", help="create private independent assignment Git workspaces at the exact baseline")
+    objective_prepare.add_argument("plan", type=Path)
+    objective_prepare.add_argument("workspace_root", type=Path, help="pre-created owner-only directory")
+    objective_progress = objective_sub.add_parser("progress", help="report persisted assignment states and ready work")
+    objective_progress.add_argument("manifest", type=Path)
+    objective_record = objective_sub.add_parser("record", help="record a truthful operator-supplied assignment state")
+    objective_record.add_argument("manifest", type=Path)
+    objective_record.add_argument("assignment_id")
+    objective_record.add_argument("state", choices=("dispatched", "running", "failed", "cancelled", "validated"))
+    objective_record.add_argument("--evidence", default="operator-update", help="short non-secret receipt reference or outcome")
+    objective_recover = objective_sub.add_parser("recover", help="recover a scoped assignment patch and inventory")
+    objective_recover.add_argument("plan", type=Path)
+    objective_recover.add_argument("manifest", type=Path)
+    objective_recover.add_argument("assignment_id")
+    objective_integrate = objective_sub.add_parser("integrate", help="apply a reviewed patch to a separate exact-baseline development checkout")
+    objective_integrate.add_argument("plan", type=Path)
+    objective_integrate.add_argument("manifest", type=Path)
+    objective_integrate.add_argument("assignment_id")
+    objective_integrate.add_argument("target_repo", type=Path)
+    objective_integrate.add_argument("--reviewed-patch-sha256", required=True)
+    objective_integrate.add_argument("--authorize-integration", action="store_true")
+    checkpoint_capture = objective_sub.add_parser("checkpoint-capture", help="capture a resumable private Git/source checkpoint")
+    checkpoint_capture.add_argument("repository", type=Path)
+    checkpoint_capture.add_argument("destination", type=Path)
+    checkpoint_restore = objective_sub.add_parser("checkpoint-restore", help="restore a verified checkpoint into a new independent checkout")
+    checkpoint_restore.add_argument("manifest", type=Path)
+    checkpoint_restore.add_argument("destination", type=Path)
 
     return parser
 
@@ -390,15 +456,7 @@ def main(argv: Optional[list[str]] = None, registry: Optional[ProviderRegistry] 
         if args.command == "reports":
             return handle_reports(args)
         if args.command == "objective":
-            objective = plan_from_file(args.plan, verify_git=True)
-            if args.objective_action == "validate":
-                print(json.dumps({"valid": True, "objective_id": objective.objective_id,
-                                  "baseline_revision": objective.baseline_revision}, indent=2))
-                return 0
-            print(json.dumps({"objective_id": objective.objective_id,
-                              "ready_batch": plan_ready_batch(objective),
-                              "schedule_waves": schedule_preview(objective)}, indent=2))
-            return 0
+            return handle_objective(args)
     except (ContractError, ReportError, ObjectiveError, ollama_handoff.HandoffError, OSError, ValueError) as exc:
         print(exc, file=sys.stderr)
         return 1

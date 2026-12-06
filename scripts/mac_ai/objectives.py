@@ -8,18 +8,27 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import difflib
+from concurrent.futures import ThreadPoolExecutor, wait
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import stat
 import subprocess
+import tempfile
+import threading
+import time
+import uuid
+from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping
 
 from .schema import ContractError
 
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 MAX_WORKSPACE_BYTES = 25_000_000
 MAX_FILE_BYTES = 2_000_000
@@ -49,7 +58,8 @@ def _strings(value: Any, label: str, *, required: bool = False) -> tuple[str, ..
 
 
 def validate_scope(scope: str) -> str:
-    if not isinstance(scope, str) or not scope or scope.startswith(("/", "\\", "-", ":")) or "\\" in scope or "*" in scope:
+    if (not isinstance(scope, str) or not scope or scope.startswith(("/", "\\", "-", ":"))
+            or "\\" in scope or "*" in scope or any(ord(char) < 32 or ord(char) == 127 for char in scope)):
         raise ObjectiveError("Scopes must be literal relative POSIX paths")
     parts = PurePosixPath(scope).parts
     if not parts or any(part in ("", ".", "..") for part in parts):
@@ -119,8 +129,8 @@ class Resource:
         evidence = raw.get("concurrency_evidence")
         if evidence is not None:
             evidence = _text(evidence, f"Resource {rid} concurrency evidence", limit=300)
-        if rid == "dell-ollama" and concurrency > 1 and evidence is None:
-            raise ObjectiveError("Dell Ollama concurrency above one requires measured capacity evidence")
+        if raw.get("execution_location") == "dell-windows" and concurrency > 1 and evidence is None:
+            raise ObjectiveError("Dell resource concurrency above one requires measured capacity evidence")
         billing = raw.get("billing")
         if billing not in ("local", "included-subscription", "verified-free", "paid"):
             raise ObjectiveError(f"Resource {rid}: billing must be explicit")
@@ -162,6 +172,7 @@ class Assignment:
     acceptance_criteria: tuple[str, ...]
     deliverables: tuple[str, ...]
     validation: tuple[str, ...]
+    interface_contracts: tuple[str, ...]
     capabilities: tuple[str, ...]
     request_budget: int
     token_budget: int
@@ -193,6 +204,7 @@ class Assignment:
             _strings(raw.get("acceptance_criteria"), f"Assignment {aid} acceptance_criteria", required=True),
             _strings(raw.get("deliverables"), f"Assignment {aid} deliverables", required=True),
             _strings(raw.get("validation", []), f"Assignment {aid} validation"),
+            _strings(raw.get("interface_contracts", []), f"Assignment {aid} interface_contracts"),
             _strings(raw.get("capabilities"), f"Assignment {aid} capabilities", required=True),
             request_budget,
             token_budget,
@@ -490,6 +502,11 @@ def changed_files(workspace: ScopedWorkspace, write_scopes: Iterable[str]) -> di
     for root, directories, filenames in os.walk(workspace.path, followlinks=False):
         for name in list(directories):
             directory = Path(root) / name
+            if directory == workspace.path / ".git":
+                if directory.is_symlink() or not directory.is_dir():
+                    raise ObjectiveError("Assignment Git metadata is unsafe")
+                directories.remove(name)
+                continue
             if directory.is_symlink():
                 raise ObjectiveError("Assignment result contains a symlink directory")
         for name in filenames:
@@ -536,6 +553,539 @@ def create_text_patch(workspace: ScopedWorkspace, changes: Mapping[str, bytes | 
         new_name = "/dev/null" if after is None else f"b/{path}"
         output.extend(difflib.unified_diff(old_lines, new_lines, fromfile=old_name, tofile=new_name))
     return "".join(output)
+
+
+OBJECTIVE_STATES = {"pending", "prepared", "dispatched", "running", "failed", "cancelled",
+                    "recovered", "validated", "integrated"}
+STATE_TRANSITIONS = {
+    "pending": {"prepared", "failed", "cancelled"},
+    "prepared": {"dispatched", "failed", "cancelled", "recovered"},
+    "dispatched": {"running", "failed", "cancelled"},
+    "running": {"failed", "cancelled", "recovered"},
+    "failed": {"dispatched", "recovered"},
+    "cancelled": {"dispatched", "recovered"},
+    "recovered": {"dispatched", "failed", "validated"},
+    "validated": {"integrated", "failed"},
+    "integrated": set(),
+}
+
+
+def _atomic_private_json(path: Path, payload: Mapping[str, Any], *, replace: bool) -> None:
+    path = Path(path).absolute()
+    parent = path.parent
+    if parent.is_symlink() or not parent.is_dir():
+        raise ObjectiveError("Objective manifest parent must be an existing private directory")
+    info = parent.stat()
+    if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
+        raise ObjectiveError("Objective manifest parent must be owned and private; it is never chmodded")
+    if path.is_symlink():
+        raise ObjectiveError("Objective manifest cannot be a symlink")
+    if path.exists():
+        old = path.stat()
+        if not replace or not path.is_file() or old.st_uid != os.getuid() or stat.S_IMODE(old.st_mode) & 0o077:
+            raise ObjectiveError("Objective manifest exists or is not a private owned file")
+    temporary = parent / f".{path.name}.{uuid.uuid4().hex}.tmp"
+    data = (json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode()
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+        path.chmod(0o600)
+        directory_fd = os.open(parent, os.O_RDONLY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def read_objective_manifest(path: Path) -> dict[str, Any]:
+    path = Path(path).expanduser()
+    if path.is_symlink() or not path.is_file():
+        raise ObjectiveError("Objective manifest must be a regular non-symlink file")
+    info = path.stat()
+    if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
+        raise ObjectiveError("Objective manifest must be owned and private")
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ObjectiveError("Objective manifest is not valid JSON") from exc
+    if (not isinstance(payload, dict) or payload.get("schema_version") != 1
+            or not isinstance(payload.get("assignments"), dict)):
+        raise ObjectiveError("Unsupported objective manifest")
+    return payload
+
+
+def prepare_objective(objective: DevelopmentObjective, workspace_root: Path) -> Path:
+    """Create private, no-remote Git repositories at an immutable scoped baseline."""
+    root = Path(workspace_root).expanduser().absolute()
+    if root.is_symlink() or not root.is_dir():
+        raise ObjectiveError("Workspace root must be a pre-created private directory")
+    info = root.stat()
+    if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
+        raise ObjectiveError("Workspace root must be owned and private; it is never chmodded")
+    manifest_path = root / "objective-manifest.json"
+    records = {}
+    for item in objective.assignments:
+        records[item.assignment_id] = {
+            "state": "pending", "resource_id": item.resource_id,
+            "dependencies": list(item.dependencies), "read_scopes": list(item.read_scopes),
+            "write_scopes": list(item.write_scopes), "workspace": str(root / item.assignment_id),
+            "request_budget": item.request_budget, "token_budget": item.token_budget,
+            "allow_unknown_allowance": item.allow_unknown_allowance,
+            "workspace_baseline": None, "source_digest": None, "result": None, "history": [],
+        }
+    manifest = {"schema_version": 1, "objective_id": objective.objective_id,
+                "repository": str(objective.repository), "baseline_revision": objective.baseline_revision,
+                "beneficiary": objective.beneficiary, "disclosure_authorized": objective.disclosure_authorized,
+                "deadline_seconds": objective.deadline_seconds, "request_budget": objective.request_budget,
+                "token_budget": objective.token_budget, "max_concurrency": objective.max_concurrency,
+                "resources": [{"id": item.resource_id, "quota_domain": item.quota_domain,
+                               "max_concurrency": item.max_concurrency, "qualified": item.qualified}
+                              for item in objective.resources],
+                "quota_domains": [{"id": item.domain_id, "allowance_state": item.allowance_state,
+                                   "request_limit": item.request_limit, "token_limit": item.token_limit}
+                                  for item in objective.quota_domains],
+                "integration_order": list(objective.integration_order), "assignments": records}
+    _atomic_private_json(manifest_path, manifest, replace=False)
+    for item in objective.assignments:
+        record = manifest["assignments"][item.assignment_id]
+        try:
+            scoped = create_scoped_workspace(objective.repository, objective.baseline_revision,
+                item.read_scopes, item.write_scopes, Path(record["workspace"]))
+            _git(scoped.path, "init", "-q")
+            _git(scoped.path, "add", "-A")
+            _git(scoped.path, "-c", "user.name=RootedOps Mac AI", "-c",
+                 "user.email=mac-ai-handoff@localhost", "commit", "-qm",
+                 f"Scoped objective {objective.objective_id} assignment {item.assignment_id}")
+            if _git(scoped.path, "remote").stdout.strip():
+                raise ObjectiveError("Prepared assignment repository unexpectedly has a remote")
+            record.update(state="prepared", workspace_baseline=_git(scoped.path, "rev-parse", "HEAD").stdout.decode().strip(),
+                          source_digest=scoped.digest)
+        except Exception as exc:
+            record.update(state="failed", error_code=type(exc).__name__)
+            record["history"].append({"state": "failed", "at": datetime.now(timezone.utc).isoformat(),
+                                      "evidence": "preparation-failed"})
+            _atomic_private_json(manifest_path, manifest, replace=True)
+            raise
+        record["history"].append({"state": "prepared", "at": datetime.now(timezone.utc).isoformat(),
+                                  "evidence": scoped.digest})
+        _atomic_private_json(manifest_path, manifest, replace=True)
+    return manifest_path
+
+
+def progress_report(manifest_path: Path) -> dict[str, Any]:
+    manifest = read_objective_manifest(manifest_path)
+    statuses = {aid: record.get("state", "unknown") for aid, record in manifest["assignments"].items()}
+    scheduler = manifest.get("resources") and manifest.get("quota_domains")
+    batch = {"ready": [], "waiting": {}}
+    if statuses and scheduler:
+        states = {aid: ("succeeded" if state in ("validated", "integrated") else "pending")
+                  for aid, state in statuses.items()}
+        resources = {entry["id"]: entry for entry in manifest["resources"]}
+        reserved_requests = reserved_tokens = 0
+        quota_reserved: dict[str, dict[str, int]] = {}
+        active: dict[str, int] = {}
+        for aid, record in manifest["assignments"].items():
+            if not any(event.get("state") == "dispatched" for event in record.get("history", [])):
+                continue
+            reserved_requests += record["request_budget"]
+            reserved_tokens += record["token_budget"]
+            domain = resources[record["resource_id"]]["quota_domain"]
+            cost = quota_reserved.setdefault(domain, {"requests": 0, "tokens": 0})
+            cost["requests"] += record["request_budget"]
+            cost["tokens"] += record["token_budget"]
+            if record.get("state") in ("running", "dispatched"):
+                resource_id = record["resource_id"]
+                active[resource_id] = active.get(resource_id, 0) + 1
+        ready: list[str] = []
+        waiting: dict[str, str] = {}
+        spent_requests, spent_tokens = reserved_requests, reserved_tokens
+        for aid in manifest["integration_order"]:
+            record = manifest["assignments"][aid]
+            if record.get("state") not in ("prepared", "recovered", "failed", "cancelled"):
+                continue
+            dependencies = record["dependencies"]
+            if any(states.get(dep) != "succeeded" for dep in dependencies):
+                waiting[aid] = "dependency-pending"
+                continue
+            resource = resources[record["resource_id"]]
+            if not resource["qualified"]:
+                waiting[aid] = "resource-unqualified"
+                continue
+            if active.get(resource["id"], 0) >= resource["max_concurrency"]:
+                waiting[aid] = "resource-concurrency-limit"
+                continue
+            quota = next(item for item in manifest["quota_domains"] if item["id"] == resource["quota_domain"])
+            if quota["allowance_state"] == "unknown" and not record["allow_unknown_allowance"]:
+                waiting[aid] = "allowance-unknown-needs-explicit-approval"
+                continue
+            if (spent_requests + record["request_budget"] > manifest["request_budget"]
+                    or spent_tokens + record["token_budget"] > manifest["token_budget"]):
+                waiting[aid] = "objective-budget-exhausted"
+                continue
+            domain_cost = quota_reserved.get(quota["id"], {"requests": 0, "tokens": 0})
+            if quota["request_limit"] is not None and domain_cost["requests"] + record["request_budget"] > quota["request_limit"]:
+                waiting[aid] = "shared-quota-request-limit"
+                continue
+            if quota["token_limit"] is not None and domain_cost["tokens"] + record["token_budget"] > quota["token_limit"]:
+                waiting[aid] = "shared-quota-token-limit"
+                continue
+            if len(ready) >= manifest["max_concurrency"]:
+                waiting[aid] = "objective-concurrency-limit"
+                continue
+            ready.append(aid)
+            spent_requests += record["request_budget"]
+            spent_tokens += record["token_budget"]
+            domain_cost["requests"] += record["request_budget"]
+            domain_cost["tokens"] += record["token_budget"]
+            quota_reserved[quota["id"]] = domain_cost
+            active[resource["id"]] = active.get(resource["id"], 0) + 1
+        batch = {"ready": ready, "waiting": waiting}
+    state_values = set(statuses.values())
+    if state_values and state_values == {"integrated"}:
+        objective_state = "integrated"
+    elif state_values and state_values.issubset({"validated", "integrated"}):
+        objective_state = "validated"
+    elif "failed" in state_values or "cancelled" in state_values:
+        objective_state = "partial-failure"
+    elif state_values & {"dispatched", "running"}:
+        objective_state = "running"
+    elif state_values & {"prepared", "recovered"}:
+        objective_state = "ready-or-review"
+    else:
+        objective_state = "preparing"
+    return {"objective_id": manifest["objective_id"], "objective_state": objective_state,
+            "assignments": statuses,
+            "ready_for_dispatch": batch["ready"], "waiting": batch["waiting"]}
+
+
+def record_progress(manifest_path: Path, assignment_id: str, new_state: str, *, evidence: str = "operator-update") -> dict[str, Any]:
+    manifest = read_objective_manifest(manifest_path)
+    if new_state not in OBJECTIVE_STATES:
+        raise ObjectiveError("Unsupported objective assignment state")
+    record = manifest["assignments"].get(assignment_id)
+    if not isinstance(record, dict):
+        raise ObjectiveError("Unknown assignment ID in objective manifest")
+    current = record.get("state")
+    if new_state != current and new_state not in STATE_TRANSITIONS.get(current, set()):
+        raise ObjectiveError(f"Invalid assignment state transition: {current} to {new_state}")
+    record["state"] = new_state
+    if new_state == "dispatched":
+        record["execution_id"] = str(uuid.uuid4())
+    record["history"].append({"state": new_state, "at": datetime.now(timezone.utc).isoformat(),
+                              "evidence": _text(evidence, "progress evidence", limit=300),
+                              **({"execution_id": record["execution_id"]} if new_state == "dispatched" else {})})
+    _atomic_private_json(Path(manifest_path), manifest, replace=True)
+    return progress_report(manifest_path)
+
+
+def execute_ready_assignments(objective: DevelopmentObjective, manifest_path: Path,
+                              runners: Mapping[str, Any]) -> dict[str, Any]:
+    """Serialize objective dispatch and execute a deterministic eligible mock/native wave."""
+    root = Path(manifest_path).absolute().parent
+    lock_path = root / ".objective-dispatch.lock"
+    descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        info = os.fstat(descriptor)
+        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
+            raise ObjectiveError("Objective dispatch lock must be owner-only")
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ObjectiveError("Another objective dispatcher holds the workspace lease") from exc
+        return _execute_ready_assignments_locked(objective, manifest_path, runners)
+    finally:
+        os.close(descriptor)
+
+
+def _execute_ready_assignments_locked(objective: DevelopmentObjective, manifest_path: Path,
+                                      runners: Mapping[str, Any]) -> dict[str, Any]:
+    """Run one admitted wave through injected, already-qualified worker adapters.
+
+    This is deliberately an adapter boundary, not a process sandbox. The runner
+    must enforce its own native deadline/cancellation and pass only the supplied
+    assignment workspace to its worker. A result is recovered immediately, but
+    remains unvalidated until an independent validator records that decision.
+    """
+    manifest = read_objective_manifest(manifest_path)
+    if (manifest.get("objective_id") != objective.objective_id
+            or manifest.get("baseline_revision") != objective.baseline_revision):
+        raise ObjectiveError("Objective manifest does not match the exact plan identity and baseline")
+    for assignment in objective.assignments:
+        record = manifest["assignments"].get(assignment.assignment_id, {})
+        if record.get("resource_id") not in runners:
+            continue
+        workspace = Path(record.get("workspace", ""))
+        root = Path(manifest_path).absolute().parent
+        if (workspace.is_symlink() or not workspace.is_dir() or workspace.parent != root
+                or _git(workspace, "remote").stdout.strip()):
+            raise ObjectiveError(f"Assignment {assignment.assignment_id} workspace is not an isolated no-remote checkout")
+    statuses = {aid: record.get("state", "pending") for aid, record in manifest["assignments"].items()}
+    states = {aid: ("succeeded" if value in ("validated", "integrated") else "pending")
+              for aid, value in statuses.items()}
+    by_id = {item.assignment_id: item for item in objective.assignments}
+    resources = {item.resource_id: item for item in objective.resources}
+    quotas = {item.domain_id: item for item in objective.quota_domains}
+    reserved_requests = reserved_tokens = 0
+    quota_reserved: dict[str, dict[str, int]] = {}
+    active: dict[str, int] = {}
+    for aid, record in manifest["assignments"].items():
+        item = by_id.get(aid)
+        if item is None or not any(event.get("state") == "dispatched" for event in record.get("history", [])):
+            continue
+        reserved_requests += item.request_budget
+        reserved_tokens += item.token_budget
+        domain = resources[item.resource_id].quota_domain
+        domain_cost = quota_reserved.setdefault(domain, {"requests": 0, "tokens": 0})
+        domain_cost["requests"] += item.request_budget
+        domain_cost["tokens"] += item.token_budget
+        if record.get("state") in ("running", "dispatched"):
+            active[item.resource_id] = active.get(item.resource_id, 0) + 1
+    batch = plan_ready_batch(objective, states, active=active,
+                             reserved_requests=reserved_requests, reserved_tokens=reserved_tokens,
+                             quota_reserved=quota_reserved)
+    ready = [aid for aid in batch["ready"] if statuses.get(aid) in ("prepared", "recovered", "failed", "cancelled", "dispatched", "running")
+             and assignments_have_runner(objective, aid, runners)]
+    for aid in batch["ready"]:
+        if aid not in ready:
+            batch["waiting"][aid] = "no-qualified-runner-adapter"
+    if not ready:
+        return {"dispatched": [], "waiting": batch["waiting"], "results": {}}
+
+    assignments = {item.assignment_id: item for item in objective.assignments}
+    resources = {item.resource_id: item for item in objective.resources}
+    root = Path(manifest_path).absolute().parent
+    cancelled = threading.Event()
+    deadline = time.monotonic() + objective.deadline_seconds
+
+    def invoke(assignment_id: str) -> tuple[str, Any, Path]:
+        item = assignments[assignment_id]
+        resource = resources[item.resource_id]
+        workspace = Path(manifest["assignments"][assignment_id]["workspace"])
+        evidence_dir = root / "evidence" / assignment_id
+        evidence_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        info = evidence_dir.stat()
+        if evidence_dir.is_symlink() or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
+            raise ObjectiveError("Assignment evidence directory must be owned and private")
+        runner = runners[resource.resource_id]
+        return assignment_id, runner(resource, item, workspace, evidence_dir, cancelled, deadline), workspace
+
+    for aid in ready:
+        prior = statuses[aid]
+        if prior in ("prepared", "recovered", "failed", "cancelled"):
+            record_progress(manifest_path, aid, "dispatched", evidence="explicit-objective-dispatch")
+        if prior != "running":
+            record_progress(manifest_path, aid, "running", evidence="objective-scheduler")
+    results: dict[str, Any] = {}
+    with ThreadPoolExecutor(max_workers=min(objective.max_concurrency, len(ready)),
+                            thread_name_prefix="rootedops-objective") as pool:
+        future_map = {pool.submit(invoke, aid): aid for aid in ready}
+        done, pending = wait(future_map, timeout=max(0, deadline - time.monotonic()))
+        if pending:
+            cancelled.set()
+            for future in pending:
+                future.cancel()
+            # Adapters own hard process deadlines. Wait for their cancellation
+            # receipts before returning so workspaces are not orphaned mid-write.
+            done_after_cancel, still_running = wait(pending, timeout=MAX_TIMEOUT_SECONDS)
+            done |= done_after_cancel
+            pending = still_running
+        for future in done:
+            aid = future_map[future]
+            try:
+                _, outcome, _workspace = future.result()
+                if not isinstance(outcome, Mapping) or outcome.get("status") != "completed":
+                    raise ObjectiveError("Worker returned no completed result")
+                receipt_ref = outcome.get("receipt_ref", "worker-completed")
+                receipt_ref = _text(receipt_ref, "worker receipt reference", limit=200)
+                recovered = recover_assignment(objective, manifest_path, aid)
+                results[aid] = {"state": "recovered", "receipt_ref": receipt_ref,
+                                "patch_sha256": recovered["patch_sha256"],
+                                "changed_files": recovered["changed_files"]}
+            except Exception as exc:
+                latest = read_objective_manifest(manifest_path)["assignments"][aid].get("state")
+                if latest == "running":
+                    record_progress(manifest_path, aid, "failed", evidence=f"worker-failed:{type(exc).__name__}")
+                results[aid] = {"state": "failed", "reason": type(exc).__name__}
+        if pending:
+            for future in pending:
+                aid = future_map[future]
+                if read_objective_manifest(manifest_path)["assignments"][aid].get("state") == "running":
+                    record_progress(manifest_path, aid, "cancelled", evidence="objective-deadline")
+                results[aid] = {"state": "cancelled", "reason": "objective-deadline"}
+    return {"dispatched": ready, "waiting": batch["waiting"], "results": results}
+
+
+def assignments_have_runner(objective: DevelopmentObjective, assignment_id: str,
+                            runners: Mapping[str, Any]) -> bool:
+    item = next(value for value in objective.assignments if value.assignment_id == assignment_id)
+    return callable(runners.get(item.resource_id))
+
+
+def _baseline_workspace(objective: DevelopmentObjective, item: Assignment, destination: Path) -> ScopedWorkspace:
+    return create_scoped_workspace(objective.repository, objective.baseline_revision,
+                                   item.read_scopes, item.write_scopes, destination)
+
+
+def recover_assignment(objective: DevelopmentObjective, manifest_path: Path, assignment_id: str) -> dict[str, Any]:
+    manifest = read_objective_manifest(manifest_path)
+    if manifest.get("objective_id") != objective.objective_id or manifest.get("baseline_revision") != objective.baseline_revision:
+        raise ObjectiveError("Objective manifest does not match the exact plan identity and baseline")
+    item = next((value for value in objective.assignments if value.assignment_id == assignment_id), None)
+    record = manifest["assignments"].get(assignment_id)
+    if item is None or not isinstance(record, dict) or record.get("state") not in ("prepared", "running", "failed", "cancelled", "recovered"):
+        raise ObjectiveError("Assignment is not recoverable from its current manifest state")
+    workspace_path = Path(record.get("workspace", ""))
+    root = Path(manifest_path).absolute().parent
+    if workspace_path.is_symlink() or not workspace_path.is_dir() or workspace_path.parent != root:
+        raise ObjectiveError("Assignment workspace is missing, redirected, or outside its private objective root")
+    if _git(workspace_path, "remote").stdout.strip():
+        raise ObjectiveError("Assignment workspace has a remote; refusing result recovery")
+    if _git(workspace_path, "rev-parse", "HEAD").stdout.decode().strip() != record.get("workspace_baseline"):
+        raise ObjectiveError("Assignment baseline commit changed; preserve evidence and review the repository manually")
+    with tempfile.TemporaryDirectory(prefix=".objective-baseline-", dir=root) as temp:
+        baseline = _baseline_workspace(objective, item, Path(temp) / "source")
+        inspection = ScopedWorkspace(workspace_path, objective.baseline_revision,
+                                     baseline.files, baseline.modes, baseline.digest)
+        changes = changed_files(inspection, item.write_scopes)
+        if not changes:
+            raise ObjectiveError("Assignment workspace contains no changed files to recover")
+        patch = create_text_patch(inspection, changes)
+    if not patch:
+        raise ObjectiveError("Assignment changes produced no reviewable text patch")
+    recovered_dir = root / "recovered"
+    recovered_dir.mkdir(mode=0o700, exist_ok=True)
+    patch_path = recovered_dir / f"{assignment_id}-{uuid.uuid4().hex[:12]}.patch"
+    patch_data = patch.encode("utf-8")
+    _write_private_bytes(patch_path, patch_data)
+    result = {"patch_path": str(patch_path), "patch_sha256": hashlib.sha256(patch_data).hexdigest(),
+              "changed_files": [{"path": path, "change": "deleted" if content is None else
+                                 "added" if path not in baseline.files else "modified",
+                                 "sha256": hashlib.sha256(content).hexdigest() if content is not None else None,
+                                 "size": len(content) if content is not None else 0}
+                                for path, content in sorted(changes.items())]}
+    record.setdefault("result_history", []).append(result)
+    record.update(state="recovered", result=result)
+    record["history"].append({"state": "recovered", "at": datetime.now(timezone.utc).isoformat(),
+                              "evidence": result["patch_sha256"]})
+    _atomic_private_json(Path(manifest_path), manifest, replace=True)
+    return result
+
+
+def _write_private_bytes(path: Path, data: bytes) -> None:
+    parent = path.parent
+    if parent.is_symlink() or not parent.is_dir():
+        raise ObjectiveError("Private artifact directory must already exist")
+    info = parent.stat()
+    if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
+        raise ObjectiveError("Private artifact directory must be owned and private")
+    if path.is_symlink() or path.exists():
+        raise ObjectiveError("Private artifact path already exists or is a symlink")
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "wb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def integrate_reviewed_patch(objective: DevelopmentObjective, manifest_path: Path, assignment_id: str,
+                             target_repository: Path, reviewed_sha256: str, *, authorize: bool = False) -> dict[str, Any]:
+    if not authorize:
+        raise ObjectiveError("Integration requires the explicit --authorize-integration operation")
+    manifest = read_objective_manifest(manifest_path)
+    if manifest.get("objective_id") != objective.objective_id or manifest.get("baseline_revision") != objective.baseline_revision:
+        raise ObjectiveError("Objective manifest does not match the exact plan identity and baseline")
+    item = next((value for value in objective.assignments if value.assignment_id == assignment_id), None)
+    record = manifest["assignments"].get(assignment_id)
+    if item is None or not isinstance(record, dict) or record.get("state") != "validated":
+        raise ObjectiveError("Only independently validated assignment results may be integrated")
+    result = record.get("result") or {}
+    patch_path = Path(result.get("patch_path", ""))
+    if patch_path.is_symlink() or not patch_path.is_file():
+        raise ObjectiveError("Reviewed patch is missing or unsafe")
+    patch_data = patch_path.read_bytes()
+    patch_sha = hashlib.sha256(patch_data).hexdigest()
+    if not SHA256_RE.fullmatch(reviewed_sha256) or patch_sha != reviewed_sha256 or result.get("patch_sha256") != patch_sha:
+        raise ObjectiveError("Reviewed patch SHA-256 does not match the recovered artifact")
+    patch_text = patch_data.decode("utf-8", errors="strict")
+    paths = []
+    for line in patch_text.splitlines():
+        if line.startswith("+++ b/"):
+            paths.append(line[6:].split("\t", 1)[0])
+        elif line.startswith("--- a/") and not any(candidate == line[6:].split("\t", 1)[0] for candidate in paths):
+            old = line[6:].split("\t", 1)[0]
+            if f"+++ /dev/null" in patch_text:
+                paths.append(old)
+    if not paths or any(not _scope_matches(validate_scope(path), item.write_scopes) for path in paths):
+        raise ObjectiveError("Reviewed patch contains a path outside the assignment write scopes")
+    target = Path(target_repository).expanduser().resolve()
+    if target == objective.repository.resolve() or not target.is_dir():
+        raise ObjectiveError("Integration target must be a separate development Git checkout")
+    if _git(target, "rev-parse", "--show-toplevel").stdout.decode().strip() != str(target):
+        raise ObjectiveError("Integration target must be the root of its Git checkout")
+    branch = _git(target, "branch", "--show-current").stdout.decode().strip()
+    if branch in ("main", "master"):
+        raise ObjectiveError("Integration into a primary branch is prohibited")
+    if _git(target, "rev-parse", "HEAD").stdout.decode().strip() != objective.baseline_revision:
+        raise ObjectiveError("Integration target must be at the exact immutable objective baseline")
+    if _git(target, "remote").stdout.strip():
+        raise ObjectiveError("Integration target must have no Git remotes")
+    integration = manifest.get("integration")
+    if integration is None:
+        if _git(target, "status", "--porcelain=v1", "--untracked-files=all").stdout.strip():
+            raise ObjectiveError("Integration target must be clean before the first reviewed patch")
+        integration = {"target_repository": str(target), "target_branch": branch,
+                       "baseline_revision": objective.baseline_revision, "applied": []}
+    elif (integration.get("target_repository") != str(target) or integration.get("target_branch") != branch
+          or integration.get("baseline_revision") != objective.baseline_revision):
+        raise ObjectiveError("Objective integration is pinned to a different target or baseline")
+    if _git(target, "diff", "--binary").stdout.strip() or _git(target, "ls-files", "--others", "--exclude-standard").stdout.strip():
+        raise ObjectiveError("Integration target has unstaged or untracked changes")
+    # Rebuild the expected staged integration from the immutable baseline and
+    # all previously recorded reviewed patches before accepting a new patch.
+    with tempfile.TemporaryDirectory(prefix=".objective-integration-", dir=Path(manifest_path).absolute().parent) as temp:
+        expected_repo = Path(temp) / "integration"
+        clone = subprocess.run(["git", "clone", "--quiet", "--no-hardlinks", str(objective.repository), str(expected_repo)],
+                               stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=False)
+        if clone.returncode:
+            raise ObjectiveError("Could not reconstruct integration verification checkout")
+        _git(expected_repo, "remote", "remove", "origin")
+        _git(expected_repo, "checkout", "--quiet", "--detach", objective.baseline_revision)
+        for previous in integration["applied"]:
+            previous_path = Path(previous["patch_path"])
+            previous_data = previous_path.read_bytes()
+            if hashlib.sha256(previous_data).hexdigest() != previous["patch_sha256"]:
+                raise ObjectiveError("Previously integrated patch evidence changed")
+            applied = subprocess.run(["git", "-C", str(expected_repo), "apply", "--index", "--whitespace=error", str(previous_path)],
+                                     stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False)
+            if applied.returncode:
+                raise ObjectiveError("Previously integrated patches no longer replay cleanly")
+        expected = _git(expected_repo, "diff", "--cached", "--binary", "HEAD").stdout
+        actual = _git(target, "diff", "--cached", "--binary", "HEAD").stdout
+        if expected != actual:
+            raise ObjectiveError("Integration index differs from the recorded reviewed patch set")
+    check = subprocess.run(["git", "-C", str(target), "apply", "--index", "--check", "--whitespace=error", str(patch_path)],
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False)
+    if check.returncode:
+        raise ObjectiveError("Reviewed patch does not apply cleanly to the exact baseline")
+    apply = subprocess.run(["git", "-C", str(target), "apply", "--index", "--whitespace=error", str(patch_path)],
+                          stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False)
+    if apply.returncode:
+        raise ObjectiveError("Reviewed patch application failed")
+    integration["applied"].append({"assignment_id": assignment_id, "patch_path": str(patch_path),
+                                  "patch_sha256": patch_sha})
+    manifest["integration"] = integration
+    record.update(state="integrated", result={**result, "target_repository": str(target), "target_branch": branch})
+    record["history"].append({"state": "integrated", "at": datetime.now(timezone.utc).isoformat(),
+                              "evidence": patch_sha})
+    _atomic_private_json(Path(manifest_path), manifest, replace=True)
+    return {"integrated": True, "target_repository": str(target), "target_branch": branch,
+            "patch_sha256": patch_sha, "changed_files": paths}
 
 
 def plan_from_file(path: Path, *, verify_git: bool = True) -> DevelopmentObjective:
