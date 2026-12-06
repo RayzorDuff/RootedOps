@@ -2,6 +2,28 @@
 
 The local Ollama adapter runs OpenCode in the existing macOS sandbox and routes inference through the parent-held loopback gateway. Tool authorization and network restrictions remain enforced by that sandbox.
 
+## Hosted text-only execution
+
+For an explicitly selected hosted provider, `mac-ai-handoff run` uses a direct parent-held completion when `--allow-tools` is absent and authorization remains `read-only`. This path does not start OpenCode, create a loopback server, submit tool schemas, run shell commands, or edit the workspace. It sends only the prompt and committed source explicitly named with `--scope`; each exported file is included as read-only text and bounded by the selected context and request limits. Disclosure approval and the explicit unknown-allowance exception remain required. The provider and exact model must be selected by the operator. The gateway makes no retries or provider fallback.
+
+Use this mode to qualify provider text inference independently from tool execution:
+
+```sh
+mac-ai-handoff doctor --provider groq-free --model openai/gpt-oss-120b --json
+mac-ai-handoff run RootedOps --workspace "$HOME/GitHub" \
+  --provider groq-free --model openai/gpt-oss-120b \
+  --beneficiary rootedops-shared-rooted-psyche --auth-profile rooted \
+  --approve-disclosure --allow-unknown-allowance --scope README.md \
+  --max-requests 3 --max-tokens 12000 --timeout 120 --json \
+  --prompt 'Summarize the scoped README and identify one concrete follow-up.'
+```
+
+The equivalent provider selection is `runcrate-free` with exact model `deepseek-ai/DeepSeek-V4.1-Flash`, `openrouter-free` with a currently catalog-qualified `:free` model, or `opencode-hosted-free` with a currently catalog-qualified zero-price model. For Groq and Runcrate, the corresponding parent environment variable must be set and their free-tier/extra-usage state must be confirmed as required by `hosted.py`. For OpenRouter, use only a model currently listed with `:free` and zero catalog prices. No credential is read by the client process or written into receipts. OpenCode-hosted direct inference has not received native acceptance; a text-only request can qualify that route but does not qualify its native client, tools, or write behavior.
+
+The structured receipt records `execution_mode=direct-text-only`, inference request count, reserved UTF-8 token upper bound, private findings path, failure stage, and one of the stable failure classes: local request budget, upstream context rejection, model identity mismatch, provider schema, upstream authentication, upstream rate limit, or allowance exhaustion. Raw responses and credentials are not included in receipts. The byte-derived reservation is conservative and is not model-specific tokenization.
+
+Use `--allow-tools` to select the separate OpenCode path. That path requires the native sandbox, qualified ripgrep runtime and exact tool capability. Passing text-only acceptance does not imply shell or workspace-write qualification. Workspace-write also requires explicit `--authorization-mode workspace-write`, committed scopes, and independent validation commands.
+
 ## OpenCode glob and grep runtime
 
 When a task explicitly authorizes tools, the parent locates a trusted `rg` executable, verifies its version output, copies it into a new private runtime directory, and records its exact version and SHA-256 in the private receipt. On macOS, the parent recursively inspects the Mach-O load commands with the system `otool`. System libraries remain covered by the platform paths already present in the base profile. Every non-system dependency must resolve to a trusted, non-writable regular file under Homebrew's canonical Cellar tree; the receipt binds its load path, canonical path, and SHA-256. The sandbox receives read access to only those verified literal dependency paths and execute access to only the staged `rg` file. It does not receive access to a package-manager subtree or arbitrary downloaded executable. Missing, unresolved, changed, mutable, unsupported, or out-of-root dependencies fail before inference.

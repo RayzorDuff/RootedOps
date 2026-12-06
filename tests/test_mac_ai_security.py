@@ -450,11 +450,21 @@ class EndToEndContractTests(unittest.TestCase):
         real_run = subprocess.run
         @contextlib.contextmanager
         def synthetic_server(binary, run, work, env, **kwargs):
+            self.assertEqual(kwargs.get('rg_binary'), str(Path(run) / 'runtime' / 'tool-bin' / 'rg'))
+            self.assertEqual(kwargs.get('rg_dependencies'), [])
             yield [binary], {**env, 'OPENCODE_PASSWORD': 'synthetic-session'}, 'http://127.0.0.1:12345', 12345
+        @contextlib.contextmanager
+        def synthetic_gateway(gateway):
+            yield 41414
         with patch.object(hosted, 'private_server', synthetic_server), patch.object(hosted, 'discover', return_value=[{'name': MODEL, 'tools': True, 'context': 32768}]), \
+             patch.object(hosted.BudgetGateway, 'serve', synthetic_gateway), \
              patch.object(hosted.shutil, 'which', return_value='/fixture/opencode'), \
              patch.object(hosted.os, 'access', return_value=True), \
              patch.object(hosted, 'qualify_sandbox', return_value=['synthetic-probe-replay']), \
+             patch.object(hosted, 'qualify_ripgrep_sandbox', return_value=['ripgrep-glob-files','ripgrep-grep-nested','ripgrep-read-nested']) as qualify_rg, \
+             patch.object(hosted, 'stage_ripgrep', side_effect=lambda run: {
+                 'path': str(Path(run) / 'runtime' / 'tool-bin' / 'rg'), 'version': 'ripgrep 16.0.0',
+                 'sha256': 'a' * 64, 'dependencies': []}) as stage_rg, \
              patch.object(hosted, 'sandbox_command', side_effect=lambda binary, *a, **kw: [binary]), \
              patch.object(hosted.subprocess, 'run', wraps=subprocess.run) as runner, \
              patch.object(hosted.ollama_handoff, 'execute', side_effect=execute), \
@@ -467,13 +477,98 @@ class EndToEndContractTests(unittest.TestCase):
             code, result, errors = self.invoke('--provider', 'openrouter-free', '--model', MODEL,
                 '--approve-disclosure', '--allow-unknown-allowance', '--allow-tools',
                 '--authorization-mode', 'workspace-write', '--scope', 'fixture.py')
-        self.assertEqual(code, 0, errors)
+        self.assertEqual(code, 0, errors + json.dumps(result, sort_keys=True))
         receipt = result['receipt']
         self.assertEqual(receipt['workspace_evidence']['changed_files'], ['fixture.py'])
+        self.assertEqual(receipt['workspace_evidence']['sandbox_runtime']['ripgrep_version'], 'ripgrep 16.0.0')
+        stage_rg.assert_called_once()
+        qualify_rg.assert_called_once()
         self.assertEqual((self.repo / 'fixture.py').read_text(), 'value = 1\n')
         self.assertEqual(receipt['allowance']['status'], 'unknown')
         self.assertNotIn('PRIVATE_SYNTHETIC_FINDING', Path(result['report_path']).read_text())
         self.assertNotIn('synthetic-provider-key', Path(result['receipt_path']).read_text())
+
+    def test_hosted_missing_ripgrep_dependency_fails_before_gateway_or_inference(self):
+        self.repo.joinpath('fixture.py').write_text('value = 1\n')
+        subprocess.run(['git', '-C', str(self.repo), 'init', '-q'], check=True)
+        subprocess.run(['git', '-C', str(self.repo), 'add', '.'], check=True)
+        subprocess.run(['git', '-C', str(self.repo), '-c', 'user.name=Synthetic', '-c',
+                        'user.email=synthetic@example.invalid', 'commit', '-qm', 'fixture'], check=True)
+        with patch.object(hosted, 'discover', return_value=[{'name': MODEL, 'tools': True, 'context': 32768}]), \
+             patch.object(hosted.shutil, 'which', return_value='/fixture/opencode'), \
+             patch.object(hosted.os, 'access', return_value=True), \
+             patch.object(hosted, 'stage_ripgrep', side_effect=hosted.ContractError(
+                 'Missing Mach-O dependency /opt/homebrew/opt/pcre2/lib/libpcre2-8.0.dylib')), \
+             patch.object(hosted, 'BudgetGateway') as gateway, \
+             patch.dict(os.environ, {'MAC_AI_OPENROUTER_KEY': 'synthetic-provider-key'}):
+            code, result, _ = self.invoke('--provider', 'openrouter-free', '--model', MODEL,
+                '--approve-disclosure', '--allow-unknown-allowance', '--allow-tools',
+                '--authorization-mode', 'workspace-write', '--scope', 'fixture.py')
+        self.assertEqual(code, 1)
+        gateway.assert_not_called()
+        evidence = result['receipt']['workspace_evidence']
+        self.assertEqual(evidence['preflight_failure']['stage'], 'ripgrep-runtime')
+        self.assertIn('libpcre2-8.0.dylib', evidence['preflight_failure']['reason'])
+        self.assertEqual(evidence['inference_requests'], 0)
+
+    def test_hosted_text_only_uses_parent_gateway_without_opencode_or_tools(self):
+        from mac_ai.hosted import HostedOpenCodeAdapter
+        from mac_ai.providers import builtin_capabilities
+        subprocess.run(['git', '-C', str(self.repo), 'init', '-q'], check=True)
+        (self.repo / 'fixture.py').write_text('answer = 42\n')
+        subprocess.run(['git', '-C', str(self.repo), 'add', '.'], check=True)
+        subprocess.run(['git', '-C', str(self.repo), '-c', 'user.name=Synthetic', '-c',
+                        'user.email=synthetic@example.invalid', 'commit', '-qm', 'fixture'], check=True)
+        captured = {}
+        def request(host, path, *, body=None, headers=None, timeout=15):
+            captured.update(host=host, path=path, body=body, headers=headers)
+            return {'model': MODEL, 'choices': [{'message': {'role': 'assistant',
+                    'content': 'PRIVATE_SYNTHETIC_ANALYSIS'}, 'finish_reason': 'stop'}]}
+        cap = next(item for item in builtin_capabilities() if item.provider_id == 'openrouter-free')
+        adapter = HostedOpenCodeAdapter(cap)
+        with (patch.object(hosted, 'discover', return_value=[{'name': MODEL, 'tools': False, 'context': 32768}]),
+              patch.object(hosted, 'request_json', side_effect=request),
+              patch.object(hosted, 'private_server') as server,
+              patch.object(hosted, 'stage_ripgrep') as stage_rg,
+              patch.object(hosted, 'qualify_sandbox') as sandbox,
+              patch.dict(os.environ, {'MAC_AI_OPENROUTER_KEY': 'synthetic-provider-key'})):
+            code, result, errors = self.invoke('--provider', 'openrouter-free', '--model', MODEL,
+                '--approve-disclosure', '--allow-unknown-allowance', '--scope', 'fixture.py')
+        self.assertEqual(code, 0, errors + json.dumps(result, sort_keys=True))
+        self.assertEqual(captured['host'], 'openrouter.ai')
+        self.assertEqual(captured['path'], '/api/v1/chat/completions')
+        self.assertNotIn('tools', captured['body'])
+        self.assertEqual(captured['body']['messages'][0]['role'], 'user')
+        self.assertIn('answer = 42', captured['body']['messages'][0]['content'])
+        self.assertFalse(captured['body']['provider']['allow_fallbacks'])
+        server.assert_not_called()
+        stage_rg.assert_not_called()
+        sandbox.assert_not_called()
+        evidence = result['receipt']['workspace_evidence']
+        self.assertEqual(evidence['execution_mode'], 'direct-text-only')
+        self.assertEqual(evidence['changed_files'], [])
+        self.assertEqual(result['messages'], ['PRIVATE_SYNTHETIC_ANALYSIS'])
+        self.assertNotIn('PRIVATE_SYNTHETIC_ANALYSIS', Path(result['receipt_path']).read_text())
+
+    def test_hosted_direct_text_classifies_upstream_failures_without_retry(self):
+        gateway = hosted.BudgetGateway('openrouter-free', MODEL, max_requests=3,
+            max_tokens=20000, deadline=hosted.time.monotonic()+30, key='synthetic')
+        for status, category in ((413, 'upstream-context-rejection'),
+                                 (401, 'upstream-authentication'),
+                                 (429, 'upstream-rate-limit')):
+            gateway.failure = None
+            with patch.object(hosted, 'request_json', side_effect=ContractError(f'Provider HTTP {status}')) as request:
+                with self.assertRaises(ContractError):
+                    gateway.complete_text([{'role': 'user', 'content': 'bounded'}])
+                request.assert_called_once()
+                self.assertIn(str(status), gateway.failure)
+                self.assertEqual(hosted.text_failure_code(gateway.failure, 'provider-inference'), category)
+        self.assertEqual(hosted.text_failure_code('Request or time budget exhausted', 'provider-inference'),
+                         'local-request-budget-exhausted')
+        self.assertEqual(hosted.text_failure_code('Provider model identity mismatch', 'provider-inference'),
+                         'model-identity-mismatch')
+        self.assertEqual(hosted.text_failure_code('Provider schema error', 'provider-inference'),
+                         'provider-schema-error')
 
 
 if __name__ == '__main__':
