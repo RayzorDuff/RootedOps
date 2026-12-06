@@ -122,6 +122,8 @@ class OmnigentDeploymentTests(unittest.TestCase):
         self.assertIn('up -d postgres', restore)
         self.assertIn('stop postgres', restore)
         self.assertIn("OMNIGENT_AUTH_PROVIDER", restore)
+        self.assertIn("OMNIGENT_ACCOUNTS_COOKIE_SECRET", restore)
+        self.assertIn("OMNIGENT_ACCOUNTS_BASE_URL", restore)
         self.assertNotIn('up -d omnigent', restore)
         self.assertNotIn("docker.sock", restore)
 
