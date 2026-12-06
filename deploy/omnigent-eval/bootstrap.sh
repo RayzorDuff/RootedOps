@@ -29,6 +29,7 @@ else:
 generated = {
     "POSTGRES_PASSWORD": secrets.token_hex(32),
     "OMNIGENT_OIDC_COOKIE_SECRET": secrets.token_hex(32),
+    "OMNIGENT_ACCOUNTS_COOKIE_SECRET": secrets.token_hex(32),
 }
 seen = set()
 updated = []
