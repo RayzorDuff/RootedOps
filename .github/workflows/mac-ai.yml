@@ -1,10 +1,10 @@
 name: Mac AI operator
 on:
   pull_request:
-    paths: ['scripts/mac_ai/**', 'scripts/mac_ai_handoff*', 'scripts/install_mac_ai_handoff.py', 'scripts/ollama*', 'tests/test_mac_ai*', 'tests/mac_ai/**', 'tests/test_ollama_tooling.py', '.github/workflows/mac-ai.yml']
+    paths: ['scripts/mac_ai/**', 'scripts/mac_ai_handoff*', 'scripts/install_mac_ai_handoff.py', 'scripts/ollama*', 'tests/test_mac_ai*', 'tests/mac_ai/**', 'tests/test_ollama_tooling.py', 'deploy/omnigent-eval/**', 'scripts/*omnigent*', 'tests/test_mac_ai_omnigent_deployment.py', 'docs/ai/resource-capability-registry.yaml', 'docs/operations/omnigent-evaluation.md', '.github/workflows/mac-ai.yml']
   push:
     branches: ['develop/mac-ai-contract']
-    paths: ['scripts/mac_ai/**', 'scripts/mac_ai_handoff*', 'scripts/install_mac_ai_handoff.py', 'scripts/ollama*', 'tests/test_mac_ai*', 'tests/mac_ai/**', 'tests/test_ollama_tooling.py', '.github/workflows/mac-ai.yml']
+    paths: ['scripts/mac_ai/**', 'scripts/mac_ai_handoff*', 'scripts/install_mac_ai_handoff.py', 'scripts/ollama*', 'tests/test_mac_ai*', 'tests/mac_ai/**', 'tests/test_ollama_tooling.py', 'deploy/omnigent-eval/**', 'scripts/*omnigent*', 'tests/test_mac_ai_omnigent_deployment.py', 'docs/ai/resource-capability-registry.yaml', 'docs/operations/omnigent-evaluation.md', '.github/workflows/mac-ai.yml']
 permissions:
   contents: read
 jobs:
