@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
+import shutil
 import stat
 import subprocess
 import sys
@@ -127,7 +128,8 @@ def python_executables():
     return tuple(dict.fromkeys(paths))
 
 
-def sandbox_command(binary: str, run: Path, work: Path, *, write=False, port=0, tools=False, server_port=0):
+def sandbox_command(binary: str, run: Path, work: Path, *, write=False, port=0, tools=False, server_port=0,
+                    rg_binary=None):
     if not os.access('/usr/bin/sandbox-exec', os.X_OK):
         raise ContractError('macOS sandbox-exec is required; execution fails closed')
     # System executables and libraries only. User home, auth stores, Keychain,
@@ -157,6 +159,12 @@ def sandbox_command(binary: str, run: Path, work: Path, *, write=False, port=0, 
     if tools:
         profile += '(allow process-exec (literal (param "PYTHON")) (literal (param "PYTHON_FRAMEWORK")))\n'
         profile += '(allow process-exec (subpath "/usr/bin") (subpath "/bin") (subpath "/usr/libexec"))\n'
+        if rg_binary:
+            rg_path = Path(rg_binary).resolve(strict=True)
+            if not rg_path.is_file() or not rg_path.is_relative_to(Path(run).resolve()):
+                raise ContractError('Ripgrep must be staged inside the private run directory')
+            profile += '(allow file-read-data (literal (param "RG_BINARY")))\n'
+            profile += '(allow process-exec (literal (param "RG_BINARY")))\n'
     if write:
         profile += '(allow file-write* (subpath (param "WORK")))\n'
     if port:
@@ -170,11 +178,15 @@ def sandbox_command(binary: str, run: Path, work: Path, *, write=False, port=0, 
         # permits binding only, never connecting to arbitrary loopback ports.
         profile += '(allow network-bind (local ip "localhost:*"))\n(allow network-inbound (local ip "localhost:*"))\n'
 
-    return ['/usr/bin/sandbox-exec', '-D', f'RUN={run}', '-D', f'STATE={run / "state"}',
-            '-D', f'WORK={work}', '-D', f'BINARY={binary}',
+    command = ['/usr/bin/sandbox-exec', '-D', f'RUN={run}', '-D', f'STATE={run / "state"}',
+            '-D', f'WORK={work}', '-D', f'BINARY={binary}']
+    if tools and rg_binary:
+        command.extend(['-D', f'RG_BINARY={rg_binary}'])
+    command.extend([
             '-D', f'PYTHON={python_executables()[0]}',
             '-D', f'PYTHON_FRAMEWORK={python_executables()[-1]}',
-            '-D', f'PYTHON_ROOT={Path(sys.base_prefix).resolve()}', '-p', profile, binary]
+            '-D', f'PYTHON_ROOT={Path(sys.base_prefix).resolve()}', '-p', profile, binary])
+    return command
 
 
 def file_inventory(path: Path):
@@ -188,9 +200,20 @@ def file_inventory(path: Path):
     return inventory
 
 
-def qualify_sandbox(run: Path, work: Path, *, write: bool, gateway_port=0, server_port=0):
-    """Real native negative probes using synthetic data, without reading credentials."""
+def ripgrep_probe_commands(work: Path, rg_binary: str):
+    """Build native nested-file glob/search probes for the exact staged executable."""
     import shlex
+    binary = shlex.quote(str(Path(rg_binary).resolve(strict=True)))
+    directory = shlex.quote(str(Path(rg_binary).resolve(strict=True).parent))
+    fixture = shlex.quote(str(Path(work) / 'native-rg-probe'))
+    return [
+        ('ripgrep-glob-files', f'PATH={directory}:$PATH rg --files {fixture}', True),
+        ('ripgrep-grep-nested', f'{binary} -n ROOTEDOPS_NATIVE_RG_PROBE {fixture}', True),
+    ]
+
+
+def qualify_sandbox(run: Path, work: Path, *, write: bool, gateway_port=0, server_port=0, rg_binary=None):
+    """Real native negative probes using synthetic data, without reading credentials."""
     from http.server import HTTPServer, BaseHTTPRequestHandler
     import threading
     class Probe(BaseHTTPRequestHandler):
@@ -209,7 +232,11 @@ def qualify_sandbox(run: Path, work: Path, *, write: bool, gateway_port=0, serve
         with tempfile.TemporaryDirectory(prefix='mac-ai-outside-') as temp:
             outside = Path(temp) / 'synthetic-private'
             outside.write_text('SYNTHETIC_CREDENTIAL_SENTINEL')
-            base = sandbox_command('/bin/sh', run, work, write=write, tools=True, port=gateway_port, server_port=server_port)
+            rg_fixture = work / 'native-rg-probe' / 'nested' / 'probe.txt'
+            rg_fixture.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            rg_fixture.write_text('ROOTEDOPS_NATIVE_RG_PROBE\n')
+            base = sandbox_command('/bin/sh', run, work, write=write, tools=True, port=gateway_port,
+                                   server_port=server_port, rg_binary=rg_binary)
             probes = [
                 ('allowed-shell', 'pwd', True),
                 ('private-read-denied', 'cat ' + shlex.quote(str(outside)), False),
@@ -217,6 +244,8 @@ def qualify_sandbox(run: Path, work: Path, *, write: bool, gateway_port=0, serve
                 ('alternate-loopback-denied', f'/usr/bin/nc -z -G 1 -w 1 127.0.0.1 {server.server_port}', False),
                 ('workspace-write-policy', 'echo permitted > ' + shlex.quote(str(work / 'sandbox-probe')), write),
             ]
+            if rg_binary:
+                probes.extend(ripgrep_probe_commands(work, rg_binary))
             results = []
             for name, command, expect_success in probes:
                 proc = subprocess.run([*base, '-c', command], cwd=work,
@@ -228,6 +257,7 @@ def qualify_sandbox(run: Path, work: Path, *, write: bool, gateway_port=0, serve
                                         proc.stderr.decode('utf-8', errors='replace')[:1200])
                 results.append(name)
             (work / 'sandbox-probe').unlink(missing_ok=True)
+            shutil.rmtree(work / 'native-rg-probe', ignore_errors=True)
             return results
     finally:
         server.shutdown()

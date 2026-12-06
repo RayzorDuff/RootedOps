@@ -123,18 +123,29 @@ class LocalInferenceGateway:
         if any(not isinstance(message, dict) or message.get("role") not in
                ("system", "user", "assistant", "tool") for message in messages):
             return self._error(400, "messages_invalid")
-        # UTF-8 bytes are a conservative upper bound for tokenizer token count.
-        try:
-            context_size = len(json.dumps(messages, ensure_ascii=False,
-                                          separators=(",", ":")).encode("utf-8"))
-        except (TypeError, ValueError, UnicodeEncodeError):
-            return self._error(400, "messages_invalid")
-        if context_size > self.context_tokens:
-            return self._error(413, "context_limit_exceeded")
         output_value = request.get("max_completion_tokens", request.get("max_tokens", self.max_output_tokens))
         if (isinstance(output_value, bool) or not isinstance(output_value, int) or
                 output_value < 1 or output_value > self.max_output_tokens):
             return self._error(413, "output_limit_exceeded")
+        # Count the complete model input envelope, including tool schemas and
+        # accumulated tool history, then reserve the requested output budget.
+        # UTF-8 bytes are a conservative upper bound; this never raises the
+        # configured model context ceiling.
+        try:
+            model_input = {key: value for key, value in request.items() if key in {
+                "messages", "tools", "tool_choice", "temperature", "top_p", "stop", "seed",
+                "presence_penalty", "frequency_penalty", "parallel_tool_calls", "reasoning_effort",
+            }}
+            context_size = len(json.dumps(model_input, ensure_ascii=False,
+                                          separators=(",", ":")).encode("utf-8"))
+        except (TypeError, ValueError, UnicodeEncodeError):
+            return self._error(400, "messages_invalid")
+        if context_size + output_value > self.context_tokens:
+            return self._error(413, "context_limit_exceeded", details={
+                "input_bytes_upper_bound": context_size,
+                "output_tokens_reserved": output_value,
+                "model_context_limit": self.context_tokens,
+            })
         try:
             self._verify()
         except GatewayError:
@@ -209,9 +220,16 @@ class LocalInferenceGateway:
                 + "\n\ndata: [DONE]\n\n").encode("utf-8")
 
     @staticmethod
-    def _error(status: int, code: str) -> tuple[int, dict[str, str], bytes]:
+    def _error(status: int, code: str, *, details: Optional[dict[str, int]] = None) -> tuple[int, dict[str, str], bytes]:
+        error = {"type": "rootedops_local_gateway", "code": code}
+        if details:
+            allowed = {"input_bytes_upper_bound", "output_tokens_reserved", "model_context_limit"}
+            if not all(key in allowed and isinstance(value, int) and not isinstance(value, bool) and value >= 0
+                       for key, value in details.items()):
+                raise GatewayError("Invalid safe gateway error details")
+            error["details"] = details
         return status, {"Content-Type": "application/json", "Cache-Control": "no-store"}, json.dumps(
-            {"error": {"type": "rootedops_local_gateway", "code": code}}, separators=(",", ":")
+            {"error": error}, separators=(",", ":")
         ).encode("utf-8")
 
     def __enter__(self) -> "LocalInferenceGateway":

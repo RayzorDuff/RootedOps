@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shlex
 import shutil
@@ -331,6 +332,33 @@ def parse_partial_events(raw):
             else:
                 tools['failed'] += 1
     return (sessions.pop() if len(sessions) == 1 else None), tools
+
+
+def summarize_partial_events(raw):
+    """Keep bounded partial text and safe tool-name/status evidence after failure."""
+    text, tools = [], []
+    source = raw.decode('utf-8', errors='replace') if isinstance(raw, bytes) else str(raw)
+    for line in source.splitlines()[:4096]:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        part = event.get('part') or {}
+        if not isinstance(part, dict):
+            part = {}
+        if event.get('type') == 'text' and isinstance(part.get('text'), str):
+            text.append(part['text'][:16_000])
+        if event.get('type') == 'tool_use' and len(tools) < 128:
+            state = (part.get('state') or {}).get('status')
+            name = part.get('tool') or part.get('name')
+            if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,63}', name):
+                name = 'unknown'
+            if state not in ('completed', 'denied', 'error', 'failed', 'running'):
+                state = 'unknown'
+            tools.append({'tool': name, 'status': state})
+    return {'text': '\n'.join(text)[:64_000], 'tools': tools}
 
 
 def parse_events(raw, allow_tools):

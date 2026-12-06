@@ -18,7 +18,7 @@ from .hosted import parse_events, parse_partial_events
 from .lifecycle import TaskLifecycleState
 from .local_gateway import LocalInferenceGateway, _forward_to_ollama
 from .providers import DoctorReport, DoctorRequest, ExecutionOutcome, ProviderAdapter, ProviderCapability
-from .runtime import RuntimeFailure, category, private_diagnostics, private_server
+from .runtime import RuntimeFailure, category, private_diagnostics, private_server, stage_ripgrep, structured_error_category
 from .safety import (
     atomic_private,
     export_source,
@@ -75,6 +75,10 @@ def verify_inference_model(model: str) -> str:
 
 def local_failure_category(stdout: bytes, stderr: bytes) -> str:
     # Only classify recognized structured local gateway errors; do not expose text.
+    structured = structured_error_category(stdout, stderr)
+    if structured in ("context_limit_exceeded", "output_limit_exceeded", "request_too_large",
+                     "provider-rate-limit", "upstream-allowance-exhausted", "provider-authentication"):
+        return structured
     for line in stdout.splitlines():
         try:
             event = ollama_handoff.json.loads(line)
@@ -327,10 +331,24 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
             state = run / "state"
             work.mkdir(mode=0o700)
             state.mkdir(mode=0o700)
+            staged_ripgrep = stage_ripgrep(run) if authorization.allow_tools else None
+            if staged_ripgrep:
+                evidence["sandbox_runtime"] = {"ripgrep_version": staged_ripgrep["version"],
+                                               "ripgrep_sha256": staged_ripgrep["sha256"],
+                                               "ripgrep_staged_path": staged_ripgrep["path"]}
 
             if task.scopes:
                 export_source(Path(task.repository), work, task.scopes)
             before = file_inventory(work)
+            source_sizes = {name: (work / name).stat().st_size for name in before
+                            if (work / name).is_file() and not (work / name).is_symlink()}
+            evidence["source_preflight"] = {
+                "file_count": len(source_sizes),
+                "total_bytes": sum(source_sizes.values()),
+                "largest_file_bytes": max(source_sizes.values(), default=0),
+                "context_limit_tokens": context_budget,
+                "tokenizer_estimate": "not-available; gateway uses conservative rendered-envelope byte upper bound",
+            }
             with LocalInferenceGateway(
                 task.model.name,
                 model_digest,
@@ -342,7 +360,8 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
                 write_mode = authorization.mode == "workspace-write"
                 evidence.update(gateway_inference_only=True, gateway_model_digest=model_digest)
                 evidence.update(endpoint=gateway.base_url, gateway_port=gateway.port)
-                probes = qualify_sandbox(run, work, write=write_mode, gateway_port=gateway.port)
+                probes = qualify_sandbox(run, work, write=write_mode, gateway_port=gateway.port,
+                                         rg_binary=staged_ripgrep["path"] if staged_ripgrep else None)
                 evidence.update(
                     {
                         "retained_workspace": str(work),
@@ -362,6 +381,8 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
                     gateway_token=gateway.token,
                     timeout_ms=task.timeout_seconds * 1000,
                 )
+                if staged_ripgrep:
+                    env["PATH"] = f"{Path(staged_ripgrep['path']).parent}:/usr/bin:/bin"
                 base = sandbox_command(
                     binary,
                     run,
@@ -388,6 +409,7 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
                     write=write_mode,
                     deadline=deadline,
                     sensitive=(task.prompt, gateway.token),
+                    rg_binary=staged_ripgrep["path"] if staged_ripgrep else None,
                 ) as (srv_base, client_env, url, server_port):
                     evidence.update(server_ready=True, private_server_port=server_port)
                     evidence["full_runtime_sandbox_checks"] = qualify_sandbox(
@@ -396,6 +418,7 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
                         write=write_mode,
                         gateway_port=gateway.port,
                         server_port=server_port,
+                        rg_binary=staged_ripgrep["path"] if staged_ripgrep else None,
                     )
                     result = ollama_handoff.execute(
                         [*srv_base, "run", "--server", url, "--model", f"{identity}/{task.model.name}", "--agent", "build", "--format", "json"],
@@ -413,6 +436,14 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
                     )
                     if result.returncode:
                         backend_session_id, tool_status = parse_partial_events(result.stdout)
+                        from .hosted import summarize_partial_events
+                        partial = summarize_partial_events(result.stdout)
+                        if partial["text"]:
+                            partial_path = run / "partial-findings.incomplete.txt"
+                            atomic_private(partial_path, partial["text"])
+                            evidence["partial_findings_path"] = str(partial_path)
+                        evidence["partial_findings_state"] = "incomplete"
+                        evidence["partial_tool_events"] = partial["tools"]
                         raise RuntimeFailure(
                             local_failure_category(result.stdout, result.stderr),
                             "Inspect private client diagnostics; no hosted fallback was attempted.",

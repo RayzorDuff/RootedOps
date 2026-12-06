@@ -2,6 +2,7 @@
 import base64
 from contextlib import contextmanager
 import http.client
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import queue
 import re
 import secrets
 import signal
+import shutil
 import socket
 import subprocess
 import threading
@@ -18,6 +20,88 @@ import ollama_handoff
 from .schema import ContractError
 from .safety import atomic_private, sandbox_command
 
+STRUCTURED_ERROR_CATEGORIES = {
+    "context_limit_exceeded": "context_limit_exceeded",
+    "output_limit_exceeded": "output_limit_exceeded",
+    "request_too_large": "request_too_large",
+    "provider_rate_limited": "provider-rate-limit",
+    "rate_limit_exceeded": "provider-rate-limit",
+    "quota_exhausted": "upstream-allowance-exhausted",
+    "insufficient_quota": "upstream-allowance-exhausted",
+    "provider_authentication_required": "provider-authentication",
+}
+
+
+def structured_error_category(stdout=b"", stderr=b""):
+    """Return a category only for known structured gateway/provider error codes."""
+    for stream in (stdout, stderr):
+        raw = stream if isinstance(stream, bytes) else str(stream).encode("utf-8", errors="replace")
+        for line in raw[-256_000:].splitlines():
+            try:
+                value = json.loads(line)
+            except (ValueError, TypeError):
+                continue
+            pending = [(value, 0)]
+            while pending:
+                item, depth = pending.pop()
+                if depth > 6:
+                    continue
+                if isinstance(item, dict):
+                    code = item.get("code") or item.get("error_code")
+                    kind = item.get("type") or item.get("error_type")
+                    if isinstance(code, str) and (kind == "rootedops_local_gateway" or code in STRUCTURED_ERROR_CATEGORIES):
+                        mapped = STRUCTURED_ERROR_CATEGORIES.get(code)
+                        if mapped:
+                            return mapped
+                    for key in ("error", "data", "response", "body", "details", "cause"):
+                        if key in item:
+                            child = item[key]
+                            if isinstance(child, str) and child.lstrip().startswith(("{", "[")):
+                                try:
+                                    child = json.loads(child)
+                                except ValueError:
+                                    continue
+                            pending.append((child, depth + 1))
+                elif isinstance(item, list):
+                    pending.extend((child, depth + 1) for child in item[:32])
+    return None
+
+
+def stage_ripgrep(run, *, runner=subprocess.run, which=shutil.which):
+    """Copy a trusted host ripgrep into the private run and pin its bytes for that run."""
+    source_name = which("rg")
+    if not source_name:
+        raise ContractError("A host ripgrep executable is required for sandboxed OpenCode glob/grep tools")
+    source = Path(source_name).resolve(strict=True)
+    info = source.stat()
+    if (not source.is_file() or info.st_size < 1 or info.st_size > 64_000_000
+            or info.st_uid not in (0, os.getuid())
+            or info.st_mode & 0o022):
+        raise ContractError("Ripgrep must be a trusted, non-group/world-writable executable")
+    destination_dir = Path(run) / "runtime" / "tool-bin"
+    destination_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    destination = destination_dir / "rg"
+    if destination.exists() or destination.is_symlink():
+        raise ContractError("Private ripgrep destination already exists")
+    data = source.read_bytes()
+    if not data or len(data) > 64_000_000:
+        raise ContractError("Ripgrep executable exceeds the staging limit")
+    destination.write_bytes(data)
+    destination.chmod(0o700)
+    digest = hashlib.sha256(data).hexdigest()
+    copied_digest = hashlib.sha256(destination.read_bytes()).hexdigest()
+    if digest != copied_digest:
+        raise ContractError("Staged ripgrep digest verification failed")
+    try:
+        version = runner([str(destination), "--version"], stdin=subprocess.DEVNULL, capture_output=True,
+                         timeout=5, check=False, env={"PATH": "/usr/bin:/bin"})
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ContractError("Ripgrep version qualification failed") from exc
+    first_line = (version.stdout or b"").decode("utf-8", errors="replace").splitlines()
+    if version.returncode != 0 or not first_line or not re.fullmatch(r"ripgrep [0-9]+\.[0-9]+\.[0-9]+", first_line[0]):
+        raise ContractError("Ripgrep version qualification failed")
+    return {"path": str(destination), "version": first_line[0], "sha256": digest}
+
 
 class RuntimeFailure(ContractError):
     def __init__(self, category, remediation, exit_code=None):
@@ -26,6 +110,9 @@ class RuntimeFailure(ContractError):
 
 
 def category(stdout=b'', stderr=b'', stage='execution'):
+    structured = structured_error_category(stdout, stderr)
+    if structured:
+        return structured
     data=(stdout+b'\n'+stderr).decode('utf-8',errors='replace').lower()
     # Only fixed categories leave the private diagnostic store. Error text is
     # untrusted and can contain prompts, headers, source or provider credentials.
@@ -95,10 +182,11 @@ def unused_port():
 
 
 @contextmanager
-def private_server(binary,run,work,env,*,gateway_port,tools,write,deadline,sensitive=()):
+def private_server(binary,run,work,env,*,gateway_port,tools,write,deadline,sensitive=(),rg_binary=None):
     port=unused_port();password=secrets.token_hex(32)
     server_env={**env,'OPENCODE_PASSWORD':password,'OPENCODE_PRINT_LOGS':'1'}
-    base=sandbox_command(binary,run,work,write=write,port=gateway_port,tools=tools,server_port=port)
+    base=sandbox_command(binary,run,work,write=write,port=gateway_port,tools=tools,
+                         server_port=port,rg_binary=rg_binary)
     command=[*base,'serve','--stdio','--hostname','127.0.0.1','--port',str(port)]
     process=subprocess.Popen(command,cwd=work,env=server_env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE,start_new_session=True)
