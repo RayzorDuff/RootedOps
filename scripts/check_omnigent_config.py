@@ -46,10 +46,15 @@ def validate(values: dict[str, str]) -> None:
             raise ValueError(key + " must contain at least 32 characters")
     if values["OMNIGENT_DOMAIN"] != values["OMNIGENT_PUBLIC_HOST"] or not re.fullmatch(r"[A-Za-z0-9.-]+", values["OMNIGENT_DOMAIN"]):
         raise ValueError("Omnigent domain and public host must be the same hostname")
+    if values.get("OMNIGENT_AUTH_ENABLED") not in (None, "", "1", "true", "TRUE"):
+        raise ValueError("OMNIGENT_AUTH_ENABLED must remain enabled")
+    if values.get("OMNIGENT_AUTH_PROVIDER") not in (None, "", "oidc"):
+        raise ValueError("OMNIGENT_AUTH_PROVIDER must remain oidc")
     if not values["OMNIGENT_OIDC_ISSUER"].startswith("https://"):
         raise ValueError("OIDC issuer must use HTTPS")
-    if not values["OMNIGENT_OIDC_ALLOWED_DOMAINS"]:
-        raise ValueError("allowed login domains must be explicitly restricted")
+    domains = [d.strip() for d in values["OMNIGENT_OIDC_ALLOWED_DOMAINS"].split(",") if d.strip()]
+    if not domains or any("*" in d or not re.fullmatch(r"[A-Za-z0-9.-]+", d) or "." not in d for d in domains):
+        raise ValueError("allowed login domains must be explicitly restricted to valid domain names")
 
 
 def main() -> int:
