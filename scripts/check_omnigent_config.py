@@ -24,7 +24,7 @@ def read_env(path: Path) -> dict[str, str]:
         if match:
             key, value = match.groups()
             value = value.strip()
-            if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\\"":
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
                 value = value[1:-1]
             values[key] = value
     return values
