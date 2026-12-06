@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install Omnigent's pinned native host CLI for the current Linux account.
+# Install an isolated Omnigent v0.24.0 host for the current Linux account.
 # Run separately as ai-dank, ai-edanks, or ai-rooted; never run as root.
 set -Eeuo pipefail
 
@@ -12,10 +12,35 @@ server="$1"
 [[ "$server" == https://* ]] || { echo "Evaluation server URL must use HTTPS." >&2; exit 2; }
 command -v uv >/dev/null || { echo "Install uv for this account before running this script." >&2; exit 2; }
 
-uv tool install --python 3.12 "git+https://github.com/omnigent-ai/omnigent.git@v0.24.0"
-# Sign in interactively through the evaluation Authentik application.
-# This stores the native Omnigent host credential only in this Linux account.
-omnigent login "$server"
-# Upstream installs a per-user system service; it does not need Docker access.
-omni host enable
-omni host status
+install_dir="$HOME/.local/opt/omnigent-eval-v0.24.0"
+data_dir="$HOME/.local/share/omnigent-eval-v0.24.0"
+for directory in "$install_dir" "$data_dir"; do
+  if [[ -L "$directory" ]]; then
+    echo "Refusing symlinked evaluation directory: $directory" >&2
+    exit 2
+  fi
+  if [[ -e "$directory" ]]; then
+    [[ -d "$directory" && "$(stat -c '%a' "$directory")" == 700 && "$(stat -c '%u' "$directory")" == "$(id -u)" ]] || {
+      echo "Existing evaluation directory must be user-owned mode 0700: $directory" >&2
+      exit 2
+    }
+  else
+    mkdir -m 700 -- "$directory"
+  fi
+done
+
+if [[ ! -x "$install_dir/bin/omnigent" || ! -x "$install_dir/bin/omni" ]]; then
+  uv venv --python 3.12 "$install_dir"
+  uv pip install --python "$install_dir/bin/python" \
+    "git+https://github.com/omnigent-ai/omnigent.git@v0.24.0"
+else
+  version="$("$install_dir/bin/python" -c 'import importlib.metadata; print(importlib.metadata.version("omnigent"))')"
+  [[ "$version" == "0.24.0" ]] || { echo "Unexpected existing Omnigent version in isolated evaluation directory." >&2; exit 2; }
+fi
+
+# Keep server login and host identity in an evaluation-only data directory,
+# separate from any existing Omnigent profile for this Linux user.
+export OMNIGENT_DATA_DIR="$data_dir"
+"$install_dir/bin/omnigent" login "$server"
+"$install_dir/bin/omni" host enable
+"$install_dir/bin/omni" host status
