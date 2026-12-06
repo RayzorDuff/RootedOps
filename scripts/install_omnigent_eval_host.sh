@@ -2,6 +2,12 @@
 # Install an isolated Omnigent v0.24.0 host for the current Linux account.
 # Run separately as ai-dank, ai-edanks, or ai-rooted; never run as root.
 set -Eeuo pipefail
+umask 077
+
+mkdir -p -- "$HOME/.local/opt" "$HOME/.local/share"
+for parent in "$HOME/.local" "$HOME/.local/opt" "$HOME/.local/share"; do
+  [[ ! -L "$parent" ]] || { echo "Refusing symlinked Omnigent parent directory." >&2; exit 2; }
+done
 
 if [[ "${EUID}" == 0 ]]; then
   echo "Run this as the intended unprivileged native agent account." >&2
