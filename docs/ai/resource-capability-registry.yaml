@@ -1,0 +1,147 @@
+schema_version: 1
+updated: 2026-12-06
+purpose: >
+  Platform-independent record of AI resources, capabilities, limitations and
+  operational evidence. This registry contains no credentials and is not an
+  organizational allocation policy.
+confidence_levels:
+  documented: Upstream or operator documentation only.
+  source_reviewed: Code or configuration inspected; no native acceptance.
+  native_accepted: Operator acceptance evidence for the named runtime and scope.
+resources:
+  - id: dell-windows-gpt-oss-20b
+    host: Windows Dell
+    provider: local
+    model: GPT-OSS 20B
+    capabilities: [text, shell, workspace-edit, independent-validation]
+    qualification: native_accepted
+    result: Passed native Mac AI text, shell, edit and independent validation acceptance.
+    limits: Does not establish a requirement for a permanent Omnigent runner on the Dell.
+    evidence: https://github.com/RayzorDuff/RootedOps/issues/191
+
+  - id: ai-dank-codex
+    host: ai-dank
+    provider: Codex subscription
+    model: operator-selected Codex model
+    capabilities: [read-only-development, supervised-workspace-write]
+    qualification: native_accepted
+    result: Two substantive read-only OrgWorks assignments passed; partial workspace-write work was recovered.
+    limits: No general unattended containment qualification is implied.
+    evidence: https://github.com/RayzorDuff/RootedOps/pull/201
+
+  - id: ai-dank-antigravity-acp
+    host: ai-dank
+    provider: Google AI Pro subscription (shared account)
+    model: gemini-4-hydrogen-high
+    capabilities: [text, multi-turn, supervised-shell]
+    qualification: native_accepted
+    result: ACP session, structured usage, permission exchange, cancellation and exact approved wc command accepted. Account upgraded to Google AI Pro.
+    limits: Filesystem containment, scoped editing and unattended execution remain unqualified. No Gemini API key is needed for native OAuth.
+    evidence: https://github.com/RayzorDuff/RootedOps/pull/203#issuecomment-7450580150
+
+  - id: ai-dank-antigravity-print
+    host: ai-dank
+    provider: Google AI Pro subscription (same account as ACP)
+    model: gemini-4-hydrogen-high
+    capabilities: [text]
+    qualification: native_accepted
+    result: Inference returned, but native command was denied and dispatcher correctly failed the assignment.
+    limits: No shell/edit capability qualified.
+    evidence: https://github.com/RayzorDuff/RootedOps/pull/203#issuecomment-7450445905
+
+  - id: mac-antigravity
+    host: Mac
+    provider: Google AI Pro subscription (same account as ai-dank)
+    model: gemini-4-neon-high
+    capabilities: [native-text, supervised-acp-under-qualification]
+    qualification: source_reviewed
+    result: Operator reports the same Google AI Pro account; Mac and ai-dank report different model variants.
+    limits: These are two execution environments using one subscription and allowance pool, not independent quotas. Refresh live allowance before a task.
+    evidence: https://github.com/RayzorDuff/RootedOps/pull/203
+
+  - id: ai-dank-antigravity-model-catalog
+    host: ai-dank
+    provider: Google AI Pro native Antigravity OAuth
+    model: [gemini-4-hydrogen-low, gemini-4-hydrogen-medium, gemini-4-hydrogen-high, gemini-4-hydrogen-xhigh]
+    capabilities: [model-discovery, context-and-usage-reporting]
+    qualification: native_accepted
+    result: Authenticated ACP session reported free-tier identity before the account upgrade; operator subsequently confirmed Google AI Pro.
+    limits: Subscription entitlement and current allowance must be refreshed from the native account; never treat models on Mac and ai-dank as separate allowance pools.
+    evidence: https://github.com/RayzorDuff/RootedOps/pull/203#issuecomment-7450526870
+
+  - id: dell-ollama
+    host: Windows Dell
+    provider: local Ollama
+    model: operator-selected local models
+    capabilities: [inference]
+    qualification: source_reviewed
+    result: Inference gateway corrections remain assigned separately; no permanent execution runner requirement is established.
+    limits: Verify gateway enforcement, network privacy and model-specific acceptance before use.
+    evidence: https://github.com/RayzorDuff/RootedOps/issues/192
+
+  - id: groq-gpt-oss-120b
+    host: hosted
+    provider: Groq free tier
+    model: GPT-OSS 120B
+    capabilities: [catalog-discovery]
+    qualification: source_reviewed
+    result: Authenticated catalog succeeded; direct text-only assignment failed after three request admissions.
+    limits: Catalog authentication alone does not establish assignment readiness.
+    evidence: https://github.com/RayzorDuff/RootedOps/issues/188
+
+  - id: openrouter-zero-price-models
+    host: hosted
+    provider: OpenRouter approved zero-price catalog
+    model: operator-approved free model IDs
+    capabilities: [model-catalog]
+    qualification: documented
+    result: Zero-price models are available resources; no direct text-only success is recorded here.
+    limits: Verify current zero-price status and select model explicitly; no paid fallback.
+    evidence: https://github.com/RayzorDuff/RootedOps/issues/188
+
+  - id: gemini-developer-api
+    host: hosted
+    provider: Gemini Developer API
+    model: operator-managed Gemini integration
+    capabilities: []
+    qualification: documented
+    result: Existing unpublished Gemini integration is preserved; no API execution acceptance is claimed.
+    limits: Credentials remain parent-only. Verify entitlement and model identity at dispatch.
+    evidence: https://github.com/RayzorDuff/RootedOps/issues/194
+
+  - id: runcrate-deepseek-v4-flash
+    host: hosted
+    provider: Runcrate free tier
+    model: DeepSeek V4.1 Flash
+    capabilities: []
+    qualification: documented
+    result: Operator confirmed configuration; no successful assignment evidence is recorded.
+    limits: Refresh allowance and runtime qualification at dispatch.
+    evidence: https://github.com/RayzorDuff/RootedOps/issues/188
+
+  - id: opencode-hosted-flint
+    host: hosted
+    provider: OpenCode free model
+    model: Flint
+    capabilities: []
+    qualification: source_reviewed
+    result: Previous direct text-only assignment failed.
+    limits: No successful execution evidence supplied.
+    evidence: https://github.com/RayzorDuff/RootedOps/issues/188
+
+  - id: mac-ripgrep-runtime
+    host: Mac
+    provider: local tool runtime
+    model: n/a
+    capabilities: [glob, grep, file-read]
+    qualification: source_reviewed
+    result: Native acceptance found staged ripgrep unable to load Homebrew PCRE2 under sandbox enforcement; PR 202 remains remediation candidate.
+    limits: Do not claim native qualification until actual Mac acceptance passes.
+    evidence: https://github.com/RayzorDuff/RootedOps/pull/202
+
+observations:
+  - Timestamp each changing allowance, quota, catalog and availability observation separately.
+  - This records shared-account observations; never sum multiple machines into multiple subscriptions.
+  - Keep execution receipts and private diagnostics outside the public registry.
+  - Never store tokens, cookies, passwords or credential files here.
+  - Record exact model/version, host, task capability, result and evidence URL.
