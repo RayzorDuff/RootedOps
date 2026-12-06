@@ -99,6 +99,28 @@ The script verifies the manifest, rotates the database and cookie secrets, switc
 
 Do not use `docker compose down -v` on either project except after explicit data-retirement approval and verified export.
 
+## Upgrade procedure
+
+Treat every upstream Omnigent release as a reviewed evaluation change:
+
+1. Read the release notes and migration requirements for the exact version.
+2. Create and verify a private backup with `scripts/backup_omnigent_eval.sh`.
+3. Update the Omnigent and PostgreSQL tags in `compose.yaml` in a review branch. Keep the application version explicit; do not use `latest`.
+4. Verify the official registry manifest digests and record them in the review before using the release for a longer-lived deployment.
+5. Validate the private configuration, then pull and update only the evaluation project:
+
+```bash
+python3 scripts/check_omnigent_eval_config.py
+cd deploy/omnigent-eval
+docker compose config --quiet
+docker compose pull
+docker compose up -d --wait
+docker compose ps
+docker compose logs --tail=100 omnigent
+```
+
+6. Recheck login, mobile/browser access, native host reconnect, session history, artifacts, cancellation, and the approved permission flow. Restore into a new isolated project if the release fails. Do not downgrade PostgreSQL data files in place; restore a verified backup into separate volumes.
+
 ## Regression checks
 
 ```bash
