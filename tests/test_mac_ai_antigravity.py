@@ -564,6 +564,20 @@ class AntigravityExecutionTests(unittest.TestCase):
         self.assertEqual(parsed.token_usage["thinking_tokens"], 47)
         self.assertEqual(parsed.token_usage["cache_read_tokens"], 8389)
 
+    def test_success_status_with_denied_actions_is_not_success(self) -> None:
+        stream = ndjson([
+            {"event":"init","init":{"conversation_id":"denied-empty","permission_mode":"request-review"}},
+            {"event":"result","result":{"status":"SUCCESS","response":"",
+                "denied_actions":[{"tool":"command","name":"Bash"}]}},
+        ])
+        parsed = antigravity.parse_agy_stream_json(stream)
+        self.assertTrue(parsed.has_final_result)
+        self.assertFalse(parsed.error_detected)
+        self.assertEqual(parsed.permission_mode, "request-review")
+        self.assertEqual(parsed.tools_attempted, 1)
+        self.assertEqual(parsed.tools_denied, 1)
+        self.assertEqual(parsed.tool_names, ["command"])
+
     def test_authorization_modes_and_no_allowance_inference(self) -> None:
         from mac_ai.schema import ModelSpec, OperationalAuthorization, TaskSpec
 
@@ -589,6 +603,44 @@ class AntigravityExecutionTests(unittest.TestCase):
         cmd_edit = antigravity.build_agy_command("agy", base_task, OperationalAuthorization(mode="workspace-write", allow_tools=True))
         self.assertIn("--sandbox", cmd_edit)
         self.assertEqual(cmd_edit[cmd_edit.index("--mode") + 1], "accept-edits")
+        for cmd in (cmd_text, cmd_ro_tools, cmd_edit):
+            self.assertIn("--settings", cmd)
+            settings = json.loads(cmd[cmd.index("--settings") + 1])
+            self.assertEqual(settings["trustedWorkspaces"], [str(self.repo.resolve())])
+            self.assertTrue(settings["enableTerminalSandbox"])
+            self.assertEqual(settings["toolPermission"], "proceed-in-sandbox")
+            self.assertFalse(settings["allowNonWorkspaceAccess"])
+            self.assertFalse(settings["useG1Credits"])
+            self.assertNotIn("permissions", settings)
+            self.assertNotIn("--dangerously-skip-permissions", cmd)
+
+    def test_success_event_with_denial_or_empty_response_fails_closed(self):
+        cases = [
+            ("denied", [{"event":"init","init":{"conversation_id":"denied","permission_mode":"request-review"}},
+                        {"event":"result","result":{"status":"SUCCESS","response":"",
+                         "denied_actions":[{"tool":"command","name":"Bash"}]}}], "sandbox-denied-action"),
+            ("empty", [{"event":"init","init":{"conversation_id":"empty"}},
+                       {"event":"result","result":{"status":"SUCCESS","response":"  \n"}}], "empty-response"),
+        ]
+        for name, events, expected_error in cases:
+            with self.subTest(name=name):
+                with patch.object(antigravity, "run_agy_subprocess", side_effect=[
+                    subprocess.CompletedProcess([], 0, USAGE_AVAILABLE, ""),
+                    subprocess.CompletedProcess([], 0, ndjson(events), ""),
+                ]):
+                    code, out, _ = self.invoke(
+                        "run", "RootedOps", "--provider", "google-antigravity",
+                        "--beneficiary", "rootedops-shared-rooted-psyche",
+                        "--workspace", str(self.workspace), "--model", "gemini-2.5-pro",
+                        "--json", stdin_text="bounded synthetic acceptance",
+                    )
+                self.assertEqual(code, 1)
+                payload = json.loads(out)
+                self.assertEqual(payload["receipt"]["error_code"], expected_error)
+                self.assertEqual(payload["receipt"]["lifecycle_state"], "failed")
+                if name == "denied":
+                    self.assertEqual(payload["receipt"]["tool_status"]["denied"], 1)
+                    self.assertEqual(payload["receipt"]["workspace_evidence"]["permission_mode"], "request-review")
 
 
 if __name__ == "__main__":

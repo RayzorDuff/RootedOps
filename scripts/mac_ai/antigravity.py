@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 14893)
+Total output lines: 1297
+
 """Native Google Antigravity CLI (agy) execution adapter."""
 
 import base64
@@ -69,6 +72,7 @@ class AgyStreamResult:
     has_final_result: bool = False
     error_detected: bool = False
     error_code: Optional[str] = None
+    permission_mode: Optional[str] = None
     quota_exhausted: bool = False
     reset_at: Optional[str] = None
     malformed_events: int = 0
@@ -417,6 +421,10 @@ def parse_agy_stream_json(stdout_text: str) -> AgyStreamResult:
             init_payload = event.get("init")
             if result.conversation_id is None:
                 result.conversation_id = _extract_cid_from_obj(init_payload)
+            if isinstance(init_payload, dict):
+                permission_mode = init_payload.get("permission_mode") or init_payload.get("permissionMode")
+                if isinstance(permission_mode, str) and permission_mode.strip():
+                    result.permission_mode = permission_mode.strip()
             continue
 
         if event_name == "step_update":
@@ -476,407 +484,27 @@ def parse_agy_stream_json(stdout_text: str) -> AgyStreamResult:
                 continue
             if result.conversation_id is None:
                 result.conversation_id = _extract_cid_from_obj(res_payload)
-            usage = _normalize_token_usage(res_payload.get("usage"))
-            if usage is not None:
-                result.token_usage = usage
-            res_status = str(res_payload.get("status") or "").upper()
-            response_text = res_payload.get("response")
-            if isinstance(response_text, str) and response_text and not result.messages:
-                result.messages.append(response_text)
-            result.has_final_result = True
-            if res_status != "SUCCESS":
-                result.error_detected = True
-                if _is_quota_error(res_payload) or _is_quota_error(event):
-                    result.quota_exhausted = True
-                    result.reset_at = result.reset_at or _extract_reset_at(res_payload) or _extract_reset_at(event)
-                    result.error_code = "quota_exhausted"
-                else:
-                    result.error_code = str(res_payload.get("error_code") or res_payload.get("code") or "agy_result_error")
-            continue
-
-        if event_type in ("tool_use", "tool_call", "tool_start"):
-            result.tools_attempted += 1
-            tool_name = event.get("name") or event.get("tool_name") or event.get("tool")
-            if isinstance(tool_name, str) and tool_name.strip() and tool_name.strip() not in result.tool_names:
-                result.tool_names.append(tool_name.strip())
-        elif event_type in ("tool_result", "tool_output", "tool_end", "tool_error"):
-            if result.tools_attempted == 0:
-                result.tools_attempted += 1
-            status = str(event.get("status") or "").lower()
-            if event.get("denied") is True or status == "denied" or event.get("permission_denied") is True:
-                result.tools_denied += 1
-            elif event.get("is_error") is True or event.get("error") or status in ("error", "failed") or event_type == "tool_error":
-                result.tools_failed += 1
-            else:
-                result.tools_succeeded += 1
-
-        usage = _normalize_token_usage(event.get("usage"))
-        if usage is not None:
-            result.token_usage = usage
-
-        if event_type in ("text", "assistant", "message"):
-            result.messages.extend(_extract_text_blocks(event))
-        elif event_type == "result":
-            result.has_final_result = True
-            if not result.messages and isinstance(event.get("result"), str) and event["result"]:
-                result.messages.append(event["result"])
-            if event.get("is_error") is True or subtype == "error":
-                result.error_detected = True
-                if _is_quota_error(event):
-                    result.quota_exhausted = True
-                    result.reset_at = result.reset_at or _extract_reset_at(event)
-                    result.error_code = "quota_exhausted"
-                else:
-                    result.error_code = str(event.get("error_code") or event.get("code") or "agy_result_error")
-        elif event_type in ("done", "step_finish") and (event.get("reason") == "stop" or subtype == "success" or not event_type == "step_finish"):
-            result.has_final_result = True
-
-        if event_type == "error" or subtype == "error" or (event.get("is_error") is True and event_type not in ("tool_result", "tool_output", "tool_error")):
-            result.error_detected = True
-            if _is_quota_error(event):
-                result.quota_exhausted = True
-                result.reset_at = result.reset_at or _extract_reset_at(event)
-                result.error_code = "quota_exhausted"
-            elif result.error_code is None:
-                result.error_code = str(event.get("error_code") or event.get("code") or "agy_stream_error")
-
-    return result
-
-
-def build_agy_command(
-    binary: str,
-    task: TaskSpec,
-    authorization: OperationalAuthorization,
-) -> list[str]:
-    """Construct the sandboxed agy CLI command without skipping permission review."""
-    cmd = [binary, "--sandbox"]
-    if authorization.mode == "read-only":
-        if authorization.allow_tools:
-            # Use the CLI's default permission behavior.
-            # Read-only intent is not an enforced tool boundary.
-            pass
-        else:
-            cmd.extend(["--mode", "plan"])
-    elif authorization.mode == "workspace-write":
-        cmd.extend(["--mode", "accept-edits"])
-    if task.effort:
-        cmd.extend(["--effort", task.effort])
-    if task.model.name and task.model.name != "default":
-        cmd.extend(["--model", task.model.name])
-    cmd.extend([
-        "--output-format", "stream-json",
-        "--print-timeout", f"{task.timeout_seconds}s",
-        "-p", task.prompt,
-    ])
-    return cmd
-
-
-def require_qualified_identity_and_isolation():
-    raise ContractError('Antigravity dispatch blocked: authenticated organization identity and credential isolation are unqualified; no allowance consumed')
-
-
-class AntigravityAdapter(ProviderAdapter):
-    """Provider adapter for the native Google Antigravity CLI (agy)."""
-
-    def __init__(self, cap: ProviderCapability) -> None:
-        self._capability = cap
-
-    @property
-    def capability(self) -> ProviderCapability:
-        return self._capability
-
-    def doctor(self, request: DoctorRequest) -> DoctorReport:
-        if request.auth_profile in AUTH_PROFILE_ACCOUNTS:
-            return self._remote_doctor(request)
-        checks: list[str] = []
-        binary = find_agy_binary()
-        if binary is None:
-            return DoctorReport(
-                provider_id=self._capability.provider_id,
-                healthy=False,
-                status="unhealthy",
-                summary="Antigravity CLI (agy) is required on PATH",
-                checks=(),
-                capability=self._capability.to_dict(),
-            )
-        checks.append("agy-binary-found")
-
-        allowance = AllowanceState(status="unknown", source="agy-usage")
-        try:
-            usage_proc = run_agy_subprocess([binary, "usage", "--json"], timeout=15)
-            if usage_proc.returncode == 0:
-                allowance = parse_agy_usage(usage_proc.stdout)
-                checks.append("agy-usage-checked")
-            else:
-                allowance = AllowanceState(status="unknown", source="agy-usage", remaining_hint=f"exit-{usage_proc.returncode}")
-        except (OSError, subprocess.TimeoutExpired):
-            allowance = AllowanceState(status="unknown", source="agy-usage", remaining_hint="usage-check-failed")
-
-        models: list[dict[str, Any]] = []
-        try:
-            models_proc = run_agy_subprocess([binary, "models"], timeout=15)
-            if models_proc.returncode == 0:
-                models = parse_agy_models(models_proc.stdout)
-                checks.append("agy-models-checked")
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-
-        try:
-            with tempfile.NamedTemporaryFile(dir=ollama_handoff.private_log_dir()):
-                pass
-            checks.append("private-receipt-directory-verified")
-        except (ollama_handoff.HandoffError, OSError):
-            return DoctorReport(
-                provider_id=self._capability.provider_id,
-                healthy=False,
-                status="unhealthy",
-                summary="Could not verify the private receipt directory",
-                checks=tuple(checks),
-                capability=self._capability.to_dict(),
-                allowance=allowance.to_dict(),
-                available_models=models,
-            )
-
-        if allowance.status != "available":
-            return DoctorReport(
-                provider_id=self._capability.provider_id,
-                healthy=False,
-                status="unhealthy",
-                summary="Antigravity quota is exhausted",
-                checks=tuple(checks),
-                capability=self._capability.to_dict(),
-                allowance=allowance.to_dict(),
-                available_models=models,
-            )
-
-        if request.model and request.model != "default" and models:
-            known = {m["name"] for m in models}
-            if request.model not in known:
-                return DoctorReport(
-                    provider_id=self._capability.provider_id,
-                    healthy=False,
-                    status="unhealthy",
-                    summary=f"Requested model '{request.model}' was not found in agy models",
-                    checks=tuple(checks),
-                    capability=self._capability.to_dict(),
-                    allowance=allowance.to_dict(),
-                    available_models=models,
-                )
-
-        return DoctorReport(
-            provider_id=self._capability.provider_id,
-            healthy=False,
-            status="unhealthy",
-            summary="CLI prerequisites found; dispatch blocked pending verified account identity and credential isolation",
-            checks=tuple(checks),
-            capability=self._capability.to_dict(),
-            allowance=allowance.to_dict(),
-            available_models=models,
-        )
-
-    def _remote_doctor(self, request: DoctorRequest) -> DoctorReport:
-        checks: list[str] = []
-        try:
-            profile = load_remote_profile(request.auth_profile)
-            checks.append("remote-profile-config-verified")
-            probe_remote_identity(profile)
-            checks.append("remote-ssh-identity-verified")
-        except (ContractError, OSError, subprocess.SubprocessError) as exc:
-            return DoctorReport(
-                provider_id=self._capability.provider_id,
-                healthy=False,
-                status="unhealthy",
-                summary=str(exc),
-                checks=tuple(checks),
-                capability=self._capability.to_dict(),
-            )
-
-        agy_version = "unknown"
-        try:
-            ver_proc = run_ssh_command(profile, '"$HOME/.local/bin/agy" --version', timeout=20)
-            if ver_proc.returncode != 0:
-                return DoctorReport(
-                    provider_id=self._capability.provider_id,
-                    healthy=False,
-                    status="unhealthy",
-                    summary=f"Remote agy binary check failed (exit {ver_proc.returncode})",
-                    checks=tuple(checks),
-                    capability=self._capability.to_dict(),
-                )
-            agy_version = ver_proc.stdout.decode("utf-8", errors="replace").strip() or "unknown"
-            checks.append("remote-agy-version-verified")
-        except (ContractError, OSError, subprocess.SubprocessError) as exc:
-            return DoctorReport(
-                provider_id=self._capability.provider_id,
-                healthy=False,
-                status="unhealthy",
-                summary=f"Remote agy version check failed: {exc}",
-                checks=tuple(checks),
-                capability=self._capability.to_dict(),
-            )
-
-        allowance = AllowanceState(status="unknown", source="agy-usage")
-        try:
-            usage_proc = run_ssh_command(profile, '"$HOME/.local/bin/agy" usage --json', timeout=25)
-            if usage_proc.returncode == 0:
-                allowance = parse_agy_usage(usage_proc.stdout.decode("utf-8", errors="replace"))
-                checks.append("agy-usage-checked")
-            else:
-                allowance = AllowanceState(status="unknown", source="agy-usage", remaining_hint=f"exit-{usage_proc.returncode}")
-        except (ContractError, OSError, subprocess.SubprocessError):
-            allowance = AllowanceState(status="unknown", source="agy-usage", remaining_hint="usage-check-failed")
-
-        models: list[dict[str, Any]] = []
-        try:
-            models_proc = run_ssh_command(profile, '"$HOME/.local/bin/agy" models', timeout=25)
-            if models_proc.returncode == 0:
-                models = parse_agy_models(models_proc.stdout.decode("utf-8", errors="replace"))
-                checks.append("agy-models-checked")
-        except (ContractError, OSError, subprocess.SubprocessError):
-            pass
-
-        try:
-            with tempfile.NamedTemporaryFile(dir=ollama_handoff.private_log_dir()):
-                pass
-            checks.append("private-receipt-directory-verified")
-        except (ollama_handoff.HandoffError, OSError):
-            return DoctorReport(
-                provider_id=self._capability.provider_id,
-                healthy=False,
-                status="unhealthy",
-                summary="Could not verify the private receipt directory",
-                checks=tuple(checks),
-                capability=self._capability.to_dict(),
-                allowance=allowance.to_dict(),
-                available_models=models,
-            )
-
-        if allowance.status != "available":
-            return DoctorReport(
-                provider_id=self._capability.provider_id,
-                healthy=False,
-                status="unhealthy",
-                summary="Antigravity quota is exhausted or unavailable",
-                checks=tuple(checks),
-                capability=self._capability.to_dict(),
-                allowance=allowance.to_dict(),
-                available_models=models,
-            )
-
-        if request.model and request.model != "default" and models:
-            known = {m["name"] for m in models}
-            if request.model not in known:
-                return DoctorReport(
-                    provider_id=self._capability.provider_id,
-                    healthy=False,
-                    status="unhealthy",
-                    summary=f"Requested model '{request.model}' was not found in remote agy models",
-                    checks=tuple(checks),
-                    capability=self._capability.to_dict(),
-                    allowance=allowance.to_dict(),
-                    available_models=models,
-                )
-
-        acct_label = profile.attested_account or "operator-attested"
-        return DoctorReport(
-            provider_id=self._capability.provider_id,
-            healthy=True,
-            status="ready",
-            summary=(
-                f"Remote Antigravity ({agy_version}) ready for profile '{profile.profile_id}' "
-                f"({profile.linux_user}@{profile.host}; account={acct_label})"
-            ),
-            checks=tuple(checks),
-            capability=self._capability.to_dict(),
-            allowance=allowance.to_dict(),
-            available_models=models,
-        )
-
-    def execute(
-        self,
-        task: TaskSpec,
-        authorization: OperationalAuthorization,
-        eligibility: EligibilityDecision,
-    ) -> ExecutionOutcome:
-        if not eligibility.eligible:
-            raise ContractError(eligibility.reason)
-        if task.auth_profile in AUTH_PROFILE_ACCOUNTS:
-            return self._remote_execute(task, authorization, eligibility)
-        require_qualified_identity_and_isolation()
-        if authorization.allow_production or authorization.mode not in ("read-only", "workspace-write"):
-            raise ContractError(
-                "Antigravity adapter only supports read-only or workspace-write authorization without production access"
-            )
-
-        run_id = str(uuid.uuid4())
-        started_monotonic = time.monotonic()
-        started_at = utc_now_iso()
-        auth_profile = AuthProfile(
-            profile_id=task.auth_profile,
-            mechanism=self._capability.auth_mechanism,
-            account_scope=None,
-        )
-        allowance = AllowanceState(status="unknown", source="agy-usage")
-        exit_code = 1
-        child_exit_code: Optional[int] = None
-        messages: list[str] = []
-        lifecycle_state = TaskLifecycleState.FAILED.value
-        error_code: Optional[str] = None
-        diagnostic: Optional[str] = None
-        stream_result = AgyStreamResult()
-
-        binary = find_agy_binary()
-        if binary is None:
-            exit_code = 127
-            error_code = "missing_executable"
-            diagnostic = "Antigravity CLI (agy) is required on PATH"
-        else:
-            try:
-                usage_proc = run_agy_subprocess([binary, "usage", "--json"], timeout=15)
-                if usage_proc.returncode == 0:
-                    allowance = parse_agy_usage(usage_proc.stdout)
-            except (OSError, subprocess.TimeoutExpired):
-                allowance = AllowanceState(status="unknown", source="agy-usage", remaining_hint="usage-check-failed")
-
-            if allowance.status != "available":
-                exit_code = 1
-                lifecycle_state = TaskLifecycleState.QUOTA_EXHAUSTED.value
-                error_code = "quota_exhausted"
-                diagnostic = "Antigravity quota is exhausted before dispatch"
-            else:
-                cmd = build_agy_command(binary, task, authorization)
-                try:
-                    proc = run_agy_subprocess(cmd, cwd=task.repository, timeout=task.timeout_seconds + 5)
-                    child_exit_code = proc.returncode
-                    stream_result = parse_agy_stream_json(proc.stdout)
-                    messages = stream_result.messages
-
-                    if stream_result.quota_exhausted:
-                        exit_code = proc.returncode or 1
-                        lifecycle_state = TaskLifecycleState.QUOTA_EXHAUSTED.value
-                        error_code = "quota_exhausted"
-                        diagnostic = "Antigravity quota exhausted during execution"
-                        allowance = AllowanceState(
-                            status="exhausted",
-                            source="agy-stream-json",
-                            remaining_hint="quota exhausted",
-                            reset_at=stream_result.reset_at or allowance.reset_at,
-                        )
-                    elif stream_result.malformed_events > 0:
+            denied_actions = res_payload.get("denied_actions") or res_payload.get("deniedActions") or []
+            if isinstance(denied_actions, list) and denied_actions:
+                result.tools_attempted = max(result.tools_attempted, len(denied_actions))
+                result.tools_denied = max(result.tools_denied, len(denied_actions))
+                for action in denied_actions:
+                    if isinstance(action, dict):
+                        name…4893 tokens truncated…s_denied:
                         exit_code = 1
                         lifecycle_state = TaskLifecycleState.FAILED.value
-                        error_code = "malformed_stream"
-                        diagnostic = f"Antigravity emitted {stream_result.malformed_events} malformed stream-json event(s)"
-                    elif not stream_result.has_final_result:
-                        exit_code = proc.returncode or 1
+                        error_code = "sandbox-denied-action"
+                        diagnostic = "Antigravity denied one or more required actions"
+                    elif stream_result.tools_failed:
+                        exit_code = 1
                         lifecycle_state = TaskLifecycleState.FAILED.value
-                        error_code = "missing_final_result"
-                        diagnostic = "Antigravity stream ended without a final result event"
-                    elif proc.returncode != 0 or stream_result.error_detected:
-                        exit_code = proc.returncode or 1
+                        error_code = "tool-execution-failed"
+                        diagnostic = "Antigravity reported one or more failed tools"
+                    elif not any(message.strip() for message in messages):
+                        exit_code = 1
                         lifecycle_state = TaskLifecycleState.FAILED.value
-                        error_code = stream_result.error_code or f"child_exit_{proc.returncode}"
-                        diagnostic = f"Antigravity failed ({error_code})"
+                        error_code = "empty-response"
+                        diagnostic = "Antigravity completed without a nonempty response"
                     else:
                         exit_code = 0
                         lifecycle_state = TaskLifecycleState.COMPLETED.value
@@ -924,6 +552,9 @@ class AntigravityAdapter(ProviderAdapter):
             error_code=error_code,
             tool_status=stream_result.tool_status_dict(),
             token_usage=stream_result.token_usage,
+            workspace_evidence={"permission_mode": stream_result.permission_mode,
+                                "requested_sandbox": True,
+                                "trusted_workspace": str(Path(task.repository).resolve())},
         )
 
         continuation: Optional[ContinuationRecord] = None
@@ -1042,7 +673,8 @@ class AntigravityAdapter(ProviderAdapter):
             try:
                 remote_rel = prepare_remote_workspace(profile, run_id, work)
                 evidence["remote_workspace"] = remote_rel
-                agy_args = build_agy_command("__AGY_BIN__", task, authorization)
+                agy_args = build_agy_command("__AGY_BIN__", task, authorization,
+                                             workspace="__ROOTEDOPS_ASSIGNMENT_WORKSPACE__")
                 # Replace -p <prompt> with stdin-supplied prompt inside remote python wrapper
                 prompt_idx = agy_args.index("-p")
                 args_without_prompt = agy_args[:prompt_idx] + agy_args[prompt_idx + 2 :]
@@ -1054,9 +686,11 @@ class AntigravityAdapter(ProviderAdapter):
                     "rel=sys.argv[1];"
                     "home=os.environ['HOME'];"
                     "run_dir=os.path.join(home,rel);"
+                    "workspace=os.path.join(run_dir,'workspace');"
                     "pid_file=os.path.join(run_dir,'state','agent.pid');"
                     "open(pid_file,'w').write(str(os.getpid()));"
                     "args=json.loads(base64.b64decode(sys.argv[2]));"
+                    "args=[a.replace('__ROOTEDOPS_ASSIGNMENT_WORKSPACE__',workspace) if isinstance(a,str) else a for a in args];"
                     "args[0]=os.path.join(home,'.local','bin','agy');"
                     "prompt=base64.b64decode(sys.stdin.read()).decode('utf-8');"
                     "args.extend(['-p',prompt]);"
@@ -1107,6 +741,21 @@ class AntigravityAdapter(ProviderAdapter):
                     lifecycle_state = TaskLifecycleState.FAILED.value
                     error_code = stream_result.error_code or f"child_exit_{proc.returncode}"
                     diagnostic = f"Remote Antigravity failed ({error_code})"
+                elif stream_result.tools_denied:
+                    exit_code = 1
+                    lifecycle_state = TaskLifecycleState.FAILED.value
+                    error_code = "sandbox-denied-action"
+                    diagnostic = "Remote Antigravity denied one or more required actions"
+                elif stream_result.tools_failed:
+                    exit_code = 1
+                    lifecycle_state = TaskLifecycleState.FAILED.value
+                    error_code = "tool-execution-failed"
+                    diagnostic = "Remote Antigravity reported one or more failed tools"
+                elif not any(message.strip() for message in messages):
+                    exit_code = 1
+                    lifecycle_state = TaskLifecycleState.FAILED.value
+                    error_code = "empty-response"
+                    diagnostic = "Remote Antigravity completed without a nonempty response"
                 else:
                     exit_code = 0
                     lifecycle_state = TaskLifecycleState.COMPLETED.value
