@@ -51,6 +51,13 @@ gemini-2.5-flash
 
 
 class AntigravityParsingTests(unittest.TestCase):
+    def test_registry_prefers_acp_and_keeps_print_transport_selectable(self):
+        from mac_ai.adapters import build_default_registry
+        preferred = build_default_registry().get("google-antigravity")
+        legacy = build_default_registry(antigravity_transport="print").get("google-antigravity")
+        self.assertEqual(preferred._transport, "acp")
+        self.assertEqual(legacy._transport, "print")
+
     def test_quota_output_parsing(self):
         avail = antigravity.parse_agy_usage(USAGE_AVAILABLE)
         self.assertEqual(avail.status, "available")
@@ -74,6 +81,10 @@ class AntigravityParsingTests(unittest.TestCase):
             json.dumps({"models": [{"id": "gemini-2.5-pro", "displayName": "Gemini 2.5 Pro"}]})
         )
         self.assertEqual(json_models, [{"name": "gemini-2.5-pro", "display_name": "Gemini 2.5 Pro"}])
+
+    def test_account_tier_is_reported_only_when_explicit(self):
+        self.assertEqual(antigravity.parse_agy_tier('{"account":{"tierId":"free-tier"}}'), "free-tier")
+        self.assertIsNone(antigravity.parse_agy_tier('{"quota":{"remaining":100}}'))
 
 
 class AntigravityExecutionTests(unittest.TestCase):
