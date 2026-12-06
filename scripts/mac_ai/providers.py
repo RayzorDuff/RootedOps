@@ -48,6 +48,7 @@ class DoctorRequest:
     beneficiary: Optional[str] = None
     context_budget: int = 16384
     auth_profile: str = "default"
+    execution_mode: str = "tools"  # "text-only" | "tools" | "workspace-write"
 
 
 @dataclass(frozen=True)

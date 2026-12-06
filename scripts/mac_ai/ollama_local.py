@@ -14,16 +14,18 @@ import ollama_handoff
 
 from .continuation import ContinuationRecord, ValidationOutcome, collect_git_worktree_identity
 from .eligibility import EligibilityDecision
-from .hosted import parse_events, parse_partial_events
+from .hosted import (parse_events, parse_partial_events, summarize_partial_events,
+                     successful_response_failure)
 from .lifecycle import TaskLifecycleState
 from .local_gateway import LocalInferenceGateway, _forward_to_ollama
 from .providers import DoctorReport, DoctorRequest, ExecutionOutcome, ProviderAdapter, ProviderCapability
-from .runtime import RuntimeFailure, category, private_diagnostics, private_server
+from .runtime import RuntimeFailure, category, private_diagnostics, private_server, stage_ripgrep, structured_error_category
 from .safety import (
     atomic_private,
     export_source,
     file_inventory,
     python_executables,
+    qualify_ripgrep_sandbox,
     qualify_sandbox,
     safe_directory,
     sandbox_command,
@@ -75,6 +77,10 @@ def verify_inference_model(model: str) -> str:
 
 def local_failure_category(stdout: bytes, stderr: bytes) -> str:
     # Only classify recognized structured local gateway errors; do not expose text.
+    structured = structured_error_category(stdout, stderr)
+    if structured in ("context_limit_exceeded", "output_limit_exceeded", "request_too_large",
+                     "provider-rate-limit", "upstream-allowance-exhausted", "provider-authentication"):
+        return structured
     for line in stdout.splitlines():
         try:
             event = ollama_handoff.json.loads(line)
@@ -217,6 +223,8 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
                 state = run / "state"
                 work.mkdir(mode=0o700)
                 state.mkdir(mode=0o700)
+                staged_ripgrep = stage_ripgrep(run)
+                checks.append("ripgrep-version-and-dependency-closure-verified")
                 with LocalInferenceGateway(model, model_digest, context_tokens=request.context_budget or 16384,
                                            max_output_tokens=min(4096, max(256, (request.context_budget or 16384) // 4)),
                                            timeout_seconds=15, **inference_gateway_options(model)) as gateway:
@@ -228,6 +236,9 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
                         raise ollama_handoff.HandoffError(
                             "OpenCode 2.4.4 must be runnable inside the macOS sandbox"
                         )
+                    qualify_ripgrep_sandbox(run, work, staged_ripgrep["path"],
+                                            staged_ripgrep["dependencies"])
+                    checks.append("native-ripgrep-glob-grep-read-sandbox-verified")
             checks.append("opencode-sandbox-version-verified")
 
             with tempfile.NamedTemporaryFile(dir=ollama_handoff.private_log_dir()):
@@ -260,7 +271,8 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
             provider_id=self._capability.provider_id,
             healthy=True,
             status="ready",
-            summary=f"OpenCode 2.4.4, local Ollama model {model}, and private engine passed",
+            summary=(f"OpenCode 2.4.4, local Ollama model {model}, verified ripgrep dependency closure, "
+                     "native nested glob/grep/read sandbox probes, and private engine passed"),
             checks=tuple(checks),
             capability=self._capability.to_dict(),
             allowance=AllowanceState("unlimited-local", "local-ollama-policy").to_dict(),
@@ -327,10 +339,36 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
             state = run / "state"
             work.mkdir(mode=0o700)
             state.mkdir(mode=0o700)
+            try:
+                staged_ripgrep = stage_ripgrep(run) if authorization.allow_tools else None
+            except ContractError as exc:
+                evidence["preflight_failure"] = {"stage": "ripgrep-runtime", "reason": str(exc),
+                                                  "retained_workspace": str(work),
+                                                  "execution_artifact_directory": str(run)}
+                raise RuntimeFailure("tool-runtime-preflight", str(exc)) from exc
+            evidence["retained_workspace"] = str(work)
+            evidence["execution_artifact_directory"] = str(run)
+            if staged_ripgrep:
+                evidence["sandbox_runtime"] = {"ripgrep_version": staged_ripgrep["version"],
+                                               "ripgrep_sha256": staged_ripgrep["sha256"],
+                                               "ripgrep_staged_path": staged_ripgrep["path"],
+                                               "dependencies": [{"path": item["path"],
+                                                                 "load_paths": item["load_paths"],
+                                                                 "sha256": item["sha256"]}
+                                                                for item in staged_ripgrep["dependencies"]]}
 
             if task.scopes:
                 export_source(Path(task.repository), work, task.scopes)
             before = file_inventory(work)
+            source_sizes = {name: (work / name).stat().st_size for name in before
+                            if (work / name).is_file() and not (work / name).is_symlink()}
+            evidence["source_preflight"] = {
+                "file_count": len(source_sizes),
+                "total_bytes": sum(source_sizes.values()),
+                "largest_file_bytes": max(source_sizes.values(), default=0),
+                "context_limit_tokens": context_budget,
+                "tokenizer_estimate": "not-available; gateway uses conservative rendered-envelope byte upper bound",
+            }
             with LocalInferenceGateway(
                 task.model.name,
                 model_digest,
@@ -342,7 +380,9 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
                 write_mode = authorization.mode == "workspace-write"
                 evidence.update(gateway_inference_only=True, gateway_model_digest=model_digest)
                 evidence.update(endpoint=gateway.base_url, gateway_port=gateway.port)
-                probes = qualify_sandbox(run, work, write=write_mode, gateway_port=gateway.port)
+                probes = qualify_sandbox(run, work, write=write_mode, gateway_port=gateway.port,
+                                         rg_binary=staged_ripgrep["path"] if staged_ripgrep else None,
+                                         rg_dependencies=staged_ripgrep["dependencies"] if staged_ripgrep else ())
                 evidence.update(
                     {
                         "retained_workspace": str(work),
@@ -362,6 +402,8 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
                     gateway_token=gateway.token,
                     timeout_ms=task.timeout_seconds * 1000,
                 )
+                if staged_ripgrep:
+                    env["PATH"] = f"{Path(staged_ripgrep['path']).parent}:/usr/bin:/bin"
                 base = sandbox_command(
                     binary,
                     run,
@@ -369,6 +411,8 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
                     write=write_mode,
                     port=gateway.port,
                     tools=authorization.allow_tools,
+                    rg_binary=staged_ripgrep["path"] if staged_ripgrep else None,
+                    rg_dependencies=staged_ripgrep["dependencies"] if staged_ripgrep else (),
                 )
                 probe = ollama_handoff.execute([*base, "--version"], cwd=state, env=env, prompt=b"", timeout=15)
                 evidence["version_exit_code"] = probe.returncode
@@ -388,6 +432,8 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
                     write=write_mode,
                     deadline=deadline,
                     sensitive=(task.prompt, gateway.token),
+                    rg_binary=staged_ripgrep["path"] if staged_ripgrep else None,
+                    rg_dependencies=staged_ripgrep["dependencies"] if staged_ripgrep else (),
                 ) as (srv_base, client_env, url, server_port):
                     evidence.update(server_ready=True, private_server_port=server_port)
                     evidence["full_runtime_sandbox_checks"] = qualify_sandbox(
@@ -396,6 +442,8 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
                         write=write_mode,
                         gateway_port=gateway.port,
                         server_port=server_port,
+                        rg_binary=staged_ripgrep["path"] if staged_ripgrep else None,
+                        rg_dependencies=staged_ripgrep["dependencies"] if staged_ripgrep else (),
                     )
                     result = ollama_handoff.execute(
                         [*srv_base, "run", "--server", url, "--model", f"{identity}/{task.model.name}", "--agent", "build", "--format", "json"],
@@ -413,12 +461,32 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
                     )
                     if result.returncode:
                         backend_session_id, tool_status = parse_partial_events(result.stdout)
+                        from .hosted import summarize_partial_events
+                        partial = summarize_partial_events(result.stdout)
+                        if partial["text"]:
+                            partial_path = run / "partial-findings.incomplete.txt"
+                            atomic_private(partial_path, partial["text"])
+                            evidence["partial_findings_path"] = str(partial_path)
+                        evidence["partial_findings_state"] = "incomplete"
+                        evidence["partial_tool_events"] = partial["tools"]
                         raise RuntimeFailure(
                             local_failure_category(result.stdout, result.stderr),
                             "Inspect private client diagnostics; no hosted fallback was attempted.",
                             result.returncode,
                         )
                     messages, backend_session_id, tool_status = parse_events(result.stdout, authorization.allow_tools)
+                    response_issue = successful_response_failure(messages, tool_status)
+                    if response_issue:
+                        partial = summarize_partial_events(result.stdout)
+                        if partial["text"]:
+                            partial_path = run / "partial-findings.incomplete.txt"
+                            atomic_private(partial_path, partial["text"])
+                            evidence["partial_findings_path"] = str(partial_path)
+                        evidence["partial_findings_state"] = "incomplete"
+                        evidence["partial_tool_events"] = partial["tools"]
+                        raise RuntimeFailure(response_issue,
+                            "OpenCode exited successfully but returned incomplete or empty work; inspect private evidence.",
+                            result.returncode)
 
             atomic_private(run / "findings.txt", "\n".join(messages))
             evidence["findings_path"] = str(run / "findings.txt")

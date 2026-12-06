@@ -19,7 +19,7 @@ from mac_ai.eligibility import evaluate_eligibility
 
 def main():
     assert sys.platform=='darwin','Native macOS is required'
-    binary=shutil.which('opencode');assert binary
+    binary=shutil.which('opencode')
     phase={'name':'','calls':0}
     def fake_provider(host,path,*,body=None,**kw):
         if body is None:
@@ -52,6 +52,8 @@ def main():
         eligible=evaluate_eligibility(organization_restricted=False,policy_scope='free-tier-only',beneficiary='rootedops-shared-rooted-psyche')
         with patch.dict(os.environ,{'HOME':str(root)}),patch.object(hosted,'request_json',side_effect=fake_provider):
             for name in ('text','shell','edit'):
+                if name != 'text':
+                    assert binary, 'OpenCode is required for sandboxed tool qualification'
                 phase.update(name=name,calls=0)
                 auth=OperationalAuthorization(mode='workspace-write' if name=='edit' else 'read-only',allow_tools=name!='text')
                 task=TaskSpec(task_id='native-'+name,provider_id=cap.provider_id,model=ModelSpec('synthetic-free',context_budget=16384),
@@ -70,12 +72,17 @@ def main():
                     for path in Path(evidence.get('retained_workspace',root)).parent.glob('*.private.txt'):
                         print(path.name+': '+path.read_text()[-12000:].replace('SYNTHETIC_PUBLIC_TASK','[synthetic prompt]'),flush=True)
                 assert outcome.exit_code==0,'Actual native client lifecycle failed'
-                assert evidence['inference_requests']>=1 and evidence['server_ready']
+                assert evidence['inference_requests']>=1
                 assert outcome.messages and 'SYNTHETIC_OK' in outcome.messages[-1]
-                port=evidence['private_server_port']
-                with socket.socket() as sock:
-                    assert sock.connect_ex(('127.0.0.1',port))!=0,'Private server was left running'
-                if name!='text':
+                if name=='text':
+                    assert evidence['execution_mode']=='direct-text-only'
+                    assert not evidence.get('server_ready')
+                    assert 'private_server_port' not in evidence
+                else:
+                    assert evidence['server_ready']
+                    port=evidence['private_server_port']
+                    with socket.socket() as sock:
+                        assert sock.connect_ex(('127.0.0.1',port))!=0,'Private server was left running'
                     assert outcome.receipt.tool_status['succeeded']>=1 and not outcome.receipt.tool_status['failed']
                 if name=='edit':
                     assert 'fixture.py' in evidence['changed_files']
