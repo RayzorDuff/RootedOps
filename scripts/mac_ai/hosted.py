@@ -149,6 +149,12 @@ def text_failure_code(detail, stage):
         return 'upstream-allowance-exhausted'
     if 'http 401' in lowered or 'http 403' in lowered:
         return 'upstream-authentication'
+    if 'parent credential required' in lowered or 'set mac_ai_' in lowered:
+        return 'credential-missing'
+    if 'free plan' in lowered or 'free allowance' in lowered or 'free tier' in lowered:
+        return 'free-tier-attestation-required'
+    if 'exact approved model' in lowered or 'model is not currently available' in lowered:
+        return 'model-unavailable'
     if 'model identity mismatch' in lowered or 'unapproved model' in lowered:
         return 'model-identity-mismatch'
     if 'schema' in lowered or 'choice' in lowered or 'empty text completion' in lowered:
@@ -456,15 +462,32 @@ class HostedOpenCodeAdapter(ProviderAdapter):
     def doctor(self, request):
         try:
             models = discover(self.capability.provider_id)
-            if request.model and not any(m['name'] == request.model for m in models):
+            selected = next((m for m in models if m['name'] == request.model), None) if request.model else None
+            if request.model and not selected:
                 raise ContractError('Exact model is not currently approved or available')
-            ready = bool(shutil.which('opencode') and os.access('/usr/bin/sandbox-exec', os.X_OK))
-            return DoctorReport(self.capability.provider_id, ready, 'ready' if ready else 'unhealthy',
-                                ('Groq active model verified; Free plan operator-attested, not API-verified; native acceptance pending'
-                                 if self.capability.provider_id == 'groq-free' else
-                                 'Runcrate free-tier model verified; no extra usage operator-attested; native acceptance pending'
-                                 if self.capability.provider_id == 'runcrate-free' else
-                                 'Catalog verified; native sandbox and OpenCode required'),
+            if request.execution_mode == 'text-only':
+                provider = self.capability.provider_id
+                key_name = ENDPOINTS[provider][3]
+                if key_name == 'MAC_AI_GROQ_KEY':
+                    groq_key()
+                elif key_name == 'MAC_AI_RUNCRATE_KEY':
+                    runcrate_key()
+                elif key_name and not os.environ.get(key_name):
+                    raise ContractError(f'Parent credential required: {key_name}')
+                summary = ('Exact model and parent credential/catalog are ready for direct text-only execution; native provider inference acceptance is separate.'
+                           if provider != 'opencode-hosted-free' else
+                           'Exact zero-price catalog entry is available; direct endpoint authentication and inference remain unqualified.')
+                return DoctorReport(provider, True, 'text-only-ready', summary,
+                                    checks=('read-only', 'no-agent-tools', 'no-local-listener'),
+                                    allowance=AllowanceState('unknown', 'provider-does-not-publish-remaining-free-quota').to_dict(),
+                                    available_models=models)
+            ready = bool(shutil.which('opencode') and os.access('/usr/bin/sandbox-exec', os.X_OK)
+                         and shutil.which('rg') and selected and selected['tools'])
+            summary = ('Exact model has tool capability; OpenCode, native sandbox, and ripgrep are available. Native task acceptance remains separate.'
+                       if ready else
+                       'Tool execution requires an exact tool-capable model, OpenCode, native sandbox, and ripgrep.')
+            return DoctorReport(self.capability.provider_id, ready, 'tools-ready' if ready else 'unhealthy',
+                                summary,
                                 allowance=AllowanceState('unknown', 'provider-does-not-publish-remaining-free-quota').to_dict(),
                                 available_models=models)
         except ContractError as exc:
@@ -745,6 +768,10 @@ class HostedOpenCodeAdapter(ProviderAdapter):
             receipt.workspace_evidence = receipt.workspace_evidence or {}
             receipt.workspace_evidence['failure_stage'] = stage
             receipt.workspace_evidence['failure_classification'] = code
+            for status in (400, 401, 402, 403, 404, 408, 413, 422, 429, 500, 502, 503, 504, 529):
+                if f'http {status}' in detail.lower():
+                    receipt.workspace_evidence['upstream_http_status'] = status
+                    break
             if run:
                 receipt.workspace_evidence.update(retained_workspace=str(work), execution_artifact_directory=str(run))
             outcome.diagnostic = detail

@@ -113,6 +113,7 @@ def handle_doctor(args: argparse.Namespace, registry: ProviderRegistry) -> int:
             beneficiary=args.beneficiary,
             context_budget=args.context,
             auth_profile=args.auth_profile,
+            execution_mode=args.mode,
         )
     )
     payload = report.to_dict()
@@ -136,11 +137,13 @@ def handle_run(args: argparse.Namespace, registry: ProviderRegistry) -> int:
     if args.provider == 'auto':
         # Conservative deterministic routing: no probing of scarce subscription agents.
         selected = None
-        for provider in ('opencode-hosted-free', 'openrouter-free'):
+        for provider in ('groq-free', 'runcrate-free', 'openrouter-free', 'opencode-hosted-free'):
             candidates = dict(item.split('=', 1) for item in args.candidate)
             if provider not in candidates or not args.approve_disclosure or not args.allow_unknown_allowance:
                 continue
-            report = registry.get(provider).doctor(DoctorRequest(provider, model=candidates[provider]))
+            mode = 'tools' if args.allow_tools else 'text-only'
+            report = registry.get(provider).doctor(DoctorRequest(
+                provider, model=candidates[provider], execution_mode=mode))
             if report.healthy:
                 selected = provider
                 args.model = candidates[provider]
@@ -305,6 +308,8 @@ def build_parser() -> argparse.ArgumentParser:
     doctor_p.add_argument("--beneficiary", default=UNKNOWN_BENEFICIARY, help="intended task beneficiary")
     doctor_p.add_argument("--auth-profile", default="default", help="explicit authentication profile (edanks, dank, rooted)")
     doctor_p.add_argument("--context", type=int, default=16384, help="context budget")
+    doctor_p.add_argument("--mode", choices=("text-only", "tools", "workspace-write"), default="tools",
+                          help="qualify text inference separately from tool or workspace-write execution")
     doctor_p.add_argument("--json", action="store_true", help="emit JSON output")
 
     run_p = subparsers.add_parser("run", help="run a task using an explicitly selected provider")

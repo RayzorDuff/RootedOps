@@ -9,7 +9,7 @@ For an explicitly selected hosted provider, `mac-ai-handoff run` uses a direct p
 Use this mode to qualify provider text inference independently from tool execution:
 
 ```sh
-mac-ai-handoff doctor --provider groq-free --model openai/gpt-oss-120b --json
+mac-ai-handoff doctor --provider groq-free --model openai/gpt-oss-120b --mode text-only --json
 mac-ai-handoff run RootedOps --workspace "$HOME/GitHub" \
   --provider groq-free --model openai/gpt-oss-120b \
   --beneficiary rootedops-shared-rooted-psyche --auth-profile rooted \
@@ -18,7 +18,27 @@ mac-ai-handoff run RootedOps --workspace "$HOME/GitHub" \
   --prompt 'Summarize the scoped README and identify one concrete follow-up.'
 ```
 
-The equivalent provider selection is `runcrate-free` with exact model `deepseek-ai/DeepSeek-V4.1-Flash`, `openrouter-free` with a currently catalog-qualified `:free` model, or `opencode-hosted-free` with a currently catalog-qualified zero-price model. For Groq and Runcrate, the corresponding parent environment variable must be set and their free-tier/extra-usage state must be confirmed as required by `hosted.py`. For OpenRouter, use only a model currently listed with `:free` and zero catalog prices. No credential is read by the client process or written into receipts. OpenCode-hosted direct inference has not received native acceptance; a text-only request can qualify that route but does not qualify its native client, tools, or write behavior.
+The same command shape works with these explicit model selections:
+
+```sh
+mac-ai-handoff doctor --provider runcrate-free --model deepseek-ai/DeepSeek-V4.1-Flash --mode text-only --json
+mac-ai-handoff doctor --provider openrouter-free --model "$APPROVED_OPENROUTER_FREE_MODEL" --mode text-only --json
+mac-ai-handoff doctor --provider opencode-hosted-free --model "$APPROVED_OPENCODE_FREE_MODEL" --mode text-only --json
+```
+
+To run them, substitute the same provider/model in the `run` command above. For Groq and Runcrate, the corresponding parent environment credential and free-tier/extra-usage confirmation are required by `hosted.py`. OpenRouter requires its parent API credential and a currently catalog-qualified `:free` model with every price at zero. The OpenCode-hosted catalog route has no separate parent API credential in this adapter; endpoint authentication and direct inference are not yet native-accepted, so select it only for an explicitly bounded qualification. No credential is read by the client process or written into receipts.
+
+### Provider capability and qualification matrix
+
+| Resource | Direct text path | Tool-enabled path | Workspace-write |
+| --- | --- | --- | --- |
+| Groq GPT-OSS 120B | Implemented; exact active model, parent key and free-plan attestation required; actual direct-path acceptance pending | Catalog advertises tools; must pass OpenCode, sandbox, ripgrep and native tool acceptance | Separate native edit and validation acceptance required |
+| Runcrate DeepSeek V4.1 Flash | Implemented; exact free-tier catalog and operator no-extra-usage attestation required; actual direct-path acceptance pending | Catalog-backed tool capability; native shell acceptance pending | Separate native edit and validation acceptance required |
+| OpenRouter approved `:free` | Implemented; catalog must report zero price; actual direct-path acceptance pending | Exact model must advertise tools; sandboxed OpenCode acceptance required | Separate native edit and validation acceptance required |
+| OpenCode hosted free | Implemented as a catalog candidate; direct endpoint auth/inference not native-qualified | Official OpenCode client and sandbox path; actual hosted acceptance pending | Separate native edit and validation acceptance required |
+| Local Ollama | Uses the separate inference-only local gateway; model/context and cloud-disabled checks apply | Separate OpenCode sandbox and qualified ripgrep runtime; native acceptance applies | Separate native edit and validation acceptance applies |
+
+Text-only success does not qualify the provider for tools or writing. Doctor accepts `--mode text-only`, `--mode tools`, or `--mode workspace-write`; for hosted providers the latter two require an exact model that advertises tools, OpenCode, macOS sandbox support, and ripgrep. Doctor checks readiness only, not actual inference or task acceptance. Unknown free quota remains unknown and requires the per-run exception; no automatic provider fallback or paid route is available.
 
 The structured receipt records `execution_mode=direct-text-only`, inference request count, reserved UTF-8 token upper bound, private findings path, failure stage, and one of the stable failure classes: local request budget, upstream context rejection, model identity mismatch, provider schema, upstream authentication, upstream rate limit, or allowance exhaustion. Raw responses and credentials are not included in receipts. The byte-derived reservation is conservative and is not model-specific tokenization.
 

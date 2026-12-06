@@ -96,6 +96,22 @@ class ModelAndGatewayTests(unittest.TestCase):
         self.assertEqual(config['policies'][0], {'action': 'provider.use', 'resource': '*', 'effect': 'deny'})
         self.assertNotIn({'action': 'edit', 'resource': '*', 'effect': 'allow'}, config['permissions'])
 
+    def test_doctor_separates_direct_text_from_tool_runtime_prerequisites(self):
+        from mac_ai.hosted import HostedOpenCodeAdapter
+        from mac_ai.providers import DoctorRequest, builtin_capabilities
+        cap = next(item for item in builtin_capabilities() if item.provider_id == 'openrouter-free')
+        adapter = HostedOpenCodeAdapter(cap)
+        with (patch.object(hosted, 'discover', return_value=[{'name': MODEL, 'tools': False, 'context': 32768}]),
+              patch.object(hosted.shutil, 'which', return_value=None),
+              patch.object(hosted.os, 'access', return_value=False),
+              patch.dict(os.environ, {'MAC_AI_OPENROUTER_KEY': 'synthetic'}, clear=True)):
+            text = adapter.doctor(DoctorRequest('openrouter-free', model=MODEL, execution_mode='text-only'))
+            tools = adapter.doctor(DoctorRequest('openrouter-free', model=MODEL, execution_mode='tools'))
+        self.assertTrue(text.healthy)
+        self.assertEqual(text.status, 'text-only-ready')
+        self.assertFalse(tools.healthy)
+        self.assertEqual(tools.status, 'unhealthy')
+
 
 class GroqProviderTests(unittest.TestCase):
     def test_explicit_registry_and_attestation(self):
