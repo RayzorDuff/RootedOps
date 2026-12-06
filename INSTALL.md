@@ -191,3 +191,6 @@ WordPress sites, Tymeslot and Rallly are separate projects. Follow [websites and
 Configure the existing backup account/destination and scheduler using [Backup and recovery](docs/operations/backup-and-recovery.md). Preserve private overrides with the installation's protected configuration/recovery record; do not assume the base Compose file describes them. Verify the running inventory, initial accounts, external mail configuration, backups, TLS renewal, health and restart behavior before calling the installation operational.
 
 See [Troubleshooting](docs/TROUBLESHOOTING.md) for current installation limits. This documentation review did not execute a new installation or certify untested provider workflows.
+## Optional Omnigent shared agent workspace
+
+Omnigent is an optional service in the standard Compose project. Review [Omnigent operations](docs/operations/omnigent.md) before enabling its Compose profile. The service remains off by default, including in TestN recovery. Production startup requires Authentik OIDC, a private mode-0600 `.env`, and publisher-verified immutable image digests.
