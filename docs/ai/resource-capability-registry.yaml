@@ -68,6 +68,26 @@ resources:
     limits: Do not infer assignment readiness from catalog authentication.
     evidence: https://github.com/RayzorDuff/RootedOps/issues/188
 
+  - id: openrouter-zero-price-models
+    host: hosted
+    provider: OpenRouter approved zero-price catalog
+    model: operator-approved free model IDs
+    capabilities: [model-catalog]
+    qualification: documented
+    result: Approved zero-price models are an available resource; no direct text-only success is recorded in this registry yet.
+    limits: Explicit model selection and current zero-price verification are required; no paid fallback.
+    evidence: https://github.com/RayzorDuff/RootedOps/issues/188
+
+  - id: gemini-developer-api
+    host: hosted
+    provider: Gemini Developer API
+    model: operator-managed Gemini integration
+    capabilities: []
+    qualification: documented
+    result: Existing unpublished integration is preserved; this entry does not claim API execution acceptance.
+    limits: Keep credentials parent-only and verify free-tier availability and model identity at dispatch.
+    evidence: https://github.com/RayzorDuff/RootedOps/issues/194
+
   - id: runcrate-deepseek-v4-flash
     host: hosted
     provider: Runcrate free tier
