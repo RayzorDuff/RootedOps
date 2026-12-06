@@ -48,7 +48,7 @@ Start with ai-dank only. Run from a strict SSH login as that account, after the 
 bash scripts/install_omnigent_eval_host.sh https://<evaluation-hostname>
 ```
 
-The script installs upstream Omnigent from the `v0.24.0` tag, performs that account's interactive sign-in, and asks upstream to enable its per-user host service. It refuses root. Do not run it with sudo or pass provider tokens. Review the service definition and file permissions before relying on it. Confirm the host reconnects after a server restart and after a per-user service restart. Repeat on ai-edanks and ai-rooted only after the first account passes; do not share their homes or host credentials.
+The script installs upstream Omnigent from the `v0.24.0` tag in a version-specific virtual environment, uses a separate `~/.local/share/omnigent-eval-v0.24.0` data directory, performs that account's interactive sign-in, and asks upstream to enable its per-user host service. Existing Omnigent profiles remain separate. It refuses root. Do not run it with sudo or pass provider tokens. Review the service definition and file permissions before relying on it. Confirm the host reconnects after a server restart and after a per-user service restart. Repeat on ai-edanks and ai-rooted only after the first account passes; do not share their homes or host credentials.
 
 ### Antigravity ACP
 
