@@ -23,14 +23,17 @@ LOCAL_KEYS=('N8N_ENCRYPTION_KEY','APPSMITH_ENCRYPTION_PASSWORD','APPSMITH_ENCRYP
  'TYMESLOT_DATA_ENCRYPTION_KEY','TYMESLOT_SECRET_KEY_BASE','TYMESLOT_GOOGLE_STATE_SECRET',
  'LIBRECHAT_CREDS_KEY','LIBRECHAT_CREDS_IV','LIBRECHAT_KIDS_CREDS_KEY','LIBRECHAT_KIDS_CREDS_IV',
  'DOCUMENSO_ENCRYPTION_KEY','DOCUMENSO_ENCRYPTION_SECONDARY_KEY','NC_AUTH_JWT_SECRET',
- 'ROOTEDOPS_AUTHENTIK_SECRET_KEY','MAILFLOW_ENCRYPTION_KEY','MAILFLOW_SESSION_SECRET')
+ 'ROOTEDOPS_AUTHENTIK_SECRET_KEY','MAILFLOW_ENCRYPTION_KEY','MAILFLOW_SESSION_SECRET','OMNIGENT_DB_PASSWORD',
+ 'OMNIGENT_OIDC_COOKIE_SECRET')
 
 # These optional schemas have fixed identities in Compose, unlike the core
 # databases whose names/users are configurable. Do not require invented env keys.
 OPTIONAL_PG={'authentik-postgres':('authentik','authentik'),
-             'mailflow-postgres':('mailflow','mailflow')}
+             'mailflow-postgres':('mailflow','mailflow'),
+             'omnigent-postgres':('omnigent','omnigent')}
 GROUP_KEYS={'authentik':('ROOTEDOPS_AUTHENTIK_SECRET_KEY',),
-            'mailflow':('MAILFLOW_ENCRYPTION_KEY','MAILFLOW_SESSION_SECRET')}
+            'mailflow':('MAILFLOW_ENCRYPTION_KEY','MAILFLOW_SESSION_SECRET'),
+            'omnigent':('OMNIGENT_DB_PASSWORD','OMNIGENT_OIDC_COOKIE_SECRET')}
 
 COMMERCE_COMPONENTS=('mushroomprocess','erpnext','appsmith','n8n','dank-wordpress')
 COMPONENT_FILES={
