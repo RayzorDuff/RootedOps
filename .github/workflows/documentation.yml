@@ -17,10 +17,6 @@ jobs:
       - run: python3 scripts/check_documentation.py
       - run: python3 scripts/validate_release.py
       - run: python3 scripts/validate_coordinated_release.py
-      - name: Validate current coordination when present
-        run: |
-          manifest="releases/v$(cat VERSION)/coordination.json"
-          if [ -f "$manifest" ]; then
-            python3 scripts/validate_coordinated_release.py --manifest "$manifest"
-          fi
+      - name: Validate release coordination according to publication state
+        run: python3 scripts/validate_coordinated_release.py --current
       - run: git diff --check
