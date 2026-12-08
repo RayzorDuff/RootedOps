@@ -38,6 +38,7 @@ async function publish(browser) {
     const {application} = (await imported.json()).data;
     assert.equal(application.name, "OrgWorks Native");
     assert.equal(application.isPublic, false);
+    console.log(`Imported Appsmith evaluationVersion=${application.evaluationVersion ?? "unset"}`);
     const id = application.id;
     const pageId = application.pages[0].id;
     assert.match(id, /^[a-f0-9]{24}$/);
@@ -250,13 +251,20 @@ async function provision(page, org, email) {
     await widget(page, "ServiceActivation").locator("label:has(input[type=checkbox])").click();
     if (evaluation && org === "dank") await widget(page, "ServiceMailflow").locator("label:has(input[type=checkbox])").click();
     await button(page, "Dry run", "Dry run complete");
+    await waitWidgetText(page, "Plan", org === "dank" ? /mailbox · purelymail/ : /mailbox · google_workspace/);
+    await waitWidgetText(page, "Plan", /activation · /);
     console.log(`Milestone ${org}: preview complete`);
     await button(page, "Submit request", "Request submitted");
     console.log(`Milestone ${org}: request submitted and inventory state received`);
     await button(page, "Approve request", "Request approved");
     console.log(`Milestone ${org}: request approved and refreshed state received`);
     await select(page, "RequestInventory", email);
+    await waitWidgetText(page, "Status", /mailbox · /);
+    await waitWidgetText(page, "RequestHistory", /request · completed/);
     console.log(`Milestone ${org}: request selected from inventory`);
+    await button(page, "Find by name", "Members loaded");
+    await select(page, "ExistingPerson", "Synthetic Browser Employee");
+    console.log(`Milestone ${org}: existing member lookup verified`);
 }
 
 async function check() {
@@ -293,6 +301,7 @@ async function check() {
             await button(page, "Refresh status", "Status refreshed");
             await waitWidgetText(page, "Status", /activation · awaiting_user/);
             await waitWidgetText(page, "EntitlementInventory", /mailbox · active/);
+            await waitWidgetText(page, "RequestHistory", /activation · awaiting_user/);
         }
         await select(restricted, "CredentialAction", "issue");
         await button(restricted, "Plan credential action", "Credential action recorded");
