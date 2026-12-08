@@ -30,6 +30,7 @@ jobs:
           node --check tests/orgworks/native-viewer.cjs
           node --check tests/orgworks/native-published.cjs
           node --check integrations/orgworks/gateway/static/native_transport.js
+          node tests/orgworks/native_transport_regression.cjs
           python3 integrations/orgworks/appsmith/bind_native.py https://panel.orgworks.test "$RUNNER_TEMP/orgworks-native.json"
           python3 -m json.tool "$RUNNER_TEMP/orgworks-native.json" >/dev/null
           node --check tests/orgworks/native-authentik-browser.cjs

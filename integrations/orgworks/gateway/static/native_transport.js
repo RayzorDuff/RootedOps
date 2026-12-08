@@ -1,9 +1,9 @@
 "use strict";
 
-const parentOrigin = document.querySelector('meta[name="orgworks-parent"]').content;
-let csrf = document.querySelector('meta[name="orgworks-csrf"]').content;
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const operations = new Map([
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ORGANIZATIONS = /^(dank|psyche)$/;
+const MAX_QUEUE = 16;
+const OPERATIONS = new Map([
     ["workspace", ["GET", "/workspace"]],
     ["preview", ["POST", "/preview"]],
     ["people", ["POST", "/people/search"]],
@@ -14,99 +14,331 @@ const operations = new Map([
     ["credential", ["POST", "/requests/{id}/credential-actions"]],
     ["offboard", ["POST", "/requests/{id}/offboard"]],
 ]);
-let state = {};
-let active = false;
-let lastWrite;
 
-function reply(operation, status) {
-    window.parent.postMessage({type: "orgworks-response", operation, status, state}, parentOrigin);
+function cloneState(value) {
+    return JSON.parse(JSON.stringify(value));
 }
 
-async function query(path, method = "GET", body) {
-    const response = await fetch(path, {
-        method, redirect: "error", cache: "no-store",
-        headers: {"Content-Type": "application/json", "X-OrgWorks-CSRF": csrf},
-        body: body === undefined ? undefined : JSON.stringify(body),
-    });
-    const result = response.headers.get("Content-Type")?.includes("application/json")
-        ? await response.json() : {};
-    return {status: response.status, result};
-}
+function createTransport({
+    parentOrigin,
+    csrf: initialCsrf,
+    fetchImpl = fetch,
+    postMessage,
+    randomUUID = () => crypto.randomUUID(),
+}) {
+    let csrf = initialCsrf || "";
+    let state = {};
+    let currentOrganization;
+    let lastWrite;
+    let sequence = 0;
+    let requestCounter = 0;
+    let generation = 0;
+    let statusEpoch = 0;
+    let running = false;
+    let logoutPending = false;
+    const queue = [];
 
-function withIdempotencyKey(operation, path, body) {
-    const fingerprint = JSON.stringify([operation, path, body]);
-    if (lastWrite?.fingerprint !== fingerprint) {
-        lastWrite = {fingerprint, key: crypto.randomUUID()};
+    function reply(operation, status, meta = {}) {
+        sequence += 1;
+        postMessage({
+            type: "orgworks-response",
+            sequence,
+            requestSequence: meta.requestSequence,
+            operation,
+            organization: meta.organization,
+            requestId: meta.requestId,
+            status,
+            busy: queue.length > 0,
+            refreshError: Boolean(meta.refreshError),
+            refreshStatus: meta.refreshStatus,
+            state: cloneState(state),
+        }, parentOrigin);
     }
-    return {...body, idempotency_key: lastWrite.key};
-}
 
-window.addEventListener("message", async ({source, origin, data}) => {
-    if (window.parent === window || source !== window.parent || origin !== parentOrigin ||
-        data?.type !== "orgworks-request" || active) return;
-
-    const {operation, organization, requestId} = data;
-    if (!csrf) {
-        reply(operation, 401);
-        return;
+    async function query(path, method = "GET", body) {
+        const response = await fetchImpl(path, {
+            method,
+            redirect: "error",
+            cache: "no-store",
+            headers: {"Content-Type": "application/json", "X-OrgWorks-CSRF": csrf},
+            body: body === undefined ? undefined : JSON.stringify(body),
+        });
+        const contentType = response.headers?.get?.("Content-Type") || "";
+        const result = contentType.includes("application/json")
+            ? await response.json()
+            : {};
+        return {status: response.status, result};
     }
-    if (operation === "logout") {
-        active = true;
+
+    function withIdempotencyKey(operation, path, body) {
+        const fingerprint = JSON.stringify([operation, path, body]);
+        if (lastWrite?.fingerprint !== fingerprint) {
+            lastWrite = {fingerprint, key: randomUUID()};
+        }
+        return {...body, idempotency_key: lastWrite.key};
+    }
+
+    function clearSession() {
+        csrf = "";
+        state = {};
+        currentOrganization = undefined;
+        lastWrite = undefined;
+        generation += 1;
+        statusEpoch += 1;
+        queue.length = 0;
+    }
+
+    function dropQueuedForOrg(org) {
+        for (let i = queue.length - 1; i >= 0; i -= 1) {
+            if (queue[i].organization === org) queue.splice(i, 1);
+        }
+    }
+
+    async function performLogout(requestSequence) {
+        if (logoutPending) return;
+        logoutPending = true;
+        generation += 1;
+        statusEpoch += 1;
+        queue.length = 0;
+        const logoutGen = generation;
         try {
             const {status} = await query("/panel/logout", "POST");
-            if (status === 204 || status === 403) {
+            if (status === 204 || status === 403 || status === 401) {
                 csrf = "";
                 state = {};
+                currentOrganization = undefined;
                 lastWrite = undefined;
             }
-            reply(operation, status);
+            if (logoutGen === generation) {
+                reply("logout", status, {requestSequence});
+            }
         } catch {
-            reply(operation, 503);
+            if (logoutGen === generation) {
+                reply("logout", 503, {requestSequence});
+            }
         } finally {
-            active = false;
+            logoutPending = false;
         }
-        return;
-    }
-    if (typeof organization !== "string" || !/^(dank|psyche)$/.test(organization)) return;
-    const route = operations.get(operation);
-    if (!route || (route[1].includes("{id}") &&
-        (typeof requestId !== "string" || !uuid.test(requestId)))) return;
-
-    if (state.organization !== organization) state = {organization};
-    const [method, suffix] = route;
-    const base = `/v1/organizations/${organization}`;
-    const path = base + suffix.replace("{id}", requestId);
-    let body = method === "POST" ? data.body : undefined;
-    if (operation === "submit" || operation === "credential") {
-        body = withIdempotencyKey(operation, path, body);
     }
 
-    active = true;
-    try {
-        const {status, result} = await query(path, method, body);
-        if (status === 401 || status === 403) state = {organization};
-        if (status < 300) {
-            if (operation === "workspace") {
-                state.workspace = result;
-            } else if (operation === "status") {
-                state.request = result;
-            } else if (operation === "preview" || operation === "people") {
-                state[operation] = result;
-            } else {
-                const id = operation === "submit" ? result.id : requestId;
-                const [workspace, request] = await Promise.all([
-                    query(base + "/workspace"), query(base + "/requests/" + id),
-                ]);
-                state.workspace = workspace.status === 200 ? workspace.result : undefined;
-                state.request = request.status === 200 ? request.result : undefined;
+    async function execute(entry) {
+        const {operation, organization, requestId, requestSequence, entryGen, entryStatusEpoch} = entry;
+        if (entryGen !== generation) return;
+        if (operation === "status" && entryStatusEpoch !== statusEpoch) return;
+        if (!csrf) {
+            clearSession();
+            reply(operation, 401, {organization, requestId, requestSequence});
+            return;
+        }
+
+        const [method, suffix] = OPERATIONS.get(operation);
+        const base = `/v1/organizations/${organization}`;
+        const path = base + suffix.replace("{id}", requestId || "");
+        let body = method === "POST" ? entry.body : undefined;
+        if (operation === "submit" || operation === "credential") {
+            body = withIdempotencyKey(operation, path, body);
+        }
+
+        let status;
+        let result;
+        try {
+            ({status, result} = await query(path, method, body));
+        } catch {
+            if (entryGen !== generation) return;
+            if (operation === "status" && entryStatusEpoch !== statusEpoch) return;
+            reply(operation, 503, {organization, requestId, requestSequence});
+            return;
+        }
+
+        if (entryGen !== generation) return;
+        if (operation === "status" && entryStatusEpoch !== statusEpoch) return;
+
+        if (status === 401) {
+            clearSession();
+            reply(operation, 401, {organization, requestId, requestSequence});
+            return;
+        }
+        if (status === 403) {
+            state = {organization};
+            dropQueuedForOrg(organization);
+            reply(operation, 403, {organization, requestId, requestSequence});
+            return;
+        }
+
+        if (status >= 300) {
+            reply(operation, status, {organization, requestId, requestSequence});
+            return;
+        }
+
+        if (operation === "workspace") {
+            state.workspace = result;
+            reply(operation, status, {organization, requestId, requestSequence});
+            return;
+        }
+        if (operation === "status") {
+            state.request = result;
+            if (result?.id) state.lastCommittedRequestId = result.id;
+            reply(operation, status, {organization, requestId, requestSequence});
+            return;
+        }
+        if (operation === "preview" || operation === "people") {
+            state[operation] = result;
+            reply(operation, status, {organization, requestId, requestSequence});
+            return;
+        }
+
+        // Write committed on backend. Refresh workspace and request without repeating the write.
+        const id = operation === "submit" ? result?.id : requestId;
+        if (id) state.lastCommittedRequestId = id;
+        const [workspaceRes, requestRes] = await Promise.all([
+            query(base + "/workspace").catch(() => ({status: 503, result: {}})),
+            id ? query(base + "/requests/" + id).catch(() => ({status: 503, result: {}}))
+                : Promise.resolve({status: 503, result: {}}),
+        ]);
+
+        if (entryGen !== generation) return;
+        if (workspaceRes.status === 401 || requestRes.status === 401) {
+            clearSession();
+            reply(operation, 401, {organization, requestId: id, requestSequence});
+            return;
+        }
+        if (workspaceRes.status === 403 || requestRes.status === 403) {
+            state = {organization};
+            dropQueuedForOrg(organization);
+            reply(operation, 403, {organization, requestId: id, requestSequence});
+            return;
+        }
+
+        let refreshError = false;
+        let refreshStatus = 200;
+        if (workspaceRes.status === 200) {
+            state.workspace = workspaceRes.result;
+        } else {
+            refreshError = true;
+            refreshStatus = workspaceRes.status;
+        }
+        if (requestRes.status === 200) {
+            state.request = requestRes.result;
+        } else {
+            refreshError = true;
+            refreshStatus = requestRes.status;
+        }
+
+        reply(operation, status, {
+            organization,
+            requestId: id,
+            requestSequence,
+            refreshError,
+            refreshStatus: refreshError ? refreshStatus : undefined,
+        });
+    }
+
+    async function drain() {
+        if (running) return;
+        running = true;
+        try {
+            while (queue.length > 0) {
+                const next = queue.shift();
+                await execute(next);
+            }
+        } finally {
+            running = false;
+            if (queue.length > 0) {
+                void drain();
             }
         }
-        reply(operation, status);
-    } catch {
-        reply(operation, 503);
-    } finally {
-        active = false;
     }
-});
 
-if (window.parent !== window) reply("session", csrf ? 200 : 401);
+    function handleMessage(data) {
+        if (data?.type !== "orgworks-request") return Promise.resolve();
+        const {operation, organization, requestId} = data;
+        requestCounter += 1;
+        const requestSequence = requestCounter;
+
+        if (!csrf) {
+            clearSession();
+            reply(operation, 401, {organization, requestId, requestSequence});
+            return Promise.resolve();
+        }
+
+        if (operation === "logout") {
+            return performLogout(requestSequence);
+        }
+
+        if (typeof organization !== "string" || !ORGANIZATIONS.test(organization)) {
+            return Promise.resolve();
+        }
+        const route = OPERATIONS.get(operation);
+        if (!route || (route[1].includes("{id}") &&
+            (typeof requestId !== "string" || !UUID.test(requestId)))) {
+            return Promise.resolve();
+        }
+
+        if (currentOrganization !== organization) {
+            currentOrganization = organization;
+            state = {organization};
+            generation += 1;
+            statusEpoch += 1;
+            queue.length = 0;
+        }
+
+        if (operation === "status") {
+            statusEpoch += 1;
+            for (let i = queue.length - 1; i >= 0; i -= 1) {
+                if (queue[i].operation === "status" && queue[i].organization === organization) {
+                    queue.splice(i, 1);
+                }
+            }
+        } else if (operation === "workspace") {
+            for (let i = queue.length - 1; i >= 0; i -= 1) {
+                if (queue[i].operation === "workspace" && queue[i].organization === organization) {
+                    queue.splice(i, 1);
+                }
+            }
+        }
+
+        if (queue.length >= MAX_QUEUE) {
+            reply(operation, 429, {organization, requestId, requestSequence});
+            return Promise.resolve();
+        }
+
+        queue.push({
+            operation,
+            organization,
+            requestId,
+            body: data.body,
+            requestSequence,
+            entryGen: generation,
+            entryStatusEpoch: statusEpoch,
+        });
+        return drain();
+    }
+
+    function init() {
+        reply("session", csrf ? 200 : 401);
+    }
+
+    return {handleMessage, init};
+}
+
+if (typeof window !== "undefined" && typeof document !== "undefined") {
+    const parentOrigin = document.querySelector('meta[name="orgworks-parent"]').content;
+    const csrf = document.querySelector('meta[name="orgworks-csrf"]').content;
+    const transport = createTransport({
+        parentOrigin,
+        csrf,
+        fetchImpl: (...args) => fetch(...args),
+        postMessage: (payload, targetOrigin) => window.parent.postMessage(payload, targetOrigin),
+    });
+
+    window.addEventListener("message", ({source, origin, data}) => {
+        if (window.parent === window || source !== window.parent || origin !== parentOrigin) return;
+        void transport.handleMessage(data);
+    });
+
+    if (window.parent !== window) transport.init();
+}
+
+if (typeof module !== "undefined" && module.exports) {
+    module.exports = {createTransport};
+}
