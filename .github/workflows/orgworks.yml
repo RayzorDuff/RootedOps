@@ -1,0 +1,54 @@
+name: OrgWorks synthetic validation
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/orgworks.yml'
+      - 'integrations/orgworks/**'
+      - 'n8n/orgworks-*'
+      - 'tests/orgworks/**'
+  push:
+    branches: ['feature/178-orgworks']
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: PostgreSQL lifecycle and logical restore
+        run: |
+          docker pull postgres:16
+          docker run --rm --pull never --network none --user postgres \
+            --entrypoint sh -v "$PWD:/source:ro" -w /source postgres:16 \
+            -c 'tests/orgworks/native-postgres.sh'
+      - name: Validate Appsmith artifact and harness syntax
+        run: |
+          python3 -m json.tool integrations/orgworks/appsmith/OrgWorks.json >/dev/null
+          node --check tests/orgworks/native-appsmith.cjs
+          sh -n tests/orgworks/native-appsmith.sh
+          node --check tests/orgworks/native-viewer.cjs
+          node --check tests/orgworks/native-published.cjs
+          node --check integrations/orgworks/gateway/static/native_transport.js
+          node tests/orgworks/native_transport_regression.cjs
+          python3 integrations/orgworks/appsmith/bind_native.py https://panel.orgworks.test "$RUNNER_TEMP/orgworks-native.json"
+          python3 -m json.tool "$RUNNER_TEMP/orgworks-native.json" >/dev/null
+          node --check tests/orgworks/native-authentik-browser.cjs
+          sh -n tests/orgworks/native-authentik.sh
+      - name: Authentik membership adapter regression
+        run: PYTHONPATH=integrations/orgworks/providers python3 -m unittest discover -s tests/orgworks -p 'test_*.py'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Gateway and ledger-connected worker
+        env:
+          ORGWORKS_N8N_IMAGE: n8nio/n8n@sha256:ad20607cdd24bac004ec44804b6b8ded9a2fbf92ed46c4496bf007762c883af2
+        run: |
+          python -m pip install -r integrations/orgworks/gateway/requirements.txt
+          PYTHONPATH=integrations/orgworks/gateway python tests/orgworks/browser_session_regression.py
+          python tests/orgworks/mailflow_machine_regression.py
+          node --check tests/orgworks/native-browser-worker.cjs
+          sh -n tests/orgworks/native-browser-worker.sh
+          docker pull "$ORGWORKS_N8N_IMAGE"
+          ORGWORKS_PYTHON="$(command -v python)" tests/orgworks/native-gateway-worker.sh
+          ORGWORKS_PYTHON="$(command -v python)" tests/orgworks/native-broker.sh

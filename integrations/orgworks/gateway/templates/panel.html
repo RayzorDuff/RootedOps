@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OrgWorks · Email and authentication</title>
+  <link rel="stylesheet" href="/static/panel.css">
+  {% if csrf %}<meta name="csrf" content="{{ csrf }}"><script defer src="/static/panel.js"></script>{% endif %}
+</head>
+<body>
+<main>
+  <header>
+    <div><strong class="brand">OrgWorks</strong><h1>Email and authentication</h1></div>
+    {% if csrf %}<button id="logout" type="button">End OrgWorks session</button>{% endif %}
+  </header>
+  {% if synthetic %}<p class="notice">Synthetic evaluation · Use synthetic addresses only</p>
+  {% else %}<p class="notice">Verify the deployment’s provider bindings before approving provisioning.</p>{% endif %}
+  {% if not csrf %}
+    <p>Use your individual Authentik account to access provisioning.</p>
+    <a href="/panel/login{% if embedded_return %}?return=app{% endif %}" target="_top">Sign in with Authentik</a>
+    {% if embedded_return %}<p><a href="/panel/login" target="_top">Open the standalone panel</a></p>{% endif %}
+  {% else %}
+    <nav aria-label="Workspace"><a href="#new">New request</a><a href="#inventory">Request inventory</a></nav>
+    <label>Organization <select id="organization" name="organization"><option value="dank">Dank Mushrooms</option><option value="psyche">Rooted Psyche</option></select></label>
+    <p id="feedback" role="status" aria-live="polite"></p>
+    <section id="new">
+      <h2>New provisioning request</h2>
+      <form id="provision">
+        <div class="fields">
+          <label>Person <select id="person-mode"><option value="new">New person</option><option value="existing">Existing person</option></select></label>
+          <label>Provisioning profile
+            <select name="profile"><option value="mailbox">Mailbox only</option><option value="onboarding">Mailbox and activation</option><option value="custom">Choose services</option></select>
+          </label>
+          <label>Individual name <input name="display_name" required maxlength="160"></label>
+          <label>Organizational email <input name="email" required type="email" maxlength="254"></label>
+        </div>
+        <div id="lookup" hidden>
+          <label>Member name or organizational email <input id="member-query" maxlength="160"></label>
+          <button id="find" type="button">Find members</button>
+          <label>Associate with <select id="member"></select></label>
+        </div>
+        <fieldset id="services"><legend>Services</legend><div id="service-options"></div></fieldset>
+        <details><summary>Roles and provider limitations</summary>
+          <p>Application roles require a separately approved grant. This planner does not assign application roles.</p>
+          <p>MailFlow sign-in and Gmail consent run in MailFlow. Supported MailFlow builds let administrators manage mailbox assignments in MailFlow. MailFlow machine provisioning requires an approved broker binding and scoped credential. Google Contacts requires separate consent.</p>
+        </details>
+        <div class="actions"><button type="submit" id="dry-run">Dry run</button><button type="button" id="submit" disabled>Submit request</button></div>
+      </form>
+      <div id="preview" aria-live="polite"></div>
+    </section>
+    <section id="inventory">
+      <h2>Request inventory</h2>
+      <p>Open a request to review its accounts, entitlements, and recent history.</p>
+      <div id="requests"></div>
+      <button id="older" type="button" hidden>Load older requests</button>
+      <article id="detail" hidden>
+        <h3 id="detail-title" tabindex="-1"></h3>
+        <div id="detail-results"></div>
+        <div class="actions">
+          <button id="approve" type="button" disabled>Approve</button>
+          <button id="refresh" type="button" disabled>Refresh status</button>
+          <button id="acknowledge" type="button" hidden>Record Essentials invitation</button>
+          <button id="offboard" type="button" hidden>Revoke organization access</button>
+        </div>
+        <div id="credential-actions"></div>
+        <div id="confirmation" aria-live="polite"></div>
+      </article>
+    </section>
+  {% endif %}
+</main>
+</body>
+</html>
