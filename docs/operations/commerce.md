@@ -85,3 +85,7 @@ previous application image/source through the normal workflow. Keep existing
 draft JEs, external receipts and MP cost outbox rows as audit evidence; do not
 delete them or restore an old whole database over live commerce data. Existing
 order, payment, stock publication and shipment reconciliation paths are unchanged.
+
+### Postage accounting configuration and production gate
+
+RootedOps .env.example defines the proposed disabled COMMERCE_POSTAGE_* and MP_SHIPPING_ACCOUNTING_PASSWORD contract. Deployment projection into the existing ERP site configuration is pending; do not manually enable or submit journals. Migration 066 cost events lack immutable carrier environment provenance: production reconciliation and live ERP endpoint are explicitly blocked until MP provides durable provenance and tests reject TEM/unknown evidence, including restored databases. Draft acknowledgements require the exact amount and draft receipt status; they are not evidence of posting or settlement. TEM/synthetic journals belong exclusively in disposable staging ERP. Review actual shipping expense, clearing liability, existing credit card liability and cost center before configuring; never book a card authorization hold as postage. EPS/card settlement reconciliation is a separate increment.
