@@ -64,6 +64,14 @@ class ZeroBalanceTest(unittest.TestCase):
         self.assertEqual(sum(row['qty'] for row in draft['items']), 3)
         self.assertEqual(sum(row['qty'] * Decimal(row['rate']) for row in draft['items']), Decimal('10'))
 
+    def test_existing_exact_rate_keeps_its_draft_representation(self):
+        self.order.update(total='15', shipping_total='3', discount_total='0',
+                          shipping_lines=[dict(total='3', total_tax='0')],
+                          payment_method='clover_payments', transaction_id='synthetic-charge')
+        self.order['line_items'][0].update(total='12')
+        draft, _ = compile_draft(self.normalized(), POLICY)
+        self.assertEqual([row['rate'] for row in draft['items']], ['12', '3'])
+
     def test_transaction_refund_fee_and_mismatch_fail_closed(self):
         for fields in (dict(transaction_id='external'), dict(refunds=[dict(id=4, total='0.00')]),
                        dict(fee_lines=[{}]), dict(total='-0.01'), dict(discount_total='11.99'),

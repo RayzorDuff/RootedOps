@@ -26,6 +26,10 @@ def compile_draft(event, policy):
     for line in event['lines']:
         line_total = cents(commercial['line_totals'][line['line_id']])
         quantity = line['quantity']
+        rate = line_total / quantity
+        if rate == rate.quantize(Decimal('.01')):
+            items.append(dict(item_code=line['erp_item_code'], qty=quantity, rate=str(rate)))
+            continue
         unit_cents, extra_units = divmod(int(line_total * 100), quantity)
         items.append(dict(item_code=line['erp_item_code'], qty=quantity - extra_units,
                           rate=str(Decimal(unit_cents).scaleb(-2))))

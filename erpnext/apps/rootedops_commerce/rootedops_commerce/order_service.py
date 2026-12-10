@@ -168,6 +168,8 @@ def stage_order(payload):
     mode = event.get('order_intake_mode')
     pilot = mode in ('unpaid_pilot', 'reviewed_mapping')
     live = live_order.authorize(event)
+    if event.get('payment_processor') == 'no_payment_required':
+        _authorized(financial=True)
     if live and not pilot:
         raise ValueError('Production order requires reviewed mapping')
     if pilot:
