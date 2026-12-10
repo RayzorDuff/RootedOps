@@ -118,7 +118,9 @@ OMNIGENT_SERVER_URL="https://omnigent.dankmushrooms.net"
 bash "$HOME/install_omnigent_host.sh" "$OMNIGENT_SERVER_URL"
 ```
 
-The installer creates a user-owned mode-0700 virtual environment at `~/.local/opt/omnigent-v0.24.0`, enforces mode-0700 on `~/.omnigent` (or `$OMNIGENT_DATA_DIR`), installs the pinned `v0.24.0` tag, and invokes upstream `omnigent login`, `omni host enable`, and `omni host status`. Manage the per-user service with upstream commands (`omni host status`, `omni host stop`, `omni host enable`, `omni host disable`).
+The installer creates a user-owned mode-0700 virtual environment at `~/.local/opt/omnigent-v0.24.0`, enforces mode-0700 on `~/.omnigent` (or `$OMNIGENT_DATA_DIR`), installs the pinned `v0.24.0` tag, and invokes upstream `omnigent login`, `omni host enable --server "$server"`, and `omni host status`. The v0.24.0 CLI requires the named `--server` option rather than a positional URL. If installation and login already succeeded but registration failed on the positional argument, run `~/.local/opt/omnigent-v0.24.0/bin/omni host enable --server https://omnigent.dankmushrooms.net` as the same native user with the same data directory; do not reinstall or repeat login. Manage the per-user service with upstream commands (`omni host status`, `omni host stop`, `omni host enable`, `omni host disable`).
+
+The native installer sets `OMNIGENT_SKIP_WEB_UI=true` for the package build. The Docker control plane already serves the web interface; native workers do not need to compile it. Production acceptance exposed a build failure on Node.js 18.19.1 because upstream v0.24.0 requires Node.js 22.13 or newer for the web build. The upstream build hook explicitly supports skipping it. Retry the same installer as the unprivileged worker after a failed build; do not upgrade system Node.js or delete private state merely to build the unused UI. Individual harnesses may still require newer Node.js at runtime and must be qualified separately. For older copies of the installer, prefix the invocation with `OMNIGENT_SKIP_WEB_UI=true`.
 
 Before registering `ai-edanks` or `ai-rooted`:
 

@@ -42,7 +42,8 @@ done
 
 if [[ ! -x "$install_dir/bin/omnigent" || ! -x "$install_dir/bin/omni" ]]; then
   uv venv --python 3.12 "$install_dir"
-  uv pip install --python "$install_dir/bin/python" \
+  # The Docker control plane serves the SPA; native workers need no web build.
+  OMNIGENT_SKIP_WEB_UI=true uv pip install --python "$install_dir/bin/python" \
     "git+https://github.com/omnigent-ai/omnigent.git@${OMNIGENT_TAG}"
 else
   version="$("$install_dir/bin/python" -c 'import importlib.metadata; print(importlib.metadata.version("omnigent"))')"
@@ -54,5 +55,5 @@ fi
 
 export OMNIGENT_DATA_DIR="$data_dir"
 "$install_dir/bin/omnigent" login "$server"
-"$install_dir/bin/omni" host enable "$server"
+"$install_dir/bin/omni" host enable --server "$server"
 "$install_dir/bin/omni" host status
