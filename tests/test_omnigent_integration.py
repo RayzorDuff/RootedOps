@@ -30,6 +30,7 @@ def complete():
         "OMNIGENT_DOMAIN": "omnigent.example.org",
         "OMNIGENT_PUBLIC_HOST": "omnigent.example.org",
         "OMNIGENT_OIDC_ISSUER": "https://auth.example.org/application/o/omnigent/",
+        "OMNIGENT_OIDC_ORIGIN_HOST": "auth.example.org",
         "OMNIGENT_OIDC_CLIENT_ID": "client",
         "OMNIGENT_OIDC_CLIENT_SECRET": "d" * 64,
         "OMNIGENT_OIDC_COOKIE_SECRET": "e" * 64,
@@ -60,6 +61,18 @@ class OmnigentConfigTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate(values)
 
+    def test_local_origin_matches_issuer_and_legacy_production_default(self):
+        values = complete()
+        values.pop("OMNIGENT_OIDC_ORIGIN_HOST")
+        with self.assertRaisesRegex(ValueError, "must match"):
+            validate(values)
+        values["OMNIGENT_OIDC_ISSUER"] = "https://auth.danks.store/application/o/omnigent/"
+        validate(values)
+        for host in ("auth.other.example", "https://auth.danks.store", "auth.danks.store:443"):
+            values["OMNIGENT_OIDC_ORIGIN_HOST"] = host
+            with self.assertRaises(ValueError):
+                validate(values)
+
     def test_accepts_complete_private_configuration(self):
         validate(complete())
 
@@ -70,6 +83,7 @@ class OmnigentConfigTests(unittest.TestCase):
         self.assertEqual(env_values["OMNIGENT_PUBLIC_HOST"], "omnigent.dankmushrooms.net")
         self.assertEqual(env_values["OMNIGENT_OIDC_ISSUER"], "https://auth.danks.store/application/o/omnigent/")
         self.assertEqual(env_values["OMNIGENT_OIDC_ALLOWED_DOMAINS"], "")
+        self.assertEqual(env_values["OMNIGENT_OIDC_ORIGIN_HOST"], "auth.danks.store")
         for secret in (
             "OMNIGENT_DB_PASSWORD",
             "OMNIGENT_OIDC_CLIENT_ID",
@@ -101,6 +115,8 @@ class OmnigentConfigTests(unittest.TestCase):
         self.assertNotIn("ports", postgres)
         self.assertEqual(["127.0.0.1:${OMNIGENT_HTTP_PORT:-18080}:8000"], server["ports"])
         self.assertEqual(["omnigent_data:/data"], server["volumes"])
+        self.assertEqual(server["extra_hosts"], ["${OMNIGENT_OIDC_ORIGIN_HOST:-auth.danks.store}:host-gateway"])
+        self.assertNotIn("extra_hosts", postgres)
         self.assertTrue(server["read_only"])
         self.assertTrue(server["init"])
         self.assertEqual(["ALL"], server["cap_drop"])
@@ -152,6 +168,8 @@ class OmnigentConfigTests(unittest.TestCase):
         self.assertEqual(env["COMPOSE_PROFILES"], "")
         self.assertEqual(env["OMNIGENT_DOMAIN"], "omnigent-test.dankmushrooms.net")
         self.assertEqual(env["OMNIGENT_PUBLIC_HOST"], "omnigent-test.dankmushrooms.net")
+        self.assertEqual(env["OMNIGENT_OIDC_ORIGIN_HOST"], host_recovery.HOSTS["authentik"])
+        self.assertEqual(env["OMNIGENT_OIDC_ISSUER"], "https://" + host_recovery.HOSTS["authentik"] + "/application/o/omnigent/")
         self.assertEqual(env["OMNIGENT_OIDC_CLIENT_ID"], "")
         self.assertEqual(env["OMNIGENT_OIDC_CLIENT_SECRET"], "")
         self.assertEqual(len(env["OMNIGENT_DB_PASSWORD"]), 64)

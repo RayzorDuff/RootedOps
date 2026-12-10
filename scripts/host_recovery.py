@@ -91,6 +91,7 @@ def environment():
        ROOTEDOPS_AUTHENTIK_PUBLIC_HOST=HOSTS['authentik'],
        OMNIGENT_DOMAIN=HOSTS['omnigent'],OMNIGENT_PUBLIC_HOST=HOSTS['omnigent'],
        OMNIGENT_OIDC_ISSUER='https://'+HOSTS['authentik']+'/application/o/omnigent/',
+       OMNIGENT_OIDC_ORIGIN_HOST=HOSTS['authentik'],
        OMNIGENT_OIDC_CLIENT_ID='',OMNIGENT_OIDC_CLIENT_SECRET='',
        MAILFLOW_APP_URL='https://'+HOSTS['mailflow'],
        MAILFLOW_GOOGLE_CLIENT_ID='',MAILFLOW_GOOGLE_CLIENT_SECRET='',MAILFLOW_GOOGLE_REDIRECT_URI='',
