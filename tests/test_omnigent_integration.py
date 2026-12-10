@@ -148,6 +148,7 @@ class OmnigentConfigTests(unittest.TestCase):
         subprocess.run(["bash", "-n", str(script)], check=True)
         text = script.read_text()
         self.assertIn('OMNIGENT_VERSION="0.24.0"', text)
+        self.assertIn('OMNIGENT_SKIP_WEB_UI=true uv pip install', text)
         self.assertIn("EUID", text)
         self.assertIn("https://*", text)
         self.assertIn("Refusing symlinked", text)
