@@ -13,8 +13,9 @@ if [[ "${EUID}" == 0 ]]; then
   echo "Run this as the intended unprivileged native agent account, not root." >&2
   exit 2
 fi
-[[ $# == 1 ]] || { echo "usage: $0 https://omnigent.example.net" >&2; exit 2; }
+[[ $# == 1 || $# == 2 ]] || { echo "usage: $0 https://omnigent.example.net [unique-host-name]" >&2; exit 2; }
 server="$1"
+host_name="${2:-$(id -un)}"
 [[ "$server" == https://* ]] || { echo "Omnigent server URL must use HTTPS." >&2; exit 2; }
 command -v uv >/dev/null || { echo "Install uv for this account before running this script." >&2; exit 2; }
 
@@ -54,6 +55,41 @@ else
 fi
 
 export OMNIGENT_DATA_DIR="$data_dir"
+# Configure a distinct persistent identity before registering. Never rotate IDs.
+"$install_dir/bin/python" - "$host_name" <<'PY'
+import os
+import re
+import sys
+import tempfile
+from pathlib import Path
+import yaml
+from omnigent.host.identity import host_config_path
+
+name = sys.argv[1]
+if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name):
+    raise SystemExit("Invalid Omnigent host name")
+if any(k in os.environ for k in ("OMNIGENT_HOST_ID", "OMNIGENT_HOST_NAME")):
+    raise SystemExit("Refusing managed host identity overrides")
+path = host_config_path()
+if path.is_symlink():
+    raise SystemExit("Refusing symlinked host identity")
+cfg = yaml.safe_load(path.read_text()) if path.exists() else {}
+if cfg is None:
+    cfg = {}
+if not isinstance(cfg, dict) or not isinstance(cfg.get("host", {}), dict):
+    raise SystemExit("Invalid existing host configuration")
+cfg.setdefault("host", {})["name"] = name
+path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".config.")
+try:
+    with os.fdopen(fd, "w") as out:
+        yaml.safe_dump(cfg, out, sort_keys=True)
+    os.replace(tmp, path)
+finally:
+    if os.path.exists(tmp):
+        os.unlink(tmp)
+print("Configured Omnigent host name:", name)
+PY
 "$install_dir/bin/omnigent" login "$server"
 "$install_dir/bin/omni" host enable --server "$server"
 "$install_dir/bin/omni" host status

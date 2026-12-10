@@ -124,6 +124,8 @@ The native installer sets `OMNIGENT_SKIP_WEB_UI=true` for the package build. The
 
 Before registering `ai-edanks` or `ai-rooted`:
 
+Each native runner must have a distinct persistent name per Omnigent operator/workspace. Upstream v0.24.0 `omnigent/stores/host_store.py` rotates the existing host row when a different host ID connects with the same owner and name. Production observed this with both accounts defaulting to `localhost`. The installer sets `host.name` to the Linux account name by default, or accepts a second positional unique name (use explicit machine/account names on additional machines). It preserves the existing host ID and unrelated YAML settings. For existing runners, stop active work, privately back up the effective `config.yaml`, change only `host.name`, then restart the per-user service; rename the currently registered host first to free the old name. Verify both original IDs are online simultaneously and existing sessions still bind correctly. Do not manually edit the server database or reset IDs. Reinstalls reuse the preserved identity; TestN must not reuse production runner credentials or connect to production. Native identity/configuration backup and restore still require separate acceptance; a new installation without its original config generates a new ID.
+
 Confirm `uv` is installed, the systemd user service has the intended PATH (including `~/.local/bin/agy`), and it reconnects after logout and server restart. Enable user lingering only for the approved runner if necessary.
 
 1. Confirm `ai-dank` uses its native Google AI Pro OAuth session (shared allowance pool with the Mac; do not treat as separate quotas) and retains Bubblewrap/AppArmor protections.
