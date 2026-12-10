@@ -25,10 +25,13 @@ def compile_draft(event, policy):
     items = []
     for line in event['lines']:
         line_total = cents(commercial['line_totals'][line['line_id']])
-        rate = line_total / line['quantity']
-        if rate != rate.quantize(Decimal('.01')):
-            raise OrderReview('commercial_review')
-        items.append(dict(item_code=line['erp_item_code'], qty=line['quantity'], rate=str(rate)))
+        quantity = line['quantity']
+        unit_cents, extra_units = divmod(int(line_total * 100), quantity)
+        items.append(dict(item_code=line['erp_item_code'], qty=quantity - extra_units,
+                          rate=str(Decimal(unit_cents).scaleb(-2))))
+        if extra_units:
+            items.append(dict(item_code=line['erp_item_code'], qty=extra_units,
+                              rate=str(Decimal(unit_cents + 1).scaleb(-2))))
     shipping = cents(commercial['shipping'])
     if shipping:
         item = policy.get('shipping_item')

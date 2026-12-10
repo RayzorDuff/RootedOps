@@ -70,6 +70,12 @@ def normalize_order(order, identity, mappings, gateways, *, tax_policy=None, pil
     if not isinstance(currency, str) or len(currency) != 3 or not currency.isalpha() or currency != currency.upper():
         raise ValueError('Explicit ISO currency required')
     processor = gateways.get(order['payment_method'])
+    if (pilot_items is not None and reviewed_mapping and processor == 'manual_unpaid'
+            and order['payment_method'] == '' and order['status'] in ('processing', 'completed', 'cancelled')
+            and Decimal(money(order['total'])) == 0
+            and order.get('transaction_id') == '' and order.get('refunds') == []):
+        # Woo can set date_paid on a free checkout without invoking a gateway.
+        processor = 'no_payment_required'
     if pilot_items is None:
         if processor != 'clover':
             raise OrderReview('gateway_review')
@@ -79,8 +85,9 @@ def normalize_order(order, identity, mappings, gateways, *, tax_policy=None, pil
     elif processor == 'clover':
         if not reviewed_mapping or not clover_capture_pilot:
             raise OrderReview('gateway_review')
-    elif (processor != 'manual_unpaid' or order['status'] not in ('pending', 'on-hold', 'cancelled')
-          or order.get('transaction_id') or order.get('date_paid_gmt') or order.get('refunds')):
+    elif processor != 'no_payment_required' and (
+            processor != 'manual_unpaid' or order['status'] not in ('pending', 'on-hold', 'cancelled')
+            or order.get('transaction_id') or order.get('date_paid_gmt') or order.get('refunds')):
         raise OrderReview('gateway_review')
     lines, seen, amounts, sources = [], set(), {}, {}
     for line in order['line_items']:
@@ -161,6 +168,13 @@ def normalize_order(order, identity, mappings, gateways, *, tax_policy=None, pil
                 result['source_created_gmt'] = order['date_created_gmt']
             result.update(order_intake_mode='reviewed_mapping', line_sources=sources,
                           commercial=woo_commercial(order, amounts))
+            if processor == 'no_payment_required':
+                commercial = result['commercial']
+                # Retain evidence that otherwise disappears when every net line is zero.
+                commercial['zero_balance_discount'] = zero_balance_discount(order)
+                result['commercial_sha256'] = hashlib.sha256(json.dumps(
+                    [identity['site_key'], identity['external_order_id'], currency, lines, sources, commercial],
+                    sort_keys=True, separators=(',', ':')).encode()).hexdigest()
             return result
         for key in ('shipping_lines', 'fee_lines', 'coupon_lines', 'tax_lines'):
             if order[key]:
@@ -171,6 +185,19 @@ def normalize_order(order, identity, mappings, gateways, *, tax_policy=None, pil
             raise OrderReview('commercial_review')
         result.update(order_intake_mode='unpaid_pilot', line_amounts=amounts, line_sources=sources)
     return result
+
+
+def zero_balance_discount(order):
+    from draft_mapping import cents
+    discount = cents(order['discount_total'])
+    coupons = [{'code': row['code'], 'discount': str(cents(row['discount'])),
+                'discount_tax': str(cents(row['discount_tax']))} for row in order['coupon_lines']]
+    if (discount <= 0 or not coupons or any(not row['code'] for row in coupons)
+            or sum(Decimal(row['discount']) for row in coupons) != discount
+            or sum(Decimal(row['discount_tax']) for row in coupons) != cents(order['discount_tax'])):
+        raise OrderReview('commercial_review')
+    return {'total': str(discount), 'coupons': coupons,
+            'line_subtotals': {str(row['id']): str(cents(row['subtotal'])) for row in order['line_items']}}
 
 
 def woo_commercial(order, amounts):

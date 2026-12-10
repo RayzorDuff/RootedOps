@@ -1,0 +1,119 @@
+"""Attach reviewed stock-neutral accounting evidence for a free Woo order."""
+from collections import Counter
+from decimal import Decimal
+import hashlib
+import re
+
+import frappe
+
+from rootedops_commerce import live_order
+from rootedops_commerce.contract import mapping_key
+from rootedops_commerce.external_receipt import canonical, finish, lock_receipt
+
+
+def reviewed_zero_balance(event):
+    if (event.get('order_intake_mode') != 'reviewed_mapping'
+            or event.get('provider') != 'woocommerce'
+            or event.get('payment_processor') != 'no_payment_required'
+            or event.get('processor_payment_id') is not None
+            or event.get('refunds') != []
+            or event.get('status') not in ('processing', 'completed', 'cancelled')
+            or Decimal(event['total']) != 0):
+        raise ValueError('Reviewed Woo zero-balance snapshot required')
+    digest = event.get('commercial_sha256', '')
+    if not re.fullmatch('[0-9a-f]{64}', digest):
+        raise ValueError('Reviewed commercial digest required')
+    approval = live_order.authorize(event, return_approval=True)
+    if approval:
+        review = approval.get('zero_balance')
+    else:
+        staging_sites = {'erp-test.danks.store': 'shop-test.danks.store',
+                         'erp-test2.danks.store': 'shop-test2.danks.store'}
+        review = ((frappe.conf.get('commerce_zero_balance_fixture') or {}).get(event['external_order_id'])
+                  if staging_sites.get(frappe.local.site) == event['site_key'] else None)
+    if (not isinstance(review, dict) or review.get('commercial_sha256') != digest
+            or review.get('treatment') not in ('owner_distribution', 'promotional_expense')
+            or not str(review.get('review_reference') or '').strip()):
+        raise ValueError('ERP approval requires the reviewed digest, accounting treatment and review reference')
+    return review
+
+
+def record_staged_digest(source_key, digest):
+    evidence = {'commercial_sha256': digest}
+    receipt = lock_receipt('woo_zero_balance_staged', source_key, evidence)
+    if not receipt.result:
+        finish(receipt, evidence)
+
+
+def validate_invoice(order, invoice):
+    if (order.docstatus != 1 or invoice.docstatus != 1
+            or invoice.is_return or invoice.is_pos or invoice.update_stock
+            or Decimal(str(order.grand_total)) != 0 or Decimal(str(invoice.grand_total)) != 0
+            or Decimal(str(invoice.outstanding_amount)) != 0
+            or (invoice.company, invoice.customer, invoice.currency)
+            != (order.company, order.customer, order.currency)):
+        raise ValueError('Submitted zero-balance stock-neutral order and invoice required')
+    expected = {row.name: row for row in order.items}
+    quantities = Counter()
+    for row in invoice.items:
+        source = expected.get(row.so_detail)
+        qty = Decimal(str(row.qty))
+        if (row.sales_order != order.name or not source or row.item_code != source.item_code
+                or row.uom != source.uom or row.conversion_factor != source.conversion_factor
+                or qty <= 0 or Decimal(str(row.amount)) != 0 or Decimal(str(row.net_amount)) != 0):
+            raise ValueError('Invoice item does not match the zero-balance order')
+        quantities[row.so_detail] += qty
+    if not expected or quantities != {name: Decimal(str(row.qty)) for name, row in expected.items()}:
+        raise ValueError('Zero-balance invoice must account for every order unit')
+
+
+@frappe.whitelist(methods=['POST'])
+def attach(payload):
+    from rootedops_commerce.order_service import _authorized
+
+    _authorized(financial=True)
+    event = frappe.parse_json(payload)
+    review = reviewed_zero_balance(event)
+    key = mapping_key(event['provider'], event['site_key'], event['external_order_id'])
+    state = frappe.get_doc('Commerce Order State', key, for_update=True)
+    state.check_permission('write')
+    if (state.status not in ('processing', 'completed') or state.status != event['status']
+            or state.revision != event['revision'] or state.payment_entry):
+        raise ValueError('Current active order and absence of payment required')
+    staged_key = hashlib.sha256(canonical(['woo_zero_balance_staged', key])).hexdigest()
+    staged = frappe.get_doc('Commerce External Receipt', staged_key)
+    staged.check_permission('read')
+    if frappe.parse_json(staged.result) != {'commercial_sha256': event['commercial_sha256']}:
+        raise ValueError('ERP staged order differs from the reviewed Woo snapshot')
+    invoice_name = review.get('sales_invoice')
+    if not invoice_name or state.sales_invoice and state.sales_invoice != invoice_name:
+        raise ValueError('Select the reviewed submitted Sales Invoice in ERP approval')
+    order = frappe.get_doc('Sales Order', state.sales_order, for_update=True)
+    invoice = frappe.get_doc('Sales Invoice', invoice_name, for_update=True)
+    order.check_permission('read')
+    invoice.check_permission('read')
+    validate_invoice(order, invoice)
+    packet = dict(classification='verified_no_payment_required', sales_order=order.name,
+                  sales_invoice=invoice.name, commercial_sha256=event['commercial_sha256'],
+                  treatment=review['treatment'], review_reference=review['review_reference'])
+    receipt = lock_receipt('woo_zero_balance', key, packet)
+    if receipt.result:
+        return frappe.parse_json(receipt.result)
+    # Same unique invoice namespace as the positive-payment attachment.
+    from rootedops_commerce.order_service import link_financial_document
+    link_financial_document(key, 'Sales Invoice', invoice.name)
+    state.sales_invoice = invoice.name
+    state.save()
+    return finish(receipt, dict(packet, erp_receipt=receipt.name))
+
+
+def attached(state):
+    key = hashlib.sha256(canonical(['woo_zero_balance', state.name])).hexdigest()
+    if not frappe.db.exists('Commerce External Receipt', key):
+        return False
+    receipt = frappe.get_doc('Commerce External Receipt', key)
+    receipt.check_permission('read')
+    packet = frappe.parse_json(receipt.result)
+    return (packet.get('classification') == 'verified_no_payment_required'
+            and packet['sales_order'] == state.sales_order
+            and packet['sales_invoice'] == state.sales_invoice)

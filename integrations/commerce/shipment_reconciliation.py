@@ -24,7 +24,9 @@ def reconcile_shipment(inventory, erp, key, reference, secret, *, production=Fal
                CROSS JOIN LATERAL jsonb_array_elements(o.snapshot->'lines') x(value)
                WHERE s.provider=%s AND s.site_key=%s AND s.external_order_id=%s
                  AND s.movement_reference=%s AND l.erp_site=%s
-                 AND l.sales_invoice IS NOT NULL AND l.payment_entry IS NOT NULL
+                 AND l.sales_invoice IS NOT NULL
+                 AND (l.payment_entry IS NOT NULL OR
+                      (o.reservation_confirmed AND o.snapshot->>'payment_processor'='no_payment_required'))
                  AND p.line_id=x.value->>'line_id'
                GROUP BY l.sales_order,p.line_id,x.value->>'erp_item_code'
                ORDER BY p.line_id""", (*key, reference, erp_site)).fetchall()

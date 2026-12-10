@@ -87,7 +87,7 @@ class UnpaidOrderPilot(unittest.TestCase):
         with patch.dict(sys.modules, {"frappe": fake}):
             spec.loader.exec_module(service)
         event = self.normalize(fixture())
-        with self.assertRaisesRegex(ValueError, 'matching staging ERP'):
+        with self.assertRaisesRegex(ValueError, 'outside the approved launch scope'):
             service._pilot_customer(event, {'customer': 'SYN-GUEST'})
         fake.local.site = 'erp-test.danks.store'
         with self.assertRaisesRegex(ValueError, 'reviewed guest'):
