@@ -28,11 +28,13 @@ function createTransport({
 }) {
     let csrf = initialCsrf || "";
     let state = {};
+    let operator;
     let currentOrganization;
     let lastWrite;
     let sequence = 0;
     let requestCounter = 0;
     let generation = 0;
+    let sessionGeneration = 0;
     let statusEpoch = 0;
     let running = false;
     let logoutPending = false;
@@ -81,16 +83,22 @@ function createTransport({
     function clearSession() {
         csrf = "";
         state = {};
+        operator = undefined;
         currentOrganization = undefined;
         lastWrite = undefined;
         generation += 1;
+        sessionGeneration += 1;
         statusEpoch += 1;
         queue.length = 0;
     }
 
+    function baseState(organization) {
+        return operator ? {organization, operator} : {organization};
+    }
+
     function dropQueuedForOrg(org) {
         for (let i = queue.length - 1; i >= 0; i -= 1) {
-            if (queue[i].organization === org) queue.splice(i, 1);
+            if (queue[i].operation !== "operator" && queue[i].organization === org) queue.splice(i, 1);
         }
     }
 
@@ -98,22 +106,24 @@ function createTransport({
         if (logoutPending) return;
         logoutPending = true;
         generation += 1;
+        sessionGeneration += 1;
         statusEpoch += 1;
         queue.length = 0;
-        const logoutGen = generation;
+        const logoutGen = sessionGeneration;
         try {
             const {status} = await query("/panel/logout", "POST");
             if (status === 204 || status === 403 || status === 401) {
                 csrf = "";
                 state = {};
+                operator = undefined;
                 currentOrganization = undefined;
                 lastWrite = undefined;
             }
-            if (logoutGen === generation) {
+            if (logoutGen === sessionGeneration) {
                 reply("logout", status, {requestSequence});
             }
         } catch {
-            if (logoutGen === generation) {
+            if (logoutGen === sessionGeneration) {
                 reply("logout", 503, {requestSequence});
             }
         } finally {
@@ -122,12 +132,43 @@ function createTransport({
     }
 
     async function execute(entry) {
-        const {operation, organization, requestId, requestSequence, entryGen, entryStatusEpoch} = entry;
-        if (entryGen !== generation) return;
+        const {operation, organization, requestId, requestSequence, entryGen, entrySessionGen, entryStatusEpoch} = entry;
+        if (entrySessionGen !== sessionGeneration) return;
+        if (operation !== "operator" && entryGen !== generation) return;
         if (operation === "status" && entryStatusEpoch !== statusEpoch) return;
         if (!csrf) {
             clearSession();
             reply(operation, 401, {organization, requestId, requestSequence});
+            return;
+        }
+
+        if (operation === "operator") {
+            let status;
+            let result;
+            try {
+                ({status, result} = await query("/v1/operator", "GET"));
+            } catch {
+                if (entrySessionGen !== sessionGeneration) return;
+                reply("operator", 503, {organization: currentOrganization, requestSequence});
+                return;
+            }
+            if (entrySessionGen !== sessionGeneration) return;
+            if (status === 401) {
+                clearSession();
+                reply("operator", 401, {requestSequence});
+                return;
+            }
+            if (status === 403) {
+                operator = undefined;
+                state = currentOrganization ? {organization: currentOrganization} : {};
+                reply("operator", 403, {organization: currentOrganization, requestSequence});
+                return;
+            }
+            if (status === 200) {
+                operator = result;
+                state.operator = result;
+            }
+            reply("operator", status, {organization: currentOrganization, requestSequence});
             return;
         }
 
@@ -159,7 +200,7 @@ function createTransport({
             return;
         }
         if (status === 403) {
-            state = {organization};
+            state = baseState(organization);
             dropQueuedForOrg(organization);
             reply(operation, 403, {organization, requestId, requestSequence});
             return;
@@ -203,7 +244,7 @@ function createTransport({
             return;
         }
         if (workspaceRes.status === 403 || requestRes.status === 403) {
-            state = {organization};
+            state = baseState(organization);
             dropQueuedForOrg(organization);
             reply(operation, 403, {organization, requestId: id, requestSequence});
             return;
@@ -265,6 +306,24 @@ function createTransport({
             return performLogout(requestSequence);
         }
 
+        if (operation === "operator") {
+            for (let i = queue.length - 1; i >= 0; i -= 1) {
+                if (queue[i].operation === "operator") queue.splice(i, 1);
+            }
+            if (queue.length >= MAX_QUEUE) {
+                reply("operator", 429, {requestSequence});
+                return Promise.resolve();
+            }
+            queue.push({
+                operation: "operator",
+                requestSequence,
+                entryGen: generation,
+                entrySessionGen: sessionGeneration,
+                entryStatusEpoch: statusEpoch,
+            });
+            return drain();
+        }
+
         if (typeof organization !== "string" || !ORGANIZATIONS.test(organization)) {
             return Promise.resolve();
         }
@@ -276,10 +335,12 @@ function createTransport({
 
         if (currentOrganization !== organization) {
             currentOrganization = organization;
-            state = {organization};
+            state = baseState(organization);
             generation += 1;
             statusEpoch += 1;
-            queue.length = 0;
+            for (let i = queue.length - 1; i >= 0; i -= 1) {
+                if (queue[i].operation !== "operator") queue.splice(i, 1);
+            }
         }
 
         if (operation === "status") {
@@ -309,6 +370,7 @@ function createTransport({
             body: data.body,
             requestSequence,
             entryGen: generation,
+            entrySessionGen: sessionGeneration,
             entryStatusEpoch: statusEpoch,
         });
         return drain();

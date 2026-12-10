@@ -365,6 +365,66 @@ async function testPostWriteRefreshAuthFailureClearsState() {
     assert.deepEqual(messages[0].state, {});
 }
 
+async function testOperatorContextPreservedAcrossSwitchAnd403() {
+    const messages = [];
+    const operatorBody = {
+        display_name: "Synthetic restricted",
+        organizations: [{code: "dank", name: "Dank Mushrooms, LLC", domain: "dankmushrooms.net"}],
+    };
+    const transport = createTransport({
+        parentOrigin: ORIGIN,
+        csrf: "csrf-token",
+        fetchImpl: async path => {
+            if (path === "/v1/operator") return jsonResponse(200, operatorBody);
+            if (path === "/v1/organizations/dank/workspace") return jsonResponse(200, {services: [], requests: []});
+            if (path === "/v1/organizations/psyche/workspace") return jsonResponse(403, {error: "organization_access_denied"});
+            throw new Error("unexpected " + path);
+        },
+        postMessage: msg => messages.push(msg),
+    });
+
+    await Promise.all([
+        transport.handleMessage({type: "orgworks-request", operation: "operator", organization: "dank"}),
+        transport.handleMessage({type: "orgworks-request", operation: "workspace", organization: "dank"}),
+    ]);
+    await flushMicrotasks();
+    assert.equal(messages.length, 2);
+    assert.equal(messages[0].operation, "operator");
+    assert.equal(messages[0].state.operator.display_name, "Synthetic restricted");
+    assert.equal(messages[1].operation, "workspace");
+    assert.equal(messages[1].state.operator.display_name, "Synthetic restricted");
+
+    await transport.handleMessage({type: "orgworks-request", operation: "workspace", organization: "psyche"});
+    assert.equal(messages[2].status, 403);
+    assert.equal(messages[2].state.organization, "psyche");
+    assert.equal(messages[2].state.operator.display_name, "Synthetic restricted");
+    assert.equal(messages[2].state.workspace, undefined);
+}
+
+async function testOperatorContextClearedOnLogoutAnd401() {
+    const messages = [];
+    const transport = createTransport({
+        parentOrigin: ORIGIN,
+        csrf: "csrf-token",
+        fetchImpl: async path => {
+            if (path === "/v1/operator") {
+                return jsonResponse(200, {display_name: "Synthetic global", organizations: []});
+            }
+            if (path === "/panel/logout") return jsonResponse(204);
+            throw new Error("unexpected " + path);
+        },
+        postMessage: msg => messages.push(msg),
+    });
+
+    await transport.handleMessage({type: "orgworks-request", operation: "operator", organization: "dank"});
+    assert.equal(messages[0].state.operator.display_name, "Synthetic global");
+
+    await transport.handleMessage({type: "orgworks-request", operation: "logout"});
+    assert.equal(messages[1].operation, "logout");
+    assert.equal(messages[1].status, 204);
+    assert.deepEqual(messages[1].state, {});
+}
+
 async function main() {
     const tests = [
         testSessionInit,
@@ -376,6 +436,8 @@ async function main() {
         testLogoutPreemptsInFlightAndClearsState,
         testAuthorizationFailureClearsOperationalState,
         testPostWriteRefreshAuthFailureClearsState,
+        testOperatorContextPreservedAcrossSwitchAnd403,
+        testOperatorContextClearedOnLogoutAnd401,
     ];
     for (const testFn of tests) {
         await testFn();

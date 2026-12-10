@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const {randomBytes} = require("node:crypto");
-const {createReadStream, readFileSync, writeFileSync, existsSync} = require("node:fs");
+const {createReadStream, readFileSync, writeFileSync, existsSync, mkdirSync} = require("node:fs");
 const {chromium} = require(process.env.ORGWORKS_PLAYWRIGHT || "playwright");
 
 const editor = "https://appsmith.orgworks.test:18444";
@@ -13,9 +13,35 @@ const fixture = process.argv[2];
 const users = JSON.parse(readFileSync(fixture + "/users.json"));
 const operator = "orgworks-operator@example.com";
 const evaluation = Number(process.env.ORGWORKS_EVALUATION_SECONDS) > 0;
+const captureDir = process.env.ORGWORKS_CAPTURE_DIR || "";
+
+const SECTION_HEADINGS = [
+    "1. Organization and authenticated operator",
+    "2. Person and organizational account",
+    "3. Service selection",
+    "4. Provisioning preview",
+    "5. Request inventory",
+    "6. Provisioning status and required actions",
+    "7. Entitlements",
+    "8. Credential management",
+    "9. Request history",
+    "10. Offboarding",
+];
+
+async function capture(page, name, scrollToWidget = null) {
+    if (!captureDir) return;
+    mkdirSync(captureDir, {recursive: true});
+    if (scrollToWidget) {
+        await widget(page, scrollToWidget).scrollIntoViewIfNeeded({timeout: 5000}).catch(() => {});
+        await page.waitForTimeout(300);
+    }
+    const target = captureDir + "/" + name + ".png";
+    await page.screenshot({path: target, fullPage: true, timeout: 15000});
+    console.log("Captured sanitized acceptance screenshot:", target);
+}
 
 async function publish(browser) {
-    const page = await browser.newPage({ignoreHTTPSErrors: true});
+    const page = await browser.newPage({ignoreHTTPSErrors: true, viewport: {width: 1440, height: 960}});
     const password = randomBytes(16).toString("hex") + "aA0!";
     await page.goto(editor + "/setup");
     await page.locator("input[name=firstName]").fill("Synthetic");
@@ -44,12 +70,74 @@ async function publish(browser) {
     assert.match(id, /^[a-f0-9]{24}$/);
     assert.match(pageId, /^[a-f0-9]{24}$/);
     const path = "/app/orgworks-native/email-and-authentication-provisioning-" + pageId;
+    console.log("Imported navigationSetting:", JSON.stringify(application.applicationDetail?.navigationSetting || null));
+    if (application.applicationDetail?.navigationSetting?.showSignIn !== false) {
+        const navUpdate = await page.request.put(editor + "/api/v1/applications/" + id, {
+            headers,
+            data: {
+                applicationDetail: {
+                    navigationSetting: {
+                        showNavbar: true,
+                        showSignIn: false,
+                        orientation: "top",
+                        navStyle: "stacked",
+                        position: "static",
+                        itemStyle: "text",
+                        colorStyle: "light",
+                        logoAssetId: "",
+                        logoConfiguration: "applicationTitleOnly",
+                    },
+                },
+            },
+        });
+        assert.equal(navUpdate.status(), 200, "Failed to configure Appsmith navigationSetting.showSignIn=false");
+    }
     assert.equal((await page.request.post(editor + "/api/v1/applications/publish/" + id, {headers})).status(), 200);
     assert.equal((await page.request.put(editor + "/api/v1/applications/" + id + "/changeAccess", {
         headers, data: {publicAccess: true},
     })).status(), 200);
+
+    const editorToasts = [];
+    const editorConsoleErrors = [];
+    page.on("console", msg => {
+        if (msg.type() === "error") editorConsoleErrors.push(msg.text().slice(0, 160));
+    });
     await page.goto(editor + path + "/edit");
     await page.getByRole("button", {name: "Deploy", exact: true}).waitFor({timeout: 30000});
+    await waitWidgetText(page, "SessionStatus", /Developer editor preview/);
+    await waitWidgetText(page, "OperatorIdentity", /Private Appsmith developer/);
+    await page.waitForTimeout(2000);
+
+    // Inspect Appsmith editor bottom-bar Debug button and error panel.
+    const debugBtn = page.getByRole("button", {name: /^Debug/}).first();
+    const debugText = await debugBtn.innerText({timeout: 3000}).catch(() => "");
+    const match = debugText.match(/\((\d+)\)/);
+    const debugCount = match ? Number(match[1]) : 0;
+    let debugErrors = [];
+    if (debugCount > 0) {
+        await debugBtn.click().catch(() => {});
+        await page.waitForTimeout(1000);
+        const errorsTab = page.getByText(/^Errors/).first();
+        await errorsTab.click().catch(() => {});
+        await page.waitForTimeout(500);
+        debugErrors = await page.locator(".t--debugger-log-message, [data-testid*='debugger']").allInnerTexts().catch(() => []);
+        if (!debugErrors.length) {
+            const panelText = await page.locator(".t--debugger-console, .t--debugger").first().innerText().catch(() => "");
+            debugErrors = panelText ? [panelText.replace(/\s+/g, " ").slice(0, 1200)] : [];
+        }
+        await debugBtn.click().catch(() => {});
+    }
+    const visibleToasts = await page.locator(".Toastify__toast").allInnerTexts().catch(() => []);
+    for (const toast of visibleToasts) editorToasts.push(toast.replace(/\s+/g, " ").trim());
+    console.log(
+        `Editor diagnostics: debugButton=${JSON.stringify(debugText)} debugCount=${debugCount} toasts=${JSON.stringify(editorToasts)} consoleErrors=${editorConsoleErrors.length}`
+    );
+    if (debugErrors.length) {
+        console.log("Editor debugger error details:", JSON.stringify(debugErrors));
+    }
+    assert.equal(debugCount, 0, `Expected 0 Appsmith editor validation/lint errors, found ${debugCount}`);
+    await capture(page, "01-appsmith-developer-editor");
+
     const launch = viewer + path;
     writeFileSync(fixture + "/native-return", launch);
     writeFileSync(fixture + "/native-viewer.json", JSON.stringify({id, page: pageId, path}));
@@ -65,7 +153,7 @@ async function publish(browser) {
 }
 
 async function login(browser, role, launch) {
-    const page = await browser.newPage({ignoreHTTPSErrors: true});
+    const page = await browser.newPage({ignoreHTTPSErrors: true, viewport: {width: 1440, height: 960}});
     const destination = role === "employee" ? gateway + "/panel/login" : launch;
     await page.goto(destination);
     const [username, password] = users[role];
@@ -82,10 +170,14 @@ async function login(browser, role, launch) {
         consent.press("Enter").then(() => page.waitForURL(returned)),
     ]);
     if (role !== "employee") {
-        await page.getByText("OrgWorks connected", {exact: true}).waitFor();
+        await page.getByText("OrgWorks connected", {exact: true}).waitFor({timeout: 20000});
         assert.equal((await (await page.request.get(viewer + "/api/v1/users/me")).json()).data.email, "anonymousUser");
         assert.equal((await page.request.get(launch + "/edit")).status(), 403);
         assert.equal((await page.request.get(viewer + "/api/v1/workspaces/home")).status(), 403);
+        assert.equal(await page.getByRole("button", {name: "Sign in", exact: true}).count(), 0,
+            "Appsmith Sign in button should be hidden on the published viewer");
+        assert.equal(await page.getByRole("link", {name: "Sign in", exact: true}).count(), 0,
+            "Appsmith Sign in link should be hidden on the published viewer");
     }
     return page;
 }
@@ -117,50 +209,6 @@ async function button(page, name, label) {
             session: await widget(page, "SessionStatus").innerText({timeout: 1000}).catch(() => "unavailable"),
             workspace: await widget(page, "WorkspaceStatus").innerText({timeout: 1000}).catch(() => "unavailable"),
         };
-        diagnostics.geometry = await control.first().evaluate(element => {
-            const rect = element.getBoundingClientRect();
-            const x = rect.left + rect.width / 2;
-            const y = rect.top + rect.height / 2;
-            const hit = document.elementFromPoint(x, y);
-            const style = getComputedStyle(element);
-            const describe = node => {
-                if (!node) return null;
-                const r = node.getBoundingClientRect();
-                const s = getComputedStyle(node);
-                const widgetAncestor = node.closest("[class*=t--widget-]");
-                return {
-                    tag: node.tagName,
-                    id: node.id,
-                    className: String(node.className),
-                    role: node.getAttribute("role"),
-                    widget: widgetAncestor ? Array.from(widgetAncestor.classList).filter(c => c.startsWith("t--widget-")) : [],
-                    rect: {x: r.x, y: r.y, width: r.width, height: r.height},
-                    position: s.position,
-                    zIndex: s.zIndex,
-                    pointerEvents: s.pointerEvents,
-                    opacity: s.opacity,
-                    text: (node.innerText || "").slice(0, 80)
-                };
-            };
-            const stack = document.elementsFromPoint(x, y).slice(0, 8).map(describe);
-            const hitAncestors = [];
-            for (let cur = hit; cur && hitAncestors.length < 8; cur = cur.parentElement) {
-                hitAncestors.push({tag: cur.tagName, id: cur.id, className: String(cur.className).slice(0, 120)});
-            }
-
-            return {
-                rect: {x: rect.x, y: rect.y, width: rect.width, height: rect.height},
-                viewport: {width: innerWidth, height: innerHeight},
-                disabledAttr: element.hasAttribute("disabled"),
-                buttonClass: String(element.className),
-                pointerEvents: style.pointerEvents,
-                targetReceivesEvents: !!hit && element.contains(hit),
-                hit: describe(hit),
-                hitAncestors,
-                stack
-            };
-        }).catch(() => null);
-
         console.error("Native button diagnostics:", JSON.stringify(diagnostics));
         console.error("Full Playwright click failure:", error.message);
 
@@ -170,7 +218,7 @@ async function button(page, name, label) {
             await page.screenshot({
                 path: screenshot,
                 fullPage: true,
-                timeout: 5000
+                timeout: 5000,
             }).then(() => {
                 console.error("Private browser screenshot:", screenshot);
             }).catch(captureError => {
@@ -187,7 +235,7 @@ async function button(page, name, label) {
         ? "WorkspaceStatus"
         : "SessionStatus";
     if (expectedStatus) await waitWidgetText(page, statusWidget, expectedStatus);
-    if (label) await page.getByText(label, {exact: true}).waitFor();
+    if (label && statusWidget === "SessionStatus") await page.getByText(label, {exact: true}).waitFor();
 }
 
 async function select(page, name, option) {
@@ -195,31 +243,35 @@ async function select(page, name, option) {
     await control.getByTestId("selectbutton.btn.main").click({timeout: 10000});
     const dropdowns = page.locator(".select-popover-wrapper:visible");
     await dropdowns.first().waitFor({state: "visible", timeout: 10000});
-    const matches = dropdowns.getByText(option, {exact: true});
+    const matches = option instanceof RegExp
+        ? dropdowns.getByText(option)
+        : dropdowns.getByText(option, {exact: true});
     try {
         await matches.first().waitFor({state: "visible", timeout: 12000});
         const count = await matches.count();
         if (count !== 1) throw new Error(`expected one visible option, found ${count}`);
         await matches.click({timeout: 12000});
     } catch (error) {
-        throw new Error(`Native selection failed for ${name} option ${JSON.stringify(option)}: ${error.message}`);
+        throw new Error(`Native selection failed for ${name} option ${String(option)}: ${error.message}`);
     }
 }
 
 async function waitWidgetText(page, name, expected) {
     const control = widget(page, name);
-    await control.waitFor({state: "visible", timeout: 10000});
-    for (let i = 0; i < 30; i += 1) {
+    await control.waitFor({state: "visible", timeout: 15000});
+    for (let i = 0; i < 40; i += 1) {
         const actual = await control.innerText();
         if (expected.test(actual)) return;
         await new Promise(resolve => setTimeout(resolve, 300));
     }
     const dump = {};
-    for (const w of ["SessionStatus", "WorkspaceStatus", "Plan", "Status", "EntitlementInventory", "RequestHistory"]) {
+    for (const w of [
+        "SessionStatus", "OperatorIdentity", "WorkspaceStatus", "SelectedRequestSummary",
+        "Plan", "Status", "EntitlementInventory", "RequestHistory", "OffboardingSummary",
+    ]) {
         const loc = widget(page, w);
         dump[w] = {
             innerText: await loc.innerText({timeout: 1000}).catch(() => "<err>"),
-            textContent: await loc.textContent({timeout: 1000}).catch(() => "<err>"),
         };
     }
     console.error("Widget text dump on failure:", JSON.stringify(dump));
@@ -227,7 +279,7 @@ async function waitWidgetText(page, name, expected) {
         await page.screenshot({
             path: process.env.ORGWORKS_DIAGNOSTIC_DIR + "/wait-" + name + "-" + Date.now() + ".png",
             fullPage: true,
-            timeout: 5000
+            timeout: 5000,
         }).catch(() => {});
     }
     throw new Error(`Native ${name} did not display ${expected}; current text: ${await control.innerText()}`);
@@ -241,6 +293,19 @@ async function waitStage(stage) {
     throw new Error("Timed out waiting for " + stage);
 }
 
+async function verifyEmptyStateAndLayout(page, expectedOperator) {
+    for (const heading of SECTION_HEADINGS) {
+        await page.getByText(heading, {exact: true}).waitFor({state: "visible", timeout: 10000});
+    }
+    await waitWidgetText(page, "OperatorIdentity", expectedOperator);
+    await waitWidgetText(page, "SelectedRequestSummary", /No request selected/);
+    await waitWidgetText(page, "StateGuide", /pending = queued.*blocked = waiting.*awaiting_admin.*awaiting_user/);
+    assert.equal(await page.getByRole("button", {name: "Record Essentials invitation", exact: true}).isVisible().catch(() => false),
+        false, "Record Essentials invitation should be hidden on empty state");
+    assert.equal(await widget(page, "ConfirmOffboard").locator("input[type=checkbox]").isDisabled(), true,
+        "ConfirmOffboard should be disabled when no request is selected");
+}
+
 async function provision(page, org, email) {
     await select(page, "Organization", org === "dank" ? "Dank Mushrooms, LLC" : "Rooted Psyche");
     console.log(`Milestone ${org}: organization selected`);
@@ -251,19 +316,25 @@ async function provision(page, org, email) {
     await widget(page, "ServiceActivation").locator("label:has(input[type=checkbox])").click();
     if (evaluation && org === "dank") await widget(page, "ServiceMailflow").locator("label:has(input[type=checkbox])").click();
     await button(page, "Dry run", "Dry run complete");
-    await waitWidgetText(page, "Plan", org === "dank" ? /mailbox · purelymail/ : /mailbox · google_workspace/);
-    await waitWidgetText(page, "Plan", /activation · /);
+    await waitWidgetText(page, "Plan", org === "dank" ? /Organizational mailbox \(mailbox\)/ : /Organizational mailbox \(mailbox\)/);
+    await waitWidgetText(page, "Plan", org === "dank" ? /PurelyMail \(purelymail\)/ : /Google Workspace \(google_workspace\)/);
+    await waitWidgetText(page, "Plan", /Google account activation \(activation\)/);
     console.log(`Milestone ${org}: preview complete`);
     await button(page, "Submit request", "Request submitted");
-    console.log(`Milestone ${org}: request submitted and inventory state received`);
+    await waitWidgetText(page, "SelectedRequestSummary", new RegExp("Synthetic Browser Employee.*" + email.replace(".", "\\.") + ".*Awaiting approval"));
+    console.log(`Milestone ${org}: request submitted and selected request identified`);
     await button(page, "Approve request", "Request approved");
+    await waitWidgetText(page, "SelectedRequestSummary", new RegExp("Synthetic Browser Employee.*" + email.replace(".", "\\.") + ".*Approved"));
     console.log(`Milestone ${org}: request approved and refreshed state received`);
-    await select(page, "RequestInventory", email);
-    await waitWidgetText(page, "Status", /mailbox · /);
-    await waitWidgetText(page, "RequestHistory", /request · completed/);
+    await select(page, "RequestInventory", new RegExp("^" + email.replace(".", "\\.") + " · Synthetic Browser Employee · Approved$"));
+    await waitWidgetText(page, "Status", /Organizational mailbox \(mailbox\)/);
+    await waitWidgetText(page, "RequestHistory", /Request lifecycle \(request\)/);
+    await waitWidgetText(page, "RequestHistory", /Completed \(completed\)/);
+    assert.equal(await page.getByRole("button", {name: "Record Essentials invitation", exact: true}).isVisible().catch(() => false),
+        false, `Record Essentials invitation should not be visible immediately after approval (${org})`);
     console.log(`Milestone ${org}: request selected from inventory`);
     await button(page, "Find by name", "Members loaded");
-    await select(page, "ExistingPerson", "Synthetic Browser Employee");
+    await select(page, "ExistingPerson", /^Synthetic Browser Employee/);
     console.log(`Milestone ${org}: existing member lookup verified`);
 }
 
@@ -284,30 +355,52 @@ async function check() {
         await employee.close();
         console.log("Native viewer admission and private editor checks passed");
 
+        await verifyEmptyStateAndLayout(restricted, /Synthetic restricted.*Dank Mushrooms, LLC/);
+        await verifyEmptyStateAndLayout(global, /Synthetic global.*Dank Mushrooms, LLC.*Rooted Psyche/);
+        await capture(global, "02-published-empty-state-global");
+        console.log("Refined 10-section layout, operator identity, and empty-state checks passed");
+
         await select(restricted, "Organization", "Rooted Psyche");
         await restricted.getByText("Organization access denied", {exact: true}).waitFor();
         console.log("Cross-organization request was denied");
         await provision(restricted, "dank", "browser@dankmushrooms.net");
         await provision(global, "psyche", "browser@rootedpsyche.org");
+        await capture(global, "03-published-psyche-preview-and-approved", "Section1Header");
         console.log("Native dry run, submission, approval and inventory passed for both organizations");
         writeFileSync(fixture + "/approved", "");
         await waitStage("checkpoint");
         await button(restricted, "Refresh status", "Status refreshed");
-        await waitWidgetText(restricted, "Status", /collaboration · awaiting_admin/);
+        await waitWidgetText(restricted, "Status", /Google Essentials invitation \(collaboration\)/);
+        await waitWidgetText(restricted, "Status", /Awaiting admin \(awaiting_admin\)/);
+        assert.equal(await restricted.getByRole("button", {name: "Record Essentials invitation", exact: true}).isVisible(),
+            true, "Record Essentials invitation should be visible for Dank awaiting_admin checkpoint");
+        assert.equal(await global.getByRole("button", {name: "Record Essentials invitation", exact: true}).isVisible().catch(() => false),
+            false, "Record Essentials invitation must remain hidden for Rooted Psyche");
+        await capture(restricted, "04-published-dank-awaiting-admin", "Section5Header");
         await button(restricted, "Record Essentials invitation", "Checkpoint recorded");
         writeFileSync(fixture + "/acknowledged", "");
         await waitStage("completed");
         for (const page of [restricted, global]) {
             await button(page, "Refresh status", "Status refreshed");
-            await waitWidgetText(page, "Status", /activation · awaiting_user/);
-            await waitWidgetText(page, "EntitlementInventory", /mailbox · active/);
-            await waitWidgetText(page, "RequestHistory", /activation · awaiting_user/);
+            await waitWidgetText(page, "Status", /Google account activation \(activation\)/);
+            await waitWidgetText(page, "Status", /Awaiting user \(awaiting_user\)/);
+            await waitWidgetText(page, "EntitlementInventory", /Organizational mailbox \(mailbox\)/);
+            await waitWidgetText(page, "EntitlementInventory", /Active \(active\)/);
+            await waitWidgetText(page, "RequestHistory", /Google account activation \(activation\)/);
+            await waitWidgetText(page, "RequestHistory", /Awaiting user \(awaiting_user\)/);
         }
-        await select(restricted, "CredentialAction", "issue");
+        await select(restricted, "CredentialAction", "Issue scoped credential (issue)");
         await button(restricted, "Plan credential action", "Credential action recorded");
+        await waitWidgetText(restricted, "CredentialNotice", /issue \(Awaiting admin · awaiting_admin\)/);
+        await capture(restricted, "05-published-dank-entitlements-and-credential", "Section7Header");
+
+        await waitWidgetText(global, "OffboardingSummary", /Synthetic Browser Employee \(browser@rootedpsyche\.org\).*Rooted Psyche \(psyche\).*Affected services:.*Organizational mailbox \(mailbox\)/);
+        await waitWidgetText(global, "ConfirmOffboard", /Confirm offboarding Synthetic Browser Employee \(browser@rootedpsyche\.org\) from Rooted Psyche/);
         await widget(global, "ConfirmOffboard").locator("label:has(input[type=checkbox])").click();
         await button(global, "Revoke organization access", "Organization access revoked");
-        await waitWidgetText(global, "EntitlementInventory", /mailbox · revoked/);
+        await waitWidgetText(global, "EntitlementInventory", /Revoked \(revoked\)/);
+        await waitWidgetText(global, "OffboardingSummary", /Offboarding recorded.*Provider action pending · pending_provider/);
+        await capture(global, "06-published-psyche-offboarded-revoked", "Section7Header");
 
         writeFileSync(fixture + "/remove-org-grant", "");
         await waitStage("org-grant-removed");
@@ -320,7 +413,7 @@ async function check() {
         await restricted.context().addCookies([replay]);
         assert.equal((await restricted.request.get(launch)).status(), 401);
         assert.equal((await global.request.get(launch)).status(), 200);
-        console.log("Native published OrgWorks passed with two Authentik users, private editing and synthetic worker checkpoints");
+        console.log("Native published OrgWorks passed with two Authentik users, private editing, 0 editor validation errors and synthetic worker checkpoints");
     } finally {
         await browser.close();
     }

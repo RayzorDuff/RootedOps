@@ -137,6 +137,15 @@ def create_app(issuer, audience, jwks_url, dsn, *, tls_context=None, panel=None,
                                (g.actor,)).fetchone()["allowed"]
         return ("", 204) if allowed else ("", 403)
 
+    @app.get("/v1/operator")
+    def operator():
+        result = g.db.execute(
+            "SELECT orgworks.operator_context(%s) AS operator", (g.actor,)
+        ).fetchone()["operator"]
+        if result is None:
+            return jsonify(error="organization_access_denied"), 403
+        return jsonify(result)
+
     @app.get("/v1/organizations/<org>/workspace")
     def workspace(org):
         before = request.args.get("before")
