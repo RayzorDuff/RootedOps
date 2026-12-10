@@ -115,8 +115,8 @@ class OptionalRestoreTests(unittest.TestCase):
     def run_fixture(self,root,fail=False):
         output=root/'test';backup=root/'backup';output.mkdir()
         for folder in ('meta','db','volumes','bind_mounts'):(backup/folder).mkdir(parents=True)
-        (output/'.env').write_text('MAILFLOW_ENCRYPTION_KEY=generated\nMAILFLOW_SESSION_SECRET=generated\nROOTEDOPS_AUTHENTIK_SECRET_KEY=generated\nMAILFLOW_GOOGLE_CLIENT_SECRET=\nOMNIGENT_DB_PASSWORD=generated-db\nOMNIGENT_OIDC_COOKIE_SECRET=generated-cookie\nOMNIGENT_OIDC_CLIENT_SECRET=\n')
-        (backup/'meta/.env').write_text('MAILFLOW_ENCRYPTION_KEY=synthetic-mail\nMAILFLOW_SESSION_SECRET=synthetic-session\nROOTEDOPS_AUTHENTIK_SECRET_KEY=synthetic-auth\nMAILFLOW_GOOGLE_CLIENT_SECRET=production-oauth-must-stay-absent\nOMNIGENT_DB_PASSWORD=synthetic-omnigent-db\nOMNIGENT_OIDC_COOKIE_SECRET=production-cookie-must-not-copy\nOMNIGENT_OIDC_CLIENT_SECRET=production-oidc-must-stay-absent\n')
+        (output/'.env').write_text('MAILFLOW_ENCRYPTION_KEY=generated\nMAILFLOW_SESSION_SECRET=generated\nROOTEDOPS_AUTHENTIK_SECRET_KEY=generated\nMAILFLOW_GOOGLE_CLIENT_SECRET=\nOMNIGENT_DB_PASSWORD=generated-db\nOMNIGENT_OIDC_ORIGIN_HOST=auth-test.example.org\nOMNIGENT_OIDC_COOKIE_SECRET=generated-cookie\nOMNIGENT_OIDC_CLIENT_SECRET=\n')
+        (backup/'meta/.env').write_text('MAILFLOW_ENCRYPTION_KEY=synthetic-mail\nMAILFLOW_SESSION_SECRET=synthetic-session\nROOTEDOPS_AUTHENTIK_SECRET_KEY=synthetic-auth\nMAILFLOW_GOOGLE_CLIENT_SECRET=production-oauth-must-stay-absent\nOMNIGENT_DB_PASSWORD=synthetic-omnigent-db\nOMNIGENT_OIDC_ORIGIN_HOST=auth.danks.store\nOMNIGENT_OIDC_COOKIE_SECRET=production-cookie-must-not-copy\nOMNIGENT_OIDC_CLIENT_SECRET=production-oidc-must-stay-absent\n')
         for service in restore.OPTIONAL_PG:(backup/'db'/(service+'.sql.gz')).touch()
         recovery=restore.Recovery(output,backup)
         recovery.preflight=Mock();recovery.ready=Mock();recovery.dc=Mock(return_value=SimpleNamespace(stdout=''))
@@ -139,6 +139,7 @@ class OptionalRestoreTests(unittest.TestCase):
             self.assertEqual(env['MAILFLOW_GOOGLE_CLIENT_SECRET'],'')
             self.assertEqual(env['OMNIGENT_DB_PASSWORD'],'synthetic-omnigent-db')
             self.assertEqual(env['OMNIGENT_OIDC_COOKIE_SECRET'],'generated-cookie')
+            self.assertEqual(env['OMNIGENT_OIDC_ORIGIN_HOST'],'auth-test.example.org')
             self.assertEqual(env['OMNIGENT_OIDC_CLIENT_SECRET'],'')
             self.assertFalse(json.loads((output/'restore-receipt.json').read_text())['apps_started'])
 

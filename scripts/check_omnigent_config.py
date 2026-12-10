@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import stat
 import sys
+from urllib.parse import urlsplit
 
 IMAGE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$")
 
@@ -50,8 +51,12 @@ def validate(values: dict[str, str]) -> None:
         raise ValueError("OMNIGENT_AUTH_ENABLED must remain enabled")
     if values.get("OMNIGENT_AUTH_PROVIDER") not in (None, "", "oidc"):
         raise ValueError("OMNIGENT_AUTH_PROVIDER must remain oidc")
-    if not values["OMNIGENT_OIDC_ISSUER"].startswith("https://"):
-        raise ValueError("OIDC issuer must use HTTPS")
+    issuer = urlsplit(values["OMNIGENT_OIDC_ISSUER"])
+    if issuer.scheme != "https" or not issuer.hostname or issuer.username or issuer.password or issuer.query or issuer.fragment or issuer.port not in (None, 443):
+        raise ValueError("OIDC issuer must use HTTPS on the local origin port 443")
+    origin = values.get("OMNIGENT_OIDC_ORIGIN_HOST") or "auth.danks.store"
+    if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?", origin) or "." not in origin or origin.lower() != issuer.hostname:
+        raise ValueError("OMNIGENT_OIDC_ORIGIN_HOST must match the OIDC issuer hostname")
     domains = [d.strip() for d in values["OMNIGENT_OIDC_ALLOWED_DOMAINS"].split(",") if d.strip()]
     if not domains or any("*" in d or not re.fullmatch(r"[A-Za-z0-9.-]+", d) or "." not in d for d in domains):
         raise ValueError("allowed login domains must be explicitly restricted to valid domain names")

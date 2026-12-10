@@ -69,6 +69,12 @@ python3 scripts/check_omnigent_config.py --env-file .env
 "${DC[@]}" --profile omnigent config --quiet
 ```
 
+## Local OIDC routing and Cloudflare Error 1010
+
+Production acceptance on December 9, 2026 established that Authentik authorization and token exchange succeeded, but PyJWT urllib JWKS retrieval through Cloudflare returned HTTP 403 (1010). A disposable container using the pinned Omnigent image and Docker `host-gateway` resolved the local origin and retrieved discovery and JWKS with HTTP 200 and normal TLS verification. The server now maps `OMNIGENT_OIDC_ORIGIN_HOST` to `host-gateway` in Compose. Set it to the hostname of `OMNIGENT_OIDC_ISSUER`; existing production environments lacking the key default to `auth.danks.store`. Change both together when migrating Authentik. This requires local NGINX HTTPS to be reachable from the container and a valid certificate for the issuer. Do not disable certificate or JWT verification, change public DNS, or weaken Cloudflare rules. TestN preparation explicitly remaps the origin and issuer to its own Authentik hostname, leaves credentials blank and the profile disabled; isolated networks may block host access until explicitly reviewed activation. Full restore retains the generated target routing rather than importing production routing.
+
+After merging the routing fix, validate the private configuration and Compose, then recreate only the server with `"${DC[@]}" --profile omnigent up -d --no-deps omnigent`. Verify discovery and JWKS from inside the running container using Python urllib (HTTP 200), and start a fresh browser login. Preserve the existing database and artifact volumes. Check the same connectivity before activating on a recovered host.
+
 ## Staged deployment sequence
 
 Run only after the approved integration is merged into main, current backups, private `.env` completion, and digest confirmation. Confirm a clean tracked working tree and the exact approved main revision; do not deploy from an unmerged feature branch. Use the same reviewed `DC` array throughout:

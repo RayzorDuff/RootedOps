@@ -818,6 +818,9 @@ services:
     profiles: ["omnigent"]
     image: ${OMNIGENT_SERVER_IMAGE:-invalid.invalid/omnigent-server:review-required}
     container_name: omnigent
+    # Reach the local Authentik HTTPS origin without traversing Cloudflare.
+    extra_hosts:
+      - "${OMNIGENT_OIDC_ORIGIN_HOST:-auth.danks.store}:host-gateway"
     init: true
     depends_on:
       omnigent-postgres:
