@@ -39,7 +39,22 @@ async function run() {
         assert([200, 404].includes(managedProbe.status()), "managed route discovery");
         const managedEnabled = managedProbe.status() === 200;
         const version = await admin.request.get(origin + "/api/version");
-        assert.equal((await version.json()).sha, process.env.MAILFLOW_SOURCE_SHA);
+        const versionInfo = await version.json();
+        assert.equal(versionInfo.sha, process.env.MAILFLOW_SOURCE_SHA);
+        if (versionInfo.distribution === "rootedops-downstream") {
+            assert.match(versionInfo.version, /^[0-9]+\.[0-9]+\.[0-9]+-rootedops\.[0-9]+$/);
+            assert.equal(versionInfo.license, "AGPL-3.0");
+            assert.equal(versionInfo.sourceUrl, "https://github.com/RayzorDuff/mailflow/tree/" + process.env.MAILFLOW_SOURCE_SHA);
+            const anon = await browser.newContext({ ignoreHTTPSErrors: true });
+            try {
+                const loginPage = await anon.newPage();
+                await loginPage.goto(origin + "/");
+                const srcLink = loginPage.locator('a[href="https://github.com/RayzorDuff/mailflow"]').first();
+                await srcLink.waitFor({ timeout: 10000 });
+            } finally {
+                await anon.close();
+            }
+        }
 
         async function login(user, allowed) {
             const context = await browser.newContext({ignoreHTTPSErrors: true});

@@ -254,3 +254,41 @@ review, replacement unused, and legacy disabled unused) and verify unused
 Client ID correction and deletion. Base image remediation, registry
 publication, independent fresh-host recovery, and live provider authorization
 remain separately gated.
+
+## Consolidated downstream distribution (`4.5.3-rootedops.1`)
+
+`RayzorDuff/mailflow` transitioned from three separate upstream feature PRs to
+one consolidated, independently maintained downstream branch
+(`downstream/rootedops`) based on the clean upstream 4.5.3 mirror (`main` at
+`cb2dc40d7295db570a0c895afe8bf06f86730085`). Release `4.5.3-rootedops.1` at
+`5556e8246899263cec5be0e02c79a97ec7fbe701` preserves byte-for-byte runtime,
+migration, and test tree equivalence at Patch 5 with `35ba0433968ee42cefa4c4bed6601169a428908c`
+(`backend` tree `8ca0caae9506e834d96b37f80217e725a1a97efe`, `frontend/src` tree
+`bb4526c8777766dd3dfda683aca462073b473311`), removes superseded development
+reports and screenshots from the active patch delta (retained immutably in
+historical Git commits), and adds canonical `downstream-release.json` metadata,
+AGPL-3.0 remote-network corresponding-source links, downstream error/update
+targeting, community documentation, and repeatable upgrade/hygiene scripts.
+
+Full Linux (`node:22-alpine`) + PostgreSQL 16 validation on
+`5556e8246899263cec5be0e02c79a97ec7fbe701` passed **5,113 backend tests**
+(3 inherited skips; 303/304 files), **5,121 frontend tests** (0 failed; 563
+suites), backend/plugin/frontend lint, Vite 8 build, all 11 locales, and
+production dependency audits (**0 backend / 0 frontend**).
+
+Exact matched local Linux amd64 evaluation images (`4.5.3-rootedops.1` /
+`dev-5556e8246899`) carry OCI labels for `org.opencontainers.image.version`,
+`org.opencontainers.image.revision`, `org.opencontainers.image.source`,
+`org.opencontainers.image.licenses=AGPL-3.0`, and
+`org.rootedops.mailflow.upstream-revision=cb2dc40d7295db570a0c895afe8bf06f86730085`:
+
+| Component | Local Linux amd64 image ID | Production app deps | Trivy base-image findings (`HIGH,CRITICAL`) |
+| --- | --- | --- | --- |
+| Backend (`4.5.3-rootedops.1` / `dev-5556e8246899`) | `sha256:a2fae229253c61cff176331ba8fb245b4bc506ed1811611395d6b51958a36836` | 0 HIGH / 0 CRITICAL (`npm audit --omit=dev`: 0) | 7 Alpine HIGH + 35 bundled `/usr/local/lib/node_modules/npm` (34 HIGH, 1 CRITICAL); 0 secrets |
+| Frontend (`4.5.3-rootedops.1` / `dev-5556e8246899`) | `sha256:b1fb19666a6c24507064b5611d6693ecbaa5c07f66208c612d48793d256ff2d4` | 0 HIGH / 0 CRITICAL (`npm audit --omit=dev`: 0) | 3 Alpine HIGH + 2 Caddy Go binary HIGH (`CVE-2026-116587`, `CVE-2026-78661`); 0 secrets |
+
+`scripts/mailflow-dev-release-test.sh` passed startup, migration 0082,
+official-baseline upgrade preservation, encrypted backup/restore, and
+pre-binding rollback startup. Base-image CVE remediation/disposition, registry
+publication, independent fresh-host recovery, and live provider authorization
+remain separately gated.
