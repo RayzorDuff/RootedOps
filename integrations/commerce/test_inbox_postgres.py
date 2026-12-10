@@ -179,6 +179,48 @@ class NativeInboxTests(unittest.TestCase):
     def test_native_cash_woo_signed_intake_replay_and_cancel(self):
         self._native_woo_order_lifecycle(cash=True)
 
+    @unittest.skipUnless(os.environ.get('COMMERCE_WP_CLI'), 'Disposable native Woo CLI not configured')
+    def test_native_zero_checkout_signed_snapshot_and_cancellation(self):
+        from orders import normalize_order
+
+        site = 'shop-test.danks.store'
+        secret = 'synthetic-native-woocommerce-webhook-secret'
+        app = application(self.inbox, {site: dict(unpaid_pilot=True, secrets=[secret])})
+        fixture = str(Path(__file__).with_name('test_native_woo.php').resolve())
+
+        def wp(*args):
+            return subprocess.run([os.environ['COMMERCE_WP_CLI'], 'eval-file', fixture, *args],
+                                  check=True, capture_output=True, text=True, timeout=60).stdout
+
+        with make_server('127.0.0.1', 8100, app) as server:
+            worker = Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                wp('prepare')
+                order = json.loads(wp('create', 'zero'))
+                key = ('woocommerce', site, str(order['id']))
+                deliveries = json.loads(wp('deliver'))
+                self.assertTrue(deliveries and all(row['status'] == 202 for row in deliveries), deliveries)
+                config = dict(self.pilot_config(order['product']), reviewed_mapping=True)
+                source, identity = self.inbox.latest_order_source(key)
+                event = normalize_order(source, identity, **config)
+                self.assertEqual(event['status'], 'processing')
+                self.assertEqual(event['payment_processor'], 'no_payment_required')
+                self.assertIsNone(event['processor_payment_id'])
+                self.assertEqual(event['commercial']['zero_balance_discount']['coupons'][0]['code'],
+                                 'native-zero-fixture')
+                time.sleep(1.05)
+                wp('cancel', key[2])
+                deliveries = json.loads(wp('deliver'))
+                self.assertTrue(deliveries and all(row['status'] == 202 for row in deliveries), deliveries)
+                source, identity = self.inbox.latest_order_source(key)
+                cancelled = normalize_order(source, identity, **config)
+                self.assertEqual(cancelled['status'], 'cancelled')
+                self.assertEqual(cancelled['commercial_sha256'], event['commercial_sha256'])
+            finally:
+                server.shutdown()
+                worker.join()
+
     def _native_woo_order_lifecycle(self, cash=False):
         site = 'shop-test.danks.store'
         secret = 'synthetic-native-woocommerce-webhook-secret'
