@@ -20,6 +20,7 @@ if [[ "${COMMERCE_HTTP_FIXTURE:-}" == 1 ]]; then
   bench --site erp-test.danks.store set-config --parse commerce_cash_accounting '{"enabled": True}'
   bench --site erp-test.danks.store set-config --parse commerce_mapped_zero_tax_fixture True
   bench --site erp-test.danks.store execute rootedops_commerce.tests.order_http_fixture.setup
+  bench --site erp-test.danks.store execute rootedops_commerce.tests.order_http_fixture.verify_zero_balance
   exec bench serve --port 8099 --noreload
 fi
 bench --site erp-test.danks.store run-tests --app rootedops_commerce
