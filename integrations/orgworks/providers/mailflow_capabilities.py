@@ -8,12 +8,20 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
 
-# Exact reviewed compatibility build. Public endpoints establish deployment
+# Exact reviewed compatibility builds. Public endpoints establish deployment
 # identity but cannot inspect administrator or machine API permissions.
-MACHINE_REVISIONS = frozenset({"8afaffc37a99958085f1278a541eab5a25f76975",
-                               "eed0af83bf660966f3a899bcd3cba05acb982fce"})
-INTERACTIVE_REVISIONS = MACHINE_REVISIONS | frozenset({"34b1bf92db532cd56eb2a220f3f8bcd7eedbc360",
-                                   "06a7d4397578e6a8c98ab5ee00195757e22faf27"})
+MACHINE_REVISIONS = frozenset({
+    "35ba0433968ee42cefa4c4bed6601169a428908c",
+    "f306f2341924cb80600a358d92691bf8a26bbd8a",
+    "8afaffc37a99958085f1278a541eab5a25f76975",
+    "eed0af83bf660966f3a899bcd3cba05acb982fce",
+})
+INTERACTIVE_REVISIONS = MACHINE_REVISIONS | frozenset({
+    "9d07647a9bc1dfefae8edbcda15e97ccc68c6e79",
+    "153b6225110f5922cd09c69ea67d325522a5c86d",
+    "34b1bf92db532cd56eb2a220f3f8bcd7eedbc360",
+    "06a7d4397578e6a8c98ab5ee00195757e22faf27",
+})
 
 
 class MailFlowUnavailable(RuntimeError):

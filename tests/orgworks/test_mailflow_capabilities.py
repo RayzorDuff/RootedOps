@@ -35,11 +35,15 @@ class MailFlowDiscoveryTests(unittest.TestCase):
         self.assertEqual(result["external_machine_api"], "unavailable")
 
     def test_final_revision_reports_machine_support_without_claiming_policy_enabled(self):
-        revision = "8afaffc37a99958085f1278a541eab5a25f76975"
-        result = self.discover([{"status": "ok"}, {"version": "4.5.2", "sha": revision},
-                                {"providers": [{"slug": "authentik"}]}], expected=revision)
-        self.assertEqual(result["managed_entitlement"], "reviewed_machine_api_requires_scoped_grant")
-        self.assertEqual(result["external_machine_api"], "reviewed_v1_requires_scoped_credential")
+        for version, revision in (
+            ("4.5.2", "8afaffc37a99958085f1278a541eab5a25f76975"),
+            ("4.5.3", "35ba0433968ee42cefa4c4bed6601169a428908c"),
+        ):
+            with self.subTest(version=version, revision=revision):
+                result = self.discover([{"status": "ok"}, {"version": version, "sha": revision},
+                                        {"providers": [{"slug": "authentik"}]}], expected=revision)
+                self.assertEqual(result["managed_entitlement"], "reviewed_machine_api_requires_scoped_grant")
+                self.assertEqual(result["external_machine_api"], "reviewed_v1_requires_scoped_credential")
 
     def test_refuses_unmatched_deployment_and_provider(self):
         with self.assertRaisesRegex(MailFlowUnavailable, "revision_mismatch"):
