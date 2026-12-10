@@ -234,31 +234,16 @@ to clear a hold.
 
 ### On-demand integrated Test3 evaluation
 
-Run the start command from the Test3 development checkout as its owner.
+Run the start command from the active Test3 development checkout as its owner (for example `/home/rootedops/RootedOps-OrgWorks-dev`).
 
 ```sh
-cd /home/rootedops/RootedOps-OrgWorks
-tests/orgworks/operator-evaluation.sh start
+cd /home/rootedops/RootedOps-OrgWorks-dev
+tests/orgworks/operator-evaluation.sh native start
 ```
 
-The default launcher opens the OrgWorks reference panel and MailFlow.
-Use the private Appsmith login to access the reference page, then use a
-synthetic Authentik identity in the panel. Add `native` before `start`,
-`access`, `launcher`, `status` or `stop` to select the separate published
-native fixture. Its operational link uses Authentik, and its private editor
-uses the separate Appsmith developer login. The standalone reference panel
-is also available in that fixture.
+Omit `native` to launch the legacy embedded reference panel instead of the published native Appsmith fixture. In the native evaluation, the published operational link uses Authentik SSO (with Appsmith's built-in `showSignIn: false` navigation setting hiding Appsmith's separate `Sign in` button), while the private developer editor uses the separate local Appsmith developer login. In editor preview, OrgWorks explicitly explains that gateway session transport remains disconnected outside the published Authentik-protected viewer. Any `cs.appsmith.com` toast notifications observed in the isolated editor are stock Appsmith CE backend cloud-service calls failing inside the `--internal` no-egress Docker network rather than OrgWorks application errors. The standalone reference panel remains available for comparison.
 
-The launcher checks the local MailFlow image pair identity and waits for
-a disposable OrgWorks ledger and isolated MailFlow service. The fixture
-uses synthetic recipients, an internal Docker network and private Unix
-sockets. Use the `access` argument to retrieve current SSH and macOS Chrome commands,
-certificate pins, private credential retrieval commands and cleanup deadlines.
-Use `launcher` to retrieve the Mac shell launcher. Both commands require an
-active evaluation and owner-only forwarding sockets. The useful window is approximately
-four hours after the pair becomes ready. Use the `status` or `stop`
-argument to inspect or end it. Start again after expiry to get new paths
-and certificates.
+Before launching services, `operator-evaluation.sh` validates required host commands, systemd user bus access, Docker permissions, Python/Node/Playwright runtimes, cached OrgWorks images, and the exact local MailFlow image pair identity and revision. During startup it prints staged progress milestones and sanitized failure diagnostics on error. Use `status` to clearly inspect whether the pair is `inactive`, `starting`, `ready`, `failed`, or `expired`. Use `access` to retrieve current SSH and macOS Chrome commands, certificate pins, an operator testing guide covering all six synthetic account categories (explicitly distinguishing local login from Authentik SSO login), readable private credential retrieval commands, and cleanup deadlines. Use `launcher` to retrieve the Mac shell launcher. Both `access` and `launcher` require a `ready` evaluation and owner-only forwarding sockets. The useful window is approximately four hours after the pair becomes ready. Use `stop` to end and clean up early; start again after expiry to get new paths and certificates.
 
 Open the seeded Dank Mushrooms request in OrgWorks and verify mailbox
 creation, administrator checkpoint history and the recorded credential
