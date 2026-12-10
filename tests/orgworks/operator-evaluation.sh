@@ -41,7 +41,7 @@ unit_last_milestone() {
     invocation=$(unit_prop "$unit" InvocationID)
     [[ "$invocation" =~ ^[a-f0-9]{32}$ ]] || return 0
     journalctl --user -u "$unit" -o cat --no-pager "_SYSTEMD_INVOCATION_ID=$invocation" 2>/dev/null \
-        | grep -Ev 'password|secret|token|\{|\}' | grep -E '\S' | tail -1 || true
+        | grep -Ev 'password|secret|token|\{|\}|pam_unix\(sudo:session\)' | grep -E '\S' | tail -1 || true
 }
 
 unit_diagnostics() {

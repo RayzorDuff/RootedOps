@@ -117,20 +117,24 @@ read -r reply
         f"Private Appsmith reference page (local Appsmith login): {editor_url}"
     )
 
+    org_json = str(org / "operator-access.json")
+    mf_json = str(mf / "mailflow-access.json")
     org_cred_cmd = (
-        f"ssh {host} \"python3 -c 'import json; d=json.load(open({str(org / 'operator-access.json')!r})); "
+        f"ssh {host} 'python3 -c \"import json,sys; d=json.load(open(sys.argv[1])); "
         "print(\\\"=== OrgWorks Synthetic Credentials ===\\\"); "
         "print(\\\"Private Appsmith developer (LOCAL Appsmith login):\\\", d[\\\"appsmith\\\"][\\\"username\\\"], \\\"/\\\", d[\\\"appsmith\\\"][\\\"password\\\"]); "
         "print(\\\"Global OrgWorks admin (AUTHENTIK SSO):\\\", d[\\\"authentik\\\"][\\\"global\\\"][0], \\\"/\\\", d[\\\"authentik\\\"][\\\"global\\\"][1]); "
-        "print(\\\"Restricted Dank Mushrooms admin (AUTHENTIK SSO):\\\", d[\\\"authentik\\\"][\\\"restricted\\\"][0], \\\"/\\\", d[\\\"authentik\\\"][\\\"restricted\\\"][1])'\""
+        "print(\\\"Restricted Dank Mushrooms admin (AUTHENTIK SSO):\\\", d[\\\"authentik\\\"][\\\"restricted\\\"][0], \\\"/\\\", d[\\\"authentik\\\"][\\\"restricted\\\"][1])\" "
+        f"{shlex.quote(org_json)}'"
     )
     mf_cred_cmd = (
-        f"ssh {host} \"python3 -c 'import json; d=json.load(open({str(mf / 'mailflow-access.json')!r})); u=d[\\\"users\\\"]; la=d[\\\"local_admin\\\"]; "
+        f"ssh {host} 'python3 -c \"import json,sys; d=json.load(open(sys.argv[1])); u=d[\\\"users\\\"]; la=d[\\\"local_admin\\\"]; "
         "print(\\\"=== MailFlow Synthetic Credentials ===\\\"); "
         "print(\\\"MailFlow local administrator (LOCAL MailFlow login — NOT Authentik):\\\", la[\\\"username\\\"], \\\"/\\\", la[\\\"password\\\"]); "
         "print(\\\"MailFlow provisioned recipient (AUTHENTIK SSO — machine):\\\", u[\\\"machine\\\"][\\\"username\\\"], \\\"/\\\", u[\\\"machine\\\"][\\\"password\\\"]); "
         "print(\\\"MailFlow existing identity (AUTHENTIK SSO — existing):\\\", u[\\\"existing\\\"][\\\"username\\\"], \\\"/\\\", u[\\\"existing\\\"][\\\"password\\\"]); "
-        "print(\\\"MailFlow new identity (AUTHENTIK SSO — new):\\\", u[\\\"new\\\"][\\\"username\\\"], \\\"/\\\", u[\\\"new\\\"][\\\"password\\\"])'\""
+        "print(\\\"MailFlow new identity (AUTHENTIK SSO — new):\\\", u[\\\"new\\\"][\\\"username\\\"], \\\"/\\\", u[\\\"new\\\"][\\\"password\\\"])\" "
+        f"{shlex.quote(mf_json)}'"
     )
 
     org_instructions = (

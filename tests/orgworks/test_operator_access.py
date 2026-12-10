@@ -2,6 +2,8 @@
 
 import importlib.util
 import json
+import shlex
+import subprocess
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -97,6 +99,19 @@ class OperatorAccessTests(unittest.TestCase):
 
         for secret in self.secret_tokens:
             self.assertNotIn(secret, guide)
+
+        # Verify both generated credential retrieval remote commands execute cleanly locally.
+        lines = guide.splitlines()
+        for header, expected_out in (
+            ("Formatted OrgWorks credentials:", "SYNTHETIC-APPSMITH-PASS-001"),
+            ("Formatted MailFlow credentials:", "SYNTHETIC-MF-MACHINE-PASS-005"),
+        ):
+            cmd_line = lines[lines.index(header) + 1]
+            tokens = shlex.split(cmd_line)
+            self.assertEqual(tokens[0], "ssh")
+            remote_cmd = tokens[2]
+            proc = subprocess.run(["sh", "-c", remote_cmd], capture_output=True, text=True, check=True)
+            self.assertIn(expected_out, proc.stdout)
 
     def test_launcher_checks_expiry_and_forwards_viewer_socket(self):
         script = operator_access.render_output(
