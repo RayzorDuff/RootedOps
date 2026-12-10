@@ -164,6 +164,39 @@ class OmnigentConfigTests(unittest.TestCase):
         self.assertNotEqual(bad_url.returncode, 0)
         self.assertIn("HTTPS", bad_url.stderr)
 
+    def test_native_host_name_configuration_preserves_identity(self):
+        import os
+        script = (ROOT / "scripts/install_omnigent_host.sh").read_text()
+        self.assertIn('host_name="${2:-$(id -un)}"', script)
+        code = script.split('<<\'PY\'\n', 1)[1].split('\nPY\n', 1)[0]
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            module = root / "omnigent/host"
+            module.mkdir(parents=True)
+            (module / "identity.py").write_text(
+                "import os\nfrom pathlib import Path\ndef host_config_path():\n    return Path(os.environ['TEST_CONFIG'])\n"
+            )
+            config = root / "config.yaml"
+            config.write_text("host:\n  host_id: existing-id\n  name: localhost\nother: preserved\n")
+            env = dict(os.environ, PYTHONPATH=td, TEST_CONFIG=str(config))
+            for key in ("OMNIGENT_HOST_ID", "OMNIGENT_HOST_NAME"):
+                env.pop(key, None)
+            for name in ("ai-dank", "ai-dank", "ai-edanks"):
+                subprocess.run([sys.executable, "-c", code, name], env=env, check=True)
+                self.assertEqual(yaml.safe_load(config.read_text()), {
+                    "host": {"host_id": "existing-id", "name": name},
+                    "other": "preserved",
+                })
+                self.assertEqual(config.stat().st_mode & 0o777, 0o600)
+            before = config.read_bytes()
+            self.assertNotEqual(subprocess.run(
+                [sys.executable, "-c", code, "bad/name"], env=env,
+                capture_output=True).returncode, 0)
+            self.assertEqual(config.read_bytes(), before)
+            config.unlink()
+            subprocess.run([sys.executable, "-c", code, "ai-rooted"], env=env, check=True)
+            self.assertEqual(yaml.safe_load(config.read_text()), {"host": {"name": "ai-rooted"}})
+
     def test_host_recovery_keeps_omnigent_disabled_and_sanitized_in_testn(self):
         env = host_recovery.environment()
         self.assertEqual(env["COMPOSE_PROFILES"], "")
