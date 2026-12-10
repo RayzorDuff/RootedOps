@@ -47,8 +47,10 @@ def record(payload,signature):
             or data.get('kind') not in ('postage','refund')):
         raise ValueError('Immutable carrier cost evidence required')
     live=live_order.authorize(data)
-    if not live and STAGING.get(frappe.local.site)!=data.get('site_key'):
-        raise ValueError('Matched authorized ERP/Woo sites required')
+    # Migration 066 has no immutable carrier-environment provenance. Until that
+    # is added and accepted, never create even a draft on a live ERP site.
+    if live or STAGING.get(frappe.local.site)!=data.get('site_key') or not STAGING.get(frappe.local.site):
+        raise ValueError('Postage accounting requires matched isolated staging sites; production blocked')
     state=frappe.get_doc('Commerce Order State',mapping_key(data['provider'],data['site_key'],data['external_order_id']),for_update=True)
     state.check_permission('read')
     order=frappe.get_doc('Sales Order',state.sales_order)
