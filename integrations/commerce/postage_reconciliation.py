@@ -1,10 +1,12 @@
 """Project MP cost outbox references to ERP once; no postage purchase or stock edits."""
 import hmac
 import json
-from staging_origin import order_pair, staging_pair
+from staging_origin import staging_pair
 
 
 def reconcile_postage(mp,erp,reference,secret,*,production=False):
+    if production:
+        raise ValueError('Production postage accounting blocked pending immutable cost provenance')
     if not reference or not isinstance(secret,str) or len(secret)<32:
         raise ValueError('Immutable cost reference and private proof key required')
     with mp.connect() as db:
@@ -14,13 +16,15 @@ def reconcile_postage(mp,erp,reference,secret,*,production=False):
     if not row:raise ValueError('Persisted actual postage/refund receipt required')
     data=dict(zip(('provider','site_key','external_order_id','reference','kind','amount','currency','carrier_reference','box_id'),row))
     data['amount']=format(data['amount'],'.2f')
-    if production:order_pair(erp.base,'https://'+data['site_key'],production=True)
-    else:staging_pair(erp.base,'https://'+data['site_key'])
+    staging_pair(erp.base,'https://'+data['site_key'])
     signature=hmac.digest(secret.encode(),json.dumps(data,sort_keys=True,separators=(',',':')).encode(),'sha256').hex()
     try:
         result=erp.request(erp.base+'/api/method/rootedops_commerce.postage.record',erp.authorization,'POST',
                            {'payload':json.dumps(data),'signature':signature})['message']
-        if result.get('reference')!=reference or (not result.get('journal_entry') and result.get('status')!='no_cost') or result.get('docstatus')!=0:
+        if (result.get('reference')!=reference or result.get('amount')!=data['amount']
+                or result.get('docstatus')!=0
+                or (result.get('status')!='draft_for_review' or not result.get('journal_entry'))
+                and not (result.get('status')=='no_cost' and data['amount']=='0.00' and not result.get('journal_entry'))):
             raise ValueError('ERP draft accounting receipt mismatch')
     except Exception:
         with mp.connect() as db:
