@@ -94,24 +94,67 @@ async function run() {
         const callback = origin + "/oauth/google/callback";
         const personal = "synthetic-personal.apps.googleusercontent.com";
         const organization = "synthetic-organization.apps.googleusercontent.com";
-        const googleSecrets = [randomBytes(24).toString("hex"), randomBytes(24).toString("hex")];
+        const replacement = "synthetic-replacement.apps.googleusercontent.com";
+        const legacyDisabled = "synthetic-legacy.apps.googleusercontent.com";
+        const tempUnused = "synthetic-temp-unused.apps.googleusercontent.com";
+        const tempRenamed = "synthetic-temp-renamed.apps.googleusercontent.com";
+        const googleSecrets = Array.from({length: 5}, () => randomBytes(24).toString("hex"));
         const configured = await post(admin, googlePath, {
             clientId: personal, clientSecret: googleSecrets[0], redirectUri: callback,
         });
         assert.equal(configured.status(), 200, "synthetic default Google application");
-        const extra = await admin.request.put(origin + googlePath + "/clients", {
-            data: {clientId: organization, clientSecret: googleSecrets[1], redirectUri: callback,
-                label: "Synthetic organizational OAuth", enabled: true},
+        const putClient = body => admin.request.put(origin + googlePath + "/clients", {
+            data: body,
             headers: {Origin: origin, "X-Requested-With": "MailFlow"},
         });
-        assert.equal(extra.status(), 200, "synthetic additional Google application");
+        const extraOrg = await putClient({
+            clientId: organization, clientSecret: googleSecrets[1], redirectUri: callback,
+            label: "Synthetic organizational OAuth", enabled: true,
+        });
+        assert.equal(extraOrg.status(), 200, "synthetic organizational Google application");
+        const extraRepl = await putClient({
+            clientId: replacement, clientSecret: googleSecrets[2], redirectUri: callback,
+            label: "Synthetic replacement Workspace", enabled: true,
+        });
+        assert.equal(extraRepl.status(), 200, "synthetic replacement Google application");
+        const extraLegacy = await putClient({
+            clientId: legacyDisabled, clientSecret: googleSecrets[3], redirectUri: callback,
+            label: "Synthetic legacy disabled", enabled: false,
+        });
+        assert.equal(extraLegacy.status(), 200, "synthetic disabled Google application");
+        const extraTemp = await putClient({
+            clientId: tempUnused, clientSecret: googleSecrets[4], redirectUri: callback,
+            label: "Synthetic temporary unused", enabled: true,
+        });
+        assert.equal(extraTemp.status(), 200, "synthetic temporary Google application");
+        const renamedTemp = await putClient({
+            previousClientId: tempUnused, clientId: tempRenamed, redirectUri: callback,
+            label: "Synthetic temporary renamed", enabled: true,
+        });
+        assert.equal(renamedTemp.status(), 200, "unused Google Client ID correction");
+        const deletedTemp = await admin.request.delete(
+            origin + googlePath + "/clients/" + encodeURIComponent(tempRenamed),
+            {headers: {Origin: origin, "X-Requested-With": "MailFlow"}},
+        );
+        assert.equal(deletedTemp.status(), 200, "unused Google application deletion");
         const redacted = await admin.request.get(origin + googlePath + "/clients/manage");
+        assert.equal(redacted.status(), 200);
+        const redactedText = await redacted.text();
         for (const secret of googleSecrets) {
-            assert(!(await redacted.text()).includes(secret));
-            assert(!(await extra.text()).includes(secret));
+            assert(!redactedText.includes(secret));
         }
+        for (const resp of [extraOrg, extraRepl, extraLegacy, extraTemp]) {
+            const text = await resp.text();
+            for (const secret of googleSecrets) assert(!text.includes(secret));
+        }
+        const managedList = JSON.parse(redactedText);
+        assert.equal(managedList.length, 3, "three additional synthetic Google applications remain alongside default");
         const metadata = await admitted.context.request.get(origin + googlePath + "/clients");
-        assert.deepEqual((await metadata.json()).map(app => app.clientId).sort(), [personal, organization].sort());
+        assert.deepEqual(
+            (await metadata.json()).map(app => app.clientId).sort(),
+            [personal, organization, replacement].sort(),
+            "disabled Google application excluded from Add Account choices",
+        );
         const cannotManage = await admitted.context.request.get(origin + googlePath + "/clients/manage");
         assert([401, 403].includes(cannotManage.status()));
         async function begin(account, choice) {
@@ -124,7 +167,11 @@ async function run() {
         }
         const left = await begin(existing.context, personal);
         const right = await begin(admitted.context, organization);
+        const third = await begin(admitted.context, replacement);
         assert.notEqual(left, right);
+        assert.notEqual(right, third);
+        const disabledStart = await admitted.context.request.get(origin + "/oauth/google?clientId=" + legacyDisabled, {maxRedirects: 0});
+        assert([400, 500].includes(disabledStart.status()), "disabled Google application must not start new connection");
         const deny = state => origin + "/oauth/google/callback?error=access_denied&state=" + state;
         const bad = await admitted.context.request.get(deny(left), {maxRedirects: 0});
         assert.match(bad.headers().location, /Invalid.OAuth.state/i);
@@ -132,7 +179,7 @@ async function run() {
         assert.match(good.headers().location, /authorization.denied/i);
         const replay = await existing.context.request.get(deny(left), {maxRedirects: 0});
         assert.match(replay.headers().location, /Invalid.OAuth.state/i);
-        console.log("MailFlow native Google redirect selected both configured clients and rejected cross-session and replayed state");
+        console.log("MailFlow native Google redirect selected all enabled clients across 4 configured apps, verified unused edit/delete, rejected disabled/cross-session/replayed state");
         await login(inputs.users.denied, false);
         const repeat = await login(inputs.users.new, true);
         assert.equal(repeat.user.id, admitted.user.id);

@@ -142,6 +142,36 @@ if [[ -n "${ORGWORKS_PROBE:-}" ]]; then
 fi
 
 if [[ "$keep" -gt 0 ]]; then
+    # Seed one disabled synthetic Google account bound to synthetic-organization.apps.googleusercontent.com
+    # so the live operator evaluation demonstrates both associated (accountCount=1, delete-protected,
+    # replacement-eligible) and unused (accountCount=0, editable/deletable) Google OAuth applications
+    # without attempting any outbound Gmail IMAP/SMTP connection.
+    docker exec -i "$db" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d mailflow <<'SQL'
+INSERT INTO email_accounts (
+    user_id, name, email_address, color, protocol,
+    imap_host, imap_port, imap_tls,
+    smtp_host, smtp_port, smtp_tls,
+    auth_user, oauth_provider, oauth_client_id, enabled, sort_order
+)
+SELECT
+    u.id,
+    'Synthetic Google Workspace (associated example)',
+    'synthetic-google@dankmushrooms.net',
+    '#4285f4',
+    'imap',
+    'imap.gmail.com', 993, true,
+    'smtp.gmail.com', 587, 'STARTTLS',
+    'synthetic-google@dankmushrooms.net',
+    'google',
+    'synthetic-organization.apps.googleusercontent.com',
+    false,
+    99
+FROM users u
+WHERE u.is_admin = true
+ORDER BY u.created_at ASC
+LIMIT 1
+ON CONFLICT DO NOTHING;
+SQL
     native "$py" tests/mailflow/relay.py "$scratch" >"$scratch/relay.log" 2>&1 &
     for attempt in $(seq 1 10); do
         [[ ! -f "$scratch/relay.pid" ]] || break

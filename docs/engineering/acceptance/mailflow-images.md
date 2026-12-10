@@ -219,3 +219,38 @@ The hardened local backend image ID is
 `sha256:77ed96213e6b6fe3f9b57013237c84977fc2a7c2687e0462d20efa54f50cc56f`.
 The hardened local frontend image ID is
 `sha256:92445646199059581035694ce141393e26b0e73475e0fd571a2b34965d01a2b9`.
+
+## Upstream 4.5.3 synchronization and refreshed compatibility candidate
+
+All three independent MailFlow feature PRs and both compatibility branches
+were synchronized with upstream `maathimself/mailflow` main
+(`cb2dc40d7295db570a0c895afe8bf06f86730085`, MailFlow 4.5.3 + post-4.5.3
+fixes including `react-router-dom` v7, `dompurify` 3.5.1, `ws` 8.23.1,
+`/oauth` screen-lock protection, direct user creation, IMAP namespace/pooling
+fixes, and SMTP/WebSocket hardening):
+
+- PR #1 (`feat/google-oauth-providers`): `5c5675c98e613bae1c9d0649f17381d9439ea081` (5,046 backend / 5,014 frontend passed)
+- PR #2 (`feat/managed-mailbox-provisioning`, base `review/managed-mailboxes-upstream-4.5.3`): `153b6225110f5922cd09c69ea67d325522a5c86d` (5,017 backend / 5,030 frontend passed)
+- PR #3 (`feat/admin-machine-provisioning`): `f306f2341924cb80600a358d92691bf8a26bbd8a` (5,056 backend / 5,067 frontend passed)
+- Two-feature compatibility (`test/managed-mailbox-google-compat`): `9d07647a9bc1dfefae8edbcda15e97ccc68c6e79` (5,070 backend / 5,084 frontend passed)
+- Combined three-feature compatibility (`test/admin-machine-google-compat`): `35ba0433968ee42cefa4c4bed6601169a428908c` (5,109 backend / 3 inherited skips; 5,121 frontend passed; 0 production npm audit vulnerabilities in both backend and frontend)
+
+Exact matched local Linux amd64 evaluation images built from
+`35ba0433968ee42cefa4c4bed6601169a428908c` with the same pinned Node and
+Caddy base digests:
+
+| Component | Local Linux amd64 image ID | Production app deps | Trivy base-image findings (`HIGH,CRITICAL`) |
+| --- | --- | --- | --- |
+| Backend (`dev-35ba0433968e`) | `sha256:ef6c407b89ac523cfbf4ba8a557cef1de2552e0870dfe2c0399b5e734686f5d0` | 0 HIGH / 0 CRITICAL (`npm audit --omit=dev`: 0) | 7 Alpine HIGH + 35 bundled `/usr/local/lib/node_modules/npm` (34 HIGH, 1 CRITICAL); 0 secrets |
+| Frontend (`dev-35ba0433968e`) | `sha256:f6b46616dcc3e0d7a64337358270f592cdbacc641f1c5fe1ad3c24026c496620` | 0 HIGH / 0 CRITICAL (`npm audit --omit=dev`: 0) | 3 Alpine HIGH + 2 Caddy Go binary HIGH (`CVE-2026-116587`, `CVE-2026-78661`); 0 secrets |
+
+`scripts/mailflow-dev-release-test.sh` passed startup, migration 0082,
+official-baseline upgrade preservation, encrypted backup/restore, and
+pre-binding rollback startup. `tests/mailflow/native-oidc.cjs` and
+`tests/mailflow/native-oidc.sh` were extended to provision four synthetic
+Google OAuth applications (default unused, organizational associated with one
+disabled synthetic Google mailbox row for delete-protection and replacement
+review, replacement unused, and legacy disabled unused) and verify unused
+Client ID correction and deletion. Base image remediation, registry
+publication, independent fresh-host recovery, and live provider authorization
+remain separately gated.
