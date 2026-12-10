@@ -153,7 +153,7 @@ class OmnigentConfigTests(unittest.TestCase):
         self.assertIn("https://*", text)
         self.assertIn("Refusing symlinked", text)
         self.assertIn('"$install_dir/bin/omnigent" login "$server"', text)
-        self.assertIn('"$install_dir/bin/omni" host enable "$server"', text)
+        self.assertIn('"$install_dir/bin/omni" host enable --server "$server"', text)
         self.assertIn('"$install_dir/bin/omni" host status', text)
         # Verify runtime refusal of non-HTTPS URL without touching $HOME.
         bad_url = subprocess.run(

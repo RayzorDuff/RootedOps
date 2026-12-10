@@ -55,5 +55,5 @@ fi
 
 export OMNIGENT_DATA_DIR="$data_dir"
 "$install_dir/bin/omnigent" login "$server"
-"$install_dir/bin/omni" host enable "$server"
+"$install_dir/bin/omni" host enable --server "$server"
 "$install_dir/bin/omni" host status
