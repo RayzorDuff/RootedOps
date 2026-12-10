@@ -48,6 +48,30 @@ class Postage(unittest.TestCase):
             with self.assertRaises(ValueError):module.record(json.dumps(data),signature)
         f.new_doc.assert_not_called()
 
+    def test_live_endpoint_blocked_even_with_valid_signature(self):
+        module,f,data,signature=self.endpoint()
+        with patch.object(module,'frappe',f),patch.object(module.live_order,'authorize',return_value=True):
+            with self.assertRaisesRegex(ValueError,'production blocked'):
+                module.record(json.dumps(data),signature)
+        f.new_doc.assert_not_called()
+
+    def test_production_reconciler_blocked_before_database(self):
+        mp=Mock()
+        erp=Mock()
+        with self.assertRaisesRegex(ValueError,'provenance'):
+            reconcile_postage(mp,erp,'synthetic','x'*32,production=True)
+        mp.connect.assert_not_called()
+        erp.request.assert_not_called()
+
+    def test_wrong_amount_not_acknowledged(self):
+        db=MagicMock();mp=SimpleNamespace(connect=MagicMock())
+        mp.connect.return_value.__enter__.return_value=db
+        db.execute.return_value.fetchone.return_value=('woocommerce','shop-test2.danks.store','660','synthetic-postage','postage',Decimal('7.50'),'USD','receipt','box')
+        erp=SimpleNamespace(base='https://erp-test2.danks.store',authorization='synthetic',request=Mock(return_value={'message':dict(reference='synthetic-postage',journal_entry='JE',docstatus=0,amount='7.51',status='draft_for_review')}))
+        with self.assertRaisesRegex(ValueError,'mismatch'):
+            reconcile_postage(mp,erp,'synthetic-postage','x'*32)
+        self.assertFalse(any('acknowledged_at=now()' in x.args[0] for x in db.execute.call_args_list))
+
     def test_expense_and_refund_reverse_without_revenue_or_stock(self):
         with patch.dict(sys.modules,{'frappe':SimpleNamespace(whitelist=lambda **_:lambda f:f)}):
             from rootedops_commerce.postage import entries
@@ -63,7 +87,7 @@ class Postage(unittest.TestCase):
         mp.connect.return_value.__enter__.return_value=db
         db.execute.return_value.fetchone.return_value=('woocommerce','shop-test2.danks.store','660','synthetic-postage','postage',Decimal('7.50'),'USD','synthetic-carrier','box')
         erp=SimpleNamespace(base='https://erp-test2.danks.store',authorization='synthetic',request=Mock())
-        erp.request.side_effect=[TimeoutError(),{'message':dict(reference='synthetic-postage',journal_entry='JE-SYNTHETIC',docstatus=0)}]
+        erp.request.side_effect=[TimeoutError(),{'message':dict(reference='synthetic-postage',journal_entry='JE-SYNTHETIC',docstatus=0,amount='7.50',status='draft_for_review')}]
         with self.assertRaises(TimeoutError):reconcile_postage(mp,erp,'synthetic-postage','x'*32)
         self.assertFalse(any('acknowledged_at=now()' in x.args[0] for x in db.execute.call_args_list))
         reconcile_postage(mp,erp,'synthetic-postage','x'*32)
