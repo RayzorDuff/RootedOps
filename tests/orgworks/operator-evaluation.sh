@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 root=$PWD
-revision=35ba0433968ee42cefa4c4bed6601169a428908c
+revision=5556e8246899263cec5be0e02c79a97ec7fbe701
 org_unit=orgworks-final-evaluation
 mail_unit=mailflow-final-evaluation
 native=0
@@ -241,8 +241,8 @@ validate_prerequisites() {
 
     for item in backend frontend; do
         case "$item" in
-            backend) expected=sha256:ef6c407b89ac523cfbf4ba8a557cef1de2552e0870dfe2c0399b5e734686f5d0 ;;
-            frontend) expected=sha256:f6b46616dcc3e0d7a64337358270f592cdbacc641f1c5fe1ad3c24026c496620 ;;
+            backend) expected=sha256:a2fae229253c61cff176331ba8fb245b4bc506ed1811611395d6b51958a36836 ;;
+            frontend) expected=sha256:b1fb19666a6c24507064b5611d6693ecbaa5c07f66208c612d48793d256ff2d4 ;;
         esac
         actual=$(sudo -n docker inspect --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}' \
             "rootedops/mailflow-$item:dev-${revision:0:12}" 2>/dev/null || true)

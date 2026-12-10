@@ -11,6 +11,7 @@ from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Requ
 # Exact reviewed compatibility builds. Public endpoints establish deployment
 # identity but cannot inspect administrator or machine API permissions.
 MACHINE_REVISIONS = frozenset({
+    "5556e8246899263cec5be0e02c79a97ec7fbe701",
     "35ba0433968ee42cefa4c4bed6601169a428908c",
     "f306f2341924cb80600a358d92691bf8a26bbd8a",
     "8afaffc37a99958085f1278a541eab5a25f76975",
@@ -66,7 +67,7 @@ def discover(origin, expected_revision, oidc_slug, *, ca_file=None, opener=None)
     if release.get("sha") != expected_revision:
         raise MailFlowUnavailable("mailflow_revision_mismatch")
     version = release.get("version")
-    if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(-[a-z0-9]+(\.[a-z0-9]+)*)?", version):
         raise MailFlowUnavailable("invalid_mailflow_version")
     providers = get("/api/auth/oidc/providers").get("providers")
     if not isinstance(providers, list) or sum(
