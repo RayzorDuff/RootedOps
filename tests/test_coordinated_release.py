@@ -41,6 +41,54 @@ class CoordinationTests(unittest.TestCase):
             version.write_bytes(old_version)
             artifact.write_bytes(old_artifact)
 
+    def test_current_published_coordination_allows_development_but_preserves_manifest(self):
+        version = self.repo / 'VERSION'
+        original_version = version.read_bytes()
+        manifest = self.repo / 'releases/v1.7.0/coordination.json'
+        original_manifest = manifest.read_bytes()
+        runtime = self.repo / 'backup/backup-stack.sh'
+        original_runtime = runtime.read_bytes()
+        try:
+            version.write_text('1.7.0\n')
+            runtime.write_bytes(original_runtime + b'\n# post-release development\n')
+            result = self.run_validator('--current')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('Published coordination preserved', result.stdout)
+            manifest.write_bytes(original_manifest + b'\n')
+            self.assertNotEqual(self.run_validator('--current').returncode, 0)
+            manifest.unlink()
+            self.assertNotEqual(self.run_validator('--current').returncode, 0)
+        finally:
+            version.write_bytes(original_version)
+            manifest.write_bytes(original_manifest)
+            runtime.write_bytes(original_runtime)
+
+    def test_current_unpublished_coordination_remains_strict(self):
+        version = self.repo / 'VERSION'
+        original = version.read_bytes()
+        candidate = self.repo / 'releases/v9.8.7/coordination.json'
+        candidate.parent.mkdir(parents=True, exist_ok=True)
+        revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=self.repo, text=True).strip()
+        path = 'backup/backup-stack.sh'
+        data = (self.repo / path).read_bytes()
+        digest = hashlib.sha256((path + '\0' + hashlib.sha256(data).hexdigest() + '\n').encode()).hexdigest()
+        manifest = {'release': 'future', 'components': {'RootedOps': {
+            'version': '9.8.7', 'proposed_tag': 'v9.8.7', 'accepted_base': revision}},
+            'runtime_inventories': [{'repository': 'RootedOps', 'previous_commit': revision,
+                'prefixes': [path], 'files': 1, 'sha256': digest}]}
+        try:
+            version.write_text('9.8.7\n')
+            candidate.write_text(json.dumps(manifest))
+            result = self.run_validator('--current')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            (self.repo / path).write_bytes(data + b'\n# changed candidate\n')
+            self.assertNotEqual(self.run_validator('--current').returncode, 0)
+        finally:
+            version.write_bytes(original)
+            (self.repo / path).write_bytes(data)
+            candidate.unlink()
+            candidate.parent.rmdir()
+
     def test_candidate_uses_its_own_version_and_hashes(self):
         version = self.repo / 'VERSION'
         original = version.read_bytes()

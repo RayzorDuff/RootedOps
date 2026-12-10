@@ -28,9 +28,11 @@ LOCAL_KEYS=('N8N_ENCRYPTION_KEY','APPSMITH_ENCRYPTION_PASSWORD','APPSMITH_ENCRYP
 # These optional schemas have fixed identities in Compose, unlike the core
 # databases whose names/users are configurable. Do not require invented env keys.
 OPTIONAL_PG={'authentik-postgres':('authentik','authentik'),
-             'mailflow-postgres':('mailflow','mailflow')}
+             'mailflow-postgres':('mailflow','mailflow'),
+             'omnigent-postgres':('omnigent','omnigent')}
 GROUP_KEYS={'authentik':('ROOTEDOPS_AUTHENTIK_SECRET_KEY',),
-            'mailflow':('MAILFLOW_ENCRYPTION_KEY','MAILFLOW_SESSION_SECRET')}
+            'mailflow':('MAILFLOW_ENCRYPTION_KEY','MAILFLOW_SESSION_SECRET'),
+            'omnigent':('OMNIGENT_DB_PASSWORD',)}
 
 COMMERCE_COMPONENTS=('mushroomprocess','erpnext','appsmith','n8n','dank-wordpress')
 COMPONENT_FILES={

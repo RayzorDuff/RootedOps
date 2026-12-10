@@ -116,6 +116,17 @@ if [[ -f "$BACKUP_DIR/volumes/authentik_data.tgz" || -f "$BACKUP_DIR/volumes/aut
   restore_mounted_volume authentik-server /data authentik_data.tgz
   restore_mounted_volume authentik-worker /certs authentik_certs.tgz
 fi
+# Optional Omnigent /data volume must be restored onto a clean host without starting the server.
+if [[ -f "$BACKUP_DIR/volumes/omnigent_data.tgz" ]]; then
+  for container in omnigent omnigent-postgres; do
+    if $DOCKER_BIN inspect "$container" >/dev/null 2>&1; then
+      echo "Refusing Omnigent restore over an existing container: $container" >&2
+      exit 1
+    fi
+  done
+  "${COMPOSE_SH[@]}" --profile omnigent up --no-start --no-deps omnigent
+  restore_mounted_volume omnigent /data omnigent_data.tgz
+fi
 restore_mounted_volume nocodb /usr/app/data nocodb_data.tgz
 restore_mounted_volume n8n /home/node/.n8n n8n_data.tgz
 restore_mounted_volume appsmith /appsmith-stacks appsmith_stacks.tgz
@@ -233,6 +244,27 @@ if [[ -f "$BACKUP_DIR/db/mailflow-postgres.sql.gz" ]]; then
   done
   restore_postgres_dump mailflow-postgres.sql.gz mailflow-postgres mailflow mailflow "$MAILFLOW_DB_PASSWORD"
   log "MailFlow database restored; start with --profile mail after verifying secrets"
+fi
+
+# Restore Omnigent only on a clean host; never overwrite a live Omnigent database
+# or automatically start the server/runners.
+if [[ -f "$BACKUP_DIR/db/omnigent-postgres.sql.gz" ]]; then
+  : "${OMNIGENT_DB_PASSWORD:?Omnigent DB password required for restore}"
+  if $DOCKER_BIN inspect omnigent-postgres >/dev/null 2>&1; then
+    echo "Refusing Omnigent database restore onto an existing container; use a fresh restore host" >&2
+    exit 1
+  fi
+  "${COMPOSE_SH[@]}" --profile omnigent up -d --no-deps omnigent-postgres
+  for i in $(seq 1 60); do
+    if $DOCKER_BIN exec -e PGPASSWORD="$OMNIGENT_DB_PASSWORD" omnigent-postgres pg_isready -U omnigent -d omnigent >/dev/null 2>&1; then
+      break
+    fi
+    if [[ "$i" == 60 ]]; then echo "Omnigent PostgreSQL did not become ready" >&2; exit 1; fi
+    sleep 2
+  done
+  restore_postgres_dump omnigent-postgres.sql.gz omnigent-postgres omnigent omnigent "$OMNIGENT_DB_PASSWORD"
+  $DOCKER_BIN stop omnigent-postgres >/dev/null
+  log "Omnigent database restored and stopped; configure isolated identities before starting --profile omnigent"
 fi
 
 if [[ -f "$BACKUP_DIR/db/erpnext-all-databases.sql.gz" ]]; then

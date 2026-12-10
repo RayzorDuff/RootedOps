@@ -10,11 +10,41 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--workspace', type=Path, help='Parent of component checkouts (historical checks use Git objects, not their working trees)')
-parser.add_argument('--manifest', type=Path, help='Validate a NEW candidate manifest against current files; omit for archived 2026.12 validation')
+mode = parser.add_mutually_exclusive_group()
+mode.add_argument('--manifest', type=Path, help='Validate an explicit NEW candidate against current files')
+mode.add_argument('--current', action='store_true', help='Check published coordination at its tag or an unpublished candidate against current files')
 args = parser.parse_args()
 
 def git_bytes(base, revision, path):
     return subprocess.check_output(['git', 'show', revision + ':' + path], cwd=base)
+
+# VERSION is the last prepared/published milestone, not a development build ID.
+# A published manifest is immutable history, never a constraint on later runtime changes.
+if args.current:
+    version = (ROOT / 'VERSION').read_text().strip()
+    tag = 'v' + version
+    path = 'releases/' + tag + '/coordination.json'
+    current = ROOT / path
+    published = subprocess.run(['git', 'rev-parse', '--verify', '--quiet', 'refs/tags/' + tag + '^{commit}'],
+                               cwd=ROOT, capture_output=True, text=True)
+    if published.returncode == 0:
+        revision = published.stdout.strip()
+        subprocess.run(['git', 'merge-base', '--is-ancestor', revision, 'HEAD'], cwd=ROOT, check=True)
+        tagged = subprocess.run(['git', 'cat-file', '-e', revision + ':' + path], cwd=ROOT, capture_output=True)
+        if tagged.returncode == 0:
+            assert current.is_file(), 'Published coordination manifest is missing'
+            assert current.read_bytes() == git_bytes(ROOT, revision, path), 'Published coordination manifest changed'
+            assert git_bytes(ROOT, revision, 'VERSION').decode().strip() == version, 'Published tag version mismatch'
+            print('Published coordination preserved at ' + tag + '; current runtime changes belong to a future release.')
+        else:
+            assert not current.exists(), 'Cannot introduce a new coordination manifest for a published version'
+            print('Published version has no coordination manifest.')
+        raise SystemExit(0)
+    if current.is_file():
+        args.manifest = current
+    else:
+        print('No coordination manifest for the unpublished version; explicit coordination is optional.')
+        raise SystemExit(0)
 
 historical = args.manifest is None
 archive_root = ROOT / 'releases/archive/coordinated'

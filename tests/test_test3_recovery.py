@@ -95,27 +95,28 @@ class RegenerationTests(unittest.TestCase):
         self.assertEqual(result['services']['backend']['networks'],source['services']['backend']['networks'])
         self.assertEqual(host.hosts_for_suffix('-test3')['authentik'],'auth-test3.dankmushrooms.net')
         self.assertEqual(host.hosts_for_suffix('-test3')['mailflow'],'mail-test3.dankmushrooms.net')
+        self.assertEqual(host.hosts_for_suffix('-test3')['omnigent'],'omnigent-test3.dankmushrooms.net')
 
 
 class OptionalRestoreTests(unittest.TestCase):
     def test_required_original_keys_are_group_specific_and_never_exposed(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);recovery=restore.Recovery(root/'test',root/'backup')
-            recovery.bundle={'groups':{'authentik':'installed','mailflow':'installed'}}
-            keys={'ROOTEDOPS_AUTHENTIK_SECRET_KEY':'synthetic-auth-key','MAILFLOW_ENCRYPTION_KEY':'synthetic-mail-key','MAILFLOW_SESSION_SECRET':'synthetic-session'}
+            recovery.bundle={'groups':{'authentik':'installed','mailflow':'installed','omnigent':'installed'}}
+            keys={'ROOTEDOPS_AUTHENTIK_SECRET_KEY':'synthetic-auth-key','MAILFLOW_ENCRYPTION_KEY':'synthetic-mail-key','MAILFLOW_SESSION_SECRET':'synthetic-session','OMNIGENT_DB_PASSWORD':'synthetic-omnigent-db'}
             recovery.validate_group_keys(keys)
             for key in keys:
                 missing=dict(keys);del missing[key]
                 with self.assertRaisesRegex(ValueError,'Missing required original recovery keys') as caught:recovery.validate_group_keys(missing)
                 self.assertNotIn('synthetic',str(caught.exception))
-            recovery.bundle={'groups':{'authentik':'not-installed','mailflow':'not-installed'}}
+            recovery.bundle={'groups':{'authentik':'not-installed','mailflow':'not-installed','omnigent':'not-installed'}}
             recovery.validate_group_keys({})
 
     def run_fixture(self,root,fail=False):
         output=root/'test';backup=root/'backup';output.mkdir()
         for folder in ('meta','db','volumes','bind_mounts'):(backup/folder).mkdir(parents=True)
-        (output/'.env').write_text('MAILFLOW_ENCRYPTION_KEY=generated\nMAILFLOW_SESSION_SECRET=generated\nROOTEDOPS_AUTHENTIK_SECRET_KEY=generated\nMAILFLOW_GOOGLE_CLIENT_SECRET=\n')
-        (backup/'meta/.env').write_text('MAILFLOW_ENCRYPTION_KEY=synthetic-mail\nMAILFLOW_SESSION_SECRET=synthetic-session\nROOTEDOPS_AUTHENTIK_SECRET_KEY=synthetic-auth\nMAILFLOW_GOOGLE_CLIENT_SECRET=production-oauth-must-stay-absent\n')
+        (output/'.env').write_text('MAILFLOW_ENCRYPTION_KEY=generated\nMAILFLOW_SESSION_SECRET=generated\nROOTEDOPS_AUTHENTIK_SECRET_KEY=generated\nMAILFLOW_GOOGLE_CLIENT_SECRET=\nOMNIGENT_DB_PASSWORD=generated-db\nOMNIGENT_OIDC_COOKIE_SECRET=generated-cookie\nOMNIGENT_OIDC_CLIENT_SECRET=\n')
+        (backup/'meta/.env').write_text('MAILFLOW_ENCRYPTION_KEY=synthetic-mail\nMAILFLOW_SESSION_SECRET=synthetic-session\nROOTEDOPS_AUTHENTIK_SECRET_KEY=synthetic-auth\nMAILFLOW_GOOGLE_CLIENT_SECRET=production-oauth-must-stay-absent\nOMNIGENT_DB_PASSWORD=synthetic-omnigent-db\nOMNIGENT_OIDC_COOKIE_SECRET=production-cookie-must-not-copy\nOMNIGENT_OIDC_CLIENT_SECRET=production-oidc-must-stay-absent\n')
         for service in restore.OPTIONAL_PG:(backup/'db'/(service+'.sql.gz')).touch()
         recovery=restore.Recovery(output,backup)
         recovery.preflight=Mock();recovery.ready=Mock();recovery.dc=Mock(return_value=SimpleNamespace(stdout=''))
@@ -136,6 +137,9 @@ class OptionalRestoreTests(unittest.TestCase):
             self.assertEqual(env['MAILFLOW_ENCRYPTION_KEY'],'synthetic-mail')
             self.assertEqual(env['ROOTEDOPS_AUTHENTIK_SECRET_KEY'],'synthetic-auth')
             self.assertEqual(env['MAILFLOW_GOOGLE_CLIENT_SECRET'],'')
+            self.assertEqual(env['OMNIGENT_DB_PASSWORD'],'synthetic-omnigent-db')
+            self.assertEqual(env['OMNIGENT_OIDC_COOKIE_SECRET'],'generated-cookie')
+            self.assertEqual(env['OMNIGENT_OIDC_CLIENT_SECRET'],'')
             self.assertFalse(json.loads((output/'restore-receipt.json').read_text())['apps_started'])
 
     def test_failed_sql_keeps_restore_marker_without_success_receipt(self):
