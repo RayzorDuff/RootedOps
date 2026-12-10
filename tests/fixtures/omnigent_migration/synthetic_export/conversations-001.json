@@ -1,0 +1,119 @@
+[
+  {
+    "id": "synth-conv-rootedops-002",
+    "conversation_id": "synth-conv-rootedops-002",
+    "title": "RootedOps archived OIDC troubleshooting",
+    "create_time": 1762200000.0,
+    "update_time": 1762201800.0,
+    "is_archived": true,
+    "gizmo_id": "g-p-synth-rootedops-001",
+    "gizmo_type": "snorlax",
+    "default_model_slug": "gpt-5",
+    "current_node": "r2-a1",
+    "mapping": {
+      "r2-root": {"id": "r2-root", "parent": null, "children": ["r2-u1"], "message": null},
+      "r2-u1": {
+        "id": "r2-u1",
+        "parent": "r2-root",
+        "children": ["r2-a1"],
+        "message": {
+          "id": "msg-r2-u1",
+          "author": {"role": "user"},
+          "create_time": 1762200010.0,
+          "content": {"content_type": "text", "parts": ["Why did JWKS fail with HTTP 403 through Cloudflare?"]},
+          "metadata": {}
+        }
+      },
+      "r2-a1": {
+        "id": "r2-a1",
+        "parent": "r2-u1",
+        "children": [],
+        "message": {
+          "id": "msg-r2-a1",
+          "author": {"role": "assistant"},
+          "create_time": 1762201800.0,
+          "content": {"content_type": "text", "parts": ["Route OIDC issuer via host-gateway to local NGINX HTTPS origin without disabling TLS verification."]},
+          "metadata": {"model_slug": "gpt-5"}
+        }
+      }
+    }
+  },
+  {
+    "id": "synth-conv-rootedops-exclude",
+    "conversation_id": "synth-conv-rootedops-exclude",
+    "title": "RootedOps billing legal draft (exclude)",
+    "create_time": 1762300000.0,
+    "update_time": 1762300900.0,
+    "is_archived": false,
+    "gizmo_id": "g-p-synth-rootedops-001",
+    "gizmo_type": "snorlax",
+    "default_model_slug": "gpt-5",
+    "current_node": "r3-a1",
+    "mapping": {
+      "r3-root": {"id": "r3-root", "parent": null, "children": ["r3-u1"], "message": null},
+      "r3-u1": {
+        "id": "r3-u1",
+        "parent": "r3-root",
+        "children": ["r3-a1"],
+        "message": {
+          "id": "msg-r3-u1",
+          "author": {"role": "user"},
+          "create_time": 1762300010.0,
+          "content": {"content_type": "text", "parts": ["Confidential synthetic billing text to exclude."]},
+          "metadata": {}
+        }
+      },
+      "r3-a1": {
+        "id": "r3-a1",
+        "parent": "r3-u1",
+        "children": [],
+        "message": {
+          "id": "msg-r3-a1",
+          "author": {"role": "assistant"},
+          "create_time": 1762300900.0,
+          "content": {"content_type": "text", "parts": ["Synthetic draft reply."]},
+          "metadata": {"model_slug": "gpt-5"}
+        }
+      }
+    }
+  },
+  {
+    "id": "synth-conv-mushroom-001",
+    "conversation_id": "synth-conv-mushroom-001",
+    "title": "MushroomProcess batch schema review",
+    "create_time": 1762400000.0,
+    "update_time": 1762401200.0,
+    "is_archived": false,
+    "gizmo_id": null,
+    "gizmo_type": null,
+    "default_model_slug": "gpt-5",
+    "current_node": "m1-a1",
+    "mapping": {
+      "m1-root": {"id": "m1-root", "parent": null, "children": ["m1-u1"], "message": null},
+      "m1-u1": {
+        "id": "m1-u1",
+        "parent": "m1-root",
+        "children": ["m1-a1"],
+        "message": {
+          "id": "msg-m1-u1",
+          "author": {"role": "user"},
+          "create_time": 1762400010.0,
+          "content": {"content_type": "text", "parts": ["Confirm MushroomProcess owns cultivation lot lineage."]},
+          "metadata": {}
+        }
+      },
+      "m1-a1": {
+        "id": "m1-a1",
+        "parent": "m1-u1",
+        "children": [],
+        "message": {
+          "id": "msg-m1-a1",
+          "author": {"role": "assistant"},
+          "create_time": 1762401200.0,
+          "content": {"content_type": "text", "parts": ["Yes, MushroomProcess retains schema and lot lineage ownership."]},
+          "metadata": {"model_slug": "gpt-5"}
+        }
+      }
+    }
+  }
+]

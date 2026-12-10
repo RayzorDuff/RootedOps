@@ -1,0 +1,400 @@
+"""Operator CLI for selective ChatGPT -> Omnigent migration and continuation."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import sys
+from typing import Any, Sequence
+
+from .chatgpt import load_export_inventory
+from .client import OmnigentClient, resolve_bearer_token
+from .continuation import ContinuationSpec, HARNESS_TO_BUILTIN_AGENT_NAME, plan_or_create_continuation
+from .manifests import build_starter_manifest, load_manifest
+from .planner import (
+    ImportStateLedger,
+    build_migration_plan,
+    execute_migration_plan,
+)
+from .redaction import verify_private_regular_file, write_private_json
+
+
+def _make_client(
+    server_url: str | None,
+    *,
+    token_file: Path | None = None,
+    auth_tokens_path: Path | None = None,
+) -> OmnigentClient | None:
+    if not server_url:
+        return None
+    token = resolve_bearer_token(
+        server_url, token_file=token_file, auth_tokens_path=auth_tokens_path
+    )
+    return OmnigentClient(server_url, bearer_token=token)
+
+
+def _print_json(data: Any) -> None:
+    print(json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False))
+
+
+def _cmd_inventory(args: argparse.Namespace) -> int:
+    inventory = load_export_inventory(args.archive)
+    payload = inventory.to_dict()
+    if args.output:
+        write_private_json(args.output, payload)
+    if args.json:
+        _print_json(payload)
+        return 0
+
+    print(f"ChatGPT export inventory: {inventory.source_path} ({inventory.archive_format})")
+    print(f"Conversation files ({len(inventory.conversation_files)}): {', '.join(inventory.conversation_files)}")
+    print(
+        f"Conversations: {len(inventory.conversations)} total | "
+        f"{payload['archived_conversation_count']} archived | "
+        f"{payload['branched_conversation_count']} branched"
+    )
+    print(f"Discovered project/gizmo groups: {len(inventory.projects)}")
+    for group in inventory.projects:
+        gid = group["gizmo_id"] or "(unassigned)"
+        samples = "; ".join(group["sample_titles"][:3])
+        print(
+            f"  - [{group['project_kind']}] {gid}: {group['conversation_count']} conversation(s) "
+            f"({group['archived_count']} archived) | samples: {samples}"
+        )
+    print(f"Account metadata files: {', '.join(inventory.account_meta_files) or '(none)'}")
+    print(f"Bundled attachment files: {len(inventory.bundled_attachment_files)}")
+    print(f"User custom instructions present in user.json: {inventory.has_user_custom_instructions}")
+    print("Unsupported or external metadata (not invented):")
+    for item in inventory.unsupported_metadata:
+        print(f"  - {item}")
+    if inventory.warnings:
+        print("Warnings:")
+        for warn in inventory.warnings:
+            print(f"  - {warn}")
+    if args.output:
+        print(f"Wrote private inventory (mode 0600) to {args.output}")
+    return 0
+
+
+def _cmd_init_manifest(args: argparse.Namespace) -> int:
+    inventory = load_export_inventory(args.archive)
+    starter = build_starter_manifest(inventory)
+    write_private_json(args.output, starter)
+    print(
+        f"Wrote default-deny starter manifest (mode 0600) to {args.output} "
+        f"with {len(starter['projects'])} project placeholder(s) (all selected=false)."
+    )
+    return 0
+
+
+def _cmd_plan(args: argparse.Namespace) -> int:
+    inventory = load_export_inventory(args.archive)
+    manifest = load_manifest(args.manifest, require_private_mode=args.require_private_manifest)
+    ledger = ImportStateLedger(args.state) if args.state else None
+    client = _make_client(args.server, token_file=args.token_file)
+    plan = build_migration_plan(
+        inventory,
+        manifest,
+        ledger=ledger,
+        client=client,
+        only_projects=tuple(args.project or ()),
+        only_conversation_ids=tuple(args.conversation or ()),
+    )
+    payload = plan.to_dict()
+    if args.output:
+        write_private_json(args.output, payload)
+    if args.json:
+        _print_json(payload)
+        return 0
+
+    summary = payload["summary"]
+    print("ChatGPT -> Omnigent migration dry-run plan (NO server mutations)")
+    print(f"  Server checked: {plan.server_checked} | Memory API available: {plan.memory_api_available}")
+    print(
+        f"  Projects: {summary['selected_projects']} selected "
+        f"({summary['projects_to_create']} create, {summary['projects_to_reuse']} reuse)"
+    )
+    print(
+        f"  Conversations: {summary['conversations_to_import']} import, "
+        f"{summary['conversations_duplicate_skipped']} duplicate-skip, "
+        f"{summary['conversations_excluded']} excluded, "
+        f"{summary['conversations_unselected']} unselected, "
+        f"{summary['conversations_blocked_secrets']} blocked-secrets"
+    )
+    print(
+        f"  Memories: {summary['memories_to_write']} write, "
+        f"{summary['memories_staged_locally']} staged-locally, "
+        f"{summary['memories_unapproved_skipped']} unapproved-skip, "
+        f"{summary['memories_duplicate_skipped']} duplicate-skip, "
+        f"{summary['memories_blocked_secrets']} blocked-secrets"
+    )
+    for warn in plan.warnings:
+        print(f"  WARNING: {warn}")
+    if args.output:
+        print(f"Wrote private plan (mode 0600) to {args.output}")
+    return 0
+
+
+def _cmd_import(args: argparse.Namespace) -> int:
+    inventory = load_export_inventory(args.archive)
+    manifest = load_manifest(args.manifest, require_private_mode=args.require_private_manifest)
+    ledger = ImportStateLedger(args.state)
+    client = _make_client(args.server, token_file=args.token_file)
+    plan = build_migration_plan(
+        inventory,
+        manifest,
+        ledger=ledger,
+        client=client,
+        only_projects=tuple(args.project or ()),
+        only_conversation_ids=tuple(args.conversation or ()),
+    )
+    is_live = bool(args.apply and args.confirm_import)
+    if is_live and client is None:
+        raise ValueError("Live import (--apply --confirm-import) requires --server")
+
+    result = execute_migration_plan(
+        source_path=args.archive,
+        inventory=inventory,
+        manifest=manifest,
+        plan=plan,
+        client=client,  # type: ignore[arg-type]
+        ledger=ledger,
+        apply=bool(args.apply),
+        confirm_import=bool(args.confirm_import),
+        archive_agent_id=args.archive_agent_id,
+        staged_output_dir=args.staged_dir,
+    )
+    if args.json:
+        _print_json(result)
+        return 0 if not result.get("failures") else 1
+
+    if result["mode"] == "dry_run":
+        print("DRY-RUN ONLY (pass both --apply and --confirm-import to mutate Omnigent).")
+        summary = result["plan"]["summary"]
+        print(
+            f"Would import {summary['conversations_to_import']} conversation(s), "
+            f"skip {summary['conversations_duplicate_skipped']} duplicate(s), "
+            f"write {summary['memories_to_write']} approved memory entry/entries."
+        )
+        return 0
+
+    print(
+        f"Import applied: {len(result['imported_sessions'])} session(s) imported, "
+        f"{len(result['skipped_duplicates'])} duplicate(s) skipped, "
+        f"{len(result['written_memories'])} memory entry/entries written, "
+        f"{len(result['staged_memories'])} staged locally, "
+        f"{len(result['failures'])} failure(s)."
+    )
+    for fail in result["failures"]:
+        print(f"  FAILURE: {fail}", file=sys.stderr)
+    return 0 if not result["failures"] else 1
+
+
+def _cmd_search(args: argparse.Namespace) -> int:
+    query_lower = args.query.lower()
+    if args.archive:
+        inventory = load_export_inventory(args.archive)
+        matches: list[dict[str, Any]] = []
+        for conv in inventory.conversations:
+            if not args.include_archived and conv.is_archived:
+                continue
+            title_hit = query_lower in conv.title.lower()
+            matching_nodes = [
+                {
+                    "node_id": n.node_id,
+                    "role": n.role,
+                    "create_time_iso": n.create_time_iso,
+                    "is_active_branch": n.is_active_branch,
+                    "snippet": n.text[:240],
+                }
+                for n in conv.all_nodes
+                if query_lower in n.text.lower()
+            ]
+            if title_hit or matching_nodes:
+                matches.append(
+                    {
+                        "conversation_id": conv.conversation_id,
+                        "title": conv.title,
+                        "gizmo_id": conv.gizmo_id,
+                        "is_archived": conv.is_archived,
+                        "title_match": title_hit,
+                        "matching_message_count": len(matching_nodes),
+                        "samples": matching_nodes[:3],
+                    }
+                )
+        payload = {"source": "local_archive", "query": args.query, "matches": matches}
+    elif args.server:
+        client = _make_client(args.server, token_file=args.token_file)
+        assert client is not None
+        sessions = client.list_sessions(
+            include_archived=args.include_archived,
+            search_query=args.query,
+            project=args.project,
+        )
+        payload = {
+            "source": "omnigent_server",
+            "query": args.query,
+            "matches": [
+                {
+                    "session_id": s.get("id"),
+                    "title": s.get("title"),
+                    "archived": s.get("archived"),
+                    "import_source": (s.get("labels") or {}).get("omnigent.import.source"),
+                    "external_session_id": (s.get("labels") or {}).get(
+                        "omnigent.import.external_session_id"
+                    ),
+                }
+                for s in sessions
+            ],
+        }
+    else:
+        raise ValueError("Specify either --archive (local search) or --server (Omnigent search)")
+
+    if args.json:
+        _print_json(payload)
+        return 0
+    print(f"Search ({payload['source']}) for {args.query!r}: {len(payload['matches'])} match(es)")
+    for row in payload["matches"]:
+        ident = row.get("session_id") or row.get("conversation_id")
+        print(f"  - {ident}: {row.get('title')}")
+    return 0
+
+
+def _cmd_continue(args: argparse.Namespace) -> int:
+    context_summary: str | None = None
+    if args.context_file:
+        verify_private_regular_file(args.context_file, require_mode_0600=False)
+        context_summary = args.context_file.read_text(encoding="utf-8")
+
+    spec = ContinuationSpec(
+        project_name=args.project,
+        target_harness=args.harness,
+        objective=args.objective,
+        workspace=args.workspace,
+        source_session_ids=tuple(args.source_session),
+        source_chatgpt_ids=tuple(args.source_chatgpt_id or ()),
+        git_branch=args.git_branch,
+        git_commit=args.git_commit,
+        host_id=args.host_id,
+        host_name=args.host_name,
+        memory_paths=tuple(args.memory_path or ()),
+        project_context_summary=context_summary,
+        title=args.title,
+        explicit_agent_id=args.agent_id,
+    )
+    client = _make_client(args.server, token_file=args.token_file)
+    result = plan_or_create_continuation(
+        spec,
+        client=client,
+        apply=bool(args.apply),
+        confirm_continuation=bool(args.confirm_continuation),
+    )
+    if args.json:
+        _print_json(result)
+        return 0
+    if result["mode"] == "dry_run":
+        print("Continuation DRY-RUN (pass --apply --confirm-continuation --server <url> to create session):")
+        print(result["continuation_prompt"])
+        return 0
+    print(
+        f"Created continuation session {result['session_id']} in project {args.project!r} "
+        f"(harness={args.harness}, workspace={args.workspace}, host_id={result['host_id'] or 'unbound'})."
+    )
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="omnigent_chatgpt_migrate",
+        description="Selective, local-first ChatGPT -> Omnigent migration and cross-agent continuation CLI.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_inv = sub.add_parser("inventory", help="Read-only local inventory of an official ChatGPT export.")
+    p_inv.add_argument("archive", type=Path, help="Path to official ChatGPT export .zip or directory.")
+    p_inv.add_argument("--output", type=Path, default=None, help="Optional private mode-0600 JSON output path.")
+    p_inv.add_argument("--json", action="store_true", help="Print JSON output to stdout.")
+    p_inv.set_defaults(func=_cmd_inventory)
+
+    p_init = sub.add_parser("init-manifest", help="Generate a default-deny starter selection manifest.")
+    p_init.add_argument("archive", type=Path, help="Path to official ChatGPT export .zip or directory.")
+    p_init.add_argument("--output", type=Path, required=True, help="Output path for private mode-0600 manifest JSON.")
+    p_init.set_defaults(func=_cmd_init_manifest)
+
+    p_plan = sub.add_parser("plan", help="Dry-run migration plan without mutating Omnigent.")
+    p_plan.add_argument("archive", type=Path, help="Path to official ChatGPT export .zip or directory.")
+    p_plan.add_argument("--manifest", type=Path, required=True, help="Reviewed selection/context manifest JSON.")
+    p_plan.add_argument("--state", type=Path, default=None, help="Optional local private state ledger JSON.")
+    p_plan.add_argument("--server", default=None, help="Optional Omnigent server URL for remote duplicate/memory check.")
+    p_plan.add_argument("--token-file", type=Path, default=None, help="Optional mode-0600 bearer token file.")
+    p_plan.add_argument("--project", action="append", help="Restrict plan to named Omnigent project(s).")
+    p_plan.add_argument("--conversation", action="append", help="Restrict plan to specific ChatGPT conversation ID(s).")
+    p_plan.add_argument("--require-private-manifest", action="store_true", help="Require manifest file to be mode 0600.")
+    p_plan.add_argument("--output", type=Path, default=None, help="Optional private mode-0600 JSON plan output.")
+    p_plan.add_argument("--json", action="store_true", help="Print JSON output to stdout.")
+    p_plan.set_defaults(func=_cmd_plan)
+
+    p_imp = sub.add_parser("import", help="Dry-run by default; import approved selection with --apply --confirm-import.")
+    p_imp.add_argument("archive", type=Path, help="Path to official ChatGPT export .zip or directory.")
+    p_imp.add_argument("--manifest", type=Path, required=True, help="Reviewed selection/context manifest JSON.")
+    p_imp.add_argument("--state", type=Path, required=True, help="Local private state ledger JSON (mode 0600).")
+    p_imp.add_argument("--server", default=None, help="Target Omnigent server URL (required for --apply).")
+    p_imp.add_argument("--token-file", type=Path, default=None, help="Optional mode-0600 bearer token file.")
+    p_imp.add_argument("--archive-agent-id", default=None, help="Explicit Omnigent agent_id for archived historical containers.")
+    p_imp.add_argument("--staged-dir", type=Path, default=None, help="Private directory for context packets / staged memories.")
+    p_imp.add_argument("--project", action="append", help="Restrict import to named Omnigent project(s).")
+    p_imp.add_argument("--conversation", action="append", help="Restrict import to specific ChatGPT conversation ID(s).")
+    p_imp.add_argument("--require-private-manifest", action="store_true", help="Require manifest file to be mode 0600.")
+    p_imp.add_argument("--apply", action="store_true", help="Enable live server mutation (also requires --confirm-import).")
+    p_imp.add_argument("--confirm-import", action="store_true", help="Explicit confirmation for live Omnigent import.")
+    p_imp.add_argument("--json", action="store_true", help="Print JSON output to stdout.")
+    p_imp.set_defaults(func=_cmd_import)
+
+    p_search = sub.add_parser("search", help="Search historical conversations locally or in Omnigent.")
+    p_search.add_argument("--query", required=True, help="Case-insensitive search substring.")
+    p_search.add_argument("--archive", type=Path, default=None, help="Search local ChatGPT export archive.")
+    p_search.add_argument("--server", default=None, help="Search Omnigent server via GET /v1/sessions.")
+    p_search.add_argument("--token-file", type=Path, default=None, help="Optional mode-0600 bearer token file.")
+    p_search.add_argument("--project", default=None, help="Optional Omnigent project name filter.")
+    p_search.add_argument("--include-archived", action=argparse.BooleanOptionalAction, default=True)
+    p_search.add_argument("--json", action="store_true", help="Print JSON output to stdout.")
+    p_search.set_defaults(func=_cmd_search)
+
+    p_cont = sub.add_parser("continue", help="Prepare or create a new native cross-agent continuation session.")
+    p_cont.add_argument("--project", required=True, help="Omnigent project name.")
+    p_cont.add_argument(
+        "--harness",
+        required=True,
+        help=f"Target native harness ({', '.join(sorted(HARNESS_TO_BUILTIN_AGENT_NAME))}).",
+    )
+    p_cont.add_argument("--workspace", required=True, help="Explicit absolute workspace path on the target host.")
+    p_cont.add_argument("--source-session", action="append", required=True, help="Imported Omnigent archived session ID.")
+    p_cont.add_argument("--source-chatgpt-id", action="append", help="Original ChatGPT conversation ID for provenance.")
+    p_cont.add_argument("--objective", required=True, help="Scoped objective for the new native session.")
+    p_cont.add_argument("--git-branch", default=None, help="Expected Git branch checkpoint.")
+    p_cont.add_argument("--git-commit", default=None, help="Expected Git commit SHA checkpoint.")
+    p_cont.add_argument("--host-id", default=None, help="Optional registered Omnigent host_id.")
+    p_cont.add_argument("--host-name", default=None, help="Optional registered Omnigent host name (e.g. ai-dank).")
+    p_cont.add_argument("--memory-path", action="append", help="Reviewed Omnigent memory path(s) to reference.")
+    p_cont.add_argument("--context-file", type=Path, default=None, help="Optional private reviewed project context markdown.")
+    p_cont.add_argument("--title", default=None, help="Optional custom title for the new session.")
+    p_cont.add_argument("--agent-id", default=None, help="Optional explicit Omnigent agent_id override.")
+    p_cont.add_argument("--server", default=None, help="Target Omnigent server URL (required for --apply).")
+    p_cont.add_argument("--token-file", type=Path, default=None, help="Optional mode-0600 bearer token file.")
+    p_cont.add_argument("--apply", action="store_true", help="Create the new session on Omnigent.")
+    p_cont.add_argument("--confirm-continuation", action="store_true", help="Explicit confirmation for live session creation.")
+    p_cont.add_argument("--json", action="store_true", help="Print JSON output to stdout.")
+    p_cont.set_defaults(func=_cmd_continue)
+
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return int(args.func(args))
+    except Exception as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2

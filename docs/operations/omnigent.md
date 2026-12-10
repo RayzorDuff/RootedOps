@@ -166,6 +166,19 @@ curl --fail --silent --show-error http://127.0.0.1:18080/health
 
 If an upstream schema migration already ran, do not point an older server image at the migrated database without explicit backward-compatibility evidence. Stop both containers and restore the matching database and `/data` snapshot onto a separate recovery target before replacing production state.
 
+## ChatGPT historical migration and continuation
+
+Selective migration from official ChatGPT account exports (`Settings -> Data controls -> Export data`) uses the local zero-fork CLI `scripts/omnigent_chatgpt_migrate.py` (`integrations/omnigent_migration/`), which talks strictly to Omnigent `v0.24.0`'s supported REST APIs without modifying the server container or writing directly to PostgreSQL.
+
+- Keep original ChatGPT export ZIPs, selection manifests, state ledgers, and staged context packets in a private mode-`0700` directory outside Git. Never commit real exports or paste private archive contents into GitHub issues or PRs.
+- Default behavior is read-only inventory and dry-run planning (`inventory`, `init-manifest`, `plan`). Live import requires explicit operator approval and both `--apply` and `--confirm-import`.
+- Imported ChatGPT conversations are stored as archived, non-executable historical records (`omnigent.import.source=chatgpt`, no `host_id`, no `runner_id`, no native `external_session_id`) with lossless message-tree JSON artifacts in `/data/artifacts`.
+- Durable memory entries require individual `approved: true` review in the local manifest before writing to `/v1/memory/entry`. Note that upstream Omnigent `v0.24.0` disables `Feature.MEMORY` by default (`OMNIGENT_FEATURES=memory` is required to enable `/v1/memory/*`); while disabled, the importer stages approved entries privately on disk.
+- To continue development on any native host/harness (`antigravity`, `codex`, `claude`, `opencode`), use `scripts/omnigent_chatgpt_migrate.py continue` to create a separate executable session linked to archived historical session IDs, an explicit workspace path, and a Git checkpoint.
+- Migrated projects, archived conversations, artifacts, and PostgreSQL memories are automatically included in existing `db/omnigent-postgres.sql.gz` and `volumes/omnigent_data.tgz` backups without creating new server storage or enabling task replay on restore.
+
+See [Omnigent migration specification](../engineering/specifications/omnigent-migration.md) and [integrations/omnigent_migration/README.md](../../integrations/omnigent_migration/README.md) for full workflow commands, export limitations, and pilot prerequisites.
+
 ## Current acceptance boundary
 
 Prior native acceptance demonstrated authenticated AGY 1.5.25 ACP session exchange and explicit one-time approval of `wc -l fixture.txt` on `ai-dank`. Production server deployment, browser/mobile OIDC verification, native host service reconnect, filesystem/network containment, Dell Ollama inference checks, and end-to-end Omnigent backup/restore acceptance remain explicit operator acceptance steps on the target hosts.

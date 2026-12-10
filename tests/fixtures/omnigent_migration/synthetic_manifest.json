@@ -1,0 +1,83 @@
+{
+  "schema_version": "chatgpt-v1",
+  "exclude_conversation_ids": [],
+  "exclude_gizmo_ids": [],
+  "exclude_title_patterns": ["billing legal draft"],
+  "redaction_rules": [
+    {
+      "name": "example_ops_email",
+      "pattern": "ops-redacted@example\\.invalid",
+      "replacement": "[REDACTED_EMAIL]"
+    }
+  ],
+  "include_bundled_attachments": true,
+  "upload_lossless_tree_artifact": true,
+  "archive_imported_sessions": true,
+  "block_on_probable_secrets": true,
+  "projects": [
+    {
+      "omnigent_project_name": "RootedOps-Synthetic-Pilot",
+      "repository": "RootedOps",
+      "selected": true,
+      "chatgpt_gizmo_ids": ["g-p-synth-rootedops-001"],
+      "conversation_ids": [],
+      "exclude_conversation_ids": [],
+      "project_instructions": "Follow RootedOps AGENTS.md boundaries. Never run production deployments or migrations without explicit operator authorization.",
+      "objectives": [
+        "Preserve historical infrastructure and recovery decisions for reference.",
+        "Enable cross-agent continuation on ai-dank, ai-edanks, or ai-rooted."
+      ],
+      "architecture_decisions": [
+        "Omnigent stays opt-in under Compose profile omnigent with Authentik OIDC via host-gateway.",
+        "Historical ChatGPT records remain non-executable archives separate from native sessions."
+      ],
+      "operational_conventions": [
+        "Keep VERSION unchanged on routine feature PRs.",
+        "Use mode 0600 for private operational files and keep them outside Git."
+      ],
+      "repository_references": [
+        "docs/operations/omnigent.md",
+        "backup/backup-stack.sh"
+      ],
+      "issue_references": [
+        "https://github.com/RayzorDuff/RootedOps/issues/208",
+        "https://github.com/RayzorDuff/RootedOps/issues/210"
+      ],
+      "acceptance_evidence": [
+        "Synthetic migration workflow validated against mocked Omnigent v0.24.0 API."
+      ],
+      "known_limitations": [
+        "Feature.MEMORY defaults to off in Omnigent v0.24.0 unless OMNIGENT_FEATURES=memory is enabled."
+      ],
+      "terminology": {
+        "TestN": "Isolated recovery validation host with internal-only Docker networks."
+      },
+      "local_reference_files": [],
+      "default_workspace": "/home/ai-dank/GitHub/RootedOps",
+      "memory_entries": [
+        {
+          "path": "/projects/RootedOps/omnigent-oidc-routing",
+          "description": "Why Omnigent maps OIDC issuer to host-gateway in Compose",
+          "content": "Authentik JWKS retrieval through Cloudflare returned HTTP 403 (1010); RootedOps maps OMNIGENT_OIDC_ORIGIN_HOST to host-gateway while retaining full TLS and JWT verification.",
+          "approved": true,
+          "provenance_conversation_ids": ["synth-conv-rootedops-002"]
+        },
+        {
+          "path": "/projects/RootedOps/unreviewed-draft-note",
+          "description": "Unapproved draft memory note that must stay skipped",
+          "content": "Unreviewed historical hypothesis; must not be written while approved=false.",
+          "approved": false,
+          "provenance_conversation_ids": ["synth-conv-rootedops-001"]
+        }
+      ]
+    },
+    {
+      "omnigent_project_name": "MushroomProcess-Synthetic",
+      "repository": "MushroomProcess",
+      "selected": false,
+      "chatgpt_gizmo_ids": [],
+      "conversation_ids": ["synth-conv-mushroom-001"],
+      "project_instructions": "MushroomProcess owns cultivation schemas and physical inventory lineage."
+    }
+  ]
+}
