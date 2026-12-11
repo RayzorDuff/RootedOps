@@ -9,7 +9,10 @@
     "site_key",
     "title",
     "short_description",
-    "full_description"
+    "full_description",
+    "seo_title",
+    "seo_description",
+    "price_override"
   ],
   "fields": [
     {
@@ -38,6 +41,21 @@
       "fieldname": "full_description",
       "label": "Full Description",
       "fieldtype": "Text Editor"
+    },
+    {
+      "fieldname": "seo_title",
+      "label": "SEO Title",
+      "fieldtype": "Data"
+    },
+    {
+      "fieldname": "seo_description",
+      "label": "SEO Description",
+      "fieldtype": "Small Text"
+    },
+    {
+      "fieldname": "price_override",
+      "label": "Price Override",
+      "fieldtype": "Currency"
     }
   ],
   "permissions": [],
