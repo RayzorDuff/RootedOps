@@ -42,7 +42,9 @@ class HistoricalReview(unittest.TestCase):
         self.policy = dict(company='Fixture', receivable='AR', income='Sales', tax='Tax',
                            shipping='Shipping', woo_site='fixture', erp_site='fixture', currency='USD',
                            cash='Cash', clover='Clearing', open_dates=['2026-01-01'])
-        self.inputs = [f.source, f.woo, f.erp, dict(policy=self.policy, orders={'fixture': self.row})]
+        f.woo['history_keys'] = []
+        f.erp['history_keys'] = []
+        self.inputs = [f.source, f.woo, f.erp, dict(policy=self.policy, prior_receipts=[], orders={'fixture': self.row})]
 
     def preview(self):
         self.inputs[-1]['archive_sha256'] = digest(self.inputs[0])
@@ -107,3 +109,16 @@ class HistoricalReview(unittest.TestCase):
                     dict(meta_data=[dict(key='_rootedops_ecwid_history_key')])]:
             with self.assertRaisesRegex(OrderReview, 'historical_order_excluded'):
                 woo_source(json.dumps(row), 'fixture', 'event')
+
+    def test_previous_receipts_stop_new_drafts(self):
+        from commerce_history_inventory import reconcile
+        packet = self.preview()
+        packet['source_sha'] = digest(self.inputs[0])
+        woo = [dict(source_id='fixture', woo_id=3, result='created')]
+        rows = reconcile(self.inputs[0], packet, woo, [])
+        self.assertIsNone(rows[0]['sales_order'])
+        self.inputs[-1]['prior_receipts'].append(rows[0]['source_key'])
+        with self.assertRaisesRegex(ValueError, 'Prior history'):
+            self.preview()
+        with self.assertRaises(ValueError):
+            reconcile(self.inputs[0], packet, woo * 2, [])

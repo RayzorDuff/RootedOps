@@ -23,6 +23,9 @@ def prepare(source, woo, erp, review):
     raw = {str(r['id']): r for r in source['orders']}
     seen = set()
     for plan in plans:
+        if (plan['source_key'] in review['prior_receipts']
+                or plan['source_key'] in woo['history_keys'] or plan['erp_key'] in erp['history_keys']):
+            raise ValueError('Prior history requires destination reconciliation')
         order = raw[plan['id']]
         row = review['orders'][plan['id']]
         if (order['currency'] != policy['currency'] or row['accounting_matches'] != []
@@ -45,6 +48,9 @@ def prepare(source, woo, erp, review):
         day = plan['created'][:10]
         documents = []
         plan['drafts'] = documents
+        if plan['source_fulfillment'] not in ('SHIPPED', 'DELIVERED', 'WILL_NOT_DELIVER',
+                'AWAITING_PROCESSING', 'PROCESSING', 'READY_FOR_PICKUP', 'PARTIALLY_SHIPPED'):
+            raise ValueError('Unclassified fulfillment requires review')
         if payment == 'CANCELLED':
             if fulfilled or row['events']:
                 raise ValueError('Reconcile cancellation')
@@ -84,6 +90,8 @@ def prepare(source, woo, erp, review):
                     or not amount or posted < day or tender not in ('cash', 'clover')):
                 raise ValueError('Reconcile payment identity, amount or date')
             seen.add(key)
+            if event == 'refund' and tender != row['events'][0]['tender']:
+                raise ValueError('Changed refund tender requires review')
             day = posted
             plan[event + '_reference'] = ref
             account = required(policy[tender])
