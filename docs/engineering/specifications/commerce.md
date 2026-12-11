@@ -41,3 +41,5 @@ review/submission is separate from outbox acknowledgement. EPS/card settlement
 reconciliation remains a separately documented follow-up increment.
 
 MushroomProcess owns assignment, boxes, actual postage/refunds, label artifacts, printing and physical handover. RootedOps retains the quantity/tracking bridge and stock-neutral ERP fulfillment receipts. No new checkout rates, stock changes, revenue calculation, purchases or pickups are authorized. See the [operating procedure](../../operations/commerce.md#shipping-cost-reconciliation).
+
+- **Google Shopping & Meta commerce feed migration (`#155`)**: `integrations/commerce/channel_feeds.py` and `scripts/commerce_channel_feeds.py` generate validated Google Merchant Center RSS 2.0 XML (`g:` namespace) and Meta Commerce Manager CSV feeds grounded in ERPNext commercial authority, MushroomProcess-derived availability (with stale-stock drift exclusion), WordPress public media (`https://dankmushrooms.net`), and reviewed external offer/retailer ID crosswalks with legacy Ecwid diff verification. See [Google Shopping & Meta Commerce Migration Plan](../../operations/google-meta-commerce-migration.md).
