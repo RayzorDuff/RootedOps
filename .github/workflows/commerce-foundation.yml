@@ -24,6 +24,7 @@ jobs:
       - run: php -l scripts/commerce_history_woo.php
       - run: php -l scripts/commerce_history_woo_ci.php
       - run: php tests/php/woo-customer-admin-sync.php
+      - run: php tests/php/dank-shipping-default.php
       - run: make commerce-test
   native-restore:
     runs-on: ubuntu-latest

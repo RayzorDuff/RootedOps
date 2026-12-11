@@ -3,6 +3,7 @@
 This changelog summarizes meaningful RootedOps milestones. Complete historical entries, including incremental development phases and their original wording, are preserved in the [indexed changelog source record](docs/engineering/archive/source/doc/CHANGELOG.md). [Release records](releases/README.md) retain exact versions and provenance.
 
 ## [Unreleased]
+- Add an opt-in MushroomProcess USPS worker timer with volatile authorization and a restricted private dotenv projection.
 
 - Repair Plaid production synchronization (`rootedops_payroll 0.4.11`, #218 / #7): replace verification-only profile sync with a shared, protected, profile-aware importer for manual and scheduled sync across all connection profiles; stop ERPNext's unprotected native `automatic_synchronization` job on migration and guard background jobs via `before_job` without modifying upstream ERPNext files; validate Item health, membership, and canonical non-duplicate active Bank Accounts at execution time; reuse `plaid_history_matching.py` and `RootedOps Integration Event` for multiplicity-aware overlap protection, durable relink aliases, and review exceptions; handle pending/modified/removed transactions explicitly while preserving reconciled Bank Transactions; serialize concurrent imports with MariaDB locks and advance encrypted Item cursors only after atomic commit.
 - Accept reviewed WooCommerce discount allocations and link separately verified zero-balance accounting evidence for ordinary fulfillment.
