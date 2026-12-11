@@ -153,3 +153,15 @@ order, payment, stock publication and shipment reconciliation paths are unchange
 ### Postage accounting configuration and production gate
 
 RootedOps `.env.example` defines the disabled-by-default `COMMERCE_POSTAGE_*` and `MP_SHIPPING_ACCOUNTING_PASSWORD` contract (`COMMERCE_POSTAGE_ENABLED=false`, `COMMERCE_POSTAGE_AUTO_SUBMIT=false`). MushroomProcess migration `072` provides immutable `carrier_environment` provenance on `mp_shipping_boxes` and `mp_shipping_cost_events`, exposes `public.mp_shipping_actual_cost_events` filtered strictly to `('production', 'manual_actual')`, and enforces at the database trigger layer that non-production (`tem` / `unknown`) cost events can never be acknowledged for accounting. Both the RootedOps reconciler (`integrations/commerce/postage_reconciliation.py`) and the ERPNext endpoint (`rootedops_commerce.postage.record`) verify immutable `carrier_environment IN ('production', 'manual_actual')` and reject `tem`, `unknown`, or missing provenance before creating any draft Journal Entry. Production reconciliation creates **draft Journal Entries only** (`docstatus=0`, `COMMERCE_POSTAGE_AUTO_SUBMIT=false`); approval and submission remain manual ERP accounting steps. Draft acknowledgements require the exact amount and draft receipt status; they are not evidence of posting or settlement. TEM/synthetic journals belong exclusively in disposable staging ERP. Never book a card authorization hold as postage; EPS/card settlement reconciliation remains a separately documented follow-up increment.
+
+## Commercial content reconciliation
+
+Capture private ERPNext catalog records and WooCommerce edit-context products and variations before enabling any storefront content projection. Use a scoped ERP price list and the stable channel site key. Include disabled and unmapped Items, all WooCommerce statuses, and every page of products and child variations. The ERP input is an array of `rootedops_commerce.api.catalog` responses, with `item` and `mappings` and an absent or null `content` for Items without a content record. Flatten WooCommerce variations into the same array as products and add the parent product ID as `parent_id` on each variation.
+
+```bash
+python3 integrations/commerce/catalog_editorial_audit.py \
+  --erp "$ERP_CATALOG_SNAPSHOT" --woo "$WOO_CATALOG_SNAPSHOT" \
+  --site-key danks.store --output "$PRIVATE_EDITORIAL_REPORT"
+```
+
+The comparison reports unmapped records on both sides, missing destinations, missing ERP titles, mapping SKU mismatches and exact editorial differences including registered overrides. Variation descriptions are compared separately. Review formatting-only differences and reconcile input counts against source totals before interpreting matches. Empty ERP fields beside populated Woo fields require review before any backfill or publication. Keep the output private. Reconcile price, barcode, tax, media, inventory pools and sync eligibility separately before authorizing a live publisher.
