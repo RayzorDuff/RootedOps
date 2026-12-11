@@ -263,7 +263,127 @@ class TestCatalog(IntegrationTestCase):
             self.assertEqual((invoice.docstatus, invoice.update_stock, payment.docstatus), (1, 0, 1))
             self.assertEqual(payment.paid_to, clearing.name)
 
+            from rootedops_commerce.clover_settlement import draft_settlement
+            bank = frappe.get_doc(dict(doctype='Account', account_name='Funding Fixture Bank',
+                parent_account=parent, company=company, account_type='Bank', account_currency='USD')).insert()
+            expense_parent = frappe.db.get_value('Account', {'company': company, 'root_type': 'Expense',
+                                                             'is_group': 1})
+            fees = frappe.get_doc(dict(doctype='Account', account_name='Funding Fixture Fees',
+                parent_account=expense_parent, company=company, account_currency='USD')).insert()
+            cfg = dict(enabled=True, merchant='SYNTHETIC', environment='sandbox', currency='USD',
+                       company=company, bank=bank.name, fees=fees.name,
+                       clearing_by_channel={'woo': clearing.name})
+            funding = dict(merchant='SYNTHETIC', environment='sandbox', reference='FUND-NATIVE',
+                           currency='USD', source='funding_report', source_sha256='1' * 64,
+                           bank=dict(reference='BANK-NATIVE', date=draft['transaction_date'],
+                                     amount='9.50', kind='deposit'),
+                           gross='10.00', net='9.50', kind='deposit',
+                           records=[dict(kind='capture', reference='CHARGE-NATIVE', channel='woo',
+                                         amount='10.00', erp_reference='Payment Entry:' + payment.name),
+                                    dict(kind='processing_fee', reference='FEE-NATIVE', amount='0.50')])
+            from rootedops_commerce.settlement_contract import approval, settlement_plan
+            cfg['review_sha256'] = approval(funding, settlement_plan(funding, cfg))
+            with patch.dict(frappe.conf, {'commerce_clover_settlement_pilot': cfg}):
+                before = frappe.db.count('Journal Entry')
+                frappe.db.savepoint('funding_failure')
+                with patch('rootedops_commerce.clover_settlement.finish', side_effect=TimeoutError):
+                    with self.assertRaises(TimeoutError):
+                        draft_settlement(funding)
+                frappe.db.rollback(save_point='funding_failure')
+                self.assertEqual(before, frappe.db.count('Journal Entry'))
+                settled = draft_settlement(funding)
+                self.assertEqual(before + 1, frappe.db.count('Journal Entry'))
+                self.assertEqual(settled, draft_settlement(funding))
+                journal = frappe.get_doc('Journal Entry', settled['journal_entry'])
+                self.assertEqual(journal.docstatus, 0)
+                self.assertEqual(len(journal.accounts), 3)
+                self.assertEqual({r.account: float(r.debit) - float(r.credit) for r in journal.accounts},
+                                 {bank.name: 9.5, fees.name: 0.5, clearing.name: -10.0})
+                alternative = dict(funding, reference='DIFFERENT-FUNDING')
+                with self.assertRaisesRegex(ValueError, 'review changed'):
+                    draft_settlement(alternative)
+                cfg['review_sha256'] = approval(alternative, settlement_plan(alternative, cfg))
+                with self.assertRaisesRegex(ValueError, 'requires reconciliation'):
+                    draft_settlement(alternative)
+                # Distinct batch, bank and detail IDs cannot consume the same posted voucher.
+                alternative.update(bank=dict(funding['bank'], reference='SECOND-BANK'),
+                                   records=[dict(r, reference='SECOND-' + r['reference'])
+                                            for r in funding['records']])
+                cfg['review_sha256'] = approval(alternative, settlement_plan(alternative, cfg))
+                with self.assertRaisesRegex(ValueError, 'requires reconciliation'):
+                    draft_settlement(alternative)
+                cfg['review_sha256'] = approval(funding, settlement_plan(funding, cfg))
+                from rootedops_commerce.clover_settlement import _revision, draft_deposit_reversal
+                frappe.db.savepoint('posted_deposit_fixture')
+                # Synthetic posted original exists only inside this disposable test transaction.
+                journal.submit()
+                journal.reload()
+                revision = _revision(journal)
+                returned = dict(posted_revision=revision, existing_matches=[],
+                    bank=dict(reference='RETURN-FIXTURE', kind='returned_deposit',
+                              date=draft['transaction_date'], amount='9.50'))
+                cfg['reversal_sha256'] = approval(returned, dict(batch=funding, plan=settlement_plan(funding, cfg)))
+                reversal = draft_deposit_reversal(funding, returned)
+                self.assertEqual(reversal, draft_deposit_reversal(funding, returned))
+                correction = frappe.get_doc('Journal Entry', reversal['journal_entry'])
+                self.assertEqual(correction.docstatus, 0)
+                self.assertEqual({r.account: float(r.debit) - float(r.credit) for r in correction.accounts},
+                                 {bank.name: -9.5, fees.name: -0.5, clearing.name: 10.0})
+                self.assertEqual(_revision(frappe.get_doc('Journal Entry', journal.name)), revision)
+                frappe.db.rollback(save_point='posted_deposit_fixture')
+                journal.reload()
+                journal.db_set('user_remark', 'changed')
+                with self.assertRaisesRegex(ValueError, 'needs reconciliation'):
+                    draft_settlement(funding)
+
+
             from rootedops_commerce.fulfillment import acknowledge_shipment
+            from rootedops_commerce.history_drafts import rehearse
+            import hashlib
+            historical = dict(doctype='Sales Invoice', docstatus=0, company=company,
+                customer=invoice.customer, posting_date=draft['transaction_date'], update_stock=0,
+                ignore_pricing_rule=1, items=[dict(item_code=invoice.items[0].item_code, qty=2, rate=5)])
+            advance = dict(doctype='Payment Entry', docstatus=0, company=company,
+                party_type='Customer', party=invoice.customer, payment_type='Receive',
+                paid_from=payment.paid_from, paid_to=clearing.name, paid_amount=10, received_amount=10,
+                posting_date=draft['transaction_date'], reference_date=draft['transaction_date'],
+                reference_no='synthetic-history-receipt')
+            packet = dict(orders=[dict(erp_key='synthetic-history', total='10.00', drafts=[historical, advance])])
+            approval = hashlib.sha256(canonical(packet)).hexdigest()
+            with patch.dict(frappe.flags, {'mute_emails': True}):
+                result = rehearse(packet, approval)
+                self.assertEqual(result, rehearse(packet, approval))
+                self.assertEqual(len(result[0]['documents']), 2)
+                receipt = frappe.get_doc('Payment Entry', result[0]['documents'][1][1])
+                self.assertEqual((receipt.docstatus, receipt.paid_to, receipt.paid_amount), (0, clearing.name, 10))
+                from rootedops_commerce.history_drafts import fingerprint, rehearse_credit
+                import json
+                existing = frappe.get_doc(dict(json.loads(canonical(draft)), doctype='Sales Order')).insert()
+                existing.reload()
+                frappe.get_doc(dict(doctype='Commerce Migration Identity', source_key='prior-pair',
+                                    payload_hash='a' * 64, source_payload='{}', target_doctype='Sales Order',
+                                    target_name=existing.name)).insert()
+                pair = dict(orders=[dict(erp_key='prior-pair', total='10.00', currency='USD',
+                    erp_customer=invoice.customer, drafts=[], prior=dict(sales_order=existing.name,
+                    payload_hash='a' * 64, draft_hash=fingerprint(existing), woo_id=42))])
+                token = hashlib.sha256(canonical(pair)).hexdigest()
+                count = frappe.db.count('Sales Order')
+                self.assertEqual(rehearse(pair, token), rehearse(pair, token))
+                self.assertEqual(frappe.db.count('Sales Order'), count)
+                invoice.reload()
+                for quantity in (1, 2):
+                    frappe.db.savepoint('return_fixture')
+                    review = dict(invoice=invoice.name, invoice_hash=fingerprint(invoice), company=company,
+                        customer=invoice.customer, currency='USD', source_key='fixture', refund_id='return-test',
+                        existing_matches=[], period_open=True, posting_date=str(invoice.posting_date),
+                        amount=str(quantity * 5), charges='0', quantities={invoice.items[0].name: quantity})
+                    token = hashlib.sha256(canonical(review)).hexdigest()
+                    credit = rehearse_credit(review, token)
+                    self.assertEqual(credit, rehearse_credit(review, token))
+                    note = frappe.get_doc('Sales Invoice', credit['credit'])
+                    self.assertEqual((note.return_against, note.grand_total, note.docstatus),
+                                     (invoice.name, -quantity * 5, 0))
+                    frappe.db.rollback(save_point='return_fixture')
             shipment_key = 'synthetic-shipment-proof-fixture-only'
             with patch.dict(frappe.conf, {'commerce_mp_fulfillment_pilot':
                                          dict(enabled=True, movement_hmac=shipment_key)}):

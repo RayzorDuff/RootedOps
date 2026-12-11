@@ -25,8 +25,11 @@ import subprocess
 work=Path(os.environ['COMMERCE_STOCK_SETUP'])
 root=Path(os.environ['COMMERCE_SITE_REPO'])
 config=json.loads((Path.home()/'commerce-migration/woo-order-pilot/orders.json').read_text())
-if len(config.get('published_inventory',[])) != 24 or config.get('woo_origin') != 'https://dankmushrooms.net':
-    raise SystemExit('STOP: expected reviewed 24-product configuration.')
+mode = config.get('catalog_mode', 'legacy_24')
+if config.get('woo_origin') != 'https://dankmushrooms.net' or (
+    mode != 'dynamic_reviewed' and len(config.get('published_inventory', [])) != 24
+):
+    raise SystemExit('STOP: expected reviewed 24-product or dynamic_reviewed configuration.')
 cutoff=str(int(datetime.strptime(config['not_before_gmt'],'%Y-%m-%dT%H:%M:%S').replace(tzinfo=timezone.utc).timestamp()))
 info=json.loads(subprocess.check_output(['sudo','docker','inspect','dank-store-test-dank-wordpress-1'],text=True))[0]
 env=dict(row.split('=',1) for row in info['Config']['Env'])
