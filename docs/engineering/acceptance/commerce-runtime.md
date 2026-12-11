@@ -66,3 +66,15 @@ No current complete bundle or successful restore verified. Follow [recovery step
 Only after separate approval and ID review, deactivate each confirmed Ecwid-only n8n workflow with
 `curl --fail --config "$PRIVATE_N8N_CONFIG" -X POST "$N8N_API/workflows/$ID/deactivate"`
 (API root includes /api/v1). GET the same workflow and verify active=false, observe two scheduling cycles and confirm replacement readbacks. Never disable a shared workflow. Preserve exports for rollback by approved reactivation. No blanket subscription, hostname or credential removal.
+
+## Protected snapshot cross-check
+
+The December 11 pre-shipping backup recorded the same RootedOps and MP checkout revisions as above. PostgreSQL dump SHA-256 matched its sidecar. ERP database gzip passed integrity checking and file archives were present. Read selected table data offline, with no database execution. This partial backup does not establish complete scheduled bundle capture or recovery.
+
+* Installed Application metadata recorded ERPNext 16.13.0, Frappe 16.14.0 and rootedops_commerce 0.3.9. Main declares 0.3.10. Check the running worker source and migrations after release before relying on newer accounting behavior.
+* All November cutover order receipts joined uniquely to ERP migration identities and draft Sales Orders. Source fingerprints, totals and customer references agreed. No invoice item linked those drafts. The archived adapter creates drafts only. Preserve those IDs, compare Woo readback and reconcile financial evidence before any further work. Do not rerun the original cutover.
+* A Woo order joined MP shipment, processor match and ERP links on the durable site and order key. The linked ERP invoice was paid with stock posting off. Submitted Payment Entry reference and amount matched processor identity and invoice, with a clearing debit. MP reported fulfilled while MP order status remained processing and ERP Sales Order remained To Deliver. Verify downstream acknowledgments, delivery policy and current Woo status before deciding whether repair is warranted. No open reservation rows were present in the snapshot table.
+* Clover references occur in posted journals and reconciled and unreconciled bank data. Text matches do not prove payout identity. No corresponding clearance credit was established for the linked payment. Reconcile the existing ledger and bank allocations before drafting anything. Customer link records resolved to Customer and Contact. No inference about an unobserved channel or later transactions follows.
+* Over the 24 hours ending 22:00 UTC, 5,331 visible customer responses indicated idle. The longest observed gap was about 27.5 minutes. Check maintenance history and log coverage before treating this as downtime. Add alerts for missing acknowledgments independently of process success.
+
+The single-hour observations and this snapshot do not cover native active workflows, current plugin versions, end-to-end capacity, present balances or outstanding order population. Readback remains mandatory.
