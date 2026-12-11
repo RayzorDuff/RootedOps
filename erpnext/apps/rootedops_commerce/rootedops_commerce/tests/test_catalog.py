@@ -263,6 +263,61 @@ class TestCatalog(IntegrationTestCase):
             self.assertEqual((invoice.docstatus, invoice.update_stock, payment.docstatus), (1, 0, 1))
             self.assertEqual(payment.paid_to, clearing.name)
 
+            from rootedops_commerce.clover_settlement import draft_settlement
+            bank = frappe.get_doc(dict(doctype='Account', account_name='Funding Fixture Bank',
+                parent_account=parent, company=company, account_type='Bank', account_currency='USD')).insert()
+            expense_parent = frappe.db.get_value('Account', {'company': company, 'root_type': 'Expense',
+                                                             'is_group': 1})
+            fees = frappe.get_doc(dict(doctype='Account', account_name='Funding Fixture Fees',
+                parent_account=expense_parent, company=company, account_currency='USD')).insert()
+            cfg = dict(enabled=True, merchant='SYNTHETIC', environment='sandbox', currency='USD',
+                       company=company, bank=bank.name, fees=fees.name,
+                       clearing_by_channel={'woo': clearing.name})
+            funding = dict(merchant='SYNTHETIC', environment='sandbox', reference='FUND-NATIVE',
+                           currency='USD', source='funding_report', source_sha256='1' * 64,
+                           bank=dict(reference='BANK-NATIVE', date=draft['transaction_date'],
+                                     amount='9.50', kind='deposit'),
+                           gross='10.00', net='9.50', kind='deposit',
+                           records=[dict(kind='capture', reference='CHARGE-NATIVE', channel='woo',
+                                         amount='10.00', erp_reference='Payment Entry:' + payment.name),
+                                    dict(kind='processing_fee', reference='FEE-NATIVE', amount='0.50')])
+            from rootedops_commerce.settlement_contract import approval, settlement_plan
+            cfg['review_sha256'] = approval(funding, settlement_plan(funding, cfg))
+            with patch.dict(frappe.conf, {'commerce_clover_settlement_pilot': cfg}):
+                before = frappe.db.count('Journal Entry')
+                frappe.db.savepoint('funding_failure')
+                with patch('rootedops_commerce.clover_settlement.finish', side_effect=TimeoutError):
+                    with self.assertRaises(TimeoutError):
+                        draft_settlement(funding)
+                frappe.db.rollback(save_point='funding_failure')
+                self.assertEqual(before, frappe.db.count('Journal Entry'))
+                settled = draft_settlement(funding)
+                self.assertEqual(before + 1, frappe.db.count('Journal Entry'))
+                self.assertEqual(settled, draft_settlement(funding))
+                journal = frappe.get_doc('Journal Entry', settled['journal_entry'])
+                self.assertEqual(journal.docstatus, 0)
+                self.assertEqual(len(journal.accounts), 3)
+                self.assertEqual({r.account: float(r.debit) - float(r.credit) for r in journal.accounts},
+                                 {bank.name: 9.5, fees.name: 0.5, clearing.name: -10.0})
+                alternative = dict(funding, reference='DIFFERENT-FUNDING')
+                with self.assertRaisesRegex(ValueError, 'review changed'):
+                    draft_settlement(alternative)
+                cfg['review_sha256'] = approval(alternative, settlement_plan(alternative, cfg))
+                with self.assertRaisesRegex(ValueError, 'requires reconciliation'):
+                    draft_settlement(alternative)
+                # Distinct batch, bank and detail IDs cannot consume the same posted voucher.
+                alternative.update(bank=dict(funding['bank'], reference='SECOND-BANK'),
+                                   records=[dict(r, reference='SECOND-' + r['reference'])
+                                            for r in funding['records']])
+                cfg['review_sha256'] = approval(alternative, settlement_plan(alternative, cfg))
+                with self.assertRaisesRegex(ValueError, 'requires reconciliation'):
+                    draft_settlement(alternative)
+                cfg['review_sha256'] = approval(funding, settlement_plan(funding, cfg))
+                journal.db_set('user_remark', 'changed')
+                with self.assertRaisesRegex(ValueError, 'needs reconciliation'):
+                    draft_settlement(funding)
+
+
             from rootedops_commerce.fulfillment import acknowledge_shipment
             shipment_key = 'synthetic-shipment-proof-fixture-only'
             with patch.dict(frappe.conf, {'commerce_mp_fulfillment_pilot':
