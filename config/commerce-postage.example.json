@@ -1,0 +1,8 @@
+{
+  "enabled": false,
+  "company": "REVIEW_REQUIRED",
+  "expense_account": "REVIEWED_SHIPPING_EXPENSE_ACCOUNT",
+  "funding_account": "REVIEWED_POSTAGE_FUNDING_OR_CLEARING_ACCOUNT",
+  "cost_center": "REVIEW_REQUIRED",
+  "evidence_key": "INJECT_FROM_PRIVATE_SECRET_STORE_AT_LEAST_32_RANDOM_CHARACTERS"
+}

@@ -159,3 +159,17 @@ Confirm successful capture, remote verification and service recovery on your ins
 ## Optional Omnigent service
 
 When Omnigent is installed, the recovery inventory includes its PostgreSQL database and `/data` artifact volume as the `omnigent` optional group. Nightly capture archives its database and artifacts in both global and grouped (`chat`) modes and retains required OIDC/database secrets in the protected backup metadata. Keep those backups access restricted. Fresh TestN configuration generates new secrets, blanks the OIDC client identity, assigns the test hostname, and leaves `COMPOSE_PROFILES` empty; full TestN restore keeps the freshly generated `OMNIGENT_OIDC_COOKIE_SECRET` and blank OIDC client credentials rather than copying production session identity. Do not enable the Omnigent profile or attach production native hosts as part of data restore. See [Omnigent operations](omnigent.md) for service-specific upgrade, acceptance and rollback steps.
+
+## Shipping and postage recovery
+
+`backup/backup-stack.sh` already dumps the complete MP bridge database; the new
+shipping tables and bytea PDF artifacts require no separate external storage
+service. Existing ERP backups include Journal Entries and Commerce External
+Receipts. Protect the dump and private site configs as sensitive data. On a fresh
+isolated restore, compare box/unit/audit/cost/print-job counts and saved label
+SHA-256 values; preserve purchase UUIDs, ERP external receipt keys and print tokens.
+Keep USPS, n8n shipping print, all physical printers and dispatch/accounting workers
+disabled during restore. Reconcile purchasing/uncertain/Printing/refund_pending
+states before enabling anything. A restored database must never replay purchases
+or automatically print queued labels. Restored installations require fresh boot-local
+carrier authorization before enabling any worker timer.

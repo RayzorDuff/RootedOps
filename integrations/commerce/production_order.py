@@ -13,6 +13,7 @@ from inbox import Inbox, PostgresInventory, ReviewedERP, application, deliver_on
 from payment_reconciliation import reconcile_capture
 from orders import normalize_order
 from shipment_reconciliation import reconcile_shipment
+from zero_balance_reconciliation import reconcile_zero_balance
 from mp_publication import publish
 
 SITE, ERP = 'danks.store', 'https://erp.danks.store'
@@ -69,7 +70,10 @@ def review_order(inbox, key, config, cutoff):
     return dict(order_id=key[2], event_id=event['event_id'], status=event['status'], currency=event['currency'],
                 total=event['total'], shipping=commercial['shipping'], tax=commercial['tax'],
                 destination_hash=commercial['destination'], lines=lines,
-                has_clover_reference=bool(event['processor_payment_id']), refunds=event['refunds'])
+                has_clover_reference=bool(event['processor_payment_id']), refunds=event['refunds'],
+                payment_processor=event['payment_processor'],
+                commercial_sha256=event.get('commercial_sha256'),
+                zero_balance_discount=commercial.get('zero_balance_discount'))
 
 
 def order_ledger(mp, key):
@@ -141,6 +145,8 @@ def cycle(inbox, mp, config):
                 event, _ = inbox.completed_woo_payment_source(key)
                 if event.get('payment_processor') == 'cash':
                     outcome['capture'] = 'separate_cash_receipt_required'
+                elif event.get('payment_processor') == 'no_payment_required':
+                    outcome['capture'] = 'separate_zero_balance_review_required'
                 elif event.get('refunds'):
                     outcome['capture'] = 'refund_review'
                 elif event['status'] in ('processing', 'completed') and not order_ledger(mp, key).get('reservation_confirmed'):
@@ -162,7 +168,7 @@ def cycle(inbox, mp, config):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('init', 'serve', 'status', 'queue', 'review', 'ledger', 'work-once', 'capture', 'shipment', 'replay', 'publish', 'cycle'))
+    parser.add_argument('command', choices=('init', 'serve', 'status', 'queue', 'review', 'ledger', 'work-once', 'capture', 'shipment', 'zero-balance', 'replay', 'publish', 'cycle'))
     parser.add_argument('--config', required=True, type=Path)
     parser.add_argument('--port', type=int, default=8102)
     parser.add_argument('--order-id')
@@ -244,6 +250,8 @@ def main():
         row = pilot_config(config)
         print(json.dumps({'worked': deliver_one(inbox, mp, erp, site=SITE, order_id=order_id,
                                                pilot_configs={SITE: row})}))
+    elif command == 'zero-balance':
+        print(json.dumps(reconcile_zero_balance(inbox, mp, erp, key, production=True)))
     elif command == 'capture':
         charge = args.charge_id if config.get('mode') == 'review' else config.get('clover_charge_id')
         if not args.posting_date or not charge:

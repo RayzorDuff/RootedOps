@@ -13,6 +13,8 @@ def reconcile_capture(inbox, inventory, erp, clover, key, posting_date, secret, 
     if provider != 'woocommerce' or not isinstance(secret, str) or len(secret) < 32:
         raise ValueError('Staging Woo identity and private evidence key required')
     event, number = inbox.completed_woo_payment_source(key)
+    if event.get('payment_processor') == 'no_payment_required':
+        raise ValueError('Zero-balance orders require separate ERP evidence')
     if event.get('refunds'):
         clover.evidence(event, reviewed_order={'id': order_id, 'number': number})
         return {'status': 'refund_review'}
