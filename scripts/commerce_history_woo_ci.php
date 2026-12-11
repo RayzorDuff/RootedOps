@@ -49,6 +49,11 @@ history_ci_require($open->get_status() === 'on-hold' && !$open->is_paid(), 'Unpa
 history_ci_require($open->get_customer_id() === 0 && $open->get_billing_email() === 'synthetic@example.invalid', 'Named guest identity changed');
 history_ci_require(wc_format_decimal($open->get_discount_total(), 2) === '0.90', 'Discount changed');
 history_ci_require((int)wc_get_product($product->get_id())->get_stock_quantity() === 7, 'Import changed stock');
+// Send only the synthetic readback to the disposable ERP rehearsal.
+echo 'HISTORY_PAIR=' . base64_encode(wp_json_encode(array(
+    'woo_id' => $open->get_id(), 'source_key' => $open->get_meta('_rootedops_ecwid_history_key', true),
+    'total' => wc_format_decimal($open->get_total(), 2), 'currency' => $open->get_currency(),
+    'date' => gmdate('Y-m-d', $open->get_date_created()->getTimestamp())))) . PHP_EOL;
 // Remove the request-wide suppression to check the permanent history guards.
 foreach (array('woocommerce_can_reduce_order_stock', 'woocommerce_can_restore_order_stock',
                'woocommerce_can_restock_refunded_items') as $hook) {

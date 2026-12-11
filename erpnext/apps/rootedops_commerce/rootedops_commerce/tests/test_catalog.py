@@ -357,7 +357,8 @@ class TestCatalog(IntegrationTestCase):
                 receipt = frappe.get_doc('Payment Entry', result[0]['documents'][1][1])
                 self.assertEqual((receipt.docstatus, receipt.paid_to, receipt.paid_amount), (0, clearing.name, 10))
                 from rootedops_commerce.history_drafts import fingerprint, rehearse_credit
-                existing = frappe.get_doc(dict(draft, doctype='Sales Order')).insert()
+                import json
+                existing = frappe.get_doc(dict(json.loads(canonical(draft)), doctype='Sales Order')).insert()
                 existing.reload()
                 frappe.get_doc(dict(doctype='Commerce Migration Identity', source_key='prior-pair',
                                     payload_hash='a' * 64, source_payload='{}', target_doctype='Sales Order',
