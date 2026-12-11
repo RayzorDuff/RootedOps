@@ -41,3 +41,26 @@ review/submission is separate from outbox acknowledgement. EPS/card settlement
 reconciliation remains a separately documented follow-up increment.
 
 MushroomProcess owns assignment, boxes, actual postage/refunds, label artifacts, printing and physical handover. RootedOps retains the quantity/tracking bridge and stock-neutral ERP fulfillment receipts. No new checkout rates, stock changes, revenue calculation, purchases or pickups are authorized. See the [operating procedure](../../operations/commerce.md#shipping-cost-reconciliation).
+
+## Dynamic reviewed catalog mapping contract
+
+`integrations/commerce/catalog_mapping.py` and `rootedops_commerce.catalog_mapping`
+implement a versioned, explicitly reviewed catalog activation contract replacing
+the fixed 24-product (`ecommerce_id` 62–85) cohort while keeping `legacy_24`
+available for controlled cutover and rollback:
+
+- `load_reviewed_cohort` reads active, paused, disable-pending, and order-admission
+  mappings from MushroomProcess `public.mp_catalog_worker('active_cohort')`,
+  enforcing unique `ecommerce_id`, `woo_id`, SKU, and `source_key` identities.
+- `scripts/commerce_stock_publish_local.py` and `integrations/commerce/production_order.py`
+  consume the same cohort revision, preserving `rootedops-fulfillment.php`
+  stock-decrement, cutoff, and `_rootedops_source_key` protections.
+- New product creation (`execute_new_product_request` + `rootedops_commerce.catalog_mapping.create_or_link_product`)
+  establishes canonical ERPNext `Item`, `Commercial Product Content` (`Draft`),
+  and positive reviewed `Item Price` before creating non-sellable WooCommerce
+  drafts (`status=draft`, `stock_quantity=0`, `backorders=no`) with durable
+  `idempotency_key` reconciliation on uncertain timeouts.
+- Editorial drift detection (`detect_editorial_drift`) is strictly read-only,
+  never writes live WooCommerce descriptions/SEO, never reverse-syncs into ERPNext,
+  and protects WooCommerce storefront media. See
+  [Inventory & Commerce Mapping](../../operations/commerce.md#inventory--commerce-mapping-catalog_modedynamic_reviewed).

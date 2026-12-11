@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 from wsgiref.simple_server import make_server
 
+from catalog_mapping import load_reviewed_cohort, merge_order_admission_config
 from clover_sandbox import CloverSandboxEvidence
 from customer_signals import request_erp_customer
 from inbox import Inbox, PostgresInventory, ReviewedERP, application, deliver_one
@@ -51,19 +52,24 @@ def order_scope(config, command, selected=None):
     return selected, cutoff
 
 
-def pilot_config(config):
-    items = config['approved_item_codes']
+def pilot_config(config, *, mp=None):
+    if config.get('catalog_mode') == 'dynamic_reviewed' and mp is not None:
+        cohort = load_reviewed_cohort(mp, config, site=config.get('site_key', SITE))
+        mappings, items = merge_order_admission_config(config, cohort)
+    else:
+        mappings = config['mappings']
+        items = config['approved_item_codes']
     if not isinstance(items, list) or not items:
         raise ValueError('Explicit approved production Items required')
-    return dict(mappings=config['mappings'], gateways={'clover_payments': 'clover', '': 'manual_unpaid', 'cod': 'cash'},
+    return dict(mappings=mappings, gateways={'clover_payments': 'clover', '': 'manual_unpaid', 'cod': 'cash'},
                 pilot_items=frozenset(items), reviewed_mapping=True, clover_capture_pilot=True, production=True, cash_receipt_pilot=config.get('cash_orders_enabled') is True)
 
 
-def review_order(inbox, key, config, cutoff):
+def review_order(inbox, key, config, cutoff, *, mp=None):
     raw, identity = inbox.latest_order_source(key)
     if not admit_order(raw, key[2], cutoff):
         raise ValueError('Receipt predates the approved cutoff')
-    event = normalize_order(raw, identity, **pilot_config(config))
+    event = normalize_order(raw, identity, **pilot_config(config, mp=mp))
     commercial = event['commercial']
     lines = [dict(line_id=row['line_id'], item_code=row['erp_item_code'], quantity=row['quantity'],
                   line_total=commercial['line_totals'][row['line_id']]) for row in event['lines']]
@@ -137,7 +143,7 @@ def cycle(inbox, mp, config):
         erp = ReviewedERP(ERP, os.environ['ERP_AUTHORIZATION'], {}, request_erp_customer,
                           mapping_policy=policy, production=True)
         worked = deliver_one(inbox, mp, erp, site=SITE, order_id=order_id,
-                             pilot_configs={SITE: pilot_config(config)})
+                             pilot_configs={SITE: pilot_config(config, mp=mp)})
         outcome = dict(order_id=order_id, worked=worked)
         if clover is not None:
             try:
@@ -247,7 +253,7 @@ def main():
     erp = ReviewedERP(ERP, os.environ['ERP_AUTHORIZATION'], {}, request_erp_customer,
                       mapping_policy=policy, production=True)
     if command == 'work-once':
-        row = pilot_config(config)
+        row = pilot_config(config, mp=mp)
         print(json.dumps({'worked': deliver_one(inbox, mp, erp, site=SITE, order_id=order_id,
                                                pilot_configs={SITE: row})}))
     elif command == 'zero-balance':
