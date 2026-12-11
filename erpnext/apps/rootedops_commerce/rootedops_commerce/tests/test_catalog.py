@@ -284,7 +284,15 @@ class TestCatalog(IntegrationTestCase):
             from rootedops_commerce.settlement_contract import approval, settlement_plan
             cfg['review_sha256'] = approval(funding, settlement_plan(funding, cfg))
             with patch.dict(frappe.conf, {'commerce_clover_settlement_pilot': cfg}):
+                before = frappe.db.count('Journal Entry')
+                frappe.db.savepoint('funding_failure')
+                with patch('rootedops_commerce.clover_settlement.finish', side_effect=TimeoutError):
+                    with self.assertRaises(TimeoutError):
+                        draft_settlement(funding)
+                frappe.db.rollback(save_point='funding_failure')
+                self.assertEqual(before, frappe.db.count('Journal Entry'))
                 settled = draft_settlement(funding)
+                self.assertEqual(before + 1, frappe.db.count('Journal Entry'))
                 self.assertEqual(settled, draft_settlement(funding))
                 journal = frappe.get_doc('Journal Entry', settled['journal_entry'])
                 self.assertEqual(journal.docstatus, 0)
@@ -294,6 +302,13 @@ class TestCatalog(IntegrationTestCase):
                 alternative = dict(funding, reference='DIFFERENT-FUNDING')
                 with self.assertRaisesRegex(ValueError, 'review changed'):
                     draft_settlement(alternative)
+                cfg['review_sha256'] = approval(alternative, settlement_plan(alternative, cfg))
+                with self.assertRaisesRegex(ValueError, 'requires reconciliation'):
+                    draft_settlement(alternative)
+                # Distinct batch, bank and detail IDs cannot consume the same posted voucher.
+                alternative.update(bank=dict(funding['bank'], reference='SECOND-BANK'),
+                                   records=[dict(r, reference='SECOND-' + r['reference'])
+                                            for r in funding['records']])
                 cfg['review_sha256'] = approval(alternative, settlement_plan(alternative, cfg))
                 with self.assertRaisesRegex(ValueError, 'requires reconciliation'):
                     draft_settlement(alternative)
