@@ -55,6 +55,9 @@ def prepare(source, woo, erp, review):
         refund = money(plan['reported_refund'])
         payment = plan['source_payment']
         fulfilled = plan['source_fulfillment'] in ('DELIVERED', 'SHIPPED')
+        if payment == 'AWAITING_PAYMENT' and fulfilled:
+            if row.get('balance_decision') != 'confirmed_outstanding' or not required(row.get('balance_evidence')):
+                raise ValueError('Delivered order requires independent payment or balance evidence')
         if ((payment == 'REFUNDED' and not 0 < refund == total)
                 or (payment == 'PARTIALLY_REFUNDED' and not 0 < refund < total)
                 or (refund and payment not in ('REFUNDED', 'PARTIALLY_REFUNDED'))):

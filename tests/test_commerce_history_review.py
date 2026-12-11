@@ -136,3 +136,11 @@ class HistoricalReview(unittest.TestCase):
         self.inputs[2]['readback'][p['erp_key']] = 'other'
         with self.assertRaisesRegex(ValueError, 'mismatch'):
             self.preview()
+
+    def test_delivery_alone_does_not_create_debt(self):
+        self.raw['paymentStatus'] = 'AWAITING_PAYMENT'
+        self.row['events'] = []
+        with self.assertRaisesRegex(ValueError, 'independent'):
+            self.preview()
+        self.row.update(balance_decision='confirmed_outstanding', balance_evidence='reviewed-ledger')
+        self.assertEqual(self.preview()['orders'][0]['drafts'][0]['doctype'], 'Sales Invoice')
