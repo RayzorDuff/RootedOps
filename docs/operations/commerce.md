@@ -83,4 +83,73 @@ database. Remove the credential projection and return the private enable and
 authorization flags to false. Follow the
 [MushroomProcess single-order acceptance procedure](https://github.com/RayzorDuff/MushroomProcess/blob/019509a268b79e025d38c147f1a4ba1a04eb4169/docs/operations/commerce.md#controlled-production-usps-label-acceptance)
 for the authorized production charge, physical print and checkout rate comparison.
->>>>>>> origin/feature/mp-usps-worker
+
+## Shipping cost reconciliation
+
+Actual carrier costs are separate from customer shipping revenue. This integration is disabled by default and creates draft journals only. Review the shipping expense and funding/clearing accounts with the accountant; the funding account depends on the approved payment arrangement. Native disposable ERP endpoint acceptance and carrier/provider approval remain required before deployment.
+
+### Isolated configuration and verification
+
+Use the normal repository-to-Frappe application/image deployment process. This
+adds Python methods only; no DocType/schema migration is introduced. Keep
+`commerce_mp_postage.enabled=false` until account review and staging tests pass.
+Inject a private `commerce_mp_postage` object shaped like
+`config/commerce-postage.example.json` into staging site_config.json. Never store
+the configured secret in git, client JS or an Appsmith export. The ERP service
+account needs the existing Accounts Manager/System Manager accounting permissions.
+On the MP database, apply `config/commerce-postage-grants.sql` with
+`-v accounting_role=YOUR_STAGING_ACCOUNTING_ROLE` as the migration owner. This
+grants only cost reads/acknowledgements and box identity columns, without label
+bytes or permission to fabricate purchase results. Use that role in MP_TEST_DSN.
+
+After MP migration 066, using the existing disposable staging identities:
+
+```sh
+export COMMERCE_STAGING_ONLY=1
+# Inject MP_TEST_DSN, ERP_AUTHORIZATION and COMMERCE_POSTAGE_EVIDENCE_KEY privately.
+python3 integrations/commerce/postage_reconciliation.py \
+  --erp-url "$STAGING_ERP_URL" --reference "$SYNTHETIC_COST_REFERENCE"
+```
+
+Verify the draft JE and repeat the exact reference: one ERP receipt/JE, one cost
+acknowledgement. Test a timeout after ERP commit: retry must return the same draft.
+Reconcile a confirmed refund after its original postage; verify reversed draft
+entries and unchanged customer shipping revenue. Do not acknowledge a refund just
+because USPS accepted a refund request. Production invocation is intentionally not
+exposed by this CLI. No automated recurring worker is enabled here.
+
+`config/commerce-shipping.env.example` describes distinct operator/carrier/print
+configuration boundaries. Carrier keys and payment account details belong on the
+private MP carrier worker, not in n8n/browser payloads. Private print header keys
+must differ from Appsmith operator credentials. New MP service-role grants must be
+reapplied after restoring dumps because backup-stack uses `--no-privileges`.
+
+### USPS credential readiness
+
+To investigate
+the installed Woo plugin **without returning credential values**, run this
+read-only script through WP-CLI in the authorized environment:
+
+```sh
+wp eval-file scripts/commerce_usps_readiness.php
+```
+
+It reports only public USPS plugin name/version, active status, hashed option
+identities and credential-presence booleans. It makes no network request, changes
+no option and does not export, rotate, regenerate or display keys. Actual storage
+protection/validity is not inferred. A presence-only PHP harness verifies redaction
+in CI. Installed credential presence and validity remain unverified. If credentials are present, configure
+reuse privately on the server while preserving all Woo settings. Never paste them
+into chat, issue comments or git. Reuse an existing approved application when available; do not create or rotate credentials merely to run this inventory.
+
+### Rollback
+
+Disable `commerce_mp_postage.enabled`, stop invoking the reconciler and restore the
+previous application image/source through the normal workflow. Keep existing
+draft JEs, external receipts and MP cost outbox rows as audit evidence; do not
+delete them or restore an old whole database over live commerce data. Existing
+order, payment, stock publication and shipment reconciliation paths are unchanged.
+
+### Postage accounting configuration and production gate
+
+RootedOps `.env.example` defines the disabled-by-default `COMMERCE_POSTAGE_*` and `MP_SHIPPING_ACCOUNTING_PASSWORD` contract (`COMMERCE_POSTAGE_ENABLED=false`, `COMMERCE_POSTAGE_AUTO_SUBMIT=false`). MushroomProcess migration `072` provides immutable `carrier_environment` provenance on `mp_shipping_boxes` and `mp_shipping_cost_events`, exposes `public.mp_shipping_actual_cost_events` filtered strictly to `('production', 'manual_actual')`, and enforces at the database trigger layer that non-production (`tem` / `unknown`) cost events can never be acknowledged for accounting. Both the RootedOps reconciler (`integrations/commerce/postage_reconciliation.py`) and the ERPNext endpoint (`rootedops_commerce.postage.record`) verify immutable `carrier_environment IN ('production', 'manual_actual')` and reject `tem`, `unknown`, or missing provenance before creating any draft Journal Entry. Production reconciliation creates **draft Journal Entries only** (`docstatus=0`, `COMMERCE_POSTAGE_AUTO_SUBMIT=false`); approval and submission remain manual ERP accounting steps. Draft acknowledgements require the exact amount and draft receipt status; they are not evidence of posting or settlement. TEM/synthetic journals belong exclusively in disposable staging ERP. Never book a card authorization hold as postage; EPS/card settlement reconciliation remains a separately documented follow-up increment.
