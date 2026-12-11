@@ -21,11 +21,22 @@ def rehearse(packet, approved):
         if any(d['doctype'] not in ('Sales Order', 'Sales Invoice', 'Payment Entry')
                or d['docstatus'] != 0 or d.get('update_stock') for d in row['drafts']):
             raise ValueError('Credit, posting or stock requires separate review')
+        prior = row.get('prior')
+        if prior:
+            identity = frappe.get_doc('Commerce Migration Identity', row['erp_key'], for_update=True)
+            order = frappe.get_doc('Sales Order', prior['sales_order'], for_update=True)
+            if (identity.target_doctype != 'Sales Order' or identity.target_name != order.name
+                    or identity.payload_hash != prior['payload_hash'] or order.docstatus != 0
+                    or order.customer != row['erp_customer'] or order.currency != row['currency']
+                    or Decimal(str(order.grand_total)) != Decimal(row['total'])
+                    or fingerprint(order) != prior['draft_hash']
+                    or frappe.db.exists('Sales Invoice Item', {'sales_order': order.name})):
+                raise ValueError('Prior draft changed or already invoiced')
         receipt = lock_receipt('ecwid_history_drafts', [row['erp_key']], row)
         if receipt.result:
             result = json.loads(receipt.result)
         else:
-            if frappe.db.exists('Commerce Migration Identity', row['erp_key']):
+            if not prior and frappe.db.exists('Commerce Migration Identity', row['erp_key']):
                 raise ValueError('Existing migration requires review')
             result = {'documents': []}
             for values in row['drafts']:

@@ -269,12 +269,19 @@ class TestCatalog(IntegrationTestCase):
             historical = dict(doctype='Sales Invoice', docstatus=0, company=company,
                 customer=invoice.customer, posting_date=draft['transaction_date'], update_stock=0,
                 ignore_pricing_rule=1, items=[dict(item_code=invoice.items[0].item_code, qty=2, rate=5)])
-            packet = dict(orders=[dict(erp_key='synthetic-history', total='10.00', drafts=[historical])])
+            advance = dict(doctype='Payment Entry', docstatus=0, company=company,
+                party_type='Customer', party=invoice.customer, payment_type='Receive',
+                paid_from=payment.paid_from, paid_to=clearing.name, paid_amount=10, received_amount=10,
+                posting_date=draft['transaction_date'], reference_date=draft['transaction_date'],
+                reference_no='synthetic-history-receipt')
+            packet = dict(orders=[dict(erp_key='synthetic-history', total='10.00', drafts=[historical, advance])])
             approval = hashlib.sha256(canonical(packet)).hexdigest()
             with patch.dict(frappe.flags, {'mute_emails': True}):
                 result = rehearse(packet, approval)
                 self.assertEqual(result, rehearse(packet, approval))
-                self.assertEqual(len(result[0]['documents']), 1)
+                self.assertEqual(len(result[0]['documents']), 2)
+                receipt = frappe.get_doc('Payment Entry', result[0]['documents'][1][1])
+                self.assertEqual((receipt.docstatus, receipt.paid_to, receipt.paid_amount), (0, clearing.name, 10))
             shipment_key = 'synthetic-shipment-proof-fixture-only'
             with patch.dict(frappe.conf, {'commerce_mp_fulfillment_pilot':
                                          dict(enabled=True, movement_hmac=shipment_key)}):

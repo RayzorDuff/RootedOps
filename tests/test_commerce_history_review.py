@@ -122,3 +122,17 @@ class HistoricalReview(unittest.TestCase):
             self.preview()
         with self.assertRaises(ValueError):
             reconcile(self.inputs[0], packet, woo * 2, [])
+
+    def test_verified_open_sale_reuses_prior_draft(self):
+        self.raw.update(paymentStatus='AWAITING_PAYMENT', fulfillmentStatus='PROCESSING')
+        self.row['events'] = []
+        p = self.preview()['orders'][0]
+        self.row['prior'] = dict(verified=True, source_hash=digest(self.raw), woo_id=9, sales_order='SO',
+                                 payload_hash='a' * 64, draft_hash='b' * 64)
+        self.inputs[-1]['prior_receipts'] = [p['source_key']]
+        self.inputs[1].update(history_keys=[p['source_key']], readback={p['source_key']: 9})
+        self.inputs[2].update(history_keys=[p['erp_key']], readback={p['erp_key']: 'SO'})
+        self.assertEqual(self.preview()['orders'][0]['drafts'], [])
+        self.inputs[2]['readback'][p['erp_key']] = 'other'
+        with self.assertRaisesRegex(ValueError, 'mismatch'):
+            self.preview()

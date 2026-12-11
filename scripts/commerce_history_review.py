@@ -23,11 +23,25 @@ def prepare(source, woo, erp, review):
     raw = {str(r['id']): r for r in source['orders']}
     seen = set()
     for plan in plans:
-        if (plan['source_key'] in review['prior_receipts']
-                or plan['source_key'] in woo['history_keys'] or plan['erp_key'] in erp['history_keys']):
-            raise ValueError('Prior history requires destination reconciliation')
         order = raw[plan['id']]
         row = review['orders'][plan['id']]
+        prior = row.get('prior')
+        hits = (plan['source_key'] in review['prior_receipts'],
+                plan['source_key'] in woo['history_keys'], plan['erp_key'] in erp['history_keys'])
+        if any(hits) or prior is not None:
+            if not all(hits) or not prior:
+                raise ValueError('Prior history requires destination reconciliation')
+            if (woo['history_keys'].count(plan['source_key']) != 1
+                    or erp['history_keys'].count(plan['erp_key']) != 1
+                    or review['prior_receipts'].count(plan['source_key']) != 1
+                    or woo['readback'][plan['source_key']] != prior['woo_id']
+                    or erp['readback'][plan['erp_key']] != prior['sales_order']
+                    or prior['verified'] is not True or prior['source_hash'] != digest(order)):
+                raise ValueError('Prior destination or evidence mismatch')
+            for key in ('payload_hash', 'draft_hash'):
+                if len(required(prior[key])) != 64:
+                    raise ValueError('Missing prior fingerprint')
+            plan['prior'] = prior
         if (order['currency'] != policy['currency'] or row['accounting_matches'] != []
                 or row['mp_disposition'] != 'history_only' or row['reviewed'] is not True):
             raise ValueError('Reconcile existing accounting, currency and physical work')
@@ -75,7 +89,8 @@ def prepare(source, woo, erp, review):
             sale.update(posting_date=day, update_stock=0, debit_to=policy['receivable'])
         else:
             sale.update(transaction_date=day, delivery_date=day)
-        documents.append(sale)
+        if not prior or kind != 'Sales Order':
+            documents.append(sale)
         expected = [] if payment == 'AWAITING_PAYMENT' else [('payment', total)]
         if refund:
             expected.append(('refund', refund))
@@ -118,6 +133,9 @@ def apply(inputs, approved, destinations):
     receipts = []
     for row in packet['orders']:
         for name, key in [('woo', 'source_key'), ('erp', 'erp_key')]:
+            if name == 'woo' and row.get('prior'):
+                receipts.append((name, row[key], row['prior']['woo_id']))
+                continue
             target = destinations[name]
             if target.isolated is not True:
                 raise ValueError('Disposable targets only')
