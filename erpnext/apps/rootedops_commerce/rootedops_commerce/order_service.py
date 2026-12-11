@@ -98,7 +98,11 @@ def _pilot_customer(event, values):
             and (frappe.conf.get('commerce_cash_accounting') or {}).get('enabled') is True
             and event['status'] in ('pending', 'on-hold', 'processing', 'completed', 'cancelled')
             and not event.get('processor_payment_id') and not event.get('refunds'))
-    if not clover and not cash and (event['status'] not in ('pending', 'on-hold', 'cancelled')
+    zero_balance = event.get('payment_processor') == 'no_payment_required'
+    if zero_balance:
+        from rootedops_commerce.zero_balance import reviewed_zero_balance
+        reviewed_zero_balance(event)
+    if not clover and not cash and not zero_balance and (event['status'] not in ('pending', 'on-hold', 'cancelled')
                        or event.get('payment_processor') != 'manual_unpaid'
                        or event.get('processor_payment_id') or event.get('refunds')):
         raise ValueError('Only approved unpaid or Clover sandbox fixture orders can use the staging pilot')
@@ -164,6 +168,8 @@ def stage_order(payload):
     mode = event.get('order_intake_mode')
     pilot = mode in ('unpaid_pilot', 'reviewed_mapping')
     live = live_order.authorize(event)
+    if event.get('payment_processor') == 'no_payment_required':
+        _authorized(financial=True)
     if live and not pilot:
         raise ValueError('Production order requires reviewed mapping')
     if pilot:
@@ -195,6 +201,10 @@ def stage_order(payload):
         'draft':values, 'tax_quote':event['tax_quote']}
     fingerprint=hashlib.sha256(json.dumps(
         hash_input,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+    if event.get('payment_processor') == 'no_payment_required':
+        hash_input = {'reviewed': hash_input, 'commercial_sha256': event['commercial_sha256']}
+        fingerprint = hashlib.sha256(json.dumps(
+            hash_input, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     fulfillment_map = None
     if pilot:
         fulfillment_map = {line['line_id']: {'item_code': line['erp_item_code'],
@@ -230,6 +240,9 @@ def stage_order(payload):
         if fulfillment_map is not None:
             state.fulfillment_line_map = json.dumps(fulfillment_map, sort_keys=True)
         state.sales_order=order.name;state.save()
+    if event.get('payment_processor') == 'no_payment_required':
+        from rootedops_commerce.zero_balance import record_staged_digest
+        record_staged_digest(state.name, event['commercial_sha256'])
     return {'status':'staged','source_key':key,'sales_order':state.sales_order,
             'sales_invoice':state.sales_invoice,'payment_entry':state.payment_entry,
             'accounting_posted':False,'physical_fulfillment':False,
@@ -280,7 +293,7 @@ def _attach_financial_documents(data):
     payment=frappe.get_doc('Payment Entry',data['payment_entry']);payment.check_permission('read')
     if invoice.docstatus!=1 or invoice.is_return or payment.docstatus!=1 or payment.payment_type!='Receive':
         raise ValueError('Submitted non-return invoice and receipt required')
-    if Decimal(str(invoice.grand_total))!=Decimal(str(order.grand_total)):
+    if Decimal(str(order.grand_total)) <= 0 or Decimal(str(invoice.grand_total))!=Decimal(str(order.grand_total)):
         raise ValueError('Partial invoice needs separate explicit reconciliation')
     if invoice.customer!=order.customer or invoice.company!=order.company or invoice.currency!=order.currency:
         raise ValueError('Invoice party/company/currency mismatch')
@@ -295,17 +308,23 @@ def _attach_financial_documents(data):
         raise ValueError('Net/foreign-currency receipts require separate settlement reconciliation')
     if state.sales_invoice and state.sales_invoice!=invoice.name or state.payment_entry and state.payment_entry!=payment.name:
         raise ValueError('Financial identity already linked')
-    for field,value in [('sales_invoice',invoice.name),('payment_entry',payment.name)]:
-        kind={'sales_invoice':'Sales Invoice','payment_entry':'Payment Entry'}[field]
-        reference_key=hashlib.sha256(json.dumps([kind,value]).encode()).hexdigest()
-        if frappe.db.exists('Commerce Financial Link',reference_key):
-            link=frappe.get_doc('Commerce Financial Link',reference_key);link.check_permission('read')
-            if link.source_order!=key:raise ValueError('Financial document belongs to another source order')
-        else:
-            frappe.get_doc({'doctype':'Commerce Financial Link','reference_key':reference_key,
-                'source_order':key,'reference_doctype':kind,'reference_name':value}).insert()
+    link_financial_document(key, 'Sales Invoice', invoice.name)
+    link_financial_document(key, 'Payment Entry', payment.name)
     state.sales_invoice=invoice.name;state.payment_entry=payment.name;state.save()
     return {'source_key':key,'sales_order':order.name,'sales_invoice':invoice.name,'payment_entry':payment.name,'created':False}
+
+
+def link_financial_document(source_key, doctype, name):
+    reference_key = hashlib.sha256(json.dumps([doctype, name]).encode()).hexdigest()
+    if frappe.db.exists('Commerce Financial Link', reference_key):
+        link = frappe.get_doc('Commerce Financial Link', reference_key)
+        link.check_permission('read')
+        if link.source_order != source_key:
+            raise ValueError('Financial document belongs to another source order')
+    else:
+        frappe.get_doc({'doctype': 'Commerce Financial Link', 'reference_key': reference_key,
+                        'source_order': source_key, 'reference_doctype': doctype,
+                        'reference_name': name}).insert()
 
 
 def protect_order_submission(doc,method=None):

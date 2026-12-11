@@ -7,6 +7,7 @@ import frappe
 from rootedops_commerce.clover_payment import STAGING
 from rootedops_commerce import live_order
 from rootedops_commerce.contract import mapping_key
+from rootedops_commerce.zero_balance import attached, validate_invoice
 from rootedops_commerce.external_receipt import canonical, finish, lock_receipt
 
 
@@ -52,8 +53,14 @@ def acknowledge_shipment(payload, signature):
     order = frappe.get_doc('Sales Order', state.sales_order)
     order.check_permission('read')
     if (order.docstatus != 1 or data['sales_order'] != order.name or not state.fulfillment_line_map
-            or not state.sales_invoice or not state.payment_entry):
+            or not state.sales_invoice or not (state.payment_entry or attached(state))):
         raise ValueError('Submitted linked commercial order and financial references required')
+    if not state.payment_entry:
+        if state.status not in ('processing', 'completed'):
+            raise ValueError('Zero-balance Woo order is no longer active')
+        invoice = frappe.get_doc('Sales Invoice', state.sales_invoice)
+        invoice.check_permission('read')
+        validate_invoice(order, invoice)
     receipt = lock_receipt('mp_shipment', [data['site_key'], data['reference']], data)
     if receipt.result:
         return json.loads(receipt.result)
