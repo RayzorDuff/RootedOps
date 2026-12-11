@@ -153,3 +153,48 @@ order, payment, stock publication and shipment reconciliation paths are unchange
 ### Postage accounting configuration and production gate
 
 RootedOps `.env.example` defines the disabled-by-default `COMMERCE_POSTAGE_*` and `MP_SHIPPING_ACCOUNTING_PASSWORD` contract (`COMMERCE_POSTAGE_ENABLED=false`, `COMMERCE_POSTAGE_AUTO_SUBMIT=false`). MushroomProcess migration `072` provides immutable `carrier_environment` provenance on `mp_shipping_boxes` and `mp_shipping_cost_events`, exposes `public.mp_shipping_actual_cost_events` filtered strictly to `('production', 'manual_actual')`, and enforces at the database trigger layer that non-production (`tem` / `unknown`) cost events can never be acknowledged for accounting. Both the RootedOps reconciler (`integrations/commerce/postage_reconciliation.py`) and the ERPNext endpoint (`rootedops_commerce.postage.record`) verify immutable `carrier_environment IN ('production', 'manual_actual')` and reject `tem`, `unknown`, or missing provenance before creating any draft Journal Entry. Production reconciliation creates **draft Journal Entries only** (`docstatus=0`, `COMMERCE_POSTAGE_AUTO_SUBMIT=false`); approval and submission remain manual ERP accounting steps. Draft acknowledgements require the exact amount and draft receipt status; they are not evidence of posting or settlement. TEM/synthetic journals belong exclusively in disposable staging ERP. Never book a card authorization hold as postage; EPS/card settlement reconciliation remains a separately documented follow-up increment.
+
+## Inventory & Commerce Mapping (`catalog_mode=dynamic_reviewed`)
+
+Replaces the fixed 24-product cohort (`ecommerce_id` 62–85) with a versioned,
+explicitly reviewed mapping lifecycle shared consistently by stock publication
+(`scripts/commerce_stock_publish_local.py`) and production order admission
+(`integrations/commerce/production_order.py`).
+
+### Ownership and editorial boundaries
+
+- **MushroomProcess** owns physical inventory, `public.ecommerce` mappings,
+  lifecycle state (`074_inventory_commerce_mapping.sql`), reservations, and fulfillment.
+- **ERPNext** (`rootedops_commerce` `0.3.11`) owns `Item`, `Item Price`,
+  `Commercial Product Content` (canonical public title, short/full description,
+  SEO title/description, canonical gallery/alt text, channel overrides),
+  `Commerce Channel Mapping`, and tax classification.
+- **WordPress/WooCommerce** (`https://dankmushrooms.net`, ledger site key
+  `danks.store`) projects ERPNext content and MushroomProcess stock and retains
+  storefront layout and media library presentation. Editorial projection remains
+  staging draft-only (`editorial_projection.py`); mapping activation never writes
+  live WooCommerce descriptions or images and never reverse-syncs WooCommerce
+  into ERPNext.
+
+### Cohort bootstrap, dynamic publication, and rollback
+
+1. Apply MushroomProcess migration `074_inventory_commerce_mapping.sql` and
+   provision `mp_catalog_operator` and `mp_catalog_worker` with
+   `074_catalog_provision.sql` / `074_catalog_verify_roles.sql`.
+2. Deploy `rootedops_commerce` `0.3.11` and update the stock publisher checkout
+   (`~/commerce-migration/woo-public-opening-code` on the Linode host).
+3. Run `bootstrap_existing_cohort` against the exact existing 24-product
+   `orders.json` cohort (`ecommerce_id` 62–85) without altering published stock
+   or storefront content.
+4. Set `"catalog_mode": "dynamic_reviewed"` and `"min_active_mappings": 24` in
+   private `orders.json` only after verifying readback. Legacy 24-product mode
+   remains the default when `catalog_mode` is omitted.
+5. **Pause vs Disable**: `pause_sync` temporarily skips stock updates while keeping
+   the mapping active. `disable` marks `disable_pending=true`, stops new order
+   admission (`item_disabled`), zeros stock atomically via `rootedops_mp_stock`
+   (or verifies non-`publish` status) on readback, and preserves all open orders,
+   reservations, and fulfillment history.
+6. **Rollback**: Set `"catalog_mode": "legacy_24"` (or remove `catalog_mode`) in
+   private `orders.json` and restore the previous stock worker checkout if needed.
+   Retain `mp_catalog_*` tables and `mp_catalog_mapping_revisions` as immutable
+   audit history; never overwrite active commerce databases with an older dump.
