@@ -282,6 +282,33 @@ class TestCatalog(IntegrationTestCase):
                 self.assertEqual(len(result[0]['documents']), 2)
                 receipt = frappe.get_doc('Payment Entry', result[0]['documents'][1][1])
                 self.assertEqual((receipt.docstatus, receipt.paid_to, receipt.paid_amount), (0, clearing.name, 10))
+                from rootedops_commerce.history_drafts import fingerprint, rehearse_credit
+                existing = frappe.get_doc(dict(draft, doctype='Sales Order')).insert()
+                existing.reload()
+                frappe.get_doc(dict(doctype='Commerce Migration Identity', source_key='prior-pair',
+                                    payload_hash='a' * 64, source_payload='{}', target_doctype='Sales Order',
+                                    target_name=existing.name)).insert()
+                pair = dict(orders=[dict(erp_key='prior-pair', total='10.00', currency='USD',
+                    erp_customer=invoice.customer, drafts=[], prior=dict(sales_order=existing.name,
+                    payload_hash='a' * 64, draft_hash=fingerprint(existing), woo_id=42))])
+                token = hashlib.sha256(canonical(pair)).hexdigest()
+                count = frappe.db.count('Sales Order')
+                self.assertEqual(rehearse(pair, token), rehearse(pair, token))
+                self.assertEqual(frappe.db.count('Sales Order'), count)
+                invoice.reload()
+                for quantity in (1, 2):
+                    frappe.db.savepoint('return_fixture')
+                    review = dict(invoice=invoice.name, invoice_hash=fingerprint(invoice), company=company,
+                        customer=invoice.customer, currency='USD', source_key='fixture', refund_id='return-test',
+                        existing_matches=[], period_open=True, posting_date=str(invoice.posting_date),
+                        amount=str(quantity * 5), charges='0', quantities={invoice.items[0].name: quantity})
+                    token = hashlib.sha256(canonical(review)).hexdigest()
+                    credit = rehearse_credit(review, token)
+                    self.assertEqual(credit, rehearse_credit(review, token))
+                    note = frappe.get_doc('Sales Invoice', credit['credit'])
+                    self.assertEqual((note.return_against, note.grand_total, note.docstatus),
+                                     (invoice.name, -quantity * 5, 0))
+                    frappe.db.rollback(save_point='return_fixture')
             shipment_key = 'synthetic-shipment-proof-fixture-only'
             with patch.dict(frappe.conf, {'commerce_mp_fulfillment_pilot':
                                          dict(enabled=True, movement_hmac=shipment_key)}):

@@ -59,3 +59,62 @@ def rehearse(packet, approved):
                 raise ValueError('Historical draft changed')
         output.append(result)
     return output
+
+
+def rehearse_credit(review, approved):
+    """Second phase only, against a posted, separately verified original invoice."""
+    from datetime import date
+    from rootedops_commerce.tax_contract import _money
+    from erpnext.controllers.sales_and_purchase_return import make_return_doc
+
+    if (frappe.local.site != 'erp-test.danks.store' or not frappe.conf.get('allow_tests')
+            or not frappe.flags.mute_emails or frappe.session.user != 'Administrator'
+            or hashlib.sha256(canonical(review)).hexdigest() != approved):
+        raise ValueError('Isolated muted credit rehearsal and exact review required')
+    invoice = frappe.get_doc('Sales Invoice', review['invoice'], for_update=True)
+    amount = _money(review['amount'])
+    day = date.fromisoformat(review['posting_date'])
+    if (not amount or invoice.docstatus != 1 or invoice.is_return or invoice.update_stock
+            or invoice.company != review['company'] or invoice.customer != review['customer']
+            or invoice.currency != review['currency'] or fingerprint(invoice) != review['invoice_hash']
+            or day < date.fromisoformat(str(invoice.posting_date)) or review['period_open'] is not True
+            or not review['refund_id'].strip() or not review['source_key'].strip()
+            or review['existing_matches'] != [] or amount > _money(invoice.grand_total)):
+        raise ValueError('Credit requires original sale, refund and period reconciliation')
+    claim = lock_receipt('ecwid_credit', [invoice.company, review['refund_id']], review)
+    if claim.result:
+        prior = json.loads(claim.result)
+        if fingerprint(frappe.get_doc('Sales Invoice', prior['credit'])) != prior['hash']:
+            raise ValueError('Existing credit changed')
+        return prior
+    if frappe.db.exists('Sales Invoice', {'return_against': invoice.name}):
+        raise ValueError('Existing return requires review')
+    credit = make_return_doc('Sales Invoice', invoice.name)
+    credit.update_stock = 0
+    credit.posting_date = day.isoformat()
+    credit.set_posting_time = 1
+    credit.ignore_pricing_rule = 1
+    credit.remarks = 'Historical credit ' + review['source_key'] + ' ' + review['refund_id']
+    quantities = review['quantities']
+    if not quantities or set(quantities) - {r.name for r in invoice.items}:
+        raise ValueError('Original invoice line identities required')
+    selected = []
+    for line in credit.items:
+        if line.sales_invoice_item in quantities:
+            qty = Decimal(str(quantities[line.sales_invoice_item]))
+            if not qty.is_finite() or not 0 < qty <= abs(Decimal(str(line.qty))):
+                raise ValueError('Invalid return quantity')
+            line.qty = -float(qty)
+            selected.append(line)
+    if len(selected) != len(quantities):
+        raise ValueError('Return line linkage changed')
+    credit.set('items', selected)
+    credit.insert()
+    credit.reload()
+    if (credit.docstatus != 0 or not credit.is_return or credit.return_against != invoice.name
+            or credit.update_stock or str(credit.posting_date) != day.isoformat()
+            or Decimal(str(credit.grand_total)) != -amount
+            or Decimal(str(credit.total_taxes_and_charges)) != -_money(review['charges'])
+            or fingerprint(frappe.get_doc('Sales Invoice', invoice.name)) != review['invoice_hash']):
+        raise ValueError('Credit allocation differs from review, roll back')
+    return finish(claim, dict(credit=credit.name, hash=fingerprint(credit)))
