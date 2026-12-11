@@ -125,3 +125,60 @@ def _verify_bank(batch, config):
             or _money(bank.deposit) != (amount if deposit else 0)
             or _money(bank.withdrawal) != (0 if deposit else amount)):
         raise ValueError('Bank evidence differs or was already allocated')
+
+
+def draft_deposit_reversal(batch, reversal):
+    """Private staging call for one exact returned deposit, including reversed fees."""
+    from datetime import date
+    from rootedops_commerce.settlement_contract import field
+    if not {'System Manager', 'Accounts Manager'} & set(frappe.get_roles()):
+        frappe.throw('Commerce finance role required', frappe.PermissionError)
+    config = frappe.conf.get('commerce_clover_settlement_pilot') or {}
+    if frappe.local.site not in STAGING or config.get('enabled') is not True:
+        raise ValueError('Isolated pilot required')
+    plan = settlement_plan(batch, config)
+    evidence = reversal['bank']
+    ref = field(evidence['reference'])
+    day = date.fromisoformat(evidence['date']).isoformat()
+    if (batch['kind'] != 'deposit' or evidence['kind'] != 'returned_deposit'
+            or reversal['existing_matches'] != [] or ref == plan['bank_reference']
+            or day < plan['posting_date'] or _money(evidence['amount']) != _money(batch['net'])
+            or config.get('reversal_sha256') != approval(reversal, dict(batch=batch, plan=plan))):
+        raise ValueError('Exact approved returned deposit required')
+    identity = [plan['environment'], plan['merchant'], plan['reference']]
+    original = lock_receipt('clover_funding', identity, {'batch': batch, 'plan': plan})
+    if not original.result:
+        raise ValueError('Original funding receipt required')
+    name = json.loads(original.result)['journal_entry']
+    posted = frappe.get_doc('Journal Entry', name, for_update=True)
+    posted.check_permission('read')
+    if (posted.docstatus != 1 or posted.company != plan['company']
+            or posted.cheque_no != plan['bank_reference'] or posted.voucher_type != 'Bank Entry'
+            or str(posted.posting_date) != plan['posting_date']
+            or _amounts(posted.accounts) != _amounts(plan['accounts'])
+            or _revision(posted) != reversal['posted_revision']):
+        raise ValueError('Posted settlement differs from approved original')
+    receipt = lock_receipt('clover_returned_deposit', [plan['company'], name], reversal)
+    if receipt.result:
+        result = json.loads(receipt.result)
+        existing = frappe.get_doc('Journal Entry', result['journal_entry'])
+        existing.check_permission('read')
+        if existing.docstatus != 0 or _revision(existing) != result['revision']:
+            raise ValueError('Returned deposit draft changed')
+        return result
+    bank = lock_receipt('clover_bank_line', [plan['company'], config['bank'], ref], identity)
+    if bank.result or frappe.db.exists('Journal Entry', {'company': plan['company'], 'cheque_no': ref}):
+        raise ValueError('Reversal bank reference already used')
+    if plan['environment'] == 'live':
+        _verify_bank(dict(kind='returned_deposit', currency=plan['currency'], bank=evidence), config)
+    rows = [dict(account=r['account'], debit_in_account_currency=r['credit_in_account_currency'],
+                 credit_in_account_currency=r['debit_in_account_currency']) for r in plan['accounts']]
+    journal = frappe.get_doc(dict(doctype='Journal Entry', voucher_type='Bank Entry',
+        company=plan['company'], posting_date=day, cheque_no=ref, cheque_date=day,
+        user_remark='Returned Clover deposit ' + name, accounts=rows)).insert()
+    journal.reload()
+    if journal.docstatus != 0 or _amounts(journal.accounts) != _amounts(rows):
+        raise ValueError('Unexpected reversal lines')
+    result = dict(status='draft', original=name, journal_entry=journal.name, revision=_revision(journal))
+    finish(bank, result)
+    return finish(receipt, result)
