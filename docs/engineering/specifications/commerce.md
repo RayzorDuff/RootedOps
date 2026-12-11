@@ -1,6 +1,25 @@
 # Commerce contracts
 
-ERPNext owns commercial Item/Item Price, customer/content and accounting identity. MushroomProcess owns sellable operational quantity and physical lineage. Provider/site/order/product identities remain crosswalk data; they must not replace canonical ERP or operational identity. Historical site-key conventions can differ across systems and must not be normalized by guessing.
+## Authority and synchronization directions
+
+| Information | Authority | Supported direction |
+| --- | --- | --- |
+| Commercial Item, shared title, short and full descriptions, shared SEO and classification | ERPNext Item / Commercial Product Content | ERPNext to WooCommerce or another channel through a reviewed adapter and mapping |
+| Commercial SKU, barcode and base prices | ERPNext Item / Item Price | ERPNext to each channel, with explicitly configured channel overrides |
+| Public media, storefront presentation and channel merchandising | WordPress Media Library and WooCommerce for its storefront | Channels may reference public WordPress assets or make their own copies. ERPNext may retain public URLs. |
+| Physical inventory, operational identity, lots, shared pools, reservations and fulfillment | MushroomProcess | MushroomProcess availability to channel listings and physical fulfillment progress to WooCommerce and ERPNext |
+| Commercial cross-references | ERPNext Commerce Channel Mapping | RootedOps resolves channel IDs to ERPNext Items. MushroomProcess manages operational associations and links to the authoritative records. |
+| Commercial Customer and Contact | ERPNext | Authenticated WooCommerce customer signals resolve to ERPNext identities. Approved ERP customer projections can update WooCommerce associations. |
+| Authentication and access for both WordPress sites | Authentik and application-specific authorization | Authentik issuer and persistent subject link explicitly to a local WordPress account. WooCommerce and ERPNext purchasing relationships retain their own IDs. |
+| Checkout and channel transaction | WooCommerce for the website | Authenticated channel events to MushroomProcess for reservations and fulfillment and to ERPNext for commercial processing |
+| Payment events and funding | Clover for Clover transactions | Verified capture, refund and funding references to ERPNext for reconciliation |
+| Sales Orders, Invoices, Payment Entries, tax and accounting | ERPNext | ERPNext retains the commercial and financial record; channel and operational records carry durable references |
+
+Shared content edits originate in ERPNext or use a supported write-through service. Explicit channel overrides preserve the shared ERPNext value, and destination changes outside that contract require review. Before enabling publication, reconcile the complete mapped catalog, compare destination values and approve any one-time backfill of newer storefront content. Presence of the hidden-draft projection does not establish a recurring production publisher.
+
+Channel adapters reuse provider-neutral identities and RootedOps workers, n8n orchestration and ledgers. Preserve historical Ecwid identities and existing site keys including `danks.store`. Stock publication and order admission depend on reviewed mappings and shared-pool controls. Channels without reliable inventory and order interfaces need an approved allocation or manual control before activation.
+
+Clover remains the payment processor and POS platform. January developer work and existing merchant entitlements are separate. Moov is deferred. For Goodie Bag onboarding, verify external IDs, recurring updates, price and availability, orders and cancellation, settlements and fulfillment independently of Ecwid retirement. Initial site or image ingestion alone establishes only initial ingestion.
 
 The shared integration boundary preserves calling application, originating user/event, stable source key, durable ERP references, status and actionable failure. Retried identical work resolves the existing document; conflicting payloads require review. Financial identity is separate from channel order ID and payment processor transaction ID. Corrections/reversals preserve receipts and audit history.
 
