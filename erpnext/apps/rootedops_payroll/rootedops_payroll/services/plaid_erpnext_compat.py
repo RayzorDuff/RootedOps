@@ -41,6 +41,102 @@ class PlaidERPNextCompatibilityError(RuntimeError):
     """Raised when the stock ERPNext Plaid path is ambiguous or unsafe."""
 
 
+UPSTREAM_PLAID_AUTO_SYNC_METHOD = (
+    "erpnext.erpnext_integrations.doctype.plaid_settings."
+    "plaid_settings.automatic_synchronization"
+)
+UPSTREAM_PLAID_ENQUEUE_METHOD = (
+    "erpnext.erpnext_integrations.doctype.plaid_settings."
+    "plaid_settings.enqueue_synchronization"
+)
+UPSTREAM_PLAID_SYNC_METHOD = (
+    "erpnext.erpnext_integrations.doctype.plaid_settings."
+    "plaid_settings.sync_transactions"
+)
+ROOTEDOPS_PLAID_AUTO_SYNC_METHOD = (
+    "rootedops_payroll.services.plaid_sync.automatic_synchronization"
+)
+BLOCKED_UPSTREAM_PLAID_METHODS = frozenset(
+    {
+        UPSTREAM_PLAID_AUTO_SYNC_METHOD,
+        UPSTREAM_PLAID_ENQUEUE_METHOD,
+        UPSTREAM_PLAID_SYNC_METHOD,
+    }
+)
+
+
+def ensure_protected_plaid_scheduler(doc=None, method: str | None = None) -> dict[str, Any]:
+    """Keep ERPNext's unprotected native Plaid Scheduled Job Type stopped.
+
+    Upstream ERPNext's ``automatic_synchronization`` invokes module-local
+    ``enqueue_synchronization()`` directly, bypassing ``override_whitelisted_methods``.
+    Stopping its Scheduled Job Type ensures only RootedOps' protected
+    ``rootedops_payroll.services.plaid_sync.automatic_synchronization`` runs on
+    schedule without modifying upstream ERPNext source files.
+    """
+    upstream_stopped = 0
+    if frappe.db.exists("Scheduled Job Type", {"method": UPSTREAM_PLAID_AUTO_SYNC_METHOD}):
+        rows = frappe.get_all(
+            "Scheduled Job Type",
+            filters={"method": UPSTREAM_PLAID_AUTO_SYNC_METHOD},
+            fields=["name", "stopped"],
+            limit_page_length=0,
+        )
+        for row in rows:
+            if not int(row.get("stopped") or 0):
+                frappe.db.set_value(
+                    "Scheduled Job Type",
+                    row["name"],
+                    "stopped",
+                    1,
+                    update_modified=False,
+                )
+            upstream_stopped += 1
+    return {
+        "upstream_method": UPSTREAM_PLAID_AUTO_SYNC_METHOD,
+        "upstream_jobs_stopped": upstream_stopped,
+        "protected_method": ROOTEDOPS_PLAID_AUTO_SYNC_METHOD,
+    }
+
+
+def _resolved_job_method(method: Any, kwargs: dict[str, Any] | None) -> str:
+    method_name = str(method or "").strip()
+    if method_name in BLOCKED_UPSTREAM_PLAID_METHODS:
+        return method_name
+
+    params = kwargs if isinstance(kwargs, dict) else {}
+    job_type = str(params.get("job_type") or "").strip()
+    if job_type in BLOCKED_UPSTREAM_PLAID_METHODS:
+        return job_type
+
+    if method_name.endswith("run_scheduled_job") and params.get("scheduled_job_type"):
+        try:
+            scheduled_method = frappe.db.get_value(
+                "Scheduled Job Type",
+                params["scheduled_job_type"],
+                "method",
+            )
+            if str(scheduled_method or "").strip() in BLOCKED_UPSTREAM_PLAID_METHODS:
+                return str(scheduled_method).strip()
+        except Exception:
+            pass
+    return method_name
+
+
+def block_unprotected_native_plaid_job(
+    method: Any = None,
+    kwargs: dict[str, Any] | None = None,
+    **_extra: Any,
+) -> None:
+    """Frappe ``before_job`` fail-closed guard against unprotected Plaid jobs."""
+    target = _resolved_job_method(method, kwargs)
+    if target in BLOCKED_UPSTREAM_PLAID_METHODS:
+        raise PlaidERPNextCompatibilityError(
+            f"Blocked unprotected upstream ERPNext Plaid job ({target}); "
+            "use RootedOps protected Plaid synchronization instead."
+        )
+
+
 def _legacy_profile_rows() -> list[Any]:
     """Return enabled profiles backed by the stock ERPNext Plaid Settings."""
     return list(
@@ -247,23 +343,12 @@ def stock_sync_plan() -> dict[str, list[dict[str, str]]]:
     }
 
 
-def enqueue_stock_compatible_synchronization() -> dict[str, Any]:
-    """Queue only Bank Accounts safe for ERPNext's stock Plaid worker."""
-    plan = stock_sync_plan()
+def enqueue_stock_compatible_synchronization(
+    *,
+    bank: str | None = None,
+    bank_account: str | None = None,
+) -> dict[str, Any]:
+    """Delegate stock Sync Now to RootedOps' shared protected Plaid sync path."""
+    from rootedops_payroll.services.plaid_sync import enqueue_protected_synchronization
 
-    for candidate in plan["candidates"]:
-        frappe.enqueue(
-            (
-                "erpnext.erpnext_integrations.doctype.plaid_settings."
-                "plaid_settings.sync_transactions"
-            ),
-            bank=candidate["bank"],
-            bank_account=candidate["bank_account"],
-        )
-
-    return {
-        "queued_count": len(plan["candidates"]),
-        "queued": plan["candidates"],
-        "skipped_count": len(plan["skipped"]),
-        "skipped": plan["skipped"],
-    }
+    return enqueue_protected_synchronization(bank=bank, bank_account=bank_account)

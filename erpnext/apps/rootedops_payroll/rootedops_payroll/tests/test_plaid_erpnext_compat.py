@@ -2,8 +2,14 @@ from unittest import TestCase
 from unittest.mock import MagicMock, call, patch
 
 from rootedops_payroll.services.plaid_erpnext_compat import (
+    PlaidERPNextCompatibilityError,
+    UPSTREAM_PLAID_AUTO_SYNC_METHOD,
+    UPSTREAM_PLAID_ENQUEUE_METHOD,
+    UPSTREAM_PLAID_SYNC_METHOD,
     bind_stock_linked_bank_profile,
+    block_unprotected_native_plaid_job,
     enqueue_stock_compatible_synchronization,
+    ensure_protected_plaid_scheduler,
     get_stock_plaid_profile,
     stock_sync_plan,
 )
@@ -163,22 +169,17 @@ class TestStockPlaidSyncPlan(TestCase):
         self.assertTrue(all("Duplicate active" in row["reason"] for row in plan["skipped"]))
         get_client.assert_called_once_with("Bank")
 
-    @patch("rootedops_payroll.services.plaid_erpnext_compat.frappe.enqueue")
-    @patch("rootedops_payroll.services.plaid_erpnext_compat.stock_sync_plan")
-    def test_enqueue_queues_only_safe_candidates(self, plan, enqueue):
-        plan.return_value = {
-            "candidates": [
-                {
-                    "bank_account": "Canvas Checking",
-                    "bank": "Canvas",
-                    "profile": "legacy-current",
-                },
-                {
-                    "bank_account": "SoFi Checking",
-                    "bank": "SoFi",
-                    "profile": "legacy-current",
-                },
+    @patch("rootedops_payroll.services.plaid_sync.enqueue_protected_synchronization")
+    def test_enqueue_delegates_to_shared_protected_synchronization(self, protected_enqueue):
+        protected_enqueue.return_value = {
+            "queued_count": 2,
+            "queued_item_count": 2,
+            "queued": [
+                {"bank_account": "Canvas Checking", "bank": "Canvas", "profile": "legacy-current"},
+                {"bank_account": "Personal Checking", "bank": "Personal", "profile": "personal"},
             ],
+            "queued_items": [],
+            "skipped_count": 1,
             "skipped": [
                 {
                     "bank_account": "Old Checking",
@@ -190,26 +191,50 @@ class TestStockPlaidSyncPlan(TestCase):
 
         result = enqueue_stock_compatible_synchronization()
 
+        protected_enqueue.assert_called_once_with(bank=None, bank_account=None)
         self.assertEqual(result["queued_count"], 2)
         self.assertEqual(result["skipped_count"], 1)
-        self.assertEqual(
-            enqueue.call_args_list,
-            [
-                call(
-                    (
-                        "erpnext.erpnext_integrations.doctype.plaid_settings."
-                        "plaid_settings.sync_transactions"
-                    ),
-                    bank="Canvas",
-                    bank_account="Canvas Checking",
-                ),
-                call(
-                    (
-                        "erpnext.erpnext_integrations.doctype.plaid_settings."
-                        "plaid_settings.sync_transactions"
-                    ),
-                    bank="SoFi",
-                    bank_account="SoFi Checking",
-                ),
-            ],
+
+
+class TestProtectedPlaidSchedulerGuards(TestCase):
+    @patch("rootedops_payroll.services.plaid_erpnext_compat.frappe.db.set_value")
+    @patch("rootedops_payroll.services.plaid_erpnext_compat.frappe.get_all")
+    @patch("rootedops_payroll.services.plaid_erpnext_compat.frappe.db.exists", return_value=True)
+    def test_ensure_protected_scheduler_stops_upstream_job(self, exists, get_all, set_value):
+        get_all.return_value = [{"name": "plaid_settings.automatic_synchronization", "stopped": 0}]
+
+        result = ensure_protected_plaid_scheduler()
+
+        self.assertEqual(result["upstream_jobs_stopped"], 1)
+        set_value.assert_called_once_with(
+            "Scheduled Job Type",
+            "plaid_settings.automatic_synchronization",
+            "stopped",
+            1,
+            update_modified=False,
+        )
+
+    def test_before_job_blocks_direct_and_scheduled_upstream_plaid_jobs(self):
+        for method in (
+            UPSTREAM_PLAID_AUTO_SYNC_METHOD,
+            UPSTREAM_PLAID_ENQUEUE_METHOD,
+            UPSTREAM_PLAID_SYNC_METHOD,
+        ):
+            with self.assertRaises(PlaidERPNextCompatibilityError):
+                block_unprotected_native_plaid_job(method=method, kwargs={})
+
+        with self.assertRaises(PlaidERPNextCompatibilityError):
+            block_unprotected_native_plaid_job(
+                method="frappe.core.doctype.scheduled_job_type.scheduled_job_type.run_scheduled_job",
+                kwargs={"job_type": UPSTREAM_PLAID_AUTO_SYNC_METHOD},
+            )
+
+        # Protected RootedOps jobs are allowed through without error.
+        block_unprotected_native_plaid_job(
+            method="rootedops_payroll.services.plaid_sync.sync_plaid_item_job",
+            kwargs={"bank": "Canvas"},
+        )
+        block_unprotected_native_plaid_job(
+            method="frappe.core.doctype.scheduled_job_type.scheduled_job_type.run_scheduled_job",
+            kwargs={"job_type": "rootedops_payroll.services.plaid_sync.automatic_synchronization"},
         )

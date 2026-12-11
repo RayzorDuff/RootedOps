@@ -19,6 +19,9 @@ from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
 PLAID_ITEM_DOCTYPE = "Bank"
 PLAID_PROFILE_FIELD = "plaid_profile"
 PLAID_ACCESS_TOKEN_FIELD = "plaid_access_token"
+PLAID_SYNC_CURSOR_FIELD = "plaid_sync_cursor"
+PLAID_SYNC_ITEM_FINGERPRINT_FIELD = "plaid_sync_item_fingerprint"
+PLAID_LAST_SYNC_AT_FIELD = "plaid_last_sync_at"
 
 
 class PlaidItemProfileError(RuntimeError):
@@ -26,7 +29,7 @@ class PlaidItemProfileError(RuntimeError):
 
 
 def ensure_plaid_item_custom_fields() -> None:
-    """Create the Bank → Plaid Connection Profile relationship field."""
+    """Create the Bank → Plaid Connection Profile and sync checkpoint fields."""
     create_custom_fields(
         {
             PLAID_ITEM_DOCTYPE: [
@@ -41,7 +44,38 @@ def ensure_plaid_item_custom_fields() -> None:
                         "an existing Item's profile without a controlled relink/migration."
                     ),
                     "read_only": 1,
-                }
+                },
+                {
+                    "fieldname": PLAID_SYNC_CURSOR_FIELD,
+                    "label": "Plaid Sync Cursor",
+                    "fieldtype": "Password",
+                    "insert_after": PLAID_PROFILE_FIELD,
+                    "description": (
+                        "Encrypted /transactions/sync cursor for this Plaid Item. "
+                        "Managed exclusively by RootedOps protected synchronization."
+                    ),
+                    "read_only": 1,
+                    "hidden": 1,
+                },
+                {
+                    "fieldname": PLAID_SYNC_ITEM_FINGERPRINT_FIELD,
+                    "label": "Plaid Sync Item Fingerprint",
+                    "fieldtype": "Data",
+                    "insert_after": PLAID_SYNC_CURSOR_FIELD,
+                    "description": (
+                        "Non-secret SHA-256 prefix of the Plaid Item ID bound to "
+                        "the stored sync cursor to detect Item relinking safely."
+                    ),
+                    "read_only": 1,
+                },
+                {
+                    "fieldname": PLAID_LAST_SYNC_AT_FIELD,
+                    "label": "Plaid Last Sync At",
+                    "fieldtype": "Datetime",
+                    "insert_after": PLAID_SYNC_ITEM_FINGERPRINT_FIELD,
+                    "description": "Timestamp of the last completed protected Plaid sync.",
+                    "read_only": 1,
+                },
             ]
         },
         update=True,
