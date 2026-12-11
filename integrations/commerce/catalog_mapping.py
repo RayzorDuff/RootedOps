@@ -116,14 +116,130 @@ def validate_cohort_rows(rows, *, require_nonempty=True, min_count=1):
     return rows
 
 
+SUPPORTED_CATALOG_MODES = ("legacy_24", "dynamic_reviewed")
+
+
+def validate_legacy_24_rollback(mp, config, *, site="danks.store", provider="woocommerce"):
+    """Enforce rollback preconditions before operating in legacy_24 when MP 074 has dynamic state.
+
+    Prevents a rollback to legacy_24 from silently reactivating disabled/paused legacy products,
+    exposing stale quantities, or orphaning active/open-order dynamic mappings outside IDs 62..85.
+    Pre-074 or unbootstrapped databases (where mp_catalog_mappings is empty) pass cleanly.
+    """
+    if mp is None or not callable(getattr(mp, "connect", None)):
+        return {"checked": False, "reason": "no_mp_connection"}
+    try:
+        with mp.connect() as db:
+            raw = db.execute(
+                "SELECT public.mp_catalog_worker(%s::jsonb)",
+                (json.dumps({"action": "active_cohort", "provider": provider, "site_key": site}),),
+            ).fetchone()[0]
+    except Exception as exc:
+        # Allow pre-074 installations where mp_catalog_worker does not yet exist to keep running legacy_24.
+        msg = str(exc).lower()
+        if "mp_catalog_worker" in msg and ("does not exist" in msg or "undefined" in msg):
+            return {"checked": False, "reason": "pre_074_schema"}
+        raise
+
+    cohort = json.loads(raw) if isinstance(raw, str) else (raw or {})
+    active = cohort.get("active_mappings") or []
+    paused = cohort.get("paused_mappings") or []
+    disable_pending = cohort.get("disable_pending_mappings") or []
+    order_mappings = cohort.get("order_mappings") or []
+    disabled_ids = [int(ec) for ec in (cohort.get("disabled_ecommerce_ids") or [])]
+
+    # Unbootstrapped / empty MP 074 state (no active, paused, disabled, or open-order dynamic rows):
+    # safe for normal pre-cutover legacy_24 operation.
+    if not (active or paused or disable_pending or order_mappings or disabled_ids):
+        return {"checked": True, "safe": True, "state": "unbootstrapped"}
+
+    legacy_rows = config.get("published_inventory") or []
+    if legacy_rows:
+        legacy_by_ec = {
+            int(m["ecommerce_id"]): {
+                "woo_id": str(m["woo_id"]),
+                "sku": (m.get("sku") or ""),
+                "source_key": (m.get("source_key") or ""),
+            }
+            for m in legacy_rows
+        }
+    else:
+        legacy_by_ec = {
+            int(m["ecommerce_id"]): {
+                "woo_id": str(woo_id),
+                "sku": (m.get("sku") or ""),
+                "source_key": None,
+            }
+            for woo_id, m in (config.get("mappings") or {}).items()
+            if isinstance(m, dict) and m.get("ecommerce_id") is not None and m.get("enabled") is not False
+        }
+    active_by_ec = {int(m["ecommerce_id"]): m for m in active}
+
+    blockers = []
+    # 1. Any paused or disable_pending mapping cannot be silently rolled back without reconciliation.
+    if paused:
+        blockers.append(
+            f"paused mapping(s) {sorted(int(m['ecommerce_id']) for m in paused)} would silently resume sync"
+        )
+    if disable_pending:
+        blockers.append(
+            f"disable_pending mapping(s) {sorted(int(m['ecommerce_id']) for m in disable_pending)} have unconfirmed Woo zero-stock/shutdown"
+        )
+
+    # 2. Any non-legacy mapping still active, paused, disable_pending, or with open orders would be orphaned.
+    non_legacy_active = sorted(ec for ec in active_by_ec if ec not in legacy_by_ec)
+    if non_legacy_active:
+        blockers.append(
+            f"non-legacy active mapping(s) {non_legacy_active} must be disabled, zeroed, and drained before rollback"
+        )
+    non_legacy_orders = sorted(
+        int(m["ecommerce_id"]) for m in order_mappings
+        if int(m["ecommerce_id"]) not in legacy_by_ec and (m.get("enabled") or int(m.get("open_order_count") or 0) > 0)
+    )
+    if non_legacy_orders:
+        blockers.append(
+            f"non-legacy mapping(s) {non_legacy_orders} still have open orders or active admission"
+        )
+
+    # 3. Any legacy 62..85 mapping disabled or drifted in MP 074 would be silently reactivated/corrupted!
+    missing_or_disabled_legacy = sorted(ec for ec in legacy_by_ec if ec not in active_by_ec)
+    if missing_or_disabled_legacy:
+        blockers.append(
+            f"legacy mapping(s) {missing_or_disabled_legacy} are disabled or inactive in MP 074 and would be reactivated"
+        )
+    drifted_legacy = []
+    for ec, leg in sorted(legacy_by_ec.items()):
+        act = active_by_ec.get(ec)
+        if not act:
+            continue
+        source_drifted = leg["source_key"] is not None and (act.get("source_key") or "") != leg["source_key"]
+        if str(act.get("woo_id")) != leg["woo_id"] or (act.get("sku") or "") != leg["sku"] or source_drifted:
+            drifted_legacy.append(ec)
+    if drifted_legacy:
+        blockers.append(f"legacy mapping(s) {drifted_legacy} identity drifted from static published_inventory")
+
+    if blockers:
+        raise ValueError(
+            "Unsafe rollback to legacy_24; reconcile or safely shut down affected listings first: "
+            + "; ".join(blockers)
+        )
+    return {"checked": True, "safe": True, "state": "legacy_24_equivalent"}
+
+
 def load_reviewed_cohort(mp, config, *, site="danks.store", provider="woocommerce"):
     """Load the active reviewed mapping cohort consistently for stock publication and order admission.
 
     Supports:
     - catalog_mode == 'dynamic_reviewed': reads versioned cohort from MP mp_catalog_worker('active_cohort').
-    - default/legacy mode: preserves exact existing 24-product cohort (ecommerce_id 62..85).
+      Fails closed if mp is None.
+    - catalog_mode == 'legacy_24' (default when omitted): preserves exact 24-product cohort (62..85)
+      and enforces rollback preconditions whenever MP 074 contains dynamic state.
+    - Any other catalog_mode fails closed.
     """
     mode = config.get("catalog_mode", "legacy_24")
+    if mode not in SUPPORTED_CATALOG_MODES:
+        raise ValueError(f"Unsupported catalog_mode: {mode}")
+
     if mode == "legacy_24":
         mappings = config.get("published_inventory")
         if not isinstance(mappings, list) or len(mappings) != 24:
@@ -132,6 +248,8 @@ def load_reviewed_cohort(mp, config, *, site="danks.store", provider="woocommerc
             raise ValueError("Inventory cohort differs from reviewed owner handoff")
         if len({m["woo_id"] for m in mappings}) != 24:
             raise ValueError("Duplicate Woo stock target")
+        if mp is not None:
+            validate_legacy_24_rollback(mp, config, site=site, provider=provider)
         return {
             "catalog_mode": "legacy_24",
             "cohort_revision": "legacy-24-62-85",
@@ -141,8 +259,8 @@ def load_reviewed_cohort(mp, config, *, site="danks.store", provider="woocommerc
             "order_mappings": [],
         }
 
-    if mode != "dynamic_reviewed":
-        raise ValueError(f"Unsupported catalog_mode: {mode}")
+    if mp is None:
+        raise ValueError("MushroomProcess connection required in dynamic_reviewed mode")
 
     with mp.connect() as db:
         raw = db.execute(
@@ -152,16 +270,20 @@ def load_reviewed_cohort(mp, config, *, site="danks.store", provider="woocommerc
     cohort = json.loads(raw) if isinstance(raw, str) else raw
     min_active = int(config.get("min_active_mappings", 1))
     active = validate_cohort_rows(cohort.get("active_mappings") or [], require_nonempty=min_active > 0, min_count=min_active)
+    paused = validate_cohort_rows(cohort.get("paused_mappings") or [], require_nonempty=False, min_count=0)
     disable_pending = validate_cohort_rows(cohort.get("disable_pending_mappings") or [], require_nonempty=False, min_count=0)
-    # Active and disable_pending sets must never share a Woo target
-    overlap = {m["woo_id"] for m in active} & {m["woo_id"] for m in disable_pending}
+    # Active, paused, and disable_pending sets must never share a Woo target
+    active_ids = {m["woo_id"] for m in active}
+    paused_ids = {m["woo_id"] for m in paused}
+    disable_ids = {m["woo_id"] for m in disable_pending}
+    overlap = (active_ids & disable_ids) | (active_ids & paused_ids) | (paused_ids & disable_ids)
     if overlap:
-        raise ValueError(f"Woo target(s) simultaneously active and disable_pending: {sorted(overlap)}")
+        raise ValueError(f"Woo target(s) in conflicting lifecycle states: {sorted(overlap)}")
     return {
         "catalog_mode": "dynamic_reviewed",
         "cohort_revision": cohort.get("cohort_revision") or "",
         "active_mappings": active,
-        "paused_mappings": cohort.get("paused_mappings") or [],
+        "paused_mappings": paused,
         "disable_pending_mappings": disable_pending,
         "order_mappings": cohort.get("order_mappings") or [],
     }
@@ -199,25 +321,33 @@ def bootstrap_existing_cohort(mp, config, *, actor, reason="Bootstrap existing 2
 def merge_order_admission_config(config, cohort):
     """Build consistent order-admission mappings and approved_item_codes from the reviewed cohort.
 
-    Disabled mappings are emitted with enabled=False so new orders fail closed ('item_disabled'),
-    while existing open orders and reservations remain intact.
+    In dynamic_reviewed mode, NEVER seeds stale static mappings or approved_item_codes from config:
+    - Active (including sync_paused active) rows in order_mappings are admitted with enabled=True.
+    - Disabled rows with pending remote shutdown or open orders are emitted with enabled=False
+      so new orders fail closed ('item_disabled'), while existing commitments remain intact.
+    - Fully drained disabled rows (omitted from order_mappings) stay absent and fail closed
+      ('item_unmapped') with zero stale static survival.
     """
-    if cohort.get("catalog_mode") != "dynamic_reviewed":
+    mode = cohort.get("catalog_mode")
+    if mode not in SUPPORTED_CATALOG_MODES:
+        raise ValueError(f"Unsupported cohort catalog_mode: {mode}")
+    if mode == "legacy_24":
         return dict(config.get("mappings") or {}), list(config.get("approved_item_codes") or [])
-    mappings = dict(config.get("mappings") or {})
-    approved_items = set(config.get("approved_item_codes") or [])
+    mappings = {}
+    approved_items = set()
     for row in cohort.get("order_mappings") or []:
         woo_key = str(row["woo_id"])
+        enabled = bool(row.get("enabled", False))
         entry = {
             "sku": row["sku"],
             "erp_item_code": row["erp_item_code"],
             "ecommerce_id": row["ecommerce_id"],
-            "enabled": bool(row.get("enabled", False)),
+            "enabled": enabled,
         }
         if row.get("product_id"):
             entry["product_id"] = row["product_id"]
         mappings[woo_key] = entry
-        if row.get("enabled") and row.get("erp_item_code"):
+        if enabled and row.get("erp_item_code"):
             approved_items.add(row["erp_item_code"])
     return mappings, sorted(approved_items)
 

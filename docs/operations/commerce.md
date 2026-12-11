@@ -188,13 +188,33 @@ explicitly reviewed mapping lifecycle shared consistently by stock publication
    or storefront content.
 4. Set `"catalog_mode": "dynamic_reviewed"` and `"min_active_mappings": 24` in
    private `orders.json` only after verifying readback. Legacy 24-product mode
-   remains the default when `catalog_mode` is omitted.
-5. **Pause vs Disable**: `pause_sync` temporarily skips stock updates while keeping
-   the mapping active. `disable` marks `disable_pending=true`, stops new order
-   admission (`item_disabled`), zeros stock atomically via `rootedops_mp_stock`
+   (`"catalog_mode": "legacy_24"`) remains the default when `catalog_mode` is
+   omitted; any unrecognized `catalog_mode` fails closed.
+5. **Consistent fail-closed admission (`dynamic_reviewed`)**: Stock publication
+   (`scripts/commerce_stock_publish_local.py`, `integrations/commerce/mp_publication.py`),
+   order review (`production_order.py review`), and order admission (`work-once`,
+   `cycle`) all require `COMMERCE_LIVE_MP_DSN` and consume the live MushroomProcess
+   reviewed cohort without falling back to stale static `orders.json` mappings.
+6. **Pause vs Disable**: `pause_sync` temporarily skips stock updates while keeping
+   the mapping active for order admission. `disable` marks `disable_pending=true`,
+   stops new order admission (`item_disabled` while pending or open orders remain;
+   `item_unmapped` once drained), zeros stock atomically via `rootedops_mp_stock`
    (or verifies non-`publish` status) on readback, and preserves all open orders,
    reservations, and fulfillment history.
-6. **Rollback**: Set `"catalog_mode": "legacy_24"` (or remove `catalog_mode`) in
-   private `orders.json` and restore the previous stock worker checkout if needed.
-   Retain `mp_catalog_*` tables and `mp_catalog_mapping_revisions` as immutable
-   audit history; never overwrite active commerce databases with an older dump.
+7. **Rollback preconditions (NOT automatically safe after dynamic changes)**:
+   Switching back to `"catalog_mode": "legacy_24"` is blocked by runtime guards
+   (`validate_legacy_24_rollback`) whenever MushroomProcess `074` has diverged from
+   the exact 24-product static cohort (`ecommerce_id` 62–85). Before rolling back
+   to `legacy_24`, an operator must complete a reviewed reconciliation:
+   - Disable every non-legacy mapping (`ecommerce_id` outside 62–85), confirm Woo
+     zero-stock/shutdown readback (`disable_pending=false`), and fulfill or resolve
+     every open order (`open_order_count=0`) so no active listing or order is orphaned.
+   - Resolve any paused (`sync_paused=true`) or `disable_pending` legacy mapping,
+     and confirm all 24 legacy mappings (`62..85`) are active with unchanged
+     `woo_id`, `sku`, and `source_key` identities (preventing silent reactivation
+     of disabled products or stale stock publication).
+   - If any legacy listing must remain disabled or non-legacy listings have open
+     orders, stay in `dynamic_reviewed` (or pause the stock timer/order cycle
+     cleanly) rather than forcing `legacy_24`.
+   - Retain `mp_catalog_*` tables and `mp_catalog_mapping_revisions` as immutable
+     audit history; never overwrite active commerce databases with an older dump.

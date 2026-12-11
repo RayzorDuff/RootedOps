@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from wsgiref.simple_server import make_server
 
-from catalog_mapping import load_reviewed_cohort, merge_order_admission_config
+from catalog_mapping import SUPPORTED_CATALOG_MODES, load_reviewed_cohort, merge_order_admission_config, validate_legacy_24_rollback
 from clover_sandbox import CloverSandboxEvidence
 from customer_signals import request_erp_customer
 from inbox import Inbox, PostgresInventory, ReviewedERP, application, deliver_one
@@ -53,10 +53,17 @@ def order_scope(config, command, selected=None):
 
 
 def pilot_config(config, *, mp=None):
-    if config.get('catalog_mode') == 'dynamic_reviewed' and mp is not None:
+    mode = config.get('catalog_mode', 'legacy_24')
+    if mode not in SUPPORTED_CATALOG_MODES:
+        raise ValueError(f'Unsupported catalog_mode: {mode}')
+    if mode == 'dynamic_reviewed':
+        if mp is None:
+            raise ValueError('MushroomProcess connection required in dynamic_reviewed mode')
         cohort = load_reviewed_cohort(mp, config, site=config.get('site_key', SITE))
         mappings, items = merge_order_admission_config(config, cohort)
     else:
+        if mp is not None:
+            validate_legacy_24_rollback(mp, config, site=config.get('site_key', SITE))
         mappings = config['mappings']
         items = config['approved_item_codes']
     if not isinstance(items, list) or not items:
@@ -202,7 +209,20 @@ def main():
         print(json.dumps(inbox.order_queue(*key[:2]), default=str))
         return
     if command == 'review':
-        print(json.dumps(review_order(inbox, key, config, cutoff)))
+        mode = config.get('catalog_mode', 'legacy_24')
+        if mode not in SUPPORTED_CATALOG_MODES:
+            parser.error(f'Unsupported catalog_mode: {mode}')
+        review_mp = None
+        if mode == 'dynamic_reviewed':
+            dsn = os.environ.get('COMMERCE_LIVE_MP_DSN', '').strip()
+            if not dsn:
+                parser.error('COMMERCE_LIVE_MP_DSN required for review in dynamic_reviewed mode')
+            review_mp = PostgresInventory(connector(dsn, config['mp_database']),
+                                          erp_site='erp.danks.store', production=True)
+        elif os.environ.get('COMMERCE_LIVE_MP_DSN', '').strip():
+            review_mp = PostgresInventory(connector(os.environ['COMMERCE_LIVE_MP_DSN'], config['mp_database']),
+                                          erp_site='erp.danks.store', production=True)
+        print(json.dumps(review_order(inbox, key, config, cutoff, mp=review_mp)))
         return
     if command == 'status':
         print(json.dumps(inbox.order_status(key), default=str))

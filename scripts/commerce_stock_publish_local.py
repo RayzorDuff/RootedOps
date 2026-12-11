@@ -163,7 +163,8 @@ def publish(config, worker, state, *, run=subprocess.run):
         mappings = cohort['active_mappings']
         disable_pending = cohort['disable_pending_mappings']
     else:
-        cohort = None
+        # Enforces legacy_24 rollback preconditions whenever MP 074 has dynamic state
+        cohort = load_reviewed_cohort(mp, config, site=site)
         mappings = legacy_mappings
         disable_pending = []
 
