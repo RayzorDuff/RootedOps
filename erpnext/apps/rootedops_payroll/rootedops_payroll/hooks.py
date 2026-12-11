@@ -165,6 +165,12 @@ doc_events = {
             "bind_stock_linked_bank_profile"
         ),
     },
+    "Plaid Settings": {
+        "on_update": (
+            "rootedops_payroll.services.plaid_erpnext_compat."
+            "ensure_protected_plaid_scheduler"
+        ),
+    },
     "Journal Entry": {
         "on_cancel": (
             "rootedops_payroll.services.tax_compliance."
@@ -176,23 +182,11 @@ doc_events = {
 # Scheduled Tasks
 # ---------------
 
-# scheduler_events = {
-# 	"all": [
-# 		"rootedops_payroll.tasks.all"
-# 	],
-# 	"daily": [
-# 		"rootedops_payroll.tasks.daily"
-# 	],
-# 	"hourly": [
-# 		"rootedops_payroll.tasks.hourly"
-# 	],
-# 	"weekly": [
-# 		"rootedops_payroll.tasks.weekly"
-# 	],
-# 	"monthly": [
-# 		"rootedops_payroll.tasks.monthly"
-# 	],
-# }
+scheduler_events = {
+    "hourly_maintenance": [
+        "rootedops_payroll.services.plaid_sync.automatic_synchronization",
+    ],
+}
 
 # Testing
 # -------
@@ -207,6 +201,10 @@ override_whitelisted_methods = {
         "erpnext.erpnext_integrations.doctype.plaid_settings."
         "plaid_settings.enqueue_synchronization"
     ): "rootedops_payroll.api.plaid_sync.enqueue_synchronization",
+    (
+        "erpnext.erpnext_integrations.doctype.plaid_settings."
+        "plaid_settings.sync_transactions"
+    ): "rootedops_payroll.api.plaid_sync.sync_transactions",
 }
 #
 # each overriding function accepts a `data` argument;
@@ -232,7 +230,9 @@ override_whitelisted_methods = {
 
 # Job Events
 # ----------
-# before_job = ["rootedops_payroll.utils.before_job"]
+before_job = [
+    "rootedops_payroll.services.plaid_erpnext_compat.block_unprotected_native_plaid_job",
+]
 # after_job = ["rootedops_payroll.utils.after_job"]
 
 # User Data Protection
