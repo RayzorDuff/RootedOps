@@ -110,7 +110,7 @@ def rehearse_credit(review, approved):
         raise ValueError('Return line linkage changed')
     credit.set('items', selected)
     credit.insert()
-    credit.reload()
+    credit = frappe.get_doc('Sales Invoice', credit.name)
     if (credit.docstatus != 0 or not credit.is_return or credit.return_against != invoice.name
             or credit.update_stock or str(credit.posting_date) != day.isoformat()
             or Decimal(str(credit.grand_total)) != -amount
