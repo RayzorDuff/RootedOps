@@ -7,3 +7,5 @@ The accepted baseline includes independent isolated Test3 recovery and the super
 Start with the archived [merge/readiness record](../archive/source/doc/test3-merge-readiness-2026-11-30.md), [continuation record](../archive/source/doc/test3-continuation-2026-11-30.md) and [coordinated release records](../../../releases/archive/coordinated/2026.12/REVIEW.md). Their statements are scoped to their original checkpoint; the later [backup disposition](https://github.com/RayzorDuff/RootedOps/issues/160#issuecomment-7391668261) supersedes earlier recurring-adoption gates.
 
 Preserve remaining functional limits: complete commerce/payment/settlement/refund/reconciliation, delivery/carrier, optional document storage, QR continuity, broader routing and application-specific security matrices are not implied by infrastructure health. Keep original private logs/records out of Git; sanitized acceptance should link exact source identities and limitations.
+
+See the [commerce runtime observation](commerce-runtime.md) for installed evidence and pending checks.
