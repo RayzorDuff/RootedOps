@@ -21,19 +21,23 @@ Installed Woo native fulfillment API/version acceptance is still required before
 replacing that bridge; this change does not infer installed capabilities.
 
 Actual postage costs/refunds are independent from the customer-paid shipping
-charge. `postage_reconciliation.py` signs immutable MP cost references; the ERP
-`rootedops_commerce.postage.record` boundary verifies the signature, site scope,
-accounting role, company and USD posting accounts. It creates **draft** Journal
-Entries using the existing durable external receipt registry. Same reference and
-payload return the same ERP result; conflicting evidence needs reconciliation.
-Refunds must refer to an acknowledged original purchase of the same amount/company.
-No stock movement, Sales Invoice modification or revenue recalculation occurs.
+charge. `postage_reconciliation.py` reads immutable MushroomProcess migration 072
+cost events from `public.mp_shipping_actual_cost_events` (`carrier_environment IN ('production', 'manual_actual')`)
+and signs them; the ERP `rootedops_commerce.postage.record` boundary verifies
+the signature, immutable provenance (`tem` and `unknown` are always rejected),
+site/order scope, accounting role, company and USD posting accounts. It creates
+**draft** Journal Entries only (`docstatus=0`; automated submission is prohibited)
+using the existing durable external receipt registry. Same reference and payload
+return the same ERP result; conflicting evidence needs reconciliation. Refunds
+must refer to an acknowledged original purchase of the same amount, provenance
+and company. No stock movement, Sales Invoice modification or revenue
+recalculation occurs.
 
 An accountant must review the shipping expense and funding/clearing account pair
 before enabling configuration. The funding account depends on the approved USPS
 Payments arrangement; do not assume ordinary website credit-card billing applies.
 No account is created, selected or enabled by the example configuration. Draft
-review/submission is separate from outbox acknowledgement. ERP native endpoint
-acceptance against a disposable Frappe site remains required before deployment.
+review/submission is separate from outbox acknowledgement. EPS/card settlement
+reconciliation remains a separately documented follow-up increment.
 
-MushroomProcess owns assignment, boxes, actual postage/refunds, label artifacts, printing and physical handover. RootedOps retains the quantity/tracking bridge and stock-neutral ERP fulfillment receipts. No new checkout rates, stock changes, revenue calculation, purchases or pickups are authorized. See the [operating procedure](../../operations/commerce.md#shipping-cost-reconciliation-staging).
+MushroomProcess owns assignment, boxes, actual postage/refunds, label artifacts, printing and physical handover. RootedOps retains the quantity/tracking bridge and stock-neutral ERP fulfillment receipts. No new checkout rates, stock changes, revenue calculation, purchases or pickups are authorized. See the [operating procedure](../../operations/commerce.md#shipping-cost-reconciliation).

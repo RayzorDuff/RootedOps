@@ -4,14 +4,12 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 - Add an opt-in MushroomProcess USPS worker timer with volatile authorization and a restricted private dotenv projection.
-
+- Add signed, idempotent draft-only ERPNext journals for actual postage and confirmed refunds reconciled with MushroomProcess migration 072 immutable carrier provenance (`production`/`manual_actual` only; TEM and unknown provenance rejected; automated submission disabled), plus a read-only USPS credential-presence inventory.
 - Repair Plaid production synchronization (`rootedops_payroll 0.4.11`, #218 / #7): replace verification-only profile sync with a shared, protected, profile-aware importer for manual and scheduled sync across all connection profiles; stop ERPNext's unprotected native `automatic_synchronization` job on migration and guard background jobs via `before_job` without modifying upstream ERPNext files; validate Item health, membership, and canonical non-duplicate active Bank Accounts at execution time; reuse `plaid_history_matching.py` and `RootedOps Integration Event` for multiplicity-aware overlap protection, durable relink aliases, and review exceptions; handle pending/modified/removed transactions explicitly while preserving reconciled Bank Transactions; serialize concurrent imports with MariaDB locks and advance encrypted Item cursors only after atomic commit.
 - Accept reviewed WooCommerce discount allocations and link separately verified zero-balance accounting evidence for ordinary fulfillment.
 - Add opt-in Omnigent v0.24.0 production Compose integration (`omnigent` profile) with Authentik OIDC, registry-verified immutable image digests, fail-closed configuration validation, NGINX WebSocket vhosts, pinned native host registration helper, platform-independent AI resource capability registry, and optional backup/TestN-isolated recovery hooks.
 
 ## [1.7.0] - 2026-12-03
-
-- Add signed, idempotent draft ERPNext journals for actual postage and confirmed refunds, plus a read-only USPS credential-presence inventory; live endpoint and provider acceptance remain separate.
 
 - Replace mixed product/setup/history documentation with the approved product introduction, evaluation tutorial, administrator-led installation, current operations and maintained technical/developer references.
 - Move the canonical changelog to the repository root, preserve full historical contents/Unreleased text in the source archive and update release tooling and consolidated historical lookup.
