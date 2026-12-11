@@ -153,3 +153,87 @@ order, payment, stock publication and shipment reconciliation paths are unchange
 ### Postage accounting configuration and production gate
 
 RootedOps `.env.example` defines the disabled-by-default `COMMERCE_POSTAGE_*` and `MP_SHIPPING_ACCOUNTING_PASSWORD` contract (`COMMERCE_POSTAGE_ENABLED=false`, `COMMERCE_POSTAGE_AUTO_SUBMIT=false`). MushroomProcess migration `072` provides immutable `carrier_environment` provenance on `mp_shipping_boxes` and `mp_shipping_cost_events`, exposes `public.mp_shipping_actual_cost_events` filtered strictly to `('production', 'manual_actual')`, and enforces at the database trigger layer that non-production (`tem` / `unknown`) cost events can never be acknowledged for accounting. Both the RootedOps reconciler (`integrations/commerce/postage_reconciliation.py`) and the ERPNext endpoint (`rootedops_commerce.postage.record`) verify immutable `carrier_environment IN ('production', 'manual_actual')` and reject `tem`, `unknown`, or missing provenance before creating any draft Journal Entry. Production reconciliation creates **draft Journal Entries only** (`docstatus=0`, `COMMERCE_POSTAGE_AUTO_SUBMIT=false`); approval and submission remain manual ERP accounting steps. Draft acknowledgements require the exact amount and draft receipt status; they are not evidence of posting or settlement. TEM/synthetic journals belong exclusively in disposable staging ERP. Never book a card authorization hold as postage; EPS/card settlement reconciliation remains a separately documented follow-up increment.
+
+## Clover settlement (staging)
+
+This draft-only procedure is not accepted for live merchant settlement. Use the most detailed available processor funding report or statement; an API
+source must have the same merchant, settlement and bank trace evidence. No
+merchant-specific funding API or actual export layout was established here.
+The manual normalization path does not infer fees from gross less net.
+
+1. Match one funding/deposit reference and bank row (trace/entry ID, date, and
+   amount) to the reviewed merchant and currency. If the processor debits fees
+   separately, match the separate fee debit and reference.
+2. Retain the bank and processor originals privately, and use `sha256sum` on
+   the reviewed funding source. Record each actual capture, fee, reversal, or
+   classified adjustment. List POS/other Clover sales along with Woo sales
+   when the deposit combines channels. Use ERP voucher references for the
+   gross already booked per channel. The same ERP voucher may group lines within
+   one batch if its GL matches their combined clearing amount. Split vouchers
+   spanning batches require review.
+3. The draft for a deposit debits Bank for net, debits merchant fee expense
+   for actual withheld fees, clears the already-booked gross by channel, and
+   records separately classified adjustments. A separately billed fee draft
+   debits fee expense and credits Bank against its matched debit. Previously
+   posted refund/chargeback clearing amounts reduce the clearing balance of a
+   deposit. An unclassified adjustment or unbalanced batch stops.
+4. ERP verifies company/currency and posted clearing GL before drafting the
+   Journal Entry. Reimports return the same draft by merchant and funding
+   reference. Reuse of an underlying bank, funding line or clearing voucher
+   across batches stops for review. This path uses a dedicated ERP site and
+   leaves the Journal Entry in draft.
+
+Use a private JSON manifest with keys `merchant`, `environment` (`sandbox` or
+`live` as source classification), `reference`, `currency`, `source`
+(`funding_report`, `merchant_statement` or `verified_funding_api`),
+`source_sha256`, `kind` (`deposit` or `separate_fee_debit`), `gross`, `net`, and
+`bank` containing `reference`, `date`, `amount` and matching `kind`.
+Normalize the private detail to the following columns. When channel clearing
+was already posted, give a `DocType:ID` voucher reference.
+
+```csv
+kind,reference,channel,amount,erp_reference
+capture,synthetic-woo-ref,woo,60.00,Payment Entry:SYN-WOO
+capture,synthetic-pos-ref,pos,40.00,Journal Entry:SYN-POS
+processing_fee,synthetic-fee-ref,,3.00,
+reserve_withheld,synthetic-reserve-ref,,2.00,
+```
+
+Configure the reviewed policy with `merchant`, `environment`, `company`,
+`currency`, `bank`, `fees`, `clearing_by_channel` and named `adjustments` with
+`account` and `side`. Copy the policy into the private staging site setting
+`commerce_clover_settlement_pilot` and add `enabled: true` only during the
+staging test. Use a staging Accounts Manager credential in a private curl config.
+
+```bash
+python integrations/commerce/import_clover_funding.py \
+  "$FUNDING_MANIFEST" "$FUNDING_DETAIL_CSV" "$FUNDING_POLICY" "$PRIVATE_ERP_PAYLOAD"
+curl --silent --show-error --fail-with-body --config "$ERP_CURL_CONFIG" \
+  --header 'Content-Type: application/json' --data-binary "@$PRIVATE_ERP_PAYLOAD" \
+  ${STAGING_ERP_URL%/}/api/method/rootedops_commerce.clover_settlement.draft_settlement
+```
+
+Expect `message.status: draft` and the same Journal Entry reference on exact
+retry. Disable the staging flag after the test. Keep the draft for review.
+
+### Merchant evidence
+
+Provide a redacted **Clover funding/Deposits detail export or processor funding
+report for one complete payout**, the **monthly statement page that itemizes
+processing fees**, and the **matching bank credit**. Keep stable pseudonyms
+consistent across files for merchant, charge, batch, settlement and bank trace.
+Retain the funding date, gross, net, currency, each posted fee/refund/chargeback/
+reserve/adjustment, and any Woo/POS indicator or transaction reference that ties
+to each sale. Include the matching bank debit if fees are billed separately.
+Redact account numbers, card data, customer data and credentials. If the merchant
+portal provides no batch-level fee detail, include the statement's exact fee
+period and any report that associates the statement with funding batches. An
+unresolved difference remains for review.
+
+### Funding approval and recovery
+
+Stop after normalization. Independently compare original file checksum, normalized detail, signed clearing movements and proposed accounts with the statement. For live-source evidence also supply bank.transaction (existing ERP Bank Transaction name) and use its transaction_id for bank.reference. Check the canonical Plaid account and existing reconciliation first. Require the unallocated bank movement in the isolated copy. Never create another bank row. Pin the printed digest as review_sha256 in the staging policy only after review, then perform the staging POST above.
+
+Retain the draft ID and revision. Retry identical evidence after timeout. Inspect the journal and receipt before correction. Do not edit, cancel, delete or bypass receipts to force a retry. Route posted corrections through separately reviewed reversal vouchers. Imported history drafts cannot substitute for posted GL. Match a historical Clover payment once by original transaction and posted voucher, regardless of sales channel. Never include cash.
+
+For a later production release require native tests, reviewed site/account mapping, restore and replay proof, independent merchant evidence and an approved change to the staging restriction. Keep automatic submission disabled. Confirm the exact Ecwid billing line, merchant, gateway/API, POS, refund history and funding rights with the provider before any cancellation.
