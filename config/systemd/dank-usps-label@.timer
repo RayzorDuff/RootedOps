@@ -1,0 +1,9 @@
+[Unit]
+Description=Poll the Dank MushroomProcess USPS label queue (%i)
+ConditionPathExists=/run/rootedops/usps-%i-authorized
+
+[Timer]
+OnActiveSec=10s
+OnUnitInactiveSec=30s
+AccuracySec=5s
+Unit=dank-usps-label@%i.service
