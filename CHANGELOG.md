@@ -3,6 +3,7 @@
 This changelog summarizes meaningful RootedOps milestones. Complete historical entries, including incremental development phases and their original wording, are preserved in the [indexed changelog source record](docs/engineering/archive/source/doc/CHANGELOG.md). [Release records](releases/README.md) retain exact versions and provenance.
 
 ## [Unreleased]
+- Require reviewed freight classification, verify versioned checkout tax allocations, and support signed full-address jurisdiction evidence from a configured Woo resolver.
 - Verify the checked-out MushroomProcess dependency in native commerce CI and record the source revision on standalone ERPNext candidate images.
 - Expose scoped admission stage and safe retry eligibility and verify additional Ecwid archive populations against protected count evidence.
 - Report order admission prerequisites from durable receipts and provide reviewed, additive ERP Item tax class reconciliation.

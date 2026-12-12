@@ -29,6 +29,18 @@ def authenticate(raw, signature, secrets):
     return hashlib.sha256(raw).hexdigest()
 
 
+TAX_REVIEW_ACTIONS = {
+    'tax_classification_review': 'Review the SKU classification and jurisdiction class rule.',
+    'tax_shipping_policy_review': 'Approve the freight Item and method-specific freight treatment.',
+    'destination_jurisdiction_review': 'Verify the full address and obtain an approved, unambiguous jurisdiction profile.',
+    'tax_rate_review': 'Review the effective rates and Woo rate identifiers for the resolved jurisdictions.',
+    'tax_checkout_mismatch_review': 'Reconcile the signed checkout amounts against the approved calculation.',
+    'tax_delivery_fee_review': 'Review fee applicability, exemption evidence and separate fee accounting.',
+    'tax_policy_expired_review': 'Approve policy and jurisdiction evidence effective on the checkout date.',
+    'tax_sourcing_method_review': 'Approve the sourcing basis for this fulfillment method.',
+}
+
+
 class OrderReview(ValueError):
     """A signed order needs a reviewed mapping or commercial decision."""
 
@@ -137,7 +149,12 @@ def normalize_order(order, identity, mappings, gateways, *, tax_policy=None, pil
             # A generic amount-based POS button is not a real product.
             # Check the mapped ERP identity, not the untrusted Woo item label.
             from tax_policy import require_approved_item
-            require_approved_item(mapping['erp_item_code'], tax_policy)
+            try:
+                require_approved_item(mapping['erp_item_code'], tax_policy)
+            except ValueError as exc:
+                if channel_tax_policy is not None:
+                    raise OrderReview('tax_classification_review') from exc
+                raise
         qty = line['quantity']
         if type(qty) is not int or qty <= 0:
             raise ValueError('Positive integer operational quantity required')
@@ -179,7 +196,7 @@ def normalize_order(order, identity, mappings, gateways, *, tax_policy=None, pil
                     result['catalog_revision'] = catalog_revision
                 result['source_created_gmt'] = order['date_created_gmt']
             result.update(order_intake_mode='reviewed_mapping', line_sources=sources,
-                          commercial=woo_commercial(order, amounts))
+                          commercial=woo_commercial(order, amounts, channel_tax=channel_tax_policy is not None))
             if processor == 'no_payment_required':
                 commercial = result['commercial']
                 # Retain evidence that otherwise disappears when every net line is zero.
@@ -219,22 +236,24 @@ def zero_balance_discount(order):
             'line_subtotals': {str(row['id']): str(cents(row['subtotal'])) for row in order['line_items']}}
 
 
-def woo_commercial(order, amounts):
+def woo_commercial(order, amounts, *, channel_tax=False):
     from draft_mapping import cents
+    if order['fee_lines'] and channel_tax:
+        raise OrderReview('tax_delivery_fee_review')
     if order['fee_lines'] or order.get('prices_include_tax') is not False:
         raise OrderReview('commercial_review')
     subtotal = sum(cents(line['subtotal']) for line in order['line_items'])
     net = sum(cents(value) for value in amounts.values())
     if (any(cents(line['subtotal']) < cents(line['total']) for line in order['line_items'])
             or subtotal - net != cents(order['discount_total'])):
-        raise OrderReview('commercial_review')
+        raise OrderReview('tax_checkout_mismatch_review' if channel_tax else 'commercial_review')
     shipping, tax = cents(order['shipping_total']), cents(order['total_tax'])
     if (shipping != sum(cents(row['total']) for row in order['shipping_lines'])
             or cents(order['shipping_tax']) != sum(cents(row['total_tax']) for row in order['shipping_lines'])
             or cents(order['cart_tax']) != sum(cents(row['total_tax']) for row in order['line_items'])
             or tax != cents(order['cart_tax']) + cents(order['shipping_tax'])
             or cents(order['total']) != net + shipping + tax):
-        raise OrderReview('commercial_review')
+        raise OrderReview('tax_checkout_mismatch_review' if channel_tax else 'commercial_review')
     address = order.get('shipping') or {}
     if not address.get('country'):
         address = order.get('billing') or {}

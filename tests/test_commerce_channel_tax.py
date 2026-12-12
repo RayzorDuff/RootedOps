@@ -28,7 +28,7 @@ class ChannelTaxTests(unittest.TestCase):
                          rates={'1': rate})
         self.policy = dict(**dates, version=1, enabled=True, policy_id='synthetic-v1', site_key='fixture',
                            address_basis='shipping', shipping_item='FREIGHT',
-                           item_classes={'FOOD': 'grocery_food'}, destinations={address_ref: self.rule},
+                           item_classes={'FOOD': 'grocery_food', 'FREIGHT': 'shipping'}, destinations={address_ref: self.rule},
                            approved_coupons=['synthetic-promo'])
         self.order = dict(shipping=self.address, prices_include_tax=False, cart_tax='0.35', shipping_tax='0.10',
                           total_tax='0.45', discount_total='2.00', discount_tax='0.10',
@@ -62,17 +62,17 @@ class ChannelTaxTests(unittest.TestCase):
     def test_same_zip_and_total_cannot_substitute_for_reviewed_address_and_allocation(self):
         order = copy.deepcopy(self.order)
         order['shipping']['address_1'] = '11 Example Rd'
-        with self.assertRaisesRegex(OrderReview, 'channel_tax_review'):
+        with self.assertRaisesRegex(OrderReview, 'destination_jurisdiction_review'):
             woo_evidence(order, self.event, self.policy)
         order = copy.deepcopy(self.order)
         order['tax_lines'][0]['shipping_tax_total'] = '0.09'
-        with self.assertRaisesRegex(OrderReview, 'channel_tax_review'):
+        with self.assertRaisesRegex(OrderReview, 'tax_checkout_mismatch_review'):
             woo_evidence(order, self.event, self.policy)
 
     def test_missing_rate_and_unapproved_promotion_fail_closed(self):
         order = copy.deepcopy(self.order)
         order['line_items'][0].update(taxes=[], total_tax='0.00')
-        with self.assertRaisesRegex(OrderReview, 'channel_tax_review'):
+        with self.assertRaisesRegex(OrderReview, 'tax_rate_review'):
             woo_evidence(order, self.event, self.policy)
         order = copy.deepcopy(self.order)
         order['coupon_lines'][0]['code'] = 'other'
@@ -82,6 +82,8 @@ class ChannelTaxTests(unittest.TestCase):
     def test_new_addresses_share_only_the_reviewed_jurisdiction_profile(self):
         from unittest.mock import patch
         from destination_jurisdiction import METADATA_KEY, address_identity, attest, jurisdiction_key
+
+        self.version_two()
 
         secret = 'synthetic-resolver-evidence-signing-only'
         jurisdictions = [{'level': 'state', 'id': 'synthetic-state'},
@@ -106,6 +108,9 @@ class ChannelTaxTests(unittest.TestCase):
         with patch.dict('os.environ', {'COMMERCE_JURISDICTION_EVIDENCE_KEY': secret}):
             quote = woo_evidence(order, self.event, self.policy)
             self.assertEqual(quote['jurisdiction_profile'], profile_key)
+            self.assertEqual(quote['policy_sha256'], attestation['packet']['policy_sha256'])
+            with self.assertRaisesRegex(OrderReview, 'destination_jurisdiction_review'):
+                woo_evidence(order, self.event, dict(self.policy, approved_coupons=[]))
             self.assertEqual(observed[0][0]['address_1'], '77 UNSEEN ST')
             event = dict(self.event, channel_tax_evidence=quote)
             draft, quote = compile_draft(event, dict(currency='USD', company='Synthetic',
@@ -119,6 +124,81 @@ class ChannelTaxTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'complete checkout address'):
                 attest(order['shipping'], date, self.policy,
                        lambda a, d: dict(lookup(a,d), match='ambiguous'), secret)
+
+    def version_two(self):
+        self.policy['version'] = 2
+        self.rule.update(shipping_methods=['flat_rate:17'], source_references=['synthetic-source'],
+                         freight_review_reference='synthetic-freight-review',
+                         retail_delivery_fee=dict(disposition='not_due', review_reference='synthetic-fee-review'))
+        self.rule['rates']['1']['rate_percent'] = '5'
+        self.order['shipping_lines'][0]['instance_id'] = '17'
+
+    def validate_draft(self, quote):
+        event = dict(self.event, channel_tax_evidence=quote)
+        draft, _ = compile_draft(event, dict(currency='USD', company='Synthetic',
+            selling_price_list='Synthetic USD', shipping_item='FREIGHT', guest_customer='Synthetic Guest'))
+        taxes = validate_channel_evidence(quote, event, draft, self.policy, self.policy['item_classes'])
+        self.assertTrue(validate_erp_taxes(taxes, draft['taxes']))
+        return taxes
+
+    def test_exempt_grocery_and_taxable_cultivation_in_same_cart(self):
+        self.version_two()
+        self.rule['classes'].update(grocery_food=dict(rate_ids=[], zero_reason='synthetic-exemption'),
+                                    cultivation_supply=dict(rate_ids=['1']))
+        self.policy['item_classes']['SUPPLY'] = 'cultivation_supply'
+        self.order['line_items'][0].update(total_tax='0.00', taxes=[])
+        self.order['line_items'].append(dict(id=3, subtotal='7.00', total='7.00', total_tax='0.35',
+                                            taxes=[dict(id=1, total='0.35')]))
+        self.event['lines'].append(dict(line_id='3', erp_item_code='SUPPLY', quantity=1))
+        self.event['commercial']['line_totals']['3'] = '7.00'
+        self.event['total'] = '16.45'
+        quote = woo_evidence(self.order, self.event, self.policy)
+        self.assertEqual(quote['lines'][0]['zero_reason'], 'synthetic-exemption')
+        self.assertEqual(self.validate_draft(quote)[0]['tax_amount'], '0.45')
+
+    def test_fully_discounted_merchandise_with_taxable_or_exempt_freight(self):
+        self.version_two()
+        self.order['line_items'][0].update(total='0.00', total_tax='0.00', taxes=[])
+        self.order.update(cart_tax='0.00', total_tax='0.10', discount_total='9.00')
+        self.order['coupon_lines'][0]['discount'] = '9.00'
+        self.order['tax_lines'][0]['tax_total'] = '0.00'
+        self.event['commercial'].update(line_totals={'1': '0.00'}, tax='0.10')
+        self.event['total'] = '2.10'
+        quote = woo_evidence(self.order, self.event, self.policy)
+        self.assertEqual(quote['lines'][0]['zero_reason'], 'zero_net_amount')
+        self.assertEqual(self.validate_draft(quote)[0]['tax_amount'], '0.10')
+
+        self.rule['classes']['shipping'] = dict(rate_ids=[], zero_reason='reviewed-separable-freight')
+        self.order.update(tax_lines=[], shipping_tax='0.00', total_tax='0.00')
+        self.order['shipping_lines'][0].update(taxes=[], total_tax='0.00')
+        self.event['commercial']['tax'] = '0.00'
+        self.event['total'] = '2.00'
+        quote = woo_evidence(self.order, self.event, self.policy)
+        self.assertEqual(self.validate_draft(quote), [])
+        self.policy['item_classes'].pop('FREIGHT')
+        # Build a fresh policy-bound quote so the ERP failure isolates coverage.
+        with self.assertRaisesRegex(ValueError, 'Shipping evidence'):
+            self.validate_draft(woo_evidence(self.order, self.event, self.policy))
+
+    def test_checkout_policy_review_actions(self):
+        self.version_two()
+        self.assertEqual(self.validate_draft(woo_evidence(self.order, self.event, self.policy))[0]['tax_amount'], '0.45')
+        mutations = (
+            ('tax_rate_review', lambda o, p, r: r['rates']['1'].pop('rate_percent')),
+            ('tax_checkout_mismatch_review', lambda o, p, r: r['rates']['1'].update(rate_percent='6')),
+            ('tax_classification_review', lambda o, p, r: p['item_classes'].pop('FOOD')),
+            ('tax_shipping_policy_review', lambda o, p, r: r.pop('freight_review_reference')),
+            ('tax_policy_expired_review', lambda o, p, r: p.update(valid_through='2026-11-30')),
+            ('tax_delivery_fee_review', lambda o, p, r: r['retail_delivery_fee'].update(disposition='due')),
+            ('tax_sourcing_method_review', lambda o, p, r: o['shipping_lines'][0].update(method_id='local_pickup')),
+            ('tax_sourcing_method_review', lambda o, p, r: o['shipping_lines'][0].update(method_id='local_delivery')),
+        )
+        for code, change in mutations:
+            with self.subTest(code=code):
+                order, policy = copy.deepcopy((self.order, self.policy))
+                change(order, policy, next(iter(policy['destinations'].values())))
+                with self.assertRaisesRegex(OrderReview, code):
+                    woo_evidence(order, self.event, policy)
 
     def test_resolver_rejects_unknown_or_duplicate_jurisdictions(self):
         from destination_jurisdiction import jurisdiction_key

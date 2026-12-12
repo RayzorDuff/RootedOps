@@ -12,7 +12,7 @@ from clover_sandbox import CloverSandboxEvidence
 from customer_signals import request_erp_customer
 from inbox import Inbox, PostgresInventory, ReviewedERP, application, deliver_one
 from payment_reconciliation import reconcile_capture
-from orders import normalize_order
+from orders import TAX_REVIEW_ACTIONS, normalize_order
 from shipment_reconciliation import reconcile_shipment
 from zero_balance_reconciliation import reconcile_zero_balance
 from mp_publication import publish
@@ -142,7 +142,7 @@ def admission_status(receipts, ledger):
     if current['state'] == 'leased':
         step = 'worker_processing'
         stage = 'delivery'
-    elif error in ('tax_review', 'channel_tax_review', 'channel_tax_configuration_review', 'destination_jurisdiction_review', 'promotion_policy_review') or error and (error.startswith('erp_preflight:') or error.endswith(':tax_class')):
+    elif error in TAX_REVIEW_ACTIONS or error in ('tax_review', 'channel_tax_review', 'channel_tax_configuration_review', 'destination_jurisdiction_review', 'promotion_policy_review') or error and (error.startswith('erp_preflight:') or error.endswith(':tax_class')):
         step = error
         stage, failed_target = 'erp_preflight', 'erp'
     elif not current['mushroomprocess']:
@@ -176,6 +176,7 @@ def admission_status(receipts, ledger):
     if ledger.get('reservation_confirmed') and ledger.get('sales_invoice'):
         payment = 'payment_entry_linked' if ledger.get('payment_entry') else 'financial_evidence_linked'
     return {'event_id': current['event_id'], 'revision': current['revision'], 'delivery': current['state'],
+            **({'review_action': TAX_REVIEW_ACTIONS[error]} if error in TAX_REVIEW_ACTIONS else {}),
             'next_step': step, 'admission_stage': stage, 'failed_target': failed_target,
             'tax_evidence': tax, 'payment_evidence': payment,
             'safe_retry_event_id': current['event_id'] if retry else None,

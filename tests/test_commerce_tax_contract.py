@@ -54,6 +54,22 @@ class TaxQuoteTests(unittest.TestCase):
            "Windsor Sales Tax - DML":"1.46"})
         self.assertTrue(validate_erp_taxes(taxes,taxes))
 
+    def test_paid_freight_requires_explicit_classification_and_tax_treatment(self):
+        order, quote = sample()
+        order.append(dict(item_code='FREIGHT', qty=1, rate='2.00'))
+        freight = dict(line_index=2, item_code='FREIGHT', tax_class='shipping', quantity=1, line_total='2.00')
+        quote['lines'].append(freight)
+        quote.update(channel='shipping', calculated_total='44.04')
+        with self.assertRaisesRegex(ValueError, 'Unreviewed item'):
+            validate_quote(quote, order, 'USD', '44.04')
+        with self.assertRaisesRegex(ValueError, 'zero freight tax reason'):
+            validate_quote(quote, order, 'USD', '44.04', shipping_item='FREIGHT')
+        freight['zero_reason'] = 'reviewed-separable-freight'
+        self.assertEqual(len(validate_quote(quote, order, 'USD', '44.04', shipping_item='FREIGHT')), 2)
+        freight['tax_class'] = 'other_reviewed'
+        with self.assertRaisesRegex(ValueError, 'Unreviewed item'):
+            validate_quote(quote, order, 'USD', '44.04', shipping_item='FREIGHT')
+
     def test_market_remittance_cannot_offset_quote(self):
         order,quote=sample()
         quote["remittances"]=[{"amount":"1.46","recipient":"Windsor market manager"}]

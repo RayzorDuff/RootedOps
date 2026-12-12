@@ -408,7 +408,7 @@ Native preflight fills in and calculates an unsaved Sales Order using ERPNext's 
 
 Run the existing production order launcher with `admission-status --order-id <order-id>` to read the earliest unresolved prerequisite from the inbox and MushroomProcess. The status includes the authenticated receipt revision, current target work and financial references. It does not authorize physical assignment. The fulfillment workspace still enforces its own eligibility and shipping checks.
 
-From the ERP installation owner account, run `scripts/commerce_tax_coverage.py` with the private site configuration, full approved classification policy and a protected list of Item codes from the currently reviewed catalog. The default mode reports coverage without changing classifications. Resolve conflicts, blocked POS items and unexpected installed entries before approval. For a new Item use a separately approved extension with the exact Item, class, reviewer and review reference. After separate approval apply the exact reviewed digest and repeat coverage after restore and before enabling an expanded catalog. This procedure only adds reviewed classes. Collection settings, tax amounts and destination evidence are separate.
+From the ERP installation owner account, run `scripts/commerce_tax_coverage.py` with the private site configuration, full approved classification policy and a protected list of Item codes from the currently reviewed catalog. The default mode reports coverage without changing classifications. Resolve conflicts, blocked POS items and unexpected installed entries before approval. For a new Item use a separately approved extension with the exact Item, class, reviewer and review reference. After separate approval apply the exact reviewed digest and repeat coverage after restore and before enabling an expanded catalog. For freight, use the exact Item configured in `commerce_order_shipping_item` and a separate extension with `tax_class: shipping`, `reviewed_by` and `review_reference`. The audit automatically requires this Item and checks the enabled ERP channel policy uses the same identity. Confirm the Item is enabled, non-stock and has no variants. The worker draft policy must use that same Item. Run the same command with `--check` after approved application and after restore. It exits nonzero on gaps or drift. The classification carries no taxability decision.
 
 The existing loopback inbox can expose admission status to an authorized server-side proxy when private order configuration enables `operator_admission_enabled` and the private worker projection supplies a distinct `COMMERCE_ORDER_OPERATOR_TOKEN`. Keep the token in the proxy or server datasource. Do not route the endpoint to public callers or put the credential in browser code. GET on `/operator/admission/<order-id>` returns redacted status. POST with an empty body on `/operator/admission/<order-id>/retry/<receipt-sha256>` can only queue the latest dead receipt with MP applied and ERP unfinished. It runs no target synchronously. Retain normal cycle approval and policy checks. Appsmith integration must enforce operator access and display explicit requeue confirmation.
 
@@ -432,12 +432,18 @@ its existing `commerce_tax_item_class_map`, and an identical dedicated
 `COMMERCE_CHANNEL_TAX_EVIDENCE_KEY`. The authority publishes the approved
 policy to both servers. Keep full address/jurisdiction evidence in protected
 storage and use references in the policy and receipts. The policy needs
-`version: 1`, `enabled`, `policy_id`, `site_key`, `valid_from`, `valid_through`,
+`version: 2`, `enabled`, `policy_id`, `site_key`, `valid_from`, `valid_through`,
 `address_basis: shipping`, `shipping_item`, approved coupon codes, approved ERP
 Item classes and reviewed address records. Each record binds its evidence ID
 and validity window, shipping methods, classifications with their expected Woo
-rate IDs, zero-tax reason where applicable, and the approved liability account
-and jurisdiction level for each rate ID.
+rate IDs, zero-tax reason where applicable, and the approved liability account,
+jurisdiction level and decimal-string `rate_percent` for each rate ID. Use
+`method_id:instance_id` for the exact Woo implementation, and record each rule's
+`source_references`, `freight_review_reference` and `retail_delivery_fee`
+disposition and review reference. See the
+[versioned policy requirements](../engineering/specifications/commerce.md#checkout-tax-policy-v2)
+for approval scope. Use version 2 for new cohorts. The verifier retains version
+1 compatibility for previously reviewed configurations.
 
 This scope supports tax-exclusive USD checkout evidence. Pickup, local
 delivery methods with different sourcing, inclusive pricing, unreviewed
@@ -488,20 +494,44 @@ identity, dataset revisions, and profiles keyed by the sorted complete set of
 state plus the existing effective dates, class, rate and liability mappings.
 Existing explicit address overrides remain supported.
 
-A checkout-side adapter must resolve the complete normalized address for the
-order date and produce one exact match. The provider-neutral
-`destination_jurisdiction.attest` function accepts a normalized lookup result
-with match status, matching address reference, provider, dataset, record ID
-and jurisdiction identifiers. Store the JSON envelope as order metadata
-`rootedops_jurisdiction_v1` before the signed Woo webhook is generated. Give
-the attestation issuer and admission worker a private dedicated
-`COMMERCE_JURISDICTION_EVIDENCE_KEY`. Keep the original provider evidence in
-protected storage. The signed envelope contains identifiers and a digest,
-without the street address. Missing, ambiguous, stale and unmatched evidence
-goes to destination jurisdiction review.
+The Woo `rootedops-jurisdiction.php` MU plugin is mounted by the tracked
+WordPress Compose and checked by `dank-wordpress-mu-preflight.sh`. It stays
+inactive until a server-side callback supplies enabled configuration through
+the `rootedops_jurisdiction_configuration` filter. The classic and Store API
+checkout hooks write `rootedops_jurisdiction_v1` order metadata. Match the
+worker and ERP policy ID and digest. The producer configuration contains
+`enabled`, `site_key`, `policy_id`, `policy_sha256`, `valid_from`,
+`valid_through`, `provider`, `datasets`, an array of allowed `profiles`
+keys, a dedicated `signing_key`, and `lookup`. Project the signing key from
+protected WordPress configuration and as `COMMERCE_JURISDICTION_EVIDENCE_KEY`
+in the worker. Keep it separate from the Woo webhook and worker-to-ERP keys.
 
-The provider adapter supplies geography only. WooCommerce still executes the
-approved tax policy and ERP owns taxability and liability configuration. The
-Colorado GIS adapter requires the authenticated method documentation, match
-semantics, jurisdiction identifiers, effective-date and dataset behavior,
-limits and terms. No external GIS calls are enabled by this contract.
+The `lookup(address, day)` callback takes the six normalized address fields,
+including the unit when supplied, and the UTC order date. Return
+`match: exact` only when the provider confirms one full-address match for that
+date. Include `matched_address_ref` from the confirmed full address,
+`provider`, `dataset`, `record_id`, and `jurisdictions` as a complete
+array of `{level, id}` entries. Use opaque provider identifiers. Retain the
+provider response in protected storage with appropriate retention and access
+control. Leave the order in destination review if a match or scope cannot be
+established. Review a changed destination using its new authenticated checkout
+revision. ZIP and rate totals are insufficient address evidence.
+
+Colorado SUTS GIS is the preferred candidate for Colorado geography. The
+operator must register in SUTS, sign in, choose **Sales Tax Rates → GIS API
+Key**, select the business and obtain the API method documentation from the
+same screen. Share a sanitized contract and an approved synthetic test
+environment with the implementer. Confirm authentication, supported use,
+full-address and unit matching, boundary IDs, effective-date behavior,
+dataset revision, response retention, quota and failure semantics before
+implementing the HTTP adapter. Use a bounded timeout and confirm tests for
+ambiguous, unmatched, inaccessible and expired results in isolation. The
+public GIS page supplies the registration path. The authenticated method
+contract and test access are an external dependency for this release.
+[Colorado GIS API instructions](https://tax.colorado.gov/GIS-API)
+
+Use the existing restricted admission GET to display `next_step` and the
+optional `review_action`. Use the review action to locate the source issue
+before any scoped retry. Unmaterialized tax holds continue to use the
+admission worker's existing receipt lifecycle. The protected retry endpoint
+keeps its existing scope for receipts already applied to inventory.

@@ -7,10 +7,10 @@ import json
 from pathlib import Path
 import uuid
 from customer_signals import ERPRequestError
-from orders import OrderReview, authenticate, normalize_order, normalize_woo, woo_source
+from orders import TAX_REVIEW_ACTIONS, OrderReview, authenticate, normalize_order, normalize_woo, woo_source
 
 
-ORDER_REVIEW_CODES = {
+ORDER_REVIEW_CODES = TAX_REVIEW_ACTIONS.keys() | {
     'order_status_review', 'order_payload_review', 'gateway_review', 'item_unmapped',
     'item_disabled', 'item_mapping_review', 'customer_mapping_review', 'commercial_review',
     'draft_review', 'revision_conflict', 'inventory_review', 'tax_review', 'channel_tax_review',

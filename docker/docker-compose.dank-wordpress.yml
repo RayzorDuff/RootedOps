@@ -47,6 +47,12 @@ services:
     volumes:
       - dank_wordpress_html:/var/www/html
       - type: bind
+        source: ../wordpress/dank-mu-plugins/rootedops-jurisdiction.php
+        target: /var/www/html/wp-content/mu-plugins/rootedops-jurisdiction.php
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
         source: ../wordpress/dank-mu-plugins/rootedops-customer-webhook.php
         target: /var/www/html/wp-content/mu-plugins/rootedops-customer-webhook.php
         read_only: true
@@ -84,7 +90,8 @@ services:
           test -f /var/www/html/wp-content/mu-plugins/rootedops-ecwid-history.php &&
           test -r /var/www/html/wp-content/mu-plugins/rootedops-ecwid-history.php &&
           test -f /var/www/html/wp-content/mu-plugins/rootedops-shipping-default.php &&
-          test -r /var/www/html/wp-content/mu-plugins/rootedops-shipping-default.php'
+          test -r /var/www/html/wp-content/mu-plugins/rootedops-shipping-default.php &&
+          test -r /var/www/html/wp-content/mu-plugins/rootedops-jurisdiction.php'
       interval: 30s
       timeout: 5s
       retries: 3
@@ -117,6 +124,12 @@ services:
         }
     volumes:
       - dank_wordpress_html:/var/www/html
+      - type: bind
+        source: ../wordpress/dank-mu-plugins/rootedops-jurisdiction.php
+        target: /var/www/html/wp-content/mu-plugins/rootedops-jurisdiction.php
+        read_only: true
+        bind:
+          create_host_path: false
       - type: bind
         source: ../wordpress/dank-mu-plugins/rootedops-customer-webhook.php
         target: /var/www/html/wp-content/mu-plugins/rootedops-customer-webhook.php

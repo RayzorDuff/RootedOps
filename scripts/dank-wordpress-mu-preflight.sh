@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Only the four tracked public-code MU plugins; never chmod secrets or backups.
+# Only the tracked public-code MU plugins; never chmod secrets or backups.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-plugins=(rootedops-customer-webhook.php rootedops-fulfillment.php rootedops-ecwid-history.php rootedops-shipping-default.php)
+plugins=(rootedops-customer-webhook.php rootedops-fulfillment.php rootedops-ecwid-history.php rootedops-shipping-default.php rootedops-jurisdiction.php)
 target=/var/www/html/wp-content/mu-plugins
 usage() {
   echo "Usage: bash scripts/dank-wordpress-mu-preflight.sh --prepare | --check CONTAINER" >&2
