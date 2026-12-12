@@ -102,7 +102,7 @@ On the MP database, apply `config/commerce-postage-grants.sql` with
 grants only cost reads/acknowledgements and box identity columns, without label
 bytes or permission to fabricate purchase results. Use that role in MP_TEST_DSN.
 
-After MP migration 066, using the existing disposable staging identities:
+After MP migration 072, using the existing disposable staging identities:
 
 ```sh
 export COMMERCE_STAGING_ONLY=1
@@ -115,8 +115,36 @@ Verify the draft JE and repeat the exact reference: one ERP receipt/JE, one cost
 acknowledgement. Test a timeout after ERP commit: retry must return the same draft.
 Reconcile a confirmed refund after its original postage; verify reversed draft
 entries and unchanged customer shipping revenue. Do not acknowledge a refund just
-because USPS accepted a refund request. Production invocation is intentionally not
-exposed by this CLI. No automated recurring worker is enabled here.
+because USPS accepted a refund request.
+
+### Reviewed production invocation
+
+Use only after native acceptance and separate operational approval. Keep the
+ERP production policy disabled until approved. Accounting reviews the cost event
+before adding its immutable reference under `production_policy.approved_references`
+in the private ERP site configuration. The v1 entry binds `order_id` and
+`box_id` as strings and sets `classification` to `business_postage`. Personal
+distributions and unclear classifications stay in accounting review. A confirmed
+refund requires its own approval and must match the original order, box, accounts,
+provenance and amount. Keep `auto_submit` disabled.
+
+Use the restricted accounting database role from the staging procedure and load
+its private connection into `MP_POSTAGE_DSN`. Inject the ERP API authorization and
+postage evidence key through the private service environment. Invoke once per
+approved reference with the independently verified database identity:
+
+```sh
+python3 integrations/commerce/postage_reconciliation.py \
+  --erp-url https://erp.danks.store --production-database "$MP_REVIEWED_DATABASE" \
+  --reference "$REVIEWED_COST_REFERENCE"
+```
+
+The invocation reads the stored ERP receipt and Journal Entry independently
+before acknowledging the cost event in MP. If readback times out, retry the same
+approved reference. If the receipt differs or the journal has been changed,
+submitted or cancelled before acknowledgment, send it to accounting for
+reconciliation. The journal draft remains separate from approval, posting and
+EPS funding or settlement.
 
 `config/commerce-shipping.env.example` describes distinct operator/carrier/print
 configuration boundaries. Carrier keys and payment account details belong on the
