@@ -345,3 +345,23 @@ explicitly reviewed mapping lifecycle shared consistently by stock publication
      cleanly) rather than forcing `legacy_24`.
    - Retain `mp_catalog_*` tables and `mp_catalog_mapping_revisions` as immutable
      audit history; never overwrite active commerce databases with an older dump.
+6. **Rollback**: Set `"catalog_mode": "legacy_24"` (or remove `catalog_mode`) in
+   private `orders.json` and restore the previous stock worker checkout if needed.
+   Retain `mp_catalog_*` tables and `mp_catalog_mapping_revisions` as immutable
+   audit history; never overwrite active commerce databases with an older dump.
+
+## Recurring Commercial Catalog Publication (`#86`)
+
+`scripts/commerce_catalog_publish.py` projects approved (`publication_status = "Published"`) ERPNext `Commercial Product Content`, `Item Price`, commercial identifiers (`SKU`/`GTIN`), and explicit `Commerce Channel Override` fields to reviewed WooCommerce products and variations without touching WordPress imagery, physical stock, reservations, orders, or draft visibility.
+
+1. **Initial reconciliation & reviewed backfill (read-only first):**
+   - Export private ERPNext and WooCommerce (`context=edit`) snapshots and run `python3 scripts/commerce_catalog_publish.py reconcile --erp <erp.json> --woo <woo.json> --site-key danks.store --output <plan.json>`.
+   - Blank ERPNext fields never overwrite non-empty WooCommerce content; they appear in `backfill_plan` with a deterministic `approve_digest`. Newer WooCommerce edits (`woo.date_modified_gmt > erp.modified`) are preserved as `conflict_review` until explicitly resolved (`use_erp` or `backfill_erp`).
+   - Apply reviewed backfill in ERPNext via `rootedops_commerce.catalog_publication.apply_reviewed_backfill` with matching `approve_digest` and `idempotency_key`.
+2. **Dry-run & supervised recurring publication:**
+   - Run `python3 scripts/commerce_catalog_publish.py publish --erp <erp.json> --woo <woo.json> --ledger <pub.sqlite3> --lock <catalog-editorial.lock> --output <report.json>` (read-only by default).
+   - Enable `--apply` only after operator approval with private `WOO_CATALOG_CONSUMER_KEY` / `WOO_CATALOG_CONSUMER_SECRET` and `--shop-origin`. Each chunk verifies exact `context=edit` destination readback and records durable receipts; interrupted runs resume cleanly on restart.
+   - Keep `catalog-editorial.lock` separate from the stock publisher lock (`woo-stock.lock`).
+3. **Rollback:**
+   - Stop/disable any scheduled catalog publication timer and preserve the SQLite receipt ledger (`pub.sqlite3`) and ERPNext `Commerce External Receipt` history for forensic diffing. Existing WooCommerce storefront imagery, stock quantities, and order intake continue unaffected.
+   - See [Recurring Commercial Catalog Publication acceptance](../engineering/acceptance/recurring-catalog-publication.md) and [Goodie Bag January readiness](../engineering/specifications/goodie-bag-readiness.md).
