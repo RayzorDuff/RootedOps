@@ -3,9 +3,10 @@
 import hmac
 import json
 import re
+from urllib.parse import quote
 
 
-def mount_operator_admission(webhooks, inbox, mp, site, token, summarize, ledger):
+def mount_operator_admission(webhooks, inbox, mp, site, token, summarize, ledger, *, erp_origin=None):
     if not re.fullmatch(r'[A-Za-z0-9_-]{43,128}', token):
         raise ValueError('Use a dedicated high-entropy operator admission token')
     prefix = '/operator/admission/'
@@ -24,13 +25,18 @@ def mount_operator_admission(webhooks, inbox, mp, site, token, summarize, ledger
             try:
                 if method == 'GET' and not match[2]:
                     report = summarize(inbox.order_status(key), ledger(mp, key))
-                    # Show progress and known reference presence. Keep ERP
-                    # names, raw receipts, customer data and payment IDs private.
+                    # Only the configured operator route receives authenticated ERP links.
+                    # Keep raw receipts, customer data and processor IDs private.
                     details = report.pop('ledger', {})
                     report['inventory'] = {k: details.get(k) for k in (
                         'held_units', 'shipped_units', 'reservation_confirmed', 'inventory_committed')}
                     report['erp_links'] = {k: bool(details.get(k)) for k in (
                         'sales_order', 'sales_invoice', 'payment_entry')}
+                    if erp_origin:
+                        report['erp_documents'] = {
+                            key: erp_origin + '/app/' + key.replace('_', '-') + '/' + quote(details[key], safe='')
+                            for key, present in report['erp_links'].items() if present
+                        }
                     status, response = '200 OK', report
                 elif method == 'POST' and match[2] and environ.get('CONTENT_LENGTH', '') in ('', '0'):
                     if inbox.requeue_held_order(key, match[2]):

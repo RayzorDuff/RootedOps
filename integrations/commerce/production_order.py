@@ -127,6 +127,7 @@ def admission_status(receipts, ledger):
     """Surface the earliest unresolved target using only durable, scoped evidence."""
     if not receipts:
         return {'next_step': 'await_authenticated_receipt', 'admission_stage': 'receipt',
+                'tax_evidence': 'pending', 'payment_evidence': 'pending',
                 'safe_retry_event_id': None, 'fulfillment_prerequisites_verified': False}
     latest = max(enumerate(receipts), key=lambda pair: (pair[1]['revision'], pair[0]))[1]
     pending = next((r for r in receipts if r['state'] in ('pending', 'leased', 'dead')), None)
@@ -140,7 +141,7 @@ def admission_status(receipts, ledger):
     if current['state'] == 'leased':
         step = 'worker_processing'
         stage = 'delivery'
-    elif error and (error.startswith('erp_preflight:') or error.endswith(':tax_class')):
+    elif error == 'tax_review' or error and (error.startswith('erp_preflight:') or error.endswith(':tax_class')):
         step = error
         stage, failed_target = 'erp_preflight', 'erp'
     elif not current['mushroomprocess']:
@@ -165,8 +166,17 @@ def admission_status(receipts, ledger):
         stage = 'financial_review'
     else:
         step = 'review_fulfillment_workspace'
+    tax = 'pending'
+    if error == 'tax_review' or error and 'tax' in error:
+        tax = 'review_required'
+    elif (current['erp'] or {}).get('status') == 'staged':
+        tax = 'erp_order_staged'
+    payment = 'pending'
+    if ledger.get('reservation_confirmed') and ledger.get('sales_invoice'):
+        payment = 'payment_entry_linked' if ledger.get('payment_entry') else 'financial_evidence_linked'
     return {'event_id': current['event_id'], 'revision': current['revision'], 'delivery': current['state'],
             'next_step': step, 'admission_stage': stage, 'failed_target': failed_target,
+            'tax_evidence': tax, 'payment_evidence': payment,
             'safe_retry_event_id': current['event_id'] if retry else None,
             'fulfillment_prerequisites_verified': step == 'review_fulfillment_workspace',
             'ledger': ledger}
@@ -316,7 +326,7 @@ def main():
                                        erp_site='erp.danks.store', production=True)
             handler = mount_operator_admission(handler, inbox, reader, SITE,
                                                os.environ['COMMERCE_ORDER_OPERATOR_TOKEN'],
-                                               admission_status, order_ledger)
+                                               admission_status, order_ledger, erp_origin=ERP)
         with make_server('127.0.0.1', args.port, handler) as server:
             server.serve_forever()
         return
