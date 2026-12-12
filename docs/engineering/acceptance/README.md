@@ -9,3 +9,5 @@ Start with the archived [merge/readiness record](../archive/source/doc/test3-mer
 The [Ecwid retirement readiness review](ecwid-retirement-readiness.md) records the commerce evidence baseline, open gates and shutdown procedure.
 
 Preserve remaining functional limits: complete commerce/payment/settlement/refund/reconciliation, delivery/carrier, optional document storage, QR continuity, broader routing and application-specific security matrices are not implied by infrastructure health. Keep original private logs/records out of Git; sanitized acceptance should link exact source identities and limitations.
+
+See the [commerce runtime observation](commerce-runtime.md) for installed evidence and pending checks.
