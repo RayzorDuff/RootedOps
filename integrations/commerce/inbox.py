@@ -285,7 +285,7 @@ def deliver_one(inbox, mp_target, erp_target, *, max_attempts=5, retry_seconds=3
         if mp is None:
             if production and not validated:
                 erp_target.validate_production(event)
-            operational = {key: value for key, value in event.items() if key != 'compiled_draft'}
+            operational = {key: value for key, value in event.items() if key not in ('compiled_draft', 'channel_tax_evidence')}
             if operational.get('commercial') and 'line_subtotals' in operational['commercial']:
                 operational['commercial'] = {k: v for k, v in operational['commercial'].items()
                                              if k != 'line_subtotals'}
@@ -462,11 +462,21 @@ class ReviewedERP:
         if event.get('order_intake_mode') == 'reviewed_mapping':
             compiled = event['compiled_draft']
             draft = compiled['draft']
-            event = {key: value for key, value in event.items() if key != 'compiled_draft'}
+            event = {key: value for key, value in event.items() if key not in ('compiled_draft', 'channel_tax_evidence')}
             event['tax_quote'] = compiled['quote']
         else:
             draft = self.draft_for(event)
         payload={'event':event,'reviewed_draft':draft}
+        quote = event.get('tax_quote')
+        if quote and quote.get('schema_version') == 2:
+            import hmac
+            import os
+
+            secret = os.environ.get('COMMERCE_CHANNEL_TAX_EVIDENCE_KEY', '')
+            if len(secret) < 32:
+                raise OrderReview('channel_tax_configuration_review')
+            message = json.dumps(quote, sort_keys=True, separators=(',', ':')).encode()
+            payload['channel_tax_signature'] = hmac.digest(secret.encode(), message, 'sha256').hex()
         if preflight:
             payload['preflight'] = True
         return self.request(self.base+'/api/method/rootedops_commerce.order_service.stage_order',

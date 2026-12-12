@@ -71,7 +71,7 @@ def normalize_woo(raw, signature, secrets, site, mappings, gateways, tax_policy=
     return normalize_order(order, identity, mappings, gateways, tax_policy=tax_policy)
 
 
-def normalize_order(order, identity, mappings, gateways, *, tax_policy=None, pilot_items=None, reviewed_mapping=False, clover_capture_pilot=False, production=False, cash_receipt_pilot=False, catalog_revision=None):
+def normalize_order(order, identity, mappings, gateways, *, tax_policy=None, pilot_items=None, reviewed_mapping=False, clover_capture_pilot=False, production=False, cash_receipt_pilot=False, catalog_revision=None, channel_tax_policy=None):
     exclude_history(order)
     statuses = {'pending', 'on-hold', 'processing', 'completed', 'cancelled', 'failed', 'refunded'}
     if order['status'] not in statuses:
@@ -191,6 +191,9 @@ def normalize_order(order, identity, mappings, gateways, *, tax_policy=None, pil
                 commercial = result['commercial']
                 commercial['line_subtotals'] = {
                     str(row['id']): money(row['subtotal']) for row in order['line_items']}
+            if channel_tax_policy is not None:
+                from channel_tax import woo_evidence
+                result['channel_tax_evidence'] = woo_evidence(order, result, channel_tax_policy)
             return result
         for key in ('shipping_lines', 'fee_lines', 'coupon_lines', 'tax_lines'):
             if order[key]:

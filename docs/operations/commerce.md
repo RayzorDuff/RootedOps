@@ -413,3 +413,34 @@ From the ERP installation owner account, run `scripts/commerce_tax_coverage.py` 
 The existing loopback inbox can expose admission status to an authorized server-side proxy when private order configuration enables `operator_admission_enabled` and the private worker projection supplies a distinct `COMMERCE_ORDER_OPERATOR_TOKEN`. Keep the token in the proxy or server datasource. Do not route the endpoint to public callers or put the credential in browser code. GET on `/operator/admission/<order-id>` returns redacted status. POST with an empty body on `/operator/admission/<order-id>/retry/<receipt-sha256>` can only queue the latest dead receipt with MP applied and ERP unfinished. It runs no target synchronously. Retain normal cycle approval and policy checks. Appsmith integration must enforce operator access and display explicit requeue confirmation.
 
 For a reviewed free order, use `commerce_live_approve.py zero-review` with the exact order ID, current authenticated review digest, accounting treatment and review reference. After separate accounting submission, select the reviewed invoice with `zero-invoice`, the same digest and exact invoice name. These commands record approval only. The existing ERP attachment validates the current event, the submitted order and the stock-neutral invoice before issuing zero-balance evidence.
+
+### Channel-owned checkout tax evidence
+
+ERPNext remains the authority for Item tax classes and approved tax policy.
+WooCommerce executes the approved checkout policy. The order worker verifies
+the signed order and binds its allocations to a reviewed policy ID, effective
+window, full destination-address reference, separately reviewed jurisdiction
+record, approved class/rate IDs, and ERP tax-liability mappings. ERP validates
+the same policy, amount allocations and exact draft total before storing the
+checkout evidence with the order revision.
+
+The development path is available through the existing `work-once` invocation
+when its private `channel_tax_policy` is enabled and no explicit legacy quote
+file is supplied. ERP must have a matching `commerce_channel_tax_policy`,
+its existing `commerce_tax_item_class_map`, and an identical dedicated
+`commerce_channel_tax_evidence_key` injected into the worker as
+`COMMERCE_CHANNEL_TAX_EVIDENCE_KEY`. The authority publishes the approved
+policy to both servers. Keep full address/jurisdiction evidence in protected
+storage and use references in the policy and receipts. The policy needs
+`version: 1`, `enabled`, `policy_id`, `site_key`, `valid_from`, `valid_through`,
+`address_basis: shipping`, `shipping_item`, approved coupon codes, approved ERP
+Item classes and reviewed address records. Each record binds its evidence ID
+and validity window, shipping methods, classifications with their expected Woo
+rate IDs, zero-tax reason where applicable, and the approved liability account
+and jurisdiction level for each rate ID.
+
+This scope supports tax-exclusive USD checkout evidence. Pickup, local
+delivery methods with different sourcing, inclusive pricing, unreviewed
+destinations, unexpected fees and tax allocations that cannot be reconciled
+remain cases for review. A zero-net line does not establish the tax treatment
+of the product. Retail delivery fees need their own reviewed treatment.

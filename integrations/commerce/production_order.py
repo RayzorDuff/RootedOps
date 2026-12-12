@@ -141,7 +141,7 @@ def admission_status(receipts, ledger):
     if current['state'] == 'leased':
         step = 'worker_processing'
         stage = 'delivery'
-    elif error == 'tax_review' or error and (error.startswith('erp_preflight:') or error.endswith(':tax_class')):
+    elif error in ('tax_review', 'channel_tax_review', 'channel_tax_configuration_review', 'promotion_policy_review') or error and (error.startswith('erp_preflight:') or error.endswith(':tax_class')):
         step = error
         stage, failed_target = 'erp_preflight', 'erp'
     elif not current['mushroomprocess']:
@@ -366,6 +366,8 @@ def main():
                       mapping_policy=policy, production=True)
     if command == 'work-once':
         row = pilot_config(config, mp=mp, order_id=order_id)
+        if args.tax_quote is None and config.get('channel_tax_policy', {}).get('enabled') is True:
+            row['channel_tax_policy'] = config['channel_tax_policy']
         print(json.dumps({'worked': deliver_one(inbox, mp, erp, site=SITE, order_id=order_id,
                                                pilot_configs={SITE: row}, event_id=args.event_id),
                           'receipts': inbox.order_status(key)}))

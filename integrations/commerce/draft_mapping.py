@@ -50,7 +50,7 @@ def compile_draft(event, policy):
         draft['customer'] = policy.get('guest_customer')
         if not draft['customer']:
             raise OrderReview('customer_mapping_review')
-    quote = policy.get('tax_quotes', {}).get(event['external_order_id'])
+    quote = event.get('channel_tax_evidence') or policy.get('tax_quotes', {}).get(event['external_order_id'])
     if not quote:
         if cents(commercial['tax']) or policy.get('allow_zero_tax_fixture') is not True:
             raise OrderReview('tax_review')
