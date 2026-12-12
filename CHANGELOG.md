@@ -3,6 +3,8 @@
 This changelog summarizes meaningful RootedOps milestones. Complete historical entries, including incremental development phases and their original wording, are preserved in the [indexed changelog source record](docs/engineering/archive/source/doc/CHANGELOG.md). [Release records](releases/README.md) retain exact versions and provenance.
 
 ## [Unreleased]
+
+- Add an opt-in, gift-only routine admission scope for reviewed zero-balance owner distributions.
 - Persist successful WooCommerce and ERP dispatch acknowledgments in PostgreSQL so acknowledged targets are skipped on retry.
 - Require reviewed freight classification, verify versioned checkout tax allocations, and support signed full-address jurisdiction evidence from a configured Woo resolver.
 - Verify the checked-out MushroomProcess dependency in native commerce CI and record the source revision on standalone ERPNext candidate images.

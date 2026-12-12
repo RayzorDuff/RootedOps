@@ -25,6 +25,11 @@ ROLES = {
         'optional': {'CLOVER_LIVE_PLATFORM_TOKEN', 'COMMERCE_JURISDICTION_EVIDENCE_KEY',
                      'COMMERCE_SHIPMENT_EVIDENCE_KEY'},
     },
+    'gift-worker': {
+        'required': {'COMMERCE_LIVE_INBOX_DSN', 'COMMERCE_LIVE_MP_DSN', 'ERP_AUTHORIZATION',
+                     'COMMERCE_CHANNEL_TAX_EVIDENCE_KEY'},
+        'optional': set(),
+    },
     # Appsmith-facing status and bounded requeue. No payment or ERP posting credential.
     'operator': {
         'required': {'COMMERCE_LIVE_INBOX_DSN', 'COMMERCE_LIVE_MP_DSN', 'COMMERCE_ORDER_OPERATOR_TOKEN'},

@@ -30,6 +30,7 @@ def authenticate(raw, signature, secrets):
 
 
 TAX_REVIEW_ACTIONS = {
+    'owner_distribution_review': 'Verify the approved gift coupon, zero merchandise, freight and tax, and no payment.',
     'tax_classification_review': 'Review the SKU classification and jurisdiction class rule.',
     'tax_shipping_policy_review': 'Approve the freight Item and method-specific freight treatment.',
     'destination_jurisdiction_review': 'Verify the full address and obtain an approved, unambiguous jurisdiction profile.',

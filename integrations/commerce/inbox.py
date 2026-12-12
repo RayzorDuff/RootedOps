@@ -15,7 +15,7 @@ ORDER_REVIEW_CODES = TAX_REVIEW_ACTIONS.keys() | {
     'item_disabled', 'item_mapping_review', 'customer_mapping_review', 'commercial_review',
     'draft_review', 'revision_conflict', 'inventory_review', 'tax_review', 'channel_tax_review',
     'channel_tax_configuration_review', 'destination_jurisdiction_review', 'promotion_policy_review',
-    'routine_exception_review',
+    'routine_exception_review', 'owner_distribution_review',
 }
 
 
@@ -518,6 +518,8 @@ class ReviewedERP:
             payload['channel_tax_signature'] = hmac.digest(secret.encode(), message, 'sha256').hex()
             if (self.mapping_policy or {}).get('routine') is True:
                 payload['routine'] = True
+                if self.mapping_policy.get('gift_only') is True:
+                    payload['gift_only'] = True
         if preflight:
             payload['preflight'] = True
         return self.request(self.base+'/api/method/rootedops_commerce.order_service.stage_order',

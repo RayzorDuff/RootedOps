@@ -48,7 +48,7 @@ def _woo_evidence(order, event, policy):
         raise OrderReview('destination_jurisdiction_review') from exc
     resolutions = [row['value'] for row in order.get('meta_data', []) if row['key'] == METADATA_KEY]
     resolution = None
-    if resolutions:
+    if resolutions and policy.get('gift_only') is not True:
         try:
             raw, = resolutions
             rule, resolution = read_evidence(raw, policy, address, address_ref, day,
@@ -76,6 +76,10 @@ def _woo_evidence(order, event, policy):
             raise OrderReview('channel_tax_configuration_review')
     if event['refunds']:
         raise ValueError('Refund requires review')
+    gift = policy.get('gift_only') is True
+    if gift and (event.get('payment_processor') != 'no_payment_required'
+                 or any(cents(order[key]) for key in ('total', 'shipping_total', 'total_tax'))):
+        raise OrderReview('owner_distribution_review')
     mapped = {row['line_id']: row for row in event['lines']}
     totals = {'merchandise': defaultdict(Decimal), 'shipping': defaultdict(Decimal)}
     calculated = {'merchandise': defaultdict(Decimal), 'shipping': defaultdict(Decimal)}
@@ -98,11 +102,13 @@ def _woo_evidence(order, event, policy):
         allocations = {}
         for part in row['taxes']:
             rate = str(part['id'])
-            if rate in allocations or rate not in approved['rate_ids']:
-                raise OrderReview('tax_rate_review')
             amount = Decimal(str(part['total']))
             if not amount.is_finite() or amount < 0:
                 raise ValueError('Invalid tax allocation')
+            if gift and not amount:
+                continue
+            if rate in allocations or rate not in approved['rate_ids']:
+                raise OrderReview('tax_rate_review')
             mapping = rule['rates'].get(rate)
             if not mapping:
                 raise OrderReview('tax_rate_review')
@@ -132,6 +138,8 @@ def _woo_evidence(order, event, policy):
     components = []
     seen = set()
     for row in order['tax_lines']:
+        if gift and all(Decimal(str(row[key])) == 0 for key in ('tax_total', 'shipping_tax_total')):
+            continue
         rate = str(row['rate_id'])
         if rate in seen:
             raise ValueError('Duplicate Woo order tax rate')

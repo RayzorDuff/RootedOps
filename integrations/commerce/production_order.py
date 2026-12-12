@@ -274,31 +274,38 @@ def routine_cycle(inbox, mp, config):
     """Drive the existing intake and payment paths for a bounded reviewed cohort."""
     finance = config['routine_order_policy']
     tax = config['channel_tax_policy']
+    gift_only = finance.get('gift_only') is True
     if (finance.get('version') != 1 or not finance.get('policy_id')
             or finance.get('tax_policy_id') != tax.get('policy_id') or tax.get('enabled') is not True
-            or config.get('automatic_capture') is not True
+            or (config.get('automatic_capture') is True) == gift_only
+            or (tax.get('gift_only') is True) != gift_only
             or finance.get('posting_date_basis') != 'same_utc_checkout_and_paid_day'
-            or config.get('cash_accounting_config')):
+            or config.get('cash_accounting_config')
+            or gift_only and (not finance.get('gift_coupon_code')
+                              or finance['gift_coupon_code'] not in tax.get('approved_coupons', []))):
         raise ValueError('Explicit checkout tax and routine financial policy required')
     _, cutoff = order_scope(config, 'cycle')
-    policies = dict(config['draft_policy'], routine=True)
+    policies = dict(config['draft_policy'], routine=True, gift_only=gift_only)
     if policies.get('allow_zero_tax_fixture'):
         raise ValueError('Routine production admission requires channel tax evidence')
     erp = ReviewedERP(ERP, os.environ['ERP_AUTHORIZATION'], {}, request_erp_customer,
                       mapping_policy=policies, production=True)
-    clover = CloverSandboxEvidence(
-        site_key=SITE, merchant_id=os.environ['CLOVER_LIVE_MERCHANT_ID'],
-        private_key=os.environ['CLOVER_LIVE_PRIVATE_KEY'], enabled=True, production=True,
-        platform_token=os.environ.get('CLOVER_LIVE_PLATFORM_TOKEN'),
-    )
-    if clover.merchant != finance.get('merchant_id'):
-        raise ValueError('Clover merchant differs from routine financial policy')
-    secret = os.environ['COMMERCE_CAPTURE_EVIDENCE_KEY']
+    if not gift_only:
+        clover = CloverSandboxEvidence(
+            site_key=SITE, merchant_id=os.environ['CLOVER_LIVE_MERCHANT_ID'],
+            private_key=os.environ['CLOVER_LIVE_PRIVATE_KEY'], enabled=True, production=True,
+            platform_token=os.environ.get('CLOVER_LIVE_PLATFORM_TOKEN'),
+        )
+        if clover.merchant != finance.get('merchant_id'):
+            raise ValueError('Clover merchant differs from routine financial policy')
+        secret = os.environ['COMMERCE_CAPTURE_EVIDENCE_KEY']
     outcomes = []
     for order_id in inbox.routine_order_ids(SITE, cutoff.isoformat() + '+00:00'):
         key = ('woocommerce', SITE, order_id)
         raw, _ = inbox.latest_order_source(key)
         if not admit_order(raw, order_id, cutoff):
+            continue
+        if gift_only and [row.get('code') for row in (raw.get('coupon_lines') or [])] != [finance['gift_coupon_code']]:
             continue
         ledger = order_ledger(mp, key)
         # Ingest later lifecycle receipts even when the reservation already exists.
@@ -322,7 +329,7 @@ def routine_cycle(inbox, mp, config):
             if event['payment_processor'] == 'no_payment_required':
                 outcome['capture'] = reconcile_zero_balance(inbox, mp, erp, key, production=True,
                                                             routine_policy_id=finance['policy_id'])['status']
-            else:
+            elif not gift_only:
                 paid_at = datetime.strptime(event['channel_tax_evidence']['paid_at_gmt'], STAMP)
                 checkout = event['commercial']['order_date']
                 if paid_at.date().isoformat() != checkout:

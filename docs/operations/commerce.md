@@ -559,3 +559,58 @@ Activate only with operator approval, after the routine financial and tax policy
 ### Appsmith admission binding (operator API)
 
 The canonical Appsmith export holds only the placeholder origin `https://commerce-admission.invalid`, no headers and no credentials. After importing, edit the `mushroomprocess-commerce-admission` datasource in Appsmith: set the private origin of `rootedops-order-operator` and add one header `Authorization: Bearer <COMMERCE_ORDER_OPERATOR_TOKEN>`; Appsmith stores it encrypted outside the export. The service listens on loopback by default. If Appsmith runs in a container, set `COMMERCE_OPERATOR_BIND` in the private `.env` to the host's private bridge address (the projector passes it to the operator role only); wildcard and public addresses are refused. Use a token distinct from the webhook secret and every ERP or payment credential. Verify with `GET /operator/admission/<order-id>` (200 with `admission_stage`, `next_step`, and ERP links when present) and that a wrong token returns 404.
+
+### Reviewed owner-distribution batch
+
+Use this temporary scope for operator-created zero-payable gifts after accounting
+approves the common withdrawal purpose, valuation and any use-tax treatment.
+Keep the supporting records and exact address decisions private. Record the
+source, freight treatment and delivery fee decision for each covered address.
+The batch links those reviews to authentic Woo receipts and native zero-balance
+ERP documents. Accounting separately records any cost, equity or use-tax entry.
+
+Create one private JSON batch manifest with `policy_id`, `erp_site`, ISO
+`valid_from` and `valid_through`, restricted Woo `coupon_code`, the exact
+`shipping_method` such as `free_shipping:17`, accounting `review_reference`,
+per-order `max_discount` as a decimal string, and `item_classes` mapping exact ERP
+Item codes to approved classes. Each `destinations` row has an `address` object
+with Woo's country, state, postcode, city, address_1 and address_2, and the
+approved `evidence_id`, `source_reference`, `freight_review_reference` and
+`fee_review_reference`. Include only destinations approved for zero checkout
+tax and no customer delivery fee. Configure Woo's restricted coupon for the
+approved users, Items and period and enable its already reviewed free-shipping
+method. Verify that no payment gateway is selected for the free checkout.
+
+```sh
+umask 077
+mkdir -m 0700 "$PRIVATE_OUTPUT"
+python3 scripts/commerce_gift_policy.py "$WORKER_CONFIG" "$APPROVED_BATCH" "$PRIVATE_OUTPUT"
+```
+
+The renderer stages only `worker.json` and `erp-policy.json`. Review both,
+preserve the previous config, and install them on the existing worker and ERP
+hosts during the approved window. Put the two top-level ERP policy keys into
+the private site config, retaining the existing integration credentials, ERP
+Item classification map, freight Item identity and integration enablement.
+Use the same worker-to-ERP channel tax evidence key on both hosts.
+Keep the worker inactive while applying both sides. Never overwrite an active
+routine cohort with this temporary policy.
+
+Install the generated worker config and use the normal boot-local timer
+authorization with `gift-worker` as the environment projector role. This role
+does not load Clover credentials. The admitted orders must have the single
+approved gift coupon, verified zero merchandise, zero freight, zero collected
+tax, zero total, an approved exact destination and a verified absence of payment
+and refunds. The worker constructs the evidence from the signed webhook.
+A resolver service, municipal rate table, per-order quote file and per-order ERP
+approval are unnecessary for this scope. Review any exceptions, including a
+lifecycle revision that removes the gift coupon, through the existing restricted
+order status and exact receipt recovery procedure.
+
+The approved scope automatically stages and submits a stock-neutral Sales
+Order and invoice, reads the exact native ERP receipt back and confirms the
+MushroomProcess reservation. Verify the linked invoice and empty Payment Entry.
+When the batch is done, stop and drain the timer, remove its boot-local marker
+and close the restricted Woo coupon. Retain policy and source evidence for
+exact receipt recovery and existing shipment dispatch. Restore any earlier
+active policy only after reconciling the still-open gift dispatches.

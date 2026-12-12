@@ -45,6 +45,27 @@ class ChannelTaxTests(unittest.TestCase):
                           commercial=dict(order_date='2026-12-12', destination='destination-fixture', shipping='2.00',
                                           tax='0.45', line_totals={'1': '7.00'}))
 
+    def test_reviewed_gift_ignores_zero_rate_rows_but_rejects_paid_freight(self):
+        policy = dict(self.policy, gift_only=True)
+        self.rule['rates'] = {}
+        self.rule['classes'] = {name: dict(rate_ids=[]) for name in ('grocery_food', 'shipping')}
+        order = dict(self.order, total='0.00', shipping_total='0.00', total_tax='0.00',
+                     cart_tax='0.00', shipping_tax='0.00', discount_total='9.00',
+                     coupon_lines=[dict(code='synthetic-promo', discount='9.00', discount_tax='0.10')])
+        for kind in ('line_items', 'shipping_lines'):
+            order[kind] = [dict(self.order[kind][0], total='0.00', total_tax='0.00',
+                                taxes=[dict(id=99, total='0.00')])]
+        order['tax_lines'] = [dict(rate_id=99, tax_total='0.00', shipping_tax_total='0.00')]
+        event = dict(self.event, payment_processor='no_payment_required',
+                     processor_payment_id=None, total='0.00')
+        evidence = woo_evidence(order, event, policy)
+        self.assertEqual(evidence['components'], [])
+        self.assertEqual(evidence['tax_total'], '0.00')
+        with self.assertRaisesRegex(OrderReview, 'owner_distribution_review'):
+            woo_evidence(dict(order, shipping_total='2.00', total='2.00'), event, policy)
+        with self.assertRaisesRegex(OrderReview, 'destination_jurisdiction_review'):
+            woo_evidence(dict(order, shipping=dict(self.address, address_1='11 Example Rd')), event, policy)
+
     def test_channel_components_survive_fractional_unit_split_and_freight(self):
         evidence = woo_evidence(self.order, self.event, self.policy)
         self.event['channel_tax_evidence'] = evidence

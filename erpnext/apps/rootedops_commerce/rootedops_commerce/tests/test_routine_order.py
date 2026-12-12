@@ -95,9 +95,12 @@ class TestRoutineOrder(IntegrationTestCase):
                 ('9803', '0.00', '2.00', 'approved-discount'),
                 ('9804', '0.00', '0.00', 'approved-free'),
                 ('9805', '0.00', '2.00', 'approved-discount'),
+                ('9806', '0.00', '0.00', 'approved-gift'),
+                ('9807', '0.00', '0.00', 'approved-gift'),
             ):
-                zero = number == '9804'
-                total = {'9801': '10.00', '9802': '7.35', '9803': '2.00', '9804': '0.00', '9805': '2.10'}[number]
+                gift = number in ('9806', '9807')
+                zero = number == '9804' or gift
+                total = {'9801': '10.00', '9802': '7.35', '9803': '2.00', '9804': '0.00', '9805': '2.10', '9806': '0.00', '9807': '0.00'}[number]
                 taxed = number == '9802'
                 freight_taxed = number == '9805'
                 merchandise_tax = '0.35' if taxed else '0.00'
@@ -150,7 +153,16 @@ class TestRoutineOrder(IntegrationTestCase):
                                          description='Synthetic municipal tax', tax_amount=tax_amount)] if taxed or freight_taxed else [])
                 packet = dict(event=dict(event, tax_quote=quote), reviewed_draft=draft,
                               channel_tax_signature=sign(quote), routine=True)
-                if zero:
+                if gift:
+                    policy.update(gift_only=True, owner_distribution=dict(
+                        review_reference='SYNTHETIC-WITHDRAWAL-REVIEW', coupon_code='approved-gift',
+                        items=[item.name], max_discount='10.00',
+                        destinations={address: 'synthetic-jurisdiction'}))
+                    packet['gift_only'] = True
+                    with patch.dict(policy['owner_distribution'], {'destinations': {}}):
+                        with self.assertRaisesRegex(ValueError, 'reviewed owner-distribution policy'):
+                            stage_order(packet)
+                if zero and not gift:
                     with patch.dict(policy, {'zero_promotion': dict(policy['zero_promotion'], coupon_codes=['unrelated'])}):
                         with self.assertRaisesRegex(ValueError, 'reviewed promotional policy'):
                             stage_order(packet)
@@ -160,6 +172,7 @@ class TestRoutineOrder(IntegrationTestCase):
                     proof = dict(event, routine_policy_id=policy['policy_id'], channel_tax_evidence=quote)
                     before = frappe.db.count('Payment Entry', {'company': company.name})
                     first = attach(proof)
+                    self.assertEqual(first['treatment'], 'owner_distribution' if gift else 'promotional_expense')
                     self.assertEqual(first, attach(proof))
                     self.assertEqual(first, read_routine_zero_balance(proof))
                     self.assertEqual(before, frappe.db.count('Payment Entry', {'company': company.name}))

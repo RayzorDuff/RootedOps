@@ -209,6 +209,8 @@ def stage_order(payload):
         if not isinstance(quote, dict) or quote.get('schema_version') != 2:
             raise ValueError('Routine order requires authenticated checkout evidence')
         routine_policy = stage_scope(event, values)
+        if (data.get('gift_only') is True) != (routine_policy.get('gift_only') is True):
+            raise ValueError('Worker and ERP routine gift scope differ')
     live = live_order.authorize(event) if not routine else frappe.local.site == live_order.ERP_SITE
     if event.get('payment_processor') == 'no_payment_required':
         _authorized(financial=True)
