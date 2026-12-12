@@ -3,6 +3,9 @@ from collections import defaultdict
 from decimal import Decimal, ROUND_HALF_UP
 import hashlib
 import json
+import os
+
+from destination_jurisdiction import METADATA_KEY, address_identity, read_evidence
 
 from draft_mapping import cents
 from orders import OrderReview
@@ -30,14 +33,23 @@ def _woo_evidence(order, event, policy):
             or not policy['policy_id'] or event['currency'] != 'USD'
             or order['prices_include_tax'] is not False):
         raise ValueError('Unsupported Woo tax configuration')
-    destination = order['shipping']
-    fields = ('country', 'state', 'postcode', 'city', 'address_1', 'address_2')
-    address = [destination.get(key, '').strip().upper() for key in fields]
-    if not all(address[:5]) or not any(c.isdigit() for c in address[4]):
-        raise ValueError('Complete physical destination required')
-    address_ref = hashlib.sha256(json.dumps(address).encode()).hexdigest()
-    rule = policy['destinations'][address_ref]
+    address, address_ref = address_identity(order['shipping'])
     day = event['commercial']['order_date']
+    resolutions = [row['value'] for row in order.get('meta_data', []) if row['key'] == METADATA_KEY]
+    resolution = None
+    if resolutions:
+        try:
+            raw, = resolutions
+            rule, resolution = read_evidence(raw, policy, address, address_ref, day,
+                                             os.environ.get('COMMERCE_JURISDICTION_EVIDENCE_KEY'))
+        except (KeyError, ValueError, TypeError, AttributeError) as exc:
+            raise OrderReview('destination_jurisdiction_review') from exc
+    else:
+        rule = policy.get('destinations', {}).get(address_ref)
+        if rule is None:
+            code = ('destination_jurisdiction_review' if policy.get('address_resolution', {}).get('enabled')
+                    else 'channel_tax_review')
+            raise OrderReview(code)
     if not policy['valid_from'] <= day <= policy['valid_through']:
         raise ValueError('Checkout tax policy is outside its reviewed period')
     if not rule['valid_from'] <= day <= rule['valid_through']:
@@ -119,5 +131,7 @@ def _woo_evidence(order, event, policy):
                   paid_at_gmt=order.get('date_paid_gmt'),
                   promotion_codes=sorted(row['code'] for row in order['coupon_lines']),
                   promotion_digest=event.get('commercial_sha256'))
+    if resolution is not None:
+        packet.update(resolution=resolution, jurisdiction_profile=resolution['profile'])
     packet['quote_id'] = hashlib.sha256(json.dumps(packet, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     return packet

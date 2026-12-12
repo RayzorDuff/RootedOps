@@ -78,3 +78,53 @@ class ChannelTaxTests(unittest.TestCase):
         order['coupon_lines'][0]['code'] = 'other'
         with self.assertRaisesRegex(OrderReview, 'promotion_policy_review'):
             woo_evidence(order, self.event, self.policy)
+
+    def test_new_addresses_share_only_the_reviewed_jurisdiction_profile(self):
+        from unittest.mock import patch
+        from destination_jurisdiction import METADATA_KEY, address_identity, attest, jurisdiction_key
+
+        secret = 'synthetic-resolver-evidence-signing-only'
+        jurisdictions = [{'level': 'state', 'id': 'synthetic-state'},
+                         {'level': 'municipal', 'id': 'synthetic-city'}]
+        profile_key = jurisdiction_key(jurisdictions)
+        self.policy['destinations'] = {}
+        self.policy['address_resolution'] = dict(enabled=True, provider='synthetic-resolver',
+            datasets=['synthetic-r1'], profiles={profile_key: dict(self.rule, country='US', state='CO')})
+        observed = []
+
+        def lookup(address, day):
+            observed.append((address, day))
+            return dict(match='exact', matched_address_ref=address_identity(address)[1],
+                        provider='synthetic-resolver', dataset='synthetic-r1', record_id='synthetic-record',
+                        jurisdictions=jurisdictions)
+
+        date = self.event['commercial']['order_date']
+        order = copy.deepcopy(self.order)
+        order['shipping']['address_1'] = '77 Unseen St'
+        attestation = attest(order['shipping'], date, self.policy, lookup, secret)
+        order['meta_data'] = [dict(key=METADATA_KEY, value=json.dumps(attestation))]
+        with patch.dict('os.environ', {'COMMERCE_JURISDICTION_EVIDENCE_KEY': secret}):
+            quote = woo_evidence(order, self.event, self.policy)
+            self.assertEqual(quote['jurisdiction_profile'], profile_key)
+            self.assertEqual(observed[0][0]['address_1'], '77 UNSEEN ST')
+            event = dict(self.event, channel_tax_evidence=quote)
+            draft, quote = compile_draft(event, dict(currency='USD', company='Synthetic',
+                selling_price_list='Synthetic USD', shipping_item='FREIGHT', guest_customer='Synthetic Guest'))
+            self.assertEqual(validate_channel_evidence(quote, event, draft, self.policy,
+                             self.policy['item_classes'])[0]['tax_amount'], '0.45')
+
+            order['shipping']['address_1'] = '78 Unseen St'
+            with self.assertRaisesRegex(OrderReview, 'destination_jurisdiction_review'):
+                woo_evidence(order, event, self.policy)
+            with self.assertRaisesRegex(ValueError, 'complete checkout address'):
+                attest(order['shipping'], date, self.policy,
+                       lambda a, d: dict(lookup(a,d), match='ambiguous'), secret)
+
+    def test_resolver_rejects_unknown_or_duplicate_jurisdictions(self):
+        from destination_jurisdiction import jurisdiction_key
+
+        state = dict(level='state', id='synthetic-state')
+        with self.assertRaisesRegex(ValueError, 'Ambiguous'):
+            jurisdiction_key([state, state])
+        with self.assertRaisesRegex(ValueError, 'Stable'):
+            jurisdiction_key([state, dict(level='postcode', id='12345')])

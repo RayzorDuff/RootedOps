@@ -229,7 +229,7 @@ def stage_order(payload):
     quote = event.get('tax_quote')
     if quote and quote.get('schema_version') == 2:
         # Lifecycle-only webhook revisions must not change the approved commercial basis.
-        quote = {key: value for key, value in quote.items() if key not in ('revision', 'source_event', 'quote_id')}
+        quote = {key: value for key, value in quote.items() if key not in ('revision', 'source_event', 'quote_id', 'resolution')}
     hash_input = values if quote is None else {'draft': values, 'tax_quote': quote}
     fingerprint=hashlib.sha256(json.dumps(
         hash_input,sort_keys=True,separators=(',',':')).encode()).hexdigest()

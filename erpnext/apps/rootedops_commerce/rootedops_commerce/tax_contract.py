@@ -186,7 +186,20 @@ def validate_channel_evidence(quote, event, values, policy, classes):
     if quote.get('quote_id') != hashlib.sha256(json.dumps(packet, sort_keys=True,
             separators=(',', ':')).encode()).hexdigest():
         raise ValueError('Channel tax evidence identity mismatch')
-    rule = policy['destinations'][quote['address_ref']]
+    resolution = quote.get('resolution')
+    if resolution is None:
+        rule = policy['destinations'][quote['address_ref']]
+    else:
+        config = policy['address_resolution']
+        rule = config['profiles'][quote['jurisdiction_profile']]
+        if (config['enabled'] is not True or resolution.get('version') != 1
+                or resolution.get('profile') != quote['jurisdiction_profile']
+                or resolution.get('site_key') != event['site_key'] or resolution.get('policy_id') != policy['policy_id']
+                or resolution.get('address_ref') != quote['address_ref'] or resolution.get('day') != day
+                or resolution.get('provider') != config['provider'] or resolution.get('dataset') not in config['datasets']
+                or (resolution.get('country'), resolution.get('state')) != (rule['country'], rule['state'])):
+            raise ValueError('Destination resolution differs from the approved ERP profile')
+        _text(resolution.get('record_id'), 'resolver record')
     if (quote.get('jurisdiction_evidence') != rule['evidence_id']
             or not rule['valid_from'] <= day <= rule['valid_through']
             or quote.get('responsibility') != {

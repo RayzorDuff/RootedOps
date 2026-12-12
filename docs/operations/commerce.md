@@ -478,3 +478,30 @@ Send policy, tax evidence, revision, refund and remote-effect discrepancies
 to review. Disable routine admission on both servers to stop new automatic
 posting. Keep evidence, inventory history and financial documents. Use the
 reviewed reconciliation path for open exceptions.
+
+#### Address resolution contract
+
+The optional `address_resolution` tax-policy section enables geographically
+reviewed profiles for new checkout addresses. Configure the approved provider
+identity, dataset revisions, and profiles keyed by the sorted complete set of
+`level:id` identifiers joined by `|`. Each profile includes the country and
+state plus the existing effective dates, class, rate and liability mappings.
+Existing explicit address overrides remain supported.
+
+A checkout-side adapter must resolve the complete normalized address for the
+order date and produce one exact match. The provider-neutral
+`destination_jurisdiction.attest` function accepts a normalized lookup result
+with match status, matching address reference, provider, dataset, record ID
+and jurisdiction identifiers. Store the JSON envelope as order metadata
+`rootedops_jurisdiction_v1` before the signed Woo webhook is generated. Give
+the attestation issuer and admission worker a private dedicated
+`COMMERCE_JURISDICTION_EVIDENCE_KEY`. Keep the original provider evidence in
+protected storage. The signed envelope contains identifiers and a digest,
+without the street address. Missing, ambiguous, stale and unmatched evidence
+goes to destination jurisdiction review.
+
+The provider adapter supplies geography only. WooCommerce still executes the
+approved tax policy and ERP owns taxability and liability configuration. The
+Colorado GIS adapter requires the authenticated method documentation, match
+semantics, jurisdiction identifiers, effective-date and dataset behavior,
+limits and terms. No external GIS calls are enabled by this contract.

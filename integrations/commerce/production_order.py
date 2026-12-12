@@ -142,7 +142,7 @@ def admission_status(receipts, ledger):
     if current['state'] == 'leased':
         step = 'worker_processing'
         stage = 'delivery'
-    elif error in ('tax_review', 'channel_tax_review', 'channel_tax_configuration_review', 'promotion_policy_review') or error and (error.startswith('erp_preflight:') or error.endswith(':tax_class')):
+    elif error in ('tax_review', 'channel_tax_review', 'channel_tax_configuration_review', 'destination_jurisdiction_review', 'promotion_policy_review') or error and (error.startswith('erp_preflight:') or error.endswith(':tax_class')):
         step = error
         stage, failed_target = 'erp_preflight', 'erp'
     elif not current['mushroomprocess']:
@@ -168,7 +168,7 @@ def admission_status(receipts, ledger):
     else:
         step = 'review_fulfillment_workspace'
     tax = 'pending'
-    if error == 'tax_review' or error and 'tax' in error:
+    if error in ('tax_review', 'destination_jurisdiction_review') or error and 'tax' in error:
         tax = 'review_required'
     elif (current['erp'] or {}).get('status') == 'staged':
         tax = (current['erp'] or {}).get('tax_evidence', 'erp_order_staged')
