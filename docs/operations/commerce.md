@@ -345,11 +345,6 @@ explicitly reviewed mapping lifecycle shared consistently by stock publication
      cleanly) rather than forcing `legacy_24`.
    - Retain `mp_catalog_*` tables and `mp_catalog_mapping_revisions` as immutable
      audit history; never overwrite active commerce databases with an older dump.
-6. **Rollback**: Set `"catalog_mode": "legacy_24"` (or remove `catalog_mode`) in
-   private `orders.json` and restore the previous stock worker checkout if needed.
-   Retain `mp_catalog_*` tables and `mp_catalog_mapping_revisions` as immutable
-   audit history; never overwrite active commerce databases with an older dump.
-
 ## Recurring Commercial Catalog Publication (`#86`)
 
 `scripts/commerce_catalog_publish.py` projects approved (`publication_status = "Published"`) ERPNext `Commercial Product Content`, `Item Price`, commercial identifiers (`SKU`/`GTIN`), and explicit `Commerce Channel Override` fields to reviewed WooCommerce products and variations without touching WordPress imagery, physical stock, reservations, orders, or draft visibility.
@@ -365,3 +360,8 @@ explicitly reviewed mapping lifecycle shared consistently by stock publication
 3. **Rollback:**
    - Stop/disable any scheduled catalog publication timer and preserve the SQLite receipt ledger (`pub.sqlite3`) and ERPNext `Commerce External Receipt` history for forensic diffing. Existing WooCommerce storefront imagery, stock quantities, and order intake continue unaffected.
    - See [Recurring Commercial Catalog Publication acceptance](../engineering/acceptance/recurring-catalog-publication.md) and [Goodie Bag January readiness](../engineering/specifications/goodie-bag-readiness.md).
+## Google Shopping & Meta Commerce Feeds (`#155`)
+
+Replacement WooCommerce-compatible feeds for Google Merchant Center, Google Shopping, Facebook Shop, and Instagram Shop are generated from authoritative ERPNext commercial data, MushroomProcess-derived availability, WordPress public media (`https://dankmushrooms.net`), and verified product/variation identities via `scripts/commerce_channel_feeds.py` without purchasing paid plugins or introducing a second stock authority.
+
+See [Google Shopping & Meta Commerce Migration Plan](google-meta-commerce-migration.md) for the consolidated operator asset inventory checklist, legacy Ecwid feed parity diffing, Pixel/CAPI `content_ids` alignment verification, anti-conflict phased cutover, and rollback procedure.
