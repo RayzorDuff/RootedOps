@@ -60,7 +60,9 @@ def validate_invoice(order, invoice):
         qty = Decimal(str(row.qty))
         if (row.sales_order != order.name or not source or row.item_code != source.item_code
                 or row.uom != source.uom or row.conversion_factor != source.conversion_factor
-                or qty <= 0 or Decimal(str(row.amount)) != 0 or Decimal(str(row.net_amount)) != 0):
+                or Decimal(str(row.price_list_rate)) != Decimal(str(source.price_list_rate))
+                or Decimal(str(row.discount_amount)) != Decimal(str(source.discount_amount))
+                or row.is_free_item or qty <= 0 or Decimal(str(row.amount)) != 0 or Decimal(str(row.net_amount)) != 0):
             raise ValueError('Invoice item does not match the zero-balance order')
         quantities[row.so_detail] += qty
     if not expected or quantities != {name: Decimal(str(row.qty)) for name, row in expected.items()}:

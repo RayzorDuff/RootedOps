@@ -6,6 +6,7 @@ once: downstream operations MUST use the event/order identities idempotently.
 import json
 from pathlib import Path
 import uuid
+from customer_signals import ERPRequestError
 from orders import OrderReview, authenticate, normalize_order, normalize_woo, woo_source
 
 
@@ -66,7 +67,7 @@ class Inbox:
             db.execute('INSERT INTO commerce_delivery(provider,site_key,event_id) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING',key)
         return {'event_id': event['event_id'], 'duplicate': not bool(inserted)}
 
-    def claim(self, lease_seconds=60, *, provider="woocommerce", site=None, order_id=None):
+    def claim(self, lease_seconds=60, *, provider="woocommerce", site=None, order_id=None, event_id=None):
         token=uuid.uuid4().hex
         with self.connect() as db:
             # A delayed or locked earlier receipt blocks later receipts for
@@ -77,6 +78,8 @@ class Inbox:
                 FROM commerce_delivery d JOIN commerce_inbox i USING(provider,site_key,event_id)
                 WHERE d.provider=%s AND (%s::text IS NULL OR d.site_key=%s)
                   AND (%s::text IS NULL OR i.external_order_id=%s)
+                  AND (%s::text IS NULL OR (d.event_id=%s AND d.mp_receipt IS NOT NULL
+                        AND d.erp_receipt IS NULL))
                   AND ((d.state='pending' AND d.next_attempt_at<=now())
                     OR (d.state='leased' AND d.lease_until<now()))
                   AND (d.provider<>'woocommerce' OR NOT EXISTS (
@@ -87,7 +90,7 @@ class Inbox:
                       AND prior.state IN ('pending','leased')
                       AND (earlier.received_at,earlier.event_id)<(i.received_at,i.event_id)))
                 ORDER BY i.received_at,i.event_id FOR UPDATE OF d SKIP LOCKED LIMIT 1''',
-                (provider,site,site,order_id,order_id)).fetchone()
+                (provider,site,site,order_id,order_id,event_id,event_id)).fetchone()
             if not row:return None
             db.execute('''UPDATE commerce_delivery SET state='leased',attempts=attempts+1,
                 lease_token=%s,lease_until=now()+(%s * interval '1 second')
@@ -209,14 +212,18 @@ def reconcile_order(inbox, mp_target, erp_target, key):
 
 
 def deliver_one(inbox, mp_target, erp_target, *, max_attempts=5, retry_seconds=30,
-                tax_policies=None, pilot_configs=None, site=None, order_id=None):
-    claim = inbox.claim(site=site, order_id=order_id) if order_id else (
+                tax_policies=None, pilot_configs=None, site=None, order_id=None, event_id=None):
+    if event_id and (not site or not order_id):
+        raise ValueError('Exact recovery requires site and order identity')
+    recovery = {'event_id': event_id, 'lease_seconds': 240} if event_id else {}
+    claim = inbox.claim(site=site, order_id=order_id, **recovery) if order_id else (
         inbox.claim(site=site) if site else inbox.claim())
     if not claim:
         return False
     event = claim['payload']
     production = getattr(erp_target, 'production', False) is True
     validated = False
+    target = 'erp_preflight'
     try:
         mode = event.get('order_intake_mode')
         if mode in ('unpaid_pilot_pending', 'unpaid_pilot', 'reviewed_mapping'):
@@ -248,10 +255,19 @@ def deliver_one(inbox, mp_target, erp_target, *, max_attempts=5, retry_seconds=3
             for line in event['lines']:
                 require_approved_item(line['erp_item_code'], policy)
         mp = claim['mp_receipt']
+        if event_id:
+            target = 'mp_readback'
+            mp_target.verify_applied(event, mp)
+            target = 'erp_preflight'
+            erp_target.validate_production(event)
         if mp is None:
             if production and not validated:
                 erp_target.validate_production(event)
             operational = {key: value for key, value in event.items() if key != 'compiled_draft'}
+            if operational.get('commercial') and 'line_subtotals' in operational['commercial']:
+                operational['commercial'] = {k: v for k, v in operational['commercial'].items()
+                                             if k != 'line_subtotals'}
+            target = 'mp_ingest'
             mp = mp_target(operational)
             inbox.record(claim, 'mp', mp)
         if (mp.get('status') == 'stale' or
@@ -259,15 +275,20 @@ def deliver_one(inbox, mp_target, erp_target, *, max_attempts=5, retry_seconds=3
                 and hasattr(mp_target, 'is_stale') and mp_target.is_stale(event)):
             erp = {'status': 'stale_skipped'}
         elif claim['erp_receipt'] is None:
+            target = 'erp_staging'
             erp = erp_target(event, mp)
         else:
             erp = claim['erp_receipt']
         inbox.record(claim, 'erp', erp)
         if erp.get('sales_order') and hasattr(mp_target, 'link_erp'):
+            target = 'mp_erp_link'
             mp_target.link_erp(event, erp)
         inbox.finish(claim)
     except OrderReview as exc:
         inbox.fail(claim, exc.code, max_attempts=1, retry_seconds=0)
+    except ERPRequestError as exc:
+        inbox.fail(claim, f'{target}:{exc.classification}', max_attempts if exc.retryable else 1,
+                   retry_seconds if exc.retryable else 0)
     except Exception:
         inbox.fail(claim, 'target_error', max_attempts, retry_seconds)
     return True
@@ -312,6 +333,23 @@ class PostgresInventory:
                  source['variation_id'])).fetchall()
             if rows != [(line['ecommerce_id'], line['erp_item_code'])]:
                 raise OrderReview('item_mapping_review')
+
+    def verify_applied(self, event, receipt):
+        keys = ('provider', 'site_key', 'external_order_id')
+        identity = tuple(event[k] for k in keys)
+        if (receipt.get('status') not in ('applied', 'duplicate')
+                or tuple(receipt.get(k) for k in keys) != identity):
+            raise OrderReview('revision_conflict')
+        with self.connect() as db:
+            row = db.execute("""SELECT o.revision, o.status, e.payload, o.snapshot
+                FROM public.mp_commerce_orders o JOIN public.mp_commerce_events e
+                  USING(provider,site_key,external_order_id)
+                WHERE o.provider=%s AND o.site_key=%s AND o.external_order_id=%s
+                  AND e.event_id=%s""", (*identity, event['event_id'])).fetchone()
+        if (not row or row[0] != event['revision'] or row[1] != event['status']
+                or any(doc.get(k) != event.get(k) for doc in row[2:]
+                       for k in ('lines', 'total', 'currency', 'status', 'revision'))):
+            raise OrderReview('revision_conflict')
 
     def is_stale(self, event):
         with self.connect() as db:

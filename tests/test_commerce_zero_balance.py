@@ -83,12 +83,17 @@ class ZeroBalanceTest(unittest.TestCase):
         with patch.dict('sys.modules', frappe=SimpleNamespace(whitelist=lambda **kw: lambda f: f)):
             from rootedops_commerce.zero_balance import validate_invoice
         common = dict(docstatus=1, company='Fixture', customer='Guest', currency='USD', grand_total=0)
-        row = dict(qty=2, item_code='ITEM', uom='Nos', conversion_factor=1)
+        row = dict(qty=2, item_code='ITEM', uom='Nos', conversion_factor=1,
+                   price_list_rate=9.95, discount_amount=9.95, is_free_item=0)
         order = SimpleNamespace(**common, name='SO', items=[SimpleNamespace(**row, name='line')])
         invoice = SimpleNamespace(**common, outstanding_amount=0, is_return=0, is_pos=0,
                                   update_stock=0, items=[SimpleNamespace(**row, sales_order='SO',
                                   so_detail='line', amount=0, net_amount=0)])
         validate_invoice(order, invoice)
+        invoice.items[0].price_list_rate = 1
+        with self.assertRaisesRegex(ValueError, 'does not match'):
+            validate_invoice(order, invoice)
+        invoice.items[0].price_list_rate = 9.95
         invoice.items[0].qty = 1
         with self.assertRaisesRegex(ValueError, 'every order unit'):
             validate_invoice(order, invoice)
