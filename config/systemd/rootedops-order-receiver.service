@@ -1,0 +1,29 @@
+[Unit]
+Description=RootedOps order receiver (loopback 8102)
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/run/rootedops/commerce-order-receiver-authorized
+ConditionPathExists=/run/rootedops/commerce-order-receiver.env
+
+[Service]
+Type=simple
+DynamicUser=yes
+EnvironmentFile=/run/rootedops/commerce-order-receiver.env
+LoadCredential=commerce-order.json:/etc/rootedops/commerce-order.json
+WorkingDirectory=/opt/rootedops/integrations/commerce
+Environment=PYTHONPATH=/opt/rootedops/integrations/commerce
+ExecStart=/opt/rootedops/.commerce-venv/bin/python -B /opt/rootedops/integrations/commerce/production_order.py serve --config %d/commerce-order.json --port 8102
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+UMask=0077

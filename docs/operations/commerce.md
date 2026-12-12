@@ -414,6 +414,18 @@ The existing loopback inbox can expose admission status to an authorized server-
 
 For a reviewed free order, use `commerce_live_approve.py zero-review` with the exact order ID, current authenticated review digest, accounting treatment and review reference. After separate accounting submission, select the reviewed invoice with `zero-invoice`, the same digest and exact invoice name. These commands record approval only. The existing ERP attachment validates the current event, the submitted order and the stock-neutral invoice before issuing zero-balance evidence.
 
+### Tax calculation ownership
+
+For individual reviewed orders, use the existing private destination quote and
+exact receipt. Managed commerce should use a reviewed external calculation
+provider or native ERPNext templates for known physical sale locations. Carry
+the source and revision, provider transaction reference, line allocations,
+freight, fee disposition and approved liability mappings into ERP review.
+Use the signed checkout policy below only for explicitly approved cohorts.
+Its address resolver and rate policy are optional checkout components.
+A new provider integration needs its own authenticated evidence binding and
+checkout-to-ERP reconciliation before routine posting is approved.
+
 ### Channel-owned checkout tax evidence
 
 ERPNext remains the authority for Item tax classes and approved tax policy.
@@ -535,3 +547,15 @@ optional `review_action`. Use the review action to locate the source issue
 before any scoped retry. Unmaterialized tax holds continue to use the
 admission worker's existing receipt lifecycle. The protected retry endpoint
 keeps its existing scope for receipts already applied to inventory.
+
+## Scheduled order admission worker (disabled until activated)
+
+Git-managed units are `config/systemd/rootedops-order-{receiver,admission,operator}` with `commerce-order.example.json`. Three capabilities run as separate `DynamicUser` services. The receiver (`serve`) holds only the inbox DSN and webhook secret. The admission oneshot (`cycle`, timer measured from the previous completion, so runs cannot overlap) holds inbox, MP, ERP, read-only Clover and evidence keys. The operator API (`operator`, loopback 8103) holds only the inbox and MP DSNs and its dedicated token. Keep `operator_admission_enabled` false in the shared config; the receiver must not mount the operator API.
+
+Install (no activation): copy the units to `/etc/systemd/system`, the repository to `/opt/rootedops` with a venv at `/opt/rootedops/.commerce-venv` (psycopg), and the reviewed config to `/etc/rootedops/commerce-order.json` (root, 0600). Project each role from the private `.env` into tmpfs, for example `python3 scripts/commerce_order_worker_env.py worker /opt/rootedops/.env /run/rootedops/commerce-order-worker.env`. The projector refuses group/world-readable sources, duplicate or placeholder values and unlisted names.
+
+Activate only with operator approval, after the routine financial and tax policy review: `touch /run/rootedops/commerce-order-worker-authorized` then `systemctl start rootedops-order-admission.timer`. `/run` is tmpfs, so a reboot or restore leaves every unit disabled. Stop with `systemctl stop rootedops-order-admission.timer` and remove the authorization file. Receipts and idempotency stay in the inbox and ERP. Before activation, enable and verify commerce timer fencing on the backup host. For a same-host restore, stop the admission timer, remove its authorization marker, and verify the oneshot has drained before replacing any inbox, MP or ERP data. Keep runtime authorization and environment projections out of restored state.
+
+### Appsmith admission binding (operator API)
+
+The canonical Appsmith export holds only the placeholder origin `https://commerce-admission.invalid`, no headers and no credentials. After importing, edit the `mushroomprocess-commerce-admission` datasource in Appsmith: set the private origin of `rootedops-order-operator` and add one header `Authorization: Bearer <COMMERCE_ORDER_OPERATOR_TOKEN>`; Appsmith stores it encrypted outside the export. The service listens on loopback by default. If Appsmith runs in a container, set `COMMERCE_OPERATOR_BIND` in the private `.env` to the host's private bridge address (the projector passes it to the operator role only); wildcard and public addresses are refused. Use a token distinct from the webhook secret and every ERP or payment credential. Verify with `GET /operator/admission/<order-id>` (200 with `admission_stage`, `next_step`, and ERP links when present) and that a wrong token returns 404.

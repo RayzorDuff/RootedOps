@@ -43,13 +43,24 @@ def order_scope(config, command, selected=None):
     if config.get('mode') != 'review' or config.get('enabled') is not True:
         raise ValueError('Explicit production review mode required')
     cutoff = datetime.strptime(config['not_before_gmt'], STAMP)
-    if command in ('serve', 'init', 'queue', 'publish', 'cycle'):
+    if command in ('serve', 'operator', 'init', 'queue', 'publish', 'cycle'):
         if selected is not None:
             raise ValueError('This command does not take an order ID')
         return None, cutoff
     if not selected or not re.fullmatch(r'[1-9][0-9]{0,18}', selected) or int(selected) >= 2**63:
         raise ValueError('Select a single numeric Woo order with --order-id')
     return selected, cutoff
+
+
+def operator_bind(value):
+    """Loopback by default. A container bridge needs an explicit private (RFC 1918) address, never a wildcard."""
+    import ipaddress
+    if not value:
+        return '127.0.0.1'
+    address = ipaddress.ip_address(value)
+    if address.is_unspecified or not (address.is_loopback or address.is_private):
+        raise ValueError('Operator API may bind only loopback or an explicit private address')
+    return str(address)
 
 
 def pilot_config(config, *, mp=None, order_id=None):
@@ -327,9 +338,9 @@ def routine_cycle(inbox, mp, config):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('init', 'serve', 'status', 'queue', 'review', 'ledger', 'admission-status', 'work-once', 'capture', 'shipment', 'zero-balance', 'replay', 'publish', 'cycle'))
+    parser.add_argument('command', choices=('init', 'serve', 'status', 'queue', 'review', 'ledger', 'admission-status', 'work-once', 'capture', 'shipment', 'zero-balance', 'replay', 'publish', 'cycle', 'operator'))
     parser.add_argument('--config', required=True, type=Path)
-    parser.add_argument('--port', type=int, default=8102)
+    parser.add_argument('--port', type=int)
     parser.add_argument('--order-id')
     parser.add_argument('--charge-id')
     parser.add_argument('--tax-quote', type=Path)
@@ -398,7 +409,24 @@ def main():
             handler = mount_operator_admission(handler, inbox, reader, SITE,
                                                os.environ['COMMERCE_ORDER_OPERATOR_TOKEN'],
                                                admission_status, order_ledger, erp_origin=ERP)
-        with make_server('127.0.0.1', args.port, handler) as server:
+        with make_server('127.0.0.1', args.port or 8102, handler) as server:
+            server.serve_forever()
+        return
+    if command == 'operator':
+        # Separate capability from webhook receipt: status and exact-receipt requeue only.
+        # No webhook secret, ERP posting credential or payment credential is loaded here.
+        from operator_admission import mount_operator_admission
+
+        def not_found(environ, start_response):
+            start_response('404 Not Found', [('Content-Type', 'text/plain'), ('Content-Length', '0')])
+            return [b'']
+
+        reader = PostgresInventory(connector(os.environ['COMMERCE_LIVE_MP_DSN'], config['mp_database']),
+                                   erp_site='erp.danks.store', production=True)
+        handler = mount_operator_admission(not_found, inbox, reader, SITE,
+                                           os.environ['COMMERCE_ORDER_OPERATOR_TOKEN'],
+                                           admission_status, order_ledger, erp_origin=ERP)
+        with make_server(operator_bind(os.environ.get('COMMERCE_OPERATOR_BIND')), args.port or 8103, handler) as server:
             server.serve_forever()
         return
     mp = PostgresInventory(connector(os.environ['COMMERCE_LIVE_MP_DSN'], config['mp_database']),

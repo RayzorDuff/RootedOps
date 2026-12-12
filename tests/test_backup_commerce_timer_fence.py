@@ -15,6 +15,10 @@ BACKUP_FENCE_COMMERCE_TIMERS=true
 commerce_systemctl() {{
   local operation=$1 unit=$2 property=${{3:-}}
   case "$operation:$unit:$property" in
+    show:rootedops-order-admission.timer:--property=LoadState) echo "${{admission_timer_load:-not-found}}" ;;
+    show:rootedops-order-admission.service:--property=LoadState) echo "${{admission_service_load:-not-found}}" ;;
+    show:rootedops-order-admission.timer:--property=ActiveState) echo "${{admission_timer_state:-inactive}}" ;;
+    show:rootedops-order-admission.service:--property=ActiveState) echo "${{admission_writer_state:-inactive}}" ;;
     show:*.timer:--property=LoadState) echo loaded ;;
     show:dank-customer-sync.timer:--property=ActiveState) echo active ;;
     show:dank-woo-stock.timer:--property=ActiveState) echo "${{stock_state:-inactive}}" ;;
@@ -33,6 +37,27 @@ commerce_systemctl() {{
         result = self.run_fence('', 'fence_commerce_timers; resume_commerce_timers')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), ['stop dank-customer-sync.timer', 'start dank-customer-sync.timer'])
+
+    def test_admission_timer_stops_and_writer_drains_before_capture(self):
+        result = self.run_fence(
+            'admission_timer_load=loaded\nadmission_timer_state=active\nadmission_writer_state=active\n'
+            'sleep() { admission_writer_state=inactive; echo drained; }',
+            'fence_commerce_timers; echo captured; resume_commerce_timers')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            'stop dank-customer-sync.timer', 'stop rootedops-order-admission.timer',
+            'drained', 'captured', 'start dank-customer-sync.timer', 'start rootedops-order-admission.timer',
+        ])
+
+    def test_admission_writer_drains_even_if_only_service_installed(self):
+        result = self.run_fence(
+            'admission_service_load=loaded\nadmission_writer_state=active\n'
+            'sleep() { admission_writer_state=inactive; echo drained; }',
+            'fence_commerce_timers; echo captured; resume_commerce_timers')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            'stop dank-customer-sync.timer', 'drained', 'captured', 'start dank-customer-sync.timer',
+        ])
 
     def test_failure_still_restores_both_timers(self):
         result = self.run_fence('stock_state=active\nwriter_result=exit-code',
