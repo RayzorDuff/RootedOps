@@ -135,6 +135,7 @@ def admission_status(receipts, ledger):
     error = current['last_error']
     mp_receipt = current['mushroomprocess'] or {}
     retry = (current is latest and current['state'] == 'dead' and current['erp'] is None
+             and error != 'routine_exception_review'
              and mp_receipt.get('status') in ('applied', 'duplicate'))
     stage = 'fulfillment'
     failed_target = None
@@ -159,7 +160,7 @@ def admission_status(receipts, ledger):
         step = 'reconcile_delivery_revision'
         stage = 'delivery'
     elif not ledger.get('reservation_confirmed'):
-        step = 'verify_financial_evidence_and_reservation'
+        step = error or 'verify_financial_evidence_and_reservation'
         stage = 'financial_review'
     elif not ledger.get('sales_invoice'):
         step = 'verify_invoice_link'
@@ -170,7 +171,7 @@ def admission_status(receipts, ledger):
     if error == 'tax_review' or error and 'tax' in error:
         tax = 'review_required'
     elif (current['erp'] or {}).get('status') == 'staged':
-        tax = 'erp_order_staged'
+        tax = (current['erp'] or {}).get('tax_evidence', 'erp_order_staged')
     payment = 'pending'
     if ledger.get('reservation_confirmed') and ledger.get('sales_invoice'):
         payment = 'payment_entry_linked' if ledger.get('payment_entry') else 'financial_evidence_linked'
@@ -201,6 +202,8 @@ def cycle(inbox, mp, config):
     """Keep later receipts moving after an order's private quote/ERP review."""
     if config.get('mode') != 'review' or config.get('automation_enabled') is not True:
         raise ValueError('Enable the reviewed multi-order cycle explicitly')
+    if config.get('routine_order_policy', {}).get('enabled') is True:
+        return routine_cycle(inbox, mp, config)
     directory = Path(config['quote_directory'])
     if not directory.is_dir() or directory.stat().st_mode & 0o077:
         raise ValueError('Private reviewed quote directory required')
@@ -251,6 +254,73 @@ def cycle(inbox, mp, config):
     if config.get('cash_accounting_config'):
         from cash_reconciliation import cycle as cash_cycle
         outcomes.append({'cash_receipts': cash_cycle(config['cash_accounting_config'])})
+    return outcomes
+
+
+
+def routine_cycle(inbox, mp, config):
+    """Drive the existing intake and payment paths for a bounded reviewed cohort."""
+    finance = config['routine_order_policy']
+    tax = config['channel_tax_policy']
+    if (finance.get('version') != 1 or not finance.get('policy_id')
+            or finance.get('tax_policy_id') != tax.get('policy_id') or tax.get('enabled') is not True
+            or config.get('automatic_capture') is not True
+            or finance.get('posting_date_basis') != 'same_utc_checkout_and_paid_day'
+            or config.get('cash_accounting_config')):
+        raise ValueError('Explicit checkout tax and routine financial policy required')
+    _, cutoff = order_scope(config, 'cycle')
+    policies = dict(config['draft_policy'], routine=True)
+    if policies.get('allow_zero_tax_fixture'):
+        raise ValueError('Routine production admission requires channel tax evidence')
+    erp = ReviewedERP(ERP, os.environ['ERP_AUTHORIZATION'], {}, request_erp_customer,
+                      mapping_policy=policies, production=True)
+    clover = CloverSandboxEvidence(
+        site_key=SITE, merchant_id=os.environ['CLOVER_LIVE_MERCHANT_ID'],
+        private_key=os.environ['CLOVER_LIVE_PRIVATE_KEY'], enabled=True, production=True,
+        platform_token=os.environ.get('CLOVER_LIVE_PLATFORM_TOKEN'),
+    )
+    if clover.merchant != finance.get('merchant_id'):
+        raise ValueError('Clover merchant differs from routine financial policy')
+    secret = os.environ['COMMERCE_CAPTURE_EVIDENCE_KEY']
+    outcomes = []
+    for order_id in inbox.routine_order_ids(SITE, cutoff.isoformat() + '+00:00'):
+        key = ('woocommerce', SITE, order_id)
+        raw, _ = inbox.latest_order_source(key)
+        if not admit_order(raw, order_id, cutoff):
+            continue
+        ledger = order_ledger(mp, key)
+        # Ingest later lifecycle receipts even when the reservation already exists.
+        config_for_order = pilot_config(config, mp=mp, order_id=order_id)
+        config_for_order['channel_tax_policy'] = tax
+        worked = deliver_one(inbox, mp, erp, site=SITE, order_id=order_id,
+                             pilot_configs={SITE: config_for_order})
+        outcome = dict(order_id=order_id, worked=worked)
+        outcomes.append(outcome)
+        if ledger.get('reservation_confirmed'):
+            continue
+        try:
+            event, _ = inbox.completed_woo_payment_source(key)
+        except ValueError:
+            continue
+        if (event.get('payment_processor') not in ('clover', 'no_payment_required') or event.get('refunds')
+                or event['status'] not in ('processing', 'completed')
+                or 'channel_tax_evidence' not in event):
+            continue
+        try:
+            if event['payment_processor'] == 'no_payment_required':
+                outcome['capture'] = reconcile_zero_balance(inbox, mp, erp, key, production=True,
+                                                            routine_policy_id=finance['policy_id'])['status']
+            else:
+                paid_at = datetime.strptime(event['channel_tax_evidence']['paid_at_gmt'], STAMP)
+                checkout = event['commercial']['order_date']
+                if paid_at.date().isoformat() != checkout:
+                    raise ValueError('Posting date requires reconciliation')
+                outcome['capture'] = reconcile_capture(inbox, mp, erp, clover, key, checkout, secret,
+                                                       production=True, routine_policy_id=finance['policy_id'])['status']
+            inbox.note_routine_financial_result(key, event['event_id'], None)
+        except (TypeError, ValueError, RuntimeError):
+            outcome['capture'] = 'routine_financial_review'
+            inbox.note_routine_financial_result(key, event['event_id'], outcome['capture'])
     return outcomes
 
 

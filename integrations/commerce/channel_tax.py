@@ -43,7 +43,8 @@ def _woo_evidence(order, event, policy):
     if not rule['valid_from'] <= day <= rule['valid_through']:
         raise ValueError('Address jurisdiction evidence is outside its reviewed period')
     shipping = order['shipping_lines']
-    if len(shipping) != 1 or shipping[0]['method_id'] not in rule['shipping_methods']:
+    if (len(shipping) != 1 or shipping[0]['method_id'] not in rule['shipping_methods']
+            or shipping[0]['method_id'] in ('local_pickup', 'pickup_location')):
         raise ValueError('Unsupported fulfillment tax basis')
     if event['refunds']:
         raise ValueError('Refund requires review')
@@ -68,7 +69,7 @@ def _woo_evidence(order, event, policy):
                 raise ValueError('Invalid tax allocation')
             allocations[rate] = str(amount)
             totals[kind][rate] += amount
-        if sum(map(Decimal, allocations.values())).quantize(Decimal('.01'), rounding=ROUND_HALF_UP) != cents(row['total_tax']):
+        if sum(map(Decimal, allocations.values()), Decimal(0)).quantize(Decimal('.01'), rounding=ROUND_HALF_UP) != cents(row['total_tax']):
             raise ValueError('Woo line tax allocation mismatch')
         zero_reason = approved.get('zero_reason') if net else 'zero_net_amount'
         if net and set(allocations) != set(approved['rate_ids']):
@@ -110,9 +111,13 @@ def _woo_evidence(order, event, policy):
     packet = dict(schema_version=2, provider='woocommerce', site_key=event['site_key'],
                   source_order=event['external_order_id'], revision=event['revision'],
                   source_event=event['event_id'], policy_id=policy['policy_id'],
+                  policy_sha256=hashlib.sha256(json.dumps(policy, sort_keys=True, separators=(',', ':')).encode()).hexdigest(),
                   currency=event['currency'], channel='shipping', location_ref=event['commercial']['destination'],
                   address_ref=address_ref, jurisdiction_evidence=rule['evidence_id'], responsibility=MERCHANT_TAX,
                   lines=lines, components=components, tax_total=str(cents(order['total_tax'])),
-                  calculated_total=event['total'], payment_reference=event['processor_payment_id'])
+                  calculated_total=event['total'], payment_reference=event['processor_payment_id'],
+                  paid_at_gmt=order.get('date_paid_gmt'),
+                  promotion_codes=sorted(row['code'] for row in order['coupon_lines']),
+                  promotion_digest=event.get('commercial_sha256'))
     packet['quote_id'] = hashlib.sha256(json.dumps(packet, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     return packet

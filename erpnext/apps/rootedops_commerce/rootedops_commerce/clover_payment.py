@@ -7,7 +7,7 @@ import frappe
 from rootedops_commerce.contract import mapping_key
 from rootedops_commerce import live_order
 from rootedops_commerce.external_receipt import canonical, finish, lock_receipt
-from rootedops_commerce.order_service import _authorized, attach_financial_documents
+from rootedops_commerce.order_service import _authorized, _attach_financial_documents, attach_financial_documents
 from rootedops_commerce.tax_contract import _money
 
 STAGING = {'erp-test.danks.store': 'shop-test.danks.store',
@@ -15,11 +15,17 @@ STAGING = {'erp-test.danks.store': 'shop-test.danks.store',
 
 
 def verified_config(data, signature):
-    live = live_order.authorize(data, capture=True)
+    routine = bool(data.get('routine_policy_id'))
+    if routine:
+        from rootedops_commerce.routine_order import policy_for
+        policy_for(data['site_key'])
+        live = frappe.local.site == live_order.ERP_SITE
+    else:
+        live = live_order.authorize(data, capture=True)
     config = frappe.conf.get('commerce_clover_capture_pilot') or {}
     secret = config.get('evidence_hmac') or ''
     if (config.get('enabled') is not True or len(secret) < 32
-            or not live and STAGING.get(frappe.local.site) != data.get('site_key')
+            or not (live or routine) and STAGING.get(frappe.local.site) != data.get('site_key')
             or config.get('merchant_id') != data.get('merchant_id')
             or not config.get('merchant_id')):
         raise ValueError('Clover capture posting requires the matched sandbox pilot')
@@ -42,15 +48,15 @@ def reconcile_capture(payload, signature):
     config = verified_config(data, signature)
     source = {key: data[key] for key in ('provider', 'site_key', 'external_order_id')}
     key = mapping_key(*source.values())
-    receipt = lock_receipt('clover_capture', [data['provider_environment'], data['merchant_id'],
-                           data['payment_id']], data)
+    routine = bool(data.get('routine_policy_id'))
+    attach = _attach_financial_documents if routine else attach_financial_documents
     state = frappe.get_doc('Commerce Order State', key, for_update=True)
     state.check_permission('write')
     order = frappe.get_doc('Sales Order', state.sales_order, for_update=True)
     order.check_permission('read')
     amount = _money(data['captured_amount'])
     if (not amount or order.company != config['company'] or order.currency != data['currency']
-            or _money(order.grand_total) != amount or order.docstatus != 1
+            or _money(order.grand_total) != amount or order.docstatus not in ((0, 1) if routine else (1,))
             or state.status not in ('processing', 'completed')):
         raise ValueError('Active submitted sale, exact capture total and reviewed company required')
     clearing = frappe.get_doc('Account', config['clearing_account'])
@@ -59,14 +65,26 @@ def reconcile_capture(payload, signature):
             or clearing.is_group or clearing.disabled or clearing.root_type != 'Asset'
             or clearing.account_type not in ('Bank', 'Cash')):
         raise ValueError('Enabled company/currency Clover clearing account required')
+    if routine:
+        from rootedops_commerce.routine_order import verify_capture
+        verify_capture(data, state, order, config)
+    basis = {k: v for k, v in data.items() if k not in ('source_revision', 'channel_quote_id')} if routine else data
+    receipt = lock_receipt('clover_capture', [data['provider_environment'], data['merchant_id'],
+                           data['payment_id']], basis)
     if receipt.result:
         prior = json.loads(receipt.result)
         if [prior['sales_invoice'], prior['payment_entry']] != [state.sales_invoice, state.payment_entry]:
             raise ValueError('ERP capture references require reconciliation')
         _verify_clearing(prior['payment_entry'], clearing.name, data)
-        attach_financial_documents(dict(source, sales_invoice=state.sales_invoice, payment_entry=state.payment_entry))
+        attach(dict(source, sales_invoice=state.sales_invoice, payment_entry=state.payment_entry))
         return prior
+    if order.docstatus == 0:
+        if state.sales_invoice or state.payment_entry:
+            raise ValueError('Draft order has linked financial documents; review required')
+        order.submit()
     if state.sales_invoice or state.payment_entry:
+        if routine:
+            raise ValueError('Pre-existing financial effects require explicit reconciliation')
         if not state.sales_invoice or not state.payment_entry:
             raise ValueError('Partial pre-existing ERP links require reviewed reconciliation')
         invoice_name, payment_name = state.sales_invoice, state.payment_entry
@@ -82,6 +100,8 @@ def reconcile_capture(payload, signature):
         invoice.insert()
         if _money(invoice.grand_total) != amount:
             raise ValueError('Native invoice total differs from verified capture')
+        if routine:
+            _verify_invoice_taxes(invoice, order)
         invoice.submit()
         payment = get_payment_entry('Sales Invoice', invoice.name, bank_account=clearing.name)
         payment.posting_date = data['posting_date']
@@ -91,7 +111,7 @@ def reconcile_capture(payload, signature):
         payment.insert()
         payment.submit()
         invoice_name, payment_name = invoice.name, payment.name
-    attached = attach_financial_documents(dict(source, sales_invoice=invoice_name, payment_entry=payment_name))
+    attached = attach(dict(source, sales_invoice=invoice_name, payment_entry=payment_name))
     return finish(receipt, {key: attached[key] for key in ('sales_order', 'sales_invoice', 'payment_entry')})
 
 
@@ -100,3 +120,59 @@ def _verify_clearing(name, account, data):
     payment.check_permission('read')
     if payment.paid_to != account or payment.reference_no != data['payment_id']:
         raise ValueError('ERP receipt processor identity or clearing account differs')
+
+
+
+def _verify_invoice_taxes(invoice, order):
+    def taxes(document):
+        return sorted((row.charge_type, row.account_head, _money(row.tax_amount)) for row in document.taxes)
+
+    if taxes(invoice) != taxes(order):
+        raise ValueError('Native invoice tax liabilities differ from checkout evidence')
+
+@frappe.whitelist(methods=['POST'])
+def read_routine_capture(payload, signature):
+    """Read durable receipt and native documents independently of the write response."""
+    import hashlib
+
+    _authorized(financial=True)
+    data = frappe.parse_json(payload)
+    if not data.get('routine_policy_id'):
+        raise ValueError('Routine capture evidence required')
+    config = verified_config(data, signature)
+    identity = [data['provider_environment'], data['merchant_id'], data['payment_id']]
+    key = hashlib.sha256(canonical(['clover_capture', identity])).hexdigest()
+    receipt = frappe.get_doc('Commerce External Receipt', key)
+    receipt.check_permission('read')
+    basis = {k: v for k, v in data.items() if k not in ('source_revision', 'channel_quote_id')}
+    if receipt.fingerprint != hashlib.sha256(canonical(basis)).hexdigest():
+        raise ValueError('Routine capture receipt fingerprint differs')
+    state = frappe.get_doc('Commerce Order State', mapping_key(data['provider'], data['site_key'], data['external_order_id']))
+    state.check_permission('read')
+    result = json.loads(receipt.result)
+    if result != dict(sales_order=state.sales_order, sales_invoice=state.sales_invoice, payment_entry=state.payment_entry):
+        raise ValueError('Routine capture native links differ')
+    order = frappe.get_doc('Sales Order', state.sales_order)
+    invoice = frappe.get_doc('Sales Invoice', state.sales_invoice)
+    payment = frappe.get_doc('Payment Entry', state.payment_entry)
+    for doc in (order, invoice, payment):
+        doc.check_permission('read')
+        if doc.docstatus != 1:
+            raise ValueError('Routine financial documents are not submitted')
+    from rootedops_commerce.routine_order import verify_capture
+    verify_capture(data, state, order, config)
+    _verify_invoice_taxes(invoice, order)
+    if (invoice.update_stock or invoice.is_return or invoice.currency != data['currency']
+            or invoice.company != order.company or invoice.customer != order.customer
+            or str(invoice.posting_date) != data['posting_date']
+            or not invoice.items or any(line.sales_order != order.name for line in invoice.items)
+            or _money(invoice.grand_total) != _money(data['captured_amount'])
+            or payment.payment_type != 'Receive' or payment.paid_to != config['clearing_account']
+            or payment.company != order.company or payment.party != order.customer
+            or payment.reference_no != data['payment_id'] or len(payment.references) != 1
+            or str(payment.posting_date) != data['posting_date']
+            or payment.references[0].reference_doctype != 'Sales Invoice'
+            or payment.references[0].reference_name != invoice.name
+            or _money(payment.references[0].allocated_amount) != _money(data['captured_amount'])):
+        raise ValueError('Routine financial destination differs from verified capture')
+    return result

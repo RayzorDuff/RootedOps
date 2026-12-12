@@ -444,3 +444,37 @@ delivery methods with different sourcing, inclusive pricing, unreviewed
 destinations, unexpected fees and tax allocations that cannot be reconciled
 remain cases for review. A zero-net line does not establish the tax treatment
 of the product. Retail delivery fees need their own reviewed treatment.
+
+#### Routine financial policy
+
+Keep the routine order settings absent or disabled until operator approval.
+Use the same channel tax policy document in the worker and ERP, including
+the approved checkout class and liability mapping. The ERP checks its digest
+on every routine admission. Roll out a policy revision as a coordinated
+change and put old checkout evidence into review when the original policy is
+no longer active.
+
+The existing `cycle` worker has a separately enabled `routine_order_policy`
+branch. It requires a reviewed intake cutoff, enabled automatic capture,
+the read-only Clover merchant identity, and approved ERP company, price list,
+guest Customer, clearing account and tax policy. ERP additionally checks its
+own enabled `commerce_routine_order` policy and tenant. Set the same routine
+`policy_id`, `version: 1`, tax policy ID and merchant in both configurations.
+Set effective dates, the maximum paid total and
+`posting_date_basis: same_utc_checkout_and_paid_day` in ERP. The worker only
+accepts that date basis. The reviewed checkout date must have an active fiscal
+year and pass native posting restrictions. A cross-day capture needs review.
+
+For an approved promotional zero balance, configure `zero_promotion` in ERP
+with an enabled flag, review reference, approved coupon codes and Item list,
+and a maximum discount. Require the signed commercial digest and recorded
+checkout policy. The routine path can submit a zero-value stock-neutral
+invoice and does not create a payment. Owner distributions remain individually
+reviewed. Do not use a promotional coupon for personal distributions.
+
+The worker verifies the durable ERP receipt and native financial documents
+before confirming the MP reservation. Retry uses the same business identity.
+Send policy, tax evidence, revision, refund and remote-effect discrepancies
+to review. Disable routine admission on both servers to stop new automatic
+posting. Keep evidence, inventory history and financial documents. Use the
+reviewed reconciliation path for open exceptions.

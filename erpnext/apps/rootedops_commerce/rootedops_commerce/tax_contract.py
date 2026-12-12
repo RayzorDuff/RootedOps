@@ -170,7 +170,8 @@ def validate_channel_evidence(quote, event, values, policy, classes):
     import json
 
     day = values['transaction_date']
-    if (policy.get('version') != 1 or policy.get('enabled') is not True
+    policy_digest = hashlib.sha256(json.dumps(policy, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    if (quote.get('policy_sha256') != policy_digest or policy.get('version') != 1 or policy.get('enabled') is not True
             or quote.get('provider') != 'woocommerce' or quote.get('site_key') != event['site_key']
             or quote.get('source_order') != event['external_order_id']
             or quote.get('revision') != event['revision'] or quote.get('source_event') != event['event_id']
@@ -178,6 +179,7 @@ def validate_channel_evidence(quote, event, values, policy, classes):
             or not policy['valid_from'] <= day <= policy['valid_through']
             or quote.get('currency') != values['currency'] or quote['currency'] != 'USD'
             or quote.get('payment_reference') != event.get('processor_payment_id')
+            or quote.get('promotion_digest') != event.get('commercial_sha256')
             or quote.get('channel') != 'shipping'):
         raise ValueError('Channel tax evidence is outside the current ERP policy')
     packet = {key: value for key, value in quote.items() if key != 'quote_id'}
@@ -221,7 +223,7 @@ def validate_channel_evidence(quote, event, values, policy, classes):
         approved_rates = set(rule_class['rate_ids'])
         if set(allocations) - approved_rates or (net and set(allocations) != approved_rates):
             raise ValueError('Tax evidence rate identities differ from approved class')
-        if sum(allocations.values()).quantize(CENT, rounding=ROUND_HALF_UP) != _money(line['tax']):
+        if sum(allocations.values(), Decimal(0)).quantize(CENT, rounding=ROUND_HALF_UP) != _money(line['tax']):
             raise ValueError('Tax line allocations do not reconcile')
         if not any(allocations.values()):
             reason = rule_class.get('zero_reason') if net else 'zero_net_amount'

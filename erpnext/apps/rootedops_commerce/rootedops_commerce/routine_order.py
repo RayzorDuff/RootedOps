@@ -1,0 +1,109 @@
+"""ERP-side boundary for explicitly enabled routine Clover admission."""
+from datetime import datetime
+import hashlib
+import json
+
+import frappe
+
+from rootedops_commerce import live_order
+from rootedops_commerce.external_receipt import canonical
+from rootedops_commerce.tax_contract import _money
+
+
+def policy_for(site_key):
+    policy = frappe.conf.get('commerce_routine_order') or {}
+    if (policy.get('version') != 1 or policy.get('enabled') is not True
+            or not policy.get('policy_id') or policy.get('site_key') != site_key
+            or policy.get('erp_site') != frappe.local.site):
+        raise ValueError('Reviewed routine financial policy is required')
+    if frappe.local.site == live_order.ERP_SITE and site_key != live_order.WOO_SITE:
+        raise ValueError('Routine Woo site differs from the production tenant')
+    return policy
+
+
+def stage_scope(event, values):
+    policy = policy_for(event['site_key'])
+    quote = event['tax_quote']
+    day = values['transaction_date']
+    zero = event.get('payment_processor') == 'no_payment_required'
+    if zero:
+        promotion_review(event, quote, policy)
+    elif (event.get('payment_processor') != 'clover' or not event.get('processor_payment_id')
+          or not 0 < _money(event['total']) <= _money(policy['max_order_total'])
+          or datetime.fromisoformat(quote['paid_at_gmt']).date().isoformat() != day):
+        raise ValueError('Order lacks routine paid checkout evidence')
+    if (event.get('provider') != 'woocommerce' or event.get('order_intake_mode') != 'reviewed_mapping'
+            or event.get('status') not in ('processing', 'completed') or event.get('refunds') != []
+            or values['company'] != policy['company'] or values['selling_price_list'] != policy['selling_price_list']
+            or quote.get('policy_id') != policy['tax_policy_id']
+            or policy.get('posting_date_basis') != 'same_utc_checkout_and_paid_day'
+            or not policy['valid_from'] <= day <= policy['valid_through']
+            or datetime.fromisoformat(event['source_created_gmt']).date().isoformat() != day):
+        raise ValueError('Order is outside routine financial scope')
+    if event.get('external_customer_id') is None and values.get('customer') != policy['guest_customer']:
+        raise ValueError('Routine guest Customer differs from approved policy')
+    return policy
+
+
+def promotion_review(event, quote, policy):
+    promo = policy.get('zero_promotion') or {}
+    codes = quote.get('promotion_codes') or []
+    merchandise = [row for row in quote['lines'] if row['kind'] == 'merchandise']
+    discount = sum(_money(row['subtotal']) - _money(row['line_total']) for row in merchandise)
+    if (promo.get('enabled') is not True or not promo.get('review_reference')
+            or event.get('payment_processor') != 'no_payment_required'
+            or event.get('processor_payment_id') is not None or quote.get('payment_reference') is not None
+            or _money(event['total']) or not codes or set(codes) - set(promo['coupon_codes'])
+            or not merchandise or {row['item_code'] for row in merchandise} - set(promo['items'])
+            or not 0 < discount <= _money(promo['max_discount'])
+            or not event.get('commercial_sha256') or quote.get('promotion_digest') != event['commercial_sha256']):
+        raise ValueError('Zero checkout requires reviewed promotional policy')
+    return dict(treatment='promotional_expense', review_reference=promo['review_reference'])
+
+
+def checkout_for_state(state, order):
+    identity = hashlib.sha256(canonical(['channel_tax', [state.name, state.revision]])).hexdigest()
+    receipt = frappe.get_doc('Commerce External Receipt', identity)
+    receipt.check_permission('read')
+    prior = json.loads(receipt.result)
+    policy = policy_for(state.site_key)
+    if prior['sales_order'] != order.name or prior.get('routine_policy_id') != policy['policy_id']:
+        raise ValueError('Checkout evidence does not belong to the ERP order')
+    return prior['checkout']
+
+
+def verify_capture(data, state, order, capture_config):
+    policy = policy_for(data['site_key'])
+    if (data['routine_policy_id'] != policy['policy_id']
+            or state.revision != data['source_revision']
+            or capture_config.get('merchant_id') != policy['merchant_id']
+            or capture_config.get('clearing_account') != policy['clearing_account']
+            or capture_config.get('company') != policy['company']
+            or order.company != policy['company'] or order.selling_price_list != policy['selling_price_list']
+            or order.currency != 'USD' or order.grand_total <= 0
+            or not policy['valid_from'] <= data['posting_date'] <= policy['valid_through']):
+        raise ValueError('Routine capture scope differs from the reviewed ERP state')
+    evidence = checkout_for_state(state, order)
+    if (evidence['payment_reference'] != data['payment_id']
+            or evidence['quote_id'] != data['channel_quote_id'] or evidence['policy_id'] != policy['tax_policy_id']
+            or evidence['revision'] != state.revision or _money(evidence['calculated_total']) != _money(data['captured_amount'])
+            or data['posting_date'] != str(order.transaction_date)
+            or datetime.fromisoformat(evidence['paid_at_gmt']).date().isoformat() != data['posting_date']):
+        raise ValueError('Routine capture differs from the durable checkout receipt')
+    from erpnext.accounts.utils import get_fiscal_year
+    get_fiscal_year(data['posting_date'], company=order.company)
+
+
+def allow_shipment(state, order):
+    policy = frappe.conf.get('commerce_routine_order') or {}
+    if policy.get('enabled') is not True or policy.get('site_key') != state.site_key:
+        return False
+    key = hashlib.sha256(canonical(['channel_tax', [state.name, state.revision]])).hexdigest()
+    if not frappe.db.exists('Commerce External Receipt', key):
+        return False
+    try:
+        quote = checkout_for_state(state, order)
+    except ValueError:
+        return False
+    return (state.status in ('processing', 'completed') and order.company == policy['company']
+            and quote['policy_id'] == policy['tax_policy_id'])

@@ -98,16 +98,17 @@ def validate_liability_account(account, company):
         raise ValueError('Invalid tax liability account for order company')
 
 
-def _pilot_customer(event, values):
+def _pilot_customer(event, values, *, live=None, routine=False):
     allowed = {'erp-test.danks.store': 'shop-test.danks.store',
                'erp-test2.danks.store': 'shop-test2.danks.store'}
-    live = live_order.authorize(event) if frappe.local.site == live_order.ERP_SITE else False
+    if live is None:
+        live = live_order.authorize(event) if frappe.local.site == live_order.ERP_SITE else False
     if live and (not event.get('source_created_gmt') or event.get('order_intake_mode') != 'reviewed_mapping'):
         raise ValueError('Production order needs the signed launch timestamp and reviewed mapping')
-    if (event['provider'] != 'woocommerce' or not live and allowed.get(frappe.local.site) != event['site_key']
+    if (event['provider'] != 'woocommerce' or not (live or routine) and allowed.get(frappe.local.site) != event['site_key']
             or 'external_customer_id' not in event):
         raise ValueError('Unpaid Woo pilot requires the matching staging ERP site and customer identity')
-    capture_enabled = live or (frappe.conf.get('commerce_clover_capture_pilot') or {}).get('enabled') is True
+    capture_enabled = live or routine or (frappe.conf.get('commerce_clover_capture_pilot') or {}).get('enabled') is True
     clover = (event.get('order_intake_mode') == 'reviewed_mapping'
               and event.get('payment_processor') == 'clover' and capture_enabled)
     cash = (event.get('order_intake_mode') == 'reviewed_mapping'
@@ -116,7 +117,7 @@ def _pilot_customer(event, values):
             and event['status'] in ('pending', 'on-hold', 'processing', 'completed', 'cancelled')
             and not event.get('processor_payment_id') and not event.get('refunds'))
     zero_balance = event.get('payment_processor') == 'no_payment_required'
-    if zero_balance:
+    if zero_balance and not routine:
         from rootedops_commerce.zero_balance import reviewed_zero_balance
         reviewed_zero_balance(event)
     if not clover and not cash and not zero_balance and (event['status'] not in ('pending', 'on-hold', 'cancelled')
@@ -184,13 +185,29 @@ def stage_order(payload):
     customer_sync = frappe.conf.get('commerce_customer_sync') or {}
     mode = event.get('order_intake_mode')
     pilot = mode in ('unpaid_pilot', 'reviewed_mapping')
-    live = live_order.authorize(event)
+    quote = event.get('tax_quote')
+    if isinstance(quote, dict) and quote.get('schema_version') == 2:
+        import hmac
+        from rootedops_commerce.external_receipt import canonical
+        secret = frappe.conf.get('commerce_channel_tax_evidence_key') or ''
+        signature = data.get('channel_tax_signature')
+        if (not isinstance(secret, str) or len(secret) < 32 or not isinstance(signature, str)
+                or not hmac.compare_digest(hmac.digest(secret.encode(), canonical(quote), 'sha256').hex(), signature)):
+            raise ValueError('Authenticated channel tax evidence required')
+    routine = data.get('routine') is True
+    if routine:
+        _authorized(financial=True)
+        from rootedops_commerce.routine_order import stage_scope
+        if not isinstance(quote, dict) or quote.get('schema_version') != 2:
+            raise ValueError('Routine order requires authenticated checkout evidence')
+        routine_policy = stage_scope(event, values)
+    live = live_order.authorize(event) if not routine else frappe.local.site == live_order.ERP_SITE
     if event.get('payment_processor') == 'no_payment_required':
         _authorized(financial=True)
     if live and not pilot:
         raise ValueError('Production order requires reviewed mapping')
     if pilot:
-        _pilot_customer(event, values)
+        _pilot_customer(event, values, live=live, routine=routine)
     if pilot or (customer_sync.get('enabled') and customer_sync.get('production_erp_pilot') is not True
                  and event['provider'] == 'woocommerce'
                  and event['site_key'] == customer_sync.get('woo_site')):
@@ -203,15 +220,6 @@ def stage_order(payload):
                 raise ValueError('Reviewed order customer differs from registered Woo link')
             values['customer'] = customer
     validation_event = _validate_mapped_commercial(values, event) if mode == 'reviewed_mapping' else event
-    quote = event.get('tax_quote')
-    if isinstance(quote, dict) and quote.get('schema_version') == 2:
-        import hmac
-        from rootedops_commerce.external_receipt import canonical
-        secret = frappe.conf.get('commerce_channel_tax_evidence_key') or ''
-        signature = data.get('channel_tax_signature')
-        if (not isinstance(secret, str) or len(secret) < 32 or not isinstance(signature, str)
-                or not hmac.compare_digest(hmac.digest(secret.encode(), canonical(quote), 'sha256').hex(), signature)):
-            raise ValueError('Authenticated channel tax evidence required')
     validate_draft(values, validation_event, source_event=event)
     if mode == 'unpaid_pilot':
         _validate_pilot_commercial(values, event)
@@ -236,7 +244,7 @@ def stage_order(payload):
         if len(fulfillment_map) != len(event['lines']):
             raise ValueError('Duplicate fulfillment line IDs')
     preflight = data.get('preflight') is True
-    if preflight and not live:
+    if preflight and not (live or routine):
         raise ValueError('Production-only order validation')
     rows = native_pricing.item_rows(values, event) if mode == 'reviewed_mapping' else None
     native_values = dict(values, items=rows) if rows is not None else values
@@ -284,14 +292,20 @@ def stage_order(payload):
         from rootedops_commerce.external_receipt import finish, lock_receipt
         receipt = lock_receipt('channel_tax', [key, event['revision']], evidence)
         if not receipt.result:
-            finish(receipt, dict(sales_order=order.name, checkout=evidence))
+            finish(receipt, dict(sales_order=order.name, checkout=evidence,
+                                 routine_policy_id=routine_policy['policy_id'] if routine else None))
+        elif routine and json.loads(receipt.result).get('routine_policy_id') != routine_policy['policy_id']:
+            raise ValueError('Checkout receipt requires explicit policy transition review')
     if event.get('payment_processor') == 'no_payment_required':
         from rootedops_commerce.zero_balance import record_staged_digest
         record_staged_digest(state.name, event['commercial_sha256'])
-    return {'status':'staged','source_key':key,'sales_order':state.sales_order,
-            'sales_invoice':state.sales_invoice,'payment_entry':state.payment_entry,
-            'accounting_posted':False,'physical_fulfillment':False,
-            'reconciliation_required':order.docstatus==1 and event['status'] in ('cancelled','failed','refunded')}
+    response = {'status':'staged','source_key':key,'sales_order':state.sales_order,
+                'sales_invoice':state.sales_invoice,'payment_entry':state.payment_entry,
+                'accounting_posted':False,'physical_fulfillment':False,
+                'reconciliation_required':order.docstatus==1 and event['status'] in ('cancelled','failed','refunded')}
+    if evidence and evidence.get('schema_version') == 2:
+        response['tax_evidence'] = 'channel_checkout_validated'
+    return response
 
 
 def check_draft_records(values):

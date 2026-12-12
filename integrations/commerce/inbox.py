@@ -157,6 +157,7 @@ class Inbox:
                 WHERE (d.provider,d.site_key,d.event_id)=(i.provider,i.site_key,i.event_id)
                   AND (i.provider,i.site_key,i.external_order_id,i.event_id)=(%s,%s,%s,%s)
                   AND d.state='dead' AND d.erp_receipt IS NULL
+                  AND d.last_error IS DISTINCT FROM 'routine_exception_review'
                   AND d.mp_receipt->>'status' IN ('applied','duplicate')
                   AND NOT EXISTS (
                       SELECT 1 FROM commerce_inbox n
@@ -194,6 +195,22 @@ class Inbox:
                 """, (provider, site)).fetchall()
         fields = ('order_id', 'latest_receipt', 'pending', 'leased', 'review', 'done')
         return [dict(zip(fields, row)) for row in rows]
+
+    def routine_order_ids(self, site, cutoff):
+        with self.connect() as db:
+            rows = db.execute("""SELECT DISTINCT external_order_id FROM commerce_inbox
+                WHERE provider='woocommerce' AND site_key=%s AND received_at >= %s::timestamptz
+                ORDER BY external_order_id""", (site, cutoff)).fetchall()
+        return [row[0] for row in rows]
+
+    def note_routine_financial_result(self, key, event_id, code):
+        if code not in (None, 'routine_financial_review'):
+            raise ValueError('Unknown financial review code')
+        with self.connect() as db:
+            db.execute("""UPDATE commerce_delivery d SET last_error=%s FROM commerce_inbox i
+                WHERE (d.provider,d.site_key,d.event_id)=(i.provider,i.site_key,i.event_id)
+                  AND (i.provider,i.site_key,i.external_order_id,i.event_id)=(%s,%s,%s,%s)
+                  AND d.state='done'""", (code, *key, event_id))
 
     def latest_order_source(self, key):
         with self.connect() as db:
@@ -255,6 +272,17 @@ def deliver_one(inbox, mp_target, erp_target, *, max_attempts=5, retry_seconds=3
             if mode == 'unpaid_pilot_pending':
                 order, identity = woo_source(bytes(claim['raw_pending']), event['site_key'], event['event_id'])
                 try:
+                    routine = config.get('channel_tax_policy') and (getattr(erp_target, 'mapping_policy', None) or {}).get('routine')
+                    adverse = order['status'] in ('on-hold', 'cancelled', 'failed', 'refunded') or bool(order.get('refunds'))
+                    if routine and adverse:
+                        if not mp_target.has_admitted_order(identity):
+                            raise OrderReview('routine_exception_review')
+                        event = normalize_order(order, identity, **{**config, 'channel_tax_policy': None})
+                        if claim['mp_receipt'] is None:
+                            operational = {**event, 'commercial': {k: v for k, v in event['commercial'].items()
+                                                                   if k != 'line_subtotals'}}
+                            inbox.record(claim, 'mp', mp_target(operational))
+                        raise OrderReview('routine_exception_review')
                     event = normalize_order(order, identity, **config)
                 except OrderReview:
                     raise
@@ -330,6 +358,11 @@ class PostgresInventory:
         row = db.execute("""SELECT snapshot FROM public.mp_commerce_orders
             WHERE provider=%s AND site_key=%s AND external_order_id=%s""", key).fetchone()
         return row[0] if row else None
+
+    def has_admitted_order(self, identity):
+        key = tuple(identity[k] for k in ('provider', 'site_key', 'external_order_id'))
+        with self.connect() as db:
+            return self.admitted_snapshot(db, key) is not None
 
     def verify_admission(self, db, event):
         from catalog_mapping import validate_legacy_24_rollback
@@ -477,6 +510,8 @@ class ReviewedERP:
                 raise OrderReview('channel_tax_configuration_review')
             message = json.dumps(quote, sort_keys=True, separators=(',', ':')).encode()
             payload['channel_tax_signature'] = hmac.digest(secret.encode(), message, 'sha256').hex()
+            if (self.mapping_policy or {}).get('routine') is True:
+                payload['routine'] = True
         if preflight:
             payload['preflight'] = True
         return self.request(self.base+'/api/method/rootedops_commerce.order_service.stage_order',

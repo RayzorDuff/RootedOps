@@ -36,10 +36,8 @@ def acknowledge_shipment(payload, signature):
     config = frappe.conf.get('commerce_mp_fulfillment_pilot') or {}
     secret = config.get('movement_hmac') or ''
     data = frappe.parse_json(payload)
-    live = live_order.authorize(data)
     if (config.get('enabled') is not True or len(secret) < 32
             or data.get('provider') != 'woocommerce'
-            or not live and STAGING.get(frappe.local.site) != data.get('site_key')
             or not data.get('reference')):
         raise ValueError('Matched staging MP fulfillment pilot required')
     if not {'System Manager', 'Accounts Manager'} & set(frappe.get_roles()):
@@ -52,6 +50,11 @@ def acknowledge_shipment(payload, signature):
     state.check_permission('write')
     order = frappe.get_doc('Sales Order', state.sales_order)
     order.check_permission('read')
+    from rootedops_commerce.routine_order import allow_shipment
+    if not allow_shipment(state, order):
+        live = live_order.authorize(data)
+        if not live and STAGING.get(frappe.local.site) != data.get('site_key'):
+            raise ValueError('Matched staging MP fulfillment pilot required')
     if (order.docstatus != 1 or data['sales_order'] != order.name or not state.fulfillment_line_map
             or not state.sales_invoice or not (state.payment_entry or attached(state))):
         raise ValueError('Submitted linked commercial order and financial references required')

@@ -1,0 +1,164 @@
+"""Synthetic native ERP acceptance for signed channel evidence and routine posting."""
+from datetime import date
+import hashlib
+import hmac
+import json
+from unittest.mock import patch
+
+import frappe
+from frappe.tests import IntegrationTestCase
+from frappe.utils import today
+
+from rootedops_commerce.clover_payment import read_routine_capture, reconcile_capture
+from rootedops_commerce.external_receipt import canonical
+from rootedops_commerce.order_service import stage_order
+from rootedops_commerce.zero_balance import attach, read_routine_zero_balance
+
+
+class TestRoutineOrder(IntegrationTestCase):
+    def test_paid_and_promotional_checkout(self):
+        def make(doctype, **fields):
+            return frappe.get_doc(dict(doctype=doctype, **fields)).insert()
+
+        day = today()
+        year = date.fromisoformat(day).year
+        if not frappe.db.exists('Fiscal Year', {'year_start_date': ('<=', day),
+                                                'year_end_date': ('>=', day), 'disabled': 0}):
+            make('Fiscal Year', year=f'Synthetic Routine {year}', year_start_date=f'{year}-01-01',
+                 year_end_date=f'{year}-12-31')
+        if not frappe.db.exists('Warehouse Type', 'Transit'):
+            fields = {'name': 'Transit'}
+            autoname = frappe.get_meta('Warehouse Type').autoname or ''
+            if autoname.startswith('field:'):
+                fields[autoname.split(':', 1)[1]] = 'Transit'
+            make('Warehouse Type', **fields)
+        if not frappe.db.exists('Party Type', 'Customer'):
+            make('Party Type', party_type='Customer', account_type='Receivable')
+        run_id = frappe.generate_hash(length=5)
+        company = make('Company', company_name='Synthetic Routine Company ' + run_id, abbr=run_id.upper(),
+                       default_currency='USD', country='United States', chart_of_accounts='Standard')
+        customer = make('Customer', customer_name='Synthetic Routine Guest ' + run_id, customer_type='Individual')
+        price = make('Price List', price_list_name='Synthetic Routine USD ' + run_id, currency='USD', selling=1, enabled=1)
+        item = make('Item', item_code='SYN-ROUTINE-FOOD-' + run_id, item_name='Synthetic Routine Food',
+                    item_group='All Item Groups', stock_uom='Nos', is_stock_item=0)
+        freight = make('Item', item_code='SYN-ROUTINE-FREIGHT-' + run_id, item_name='Synthetic Routine Freight',
+                       item_group='All Item Groups', stock_uom='Nos', is_stock_item=0)
+        parent = frappe.db.get_value('Account', {'company': company.name, 'root_type': 'Asset', 'is_group': 1})
+        clearing = make('Account', account_name='Synthetic Routine Clearing', parent_account=parent,
+                        company=company.name, account_type='Bank', account_currency='USD')
+        liabilities = frappe.db.get_value('Account', {'company': company.name, 'root_type': 'Liability', 'is_group': 1})
+        tax_account = make('Account', account_name='Synthetic Municipal Tax', parent_account=liabilities,
+                           company=company.name, account_type='Tax', account_currency='USD')
+        start, stop = f'{year}-01-01', f'{year}-12-31'
+        dates = dict(valid_from=start, valid_through=stop)
+        site_key = f'synthetic-routine-{run_id}.invalid'
+        policy = dict(**dates, enabled=True, version=1, policy_id='routine-fixture-v1',
+                      erp_site=frappe.local.site, site_key=site_key, company=company.name,
+                      selling_price_list=price.name, guest_customer=customer.name, max_order_total='20.00',
+                      merchant_id='SYNTHETIC-ROUTINE', clearing_account=clearing.name, tax_policy_id='tax-fixture-v1',
+                      posting_date_basis='same_utc_checkout_and_paid_day',
+                      zero_promotion=dict(enabled=True, review_reference='SYNTHETIC-PROMO-REVIEW',
+                                          items=[item.name], coupon_codes=['approved-free'], max_discount='10.00'))
+        tax = dict(**dates, enabled=True, version=1, policy_id='tax-fixture-v1', shipping_item=freight.name,
+                   destinations={'synthetic-address': dict(**dates, evidence_id='synthetic-jurisdiction',
+                       rates={}, classes={key: dict(rate_ids=[], zero_reason='synthetic-review')
+                                         for key in ('grocery_food', 'shipping')})})
+        tax_rate = dict(level='municipal', authority='Synthetic Municipality',
+                        jurisdiction_id='synthetic-municipal', account_head=tax_account.name)
+        tax['destinations']['synthetic-taxed-address'] = dict(tax['destinations']['synthetic-address'],
+            classes={'grocery_food': {'rate_ids': ['8']}, 'shipping': {'rate_ids': [], 'zero_reason': 'synthetic-review'}},
+            rates={'8': tax_rate})
+        secret = 'synthetic-routine-secret-for-tests-only'
+        cfg = dict(commerce_order_integration_enabled=True, commerce_routine_order=policy,
+                   commerce_order_shipping_item=freight.name,
+                   commerce_channel_tax_policy=tax, commerce_tax_item_class_map={item.name: 'grocery_food'},
+                   commerce_channel_tax_evidence_key=secret,
+                   commerce_clover_capture_pilot=dict(enabled=True, evidence_hmac=secret,
+                       merchant_id=policy['merchant_id'], company=company.name, clearing_account=clearing.name))
+
+        def sign(data):
+            return hmac.digest(secret.encode(), canonical(data), 'sha256').hex()
+
+        with patch.dict(frappe.conf, cfg):
+            for number, net, shipping, coupon in (
+                ('9801', '10.00', '0.00', None),
+                ('9802', '7.00', '0.00', 'approved-discount'),
+                ('9803', '0.00', '2.00', 'approved-discount'),
+                ('9804', '0.00', '0.00', 'approved-free'),
+            ):
+                zero = number == '9804'
+                total = {'9801': '10.00', '9802': '7.35', '9803': '2.00', '9804': '0.00'}[number]
+                taxed = number == '9802'
+                tax_amount = '0.35' if taxed else '0.00'
+                payment = None if zero else 'synthetic-charge-' + run_id + '-' + number
+                event = dict(provider='woocommerce', site_key=site_key, external_order_id=number, revision=1,
+                             event_id=hashlib.sha256(number.encode()).hexdigest(),
+                             order_intake_mode='reviewed_mapping', payment_processor='no_payment_required' if zero else 'clover',
+                             currency='USD', total=total, external_customer_id=None, refunds=[], status='processing',
+                             processor_payment_id=payment, source_created_gmt=day + 'T10:00:00',
+                             commercial=dict(line_totals={'1': net}, line_subtotals={'1': '10.00'}, shipping=shipping,
+                                             tax=tax_amount, destination='synthetic-destination'),
+                             lines=[dict(line_id='1', erp_item_code=item.name, quantity=1)])
+                if zero:
+                    event['commercial_sha256'] = 'a' * 64
+                    event['commercial']['zero_balance_discount'] = dict(line_subtotals={'1': '10.00'})
+                quote = dict(schema_version=2, provider='woocommerce', site_key=site_key, source_order=number,
+                             revision=1, source_event=event['event_id'], policy_id=tax['policy_id'], currency='USD',
+                             channel='shipping', location_ref='synthetic-destination',
+                             address_ref='synthetic-taxed-address' if taxed else 'synthetic-address',
+                             policy_sha256=hashlib.sha256(canonical(tax)).hexdigest(),
+                             jurisdiction_evidence='synthetic-jurisdiction',
+                             responsibility=dict(calculator='channel', collector='merchant', holder='merchant',
+                                                 remitter='merchant', settlement_recipient='merchant', tax_in_settlement=True),
+                             tax_total=tax_amount, calculated_total=total, payment_reference=payment,
+                             paid_at_gmt=day + 'T11:00:00', promotion_digest=event.get('commercial_sha256'),
+                             promotion_codes=[coupon] if coupon else [], components=[], lines=[
+                                dict(kind='merchandise', line_id='1', item_code=item.name, tax_class='grocery_food',
+                                     quantity=1, subtotal='10.00', line_total=net, tax=tax_amount,
+                                     rate_allocations={'8': tax_amount} if taxed else {},
+                                     zero_reason='zero_net_amount' if net == '0.00' else 'synthetic-review'),
+                                dict(kind='shipping', line_id='2', item_code=freight.name, tax_class='shipping',
+                                     quantity=1, subtotal=shipping, line_total=shipping, tax='0.00', rate_allocations={},
+                                     zero_reason='zero_net_amount' if shipping == '0.00' else 'synthetic-review')])
+                if taxed:
+                    quote['components'] = [dict(**tax_rate, rate_id='8', merchandise_tax=tax_amount,
+                                                shipping_tax='0.00', tax_amount=tax_amount)]
+                quote['quote_id'] = hashlib.sha256(canonical(quote)).hexdigest()
+                rows = [dict(item_code=item.name, qty=1, rate=net)]
+                if shipping != '0.00':
+                    rows.append(dict(item_code=freight.name, qty=1, rate=shipping))
+                draft = dict(company=company.name, customer=customer.name, selling_price_list=price.name,
+                             currency='USD', conversion_rate=1, transaction_date=day, delivery_date=day,
+                             ignore_pricing_rule=1, docstatus=0, items=rows,
+                             taxes=[dict(charge_type='Actual', account_head=tax_account.name,
+                                         description='Synthetic municipal tax', tax_amount=tax_amount)] if taxed else [])
+                packet = dict(event=dict(event, tax_quote=quote), reviewed_draft=draft,
+                              channel_tax_signature=sign(quote), routine=True)
+                if zero:
+                    with patch.dict(policy, {'zero_promotion': dict(policy['zero_promotion'], coupon_codes=['unrelated'])}):
+                        with self.assertRaisesRegex(ValueError, 'reviewed promotional policy'):
+                            stage_order(packet)
+                result = stage_order(packet)
+                self.assertEqual(frappe.db.get_value('Sales Order', result['sales_order'], 'docstatus'), 0)
+                if zero:
+                    proof = dict(event, routine_policy_id=policy['policy_id'], channel_tax_evidence=quote)
+                    before = frappe.db.count('Payment Entry', {'company': company.name})
+                    first = attach(proof)
+                    self.assertEqual(first, attach(proof))
+                    self.assertEqual(first, read_routine_zero_balance(proof))
+                    self.assertEqual(before, frappe.db.count('Payment Entry', {'company': company.name}))
+                else:
+                    proof = dict(provider='woocommerce', site_key=site_key, external_order_id=number,
+                                 routine_policy_id=policy['policy_id'], source_revision=1,
+                                 channel_quote_id=quote['quote_id'], merchant_id=policy['merchant_id'],
+                                 payment_id=payment, posting_date=day, processor='clover',
+                                 provider_environment='sandbox', verification='verified_adapter', state='captured',
+                                 processor_reference_type='clover_ecommerce_charge', refunded_amount='0.00',
+                                 captured_amount=total, currency='USD')
+                    first = reconcile_capture(json.dumps(proof), sign(proof))
+                    self.assertEqual(first, reconcile_capture(json.dumps(proof), sign(proof)))
+                    self.assertEqual(first, read_routine_capture(json.dumps(proof), sign(proof)))
+                    if taxed:
+                        invoice = frappe.get_doc('Sales Invoice', first['sales_invoice'])
+                        self.assertEqual([(row.account_head, float(row.tax_amount)) for row in invoice.taxes],
+                                         [(tax_account.name, 0.35)])

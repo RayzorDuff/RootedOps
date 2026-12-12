@@ -306,7 +306,11 @@ class FullRestoreGuards(unittest.TestCase):
         selected.run(None)
         self.assertEqual({c.args[3] for c in selected.volume.call_args_list},{'n8n_data.tgz','appsmith_stacks.tgz'})
         self.assertEqual([c.args[1] for c in selected.sql.call_args_list],['mushroomprocess-bridge-postgres.sql.gz'])
-        self.assertEqual([c.args for c in selected.dc.call_args_list],[('core','up','-d','--no-deps','mushroomprocess-bridge-postgres')])
+        self.assertEqual([c.args for c in selected.dc.call_args_list], [
+            ('core','up','-d','--no-deps','mushroomprocess-bridge-postgres'),
+            ('core','exec','-T','mushroomprocess-bridge-postgres','psql','-v','ON_ERROR_STOP=1',
+             '-U','tester','-d','mushroomprocess_test','-c',full_restore.CARRIER_RESTORE_FENCE),
+        ])
         values=full_restore.read_env(env/'.env')
         self.assertEqual(values['MP_BRIDGE_DB_PASSWORD'],'generated-test-password')
         self.assertEqual(values['CLOVER_ACCESS_TOKEN'],'')

@@ -75,7 +75,8 @@ def attach(payload):
 
     _authorized(financial=True)
     event = frappe.parse_json(payload)
-    review = reviewed_zero_balance(event)
+    routine = bool(event.get('routine_policy_id'))
+    review = None if routine else reviewed_zero_balance(event)
     key = mapping_key(event['provider'], event['site_key'], event['external_order_id'])
     state = frappe.get_doc('Commerce Order State', key, for_update=True)
     state.check_permission('write')
@@ -87,12 +88,27 @@ def attach(payload):
     staged.check_permission('read')
     if frappe.parse_json(staged.result) != {'commercial_sha256': event['commercial_sha256']}:
         raise ValueError('ERP staged order differs from the reviewed Woo snapshot')
-    invoice_name = review.get('sales_invoice')
-    if not invoice_name or state.sales_invoice and state.sales_invoice != invoice_name:
-        raise ValueError('Select the reviewed submitted Sales Invoice in ERP approval')
     order = frappe.get_doc('Sales Order', state.sales_order, for_update=True)
-    invoice = frappe.get_doc('Sales Invoice', invoice_name, for_update=True)
     order.check_permission('read')
+    if routine:
+        review = _routine_review(event, state, order)
+        invoice_name = state.sales_invoice
+        if not invoice_name:
+            if order.docstatus == 0:
+                order.submit()
+            from erpnext.selling.doctype.sales_order.sales_order import make_sales_invoice
+            invoice = make_sales_invoice(order.name)
+            invoice.update_stock = 0
+            invoice.posting_date = order.transaction_date
+            invoice.set_posting_time = 1
+            invoice.insert()
+            invoice.submit()
+            invoice_name = invoice.name
+    else:
+        invoice_name = review.get('sales_invoice')
+        if not invoice_name or state.sales_invoice and state.sales_invoice != invoice_name:
+            raise ValueError('Select the reviewed submitted Sales Invoice in ERP approval')
+    invoice = frappe.get_doc('Sales Invoice', invoice_name, for_update=True)
     invoice.check_permission('read')
     validate_invoice(order, invoice)
     packet = dict(classification='verified_no_payment_required', sales_order=order.name,
@@ -107,6 +123,53 @@ def attach(payload):
     state.sales_invoice = invoice.name
     state.save()
     return finish(receipt, dict(packet, erp_receipt=receipt.name))
+
+
+
+def _routine_review(event, state, order):
+    from erpnext.accounts.utils import get_fiscal_year
+    from rootedops_commerce.routine_order import checkout_for_state, policy_for, promotion_review
+
+    policy = policy_for(event['site_key'])
+    quote = checkout_for_state(state, order)
+    if (event['routine_policy_id'] != policy['policy_id']
+            or state.revision != event['revision'] or state.status != event['status']
+            or state.status not in ('processing', 'completed') or state.payment_entry
+            or event['refunds'] != [] or event['channel_tax_evidence'] != quote
+            or quote['policy_id'] != policy['tax_policy_id']
+            or order.company != policy['company'] or order.selling_price_list != policy['selling_price_list']
+            or order.currency != 'USD' or order.grand_total != 0
+            or not policy['valid_from'] <= str(order.transaction_date) <= policy['valid_through']):
+        raise ValueError('Routine promotion is outside the reviewed ERP scope')
+    get_fiscal_year(order.transaction_date, company=order.company)
+    return promotion_review(event, quote, policy)
+
+
+@frappe.whitelist(methods=['POST'])
+def read_routine_zero_balance(payload):
+    from rootedops_commerce.order_service import _authorized
+
+    _authorized(financial=True)
+    event = frappe.parse_json(payload)
+    key = mapping_key(event['provider'], event['site_key'], event['external_order_id'])
+    state = frappe.get_doc('Commerce Order State', key)
+    state.check_permission('read')
+    order = frappe.get_doc('Sales Order', state.sales_order)
+    invoice = frappe.get_doc('Sales Invoice', state.sales_invoice)
+    order.check_permission('read')
+    invoice.check_permission('read')
+    review = _routine_review(event, state, order)
+    validate_invoice(order, invoice)
+    receipt_key = hashlib.sha256(canonical(['woo_zero_balance', key])).hexdigest()
+    receipt = frappe.get_doc('Commerce External Receipt', receipt_key)
+    receipt.check_permission('read')
+    expected = dict(classification='verified_no_payment_required', sales_order=order.name,
+                    sales_invoice=invoice.name, commercial_sha256=event['commercial_sha256'], **review)
+    if (str(invoice.posting_date) != str(order.transaction_date)
+            or receipt.fingerprint != hashlib.sha256(canonical(expected)).hexdigest()
+            or frappe.parse_json(receipt.result) != dict(expected, erp_receipt=receipt_key)):
+        raise ValueError('Routine zero-balance evidence differs from the native documents')
+    return frappe.parse_json(receipt.result)
 
 
 def attached(state):
