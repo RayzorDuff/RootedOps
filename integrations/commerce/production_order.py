@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 from wsgiref.simple_server import make_server
 
+from catalog_mapping import SUPPORTED_CATALOG_MODES, load_reviewed_cohort, merge_order_admission_config, validate_legacy_24_rollback
 from clover_sandbox import CloverSandboxEvidence
 from customer_signals import request_erp_customer
 from inbox import Inbox, PostgresInventory, ReviewedERP, application, deliver_one
@@ -51,19 +52,47 @@ def order_scope(config, command, selected=None):
     return selected, cutoff
 
 
-def pilot_config(config):
-    items = config['approved_item_codes']
+def pilot_config(config, *, mp=None, order_id=None):
+    revision = None
+    retained = None
+    if getattr(mp, 'production', False) is True and order_id:
+        mp.catalog_config = config
+        with mp.connect() as db:
+            retained = mp.admitted_snapshot(db, ('woocommerce', SITE, str(order_id)))
+    mode = config.get('catalog_mode', 'legacy_24')
+    if mode not in SUPPORTED_CATALOG_MODES:
+        raise ValueError(f'Unsupported catalog_mode: {mode}')
+    if mode == 'dynamic_reviewed':
+        if mp is None:
+            raise ValueError('MushroomProcess connection required in dynamic_reviewed mode')
+        cohort = load_reviewed_cohort(mp, dict(config, min_active_mappings=0) if retained else config, site=config.get('site_key', SITE))
+        revision = cohort['cohort_revision']
+        mappings, items = merge_order_admission_config(config, cohort)
+        if retained:
+            # Scoped to this ledger key. Ingestion verifies the complete original line set.
+            mappings = {}
+            for line in retained['lines']:
+                source = retained['line_sources'][line['line_id']]
+                mappings[str(source['variation_id'] or source['product_id'])] = dict(
+                    product_id=int(source['product_id']), sku=source['sku'], enabled=True,
+                    ecommerce_id=line['ecommerce_id'], erp_item_code=line['erp_item_code'])
+            items = [line['erp_item_code'] for line in retained['lines']]
+    else:
+        if mp is not None:
+            validate_legacy_24_rollback(mp, config, site=config.get('site_key', SITE))
+        mappings = config['mappings']
+        items = config['approved_item_codes']
     if not isinstance(items, list) or not items:
         raise ValueError('Explicit approved production Items required')
-    return dict(mappings=config['mappings'], gateways={'clover_payments': 'clover', '': 'manual_unpaid', 'cod': 'cash'},
+    return dict(mappings=mappings, catalog_revision=revision, gateways={'clover_payments': 'clover', '': 'manual_unpaid', 'cod': 'cash'},
                 pilot_items=frozenset(items), reviewed_mapping=True, clover_capture_pilot=True, production=True, cash_receipt_pilot=config.get('cash_orders_enabled') is True)
 
 
-def review_order(inbox, key, config, cutoff):
+def review_order(inbox, key, config, cutoff, *, mp=None):
     raw, identity = inbox.latest_order_source(key)
     if not admit_order(raw, key[2], cutoff):
         raise ValueError('Receipt predates the approved cutoff')
-    event = normalize_order(raw, identity, **pilot_config(config))
+    event = normalize_order(raw, identity, **pilot_config(config, mp=mp, order_id=key[2]))
     commercial = event['commercial']
     lines = [dict(line_id=row['line_id'], item_code=row['erp_item_code'], quantity=row['quantity'],
                   line_total=commercial['line_totals'][row['line_id']]) for row in event['lines']]
@@ -137,7 +166,7 @@ def cycle(inbox, mp, config):
         erp = ReviewedERP(ERP, os.environ['ERP_AUTHORIZATION'], {}, request_erp_customer,
                           mapping_policy=policy, production=True)
         worked = deliver_one(inbox, mp, erp, site=SITE, order_id=order_id,
-                             pilot_configs={SITE: pilot_config(config)})
+                             pilot_configs={SITE: pilot_config(config, mp=mp, order_id=order_id)})
         outcome = dict(order_id=order_id, worked=worked)
         if clover is not None:
             try:
@@ -196,7 +225,20 @@ def main():
         print(json.dumps(inbox.order_queue(*key[:2]), default=str))
         return
     if command == 'review':
-        print(json.dumps(review_order(inbox, key, config, cutoff)))
+        mode = config.get('catalog_mode', 'legacy_24')
+        if mode not in SUPPORTED_CATALOG_MODES:
+            parser.error(f'Unsupported catalog_mode: {mode}')
+        review_mp = None
+        if mode == 'dynamic_reviewed':
+            dsn = os.environ.get('COMMERCE_LIVE_MP_DSN', '').strip()
+            if not dsn:
+                parser.error('COMMERCE_LIVE_MP_DSN required for review in dynamic_reviewed mode')
+            review_mp = PostgresInventory(connector(dsn, config['mp_database']),
+                                          erp_site='erp.danks.store', production=True)
+        elif os.environ.get('COMMERCE_LIVE_MP_DSN', '').strip():
+            review_mp = PostgresInventory(connector(os.environ['COMMERCE_LIVE_MP_DSN'], config['mp_database']),
+                                          erp_site='erp.danks.store', production=True)
+        print(json.dumps(review_order(inbox, key, config, cutoff, mp=review_mp)))
         return
     if command == 'status':
         print(json.dumps(inbox.order_status(key), default=str))
@@ -247,7 +289,7 @@ def main():
     erp = ReviewedERP(ERP, os.environ['ERP_AUTHORIZATION'], {}, request_erp_customer,
                       mapping_policy=policy, production=True)
     if command == 'work-once':
-        row = pilot_config(config)
+        row = pilot_config(config, mp=mp, order_id=order_id)
         print(json.dumps({'worked': deliver_one(inbox, mp, erp, site=SITE, order_id=order_id,
                                                pilot_configs={SITE: row})}))
     elif command == 'zero-balance':

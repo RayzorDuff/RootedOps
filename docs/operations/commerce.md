@@ -281,3 +281,67 @@ Use draft_deposit_reversal only on an isolated staging copy with a posted origin
 ## Distinguishing inventory assignment from handover
 
 MP assignment reserves the physical unit and can mark the movement fulfilled before handover. Check the assignment handoff time, linked box handover time and per-target shipment delivery rows. A ready box with no handover and no targets is still awaiting physical handover. Do not replay a movement to advance the Sales Order. A handover without targets requires dispatch investigation. For pending targets check attempts and errors. For an acknowledged ERP target compare the movement receipt and Commerce Order State quantities. The acknowledgment is stock-neutral and does not advance native ERP delivered quantities. Use MP as physical authority. Verify shipment delivery SELECT access for the restricted worker before rollout.
+## Inventory & Commerce Mapping (`catalog_mode=dynamic_reviewed`)
+
+Replaces the fixed 24-product cohort (`ecommerce_id` 62–85) with a versioned,
+explicitly reviewed mapping lifecycle shared consistently by stock publication
+(`scripts/commerce_stock_publish_local.py`) and production order admission
+(`integrations/commerce/production_order.py`).
+
+### Ownership and editorial boundaries
+
+- **MushroomProcess** owns physical inventory, `public.ecommerce` mappings,
+  lifecycle state (`074_inventory_commerce_mapping.sql`), reservations, and fulfillment.
+- **ERPNext** (`rootedops_commerce` `0.3.11`) owns `Item`, `Item Price`,
+  `Commercial Product Content` (canonical public title, short/full description,
+  SEO title/description, canonical gallery/alt text, channel overrides),
+  `Commerce Channel Mapping`, and tax classification.
+- **WordPress/WooCommerce** (`https://dankmushrooms.net`, ledger site key
+  `danks.store`) projects ERPNext content and MushroomProcess stock and retains
+  storefront layout and media library presentation. Editorial projection remains
+  staging draft-only (`editorial_projection.py`); mapping activation never writes
+  live WooCommerce descriptions or images and never reverse-syncs WooCommerce
+  into ERPNext.
+
+### Cohort bootstrap, dynamic publication, and rollback
+
+1. Apply MushroomProcess migration `074_inventory_commerce_mapping.sql` and
+   provision `mp_catalog_operator` and `mp_catalog_worker` with
+   `074_catalog_provision.sql` / `074_catalog_verify_roles.sql`.
+2. Deploy `rootedops_commerce` `0.3.11` and update the stock publisher checkout
+   (`~/commerce-migration/woo-public-opening-code` on the Linode host).
+3. Run `bootstrap_existing_cohort` against the exact existing 24-product
+   `orders.json` cohort (`ecommerce_id` 62–85) without altering published stock
+   or storefront content.
+4. Set `"catalog_mode": "dynamic_reviewed"` and `"min_active_mappings": 24` in
+   private `orders.json` only after verifying readback. Legacy 24-product mode
+   (`"catalog_mode": "legacy_24"`) remains the default when `catalog_mode` is
+   omitted; any unrecognized `catalog_mode` fails closed.
+5. **Consistent fail-closed admission (`dynamic_reviewed`)**: Stock publication
+   (`scripts/commerce_stock_publish_local.py`, `integrations/commerce/mp_publication.py`),
+   order review (`production_order.py review`), and order admission (`work-once`,
+   `cycle`) all require `COMMERCE_LIVE_MP_DSN` and consume the live MushroomProcess
+   reviewed cohort without falling back to stale static `orders.json` mappings.
+6. **Pause vs Disable**: `pause_sync` temporarily skips stock updates while keeping
+   the mapping active for order admission. `disable` marks `disable_pending=true`,
+   stops new order admission (`item_disabled` while pending or open orders remain;
+   `item_unmapped` once drained), zeros stock atomically via `rootedops_mp_stock`
+   (or verifies non-`publish` status) on readback, and preserves all open orders,
+   reservations, and fulfillment history.
+7. **Rollback preconditions (NOT automatically safe after dynamic changes)**:
+   Switching back to `"catalog_mode": "legacy_24"` is blocked by runtime guards
+   (`validate_legacy_24_rollback`) whenever MushroomProcess `074` has diverged from
+   the exact 24-product static cohort (`ecommerce_id` 62–85). Before rolling back
+   to `legacy_24`, an operator must complete a reviewed reconciliation:
+   - Disable every non-legacy mapping (`ecommerce_id` outside 62–85), confirm Woo
+     zero-stock/shutdown readback (`disable_pending=false`), and fulfill or resolve
+     every open order (`open_order_count=0`) so no active listing or order is orphaned.
+   - Resolve any paused (`sync_paused=true`) or `disable_pending` legacy mapping,
+     and confirm all 24 legacy mappings (`62..85`) are active with unchanged
+     `woo_id`, `sku`, and `source_key` identities (preventing silent reactivation
+     of disabled products or stale stock publication).
+   - If any legacy listing must remain disabled or non-legacy listings have open
+     orders, stay in `dynamic_reviewed` (or pause the stock timer/order cycle
+     cleanly) rather than forcing `legacy_24`.
+   - Retain `mp_catalog_*` tables and `mp_catalog_mapping_revisions` as immutable
+     audit history; never overwrite active commerce databases with an older dump.

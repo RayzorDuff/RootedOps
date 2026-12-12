@@ -71,7 +71,7 @@ def normalize_woo(raw, signature, secrets, site, mappings, gateways, tax_policy=
     return normalize_order(order, identity, mappings, gateways, tax_policy=tax_policy)
 
 
-def normalize_order(order, identity, mappings, gateways, *, tax_policy=None, pilot_items=None, reviewed_mapping=False, clover_capture_pilot=False, production=False, cash_receipt_pilot=False):
+def normalize_order(order, identity, mappings, gateways, *, tax_policy=None, pilot_items=None, reviewed_mapping=False, clover_capture_pilot=False, production=False, cash_receipt_pilot=False, catalog_revision=None):
     exclude_history(order)
     statuses = {'pending', 'on-hold', 'processing', 'completed', 'cancelled', 'failed', 'refunded'}
     if order['status'] not in statuses:
@@ -175,6 +175,8 @@ def normalize_order(order, identity, mappings, gateways, *, tax_policy=None, pil
             raise OrderReview('customer_mapping_review')
         if reviewed_mapping:
             if production:
+                if catalog_revision:
+                    result['catalog_revision'] = catalog_revision
                 result['source_created_gmt'] = order['date_created_gmt']
             result.update(order_intake_mode='reviewed_mapping', line_sources=sources,
                           commercial=woo_commercial(order, amounts))
