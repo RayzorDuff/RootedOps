@@ -26,3 +26,32 @@ class AdmissionStatusTests(TestCase):
         with self.assertRaisesRegex(ValueError, 'changed'):
             reconcile_coverage(policy, {'old': 'cultivation_supply'}, expected_digest=plan['review_sha256'],
                                required=['new'], extensions=extensions)
+
+    def test_operator_actions_are_scoped_authenticated_and_redacted(self):
+        import json
+        from unittest.mock import Mock
+        from operator_admission import mount_operator_admission
+
+        inbox = Mock()
+        inbox.requeue_held_order.return_value = True
+        token = 'synthetic_' + 'A' * 43
+        app = mount_operator_admission(Mock(), inbox, Mock(), 'site', token,
+                                       lambda *_: dict(ledger={'sales_order': 'private-name'}),
+                                       lambda *_: {})
+
+        def request(method, path, authorization):
+            response = []
+            body, = app(dict(REQUEST_METHOD=method, PATH_INFO=path, HTTP_AUTHORIZATION=authorization),
+                        lambda status, headers: response.append(status))
+            return response[0], json.loads(body)
+
+        event = 'a' * 64
+        path = '/operator/admission/51'
+        self.assertEqual(request('POST', f'{path}/retry/{event}', 'wrong')[0], '404 Not Found')
+        inbox.requeue_held_order.assert_not_called()
+        self.assertEqual(request('POST', f'{path}/retry/{event}', 'Bearer ' + token)[0], '202 Accepted')
+        inbox.requeue_held_order.assert_called_once_with(('woocommerce', 'site', '51'), event)
+        status, body = request('GET', path, 'Bearer ' + token)
+        self.assertEqual(status, '200 OK')
+        self.assertTrue(body['erp_links']['sales_order'])
+        self.assertNotIn('private-name', json.dumps(body))
