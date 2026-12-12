@@ -44,13 +44,18 @@ def verify_zero_balance():
 
     if os.environ.get('COMMERCE_NATIVE_CI') != '1' or frappe.local.site != 'erp-test.danks.store':
         raise ValueError('Disposable native CI only')
+    codes = ['ERP-SYN-1', 'ERP-SYN-2', 'ERP-SYN-3']
+    lines = [dict(line_id=str(i), erp_item_code=code, quantity=1)
+             for i, code in enumerate(codes, 1)]
     event = dict(provider='woocommerce', site_key='shop-test.danks.store',
                  external_order_id='710', external_customer_id=None,
                  order_intake_mode='reviewed_mapping', revision=1, status='processing',
                  payment_processor='no_payment_required', processor_payment_id=None,
-                 refunds=[], currency='USD', total='0.00', commercial_sha256='a' * 64,
-                 lines=[dict(line_id='1', erp_item_code='ERP-SYN-1', quantity=2)],
-                 commercial=dict(line_totals={'1': '0.00'}, shipping='0.00', tax='0.00'))
+                 refunds=[], currency='USD', total='0.00', commercial_sha256='a' * 64, lines=lines,
+                 commercial=dict(line_totals={r['line_id']: '0.00' for r in lines},
+                                 zero_balance_discount=dict(
+                                     line_subtotals={r['line_id']: '9.95' for r in lines}),
+                                 shipping='0.00', tax='0.00'))
     reviewed = dict(commercial_sha256=event['commercial_sha256'], treatment='owner_distribution',
                     review_reference='NATIVE-CI-071')
     frappe.conf.commerce_zero_balance_fixture = {'710': reviewed}
@@ -58,10 +63,21 @@ def verify_zero_balance():
     draft = dict(customer='Native Woo Guest', company='Native Woo Fixture', currency='USD',
                  conversion_rate=1, selling_price_list='Native Woo USD', transaction_date=day,
                  delivery_date=day, ignore_pricing_rule=1, docstatus=0, taxes=[],
-                 items=[dict(item_code='ERP-SYN-1', qty=2, rate='0.00')])
+                 items=[dict(item_code=code, qty=1, rate='0.00') for code in codes])
     try:
+        for code in codes:
+            if not frappe.db.exists('Item', code):
+                frappe.get_doc(dict(doctype='Item', item_code=code, item_name=code,
+                                    item_group='Native Fixture Items', stock_uom='Nos', is_stock_item=0)).insert()
+            frappe.get_doc(dict(doctype='Item Price', price_list='Native Woo USD',
+                                item_code=code, price_list_rate=9.95)).insert()
         document = stage_order(json.dumps(dict(event=event, reviewed_draft=draft)))
         order = frappe.get_doc('Sales Order', document['sales_order'])
+        assert order.total == order.net_total == order.grand_total == 0
+        assert len(order.items) == 3
+        for row in order.items:
+            assert (row.qty, row.rate, row.price_list_rate, row.discount_amount,
+                    row.discount_percentage, row.is_free_item) == (1, 0, 9.95, 9.95, 100, 0)
         order.submit()
         invoice = make_sales_invoice(order.name)
         invoice.update_stock = 0

@@ -3,6 +3,8 @@ import json
 import re
 import subprocess
 import sys
+from uuid import uuid4
+from urllib.parse import urlsplit
 
 from orders import authenticate
 
@@ -29,30 +31,65 @@ def normalize_signal(raw, signature, secrets, site):
                 external_order_id=str(event['id']), revision=0)
 
 
+class ERPRequestError(RuntimeError):
+    def __init__(self, *, endpoint, operation, status, classification, correlation, retryable):
+        self.classification = classification
+        self.retryable = retryable
+        super().__init__(f'ERP operation={operation} endpoint={endpoint} status={status} '
+                         f'classification={classification} correlation={correlation} retryable={retryable}')
+
+
 def request_erp_customer(url, authorization, method, payload):
-    """Use the curl transport accepted by the ERP ingress for customer POSTs."""
-    if not url.startswith('https://') or method != 'POST':
-        raise ValueError('Customer delivery requires an HTTPS POST')
+    """Shared ERP HTTPS transport. Keep credentials and payload out of argv."""
+    parsed = urlsplit(url)
+    match = re.fullmatch(r'/api/method/(rootedops_commerce\.[a-z_]+\.[a-z_]+)', parsed.path)
+    if parsed.scheme != 'https' or method != 'POST':
+        raise ValueError('ERP method delivery requires an HTTPS POST')
     if any(ord(char) < 32 for char in authorization):
         raise ValueError('Invalid ERP authorization header')
-
-    # Read the credential from stdin so it never appears in argv or the journal.
-    header = 'header = ' + json.dumps('Authorization: ' + authorization) + '\n'
+    endpoint = match[1] if match else 'erp_method'
+    operation = endpoint.rsplit('.', 1)[-1]
+    if operation == 'stage_order' and json.loads(payload['payload']).get('preflight') is True:
+        operation = 'order_preflight'
+    correlation = uuid4().hex
+    config = ('header = ' + json.dumps('Authorization: ' + authorization) + '\n'
+              + 'header = ' + json.dumps('X-Request-ID: ' + correlation) + '\n'
+              + 'data-binary = ' + json.dumps(json.dumps(payload)) + '\n')
     result = subprocess.run(
         ['curl', '--disable', '--config', '-', '--silent', '--max-time', '60',
          '--proto', '=https', '--header', 'Content-Type: application/json',
-         '--data-binary', json.dumps(payload), '--write-out', '\n%{http_code}', url],
-        input=header, text=True, capture_output=True, check=False,
+         '--write-out', '\n%{http_code}', url],
+        input=config, text=True, capture_output=True, check=False,
     )
-    if result.returncode:
-        print(f'ERP customer request: curl exit {result.returncode}', file=sys.stderr)
-        raise RuntimeError('ERP customer request failed')
     body, _, code = result.stdout.rpartition('\n')
-    if code != '200':
-        status = code if re.fullmatch(r'[0-9]{3}', code) else 'unknown'
-        print(f'ERP customer request: HTTP {status}', file=sys.stderr)
-        raise RuntimeError('ERP customer request rejected')
-    return json.loads(body)
+    status = int(code) if re.fullmatch(r'[0-9]{3}', code) and code != '000' else None
+    classification = 'transport'
+    retryable = True
+    if not result.returncode and status and 200 <= status < 300:
+        try:
+            response = json.loads(body)
+            if isinstance(response, dict):
+                return response
+        except ValueError:
+            pass
+        classification = 'invalid_response'
+    elif status:
+        retryable = status in (408, 429) or status >= 500
+        classification = 'http_error'
+        try:
+            exception = json.loads(body)
+        except ValueError:
+            exception = None
+        if isinstance(exception, dict):
+            classifications = {'PermissionError': 'permission', 'CommercePricingError': 'native_pricing',
+                               'CommerceTaxClassError': 'tax_class'}
+            classification = classifications.get(str(exception.get('exc_type')), classification)
+            if classification != 'http_error':
+                retryable = False
+    error = ERPRequestError(endpoint=endpoint, operation=operation, status=status,
+                            classification=classification, correlation=correlation, retryable=retryable)
+    print(error, file=sys.stderr)
+    raise error
 
 
 def deliver_customer(inbox, erp_base, authorization, request, *, site):
