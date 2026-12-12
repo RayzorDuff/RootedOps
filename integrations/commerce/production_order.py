@@ -79,7 +79,7 @@ def review_order(inbox, key, config, cutoff):
 def order_ledger(mp, key):
     with mp.connect() as db:
         row = db.execute("""SELECT o.status, o.reservation_confirmed, o.inventory_committed,
-                     l.sales_order, l.sales_invoice, l.payment_entry,
+                     l.sales_order, l.sales_invoice, l.payment_entry, o.revision,
                      (SELECT coalesce(sum(r.quantity),0) FROM public.mp_commerce_reservations r
                        WHERE (r.provider,r.site_key,r.external_order_id) =
                              (o.provider,o.site_key,o.external_order_id)),
@@ -90,8 +90,39 @@ def order_ledger(mp, key):
                  USING (provider,site_key,external_order_id)
                 WHERE (o.provider,o.site_key,o.external_order_id)=(%s,%s,%s)""", key).fetchone()
     columns = ('mp_status', 'reservation_confirmed', 'inventory_committed', 'sales_order',
-               'sales_invoice', 'payment_entry', 'held_units', 'shipped_units')
+               'sales_invoice', 'payment_entry', 'revision', 'held_units', 'shipped_units')
     return dict(zip(columns, row)) if row else {'mp_status': 'missing'}
+
+
+def admission_status(receipts, ledger):
+    """Surface the earliest unresolved target using only durable, scoped evidence."""
+    if not receipts:
+        return {'next_step': 'await_authenticated_receipt', 'fulfillment_prerequisites_verified': False}
+    latest = max(enumerate(receipts), key=lambda pair: (pair[1]['revision'], pair[0]))[1]
+    pending = next((r for r in receipts if r['state'] in ('pending', 'leased', 'dead')), None)
+    current = pending or latest
+    error = current['last_error']
+    if current['state'] == 'leased':
+        step = 'worker_processing'
+    elif error and (error.startswith('erp_preflight:') or error.endswith(':tax_class')):
+        step = error
+    elif not current['mushroomprocess']:
+        step = error or 'review_and_admit'
+    elif not current['erp'] or not ledger.get('sales_order'):
+        step = error or 'finish_erp_target'
+    elif ledger.get('mp_status') not in ('processing', 'completed'):
+        step = 'review_order_status'
+    elif current['state'] != 'done' or ledger.get('revision') != latest['revision']:
+        step = 'reconcile_delivery_revision'
+    elif not ledger.get('reservation_confirmed'):
+        step = 'verify_financial_evidence_and_reservation'
+    elif not ledger.get('sales_invoice'):
+        step = 'verify_invoice_link'
+    else:
+        step = 'review_fulfillment_workspace'
+    return {'event_id': current['event_id'], 'revision': current['revision'], 'delivery': current['state'],
+            'next_step': step, 'fulfillment_prerequisites_verified': step == 'review_fulfillment_workspace',
+            'ledger': ledger}
 
 
 def connector(dsn, expected_name):
@@ -168,7 +199,7 @@ def cycle(inbox, mp, config):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('init', 'serve', 'status', 'queue', 'review', 'ledger', 'work-once', 'capture', 'shipment', 'zero-balance', 'replay', 'publish', 'cycle'))
+    parser.add_argument('command', choices=('init', 'serve', 'status', 'queue', 'review', 'ledger', 'admission-status', 'work-once', 'capture', 'shipment', 'zero-balance', 'replay', 'publish', 'cycle'))
     parser.add_argument('--config', required=True, type=Path)
     parser.add_argument('--port', type=int, default=8102)
     parser.add_argument('--order-id')
@@ -221,6 +252,10 @@ def main():
         return
     mp = PostgresInventory(connector(os.environ['COMMERCE_LIVE_MP_DSN'], config['mp_database']),
                            erp_site='erp.danks.store', production=True)
+    if command == 'admission-status':
+        status = admission_status(inbox.order_status(key), order_ledger(mp, key))
+        print(json.dumps(status, default=str))
+        return
     if command == 'ledger':
         print(json.dumps(order_ledger(mp, key), default=str))
         return
