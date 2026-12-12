@@ -313,6 +313,25 @@ class TestCatalog(IntegrationTestCase):
                 with self.assertRaisesRegex(ValueError, 'requires reconciliation'):
                     draft_settlement(alternative)
                 cfg['review_sha256'] = approval(funding, settlement_plan(funding, cfg))
+                from rootedops_commerce.clover_settlement import _revision, draft_deposit_reversal
+                frappe.db.savepoint('posted_deposit_fixture')
+                # Synthetic posted original exists only inside this disposable test transaction.
+                journal.submit()
+                journal.reload()
+                revision = _revision(journal)
+                returned = dict(posted_revision=revision, existing_matches=[],
+                    bank=dict(reference='RETURN-FIXTURE', kind='returned_deposit',
+                              date=draft['transaction_date'], amount='9.50'))
+                cfg['reversal_sha256'] = approval(returned, dict(batch=funding, plan=settlement_plan(funding, cfg)))
+                reversal = draft_deposit_reversal(funding, returned)
+                self.assertEqual(reversal, draft_deposit_reversal(funding, returned))
+                correction = frappe.get_doc('Journal Entry', reversal['journal_entry'])
+                self.assertEqual(correction.docstatus, 0)
+                self.assertEqual({r.account: float(r.debit) - float(r.credit) for r in correction.accounts},
+                                 {bank.name: -9.5, fees.name: -0.5, clearing.name: 10.0})
+                self.assertEqual(_revision(frappe.get_doc('Journal Entry', journal.name)), revision)
+                frappe.db.rollback(save_point='posted_deposit_fixture')
+                journal.reload()
                 journal.db_set('user_remark', 'changed')
                 with self.assertRaisesRegex(ValueError, 'needs reconciliation'):
                     draft_settlement(funding)
