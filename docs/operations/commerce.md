@@ -326,7 +326,7 @@ explicitly reviewed mapping lifecycle shared consistently by stock publication
    the mapping active for order admission. `disable` marks `disable_pending=true`,
    stops new order admission (`item_disabled` while pending or open orders remain;
    `item_unmapped` once drained), zeros stock atomically via `rootedops_mp_stock`
-   (or verifies non-`publish` status) on readback, and preserves all open orders,
+   (or verifies zero on hidden listings) on readback, and preserves all open orders,
    reservations, and fulfillment history.
 7. **Rollback preconditions (NOT automatically safe after dynamic changes)**:
    Switching back to `"catalog_mode": "legacy_24"` is blocked by runtime guards
@@ -345,6 +345,7 @@ explicitly reviewed mapping lifecycle shared consistently by stock publication
      cleanly) rather than forcing `legacy_24`.
    - Retain `mp_catalog_*` tables and `mp_catalog_mapping_revisions` as immutable
      audit history; never overwrite active commerce databases with an older dump.
+
 ## Recurring Commercial Catalog Publication (`#86`)
 
 `scripts/commerce_catalog_publish.py` projects approved (`publication_status = "Published"`) ERPNext `Commercial Product Content`, `Item Price`, commercial identifiers (`SKU`/`GTIN`), and explicit `Commerce Channel Override` fields to reviewed WooCommerce products and variations without touching WordPress imagery, physical stock, reservations, orders, or draft visibility.
@@ -355,11 +356,12 @@ explicitly reviewed mapping lifecycle shared consistently by stock publication
    - Apply reviewed backfill in ERPNext via `rootedops_commerce.catalog_publication.apply_reviewed_backfill` with matching `approve_digest` and `idempotency_key`.
 2. **Dry-run & supervised recurring publication:**
    - Run `python3 scripts/commerce_catalog_publish.py publish --erp <erp.json> --woo <woo.json> --ledger <pub.sqlite3> --lock <catalog-editorial.lock> --output <report.json>` (read-only by default).
-   - Enable `--apply` only after operator approval with private `WOO_CATALOG_CONSUMER_KEY` / `WOO_CATALOG_CONSUMER_SECRET` and `--shop-origin`. Each chunk verifies exact `context=edit` destination readback and records durable receipts; interrupted runs resume cleanly on restart.
+   - Set `COMMERCE_EDITORIAL_ENABLED=1` and supply `MP_CATALOG_WORKER_DSN` through the restricted worker projection only after mapping activation. Enable `--apply` only after operator approval with private `WOO_CATALOG_CONSUMER_KEY` / `WOO_CATALOG_CONSUMER_SECRET` and `--shop-origin`. Each chunk verifies exact `context=edit` destination readback and records durable receipts; interrupted runs resume cleanly on restart.
    - Keep `catalog-editorial.lock` separate from the stock publisher lock (`woo-stock.lock`).
 3. **Rollback:**
    - Stop/disable any scheduled catalog publication timer and preserve the SQLite receipt ledger (`pub.sqlite3`) and ERPNext `Commerce External Receipt` history for forensic diffing. Existing WooCommerce storefront imagery, stock quantities, and order intake continue unaffected.
    - See [Recurring Commercial Catalog Publication acceptance](../engineering/acceptance/recurring-catalog-publication.md) and [Goodie Bag January readiness](../engineering/specifications/goodie-bag-readiness.md).
+
 ## Google Shopping & Meta Commerce Feeds (`#155`)
 
 Replacement WooCommerce-compatible feeds for Google Merchant Center, Google Shopping, Facebook Shop, and Instagram Shop are generated from authoritative ERPNext commercial data, MushroomProcess-derived availability, WordPress public media (`https://dankmushrooms.net`), and verified product/variation identities via `scripts/commerce_channel_feeds.py` without purchasing paid plugins or introducing a second stock authority.

@@ -14,3 +14,5 @@ See the [commerce runtime observation](commerce-runtime.md) for installed eviden
 Additional focused acceptance records:
 - [Inventory & Commerce Mapping acceptance (Assignment A)](inventory-commerce-mapping.md)
 - [Recurring Commercial Catalog Publication acceptance & capacity benchmarks (Work Package B)](recurring-catalog-publication.md)
+
+See the [coordinated release rehearsal](commerce-release.md) for prerequisites and rollback.

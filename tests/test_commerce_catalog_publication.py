@@ -270,3 +270,20 @@ class CatalogPublicationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReviewedPublicationTests(unittest.TestCase):
+    def test_live_apply_requires_worker(self):
+        adapter = cp.WooCommerceCatalogAdapter("https://dankmushrooms.net", "", request=None)
+        with self.assertRaisesRegex(ValueError, "worker"):
+            cp.publish_catalog([], [], adapter=adapter, apply=True)
+
+    def test_active_id_alone_cannot_authorize_content(self):
+        row = dict(product_id=101, woo_id=101, sku="SKU-001", ecommerce_id=62,
+                   source_key="src:ERP-001", erp_item_code="ERP-001", revision=1)
+        for erp, woo, mapping, expected in (
+                (_sample_erp(sync_enabled=0), _sample_woo(), row, "ineligible_sync_disabled"),
+                (_sample_erp(), _sample_woo(status="draft"), row, "ineligible_woo_status"),
+                (_sample_erp(), _sample_woo(), dict(row, ecommerce_id=86), "mapping_identity_review")):
+            result = cp.reconcile_catalog([erp], [woo], reviewed_cohort=dict(active_mappings=[mapping]))
+            self.assertEqual(result["records"][0]["status"], expected)

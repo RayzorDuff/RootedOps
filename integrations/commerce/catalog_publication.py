@@ -472,7 +472,20 @@ def reconcile_catalog(
                     row["status"] = "ineligible_unreviewed"
                     records.append(row)
                     continue
-            elif not mapping.get("sync_enabled"):
+                reviewed = next(m for m in reviewed_cohort["active_mappings"]
+                                if str(m["woo_id"]) == effective_woo_id)
+                if (str(reviewed["product_id"]) != ext_prod or reviewed["sku"] != mapping.get("external_sku")
+                        or reviewed["erp_item_code"] != code or reviewed["source_key"] != row["source_key"]
+                        or str(reviewed["ecommerce_id"]) != str(row["ecommerce_id"])
+                        or bool(reviewed.get("parent_woo_id")) != is_variation):
+                    row["status"] = "mapping_identity_review"
+                    records.append(row)
+                    continue
+                if product.get("status") != "publish" or product.get("purchasable") is False:
+                    row["status"] = "ineligible_woo_status"
+                    records.append(row)
+                    continue
+            if mapping.get("sync_enabled") not in (1, True):
                 row["status"] = "ineligible_sync_disabled"
                 records.append(row)
                 continue
@@ -813,7 +826,7 @@ def publish_catalog(
     t0 = time.perf_counter()
     run_id = run_id or f"pub-{int(time.time())}-{canonical_digest({'s': site_key, 't': started_at})[:8]}"
 
-    def _run():
+    def _run(reviewed_cohort):
         existing_receipts = ledger.all_receipts(provider, site_key) if ledger else {}
         plan = reconcile_catalog(
             erp_catalog,
@@ -884,6 +897,23 @@ def publish_catalog(
                 chunks.extend(group[i:i + chunk_size] for i in range(0, len(group), chunk_size))
 
             for chunk in chunks:
+                if reviewed_cohort is not None:
+                    keys = {(u["woo_product"], u["woo_variation"]) for u in chunk}
+                    parents = {(pid, "") for pid, vid in keys if vid}
+                    current = _index_woo_products(adapter.fetch_destinations(keys | parents))
+                    for key in keys | parents:
+                        now = current.get(key, {})
+                        if now.get("status") != "publish" or now.get("purchasable") is False:
+                            raise ValueError("Non-sellable Woo target or parent")
+                        if key in keys:
+                            old = destinations[key]
+                            variation = bool(key[1])
+                            if (_snapshot_protected(now) != _snapshot_protected(old)
+                                    or now.get("sku") != old.get("sku")
+                                    or now.get("date_modified_gmt") != old.get("date_modified_gmt")
+                                    or _read_woo_comparable(now, is_variation=variation)
+                                    != _read_woo_comparable(old, is_variation=variation)):
+                                raise ValueError("Woo changed since review")
                 try:
                     batch_outcomes = adapter.apply_batch(chunk)
                 except Exception as exc:
@@ -1011,7 +1041,8 @@ def publish_catalog(
                         })
 
         # Also report detected drift/conflicts to MushroomProcess read-only status columns when connected
-        if mp_worker is not None:
+        if apply and mp_worker is not None:
+            revisions = {int(m["ecommerce_id"]): m["revision"] for m in reviewed_cohort["active_mappings"]}
             for row in plan["records"]:
                 if row.get("ecommerce_id") and row["status"] in ("drift_detected", "conflict_review", "backfill_required"):
                     mp_readback_rows.append({
@@ -1020,12 +1051,14 @@ def publish_catalog(
                         "editorial_drift_detail": f"{row['status']}: {sorted((row.get('differences') or {}).keys())}",
                     })
             if mp_readback_rows:
+                for receipt in mp_readback_rows:
+                    receipt["mapping_revision"] = revisions[receipt["ecommerce_id"]]
                 with mp_worker.connect() as db:
                     db.execute(
                         "SELECT public.mp_catalog_worker(%s::jsonb)",
                         (json.dumps({
                             "action": "record_sync_readback",
-                            "operator": "catalog-publisher",
+                            "actor": "catalog-publisher", "provider": provider, "site_key": site_key,
                             "results": mp_readback_rows,
                         }),),
                     )
@@ -1064,10 +1097,24 @@ def publish_catalog(
             "records": plan["records"],
         }
 
+    def guarded():
+        live = isinstance(adapter, WooCommerceCatalogAdapter) and adapter.shop_origin == "https://dankmushrooms.net"
+        if apply and (live or mp_worker is not None):
+            if (not mp_worker or not ledger or allow_draft_content or site_key != "danks.store"
+                    or provider != "woocommerce"):
+                raise ValueError("Reviewed MP worker and live receipt ledger required")
+            from catalog_mapping import publication_guard, load_reviewed_cohort
+            with publication_guard(mp_worker):
+                current = load_reviewed_cohort(mp_worker, {"catalog_mode": "dynamic_reviewed"}, site=site_key)
+                if reviewed_cohort and reviewed_cohort["cohort_revision"] != current["cohort_revision"]:
+                    raise ValueError("Catalog changed since review")
+                return _run(current)
+        return _run(reviewed_cohort)
+
     if lock_path:
         with editorial_lock(lock_path):
-            return _run()
-    return _run()
+            return guarded()
+    return guarded()
 
 
 def build_health_report(

@@ -1,7 +1,7 @@
 # Recurring Commercial Catalog Publication — Isolated Acceptance & Capacity Record (Work Package B)
 
-**Date:** December 11, 2026  
-**Primary Issue:** `RayzorDuff/MushroomProcess#86`  
+**Date:** December 11, 2026
+**Primary Issue:** `RayzorDuff/MushroomProcess#86`
 **Related:** `RootedOps#2`, `RootedOps#222`, `MushroomProcess#145`, `RootedOps#26`, `RootedOps PR #223`, `RootedOps PR #227`, `MushroomProcess PR #146`
 
 ## 1. Native Isolated Acceptance Results

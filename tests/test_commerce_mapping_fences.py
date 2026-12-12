@@ -33,3 +33,13 @@ class MappingFences(unittest.TestCase):
                 confirm_stock(mp, 'danks.store', snapshot, [], [mapping],
                               dict(status='published', revision=4, products=rows), 'test')
         mp.connect.assert_not_called()
+
+    def test_minimum_size_cannot_prevent_verified_shutdown(self):
+        from catalog_mapping import load_reviewed_cohort
+        mp = MagicMock()
+        row = dict(ecommerce_id=62, woo_id=102, sku='A', source_key='a', revision=2)
+        mp.connect.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = (
+            dict(cohort_revision='r2', active_mappings=[], disable_pending_mappings=[row]),)
+        result = load_reviewed_cohort(mp, dict(catalog_mode='dynamic_reviewed', min_active_mappings=24))
+        self.assertEqual(result['disable_pending_mappings'], [row])
+        self.assertEqual(result['order_mappings'], [])

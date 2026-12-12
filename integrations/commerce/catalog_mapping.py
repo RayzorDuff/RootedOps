@@ -289,6 +289,13 @@ def load_reviewed_cohort(mp, config, *, site="danks.store", provider="woocommerc
     if not cohort.get("cohort_revision"):
         raise ValueError("Missing reviewed cohort revision")
     min_active = int(config.get("min_active_mappings", 0 if cohort.get("disable_pending_mappings") else 1))
+    if min_active < 0:
+        raise ValueError("Negative minimum cohort size")
+    # A safety floor must never prevent an emergency zero. Suppress every
+    # positive projection and new admission until the population is reviewed.
+    shutdown_only = bool(cohort.get("disable_pending_mappings")) and len(cohort["active_mappings"]) < min_active
+    if shutdown_only:
+        min_active = 0
     active = validate_cohort_rows(cohort.get("active_mappings") or [], require_nonempty=min_active > 0, min_count=min_active)
     paused = validate_cohort_rows(cohort.get("paused_mappings") or [], require_nonempty=False, min_count=0)
     disable_pending = validate_cohort_rows(cohort.get("disable_pending_mappings") or [], require_nonempty=False, min_count=0)
@@ -302,10 +309,10 @@ def load_reviewed_cohort(mp, config, *, site="danks.store", provider="woocommerc
     return {
         "catalog_mode": "dynamic_reviewed",
         "cohort_revision": cohort.get("cohort_revision") or "",
-        "active_mappings": active,
+        "active_mappings": [] if shutdown_only else active,
         "paused_mappings": paused,
         "disable_pending_mappings": disable_pending,
-        "order_mappings": cohort.get("order_mappings") or [],
+        "order_mappings": [] if shutdown_only else cohort.get("order_mappings") or [],
     }
 
 
@@ -313,8 +320,8 @@ def bootstrap_existing_cohort(mp, config, *, actor, reason="Bootstrap existing 2
                               site="danks.store", provider="woocommerce"):
     """Idempotently bootstrap the existing reviewed cohort from private orders.json into MP 074."""
     published = config.get("published_inventory") or []
-    if not published:
-        raise ValueError("Existing published_inventory cohort required for bootstrap")
+    if len(published) != 24 or {m["ecommerce_id"] for m in published} != set(LEGACY_COHORT_IDS):
+        raise ValueError("Exact existing 24-product cohort required for bootstrap")
     validate_cohort_rows(published, require_nonempty=True, min_count=1)
     payload_rows = [{
         "ecommerce_id": row["ecommerce_id"],

@@ -2,6 +2,13 @@
 # Activate same-host stock publication and prepare HTTP redirects; keep checkout restricted.
 set -euo pipefail
 umask 077
+python3 - <<'PYTHON'
+import json
+from pathlib import Path
+config = json.loads((Path.home() / 'commerce-migration/woo-order-pilot/orders.json').read_text())
+if config.get('catalog_mode', 'legacy_24') not in ('legacy_24', 'dynamic_reviewed'):
+    raise SystemExit('Unsupported catalog mode')
+PYTHON
 sudo -v
 source_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 site_root="$HOME/RootedOps"

@@ -1,7 +1,7 @@
 # Inventory & Commerce Mapping — Isolated Acceptance Record (Assignment A)
 
-**Date:** December 11, 2026  
-**Issues:** `RayzorDuff/MushroomProcess#145`, `RayzorDuff/RootedOps#222`  
+**Date:** December 11, 2026
+**Issues:** `RayzorDuff/MushroomProcess#145`, `RayzorDuff/RootedOps#222`
 **Coordinated Candidates:**
 - MushroomProcess PR #146 (`feat/145-inventory-commerce-mapping` @ `6cecda16879be978ff465d56576bf00d32674d86`)
 - RootedOps PR #227 (`feat/222-inventory-commerce-mapping` @ `3665005ead30bb602b5fda08f559f8e3f9065612`)

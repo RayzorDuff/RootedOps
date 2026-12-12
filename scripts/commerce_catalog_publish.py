@@ -261,7 +261,19 @@ def main():
         ledger = PublicationLedger(args.ledger)
         resolutions = json.loads(args.resolutions.read_text()) if args.resolutions else None
         adapter = None
+        worker = None
         if args.apply:
+            if (os.environ.get("COMMERCE_EDITORIAL_ENABLED") != "1" or args.allow_draft
+                    or args.shop_origin != "https://dankmushrooms.net" or args.site_key != "danks.store"):
+                parser.error("Reviewed live editorial activation and exact destination required")
+            from types import SimpleNamespace
+            import psycopg
+            from psycopg.conninfo import conninfo_to_dict
+            dsn = os.environ["MP_CATALOG_WORKER_DSN"]
+            params = conninfo_to_dict(dsn)
+            if params.get("dbname") != "mushroomprocess_bridge" or params.get("user") != "mp_catalog_worker":
+                parser.error("Restricted MushroomProcess catalog worker required")
+            worker = SimpleNamespace(connect=lambda: psycopg.connect(dsn, options="-c lock_timeout=10000"))
             key = os.environ.get("WOO_CATALOG_CONSUMER_KEY", "").strip()
             secret = os.environ.get("WOO_CATALOG_CONSUMER_SECRET", "").strip()
             if not args.shop_origin or not key or not secret:
@@ -276,7 +288,7 @@ def main():
             ledger=ledger,
             site_key=args.site_key,
             resolutions=resolutions,
-            apply=args.apply,
+            apply=args.apply, mp_worker=worker,
             allow_draft_content=args.allow_draft,
             lock_path=args.lock,
         )
