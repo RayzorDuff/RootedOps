@@ -505,3 +505,11 @@ approved tax policy and ERP owns taxability and liability configuration. The
 Colorado GIS adapter requires the authenticated method documentation, match
 semantics, jurisdiction identifiers, effective-date and dataset behavior,
 limits and terms. No external GIS calls are enabled by this contract.
+
+## Scheduled order admission worker (disabled until activated)
+
+Git-managed units are `config/systemd/rootedops-order-{receiver,admission,operator}` with `commerce-order.example.json`. Three capabilities run as separate `DynamicUser` services. The receiver (`serve`) holds only the inbox DSN and webhook secret. The admission oneshot (`cycle`, timer measured from the previous completion, so runs cannot overlap) holds inbox, MP, ERP, read-only Clover and evidence keys. The operator API (`operator`, loopback 8103) holds only the inbox and MP DSNs and its dedicated token. Keep `operator_admission_enabled` false in the shared config; the receiver must not mount the operator API.
+
+Install (no activation): copy the units to `/etc/systemd/system`, the repository to `/opt/rootedops` with a venv at `/opt/rootedops/.commerce-venv` (psycopg), and the reviewed config to `/etc/rootedops/commerce-order.json` (root, 0600). Project each role from the private `.env` into tmpfs, for example `python3 scripts/commerce_order_worker_env.py worker /opt/rootedops/.env /run/rootedops/commerce-order-worker.env`. The projector refuses group/world-readable sources, duplicate or placeholder values and unlisted names.
+
+Activate only with operator approval, after the routine financial and tax policy review: `touch /run/rootedops/commerce-order-worker-authorized` then `systemctl start rootedops-order-admission.timer`. `/run` is tmpfs, so a reboot or restore leaves every unit disabled. Stop with `systemctl stop rootedops-order-admission.timer` and remove the authorization file. Receipts and idempotency stay in the inbox and ERP. Add the admission timer to the backup writer fence before enabling it.

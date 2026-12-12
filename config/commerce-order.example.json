@@ -1,0 +1,32 @@
+{
+  "_comment": "Example only. Copy to /etc/rootedops/commerce-order.json (root 0600). Contains policy identities, never credentials. Everything automatic is false until explicit operator activation.",
+  "mode": "review",
+  "enabled": false,
+  "not_before_gmt": "REQUIRED_APPROVED_INTAKE_CUTOFF_YYYY-MM-DDTHH:MM:SS",
+  "inbox_database": "REQUIRED_DEDICATED_INBOX_DATABASE",
+  "mp_database": "REQUIRED_MP_DATABASE",
+  "catalog_mode": "dynamic_reviewed",
+  "automation_enabled": false,
+  "automatic_capture": false,
+  "operator_admission_enabled": false,
+  "publication_enabled": false,
+  "draft_policy": {
+    "currency": "USD",
+    "company": "REQUIRED_APPROVED_ERP_COMPANY",
+    "selling_price_list": "REQUIRED_APPROVED_PRICE_LIST",
+    "shipping_item": "REQUIRED_APPROVED_SHIPPING_ITEM",
+    "guest_customer": "REQUIRED_APPROVED_GUEST_CUSTOMER"
+  },
+  "routine_order_policy": {
+    "enabled": false,
+    "version": 1,
+    "policy_id": "REQUIRED_ROUTINE_POLICY_ID",
+    "tax_policy_id": "REQUIRED_MATCHES_channel_tax_policy.policy_id",
+    "merchant_id": "REQUIRED_MATCHES_CLOVER_LIVE_MERCHANT_ID",
+    "posting_date_basis": "same_utc_checkout_and_paid_day"
+  },
+  "channel_tax_policy": {
+    "enabled": false,
+    "policy_id": "REQUIRED_REVIEWED_TAX_POLICY_ID"
+  }
+}

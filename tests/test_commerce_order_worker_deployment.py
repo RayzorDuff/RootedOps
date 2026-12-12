@@ -1,0 +1,119 @@
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+from commerce_order_worker_env import ROLES, project  # noqa: E402
+
+SYSTEMD = ROOT / 'config' / 'systemd'
+VALUES = dict(
+    COMMERCE_LIVE_INBOX_DSN='postgresql://inbox@127.0.0.1/inbox',
+    COMMERCE_LIVE_MP_DSN='postgresql://mp@127.0.0.1/mp',
+    COMMERCE_LIVE_WEBHOOK_SECRET='w' * 40,
+    COMMERCE_ORDER_OPERATOR_TOKEN='o' * 50,
+    ERP_AUTHORIZATION='token synthetic:synthetic',
+    COMMERCE_CAPTURE_EVIDENCE_KEY='c' * 40,
+    COMMERCE_CHANNEL_TAX_EVIDENCE_KEY='t' * 40,
+    CLOVER_LIVE_MERCHANT_ID='SYNTHETICMERCHANT',
+    CLOVER_LIVE_PRIVATE_KEY='k' * 40,
+    SHIPPING_UNRELATED_SECRET='must-not-copy',
+)
+
+
+class OrderWorkerEnvTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.dir.name)
+        self.source = self.root / '.env'
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def write(self, values=VALUES, mode=0o600, extra=''):
+        self.source.write_text(''.join(f'{k}={v}\n' for k, v in values.items()) + extra)
+        os.chmod(self.source, mode)
+
+    def projected(self, role):
+        destination = self.root / f'{role}.env'
+        project(self.source, destination, role)
+        self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o600)
+        return dict(line.split('=', 1) for line in destination.read_text().splitlines())
+
+    def test_roles_are_isolated_capabilities(self):
+        self.write()
+        receiver, worker, operator = (self.projected(r) for r in ('receiver', 'worker', 'operator'))
+        self.assertEqual(set(receiver), {'COMMERCE_LIVE_INBOX_DSN', 'COMMERCE_LIVE_WEBHOOK_SECRET',
+                                         'COMMERCE_PRODUCTION_ORDER_PILOT'})
+        self.assertNotIn('COMMERCE_LIVE_WEBHOOK_SECRET', worker)
+        self.assertNotIn('COMMERCE_LIVE_WEBHOOK_SECRET', operator)
+        self.assertNotIn('ERP_AUTHORIZATION', operator)
+        self.assertNotIn('CLOVER_LIVE_PRIVATE_KEY', operator)
+        self.assertNotIn('COMMERCE_ORDER_OPERATOR_TOKEN', worker)
+        self.assertTrue(all('SHIPPING_UNRELATED' not in k for r in (receiver, worker, operator) for k in r))
+
+    def test_rejects_unsafe_sources(self):
+        self.write(mode=0o640)
+        with self.assertRaisesRegex(ValueError, 'Private'):
+            project(self.source, self.root / 'x', 'worker')
+        self.write(extra='ERP_AUTHORIZATION=token second:value\n')
+        with self.assertRaisesRegex(ValueError, 'Duplicate'):
+            project(self.source, self.root / 'x', 'worker')
+        self.write(dict(VALUES, COMMERCE_LIVE_WEBHOOK_SECRET='INJECT_' + 'x' * 40))
+        with self.assertRaisesRegex(ValueError, 'placeholder'):
+            project(self.source, self.root / 'x', 'receiver')
+        self.write(dict(VALUES, COMMERCE_ORDER_OPERATOR_TOKEN='short'))
+        with self.assertRaisesRegex(ValueError, 'high entropy'):
+            project(self.source, self.root / 'x', 'operator')
+        self.write({k: v for k, v in VALUES.items() if k != 'ERP_AUTHORIZATION'})
+        with self.assertRaisesRegex(ValueError, 'Missing'):
+            project(self.source, self.root / 'x', 'worker')
+
+
+class OrderUnitContractTests(unittest.TestCase):
+    def unit(self, name):
+        return (SYSTEMD / name).read_text()
+
+    def test_every_unit_is_gated_isolated_and_credential_free(self):
+        for name in ('rootedops-order-admission.service', 'rootedops-order-receiver.service',
+                     'rootedops-order-operator.service'):
+            text = self.unit(name)
+            self.assertRegex(text, r'ConditionPathExists=/run/rootedops/commerce-order-[a-z]+-authorized', name)
+            for line in ('DynamicUser=yes', 'NoNewPrivileges=yes', 'ProtectSystem=strict', 'CapabilityBoundingSet=',
+                         'LoadCredential=commerce-order.json:/etc/rootedops/commerce-order.json'):
+                self.assertIn(line, text, name)
+            self.assertNotRegex(text, r'(?i)(secret|token|password|key)=\S')
+
+    def test_admission_cannot_overlap_and_is_disabled_after_restore(self):
+        service = self.unit('rootedops-order-admission.service')
+        timer = self.unit('rootedops-order-admission.timer')
+        self.assertIn('Type=oneshot', service)
+        self.assertIn('OnUnitInactiveSec=', timer)
+        self.assertNotIn('OnCalendar', timer)
+        self.assertIn('ConditionPathExists=/run/rootedops/commerce-order-worker-authorized', timer)
+        self.assertIn('cycle --config', service)
+        self.assertNotIn('WantedBy', timer + service)  # never enabled by installation alone
+
+    def test_roles_use_their_own_environment(self):
+        self.assertIn('commerce-order-worker.env', self.unit('rootedops-order-admission.service'))
+        self.assertIn('commerce-order-receiver.env', self.unit('rootedops-order-receiver.service'))
+        self.assertIn('commerce-order-operator.env', self.unit('rootedops-order-operator.service'))
+        self.assertIn(' serve ', self.unit('rootedops-order-receiver.service'))
+        self.assertIn(' operator ', self.unit('rootedops-order-operator.service'))
+
+    def test_example_config_is_inert(self):
+        config = json.loads((ROOT / 'config' / 'commerce-order.example.json').read_text())
+        for key in ('enabled', 'automation_enabled', 'automatic_capture', 'operator_admission_enabled',
+                    'publication_enabled'):
+            self.assertIs(config[key], False, key)
+        self.assertIs(config['routine_order_policy']['enabled'], False)
+        self.assertIs(config['channel_tax_policy']['enabled'], False)
+        self.assertEqual(set(ROLES), {'receiver', 'worker', 'operator'})
+
+
+if __name__ == '__main__':
+    unittest.main()
