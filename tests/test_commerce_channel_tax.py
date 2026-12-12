@@ -128,3 +128,17 @@ class ChannelTaxTests(unittest.TestCase):
             jurisdiction_key([state, state])
         with self.assertRaisesRegex(ValueError, 'Stable'):
             jurisdiction_key([state, dict(level='postcode', id='12345')])
+
+    def test_destination_review_codes_can_be_persisted_without_raw_errors(self):
+        from unittest.mock import MagicMock
+        from inbox import Inbox
+
+        connect = MagicMock()
+        db = connect.return_value.__enter__.return_value
+        inbox = Inbox(connect)
+        claim = dict(key=('woocommerce', 'fixture', 'event'), token='lease')
+        for code in ('destination_jurisdiction_review', 'promotion_policy_review', 'erp_preflight:native_pricing'):
+            inbox.fail(claim, code)
+            self.assertIn(code, db.execute.call_args.args[1])
+        with self.assertRaisesRegex(ValueError, 'safe error code'):
+            inbox.fail(claim, 'erp_preflight:private exception text')

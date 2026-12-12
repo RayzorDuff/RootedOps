@@ -13,7 +13,9 @@ from orders import OrderReview, authenticate, normalize_order, normalize_woo, wo
 ORDER_REVIEW_CODES = {
     'order_status_review', 'order_payload_review', 'gateway_review', 'item_unmapped',
     'item_disabled', 'item_mapping_review', 'customer_mapping_review', 'commercial_review',
-    'draft_review', 'revision_conflict', 'inventory_review', 'tax_review',
+    'draft_review', 'revision_conflict', 'inventory_review', 'tax_review', 'channel_tax_review',
+    'channel_tax_configuration_review', 'destination_jurisdiction_review', 'promotion_policy_review',
+    'routine_exception_review',
 }
 
 
@@ -130,7 +132,11 @@ class Inbox:
 
     def fail(self, claim, error_code, max_attempts=5, retry_seconds=30):
         # Never persist exception text, response bodies, tokens or customer data.
-        if error_code not in ORDER_REVIEW_CODES | {'target_error', 'mapping_review'}:
+        target, _, classification = error_code.partition(':')
+        safe_erp_error = target in {'erp_preflight', 'erp_staging'} and classification in {
+            'transport', 'http_error', 'invalid_response', 'permission', 'native_pricing', 'tax_class',
+        }
+        if error_code not in ORDER_REVIEW_CODES | {'target_error', 'mapping_review'} and not safe_erp_error:
             raise ValueError('Use a safe error code')
         with self.connect() as db:
             db.execute('''UPDATE commerce_delivery SET state=CASE WHEN attempts>=%s THEN 'dead' ELSE 'pending' END,
