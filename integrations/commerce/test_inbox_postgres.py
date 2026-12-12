@@ -75,6 +75,32 @@ class NativeInboxTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT count(*) FROM erp_draft_probe').fetchone()[0],1)
             self.assertEqual(db.execute('SELECT state FROM commerce_delivery').fetchone()[0],'done')
             self.assertEqual(db.execute('SELECT sum(quantity) FROM mp_commerce_reservations').fetchone()[0],1)
+    def test_exact_held_receipt_recovery_after_uncertain_erp_response(self):
+        from unittest.mock import Mock
+
+        receipt = self.receive()
+        key = ('woocommerce', 'synthetic', '10')
+        def stage(event, mp_receipt):
+            with self.connect() as db:
+                db.execute('INSERT INTO erp_draft_probe VALUES(%s) ON CONFLICT DO NOTHING',
+                           (event['external_order_id'],))
+            return {'sales_order': 'SYNTHETIC-SO'}
+
+        def lose_response(event, mp_receipt):
+            stage(event, mp_receipt)
+            raise TimeoutError('Synthetic uncertainty after ERP persisted the document')
+
+        deliver_one(self.inbox, self.mp, lose_response, retry_seconds=0)
+        self.assertIsNone(self.inbox.claim(site=key[1], order_id=key[2], event_id='f' * 64))
+        target = Mock(side_effect=stage)
+        self.assertTrue(deliver_one(self.inbox, self.mp, target, site=key[1], order_id=key[2],
+                                    event_id=receipt['event_id']))
+        target.validate_production.assert_called_once()
+        self.assertEqual(self.inbox.order_status(key)[0]['state'], 'done')
+        with self.connect() as db:
+            for table in ('mp_commerce_events', 'mp_commerce_reservations', 'erp_draft_probe'):
+                self.assertEqual(db.execute('SELECT count(*) FROM ' + table).fetchone()[0], 1)
+
     def test_dead_letter_replay_and_lease_fencing(self):
         received=self.receive();old=self.inbox.claim()
         with self.connect() as db:db.execute("UPDATE commerce_delivery SET lease_until=now()-interval '1 second'")
