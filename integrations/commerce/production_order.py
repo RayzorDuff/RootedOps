@@ -52,6 +52,17 @@ def order_scope(config, command, selected=None):
     return selected, cutoff
 
 
+def operator_bind(value):
+    """Loopback by default. A container bridge needs an explicit private (RFC 1918) address, never a wildcard."""
+    import ipaddress
+    if not value:
+        return '127.0.0.1'
+    address = ipaddress.ip_address(value)
+    if address.is_unspecified or not (address.is_loopback or address.is_private):
+        raise ValueError('Operator API may bind only loopback or an explicit private address')
+    return str(address)
+
+
 def pilot_config(config, *, mp=None, order_id=None):
     revision = None
     retained = None
@@ -414,7 +425,7 @@ def main():
         handler = mount_operator_admission(not_found, inbox, reader, SITE,
                                            os.environ['COMMERCE_ORDER_OPERATOR_TOKEN'],
                                            admission_status, order_ledger, erp_origin=ERP)
-        with make_server('127.0.0.1', args.port or 8103, handler) as server:
+        with make_server(operator_bind(os.environ.get('COMMERCE_OPERATOR_BIND')), args.port or 8103, handler) as server:
             server.serve_forever()
         return
     mp = PostgresInventory(connector(os.environ['COMMERCE_LIVE_MP_DSN'], config['mp_database']),

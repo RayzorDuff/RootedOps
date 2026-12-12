@@ -28,7 +28,8 @@ ROLES = {
     # Appsmith-facing status and bounded requeue. No payment or ERP posting credential.
     'operator': {
         'required': {'COMMERCE_LIVE_INBOX_DSN', 'COMMERCE_LIVE_MP_DSN', 'COMMERCE_ORDER_OPERATOR_TOKEN'},
-        'optional': set(),
+        # Private bridge address reachable by the Appsmith container; default is loopback.
+        'optional': {'COMMERCE_OPERATOR_BIND'},
     },
 }
 FORBIDDEN_VALUES = ('INJECT', 'CHANGE_ME', 'your_')
