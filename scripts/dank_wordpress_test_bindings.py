@@ -13,7 +13,7 @@ import yaml
 
 ROOT=Path(__file__).resolve().parents[1]
 PLUGINS=('rootedops-customer-webhook.php','rootedops-fulfillment.php',
-         'rootedops-ecwid-history.php','rootedops-shipping-default.php','rootedops-jurisdiction.php')
+         'rootedops-ecwid-history.php','rootedops-shipping-default.php')
 DEST='/var/www/html/wp-content/mu-plugins/'
 
 
