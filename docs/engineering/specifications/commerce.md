@@ -60,3 +60,11 @@ review/submission is separate from outbox acknowledgement. EPS/card settlement
 reconciliation remains a separately documented follow-up increment.
 
 MushroomProcess owns assignment, boxes, actual postage/refunds, label artifacts, printing and physical handover. RootedOps retains the quantity/tracking bridge and stock-neutral ERP fulfillment receipts. No new checkout rates, stock changes, revenue calculation, purchases or pickups are authorized. See the [operating procedure](../../operations/commerce.md#shipping-cost-reconciliation).
+
+## Clover funding and fee reconciliation
+
+Clover charge details identify transactions, not actual deposit composition or processing fees. The settlement contract requires a reviewed funding report, merchant statement or verified funding API with merchant/currency, source hash, funding identity and matched bank evidence. Gross clearing is checked against posted ERP GL by channel and voucher. Actual withheld fees, separate fee debits, posted reversals and explicitly classified adjustments are distinct; gross less net is not inferred as fees. Reimports resolve the same draft; conflicting or reused bank, line or voucher references and unbalanced evidence stop for reconciliation. No automatic submission or live merchant acceptance is implied.
+
+Implementation: `erpnext/apps/rootedops_commerce/rootedops_commerce/clover_settlement.py`, `settlement_contract.py` and `integrations/commerce/import_clover_funding.py`. See the [operating procedure](../../operations/commerce.md#clover-settlement-staging).
+
+Provider references: [charge API](https://docs.clover.com/dev/reference/getchargescharge), [charge example](https://docs.clover.com/dev/docs/get-a-charge), [Finances and deposits](https://docs.clover.com/dev/docs/test-merchants-get-the-new-clover-dashboard), [monthly statements](https://clover.streamlinepayments.com/hc/en-us/articles/4493016775188-How-can-a-merchant-access-their-monthly-statement). Merchant-specific funding API and export layout remain unverified.
