@@ -18,15 +18,15 @@ All checks ran in isolated disposable/rolled-back test environments with zero pr
 | Native Appsmith CE `v2.4.2` | Disposable Appsmith CE + PG16 + Playwright Chromium (`1440x960`) | Native 20-page import, `mushroomprocess-catalog` datasource test/save (`mp_catalog_operator`), publish, `Inventory Mappings`, `Unmapped Inventory` (+ zero-stock toggle), `Synchronization & Activity` (+ durable requests), physical unit drill-down (eligible & excluded), 5 trusted ERP/Woo admin links, `Mapping Editor` preview | **PASS (0 console/page errors)** |
 | Automated CI | GitHub Actions | MushroomProcess PR #146 (**15/15**), RootedOps PR #227 (**11/11**), 316/316 RootedOps commerce Python tests, 6/6 PHP checks | **PASS** |
 
-## Deployment & Safe Rollback Summary
+## Coordinated promotion
 
-1. Inspect live Linode runtime (`~/commerce-migration/woo-public-opening-code`, `commerce-stock-publish.timer`, `public.ecommerce` IDs `62`–`85`) read-only.
-2. Capture `pg_dump -Fc` backup of `mushroomprocess_bridge` before applying migration `074`.
-3. Apply `074_inventory_commerce_mapping.sql` and `074_catalog_provision.sql`, configure distinct interactive passwords for `mp_catalog_operator` and `mp_catalog_worker`, and run both `066_shipping_verify_roles.sql` and `074_catalog_verify_roles.sql`.
-4. Deploy ERPNext `rootedops_commerce` (`0.3.11+`), update `~/commerce-migration/woo-public-opening-code`, and run idempotent `bootstrap_existing_cohort` (`catalog_mode: "legacy_24"`, zero Woo writes).
-5. Verify `commerce_stock_publish_local.py --dry-run` with `catalog_mode: "dynamic_reviewed"` produces zero unexpected quantity changes, switch private config to `dynamic_reviewed`, import canonical `appsmith/MushroomProcess.json`, and bind `mushroomprocess-catalog`.
-6. **Rollback:** Switch private config back to `catalog_mode: "legacy_24"` and restart the stock timer. Never restore an old PostgreSQL dump over active commerce/shipping data; additive `mp_catalog_*` tables remain safely ignored in `legacy_24`.
+The preceding results describe earlier candidate revisions. Use the
+[release rehearsal](commerce-release.md) for current sequencing, migration
+075 and rollback gates. The installed stock publisher writes to WooCommerce.
+Do not invoke it as a preview. Compare protected snapshots offline first.
+Do not revert to static mappings while any original identity differs or
+an outstanding commitment or unverified listing remains.
 
 ## Remaining Environment Boundaries
-- Direct SSH to the production Linode host was unavailable from the isolated execution environment; Step 1 pre-flight inspection must be executed by the operator on Linode.
+- Direct SSH to the production Linode host was unavailable from the isolated execution environment; pre-flight inspection must be executed by the operator on Linode.
 - Production editorial projection (`ERPNext -> live WooCommerce`) is delivered separately in Work Package B (`MushroomProcess#86`).

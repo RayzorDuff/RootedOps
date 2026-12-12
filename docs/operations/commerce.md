@@ -294,21 +294,21 @@ explicitly reviewed mapping lifecycle shared consistently by stock publication
   lifecycle state (`074_inventory_commerce_mapping.sql`), reservations, and fulfillment.
 - **ERPNext** (`rootedops_commerce` `0.3.11`) owns `Item`, `Item Price`,
   `Commercial Product Content` (canonical public title, short/full description,
-  SEO title/description, canonical gallery/alt text, channel overrides),
+  SEO title/description, channel overrides),
   `Commerce Channel Mapping`, and tax classification.
 - **WordPress/WooCommerce** (`https://dankmushrooms.net`, ledger site key
   `danks.store`) projects ERPNext content and MushroomProcess stock and retains
-  storefront layout and media library presentation. Editorial projection remains
+  primary public media, storefront layout and media library presentation. Editorial projection remains
   staging draft-only (`editorial_projection.py`); mapping activation never writes
   live WooCommerce descriptions or images and never reverse-syncs WooCommerce
   into ERPNext.
 
 ### Cohort bootstrap, dynamic publication, and rollback
 
-1. Apply MushroomProcess migration `074_inventory_commerce_mapping.sql` and
-   provision `mp_catalog_operator` and `mp_catalog_worker` with
+1. Apply MushroomProcess migration `074_inventory_commerce_mapping.sql` then
+   `075_preserve_disabled_order_holds.sql`. Provision `mp_catalog_operator` and `mp_catalog_worker` with
    `074_catalog_provision.sql` / `074_catalog_verify_roles.sql`.
-2. Deploy `rootedops_commerce` `0.3.11` and update the stock publisher checkout
+2. Deploy `rootedops_commerce` `0.3.12` and update the stock publisher checkout
    (`~/commerce-migration/woo-public-opening-code` on the Linode host).
 3. Run `bootstrap_existing_cohort` against the exact existing 24-product
    `orders.json` cohort (`ecommerce_id` 62–85) without altering published stock

@@ -321,7 +321,10 @@ class PostgresInventory:
                         self.verify_admission(db, event)
                     elif event['status'] != 'cancelled':
                         self.verify_pilot_mappings(db, event)
-                status=db.execute('SELECT public.mp_commerce_ingest(%s::jsonb)',(json.dumps(event),)).fetchone()[0]
+                # Keep review evidence in the inbox. MP compares the complete
+                # business payload on retries and on equal Woo revisions.
+                payload = {k: v for k, v in event.items() if k != 'catalog_revision'}
+                status=db.execute('SELECT public.mp_commerce_ingest(%s::jsonb)',(json.dumps(payload),)).fetchone()[0]
         except Exception as exc:
             reason = getattr(getattr(exc, 'diag', None), 'message_primary', None)
             review_codes = {

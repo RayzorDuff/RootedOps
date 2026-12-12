@@ -43,3 +43,18 @@ class MappingFences(unittest.TestCase):
         result = load_reviewed_cohort(mp, dict(catalog_mode='dynamic_reviewed', min_active_mappings=24))
         self.assertEqual(result['disable_pending_mappings'], [row])
         self.assertEqual(result['order_mappings'], [])
+
+    def test_cohort_evidence_does_not_change_mp_retry_identity(self):
+        import json
+        connect = MagicMock()
+        db = connect.return_value.__enter__.return_value
+        db.execute.return_value.fetchone.return_value = ('duplicate',)
+        mp = PostgresInventory(connect, production=True)
+        mp.verify_admission = MagicMock()
+        original = dict(provider='woocommerce', site_key='danks.store', external_order_id='12',
+                        order_intake_mode='reviewed_mapping', status='processing')
+        for rev in ('before', 'after'):
+            event = dict(original, catalog_revision=rev)
+            mp(event)
+            self.assertEqual(json.loads(db.execute.call_args.args[1][0]), original)
+            self.assertEqual(event['catalog_revision'], rev)

@@ -210,6 +210,8 @@ def main():
     if os.environ.get('COMMERCE_PRODUCTION_ORDER_PILOT') != '1' or args.config.stat().st_mode & 0o077:
         parser.error('Explicit production opt-in and private config required')
     config = json.loads(args.config.read_text())
+    if config.get('catalog_mode', 'legacy_24') not in SUPPORTED_CATALOG_MODES:
+        parser.error('Unsupported catalog_mode')
     order_id, cutoff = order_scope(config, args.command, args.order_id)
     key = ('woocommerce', SITE, order_id)
     if config['inbox_database'] == config['mp_database']:
