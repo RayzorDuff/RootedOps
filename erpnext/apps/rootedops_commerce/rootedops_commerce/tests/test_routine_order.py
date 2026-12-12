@@ -34,6 +34,10 @@ class TestRoutineOrder(IntegrationTestCase):
             make('Warehouse Type', **fields)
         if not frappe.db.exists('Party Type', 'Customer'):
             make('Party Type', party_type='Customer', account_type='Receivable')
+        if not frappe.db.exists('Item Group', 'All Item Groups'):
+            make('Item Group', item_group_name='All Item Groups', is_group=1)
+        if not frappe.db.exists('UOM', 'Nos'):
+            make('UOM', uom_name='Nos', must_be_whole_number=1)
         run_id = frappe.generate_hash(length=5)
         company = make('Company', company_name='Synthetic Routine Company ' + run_id, abbr=run_id.upper(),
                        default_currency='USD', country='United States', chart_of_accounts='Standard')
