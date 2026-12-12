@@ -55,3 +55,21 @@ class AdmissionStatusTests(TestCase):
         self.assertEqual(status, '200 OK')
         self.assertTrue(body['erp_links']['sales_order'])
         self.assertNotIn('private-name', json.dumps(body))
+
+    def test_zero_balance_approval_reuses_evidence_and_rejects_drift(self):
+        import importlib.util
+        root = Path(__file__).resolve().parents[1]
+        spec = importlib.util.spec_from_file_location('approve', root / 'scripts/commerce_live_approve.py')
+        approve = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(approve)
+        scope = dict(enabled=True, not_before_gmt='reviewed', mode='review',
+                     approved_orders={'13': dict(enabled=True)})
+        proof = dict(commercial_sha256='a' * 64, treatment='promotional_expense',
+                     review_reference='REVIEW-13', actor='test')
+        reviewed = approve.apply(scope, 'zero-review', '13', **proof)
+        self.assertEqual(approve.apply(reviewed, 'zero-review', '13', **proof), reviewed)
+        with self.assertRaisesRegex(ValueError, 'differs'):
+            approve.apply(reviewed, 'zero-review', '13', **dict(proof, commercial_sha256='b' * 64))
+        linked = approve.apply(reviewed, 'zero-invoice', '13', sales_invoice='SI-1', **proof)
+        with self.assertRaisesRegex(ValueError, 'one invoice'):
+            approve.apply(linked, 'zero-invoice', '13', sales_invoice='SI-2', **proof)
