@@ -1,6 +1,7 @@
 """Offline anti-join of original private cutover receipts. Never infer live state."""
 import argparse
 from collections import Counter
+from datetime import datetime, timedelta
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -47,20 +48,29 @@ def reconcile(source, review, woo, erp):
 
 ARCHIVE_DATASETS = frozenset({
     'orders', 'order_lines', 'customers', 'products', 'variations',
-    'media', 'payment_evidence', 'refund_evidence',
+    'media', 'payment_evidence', 'refund_evidence', 'discounts', 'taxes',
+    'shipping', 'fulfillment', 'integration_configuration',
 })
 
 
 def verify_archive(root, manifest):
     """Verify preserved files and normalized counts against separately reported totals."""
-    if not manifest.get('store_id') or not manifest.get('cutoff_utc'):
-        raise ValueError('Manifest requires store and export cutoff')
+    if not str(manifest.get('store_id') or '').strip():
+        raise ValueError('Manifest requires a store identity')
+    try:
+        captured = datetime.fromisoformat(manifest.get('exported_at_utc') or '')
+        cutoff = datetime.fromisoformat(manifest.get('cutoff_utc') or '')
+    except (TypeError, ValueError) as error:
+        raise ValueError('Manifest requires an export timestamp and cutoff in UTC') from error
+    if captured.utcoffset() != timedelta(0) or cutoff.utcoffset() != timedelta(0) or cutoff > captured:
+        raise ValueError('Archive cutoff must be in UTC and at or before the export timestamp')
     datasets = manifest['datasets']
     if set(datasets) != ARCHIVE_DATASETS:
         raise ValueError('Manifest dataset coverage differs from the retirement contract')
     root = root.resolve()
     verified = {}
     normalized_paths = set()
+    original_paths = set()
 
     def verify_file(entry):
         path = (root / entry['path']).resolve()
@@ -83,16 +93,20 @@ def verify_archive(root, manifest):
         if not entry.get('count_evidence') or not entry.get('raw'):
             raise ValueError(f'Raw export and independent count reference required for {name}')
         originals = {verify_file(raw) for raw in entry['raw']}
+        originals.add(verify_file(entry['count_evidence']))
         normalized = verify_file(entry['normalized'])
-        if normalized in normalized_paths or normalized in originals:
+        if normalized in normalized_paths:
             raise ValueError('Each dataset needs its own normalized file')
         normalized_paths.add(normalized)
+        original_paths.update(originals)
         records = json.loads(normalized.read_bytes())
         if not isinstance(records, list):
             raise ValueError(f'Expected a normalized array for {name}')
         counts[name] = len(index(records, 'id'))
         if counts[name] != entry['expected_count']:
             raise ValueError(f'Archive count mismatch for {name}')
+    if normalized_paths & original_paths:
+        raise ValueError('Normalized datasets must be separate from original exports and count evidence')
     return {'counts': counts, 'files_verified': len(verified),
             'requires_operator_review': ['source filters/pagination and count evidence',
                                          'financial and historical identity reconciliation',

@@ -15,6 +15,18 @@ class AdmissionStatusTests(TestCase):
         self.assertEqual(status['next_step'], 'erp_staging:native_pricing')
         self.assertFalse(status['fulfillment_prerequisites_verified'])
 
+    def test_safe_retry_only_identifies_latest_dead_erp_target_after_applied_inventory(self):
+        held = dict(revision=1, event_id='a', last_error='erp_staging:native_pricing',
+                    state='dead', mushroomprocess={'status': 'applied'}, erp=None)
+        status = admission_status([held], {})
+        self.assertEqual(status['admission_stage'], 'erp_order')
+        self.assertEqual(status['failed_target'], 'erp')
+        self.assertEqual(status['safe_retry_event_id'], 'a')
+        newer = dict(held, revision=2, event_id='b', state='pending')
+        self.assertIsNone(admission_status([held, newer], {})['safe_retry_event_id'])
+        ignored = dict(held, mushroomprocess={'status': 'ignored'})
+        self.assertIsNone(admission_status([ignored], {})['safe_retry_event_id'])
+
     def test_coverage_blocks_drift_and_supports_reviewed_new_items(self):
         policy = dict(approved={'old': 'grocery_food'}, blocked={'POS'})
         extensions = dict(new=dict(tax_class='other_reviewed', reviewed_by='reviewer',

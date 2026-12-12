@@ -77,6 +77,19 @@ On the host, privately inventory timers and their services, cron, Compose schedu
 
 The operator reports Clover currently works. Ecwid documents an ordinary billing cancellation that immediately restricts store/admin access and a separate Sell Online connection through Clover. Public help does not identify the Dank Mushrooms billing arrangement. Before a subscription change, obtain merchant-specific evidence and capture any access-dependent records. New Clover developer approval, Moov, Goodie Bag and unrelated shipping features do not gate retirement absent a demonstrated dependency. Keep the January 4 Clover development follow-up separate.
 
+## Final protected archive review
+
+1. Verify the store identity against the active storefront and record the export timestamp and approved UTC cutoff. Capture every page of orders across all statuses, customers, products, variations, SKUs, GTINs and content. Capture linked media bytes, not only URLs. Preserve the original files with their source filters, page boundaries, count reports and retrieval timestamps.
+2. Capture order lines, discounts, taxes, shipping amounts and fulfillment evidence. Capture tender references, verified payment and refund evidence, and the separate merchant settlement records where relevant. Export a protected integration inventory with webhook and feed identifiers, account/asset ownership, activation status and configuration references. Keep secrets outside the archive manifest and source repository.
+3. Normalize each dataset offline with stable source IDs. Independently reconcile the populations with source counts by status and entity type, variations with their parent product, and recorded order lines, tenders and refunds with the order identities. Investigate missing, repeated, truncated and excluded populations. Preserve the original exports and count artifacts beside the normalized datasets.
+4. Run the [offline manifest verifier](commerce-runtime.md) against a restored copy. Inspect the archived media, historical commercial records and payment evidence while Ecwid connectivity is unavailable. Record the location, protection, restore time, recovery point and reviewer. Hold unresolved financial identities, currency and payment decisions for separate accounting approval.
+
+Approved historical review can continue from protected archives only after all identity, source-count, currency, tender, refund, recognition and bank evidence needed for that decision is readable without Ecwid. Keep any case that still requires a live source check open before cancellation. A change to the retirement gates requires a separate operator decision.
+
+## Clover continuity review
+
+Have the merchant administrator match the Ecwid line item and billing action to the actual agreement, merchant and gateway identities. Obtain written provider confirmation that the proposed change preserves WooCommerce payment processing, current API access, Clover Flex/POS and merchant entitlements, earlier transaction lookup, refunds, funding, settlements and reporting. Record the account owner, support case and exact Ecwid-only action in protected evidence. Review the active payment and POS readbacks immediately before and after any separately approved subscription change.
+
 ## Deployment, rollback and shutdown
 
 1. Review and merge the audit candidate under the normal Git process. Run the offline comparison against protected snapshots. No service installation, migration or production configuration change is required for the comparison. To revert it, revert the PR and retain the captured inputs and private evidence.

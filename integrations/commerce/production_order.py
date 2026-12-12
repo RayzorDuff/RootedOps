@@ -126,31 +126,49 @@ def order_ledger(mp, key):
 def admission_status(receipts, ledger):
     """Surface the earliest unresolved target using only durable, scoped evidence."""
     if not receipts:
-        return {'next_step': 'await_authenticated_receipt', 'fulfillment_prerequisites_verified': False}
+        return {'next_step': 'await_authenticated_receipt', 'admission_stage': 'receipt',
+                'safe_retry_event_id': None, 'fulfillment_prerequisites_verified': False}
     latest = max(enumerate(receipts), key=lambda pair: (pair[1]['revision'], pair[0]))[1]
     pending = next((r for r in receipts if r['state'] in ('pending', 'leased', 'dead')), None)
     current = pending or latest
     error = current['last_error']
+    mp_receipt = current['mushroomprocess'] or {}
+    retry = (current is latest and current['state'] == 'dead' and current['erp'] is None
+             and mp_receipt.get('status') in ('applied', 'duplicate'))
+    stage = 'fulfillment'
+    failed_target = None
     if current['state'] == 'leased':
         step = 'worker_processing'
+        stage = 'delivery'
     elif error and (error.startswith('erp_preflight:') or error.endswith(':tax_class')):
         step = error
+        stage, failed_target = 'erp_preflight', 'erp'
     elif not current['mushroomprocess']:
         step = error or 'review_and_admit'
+        stage = 'inventory_admission'
+        failed_target = 'mushroomprocess' if error else None
     elif not current['erp'] or not ledger.get('sales_order'):
         step = error or 'finish_erp_target'
+        stage = 'erp_order'
+        failed_target = 'erp' if error else None
     elif ledger.get('mp_status') not in ('processing', 'completed'):
         step = 'review_order_status'
+        stage = 'order_status'
     elif current['state'] != 'done' or ledger.get('revision') != latest['revision']:
         step = 'reconcile_delivery_revision'
+        stage = 'delivery'
     elif not ledger.get('reservation_confirmed'):
         step = 'verify_financial_evidence_and_reservation'
+        stage = 'financial_review'
     elif not ledger.get('sales_invoice'):
         step = 'verify_invoice_link'
+        stage = 'financial_review'
     else:
         step = 'review_fulfillment_workspace'
     return {'event_id': current['event_id'], 'revision': current['revision'], 'delivery': current['state'],
-            'next_step': step, 'fulfillment_prerequisites_verified': step == 'review_fulfillment_workspace',
+            'next_step': step, 'admission_stage': stage, 'failed_target': failed_target,
+            'safe_retry_event_id': current['event_id'] if retry else None,
+            'fulfillment_prerequisites_verified': step == 'review_fulfillment_workspace',
             'ledger': ledger}
 
 

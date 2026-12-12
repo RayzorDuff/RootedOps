@@ -35,14 +35,23 @@ jobs:
       PGPASSWORD: synthetic-only
       PGDATABASE: commerce_test
       COMMERCE_STAGING_ONLY: '1'
+      MUSHROOMPROCESS_REVISION: ac1e49a9528ac04a71555b2b83e4da18915c5339
       COMMERCE_INBOX_DSN: postgresql://commerce_test:synthetic-only@localhost:5432/commerce_test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
           repository: RayzorDuff/MushroomProcess
-          ref: c0e256136ece990a2abdaadb84b5f0e36b6b2d7e
+          ref: ${{ env.MUSHROOMPROCESS_REVISION }}
           path: .ci/mushroomprocess
+      - name: Verify the MushroomProcess dependency checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual_revision=$(git -C .ci/mushroomprocess rev-parse HEAD)
+          printf 'MushroomProcess revision %s\n' "$actual_revision"
+          [[ "$MUSHROOMPROCESS_REVISION" =~ ^[0-9a-f]{40}$ ]]
+          test "$actual_revision" = "$MUSHROOMPROCESS_REVISION"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'

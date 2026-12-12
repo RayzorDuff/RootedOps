@@ -40,7 +40,7 @@ def reconcile_postage(mp, erp, reference, secret, *, production=False):
                              {'payload': json.dumps(data), 'signature': signature})['message']
         if (result.get('reference') != reference or result.get('amount') != data['amount']
                 or result.get('docstatus') != 0
-                or result.get('carrier_environment') not in (None, cost_env)
+                or result.get('carrier_environment') != cost_env
                 or (result.get('status') != 'draft_for_review' or not result.get('journal_entry'))
                 and not (result.get('status') == 'no_cost' and data['amount'] == '0.00' and not result.get('journal_entry'))):
             raise ValueError('ERP draft accounting receipt mismatch')

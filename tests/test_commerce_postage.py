@@ -101,6 +101,26 @@ class Postage(unittest.TestCase):
         self.assertEqual(result['carrier_environment'],'production')
         self.assertTrue(any('acknowledged_at=now()' in x.args[0] for x in db.execute.call_args_list))
 
+    def test_draft_receipt_requires_exact_carrier_provenance_before_acknowledgment(self):
+        db = MagicMock()
+        mp = SimpleNamespace(connect=MagicMock())
+        mp.connect.return_value.__enter__.return_value = db
+        db.execute.return_value.fetchone.return_value = (
+            'woocommerce', 'danks.store', '660', 'prod-postage', 'postage',
+            Decimal('7.50'), 'USD', 'synthetic-receipt', 'box', 'production', 'production',
+        )
+        for provenance in ({}, {'carrier_environment': 'manual_actual'}):
+            with self.subTest(provenance=provenance):
+                db.reset_mock()
+                message = dict(reference='prod-postage', journal_entry='JE-DRAFT', docstatus=0,
+                               amount='7.50', status='draft_for_review', **provenance)
+                erp = SimpleNamespace(base='https://erp.danks.store', authorization='synthetic',
+                                      request=Mock(return_value={'message': message}))
+                with self.assertRaisesRegex(ValueError, 'receipt mismatch'):
+                    reconcile_postage(mp, erp, 'prod-postage', 'x' * 32, production=True)
+                self.assertFalse(any('acknowledged_at=now()' in call.args[0]
+                                     for call in db.execute.call_args_list))
+
     def test_wrong_amount_not_acknowledged(self):
         db=MagicMock();mp=SimpleNamespace(connect=MagicMock())
         mp.connect.return_value.__enter__.return_value=db

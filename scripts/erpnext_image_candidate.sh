@@ -18,8 +18,8 @@ done
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 [[ -f .env && -f docker/docker-compose.yml ]] || { echo "Missing deployment configuration" >&2; exit 1; }
-commit="$(git rev-parse --short=12 HEAD)"
-tag="${tag:-rootedops-erpnext:review-$commit}"
+revision="$(git rev-parse HEAD)"
+tag="${tag:-rootedops-erpnext:review-${revision:0:12}}"
 [[ "$tag" =~ ^rootedops-erpnext:review-[a-zA-Z0-9_.-]+$ ]] ||
   { echo "Refusing non-candidate image tag: $tag" >&2; exit 2; }
 compose=(sudo docker compose --env-file ./.env -f docker/docker-compose.yml)
@@ -36,19 +36,25 @@ for key in ("ERPNEXT_IMAGE_TAG","ERPNEXT_HRMS_BRANCH","ERPNEXT_ESS_BRANCH"):
     print(val)
 ')
   (("${#args[@]}" == 3)) || { echo "Cannot resolve image build arguments" >&2; exit 1; }
-  echo "Building candidate $tag from $commit; live Compose tag remains untouched."
-  sudo docker build --pull=false \
+  echo "Building candidate $tag from $revision; live Compose tag remains untouched."
+  git archive "$revision" docker/erpnext-custom.Dockerfile docker/fetch-frappe-app.sh \
+    erpnext/apps/rootedops_commerce erpnext/apps/rootedops_payroll | \
+    sudo docker build --pull=false \
     -f docker/erpnext-custom.Dockerfile \
     --build-arg "ERPNEXT_IMAGE_TAG=${args[0]}" \
     --build-arg "ERPNEXT_HRMS_BRANCH=${args[1]}" \
     --build-arg "ERPNEXT_ESS_BRANCH=${args[2]}" \
-    --tag "$tag" .
+    --label "org.opencontainers.image.revision=$revision" \
+    --tag "$tag" -
 fi
-sudo docker image inspect "$tag" >/dev/null ||
+image_id=$(sudo docker image inspect "$tag" --format '{{.Id}}') ||
   { echo "Candidate image missing; rerun with --build" >&2; exit 1; }
+image_revision=$(sudo docker image inspect "$image_id" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')
+[[ "$image_revision" == "$revision" ]] ||
+  { echo "Candidate image source revision differs from HEAD; rebuild the candidate" >&2; exit 1; }
 echo "Verifying $tag with no mounted volumes and no network"
 sudo docker run --rm --network none \
-  --entrypoint /home/frappe/frappe-bench/env/bin/python "$tag" -c '
+  --entrypoint /home/frappe/frappe-bench/env/bin/python "$image_id" -c '
 from pathlib import Path
 import importlib
 from importlib.metadata import version
@@ -66,4 +72,5 @@ importlib.import_module("rootedops_commerce.live_order")
 importlib.import_module("rootedops_payroll.hooks")
 '
 echo "Candidate imports passed; no production container or volume changes."
-sudo docker image inspect "$tag" --format 'Image ID: {{.Id}}'
+printf 'Source revision: %s\nImage ID: %s\n' "$revision" "$image_id"
+sudo docker image inspect "$image_id" --format 'Registry digests: {{json .RepoDigests}}'
