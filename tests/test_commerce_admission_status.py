@@ -1,0 +1,75 @@
+import sys
+from pathlib import Path
+from unittest import TestCase
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'integrations/commerce'))
+from production_order import admission_status
+from tax_coverage import plan_coverage, reconcile_coverage
+
+
+class AdmissionStatusTests(TestCase):
+    def test_held_units_await_erp_and_cannot_be_assigned(self):
+        receipt = dict(revision=1, event_id='a', last_error='erp_staging:native_pricing',
+                       state='dead', mushroomprocess={'status': 'applied'}, erp=None)
+        status = admission_status([receipt], dict(mp_status='processing', held_units=3))
+        self.assertEqual(status['next_step'], 'erp_staging:native_pricing')
+        self.assertFalse(status['fulfillment_prerequisites_verified'])
+
+    def test_coverage_blocks_drift_and_supports_reviewed_new_items(self):
+        policy = dict(approved={'old': 'grocery_food'}, blocked={'POS'})
+        extensions = dict(new=dict(tax_class='other_reviewed', reviewed_by='reviewer',
+                                   review_reference='review-1'))
+        plan = plan_coverage(policy, {}, required=['new'], extensions=extensions)
+        self.assertEqual(reconcile_coverage(policy, {}, expected_digest=plan['review_sha256'],
+                                           required=['new'], extensions=extensions),
+                         {'old': 'grocery_food', 'new': 'other_reviewed'})
+        with self.assertRaisesRegex(ValueError, 'changed'):
+            reconcile_coverage(policy, {'old': 'cultivation_supply'}, expected_digest=plan['review_sha256'],
+                               required=['new'], extensions=extensions)
+
+    def test_operator_actions_are_scoped_authenticated_and_redacted(self):
+        import json
+        from unittest.mock import Mock
+        from operator_admission import mount_operator_admission
+
+        inbox = Mock()
+        inbox.requeue_held_order.return_value = True
+        token = 'synthetic_' + 'A' * 43
+        app = mount_operator_admission(Mock(), inbox, Mock(), 'site', token,
+                                       lambda *_: dict(ledger={'sales_order': 'private-name'}),
+                                       lambda *_: {})
+
+        def request(method, path, authorization):
+            response = []
+            body, = app(dict(REQUEST_METHOD=method, PATH_INFO=path, HTTP_AUTHORIZATION=authorization),
+                        lambda status, headers: response.append(status))
+            return response[0], json.loads(body)
+
+        event = 'a' * 64
+        path = '/operator/admission/51'
+        self.assertEqual(request('POST', f'{path}/retry/{event}', 'wrong')[0], '404 Not Found')
+        inbox.requeue_held_order.assert_not_called()
+        self.assertEqual(request('POST', f'{path}/retry/{event}', 'Bearer ' + token)[0], '202 Accepted')
+        inbox.requeue_held_order.assert_called_once_with(('woocommerce', 'site', '51'), event)
+        status, body = request('GET', path, 'Bearer ' + token)
+        self.assertEqual(status, '200 OK')
+        self.assertTrue(body['erp_links']['sales_order'])
+        self.assertNotIn('private-name', json.dumps(body))
+
+    def test_zero_balance_approval_reuses_evidence_and_rejects_drift(self):
+        import importlib.util
+        root = Path(__file__).resolve().parents[1]
+        spec = importlib.util.spec_from_file_location('approve', root / 'scripts/commerce_live_approve.py')
+        approve = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(approve)
+        scope = dict(enabled=True, not_before_gmt='reviewed', mode='review',
+                     approved_orders={'13': dict(enabled=True)})
+        proof = dict(commercial_sha256='a' * 64, treatment='promotional_expense',
+                     review_reference='REVIEW-13', actor='test')
+        reviewed = approve.apply(scope, 'zero-review', '13', **proof)
+        self.assertEqual(approve.apply(reviewed, 'zero-review', '13', **proof), reviewed)
+        with self.assertRaisesRegex(ValueError, 'differs'):
+            approve.apply(reviewed, 'zero-review', '13', **dict(proof, commercial_sha256='b' * 64))
+        linked = approve.apply(reviewed, 'zero-invoice', '13', sales_invoice='SI-1', **proof)
+        with self.assertRaisesRegex(ValueError, 'one invoice'):
+            approve.apply(linked, 'zero-invoice', '13', sales_invoice='SI-2', **proof)

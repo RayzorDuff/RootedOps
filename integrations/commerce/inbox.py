@@ -144,6 +144,28 @@ class Inbox:
                 WHERE provider=%s AND site_key=%s AND event_id=%s AND state='dead' RETURNING event_id''',key).fetchone()
             if not row:raise ValueError('Only a dead letter can be replayed')
 
+    def requeue_held_order(self, key, event_id):
+        """Requeue only the latest dead ERP target with an applied MP receipt.
+
+        The normal worker still validates authorization and current evidence.
+        No target work occurs inside this operation.
+        """
+        with self.connect() as db:
+            row = db.execute("""UPDATE commerce_delivery d
+                SET state='pending',attempts=0,next_attempt_at=now(),last_error=NULL
+                FROM commerce_inbox i
+                WHERE (d.provider,d.site_key,d.event_id)=(i.provider,i.site_key,i.event_id)
+                  AND (i.provider,i.site_key,i.external_order_id,i.event_id)=(%s,%s,%s,%s)
+                  AND d.state='dead' AND d.erp_receipt IS NULL
+                  AND d.mp_receipt->>'status' IN ('applied','duplicate')
+                  AND NOT EXISTS (
+                      SELECT 1 FROM commerce_inbox n
+                      WHERE (n.provider,n.site_key,n.external_order_id)=
+                            (i.provider,i.site_key,i.external_order_id)
+                        AND (n.revision,n.received_at,n.event_id)>(i.revision,i.received_at,i.event_id))
+                RETURNING d.event_id""", (*key, event_id)).fetchone()
+        return bool(row)
+
     def status(self):
         with self.connect() as db:
             return db.execute('''SELECT state,last_error,count(*) FROM commerce_delivery
