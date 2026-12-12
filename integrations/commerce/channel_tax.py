@@ -66,16 +66,19 @@ def _woo_evidence(order, event, policy):
         method = f"{method}:{shipping[0].get('instance_id', '')}"
     if method not in rule['shipping_methods']:
         raise OrderReview('tax_sourcing_method_review')
+    rounding = rule.get('rounding')
     if policy['version'] == 2:
         fee = rule.get('retail_delivery_fee', {})
         if fee.get('disposition') != 'not_due' or not fee.get('review_reference'):
             raise OrderReview('tax_delivery_fee_review')
-        if not isinstance(rule.get('source_references'), list) or not rule['source_references']:
+        if (rounding not in ('line', 'subtotal')
+                or not isinstance(rule.get('source_references'), list) or not rule['source_references']):
             raise OrderReview('channel_tax_configuration_review')
     if event['refunds']:
         raise ValueError('Refund requires review')
     mapped = {row['line_id']: row for row in event['lines']}
     totals = {'merchandise': defaultdict(Decimal), 'shipping': defaultdict(Decimal)}
+    calculated = {'merchandise': defaultdict(Decimal), 'shipping': defaultdict(Decimal)}
     lines = []
     rows = [('merchandise', row) for row in order['line_items']] + [('shipping', shipping[0])]
     for kind, row in rows:
@@ -107,9 +110,11 @@ def _woo_evidence(order, event, policy):
                 percent = Decimal(str(mapping.get('rate_percent', 'NaN')))
                 if not percent.is_finite() or not 0 <= percent <= 100:
                     raise OrderReview('tax_rate_review')
-                if amount.quantize(Decimal('.01'), rounding=ROUND_HALF_UP) != (
-                        net * percent / 100).quantize(Decimal('.01'), rounding=ROUND_HALF_UP):
+                expected = net * percent / 100
+                rounded = expected.quantize(Decimal('.01'), rounding=ROUND_HALF_UP)
+                if amount.quantize(Decimal('.01'), rounding=ROUND_HALF_UP) != rounded:
                     raise OrderReview('tax_checkout_mismatch_review')
+                calculated[kind][rate] += rounded if rounding == 'line' else expected
             allocations[rate] = str(amount)
             totals[kind][rate] += amount
         if sum(map(Decimal, allocations.values()), Decimal(0)).quantize(Decimal('.01'), rounding=ROUND_HALF_UP) != cents(row['total_tax']):
@@ -142,6 +147,10 @@ def _woo_evidence(order, event, policy):
         merchandise, freight = cents(row['tax_total']), cents(row['shipping_tax_total'])
         if (merchandise != totals['merchandise'][rate].quantize(Decimal('.01'), rounding=ROUND_HALF_UP)
                 or freight != totals['shipping'][rate].quantize(Decimal('.01'), rounding=ROUND_HALF_UP)):
+            raise OrderReview('tax_checkout_mismatch_review')
+        if policy['version'] == 2 and any(
+                observed != calculated[kind][rate].quantize(Decimal('.01'), rounding=ROUND_HALF_UP)
+                for kind, observed in (('merchandise', merchandise), ('shipping', freight))):
             raise OrderReview('tax_checkout_mismatch_review')
         components.append(dict(rate_id=rate, level=mapping['level'], authority=mapping['authority'],
                                jurisdiction_id=mapping['jurisdiction_id'], account_head=mapping['account_head'],

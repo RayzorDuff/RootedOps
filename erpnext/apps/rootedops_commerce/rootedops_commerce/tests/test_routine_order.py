@@ -65,7 +65,7 @@ class TestRoutineOrder(IntegrationTestCase):
                                           items=[item.name], coupon_codes=['approved-free'], max_discount='10.00'))
         tax = dict(**dates, enabled=True, version=2, policy_id='tax-fixture-v1', shipping_item=freight.name,
                    destinations={'synthetic-address': dict(**dates, evidence_id='synthetic-jurisdiction',
-                       rates={}, shipping_methods=['flat_rate:17'], source_references=['synthetic-source'],
+                       rates={}, rounding='line', shipping_methods=['flat_rate:17'], source_references=['synthetic-source'],
                        freight_review_reference='synthetic-freight-review',
                        retail_delivery_fee=dict(disposition='not_due', review_reference='synthetic-fee-review'),
                        classes={key: dict(rate_ids=[], zero_reason='synthetic-review')
@@ -174,7 +174,13 @@ class TestRoutineOrder(IntegrationTestCase):
                     first = reconcile_capture(json.dumps(proof), sign(proof))
                     self.assertEqual(first, reconcile_capture(json.dumps(proof), sign(proof)))
                     self.assertEqual(first, read_routine_capture(json.dumps(proof), sign(proof)))
+                    invoice = frappe.get_doc('Sales Invoice', first['sales_invoice'])
+                    self.assertEqual(float(invoice.grand_total), float(total))
                     if taxed or freight_taxed:
-                        invoice = frappe.get_doc('Sales Invoice', first['sales_invoice'])
                         self.assertEqual([(row.account_head, float(row.tax_amount)) for row in invoice.taxes],
                                          [(tax_account.name, float(tax_amount))])
+                        entries = frappe.get_all('GL Entry', filters=dict(
+                            voucher_type='Sales Invoice', voucher_no=invoice.name, account=tax_account.name,
+                            is_cancelled=0), fields=['debit', 'credit'])
+                        self.assertEqual(sum(float(row.credit) - float(row.debit) for row in entries),
+                                         float(tax_amount))

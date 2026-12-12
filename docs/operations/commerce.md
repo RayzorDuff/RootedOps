@@ -439,7 +439,7 @@ and validity window, shipping methods, classifications with their expected Woo
 rate IDs, zero-tax reason where applicable, and the approved liability account,
 jurisdiction level and decimal-string `rate_percent` for each rate ID. Use
 `method_id:instance_id` for the exact Woo implementation, and record each rule's
-`source_references`, `freight_review_reference` and `retail_delivery_fee`
+`rounding` (`line` or `subtotal`) and `source_references`, `freight_review_reference` and `retail_delivery_fee`
 disposition and review reference. See the
 [versioned policy requirements](../engineering/specifications/commerce.md#checkout-tax-policy-v2)
 for approval scope. Use version 2 for new cohorts. The verifier retains version

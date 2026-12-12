@@ -213,14 +213,16 @@ def validate_channel_evidence(quote, event, values, policy, classes):
                 'remitter': 'merchant', 'settlement_recipient': 'merchant', 'tax_in_settlement': True,
             }):
         raise ValueError('Unapproved jurisdiction or tax responsibility')
+    rounding = rule.get('rounding')
     if policy['version'] == 2:
         fee = rule.get('retail_delivery_fee', {})
-        if (fee.get('disposition') != 'not_due' or not fee.get('review_reference')
+        if (rounding not in ('line', 'subtotal') or fee.get('disposition') != 'not_due' or not fee.get('review_reference')
                 or not isinstance(rule.get('source_references'), list) or not rule['source_references']
                 or not rule.get('freight_review_reference')
                 or quote.get('shipping_method') not in rule['shipping_methods']):
             raise ValueError('Missing approved tax, freight or retail delivery fee policy')
     totals = {'merchandise': defaultdict(Decimal), 'shipping': defaultdict(Decimal)}
+    calculated = {'merchandise': defaultdict(Decimal), 'shipping': defaultdict(Decimal)}
     expected_items = defaultdict(lambda: [Decimal(0), Decimal(0)])
     signed_lines = {line['line_id']: line for line in event['lines']}
     seen_lines = set()
@@ -259,9 +261,11 @@ def validate_channel_evidence(quote, event, values, policy, classes):
         for rate, amount in allocations.items():
             if policy['version'] == 2:
                 percent = _decimal(rule['rates'][rate].get('rate_percent'))
-                if percent > 100 or amount.quantize(CENT, rounding=ROUND_HALF_UP) != (
-                        net * percent / 100).quantize(CENT, rounding=ROUND_HALF_UP):
+                expected = net * percent / 100
+                rounded = expected.quantize(CENT, rounding=ROUND_HALF_UP)
+                if percent > 100 or amount.quantize(CENT, rounding=ROUND_HALF_UP) != rounded:
                     raise ValueError('Checkout allocation differs from approved percentage')
+                calculated[kind][rate] += rounded if rounding == 'line' else expected
             totals[kind][rate] += amount
         if net or kind == 'merchandise':
             expected_items[item][0] += qty
@@ -293,6 +297,10 @@ def validate_channel_evidence(quote, event, values, policy, classes):
                 or shipping != totals['shipping'][rate].quantize(CENT, rounding=ROUND_HALF_UP)
                 or merchandise + shipping != _money(component['tax_amount'])):
             raise ValueError('Channel tax components do not reconcile')
+        if policy['version'] == 2 and any(
+                observed != calculated[kind][rate].quantize(CENT, rounding=ROUND_HALF_UP)
+                for kind, observed in (('merchandise', merchandise), ('shipping', shipping))):
+            raise ValueError('Checkout rate total differs from approved rounding')
         accounts[component['account_head']] += merchandise + shipping
     net = sum(amount[1] for amount in actual_items.values())
     tax = sum(accounts.values())

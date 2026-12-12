@@ -128,8 +128,10 @@ for a different transaction date basis must be resolved before approval.
 Version 2 verifies signed, tax-exclusive USD shipments using a single reviewed
 Woo method instance. It verifies the approved rate percentage against each
 allocation using the net merchandise amount or the separately stated freight
-line amount with cent half-up comparison, then reconciles per-rate merchandise
-and freight totals and exact ERP liability rows. Use cohorts whose approved
+line amount with cent half-up comparison, then independently reconciles per-rate
+merchandise and freight totals and exact ERP liability rows. The approved
+rounding rule selects whether the component total sums rounded line amounts
+or rounds the subtotal of unrounded allocations. Use cohorts whose approved
 calculation fits that model. Mixed freight bases, alternative rounding, coupon
 reimbursement, jurisdictions with incompatible rules and fee posting require
 separate approved implementation or review. A freight class identifies the

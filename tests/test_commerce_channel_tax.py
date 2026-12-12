@@ -127,7 +127,7 @@ class ChannelTaxTests(unittest.TestCase):
 
     def version_two(self):
         self.policy['version'] = 2
-        self.rule.update(shipping_methods=['flat_rate:17'], source_references=['synthetic-source'],
+        self.rule.update(shipping_methods=['flat_rate:17'], rounding='line', source_references=['synthetic-source'],
                          freight_review_reference='synthetic-freight-review',
                          retail_delivery_fee=dict(disposition='not_due', review_reference='synthetic-fee-review'))
         self.rule['rates']['1']['rate_percent'] = '5'
@@ -179,6 +179,24 @@ class ChannelTaxTests(unittest.TestCase):
         # Build a fresh policy-bound quote so the ERP failure isolates coverage.
         with self.assertRaisesRegex(ValueError, 'Shipping evidence'):
             self.validate_draft(woo_evidence(self.order, self.event, self.policy))
+
+    def test_rate_totals_use_approved_rounding(self):
+        self.version_two()
+        self.rule['classes']['grocery_food']['zero_reason'] = 'synthetic-rounds-to-zero'
+        self.order['line_items'] = [
+            dict(id=line_id, subtotal='0.08', total='0.08', total_tax='0.00',
+                 taxes=[dict(id=1, total='0.004')]) for line_id in (1, 3)]
+        self.order.update(coupon_lines=[], discount_total='0.00', discount_tax='0.00',
+                          cart_tax='0.01', total_tax='0.11')
+        self.order['tax_lines'][0]['tax_total'] = '0.01'
+        self.event['lines'] = [dict(line_id=line_id, erp_item_code='FOOD', quantity=1)
+                               for line_id in ('1', '3')]
+        self.event['commercial'].update(line_totals={'1': '0.08', '3': '0.08'}, tax='0.11')
+        self.event['total'] = '2.27'
+        with self.assertRaisesRegex(OrderReview, 'tax_checkout_mismatch_review'):
+            woo_evidence(self.order, self.event, self.policy)
+        self.rule['rounding'] = 'subtotal'
+        self.assertEqual(self.validate_draft(woo_evidence(self.order, self.event, self.policy))[0]['tax_amount'], '0.11')
 
     def test_checkout_policy_review_actions(self):
         self.version_two()
