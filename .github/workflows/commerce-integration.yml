@@ -60,6 +60,8 @@ jobs:
           set -euo pipefail
           for file in .ci/mushroomprocess/schema/pgsql/0*.sql; do psql -v ON_ERROR_STOP=1 -f "$file"; done
           psql -X -v ON_ERROR_STOP=1 -c 'SELECT public.mp_commerce_prepare_cash_packing()'
+      - name: Verify dispatch acknowledgments against PostgreSQL
+        run: python -m unittest discover -s tests -p test_commerce_dispatch_postgres.py -v
       - name: Start native staging ERP for the Woo webhook test
         run: |
           set -euo pipefail
