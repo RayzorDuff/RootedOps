@@ -92,6 +92,7 @@ try {
                 $item->set_subtotal($line['gross']);
                 $item->set_total($line['net']);
                 $item->set_taxes(array('subtotal' => array(0 => $line['tax']), 'total' => array(0 => $line['tax'])));
+                if (isset($line['variation'])) $item->add_meta_data('_ecwid_variation', $line['variation'], true);
                 $item->add_meta_data('_ecwid_line_id', $line['id'], true);
                 $item->add_meta_data('_ecwid_sku', $line['sku'], true);
                 $item->add_meta_data('_ecwid_original_line_tax', $line['original_tax'], true);
@@ -125,6 +126,9 @@ try {
             $order->update_meta_data('_rootedops_ecwid_reported_refund', $plan['reported_refund']);
             $order->update_meta_data('_rootedops_ecwid_order_id', $plan['id']);
             $order->update_meta_data('_rootedops_ecwid_tax_allocation', 'Order tax preserved; line allocation derived, not recalculated');
+            foreach (array('number','payment_reference','refund_reference') as $field) {
+                if (isset($plan[$field])) $order->update_meta_data('_rootedops_ecwid_' . $field, $plan[$field]);
+            }
             $order->save();
             $order->get_data_store()->set_stock_reduced($order->get_id(), true);
             $saved = wc_get_order($order->get_id());
