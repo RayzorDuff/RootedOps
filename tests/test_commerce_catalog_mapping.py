@@ -201,11 +201,11 @@ class CatalogMappingUnitTests(unittest.TestCase):
 
     def test_dynamic_local_stock_publisher_handles_25_active_plus_disable_pending_readback(self):
         active_25 = [
-            {"ecommerce_id": 62 + i, "woo_id": 1000 + i, "sku": f"S-{i}", "source_key": f"src:{i}"}
+            {"revision": 1, "ecommerce_id": 62 + i, "woo_id": 1000 + i, "sku": f"S-{i}", "source_key": f"src:{i}"}
             for i in range(25)
         ]
         disable_1 = [
-            {"ecommerce_id": 99, "woo_id": 1999, "sku": "S-DIS", "source_key": "src:dis"}
+            {"revision": 1, "ecommerce_id": 99, "woo_id": 1999, "sku": "S-DIS", "source_key": "src:dis"}
         ]
         cohort = {
             "catalog_mode": "dynamic_reviewed",
@@ -494,13 +494,13 @@ class CatalogMappingUnitTests(unittest.TestCase):
         cohort = {
             "cohort_revision": "rev-pub-1",
             "active_mappings": [
-                {"ecommerce_id": 62, "woo_id": 1062, "sku": "SKU-62", "source_key": "src:62"},
+                {"revision": 1, "ecommerce_id": 62, "woo_id": 1062, "sku": "SKU-62", "source_key": "src:62"},
             ],
             "paused_mappings": [
-                {"ecommerce_id": 63, "woo_id": 1063, "sku": "SKU-63", "source_key": "src:63"},
+                {"revision": 1, "ecommerce_id": 63, "woo_id": 1063, "sku": "SKU-63", "source_key": "src:63"},
             ],
             "disable_pending_mappings": [
-                {"ecommerce_id": 64, "woo_id": 1064, "sku": "SKU-64", "source_key": "src:64"},
+                {"revision": 1, "ecommerce_id": 64, "woo_id": 1064, "sku": "SKU-64", "source_key": "src:64"},
             ],
             "order_mappings": [],
             "disabled_ecommerce_ids": [64],
@@ -514,8 +514,8 @@ class CatalogMappingUnitTests(unittest.TestCase):
             return {
                 "publication": {"status": "published", "count": 2, "revision": 77},
                 "products": [
-                    {"woo_id": 1062, "quantity": 5, "woo_status": "publish"},
-                    {"woo_id": 1064, "quantity": 0, "woo_status": "publish"},
+                    {"woo_id": 1062, "sku": "SKU-62", "quantity": 5, "woo_status": "publish"},
+                    {"woo_id": 1064, "sku": "SKU-64", "quantity": 0, "woo_status": "publish"},
                 ],
             }
 
@@ -549,7 +549,7 @@ class CatalogMappingUnitTests(unittest.TestCase):
 
         legacy_cfg = self._legacy_config(catalog_mode="legacy_24")
         all_24_active = [
-            {"ecommerce_id": n, "woo_id": 1000 + n, "sku": f"SKU-{n}", "source_key": f"src:{n}"}
+            {"erp_item_code": f"ERP-{n}", "ecommerce_id": n, "woo_id": 1000 + n, "sku": f"SKU-{n}", "source_key": f"src:{n}"}
             for n in range(62, 86)
         ]
 

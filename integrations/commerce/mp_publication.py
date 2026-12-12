@@ -118,10 +118,17 @@ def publish(mp, erp, config, request=woo_request):
         raise ValueError(f'Unsupported catalog_mode: {mode}')
     site = config.get('site_key', 'danks.store')
     outcomes = deliver_dispatches(mp, erp, config, request)
+    from catalog_mapping import publication_guard
+    with publication_guard(mp):
+        return _stock(mp, config, request, site, mode, outcomes)
+
+
+def _stock(mp, config, request, site, mode, outcomes):
+    from catalog_mapping import confirm_stock, load_reviewed_cohort
+    cohort = load_reviewed_cohort(mp, config, site=site)
     with mp.connect() as db:
         db.execute('SELECT public.mp_commerce_release_picks()')
     if mode == 'dynamic_reviewed':
-        cohort = load_reviewed_cohort(mp, config, site=site)
         active = cohort['active_mappings']
         disable_pending = cohort['disable_pending_mappings']
         stock = inventory_snapshot(mp, active, site) if active else {'revision': 0, 'products': []}
@@ -141,37 +148,8 @@ def publish(mp, erp, config, request=woo_request):
         if not stock['products']:
             return dict(dispatches=outcomes, inventory={'status': 'no_active_mappings', 'count': 0})
         result = request(config['woo_origin'], os.environ['WOO_MP_AUTHORIZATION'], 'POST', '/inventory', stock)
-        woo_to_ec = {int(m['woo_id']): int(m['ecommerce_id']) for m in (active + disable_pending)}
-        readback = []
-        for item in (result.get('products') or []):
-            ec_id = item.get('ecommerce_id') or woo_to_ec.get(int(item['woo_id'])) if item.get('woo_id') is not None else None
-            if ec_id is None:
-                continue
-            readback.append({
-                'ecommerce_id': int(ec_id),
-                'woo_stock': item.get('quantity'),
-                'woo_status': item.get('woo_status') or 'publish',
-                'woo_title': item.get('woo_title'),
-                'woo_editorial_hash': item.get('woo_editorial_hash'),
-            })
-        if readback:
-            with mp.connect() as db:
-                db.execute(
-                    "SELECT public.mp_catalog_worker(%s::jsonb)",
-                    (json.dumps({
-                        'action': 'record_sync_readback',
-                        'provider': 'woocommerce',
-                        'site_key': site,
-                        'actor': 'mp-publication',
-                        'revision': str(stock['revision']),
-                        'results': readback,
-                    }),),
-                )
-                db.commit()
+        confirm_stock(mp, site, stock, active, disable_pending, result, "mp-publication")
         return dict(dispatches=outcomes, inventory=result)
-    # legacy_24 mode: validate rollback preconditions against MP 074 when installed
-    if config.get('published_inventory') and len(config['published_inventory']) == 24:
-        load_reviewed_cohort(mp, config, site=site)
     stock = inventory_snapshot(mp, config['published_inventory'], site)
     result = request(config['woo_origin'], os.environ['WOO_MP_AUTHORIZATION'], 'POST', '/inventory', stock)
     return dict(dispatches=outcomes, inventory=result)

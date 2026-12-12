@@ -42,23 +42,17 @@ $disable_rows = $input['disable_pending'] ?? array();
 $disabled_non_publish = array();
 foreach ($disable_rows as $drow) {
     $p = wc_get_product($drow['woo_id']);
-    if (!$p) {
-        $disabled_non_publish[] = array(
-            'ecommerce_id' => $drow['ecommerce_id'],
-            'woo_id' => $drow['woo_id'],
-            'sku' => $drow['sku'],
-            'quantity' => 0,
-            'mp_available' => 0,
-            'woo_status' => 'absent',
-            'woo_title' => '',
-            'woo_editorial_hash' => '',
-        );
-        continue;
+    if (!$p || $p->get_sku() !== $drow['sku'] || $p->get_parent_id() !== (int)($drow['parent_woo_id'] ?? 0)) {
+        throw new RuntimeException('Disabled target identity requires review');
     }
     $owner = $p->get_parent_id() ? wc_get_product($p->get_parent_id()) : $p;
     $status = $p->get_status();
     $owner_status = $owner ? $owner->get_status() : $status;
     if ($status !== 'publish' || $owner_status !== 'publish') {
+        if (!$owner || $owner->get_meta('_rootedops_source_key', true) !== $drow['source_key']
+            || !is_numeric($p->get_stock_quantity()) || (float)$p->get_stock_quantity() !== 0.0) {
+            throw new RuntimeException('Verify zero before draining hidden stock');
+        }
         $disabled_non_publish[] = array(
             'ecommerce_id' => $drow['ecommerce_id'],
             'woo_id' => $p->get_id(),
@@ -155,6 +149,15 @@ def publish(config, worker, state, *, run=subprocess.run):
         return psycopg.connect(dsn, options='-c jit=off -c statement_timeout=30000 -c lock_timeout=10000')
 
     mp = SimpleNamespace(connect=connect)
+    from catalog_mapping import publication_guard
+    with publication_guard(mp):
+        return _locked(mp, config, state, run, legacy_mappings, cutoff)
+
+
+def _locked(mp, config, state, run, legacy_mappings, cutoff):
+    from mp_publication import inventory_snapshot
+    from catalog_mapping import confirm_stock, load_reviewed_cohort
+    connect = mp.connect
     site = config.get('site_key', 'danks.store')
     catalog_mode = config.get('catalog_mode', 'legacy_24')
 
@@ -204,32 +207,7 @@ def publish(config, worker, state, *, run=subprocess.run):
 
     # In dynamic_reviewed mode, persist verified stock & editorial readback back into MP 074
     if catalog_mode == 'dynamic_reviewed':
-        rb_rows = []
-        for item in receipt.get('products', []):
-            ec_id = item.get('ecommerce_id') or woo_to_ec.get(item.get('woo_id'))
-            if ec_id is None:
-                continue
-            rb_rows.append({
-                'ecommerce_id': ec_id,
-                'woo_stock': item.get('quantity'),
-                'woo_status': item.get('woo_status'),
-                'woo_title': item.get('woo_title'),
-                'woo_editorial_hash': item.get('woo_editorial_hash'),
-            })
-        if rb_rows:
-            with connect() as db:
-                db.execute(
-                    'SELECT public.mp_catalog_worker(%s::jsonb)',
-                    (json.dumps({
-                        'action': 'record_sync_readback',
-                        'provider': 'woocommerce',
-                        'site_key': site,
-                        'actor': 'stock-publisher-local',
-                        'revision': str(snapshot.get('revision', '')),
-                        'results': rb_rows,
-                    }),),
-                )
-                db.commit()
+        confirm_stock(mp, site, snapshot, mappings, disable_pending, receipt, "stock-publisher-local")
     return receipt
 
 

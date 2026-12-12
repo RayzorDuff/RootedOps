@@ -137,12 +137,16 @@ def validate_legacy_24_rollback(mp, config, *, site="danks.store", provider="woo
     except Exception as exc:
         # Allow pre-074 installations where mp_catalog_worker does not yet exist to keep running legacy_24.
         msg = str(exc).lower()
-        if "mp_catalog_worker" in msg and ("does not exist" in msg or "undefined" in msg):
+        if msg.splitlines()[0] == "function public.mp_catalog_worker(jsonb) does not exist":
             return {"checked": False, "reason": "pre_074_schema"}
         raise
 
     cohort = json.loads(raw) if isinstance(raw, str) else (raw or {})
-    active = cohort.get("active_mappings") or []
+    if not all(isinstance(cohort.get(k), list) for k in (
+            "active_mappings", "paused_mappings", "disable_pending_mappings",
+            "order_mappings", "disabled_ecommerce_ids")):
+        raise ValueError("Incomplete rollback evidence")
+    active = cohort["active_mappings"]
     paused = cohort.get("paused_mappings") or []
     disable_pending = cohort.get("disable_pending_mappings") or []
     order_mappings = cohort.get("order_mappings") or []
@@ -176,6 +180,14 @@ def validate_legacy_24_rollback(mp, config, *, site="danks.store", provider="woo
     active_by_ec = {int(m["ecommerce_id"]): m for m in active}
 
     blockers = []
+    if set(legacy_by_ec) != set(range(62, 86)) or len(active_by_ec) != len(active):
+        blockers.append("incomplete or duplicate legacy identities")
+    static = config.get("mappings", {})
+    if static:
+        approved = {k: v for k, v in static.items() if v.get("enabled") is not False}
+        if (set(approved) != {v["woo_id"] for v in legacy_by_ec.values()}
+                or {v.get("erp_item_code") for v in approved.values()} != set(config.get("approved_item_codes", []))):
+            blockers.append("legacy admission identities differ")
     # 1. Any paused or disable_pending mapping cannot be silently rolled back without reconciliation.
     if paused:
         blockers.append(
@@ -213,6 +225,12 @@ def validate_legacy_24_rollback(mp, config, *, site="danks.store", provider="woo
         if not act:
             continue
         source_drifted = leg["source_key"] is not None and (act.get("source_key") or "") != leg["source_key"]
+        entry = static.get(leg["woo_id"])
+        if entry and (entry.get("erp_item_code") != act.get("erp_item_code")
+                      or entry.get("ecommerce_id") != ec or entry.get("sku") != act.get("sku")
+                      or ("product_id" in entry and entry["product_id"] != act.get("product_id"))):
+            drifted_legacy.append(ec)
+            continue
         if str(act.get("woo_id")) != leg["woo_id"] or (act.get("sku") or "") != leg["sku"] or source_drifted:
             drifted_legacy.append(ec)
     if drifted_legacy:
@@ -268,7 +286,9 @@ def load_reviewed_cohort(mp, config, *, site="danks.store", provider="woocommerc
             (json.dumps({"action": "active_cohort", "provider": provider, "site_key": site}),),
         ).fetchone()[0]
     cohort = json.loads(raw) if isinstance(raw, str) else raw
-    min_active = int(config.get("min_active_mappings", 1))
+    if not cohort.get("cohort_revision"):
+        raise ValueError("Missing reviewed cohort revision")
+    min_active = int(config.get("min_active_mappings", 0 if cohort.get("disable_pending_mappings") else 1))
     active = validate_cohort_rows(cohort.get("active_mappings") or [], require_nonempty=min_active > 0, min_count=min_active)
     paused = validate_cohort_rows(cohort.get("paused_mappings") or [], require_nonempty=False, min_count=0)
     disable_pending = validate_cohort_rows(cohort.get("disable_pending_mappings") or [], require_nonempty=False, min_count=0)
@@ -337,7 +357,11 @@ def merge_order_admission_config(config, cohort):
     approved_items = set()
     for row in cohort.get("order_mappings") or []:
         woo_key = str(row["woo_id"])
-        enabled = bool(row.get("enabled", False))
+        enabled = row.get("enabled")
+        if type(enabled) is not bool or woo_key in mappings or any(
+            x["ecommerce_id"] == row["ecommerce_id"] for x in mappings.values()
+        ):
+            raise ValueError("Ambiguous reviewed order mapping")
         entry = {
             "sku": row["sku"],
             "erp_item_code": row["erp_item_code"],
@@ -513,3 +537,43 @@ def execute_new_product_request(mp, erp, woo, req, *, actor="catalog-worker", pr
         )
         db.commit()
     return completion
+
+
+from contextlib import contextmanager
+
+
+@contextmanager
+def publication_guard(mp):
+    # Separate from the inventory lock. Admissions can run during Woo I/O.
+    with mp.connect() as guard:
+        guard.execute("SELECT pg_advisory_xact_lock(520075)")
+        yield
+
+
+def confirm_stock(mp, site, snapshot, active, pending, receipt, actor):
+    result = receipt.get("publication", receipt)
+    expected = {int(m["woo_id"]): m for m in active + pending}
+    limits = {int(m["woo_id"]): m["available"] for m in snapshot["products"]}
+    limits.update({int(m["woo_id"]): 0 for m in pending})
+    if (result.get("status") != "published" or result.get("revision") != snapshot["revision"]
+            or len(expected) != len(active) + len(pending) or set(expected) != set(limits)):
+        raise ValueError("Stock revision or cohort differs")
+    rows = []
+    for item in receipt["products"]:
+        key = item["woo_id"]
+        m = expected.pop(key, None)
+        qty = item.get("quantity")
+        if (not m or item.get("ecommerce_id", m["ecommerce_id"]) != m["ecommerce_id"]
+                or item.get("sku") != m["sku"] or type(qty) is not int
+                or not 0 <= qty <= limits[key] or not item.get("woo_status")):
+            raise ValueError("Unverified Woo stock readback")
+        rows.append(dict(ecommerce_id=m["ecommerce_id"], mapping_revision=m["revision"],
+                         woo_stock=qty, woo_status=item["woo_status"], woo_title=item.get("woo_title"),
+                         woo_editorial_hash=item.get("woo_editorial_hash")))
+    if expected:
+        raise ValueError("Incomplete Woo stock readback")
+    if rows:
+        with mp.connect() as db:
+            db.execute("SELECT public.mp_catalog_worker(%s::jsonb)", (json.dumps(dict(
+                action="record_sync_readback", provider="woocommerce", site_key=site, actor=actor,
+                revision=str(snapshot["revision"]), results=rows)),))

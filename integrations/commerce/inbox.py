@@ -280,11 +280,47 @@ class PostgresInventory:
         self.erp_site = (erp_site if production and erp_site == 'erp.danks.store'
                          else urlsplit(staging_origin('https://'+erp_site,'erp')).hostname)
         self.connect=connect
+        self.production = production
+
+    @staticmethod
+    def admitted_snapshot(db, key):
+        row = db.execute("""SELECT snapshot FROM public.mp_commerce_orders
+            WHERE provider=%s AND site_key=%s AND external_order_id=%s""", key).fetchone()
+        return row[0] if row else None
+
+    def verify_admission(self, db, event):
+        from catalog_mapping import validate_legacy_24_rollback
+        db.execute("SELECT pg_advisory_xact_lock_shared(520074)")
+        key = tuple(event[k] for k in ('provider', 'site_key', 'external_order_id'))
+        prior = self.admitted_snapshot(db, key)
+        if prior:
+            if any(prior.get(k) != event[k] for k in ('lines', 'line_sources')):
+                raise OrderReview('item_mapping_review')
+            return
+        config = self.catalog_config
+        if config.get('catalog_mode', 'legacy_24') == 'legacy_24':
+            if event.get('catalog_revision'):
+                raise OrderReview('item_mapping_review')
+            validate_legacy_24_rollback(self, config, site=key[1])
+        else:
+            cohort = db.execute("SELECT public.mp_catalog_worker(%s::jsonb)", (
+                json.dumps(dict(action='active_cohort', provider=key[0], site_key=key[1])),)).fetchone()[0]
+            if (config.get('catalog_mode') != 'dynamic_reviewed' or not event.get('catalog_revision')
+                    or event['catalog_revision'] != cohort['cohort_revision']):
+                raise OrderReview('item_mapping_review')
+            enabled = {m['ecommerce_id'] for m in cohort['order_mappings'] if m['enabled'] is True}
+            if any(line['ecommerce_id'] not in enabled for line in event['lines']):
+                raise OrderReview('item_mapping_review')
+        self.verify_pilot_mappings(db, event)
+
     def __call__(self,event):
         try:
             with self.connect() as db:
-                if event.get('order_intake_mode') in ('unpaid_pilot', 'reviewed_mapping') and event['status'] != 'cancelled':
-                    self.verify_pilot_mappings(db, event)
+                if event.get('order_intake_mode') in ('unpaid_pilot', 'reviewed_mapping'):
+                    if self.production:
+                        self.verify_admission(db, event)
+                    elif event['status'] != 'cancelled':
+                        self.verify_pilot_mappings(db, event)
                 status=db.execute('SELECT public.mp_commerce_ingest(%s::jsonb)',(json.dumps(event),)).fetchone()[0]
         except Exception as exc:
             reason = getattr(getattr(exc, 'diag', None), 'message_primary', None)

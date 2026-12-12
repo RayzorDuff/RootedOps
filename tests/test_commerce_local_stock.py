@@ -36,7 +36,7 @@ class LocalStockTests(unittest.TestCase):
             products=[dict(woo_id=n+100,quantity=4,mp_available=5) for n in range(62,86)])
         docker=Mock(return_value=SimpleNamespace(returncode=0,stdout=json.dumps(receipt),stderr=''))
         pre_074_db = MagicMock()
-        pre_074_db.__enter__.return_value.execute.side_effect = RuntimeError('function public.mp_catalog_worker(jsonb) does not exist')
+        pre_074_db.__enter__.return_value.execute.side_effect = [None, RuntimeError('function public.mp_catalog_worker(jsonb) does not exist')]
         with TemporaryDirectory() as directory, \
                 patch.dict(sys.modules, {'psycopg':SimpleNamespace(connect=Mock(return_value=pre_074_db)),
                     'psycopg.conninfo':SimpleNamespace(conninfo_to_dict=lambda _: {'dbname':'mushroomprocess_bridge'})}), \
@@ -52,7 +52,7 @@ class LocalStockTests(unittest.TestCase):
     def test_failed_woo_write_retains_snapshot_and_does_not_report_success(self):
         docker=Mock(return_value=SimpleNamespace(returncode=1,stdout='',stderr='Woo configuration required'))
         pre_074_db = MagicMock()
-        pre_074_db.__enter__.return_value.execute.side_effect = RuntimeError('function public.mp_catalog_worker(jsonb) does not exist')
+        pre_074_db.__enter__.return_value.execute.side_effect = [None, RuntimeError('function public.mp_catalog_worker(jsonb) does not exist')]
         with TemporaryDirectory() as directory, \
                 patch.dict(sys.modules, {'psycopg':SimpleNamespace(connect=Mock(return_value=pre_074_db)),
                     'psycopg.conninfo':SimpleNamespace(conninfo_to_dict=lambda _: {'dbname':'mushroomprocess_bridge'})}), \
