@@ -40,7 +40,10 @@ $order = wc_get_order($order->get_id());
 mp_expect($order->has_status('processing'), 'Completion guard did not protect the saved order');
 $snapshot = array('revision' => 1, 'products' => array(array('woo_id' => $id, 'sku' => 'MP-CI-PUBLISHED',
     'source_key' => 'synthetic:mp', 'available' => 8, 'represented' => array($order->get_id() . ':' . $line => 2))));
-rootedops_mp_stock(mp_request($snapshot));
+$receipt = rootedops_mp_stock(mp_request($snapshot));
+mp_expect($receipt['revision'] === 1 && $receipt['products'] === array(array(
+    'woo_id' => $id, 'sku' => 'MP-CI-PUBLISHED', 'quantity' => 8, 'woo_status' => 'publish')),
+    'Stock response missing verified destination identity');
 mp_expect(wc_get_product($id)->get_stock_quantity() === 8, 'MP hold double deducted');
 $late = wc_create_order();
 $late->add_product(wc_get_product($id), 1);

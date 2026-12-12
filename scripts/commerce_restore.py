@@ -54,6 +54,14 @@ def copy_counts(path):
     return counts
 
 
+
+CARRIER_RESTORE_FENCE = """DO $$
+BEGIN
+  IF to_regclass('public.mp_shipping_carrier_config') IS NOT NULL THEN
+    UPDATE public.mp_shipping_carrier_config SET enabled=false WHERE enabled;
+  END IF;
+END $$;"""
+
 def copy_count_query(table):
     identifier = table.replace('"', '""')
     return f'SELECT count(*) FROM public."{identifier}"'
@@ -185,6 +193,9 @@ class Restore:
             self.sql('mushroomprocess-bridge-postgres.sql.gz', 'exec', '-T',
                      'mushroomprocess-bridge-postgres', 'psql', '-v', 'ON_ERROR_STOP=1',
                      '-U', self.env['MP_BRIDGE_DB_USER'], '-d', self.env['MP_BRIDGE_DB_NAME'])
+            self.dc('exec', '-T', 'mushroomprocess-bridge-postgres', 'psql', '-v',
+                    'ON_ERROR_STOP=1', '-U', self.env['MP_BRIDGE_DB_USER'], '-d',
+                    self.env['MP_BRIDGE_DB_NAME'], '-c', CARRIER_RESTORE_FENCE)
             for table, count in expected.items():
                 actual = self.dc('exec', '-T', 'mushroomprocess-bridge-postgres', 'psql', '-v',
                                  'ON_ERROR_STOP=1', '-U', self.env['MP_BRIDGE_DB_USER'], '-d',
@@ -224,6 +235,7 @@ c=json.loads(p.read_text());print(c['db_name'])
 sites=pathlib.Path('sites');old=sites/sys.argv[1];new=sites/'erp-test.danks.store'
 if old!=new: old.rename(new)
 p=new/'site_config.json';c=json.loads(p.read_text());c.update(db_host='erpnext-db',db_user=c['db_name'],db_password=sys.argv[2],host_name='https://erp-test.danks.store',maintenance_mode=1,pause_scheduler=1)
+c.pop('commerce_routine_order',None)
 p.write_text(json.dumps(c));p.chmod(0o600)
 # Production default-site routing must not survive restore.
 (sites/'currentsite.txt').write_text('erp-test.danks.store\\n')

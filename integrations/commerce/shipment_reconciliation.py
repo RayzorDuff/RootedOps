@@ -16,6 +16,13 @@ def reconcile_shipment(inventory, erp, key, reference, secret, *, production=Fal
         raise ValueError('Reviewed movement, staging identity and private proof key required')
     erp_site = urlsplit(erp.base).hostname
     with inventory.connect() as db:
+        # Assignment can create movement rows before physical handover. Only the
+        # dispatch transaction enqueues the ERP target. Keep delivered rows replayable.
+        if production and not db.execute(
+                "SELECT 1 FROM public.mp_commerce_shipment_delivery "
+                "WHERE provider=%s AND site_key=%s AND movement_reference=%s AND target='erp'",
+                (provider, site, reference)).fetchone():
+            raise ValueError('ERP dispatch is not queued for this movement')
         rows = db.execute("""SELECT l.sales_order, p.line_id, x.value->>'erp_item_code', count(*)
                FROM public.mp_commerce_shipments s
                JOIN public.mp_commerce_shipped_units p USING(provider, site_key, movement_reference, external_order_id)

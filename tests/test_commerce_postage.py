@@ -20,14 +20,19 @@ class Postage(unittest.TestCase):
         f.conf={'commerce_mp_postage':{'enabled':True,'auto_submit':False,'evidence_key':'x'*32,'company':'Synthetic Company','expense_account':'Expense','funding_account':'Clearing'}}
         f.parse_json=json.loads;f.get_roles.return_value=['Accounts Manager'];f.local.site=site
         f.get_doc.return_value=SimpleNamespace(check_permission=lambda *a:None,sales_order='SO',company='Synthetic Company',docstatus=1,is_group=False,disabled=False,account_currency='USD')
-        data=dict(provider='woocommerce',site_key=site_key,external_order_id='660',reference='synthetic',kind='postage',amount='7.50',currency='USD',carrier_reference='receipt',carrier_environment=carrier_environment)
+        data=dict(provider='woocommerce',site_key=site_key,external_order_id='660',reference='synthetic',kind='postage',amount='7.50',currency='USD',carrier_reference='receipt',carrier_environment=carrier_environment,box_id='box')
+        f.conf['commerce_mp_postage']['production_policy'] = dict(
+            version=1, enabled=True, approved_references={
+                'synthetic': dict(order_id='660', box_id='box', classification='business_postage'),
+            },
+        )
         signature=hmac.digest(('x'*32).encode(),postage.canonical(data),'sha256').hex()
         return postage,f,data,signature
 
     def test_authenticated_endpoint_creates_draft_only(self):
         module,f,data,signature=self.endpoint()
         receipt=SimpleNamespace(result=None)
-        with patch.object(module,'frappe',f),patch.object(module.live_order,'authorize',return_value=False),patch.object(module,'lock_receipt',return_value=receipt),patch.object(module,'finish',side_effect=lambda r,result:result):
+        with patch.object(module,'frappe',f),patch.object(module,'lock_receipt',return_value=receipt),patch.object(module,'finish',side_effect=lambda r,result:result):
             result=module.record(json.dumps(data),signature)
         self.assertEqual(result['docstatus'],0)
         self.assertEqual(result['carrier_environment'],'manual_actual')
@@ -37,7 +42,7 @@ class Postage(unittest.TestCase):
     def test_duplicate_endpoint_returns_same_receipt_without_new_journal(self):
         module,f,data,signature=self.endpoint()
         saved=dict(reference='synthetic',journal_entry='JE-SAVED',docstatus=0,carrier_environment='manual_actual')
-        with patch.object(module,'frappe',f),patch.object(module.live_order,'authorize',return_value=False),patch.object(module,'lock_receipt',return_value=SimpleNamespace(result=json.dumps(saved))):
+        with patch.object(module,'frappe',f),patch.object(module,'lock_receipt',return_value=SimpleNamespace(result=json.dumps(saved))):
             self.assertEqual(module.record(json.dumps(data),signature),saved)
         f.new_doc.assert_not_called()
 
@@ -60,7 +65,7 @@ class Postage(unittest.TestCase):
     def test_tem_and_unknown_provenance_rejected_by_endpoint(self):
         for bad_env in ('tem','unknown','',None):
             module,f,data,signature=self.endpoint(carrier_environment=bad_env,site='erp.danks.store',site_key='danks.store')
-            with patch.object(module,'frappe',f),patch.object(module.live_order,'authorize',return_value=True):
+            with patch.object(module,'frappe',f):
                 with self.assertRaisesRegex(ValueError,'provenance'):
                     module.record(json.dumps(data),signature)
             f.new_doc.assert_not_called()
@@ -68,12 +73,24 @@ class Postage(unittest.TestCase):
     def test_live_endpoint_creates_draft_only_for_verified_production_provenance(self):
         module,f,data,signature=self.endpoint(carrier_environment='production',site='erp.danks.store',site_key='danks.store')
         receipt=SimpleNamespace(result=None)
-        with patch.object(module,'frappe',f),patch.object(module.live_order,'authorize',return_value=True),patch.object(module,'lock_receipt',return_value=receipt),patch.object(module,'finish',side_effect=lambda r,result:result):
+        with patch.object(module,'frappe',f),patch.object(module,'lock_receipt',return_value=receipt),patch.object(module,'finish',side_effect=lambda r,result:result):
             result=module.record(json.dumps(data),signature)
         self.assertEqual(result['docstatus'],0)
         self.assertEqual(result['carrier_environment'],'production')
         f.new_doc.return_value.insert.assert_called_once()
         f.new_doc.return_value.submit.assert_not_called()
+
+    def test_production_personal_postage_stops_before_any_erp_write(self):
+        module, f, data, signature = self.endpoint(
+            carrier_environment='production', site='erp.danks.store', site_key='danks.store',
+        )
+        approvals = f.conf['commerce_mp_postage']['production_policy']['approved_references']
+        approvals['synthetic']['classification'] = 'personal_distribution'
+        with patch.object(module, 'frappe', f):
+            with self.assertRaisesRegex(ValueError, 'reviewed business classification'):
+                module.record(json.dumps(data), signature)
+        f.get_doc.assert_not_called()
+        f.new_doc.assert_not_called()
 
     def test_reconciler_queries_actual_cost_view_and_rejects_tem_or_mismatched_provenance(self):
         for cost_env,box_env in (('tem','tem'),('unknown','unknown'),('production','tem')):
@@ -95,11 +112,55 @@ class Postage(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'matched production'):
             reconcile_postage(mp,erp_wrong,'prod-postage','x'*32,production=True)
         erp_wrong.request.assert_not_called()
-        erp=SimpleNamespace(base='https://erp.danks.store',authorization='synthetic',request=Mock(return_value={'message':dict(reference='prod-postage',journal_entry='JE-PROD-DRAFT',docstatus=0,amount='7.50',carrier_environment='production',status='draft_for_review')}))
+        import hashlib
+        from postage_reconciliation import canonical
+
+        data = dict(provider='woocommerce', site_key='danks.store', external_order_id='660',
+                    reference='prod-postage', kind='postage', amount='7.50', currency='USD',
+                    carrier_reference='usps-receipt', box_id='box', carrier_environment='production')
+        draft = dict(reference='prod-postage', journal_entry='JE-PROD-DRAFT', docstatus=0,
+                     amount='7.50', carrier_environment='production', status='draft_for_review',
+                     external_order_id='660', box_id='box', kind='postage', company='Company',
+                     expense_account='Expense', funding_account='Clearing')
+        identity = hashlib.sha256(canonical(['mp_postage', ['danks.store', 'prod-postage']])).hexdigest()
+        receipt = {'data': dict(name=identity, fingerprint=hashlib.sha256(canonical(data)).hexdigest(),
+                                result=json.dumps(draft))}
+        journal = dict(name='JE-PROD-DRAFT', docstatus=0, company='Company',
+                       user_remark='MushroomProcess actual postage prod-postage; carrier usps-receipt [production]',
+                       accounts=[
+                           dict(account='Expense', debit_in_account_currency=7.5, credit_in_account_currency=0),
+                           dict(account='Clearing', debit_in_account_currency=0, credit_in_account_currency=7.5),
+                       ])
+        erp = SimpleNamespace(base='https://erp.danks.store', authorization='synthetic', request=Mock())
+        erp.request.side_effect = [{'message': draft}, receipt, {'data': dict(journal, docstatus=2)}]
+        with self.assertRaisesRegex(ValueError, 'journal readback'):
+            reconcile_postage(mp, erp, 'prod-postage', 'x'*32, production=True)
+        self.assertFalse(any('acknowledged_at=now()' in call.args[0] for call in db.execute.call_args_list))
+        erp.request.side_effect = [{'message': draft}, receipt, {'data': journal}]
         result=reconcile_postage(mp,erp,'prod-postage','x'*32,production=True)
         self.assertEqual(result['docstatus'],0)
         self.assertEqual(result['carrier_environment'],'production')
         self.assertTrue(any('acknowledged_at=now()' in x.args[0] for x in db.execute.call_args_list))
+
+    def test_draft_receipt_requires_exact_carrier_provenance_before_acknowledgment(self):
+        db = MagicMock()
+        mp = SimpleNamespace(connect=MagicMock())
+        mp.connect.return_value.__enter__.return_value = db
+        db.execute.return_value.fetchone.return_value = (
+            'woocommerce', 'danks.store', '660', 'prod-postage', 'postage',
+            Decimal('7.50'), 'USD', 'synthetic-receipt', 'box', 'production', 'production',
+        )
+        for provenance in ({}, {'carrier_environment': 'manual_actual'}):
+            with self.subTest(provenance=provenance):
+                db.reset_mock()
+                message = dict(reference='prod-postage', journal_entry='JE-DRAFT', docstatus=0,
+                               amount='7.50', status='draft_for_review', **provenance)
+                erp = SimpleNamespace(base='https://erp.danks.store', authorization='synthetic',
+                                      request=Mock(return_value={'message': message}))
+                with self.assertRaisesRegex(ValueError, 'receipt mismatch'):
+                    reconcile_postage(mp, erp, 'prod-postage', 'x' * 32, production=True)
+                self.assertFalse(any('acknowledged_at=now()' in call.args[0]
+                                     for call in db.execute.call_args_list))
 
     def test_wrong_amount_not_acknowledged(self):
         db=MagicMock();mp=SimpleNamespace(connect=MagicMock())

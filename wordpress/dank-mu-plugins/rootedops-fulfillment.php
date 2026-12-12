@@ -246,11 +246,22 @@ function rootedops_mp_stock($request) {
             throw new RuntimeException('Woo stock write failed. Retry publication.');
         }
     }
+    $readback = array();
+    foreach ($products as $id => $entry) {
+        $fresh = wc_get_product($id);
+        if (!$fresh || !is_numeric($fresh->get_stock_quantity())
+            || (float)$fresh->get_stock_quantity() !== (float)$entry['quantity']
+            || $fresh->get_sku() !== $entry['row']['sku'] || $fresh->get_status() !== 'publish') {
+            throw new RuntimeException('Woo stock readback differs');
+        }
+        $readback[] = array('woo_id' => $id, 'sku' => $fresh->get_sku(),
+            'quantity' => $entry['quantity'], 'woo_status' => $fresh->get_status());
+    }
     if (!update_option('rootedops_mp_inventory_revision', $p['revision'], false)
         && (int) get_option('rootedops_mp_inventory_revision') !== $p['revision']) {
         throw new RuntimeException('Woo inventory receipt save failed. Retry publication.');
     }
-    return array('status' => 'published', 'count' => count($products), 'revision' => $p['revision']);
+    return array('status' => 'published', 'count' => count($products), 'revision' => $p['revision'], 'products' => $readback);
 }
 
 // A cash receipt is independent of physical dispatch and processor captures.

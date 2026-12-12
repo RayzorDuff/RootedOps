@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 from wsgiref.simple_server import make_server
 
+from catalog_mapping import SUPPORTED_CATALOG_MODES, load_reviewed_cohort, merge_order_admission_config, validate_legacy_24_rollback
 from clover_sandbox import CloverSandboxEvidence
 from customer_signals import request_erp_customer
 from inbox import Inbox, PostgresInventory, ReviewedERP, application, deliver_one
@@ -51,19 +52,47 @@ def order_scope(config, command, selected=None):
     return selected, cutoff
 
 
-def pilot_config(config):
-    items = config['approved_item_codes']
+def pilot_config(config, *, mp=None, order_id=None):
+    revision = None
+    retained = None
+    if getattr(mp, 'production', False) is True and order_id:
+        mp.catalog_config = config
+        with mp.connect() as db:
+            retained = mp.admitted_snapshot(db, ('woocommerce', SITE, str(order_id)))
+    mode = config.get('catalog_mode', 'legacy_24')
+    if mode not in SUPPORTED_CATALOG_MODES:
+        raise ValueError(f'Unsupported catalog_mode: {mode}')
+    if mode == 'dynamic_reviewed':
+        if mp is None:
+            raise ValueError('MushroomProcess connection required in dynamic_reviewed mode')
+        cohort = load_reviewed_cohort(mp, dict(config, min_active_mappings=0) if retained else config, site=config.get('site_key', SITE))
+        revision = cohort['cohort_revision']
+        mappings, items = merge_order_admission_config(config, cohort)
+        if retained:
+            # Scoped to this ledger key. Ingestion verifies the complete original line set.
+            mappings = {}
+            for line in retained['lines']:
+                source = retained['line_sources'][line['line_id']]
+                mappings[str(source['variation_id'] or source['product_id'])] = dict(
+                    product_id=int(source['product_id']), sku=source['sku'], enabled=True,
+                    ecommerce_id=line['ecommerce_id'], erp_item_code=line['erp_item_code'])
+            items = [line['erp_item_code'] for line in retained['lines']]
+    else:
+        if mp is not None:
+            validate_legacy_24_rollback(mp, config, site=config.get('site_key', SITE))
+        mappings = config['mappings']
+        items = config['approved_item_codes']
     if not isinstance(items, list) or not items:
         raise ValueError('Explicit approved production Items required')
-    return dict(mappings=config['mappings'], gateways={'clover_payments': 'clover', '': 'manual_unpaid', 'cod': 'cash'},
+    return dict(mappings=mappings, catalog_revision=revision, gateways={'clover_payments': 'clover', '': 'manual_unpaid', 'cod': 'cash'},
                 pilot_items=frozenset(items), reviewed_mapping=True, clover_capture_pilot=True, production=True, cash_receipt_pilot=config.get('cash_orders_enabled') is True)
 
 
-def review_order(inbox, key, config, cutoff):
+def review_order(inbox, key, config, cutoff, *, mp=None):
     raw, identity = inbox.latest_order_source(key)
     if not admit_order(raw, key[2], cutoff):
         raise ValueError('Receipt predates the approved cutoff')
-    event = normalize_order(raw, identity, **pilot_config(config))
+    event = normalize_order(raw, identity, **pilot_config(config, mp=mp, order_id=key[2]))
     commercial = event['commercial']
     lines = [dict(line_id=row['line_id'], item_code=row['erp_item_code'], quantity=row['quantity'],
                   line_total=commercial['line_totals'][row['line_id']]) for row in event['lines']]
@@ -79,7 +108,7 @@ def review_order(inbox, key, config, cutoff):
 def order_ledger(mp, key):
     with mp.connect() as db:
         row = db.execute("""SELECT o.status, o.reservation_confirmed, o.inventory_committed,
-                     l.sales_order, l.sales_invoice, l.payment_entry,
+                     l.sales_order, l.sales_invoice, l.payment_entry, o.revision,
                      (SELECT coalesce(sum(r.quantity),0) FROM public.mp_commerce_reservations r
                        WHERE (r.provider,r.site_key,r.external_order_id) =
                              (o.provider,o.site_key,o.external_order_id)),
@@ -90,8 +119,68 @@ def order_ledger(mp, key):
                  USING (provider,site_key,external_order_id)
                 WHERE (o.provider,o.site_key,o.external_order_id)=(%s,%s,%s)""", key).fetchone()
     columns = ('mp_status', 'reservation_confirmed', 'inventory_committed', 'sales_order',
-               'sales_invoice', 'payment_entry', 'held_units', 'shipped_units')
+               'sales_invoice', 'payment_entry', 'revision', 'held_units', 'shipped_units')
     return dict(zip(columns, row)) if row else {'mp_status': 'missing'}
+
+
+def admission_status(receipts, ledger):
+    """Surface the earliest unresolved target using only durable, scoped evidence."""
+    if not receipts:
+        return {'next_step': 'await_authenticated_receipt', 'admission_stage': 'receipt',
+                'tax_evidence': 'pending', 'payment_evidence': 'pending',
+                'safe_retry_event_id': None, 'fulfillment_prerequisites_verified': False}
+    latest = max(enumerate(receipts), key=lambda pair: (pair[1]['revision'], pair[0]))[1]
+    pending = next((r for r in receipts if r['state'] in ('pending', 'leased', 'dead')), None)
+    current = pending or latest
+    error = current['last_error']
+    mp_receipt = current['mushroomprocess'] or {}
+    retry = (current is latest and current['state'] == 'dead' and current['erp'] is None
+             and error != 'routine_exception_review'
+             and mp_receipt.get('status') in ('applied', 'duplicate'))
+    stage = 'fulfillment'
+    failed_target = None
+    if current['state'] == 'leased':
+        step = 'worker_processing'
+        stage = 'delivery'
+    elif error in ('tax_review', 'channel_tax_review', 'channel_tax_configuration_review', 'destination_jurisdiction_review', 'promotion_policy_review') or error and (error.startswith('erp_preflight:') or error.endswith(':tax_class')):
+        step = error
+        stage, failed_target = 'erp_preflight', 'erp'
+    elif not current['mushroomprocess']:
+        step = error or 'review_and_admit'
+        stage = 'inventory_admission'
+        failed_target = 'mushroomprocess' if error else None
+    elif not current['erp'] or not ledger.get('sales_order'):
+        step = error or 'finish_erp_target'
+        stage = 'erp_order'
+        failed_target = 'erp' if error else None
+    elif ledger.get('mp_status') not in ('processing', 'completed'):
+        step = 'review_order_status'
+        stage = 'order_status'
+    elif current['state'] != 'done' or ledger.get('revision') != latest['revision']:
+        step = 'reconcile_delivery_revision'
+        stage = 'delivery'
+    elif not ledger.get('reservation_confirmed'):
+        step = error or 'verify_financial_evidence_and_reservation'
+        stage = 'financial_review'
+    elif not ledger.get('sales_invoice'):
+        step = 'verify_invoice_link'
+        stage = 'financial_review'
+    else:
+        step = 'review_fulfillment_workspace'
+    tax = 'pending'
+    if error in ('tax_review', 'destination_jurisdiction_review') or error and 'tax' in error:
+        tax = 'review_required'
+    elif (current['erp'] or {}).get('status') == 'staged':
+        tax = (current['erp'] or {}).get('tax_evidence', 'erp_order_staged')
+    payment = 'pending'
+    if ledger.get('reservation_confirmed') and ledger.get('sales_invoice'):
+        payment = 'payment_entry_linked' if ledger.get('payment_entry') else 'financial_evidence_linked'
+    return {'event_id': current['event_id'], 'revision': current['revision'], 'delivery': current['state'],
+            'next_step': step, 'admission_stage': stage, 'failed_target': failed_target,
+            'tax_evidence': tax, 'payment_evidence': payment,
+            'safe_retry_event_id': current['event_id'] if retry else None,
+            'fulfillment_prerequisites_verified': step == 'review_fulfillment_workspace',
+            'ledger': ledger}
 
 
 def connector(dsn, expected_name):
@@ -113,6 +202,8 @@ def cycle(inbox, mp, config):
     """Keep later receipts moving after an order's private quote/ERP review."""
     if config.get('mode') != 'review' or config.get('automation_enabled') is not True:
         raise ValueError('Enable the reviewed multi-order cycle explicitly')
+    if config.get('routine_order_policy', {}).get('enabled') is True:
+        return routine_cycle(inbox, mp, config)
     directory = Path(config['quote_directory'])
     if not directory.is_dir() or directory.stat().st_mode & 0o077:
         raise ValueError('Private reviewed quote directory required')
@@ -137,7 +228,7 @@ def cycle(inbox, mp, config):
         erp = ReviewedERP(ERP, os.environ['ERP_AUTHORIZATION'], {}, request_erp_customer,
                           mapping_policy=policy, production=True)
         worked = deliver_one(inbox, mp, erp, site=SITE, order_id=order_id,
-                             pilot_configs={SITE: pilot_config(config)})
+                             pilot_configs={SITE: pilot_config(config, mp=mp, order_id=order_id)})
         outcome = dict(order_id=order_id, worked=worked)
         if clover is not None:
             try:
@@ -166,9 +257,76 @@ def cycle(inbox, mp, config):
     return outcomes
 
 
+
+def routine_cycle(inbox, mp, config):
+    """Drive the existing intake and payment paths for a bounded reviewed cohort."""
+    finance = config['routine_order_policy']
+    tax = config['channel_tax_policy']
+    if (finance.get('version') != 1 or not finance.get('policy_id')
+            or finance.get('tax_policy_id') != tax.get('policy_id') or tax.get('enabled') is not True
+            or config.get('automatic_capture') is not True
+            or finance.get('posting_date_basis') != 'same_utc_checkout_and_paid_day'
+            or config.get('cash_accounting_config')):
+        raise ValueError('Explicit checkout tax and routine financial policy required')
+    _, cutoff = order_scope(config, 'cycle')
+    policies = dict(config['draft_policy'], routine=True)
+    if policies.get('allow_zero_tax_fixture'):
+        raise ValueError('Routine production admission requires channel tax evidence')
+    erp = ReviewedERP(ERP, os.environ['ERP_AUTHORIZATION'], {}, request_erp_customer,
+                      mapping_policy=policies, production=True)
+    clover = CloverSandboxEvidence(
+        site_key=SITE, merchant_id=os.environ['CLOVER_LIVE_MERCHANT_ID'],
+        private_key=os.environ['CLOVER_LIVE_PRIVATE_KEY'], enabled=True, production=True,
+        platform_token=os.environ.get('CLOVER_LIVE_PLATFORM_TOKEN'),
+    )
+    if clover.merchant != finance.get('merchant_id'):
+        raise ValueError('Clover merchant differs from routine financial policy')
+    secret = os.environ['COMMERCE_CAPTURE_EVIDENCE_KEY']
+    outcomes = []
+    for order_id in inbox.routine_order_ids(SITE, cutoff.isoformat() + '+00:00'):
+        key = ('woocommerce', SITE, order_id)
+        raw, _ = inbox.latest_order_source(key)
+        if not admit_order(raw, order_id, cutoff):
+            continue
+        ledger = order_ledger(mp, key)
+        # Ingest later lifecycle receipts even when the reservation already exists.
+        config_for_order = pilot_config(config, mp=mp, order_id=order_id)
+        config_for_order['channel_tax_policy'] = tax
+        worked = deliver_one(inbox, mp, erp, site=SITE, order_id=order_id,
+                             pilot_configs={SITE: config_for_order})
+        outcome = dict(order_id=order_id, worked=worked)
+        outcomes.append(outcome)
+        if ledger.get('reservation_confirmed'):
+            continue
+        try:
+            event, _ = inbox.completed_woo_payment_source(key)
+        except ValueError:
+            continue
+        if (event.get('payment_processor') not in ('clover', 'no_payment_required') or event.get('refunds')
+                or event['status'] not in ('processing', 'completed')
+                or 'channel_tax_evidence' not in event):
+            continue
+        try:
+            if event['payment_processor'] == 'no_payment_required':
+                outcome['capture'] = reconcile_zero_balance(inbox, mp, erp, key, production=True,
+                                                            routine_policy_id=finance['policy_id'])['status']
+            else:
+                paid_at = datetime.strptime(event['channel_tax_evidence']['paid_at_gmt'], STAMP)
+                checkout = event['commercial']['order_date']
+                if paid_at.date().isoformat() != checkout:
+                    raise ValueError('Posting date requires reconciliation')
+                outcome['capture'] = reconcile_capture(inbox, mp, erp, clover, key, checkout, secret,
+                                                       production=True, routine_policy_id=finance['policy_id'])['status']
+            inbox.note_routine_financial_result(key, event['event_id'], None)
+        except (TypeError, ValueError, RuntimeError):
+            outcome['capture'] = 'routine_financial_review'
+            inbox.note_routine_financial_result(key, event['event_id'], outcome['capture'])
+    return outcomes
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('init', 'serve', 'status', 'queue', 'review', 'ledger', 'work-once', 'capture', 'shipment', 'zero-balance', 'replay', 'publish', 'cycle'))
+    parser.add_argument('command', choices=('init', 'serve', 'status', 'queue', 'review', 'ledger', 'admission-status', 'work-once', 'capture', 'shipment', 'zero-balance', 'replay', 'publish', 'cycle'))
     parser.add_argument('--config', required=True, type=Path)
     parser.add_argument('--port', type=int, default=8102)
     parser.add_argument('--order-id')
@@ -181,6 +339,8 @@ def main():
     if os.environ.get('COMMERCE_PRODUCTION_ORDER_PILOT') != '1' or args.config.stat().st_mode & 0o077:
         parser.error('Explicit production opt-in and private config required')
     config = json.loads(args.config.read_text())
+    if config.get('catalog_mode', 'legacy_24') not in SUPPORTED_CATALOG_MODES:
+        parser.error('Unsupported catalog_mode')
     if args.event_id and (args.command not in ('replay', 'work-once')
                           or not re.fullmatch(r'[a-f0-9]{64}', args.event_id)):
         parser.error('Choose an exact authenticated receipt digest for replay or recovery')
@@ -199,7 +359,20 @@ def main():
         print(json.dumps(inbox.order_queue(*key[:2]), default=str))
         return
     if command == 'review':
-        print(json.dumps(review_order(inbox, key, config, cutoff)))
+        mode = config.get('catalog_mode', 'legacy_24')
+        if mode not in SUPPORTED_CATALOG_MODES:
+            parser.error(f'Unsupported catalog_mode: {mode}')
+        review_mp = None
+        if mode == 'dynamic_reviewed':
+            dsn = os.environ.get('COMMERCE_LIVE_MP_DSN', '').strip()
+            if not dsn:
+                parser.error('COMMERCE_LIVE_MP_DSN required for review in dynamic_reviewed mode')
+            review_mp = PostgresInventory(connector(dsn, config['mp_database']),
+                                          erp_site='erp.danks.store', production=True)
+        elif os.environ.get('COMMERCE_LIVE_MP_DSN', '').strip():
+            review_mp = PostgresInventory(connector(os.environ['COMMERCE_LIVE_MP_DSN'], config['mp_database']),
+                                          erp_site='erp.danks.store', production=True)
+        print(json.dumps(review_order(inbox, key, config, cutoff, mp=review_mp)))
         return
     if command == 'status':
         print(json.dumps(inbox.order_status(key), default=str))
@@ -216,11 +389,23 @@ def main():
             parser.error('Dedicated production webhook secret required')
         route = dict(unpaid_pilot=True, secrets=[secret],
                      admit=lambda order: admit_order(order, order_id, cutoff))
-        with make_server('127.0.0.1', args.port, application(inbox, {SITE: route})) as server:
+        handler = application(inbox, {SITE: route})
+        if config.get('operator_admission_enabled') is True:
+            from operator_admission import mount_operator_admission
+            reader = PostgresInventory(connector(os.environ['COMMERCE_LIVE_MP_DSN'], config['mp_database']),
+                                       erp_site='erp.danks.store', production=True)
+            handler = mount_operator_admission(handler, inbox, reader, SITE,
+                                               os.environ['COMMERCE_ORDER_OPERATOR_TOKEN'],
+                                               admission_status, order_ledger, erp_origin=ERP)
+        with make_server('127.0.0.1', args.port, handler) as server:
             server.serve_forever()
         return
     mp = PostgresInventory(connector(os.environ['COMMERCE_LIVE_MP_DSN'], config['mp_database']),
                            erp_site='erp.danks.store', production=True)
+    if command == 'admission-status':
+        status = admission_status(inbox.order_status(key), order_ledger(mp, key))
+        print(json.dumps(status, default=str))
+        return
     if command == 'ledger':
         print(json.dumps(order_ledger(mp, key), default=str))
         return
@@ -250,7 +435,9 @@ def main():
     erp = ReviewedERP(ERP, os.environ['ERP_AUTHORIZATION'], {}, request_erp_customer,
                       mapping_policy=policy, production=True)
     if command == 'work-once':
-        row = pilot_config(config)
+        row = pilot_config(config, mp=mp, order_id=order_id)
+        if args.tax_quote is None and config.get('channel_tax_policy', {}).get('enabled') is True:
+            row['channel_tax_policy'] = config['channel_tax_policy']
         print(json.dumps({'worked': deliver_one(inbox, mp, erp, site=SITE, order_id=order_id,
                                                pilot_configs={SITE: row}, event_id=args.event_id),
                           'receipts': inbox.order_status(key)}))

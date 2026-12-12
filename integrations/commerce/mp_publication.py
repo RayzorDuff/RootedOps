@@ -112,9 +112,44 @@ def inventory_snapshot(mp, mappings, site):
 
 
 def publish(mp, erp, config, request=woo_request):
+    from catalog_mapping import SUPPORTED_CATALOG_MODES, load_reviewed_cohort
+    mode = config.get('catalog_mode', 'legacy_24')
+    if mode not in SUPPORTED_CATALOG_MODES:
+        raise ValueError(f'Unsupported catalog_mode: {mode}')
+    site = config.get('site_key', 'danks.store')
     outcomes = deliver_dispatches(mp, erp, config, request)
+    from catalog_mapping import publication_guard
+    with publication_guard(mp):
+        return _stock(mp, config, request, site, mode, outcomes)
+
+
+def _stock(mp, config, request, site, mode, outcomes):
+    from catalog_mapping import confirm_stock, load_reviewed_cohort
+    cohort = load_reviewed_cohort(mp, config, site=site)
     with mp.connect() as db:
         db.execute('SELECT public.mp_commerce_release_picks()')
-    stock = inventory_snapshot(mp, config['published_inventory'], config.get('site_key', 'danks.store'))
+    if mode == 'dynamic_reviewed':
+        active = cohort['active_mappings']
+        disable_pending = cohort['disable_pending_mappings']
+        stock = inventory_snapshot(mp, active, site) if active else {'revision': 0, 'products': []}
+        if not active and disable_pending:
+            with mp.connect() as db:
+                rev = db.execute("SELECT nextval('public.mp_commerce_inventory_revision')").fetchone()[0]
+                stock = {'revision': int(rev), 'products': []}
+        for drow in disable_pending:
+            stock['products'].append(dict(
+                woo_id=int(drow['woo_id']),
+                parent_woo_id=int(drow.get('parent_woo_id') or 0),
+                sku=drow['sku'],
+                source_key=drow['source_key'],
+                available=0,
+                represented={},
+            ))
+        if not stock['products']:
+            return dict(dispatches=outcomes, inventory={'status': 'no_active_mappings', 'count': 0})
+        result = request(config['woo_origin'], os.environ['WOO_MP_AUTHORIZATION'], 'POST', '/inventory', stock)
+        confirm_stock(mp, site, stock, active, disable_pending, result, "mp-publication")
+        return dict(dispatches=outcomes, inventory=result)
+    stock = inventory_snapshot(mp, config['published_inventory'], site)
     result = request(config['woo_origin'], os.environ['WOO_MP_AUTHORIZATION'], 'POST', '/inventory', stock)
     return dict(dispatches=outcomes, inventory=result)

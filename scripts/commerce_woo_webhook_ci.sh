@@ -38,7 +38,11 @@ printf '<?php add_filter("pre_wp_mail", "__return_true");\n' > \
 "$COMMERCE_WP_CLI" option update siteurl http://127.0.0.1:8100
 "$COMMERCE_WP_CLI" plugin install /fixture/woo.zip --activate
 cp wordpress/dank-mu-plugins/rootedops-ecwid-history.php "$fixture/wordpress/wp-content/mu-plugins/"
-"$COMMERCE_WP_CLI" eval-file "$GITHUB_WORKSPACE/scripts/commerce_history_woo_ci.php"
+"$COMMERCE_WP_CLI" eval-file "$GITHUB_WORKSPACE/scripts/commerce_history_woo_ci.php" | tee "$fixture/history.log"
+pair="$(sed -n 's/^HISTORY_PAIR=//p' "$fixture/history.log")"
+[[ "$pair" =~ ^[A-Za-z0-9+/]+=*$ ]]
+docker exec -e "SYNTHETIC_HISTORY_PAIR=$pair" -w /home/frappe/frappe-bench commerce-erp-http \
+  bench --site erp-test.danks.store execute rootedops_commerce.tests.order_http_fixture.verify_history_pair
 cp wordpress/dank-mu-plugins/rootedops-fulfillment.php "$fixture/wordpress/wp-content/mu-plugins/"
 "$COMMERCE_WP_CLI" config set ROOTEDOPS_MP_WOO_ENABLED true --raw
 "$COMMERCE_WP_CLI" config set ROOTEDOPS_MP_CASH_ENABLED true --raw

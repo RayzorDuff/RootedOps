@@ -1,5 +1,11 @@
 {
   "enabled": false,
+  "auto_submit": false,
+  "production_policy": {
+    "version": 1,
+    "enabled": false,
+    "approved_references": {}
+  },
   "company": "REVIEW_REQUIRED",
   "expense_account": "REVIEWED_SHIPPING_EXPENSE_ACCOUNT",
   "funding_account": "REVIEWED_POSTAGE_FUNDING_OR_CLEARING_ACCOUNT",

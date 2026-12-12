@@ -13,7 +13,7 @@ import tarfile
 import time
 import yaml
 from host_recovery import ROOT,projects,command,deployment_hosts
-from commerce_restore import read_env,copy_counts,copy_count_query
+from commerce_restore import CARRIER_RESTORE_FENCE,read_env,copy_counts,copy_count_query
 
 # One archive contract is shared with the nightly producer.
 from recovery_bundle import (VOLUME_SPECS as VOLUMES, PG,
@@ -381,11 +381,16 @@ class Recovery:
     for service,user,database in self.postgres_targets(env):
         file=service+'.sql.gz'
         if not self.selected(file) or not (self.backup/'db'/file).is_file():continue
-        if resume_test2 and service in {s for s,_ in PG[:3]}:
+        resumed = resume_test2 and service in {s for s,_ in PG[:3]}
+        if not resumed:
+            self.dc('core','up','-d','--no-deps',service);self.ready('core',service)
+            self.sql('core',file,['exec','-T',service,'psql','-v','ON_ERROR_STOP=1','-U',user,'-d',database])
+        if service == 'mushroomprocess-bridge-postgres':
+            self.dc('core','exec','-T',service,'psql','-v','ON_ERROR_STOP=1','-U',user,'-d',database,
+                    '-c',CARRIER_RESTORE_FENCE)
+        if resumed:
             restored.append(file)
             continue
-        self.dc('core','up','-d','--no-deps',service);self.ready('core',service)
-        self.sql('core',file,['exec','-T',service,'psql','-v','ON_ERROR_STOP=1','-U',user,'-d',database])
         expected=copy_counts(self.backup/'db'/file)
         for table,count in expected.items():
             actual=self.dc('core','exec','-T',service,'psql','-v','ON_ERROR_STOP=1','-U',user,'-d',database,'-Atc',copy_count_query(table),capture_output=True,text=True).stdout.strip()
@@ -412,7 +417,7 @@ class Recovery:
         target_site=env['ERPNEXT_SITE_NAME']
         if not re.fullmatch(r'[a-zA-Z0-9.-]+',target_site):raise ValueError('Invalid test ERP hostname')
         if target_site==source_site and not self.retain_test_site:raise ValueError('Source ERP hostname must differ from test hostname')
-        script="import json,pathlib,sys;s=pathlib.Path('sites');p=s/sys.argv[1];q=s/sys.argv[2];p.rename(q) if p!=q else None;f=q/'site_config.json';c=json.loads(f.read_text());c.update(db_host='erpnext-db',db_user=c['db_name'],host_name='https://'+sys.argv[2],maintenance_mode=1,pause_scheduler=1);f.write_text(json.dumps(c));f.chmod(0o600)"
+        script="import json,pathlib,sys;s=pathlib.Path('sites');p=s/sys.argv[1];q=s/sys.argv[2];p.rename(q) if p!=q else None;f=q/'site_config.json';c=json.loads(f.read_text());c.update(db_host='erpnext-db',db_user=c['db_name'],host_name='https://'+sys.argv[2],maintenance_mode=1,pause_scheduler=1);c.pop('commerce_routine_order',None);f.write_text(json.dumps(c));f.chmod(0o600)"
         self.dc('core','run','--rm','--no-deps','--entrypoint','python','erpnext-backend','-c',script,source_site,target_site)
         restored.append(erp.name)
     # Preserve all bind archives privately, never activate backed-up production NGINX.

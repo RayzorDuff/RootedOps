@@ -60,3 +60,43 @@ review/submission is separate from outbox acknowledgement. EPS/card settlement
 reconciliation remains a separately documented follow-up increment.
 
 MushroomProcess owns assignment, boxes, actual postage/refunds, label artifacts, printing and physical handover. RootedOps retains the quantity/tracking bridge and stock-neutral ERP fulfillment receipts. No new checkout rates, stock changes, revenue calculation, purchases or pickups are authorized. See the [operating procedure](../../operations/commerce.md#shipping-cost-reconciliation).
+
+## Clover funding and fee reconciliation
+
+Clover charge details identify transactions, not actual deposit composition or processing fees. The settlement contract requires a reviewed funding report, merchant statement or verified funding API with merchant/currency, source hash, funding identity and matched bank evidence. Gross clearing is checked against posted ERP GL by channel and voucher. Actual withheld fees, separate fee debits, posted reversals and explicitly classified adjustments are distinct; gross less net is not inferred as fees. Reimports resolve the same draft; conflicting or reused bank, line or voucher references and unbalanced evidence stop for reconciliation. No automatic submission or live merchant acceptance is implied.
+
+Implementation: `erpnext/apps/rootedops_commerce/rootedops_commerce/clover_settlement.py`, `settlement_contract.py` and `integrations/commerce/import_clover_funding.py`. See the [operating procedure](../../operations/commerce.md#clover-settlement-staging).
+
+Provider references: [charge API](https://docs.clover.com/dev/reference/getchargescharge), [charge example](https://docs.clover.com/dev/docs/get-a-charge), [Finances and deposits](https://docs.clover.com/dev/docs/test-merchants-get-the-new-clover-dashboard), [monthly statements](https://clover.streamlinepayments.com/hc/en-us/articles/4493016775188-How-can-a-merchant-access-their-monthly-statement). Merchant-specific funding API and export layout remain unverified.
+## Dynamic reviewed catalog mapping contract
+
+`integrations/commerce/catalog_mapping.py` and `rootedops_commerce.catalog_mapping`
+implement a versioned, explicitly reviewed catalog activation contract replacing
+the fixed 24-product (`ecommerce_id` 62–85) cohort while keeping `legacy_24`
+available for controlled cutover and rollback:
+
+- `load_reviewed_cohort` reads active, paused, disable-pending, disabled, and
+  order-admission mappings from MushroomProcess `public.mp_catalog_worker('active_cohort')`,
+  enforcing unique `ecommerce_id`, `woo_id`, SKU, and `source_key` identities and
+  failing closed on unsupported `catalog_mode` values or a missing MushroomProcess
+  connection in `dynamic_reviewed` mode.
+- `scripts/commerce_stock_publish_local.py`, `integrations/commerce/mp_publication.py`,
+  and `integrations/commerce/production_order.py` (`review`, `work-once`, `cycle`,
+  `publish`) consume the same cohort revision without falling back to stale static
+  `orders.json` entries in `dynamic_reviewed` mode, preserving `rootedops-fulfillment.php`
+  stock-decrement, cutoff, discounted/zero-balance, and `_rootedops_source_key` protections.
+- `validate_legacy_24_rollback` enforces rollback preconditions whenever `legacy_24`
+  runs against an active MP `074` database, refusing to reactivate disabled/paused
+  legacy mappings (`62..85`), publish drifted identities, or orphan active or
+  open-order non-legacy mappings.
+- New product creation (`execute_new_product_request` + `rootedops_commerce.catalog_mapping.create_or_link_product`)
+  establishes canonical ERPNext `Item`, `Commercial Product Content` (`Draft`),
+  and positive reviewed `Item Price` before creating non-sellable WooCommerce
+  drafts (`status=draft`, `stock_quantity=0`, `backorders=no`) with durable
+  `idempotency_key` reconciliation on uncertain timeouts.
+- Editorial drift detection (`detect_editorial_drift`) is strictly read-only,
+  never writes live WooCommerce descriptions/SEO, never reverse-syncs into ERPNext,
+  and protects WooCommerce storefront media. See
+  [Inventory & Commerce Mapping](../../operations/commerce.md#inventory--commerce-mapping-catalog_modedynamic_reviewed).
+- **Recurring commercial catalog publication (`MushroomProcess#86`)**: `rootedops_commerce` `0.3.12` (`catalog_publication.py` and extended `Commerce Channel Override`) + `integrations/commerce/catalog_publication.py` + `scripts/commerce_catalog_publish.py` implement reviewed initial reconciliation, digest-locked ERP backfill, recurring ERPNext-to-WooCommerce projection of shared titles, short/full descriptions, shared SEO metadata, base prices with explicit channel overrides, and commercial identifiers (SKU/GTIN) across simple products and variations with `context=edit` readback, durable SQLite receipts, revision-aware retries, and strict protection of WordPress imagery, physical stock, reservations, orders, and non-sellable draft status. See [Recurring Commercial Catalog Publication acceptance](../acceptance/recurring-catalog-publication.md).
+- **Google Shopping & Meta commerce feed migration (`#155`)**: `integrations/commerce/channel_feeds.py` and `scripts/commerce_channel_feeds.py` generate validated Google Merchant Center RSS 2.0 XML (`g:` namespace) and Meta Commerce Manager CSV feeds grounded in ERPNext commercial authority, MushroomProcess-derived availability (with stale-stock drift exclusion), WordPress public media (`https://dankmushrooms.net`), and reviewed external offer/retailer ID crosswalks with legacy Ecwid diff verification. See [Google Shopping & Meta Commerce Migration Plan](../../operations/google-meta-commerce-migration.md).

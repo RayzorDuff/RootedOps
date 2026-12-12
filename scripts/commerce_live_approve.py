@@ -1,16 +1,19 @@
 """Update only the existing live-order scope from the ERP backend container."""
 import argparse
+from datetime import datetime, timezone
 import fcntl
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import tempfile
 
 SITE_CONFIG = Path('/home/frappe/frappe-bench/sites/erp.danks.store/site_config.json')
 
 
-def apply(scope, action, order_id=None, charge_id=None):
+def apply(scope, action, order_id=None, charge_id=None, *, commercial_sha256=None,
+          treatment=None, review_reference=None, sales_invoice=None, actor=None):
     if scope.get('enabled') is not True or not scope.get('not_before_gmt'):
         raise ValueError('Enable and verify the existing pilot first')
     scope = dict(scope)
@@ -37,6 +40,32 @@ def apply(scope, action, order_id=None, charge_id=None):
         if approval.get('clover_charge_id') not in (None, charge_id):
             raise ValueError('Charge approval already exists and differs; review before proceeding')
         approval.update(capture_enabled=True, clover_charge_id=charge_id)
+    elif action in ('zero-review', 'zero-invoice'):
+        if (approval.get('enabled') is not True or approval.get('capture_enabled')
+                or approval.get('clover_charge_id')
+                or not re.fullmatch(r'[a-f0-9]{64}', commercial_sha256 or '') or not actor):
+            raise ValueError('Admitted no-payment order and reviewed commercial digest required')
+        saved = dict(approval.get('zero_balance') or {})
+        if action == 'zero-review':
+            if (treatment not in ('owner_distribution', 'promotional_expense')
+                    or not re.fullmatch(r'[A-Za-z0-9_.-]{1,128}', review_reference or '')):
+                raise ValueError('Reviewed accounting treatment and reference required')
+            wanted = dict(commercial_sha256=commercial_sha256, treatment=treatment,
+                          review_reference=review_reference)
+            if saved and any(saved.get(k) != v for k, v in wanted.items()):
+                raise ValueError('Existing zero balance review differs')
+            if not saved:
+                saved = dict(wanted, reviewed_by=actor,
+                             reviewed_at=datetime.now(timezone.utc).isoformat())
+        else:
+            if (saved.get('commercial_sha256') != commercial_sha256
+                    or not re.fullmatch(r'[A-Za-z0-9_.-]{1,140}', sales_invoice or '')
+                    or saved.get('sales_invoice') not in (None, sales_invoice)):
+                raise ValueError('Select one invoice for the current approved digest')
+            if not saved.get('sales_invoice'):
+                saved.update(sales_invoice=sales_invoice, invoice_reviewed_by=actor,
+                             invoice_reviewed_at=datetime.now(timezone.utc).isoformat())
+        approval['zero_balance'] = saved
     approvals[order_id] = approval
     scope['approved_orders'] = approvals
     return scope
@@ -44,11 +73,15 @@ def apply(scope, action, order_id=None, charge_id=None):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('action', choices=('review', 'admit', 'capture', 'same-installation', 'storefront-domain'))
+    p.add_argument('action', choices=('review', 'admit', 'capture', 'zero-review', 'zero-invoice', 'same-installation', 'storefront-domain'))
     p.add_argument('--woo-origin', choices=('https://shop-test.danks.store', 'https://dankmushrooms.net'),
                    default='https://dankmushrooms.net')
     p.add_argument('--order-id')
     p.add_argument('--charge-id')
+    p.add_argument('--commercial-sha256')
+    p.add_argument('--treatment')
+    p.add_argument('--review-reference')
+    p.add_argument('--sales-invoice')
     args = p.parse_args()
     lock = SITE_CONFIG.with_name('commerce-live-order.lock')
     with lock.open('a') as handle:
@@ -73,7 +106,11 @@ def main():
                 customer['woo_origin'] = args.woo_origin
         else:
             config['commerce_live_order'] = apply(config['commerce_live_order'], args.action,
-                                                 args.order_id, args.charge_id)
+                                                 args.order_id, args.charge_id,
+                                                 commercial_sha256=args.commercial_sha256,
+                                                 treatment=args.treatment, review_reference=args.review_reference,
+                                                 sales_invoice=args.sales_invoice,
+                                                 actor=pwd.getpwuid(os.getuid()).pw_name)
         with tempfile.NamedTemporaryFile(mode='w', dir=SITE_CONFIG.parent, delete=False) as output:
             json.dump(config, output, indent=2)
             output.write('\n')

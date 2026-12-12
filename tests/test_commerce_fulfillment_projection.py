@@ -32,3 +32,18 @@ class FulfillmentProjection(unittest.TestCase):
         self.assertEqual(add_quantities(plan, partial, rows), {'3': 2})
         with self.assertRaisesRegex(ValueError, 'exceeds'):
             add_quantities(plan, {'3': 2}, rows)
+
+    def test_production_assignment_without_handover_cannot_be_projected(self):
+        inventory = MagicMock()
+        db = inventory.connect.return_value.__enter__.return_value
+        db.execute.return_value.fetchone.return_value = None
+        erp = SimpleNamespace(base='https://erp.danks.store', authorization='fixture', request=Mock())
+        args = inventory, erp, ('woocommerce', 'danks.store', '10'), 'fixture', 'x' * 32
+        with self.assertRaisesRegex(ValueError, 'not queued'):
+            reconcile_shipment(*args, production=True)
+        erp.request.assert_not_called()
+        self.assertIn("target='erp'", db.execute.call_args.args[0])
+        db.execute.return_value.fetchone.return_value = (1,)
+        db.execute.return_value.fetchall.return_value = [('SO', '1', 'ITEM', 1)]
+        erp.request.return_value = {'message': {'status': 'fulfilled'}}
+        self.assertEqual(reconcile_shipment(*args, production=True)['status'], 'fulfilled')

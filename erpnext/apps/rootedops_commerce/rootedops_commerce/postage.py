@@ -9,7 +9,7 @@ import json
 import frappe
 from rootedops_commerce.contract import mapping_key
 from rootedops_commerce.external_receipt import canonical, lock_receipt, finish
-from rootedops_commerce import live_order
+from rootedops_commerce.live_order import ERP_SITE, WOO_SITE
 from rootedops_commerce.clover_payment import STAGING
 
 ACTUAL_PROVENANCE = frozenset({'production', 'manual_actual'})
@@ -32,6 +32,23 @@ def entries(kind, value, expense, funding):
             dict(account=credit,credit_in_account_currency=float(n))]
 
 
+def authorize_scope(config, data):
+    if frappe.local.site == ERP_SITE:
+        policy = config.get('production_policy') or {}
+        approvals = policy.get('approved_references') or {}
+        approval = approvals.get(data['reference']) or {}
+        if (policy.get('version') != 1 or policy.get('enabled') is not True
+                or data['site_key'] != WOO_SITE
+                or approval.get('classification') != 'business_postage'
+                or approval.get('order_id') != data['external_order_id']
+                or approval.get('box_id') != data.get('box_id')
+                or not approval.get('box_id')):
+            raise ValueError('Production postage requires an explicitly reviewed business classification and scope')
+        return
+    if STAGING.get(frappe.local.site) != data.get('site_key') or not STAGING.get(frappe.local.site):
+        raise ValueError('Postage accounting requires matched isolated staging sites or approved production scope')
+
+
 @frappe.whitelist(methods=['POST'])
 def record(payload,signature):
     config=frappe.conf.get('commerce_mp_postage') or {}
@@ -52,9 +69,7 @@ def record(payload,signature):
         raise ValueError('Immutable carrier cost evidence required')
     if data.get('carrier_environment') not in ACTUAL_PROVENANCE:
         raise ValueError('Immutable production or manual_actual carrier provenance required')
-    live=live_order.authorize(data)
-    if not live and (STAGING.get(frappe.local.site)!=data.get('site_key') or not STAGING.get(frappe.local.site)):
-        raise ValueError('Postage accounting requires matched isolated staging sites or approved production scope')
+    authorize_scope(config, data)
     state=frappe.get_doc('Commerce Order State',mapping_key(data['provider'],data['site_key'],data['external_order_id']),for_update=True)
     state.check_permission('read')
     order=frappe.get_doc('Sales Order',state.sales_order)
@@ -77,14 +92,20 @@ def record(payload,signature):
         result=json.loads(previous.result)
         if (result['amount']!=str(n) or result['company']!=order.company
                 or result.get('expense_account')!=expense or result.get('funding_account')!=funding
-                or result.get('carrier_environment')!=data['carrier_environment']):
+                or result.get('carrier_environment')!=data['carrier_environment']
+                or (frappe.local.site == ERP_SITE and (
+                    result.get('external_order_id') != data['external_order_id']
+                    or result.get('box_id') != data.get('box_id')
+                    or result.get('kind') != 'postage'
+                ))):
             raise ValueError('Refund does not match acknowledged original postage')
     receipt=lock_receipt('mp_postage',[data['site_key'],data['reference']],data)
     if receipt.result:return json.loads(receipt.result)
+    scope = {key: data.get(key) for key in ('external_order_id', 'box_id', 'kind')}
     if n==0:
         return finish(receipt,dict(reference=data['reference'],docstatus=0,status='no_cost',amount=str(n),
                                    carrier_environment=data['carrier_environment'],
-                                   company=order.company,expense_account=expense,funding_account=funding))
+                                   company=order.company,expense_account=expense,funding_account=funding, **scope))
     je=frappe.new_doc('Journal Entry')
     je.company=order.company
     je.posting_date=frappe.utils.today()
@@ -95,4 +116,4 @@ def record(payload,signature):
     je.insert()  # Deliberately draft; approval/submission remains ERP accounting work.
     return finish(receipt,dict(reference=data['reference'],journal_entry=je.name,docstatus=0,
                               status='draft_for_review',amount=str(n),carrier_environment=data['carrier_environment'],
-                              company=order.company,expense_account=expense,funding_account=funding))
+                              company=order.company,expense_account=expense,funding_account=funding, **scope))

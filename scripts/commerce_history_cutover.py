@@ -52,10 +52,12 @@ def allocate(amount, weights):
     return [format(Decimal(value) / 100, '.2f') for value in units]
 
 
-def compile_orders(source, woo, erp):
+def compile_orders(source, woo, erp, *, complete=False):
     if str(source['store_id']) != '95802503':
         raise ValueError('Unexpected Ecwid store')
     users = {row['email'].strip().lower(): row['id'] for row in woo['users']}
+    if len(users) != len(woo['users']):
+        raise ValueError('Ambiguous Woo identity')
     users_by_id = {str(row['id']): row for row in woo['users']}
     products = {str(row['id']): row for row in woo['products']}
     by_source, by_sku = {}, {}
@@ -70,13 +72,15 @@ def compile_orders(source, woo, erp):
             by_sku[row['sku']] = row
     plans, seen = [], set()
     for raw in sorted(source['orders'], key=lambda row: str(row['id'])):
+        if not str(raw.get('id') or '').strip():
+            raise ValueError('Missing order identity')
         oid = str(raw['id'])
         if oid in seen:
             raise ValueError('Duplicate Ecwid order')
         seen.add(oid)
         # Import recorded sales, not unpaid/unfulfilled checkout attempts. An
         # unpaid delivered order is retained: fulfillment is independent proof.
-        if (raw.get('paymentStatus') not in ('PAID', 'REFUNDED')
+        if (not complete and raw.get('paymentStatus') not in ('PAID', 'REFUNDED')
                 and raw.get('fulfillmentStatus') not in ('SHIPPED', 'DELIVERED')):
             continue
         email = str(raw.get('email') or '').strip().lower()
@@ -107,6 +111,8 @@ def compile_orders(source, woo, erp):
             raise ValueError('Source currency needs review: ' + oid)
         lines, line_ids = [], set()
         for line in raw['items']:
+            if not str(line.get('id') or '').strip():
+                raise ValueError('Missing line identity')
             lid = str(line['id'])
             qty = Decimal(str(line['quantity']))
             if lid in line_ids or not qty.is_finite() or qty <= 0:
@@ -138,7 +144,11 @@ def compile_orders(source, woo, erp):
             line.update(net=format(amount, '.2f'), tax=tax_part,
                         rate=format(amount / Decimal(line['quantity']), 'f'))
         payment, fulfillment = raw['paymentStatus'], raw['fulfillmentStatus']
-        if payment == 'REFUNDED':
+        if complete and payment == 'CANCELLED':
+            status = 'cancelled'
+        elif complete and payment == 'PARTIALLY_REFUNDED':
+            status = 'refunded' if fulfillment == 'WILL_NOT_DELIVER' else 'on-hold'
+        elif payment == 'REFUNDED':
             status = 'refunded'
         elif payment == 'PAID':
             status = 'completed' if fulfillment in ('DELIVERED', 'SHIPPED') else 'processing'
