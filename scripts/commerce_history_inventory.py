@@ -1,8 +1,9 @@
 """Offline anti-join of original private cutover receipts. Never infer live state."""
+import argparse
 from collections import Counter
+from hashlib import sha256
 import json
 from pathlib import Path
-import sys
 from commerce_history_cutover import digest, money
 
 
@@ -44,8 +45,70 @@ def reconcile(source, review, woo, erp):
     return rows
 
 
-if __name__ == '__main__':
-    root = Path(sys.argv[1])
+ARCHIVE_DATASETS = frozenset({
+    'orders', 'order_lines', 'customers', 'products', 'variations',
+    'media', 'payment_evidence', 'refund_evidence',
+})
+
+
+def verify_archive(root, manifest):
+    """Verify preserved files and normalized counts against separately reported totals."""
+    if not manifest.get('store_id') or not manifest.get('cutoff_utc'):
+        raise ValueError('Manifest requires store and export cutoff')
+    datasets = manifest['datasets']
+    if set(datasets) != ARCHIVE_DATASETS:
+        raise ValueError('Manifest dataset coverage differs from the retirement contract')
+    root = root.resolve()
+    verified = {}
+    normalized_paths = set()
+
+    def verify_file(entry):
+        path = (root / entry['path']).resolve()
+        if not path.is_relative_to(root):
+            raise ValueError('Evidence path must be within the archive')
+        if path not in verified:
+            checksum = sha256()
+            with path.open('rb') as stream:
+                for block in iter(lambda: stream.read(1024 * 1024), b''):
+                    checksum.update(block)
+            verified[path] = checksum.hexdigest()
+        if verified[path] != entry['sha256']:
+            raise ValueError('Archive checksum mismatch')
+        return path
+
+    counts = {}
+    for name, entry in sorted(datasets.items()):
+        if type(entry.get('expected_count')) is not int or entry['expected_count'] < 0:
+            raise ValueError(f'Independent count required for {name}')
+        if not entry.get('count_evidence') or not entry.get('raw'):
+            raise ValueError(f'Raw export and independent count reference required for {name}')
+        originals = {verify_file(raw) for raw in entry['raw']}
+        normalized = verify_file(entry['normalized'])
+        if normalized in normalized_paths or normalized in originals:
+            raise ValueError('Each dataset needs its own normalized file')
+        normalized_paths.add(normalized)
+        records = json.loads(normalized.read_bytes())
+        if not isinstance(records, list):
+            raise ValueError(f'Expected a normalized array for {name}')
+        counts[name] = len(index(records, 'id'))
+        if counts[name] != entry['expected_count']:
+            raise ValueError(f'Archive count mismatch for {name}')
+    return {'counts': counts, 'files_verified': len(verified),
+            'requires_operator_review': ['source filters/pagination and count evidence',
+                                         'financial and historical identity reconciliation',
+                                         'archive protection and independent restore']}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('root', type=Path)
+    parser.add_argument('--archive-manifest', type=Path,
+                        help='Verify protected original exports and normalized population counts')
+    args = parser.parse_args()
+    if args.archive_manifest:
+        print(json.dumps(verify_archive(args.root, json.loads(args.archive_manifest.read_bytes()))))
+        return
+    root = args.root
     archive = root / 'history-review'
     records = reconcile(*(json.loads(path.read_bytes()) for path in [
         root / 'ecwid-source.json', archive / 'review.json',
@@ -54,3 +117,7 @@ if __name__ == '__main__':
                missing_erp=sum(not r['sales_order'] for r in records),
                missing_currency=sum(not r['currency'] for r in records),
                statuses=Counter((r['payment'], r['fulfillment']) for r in records)))
+
+
+if __name__ == '__main__':
+    main()

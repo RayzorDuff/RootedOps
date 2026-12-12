@@ -1,6 +1,6 @@
 # Commerce runtime observation, December 11 2026 UTC
 
-Use the [reviewed register, dependency classes and all retirement gates](https://github.com/RayzorDuff/RootedOps/blob/7a1d9ad2e336a12a3a13499e033bff9ddc5ac2b1/docs/engineering/acceptance/ecwid-retirement-readiness.md) as the specification for this supplement. PR #223 remains separate. Keep Ecwid active.
+Use the [reviewed register, dependency classes and all retirement gates](https://github.com/RayzorDuff/RootedOps/blob/7a1d9ad2e336a12a3a13499e033bff9ddc5ac2b1/docs/engineering/acceptance/ecwid-retirement-readiness.md) as the specification for this supplement. PR #223 is merged and supplies the original audit baseline. Keep Ecwid active.
 
 | Installed evidence | Interpretation |
 |---|---|
@@ -78,3 +78,11 @@ The December 11 pre-shipping backup recorded the same RootedOps and MP checkout 
 * Over the 24 hours ending 22:00 UTC, 5,331 visible customer responses indicated idle. The longest observed gap was about 27.5 minutes. Check maintenance history and log coverage before treating this as downtime. Add alerts for missing acknowledgments independently of process success.
 
 The single-hour observations and this snapshot do not cover native active workflows, current plugin versions, end-to-end capacity, present balances or outstanding order population. Readback remains mandatory.
+
+## Deployed pricing and recovery update
+
+The operator deployed merged #236 at `5301dab2bda3b1e2df3c26b93205e695b3905dd0` with `erpnext/deploy.sh` commerce, after database, files and source backups. Installed ERPNext 16.13.0, Frappe 16.14.0 and rootedops_commerce 0.3.10 matched runtime source hashes and imports. The exact pending ERP receipt recovered while preserving the existing three MP holds. A submitted stock-neutral invoice linked to the submitted Sales Order retained list prices, full line discounts and zero payable. There was no Payment Entry. Reviewed owner-distribution evidence enabled reservation confirmation and assignment. This order is accepted for admission. Physical fulfillment is tracked separately.
+
+The loaded persistent image still needs independent reconstruction acceptance. The tracked custom Dockerfile installs both editable packages and now checks their Python distributions and representative imports. Run the candidate-only helper on the isolated build host with a private deployment configuration. Record the image ID before recreating any disposable environment, use the same image for ERP workers, then verify install/migrate and an egress-fenced restore. Compare installed application versions and receipts. The earlier single-host source deploy cannot certify the standalone image.
+
+For archive coverage, run `python3 scripts/commerce_history_inventory.py PRIVATE_ARCHIVE --archive-manifest PRIVATE_MANIFEST`. The manifest contains `store_id`, `cutoff_utc` and `datasets` keyed by orders, order_lines, customers, products, variations, media, payment_evidence and refund_evidence. Each dataset provides `raw` as a list of original file descriptors, a separate `normalized` JSON array file descriptor, an independently established `expected_count` and `count_evidence` reference. Each descriptor uses an archive-relative `path` and SHA-256 `sha256`. Normalized rows carry stable `id` values. Preserve original source files, source queries/filters, page totals and the supporting count evidence. Hash and count verification supports coverage review while financial reconciliation, protection and independent restore are separate gates.

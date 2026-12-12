@@ -51,13 +51,19 @@ sudo docker run --rm --network none \
   --entrypoint /home/frappe/frappe-bench/env/bin/python "$tag" -c '
 from pathlib import Path
 import importlib
+from importlib.metadata import version
 for name in ("rootedops_payroll","rootedops_commerce"):
     mod=importlib.import_module(name)
     path=Path(mod.__file__).resolve()
     root=Path("/home/frappe/frappe-bench/apps") / name
     if not path.is_relative_to(root):
         raise SystemExit("Unexpected app import path: "+str(path))
-    print(name,getattr(mod,"__version__","unversioned"),path)
+    installed = version(name)
+    if getattr(mod, "__version__", installed) != installed:
+        raise SystemExit("Package and source version differ for " + name)
+    print(name, installed, path)
+importlib.import_module("rootedops_commerce.live_order")
+importlib.import_module("rootedops_payroll.hooks")
 '
 echo "Candidate imports passed; no production container or volume changes."
 sudo docker image inspect "$tag" --format 'Image ID: {{.Id}}'
