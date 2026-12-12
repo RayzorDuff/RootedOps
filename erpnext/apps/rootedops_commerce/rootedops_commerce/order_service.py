@@ -9,13 +9,17 @@ import json
 from decimal import Decimal
 import frappe
 from rootedops_commerce.contract import mapping_key
-from rootedops_commerce import live_order
+from rootedops_commerce import live_order, native_pricing
 
 
 def _authorized(financial=False):
     if not frappe.conf.get('commerce_order_integration_enabled'):raise ValueError('Order integration disabled')
     roles={'System Manager','Accounts Manager'} if financial else {'System Manager','Sales Manager'}
     if not roles & set(frappe.get_roles()):frappe.throw('Commerce role required',frappe.PermissionError)
+
+
+class CommerceTaxClassError(ValueError):
+    """An authoritative item class needs operator review."""
 
 
 def validate_draft(values,event):
@@ -55,7 +59,7 @@ def validate_draft(values,event):
             raise ValueError('Approved item tax classifications required')
         for line in quote.get('lines', []):
             if not isinstance(line, dict) or class_map.get(line.get('item_code')) != line.get('tax_class'):
-                raise ValueError('Missing or mismatched authoritative item tax class')
+                raise CommerceTaxClassError('Missing or mismatched authoritative item tax class')
         expected_taxes = validate_quote(quote, values['items'], values['currency'],
                                         event['total'])
         validate_erp_taxes(expected_taxes, values.get('taxes', []))
@@ -189,11 +193,6 @@ def stage_order(payload):
     validate_draft(values, validation_event)
     if mode == 'unpaid_pilot':
         _validate_pilot_commercial(values, event)
-    if data.get('preflight') is True:
-        if not live:
-            raise ValueError('Production-only order validation')
-        check_draft_records(values)
-        return {'status': 'validated'}
     key=mapping_key(event['provider'],event['site_key'],event['external_order_id'])
     # Preserve pre-existing order fingerprints when no tax quote was supplied.
     # Once a quote is supplied, its immutable identity binds every replay.
@@ -211,6 +210,19 @@ def stage_order(payload):
                            'quantity': line['quantity']} for line in event['lines']}
         if len(fulfillment_map) != len(event['lines']):
             raise ValueError('Duplicate fulfillment line IDs')
+    preflight = data.get('preflight') is True
+    if preflight and not live:
+        raise ValueError('Production-only order validation')
+    rows = native_pricing.item_rows(values, event) if mode == 'reviewed_mapping' else None
+    native_values = dict(values, items=rows) if rows is not None else values
+    if preflight and not frappe.db.exists('Commerce Order State', key):
+        check_draft_records(values)
+        candidate = frappe.get_doc(dict(native_values, doctype='Sales Order'))
+        candidate.check_permission('create')
+        candidate.set_missing_values(for_validate=True)
+        candidate.calculate_taxes_and_totals()
+        native_pricing.check_order(candidate, values, event, rows)
+        return {'status': 'validated'}
     if frappe.db.exists('Commerce Order State',key):
         # Lock state before checking revision and writing ERP status/identities.
         frappe.db.sql('SELECT name FROM `tabCommerce Order State` WHERE name=%s FOR UPDATE',(key,))
@@ -221,7 +233,9 @@ def stage_order(payload):
             raise ValueError('Same-revision status conflict')
         order=frappe.get_doc('Sales Order',state.sales_order);order.check_permission('read')
         if order.docstatus==2:raise ValueError('Cancelled ERP order requires explicit reconciliation')
-        if Decimal(str(order.grand_total))!=Decimal(event['total']):raise ValueError('ERP order total drift requires review')
+        native_pricing.check_order(order, values, event, rows)
+        if preflight:
+            return {'status': 'validated'}
         if fulfillment_map is not None:
             if state.fulfillment_line_map and json.loads(state.fulfillment_line_map) != fulfillment_map:
                 raise ValueError('Fulfillment line identity drift')
@@ -235,8 +249,8 @@ def stage_order(payload):
             'status':event['status'],'draft_hash':fingerprint}).insert()
         if event['status'] in ('cancelled','failed','refunded'):
             raise ValueError('Unseen terminal order requires review, not new demand')
-        order=frappe.get_doc(dict(values,doctype='Sales Order')).insert()
-        if Decimal(str(order.grand_total))!=Decimal(event['total']):raise ValueError('ERP calculated total mismatch')
+        order = frappe.get_doc(dict(native_values, doctype='Sales Order')).insert()
+        native_pricing.check_order(order, values, event, rows)
         if fulfillment_map is not None:
             state.fulfillment_line_map = json.dumps(fulfillment_map, sort_keys=True)
         state.sales_order=order.name;state.save()

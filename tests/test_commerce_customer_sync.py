@@ -77,7 +77,9 @@ class CustomerSignals(unittest.TestCase):
         run.return_value.stdout = 'private response body\n403'
         with patch('sys.stderr', new_callable=io.StringIO) as stderr, self.assertRaises(RuntimeError):
             request_erp_customer(url, token, 'POST', {'payload': '{}'})
-        self.assertEqual(stderr.getvalue(), 'ERP customer request: HTTP 403\n')
+        self.assertIn('operation=consume_signal', stderr.getvalue())
+        self.assertIn('status=403', stderr.getvalue())
+        self.assertNotIn('private response body', stderr.getvalue())
 
     def test_customer_worker_does_not_apply_inventory_and_resumes_erp_receipt(self):
         raw, signature = signed()

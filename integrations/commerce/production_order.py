@@ -181,6 +181,9 @@ def main():
     if os.environ.get('COMMERCE_PRODUCTION_ORDER_PILOT') != '1' or args.config.stat().st_mode & 0o077:
         parser.error('Explicit production opt-in and private config required')
     config = json.loads(args.config.read_text())
+    if args.event_id and (args.command not in ('replay', 'work-once')
+                          or not re.fullmatch(r'[a-f0-9]{64}', args.event_id)):
+        parser.error('Choose an exact authenticated receipt digest for replay or recovery')
     order_id, cutoff = order_scope(config, args.command, args.order_id)
     key = ('woocommerce', SITE, order_id)
     if config['inbox_database'] == config['mp_database']:
@@ -249,7 +252,8 @@ def main():
     if command == 'work-once':
         row = pilot_config(config)
         print(json.dumps({'worked': deliver_one(inbox, mp, erp, site=SITE, order_id=order_id,
-                                               pilot_configs={SITE: row})}))
+                                               pilot_configs={SITE: row}, event_id=args.event_id),
+                          'receipts': inbox.order_status(key)}))
     elif command == 'zero-balance':
         print(json.dumps(reconcile_zero_balance(inbox, mp, erp, key, production=True)))
     elif command == 'capture':

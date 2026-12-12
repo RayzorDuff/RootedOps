@@ -3,6 +3,7 @@
 This changelog summarizes meaningful RootedOps milestones. Complete historical entries, including incremental development phases and their original wording, are preserved in the [indexed changelog source record](docs/engineering/archive/source/doc/CHANGELOG.md). [Release records](releases/README.md) retain exact versions and provenance.
 
 ## [Unreleased]
+- Preserve reviewed Woo merchandise prices and discounts in native ERP calculation. Check draft pricing before reserving stock and support recovery of a named ERP target after a verified MP receipt.
 - Document channel ownership and add an offline ERPNext-to-WooCommerce editorial comparison for reviewed backfill and drift triage.
 - Add an opt-in MushroomProcess USPS worker timer with volatile authorization and a restricted private dotenv projection.
 - Add signed, idempotent draft-only ERPNext journals for actual postage and confirmed refunds reconciled with MushroomProcess migration 072 immutable carrier provenance (`production`/`manual_actual` only; TEM and unknown provenance rejected; automated submission disabled), plus a read-only USPS credential-presence inventory.
