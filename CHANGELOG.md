@@ -4,6 +4,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 - Document channel ownership and add an offline ERPNext-to-WooCommerce editorial comparison for reviewed backfill and drift triage.
+- Hold unverified delivered balances and rehearse invoice-linked historical credit drafts.
 - Prepare historical order accounting reviews and isolated drafts, and exclude historical markers from live intake.
 - Add an opt-in MushroomProcess USPS worker timer with volatile authorization and a restricted private dotenv projection.
 - Add signed, idempotent draft-only ERPNext journals for actual postage and confirmed refunds reconciled with MushroomProcess migration 072 immutable carrier provenance (`production`/`manual_actual` only; TEM and unknown provenance rejected; automated submission disabled), plus a read-only USPS credential-presence inventory.
