@@ -37,7 +37,33 @@ Accept the `-test` hostname suffix, or select another nonempty test suffix if yo
 
 Preparation creates `.test-deployment/` with project Compose files, private credentials, internal networks, a local test SMTP sink and a test-only signing certificate. The repository `.env` becomes a symlink to the generated environment. No applications start during this step.
 
-Keep generated files private. Do not replace them with `.env.example` or copy production credentials into the evaluation environment. The signing certificate is for testing, not real agreements. Optional native developer tools are not required for evaluation.
+Keep generated files private. Do not replace them with `.env.example` or copy production credentials into the evaluation environment. The signing certificate is for testing, not real agreements. Dedicated native agent binaries are provisioned during bootstrap; authentication and use are optional.
+
+### Native development agents
+
+Bootstrap also creates `ai-edanks`, `ai-dank` and `ai-rooted` with private
+homes and development directories, installs Antigravity and Codex 0.174.0
+as each unprivileged user, and verifies their executable availability.
+The Antigravity installer selects the current upstream release; record its
+actual version during acceptance. Existing working installations are preserved;
+a conflicting Codex version or unexpected privileged group stops provisioning.
+The separate optional `--with-codex` operator installer retains its own pin.
+
+This is CLI provisioning, not an always-running service. No provider login,
+inference, paid billing, SSH key generation or copying of authentication state
+occurs automatically. For each host, install the appropriate operator's public
+SSH key into the matching account's private `.ssh/authorized_keys` (mode 0600).
+Keep the private key on the workstation. Verify the host key before connecting.
+Use `sudo -iu ai-dank` (or the intended account), then run
+`~/.local/bin/agy --sandbox --effort medium` and
+`~/.local/bin/codex login --device-auth` for explicit browser authentication.
+Check `agy usage --json` and `codex login status` using the absolute binary
+paths over SSH. Account identity and eligibility are operator-verified;
+never rotate accounts to bypass allowance limits. Test hosts use explicit
+test authorization; do not copy production OAuth stores or private keys.
+Keep agent source separate from live deployment trees, and do not grant
+sudo, Docker socket access or production secrets to these users.
+
 
 ## 3. Validate, then start an empty installation
 

@@ -1,0 +1,132 @@
+"""Qualified private OpenCode server/client lifecycle and bounded private evidence."""
+import base64
+from contextlib import contextmanager
+import http.client
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import secrets
+import signal
+import socket
+import subprocess
+import threading
+import time
+
+import ollama_handoff
+from .schema import ContractError
+from .safety import atomic_private, sandbox_command
+
+
+class RuntimeFailure(ContractError):
+    def __init__(self, category, remediation, exit_code=None):
+        self.category, self.remediation, self.exit_code = category, remediation, exit_code
+        super().__init__(category + ': ' + remediation)
+
+
+def category(stdout=b'', stderr=b'', stage='execution'):
+    data=(stdout+b'\n'+stderr).decode('utf-8',errors='replace').lower()
+    # Only fixed categories leave the private diagnostic store. Error text is
+    # untrusted and can contain prompts, headers, source or provider credentials.
+    if 'sandbox-exec:' in data: return 'sandbox-compilation'
+    if 'bun has crashed' in data or 'panic(main thread)' in data: return 'server-runtime-crash'
+    if 'reporting readiness' in data: return 'server-startup'
+    if 'model unavailable' in data or 'provider.no-route' in data: return 'configuration'
+    if 'configuration' in data or 'configerror' in data or 'invalid config' in data: return 'configuration'
+    if '429' in data or 'rate limit' in data: return 'provider-rate-limit'
+    if 'provider http 402' in data or 'allowance' in data or 'quota' in data or 'insufficient_quota' in data: return 'upstream-allowance-exhausted'
+    if 'budget exhausted' in data: return 'budget-exhaustion'
+    if '401' in data or 'unauthorized' in data: return 'provider-authentication'
+    if '403' in data or 'forbidden' in data: return 'provider-access'
+    if 'unapproved model' in data or 'provider http 400' in data or 'provider http 404' in data or 'provider http 422' in data: return 'model-incompatibility'
+    if 'schema verification failed' in data or 'econnrefused' in data or 'could not reach server' in data: return 'provider-transport'
+    if 'tool' in data and ('error' in data or 'denied' in data): return 'tool-execution'
+    return stage
+
+
+def private_diagnostics(run, name, result, *, sensitive=()):
+    text=(b'STDOUT\n'+(result.stdout or b'')+b'\nSTDERR\n'+(result.stderr or b'')).decode('utf-8',errors='replace')
+    for value in sensitive:
+        if value: text=text.replace(value,'[redacted]')
+    text=re.sub(r'(?i)(bearer|basic)\s+[^\s"\\]+',r'\1 [redacted]',text)
+    text=re.sub(r'(?i)((?:api[_-]?key|authorization|password)\s*[=:]\s*)[^\s,}]+',r'\1[redacted]',text)
+    path=run/(name+'.private.txt')
+    atomic_private(path,text[-512000:])
+    return str(path)
+
+
+def stop_process(process):
+    if process.poll() is None:
+        # Give OpenCode's teardown handler time to kill its separately grouped tools.
+        process.terminate()
+        try: process.wait(timeout=5)
+        except subprocess.TimeoutExpired: pass
+    try: os.killpg(process.pid,signal.SIGKILL)
+    except ProcessLookupError: pass
+    process.wait(timeout=5)
+
+
+class Capture:
+    def __init__(self, process):
+        self.stdout=bytearray();self.stderr=bytearray();self.lines=queue.Queue();self.threads=[]
+        def read(handle, dest, ready=False):
+            pending=b''
+            while True:
+                part=os.read(handle.fileno(),4096)
+                if not part: break
+                dest.extend(part)
+                if len(dest)>256000: del dest[:-256000]
+                if ready:
+                    pending+=part
+                    while b'\n' in pending:
+                        line,pending=pending.split(b'\n',1);self.lines.put(line[:4096])
+            if ready:self.lines.put(None)
+        for handle,dest,ready in ((process.stdout,self.stdout,True),(process.stderr,self.stderr,False)):
+            thread=threading.Thread(target=read,args=(handle,dest,ready),daemon=True);thread.start();self.threads.append(thread)
+    def result(self, code):
+        for thread in self.threads: thread.join(timeout=2)
+        return subprocess.CompletedProcess([],code,bytes(self.stdout),bytes(self.stderr))
+
+
+def unused_port():
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1',0));return sock.getsockname()[1]
+
+
+@contextmanager
+def private_server(binary,run,work,env,*,gateway_port,tools,write,deadline,sensitive=()):
+    port=unused_port();password=secrets.token_hex(32)
+    server_env={**env,'OPENCODE_PASSWORD':password,'OPENCODE_PRINT_LOGS':'1'}
+    base=sandbox_command(binary,run,work,write=write,port=gateway_port,tools=tools,server_port=port)
+    command=[*base,'serve','--stdio','--hostname','127.0.0.1','--port',str(port)]
+    process=subprocess.Popen(command,cwd=work,env=server_env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE,start_new_session=True)
+    capture=Capture(process);ready=False
+    try:
+        startup_deadline=min(deadline,time.monotonic()+30)
+        while time.monotonic()<startup_deadline:
+            try: line=capture.lines.get(timeout=min(1,max(.01,deadline-time.monotonic())))
+            except queue.Empty:
+                if process.poll() is not None: break
+                continue
+            if line is None:break
+            try: info=json.loads(line)
+            except ValueError: continue
+            if info.get('url')!=f'http://127.0.0.1:{port}':
+                raise RuntimeFailure('readiness-ipc','The private server advertised an unexpected endpoint.')
+            ready=True;break
+        if not ready:
+            result=capture.result(process.poll())
+            raise RuntimeFailure(category(result.stdout,result.stderr,'server-startup'),
+                                  'Inspect the bounded private server diagnostics; no inference was dispatched.',process.poll())
+        # The native CLI authenticates its documented V2 server.info request.
+        client_env={**env,'OPENCODE_PASSWORD':password,'OPENCODE_PRINT_LOGS':'1'}
+        yield base,client_env,f'http://127.0.0.1:{port}',port
+    finally:
+        if process.stdin:process.stdin.close() # official --stdio ownership lease
+        try: process.wait(timeout=5)
+        except subprocess.TimeoutExpired: stop_process(process)
+        result=capture.result(process.returncode)
+        private_diagnostics(run,'server',result,sensitive=(password,*sensitive))
+        for handle in (process.stdout,process.stderr):handle.close()

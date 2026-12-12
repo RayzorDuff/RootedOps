@@ -25,7 +25,7 @@ source /etc/os-release
 [[ "$ID" == ubuntu && "$VERSION_ID" == 24.04 ]] || {
   echo 'Supported bootstrap target: Ubuntu 24.04 LTS' >&2; exit 1;
 }
-# Optional host-only operator tooling; offline recovery guests keep the base bootstrap.
+# Dedicated agent accounts are part of host bootstrap; the separate operator Codex installer remains optional.
 # Pass --with-codex after the deployment directory.
 if [[ ${2:-} != "" && ${2:-} != --with-codex ]]; then
   echo 'Second argument must be --with-codex or omitted.' >&2; exit 1
@@ -51,6 +51,9 @@ if ! command -v docker >/dev/null; then
   else apt-get install -y docker.io docker-compose-v2; fi
 fi
 docker compose version >/dev/null || { echo 'Install the Compose v2 plugin for the existing Docker installation' >&2; exit 1; }
+# Prepare dedicated agent users before application startup. No OAuth or SSH secrets copied.
+apt-get install -y --no-install-recommends nodejs npm
+bash "$REPO_ROOT/scripts/install-linode-ai-agents.sh"
 systemctl enable --now docker nginx fail2ban
 ufw allow OpenSSH
 ufw allow 80/tcp
