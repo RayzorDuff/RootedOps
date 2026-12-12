@@ -102,7 +102,7 @@ On the MP database, apply `config/commerce-postage-grants.sql` with
 grants only cost reads/acknowledgements and box identity columns, without label
 bytes or permission to fabricate purchase results. Use that role in MP_TEST_DSN.
 
-After MP migration 066, using the existing disposable staging identities:
+After MP migration 072, using the existing disposable staging identities:
 
 ```sh
 export COMMERCE_STAGING_ONLY=1
@@ -115,8 +115,36 @@ Verify the draft JE and repeat the exact reference: one ERP receipt/JE, one cost
 acknowledgement. Test a timeout after ERP commit: retry must return the same draft.
 Reconcile a confirmed refund after its original postage; verify reversed draft
 entries and unchanged customer shipping revenue. Do not acknowledge a refund just
-because USPS accepted a refund request. Production invocation is intentionally not
-exposed by this CLI. No automated recurring worker is enabled here.
+because USPS accepted a refund request.
+
+### Reviewed production invocation
+
+Use only after native acceptance and separate operational approval. Keep the
+ERP production policy disabled until approved. Accounting reviews the cost event
+before adding its immutable reference under `production_policy.approved_references`
+in the private ERP site configuration. The v1 entry binds `order_id` and
+`box_id` as strings and sets `classification` to `business_postage`. Personal
+distributions and unclear classifications stay in accounting review. A confirmed
+refund requires its own approval and must match the original order, box, accounts,
+provenance and amount. Keep `auto_submit` disabled.
+
+Use the restricted accounting database role from the staging procedure and load
+its private connection into `MP_POSTAGE_DSN`. Inject the ERP API authorization and
+postage evidence key through the private service environment. Invoke once per
+approved reference with the independently verified database identity:
+
+```sh
+python3 integrations/commerce/postage_reconciliation.py \
+  --erp-url https://erp.danks.store --production-database "$MP_REVIEWED_DATABASE" \
+  --reference "$REVIEWED_COST_REFERENCE"
+```
+
+The invocation reads the stored ERP receipt and Journal Entry independently
+before acknowledging the cost event in MP. If readback times out, retry the same
+approved reference. If the receipt differs or the journal has been changed,
+submitted or cancelled before acknowledgment, send it to accounting for
+reconciliation. The journal draft remains separate from approval, posting and
+EPS funding or settlement.
 
 `config/commerce-shipping.env.example` describes distinct operator/carrier/print
 configuration boundaries. Carrier keys and payment account details belong on the
@@ -152,7 +180,7 @@ order, payment, stock publication and shipment reconciliation paths are unchange
 
 ### Postage accounting configuration and production gate
 
-RootedOps `.env.example` defines the disabled-by-default `COMMERCE_POSTAGE_*` and `MP_SHIPPING_ACCOUNTING_PASSWORD` contract (`COMMERCE_POSTAGE_ENABLED=false`, `COMMERCE_POSTAGE_AUTO_SUBMIT=false`). MushroomProcess migration `072` provides immutable `carrier_environment` provenance on `mp_shipping_boxes` and `mp_shipping_cost_events`, exposes `public.mp_shipping_actual_cost_events` filtered strictly to `('production', 'manual_actual')`, and enforces at the database trigger layer that non-production (`tem` / `unknown`) cost events can never be acknowledged for accounting. Both the RootedOps reconciler (`integrations/commerce/postage_reconciliation.py`) and the ERPNext endpoint (`rootedops_commerce.postage.record`) verify immutable `carrier_environment IN ('production', 'manual_actual')` and reject `tem`, `unknown`, or missing provenance before creating any draft Journal Entry. Production reconciliation creates **draft Journal Entries only** (`docstatus=0`, `COMMERCE_POSTAGE_AUTO_SUBMIT=false`); approval and submission remain manual ERP accounting steps. Draft acknowledgements require the exact amount and draft receipt status; they are not evidence of posting or settlement. TEM/synthetic journals belong exclusively in disposable staging ERP. Never book a card authorization hold as postage; EPS/card settlement reconciliation remains a separately documented follow-up increment.
+RootedOps `.env.example` defines the disabled-by-default `COMMERCE_POSTAGE_*` and `MP_SHIPPING_ACCOUNTING_PASSWORD` contract (`COMMERCE_POSTAGE_ENABLED=false`, `COMMERCE_POSTAGE_AUTO_SUBMIT=false`). MushroomProcess migration `072` provides immutable `carrier_environment` provenance on `mp_shipping_boxes` and `mp_shipping_cost_events`, exposes `public.mp_shipping_actual_cost_events` filtered strictly to `('production', 'manual_actual')`, and enforces at the database trigger layer that non-production (`tem` / `unknown`) cost events can never be acknowledged for accounting. Both the RootedOps reconciler (`integrations/commerce/postage_reconciliation.py`) and the ERPNext endpoint (`rootedops_commerce.postage.record`) verify immutable `carrier_environment IN ('production', 'manual_actual')` and reject `tem`, `unknown`, or missing provenance before creating any draft Journal Entry. Production reconciliation creates **draft Journal Entries only** (`docstatus=0`, `COMMERCE_POSTAGE_AUTO_SUBMIT=false`); approval and submission remain manual ERP accounting steps. Draft acknowledgements require the exact reference, amount, carrier provenance and draft receipt status; they are not evidence of posting or settlement. TEM/synthetic journals belong exclusively in disposable staging ERP. Never book a card authorization hold as postage; EPS/card settlement reconciliation remains a separately documented follow-up increment.
 
 ## Commercial content reconciliation
 
@@ -165,6 +193,208 @@ python3 integrations/commerce/catalog_editorial_audit.py \
 ```
 
 The comparison reports unmapped records on both sides, missing destinations, missing ERP titles, mapping SKU mismatches and exact editorial differences including registered overrides. Variation descriptions are compared separately. Review formatting-only differences and reconcile input counts against source totals before interpreting matches. Empty ERP fields beside populated Woo fields require review before any backfill or publication. Keep the output private. Reconcile price, barcode, tax, media, inventory pools and sync eligibility separately before authorizing a live publisher.
+## Historical orders and draft rehearsal
+
+Keep the legacy cutover runner disconnected. Its Sales Order preview alone cannot establish accounting completeness. Use a protected directory (0700, files 0600, encrypted backup) and preserve original bytes. Before retirement export all dates and statuses from Ecwid Orders, Customers and Catalog, including variations/media. Supplement incomplete CSV using existing authorized paginated order detail. Record store, filters, timezone, page counts, distinct stable customer/order/line/product IDs, original numbers and dates, options, discounts, tax, shipping, totals by currency, fulfillment, tender captures, reversals and refund IDs/dates. Repeat the delta through cutoff, compare counts and totals and run sha256sum on each raw file. Restore and verify independently.
+
+Normalize source.json, woo.json and erp.json according to commerce_history_cutover.compile_orders. Include currency and orderNumber. Prepare review.json following tests/test_commerce_history_review.py. archive_sha256 is the canonical digest of normalized source. Preserve the raw manifest separately. Verify crosswalks including guest, merged and privileged users without changing accounts. Require confirmed variation/UOM links. Reconcile company, open dates, revenue, shipping, AR, tax, cash, clearing and previous migration identities against invoices, receipts, journals, bank and reconciliation records before declaring empty accounting_matches. Keep existing matches out for accountant review. Compare MP holds and dispatches separately. Never admit historical work automatically.
+
+Run offline with a new directory for each review.
+
+~~~sh
+python3 scripts/commerce_history_review.py "$PRIVATE"
+python3 scripts/commerce_history_review.py "$PRIVATE" --approved "$DIGEST"
+~~~
+
+Review packet.json privately. Compare order counts, line extensions, allocations, outstanding invoices, advances and tender references. Open orders remain drafts. Cancellations retain provenance only in ERP receipts. Refunds require separate original invoice, tax allocation and credit review before draft insertion. Payment drafts are unallocated pending invoice approval. Do not post or reuse a clearing voucher twice.
+
+Only on disposable egress-blocked fixtures, mute emails, stop workers and take before counts. Pass the verified packet and digest to rootedops_commerce.history_drafts.rehearse inside a test transaction. Roll back on error. Exercise Woo orders through the native history fixture with the permanent MU guards installed. Read back IDs, totals, stock, mail, queues and draft fingerprints. After timeout inspect both receipts first, retry identical inputs only, quarantine drift. The offline apply interface requires isolated adapters. No production transport or automatic submission is enabled. Require end-to-end rehearsal and separate authorization before any live import.
+
+Before preview, run `python3 scripts/commerce_history_inventory.py "$CUTOVER_ARCHIVE"` against each prior cutover directory. Feed reconcile() source keys into review.prior_receipts. Inventory both destination history_keys separately using Woo source keys and ERP identity hashes. Any prior hit requires reconciliation. Compare actual Woo metadata and lines against review.json, then follow Commerce Migration Identity to Sales Order and check docstatus, invoice links, payments, returns and GL. A missing draft does not authorize replacement. Preserve failed attempts and document any change of destination. Never erase prior evidence to make a preview pass.
+
+For an independently verified complete prior pair, populate snapshot readback maps and review order prior with verified=true, source_hash (normalized order digest), woo_id, sales_order, payload_hash (original migration fingerprint) and draft_hash (history_drafts.fingerprint of the current draft). Review the original payload, customer, line amounts and dates against both destinations first. This path skips Woo entirely and retains the existing draft Sales Order. Never submit that draft in addition to a historical invoice. Partial pairs, linked invoices or altered drafts require investigation.
+
+### Historical balance and credit decisions
+
+A delivered order awaiting payment needs an independently documented balance_decision of confirmed_outstanding and a balance_evidence reference before invoice preparation. Investigate cash, card and prior journals first. Missing evidence means hold. Reconcile normalized corrections to the preserved raw archive.
+
+After separate recognition and verification of the original invoice, use history_drafts.rehearse_credit only in a muted disposable transaction. Bind the source key, stable refund ID, invoice fingerprint, original line IDs and returned quantities, amount, charges, customer, company, currency and original refund date to an independent review. Require open period confirmation and an empty existing_matches review. Roll back on any mismatch. Only one exact return per invoice is supported. Separate refunds, amount-only concessions and unsupported tax allocations require manual accounting review. Never submit the credit or initiate a gateway refund from this path.
+## Clover settlement (staging)
+
+This draft-only procedure is not accepted for live merchant settlement. Use the most detailed available processor funding report or statement; an API
+source must have the same merchant, settlement and bank trace evidence. No
+merchant-specific funding API or actual export layout was established here.
+The manual normalization path does not infer fees from gross less net.
+
+1. Match one funding/deposit reference and bank row (trace/entry ID, date, and
+   amount) to the reviewed merchant and currency. If the processor debits fees
+   separately, match the separate fee debit and reference.
+2. Retain the bank and processor originals privately, and use `sha256sum` on
+   the reviewed funding source. Record each actual capture, fee, reversal, or
+   classified adjustment. List POS/other Clover sales along with Woo sales
+   when the deposit combines channels. Use ERP voucher references for the
+   gross already booked per channel. The same ERP voucher may group lines within
+   one batch if its GL matches their combined clearing amount. Split vouchers
+   spanning batches require review.
+3. The draft for a deposit debits Bank for net, debits merchant fee expense
+   for actual withheld fees, clears the already-booked gross by channel, and
+   records separately classified adjustments. A separately billed fee draft
+   debits fee expense and credits Bank against its matched debit. Previously
+   posted refund/chargeback clearing amounts reduce the clearing balance of a
+   deposit. An unclassified adjustment or unbalanced batch stops.
+4. ERP verifies company/currency and posted clearing GL before drafting the
+   Journal Entry. Reimports return the same draft by merchant and funding
+   reference. Reuse of an underlying bank, funding line or clearing voucher
+   across batches stops for review. This path uses a dedicated ERP site and
+   leaves the Journal Entry in draft.
+
+Use a private JSON manifest with keys `merchant`, `environment` (`sandbox` or
+`live` as source classification), `reference`, `currency`, `source`
+(`funding_report`, `merchant_statement` or `verified_funding_api`),
+`source_sha256`, `kind` (`deposit` or `separate_fee_debit`), `gross`, `net`, and
+`bank` containing `reference`, `date`, `amount` and matching `kind`.
+Normalize the private detail to the following columns. When channel clearing
+was already posted, give a `DocType:ID` voucher reference.
+
+```csv
+kind,reference,channel,amount,erp_reference
+capture,synthetic-woo-ref,woo,60.00,Payment Entry:SYN-WOO
+capture,synthetic-pos-ref,pos,40.00,Journal Entry:SYN-POS
+processing_fee,synthetic-fee-ref,,3.00,
+reserve_withheld,synthetic-reserve-ref,,2.00,
+```
+
+Configure the reviewed policy with `merchant`, `environment`, `company`,
+`currency`, `bank`, `fees`, `clearing_by_channel` and named `adjustments` with
+`account` and `side`. Copy the policy into the private staging site setting
+`commerce_clover_settlement_pilot` and add `enabled: true` only during the
+staging test. Use a staging Accounts Manager credential in a private curl config.
+
+```bash
+python integrations/commerce/import_clover_funding.py \
+  "$FUNDING_MANIFEST" "$FUNDING_DETAIL_CSV" "$FUNDING_POLICY" "$PRIVATE_ERP_PAYLOAD"
+curl --silent --show-error --fail-with-body --config "$ERP_CURL_CONFIG" \
+  --header 'Content-Type: application/json' --data-binary "@$PRIVATE_ERP_PAYLOAD" \
+  ${STAGING_ERP_URL%/}/api/method/rootedops_commerce.clover_settlement.draft_settlement
+```
+
+Expect `message.status: draft` and the same Journal Entry reference on exact
+retry. Disable the staging flag after the test. Keep the draft for review.
+
+### Merchant evidence
+
+Provide a redacted **Clover funding/Deposits detail export or processor funding
+report for one complete payout**, the **monthly statement page that itemizes
+processing fees**, and the **matching bank credit**. Keep stable pseudonyms
+consistent across files for merchant, charge, batch, settlement and bank trace.
+Retain the funding date, gross, net, currency, each posted fee/refund/chargeback/
+reserve/adjustment, and any Woo/POS indicator or transaction reference that ties
+to each sale. Include the matching bank debit if fees are billed separately.
+Redact account numbers, card data, customer data and credentials. If the merchant
+portal provides no batch-level fee detail, include the statement's exact fee
+period and any report that associates the statement with funding batches. An
+unresolved difference remains for review.
+
+### Funding approval and recovery
+
+Stop after normalization. Independently compare original file checksum, normalized detail, signed clearing movements and proposed accounts with the statement. For live-source evidence also supply bank.transaction (existing ERP Bank Transaction name) and use its transaction_id for bank.reference. Check the canonical Plaid account and existing reconciliation first. Require the unallocated bank movement in the isolated copy. Never create another bank row. Pin the printed digest as review_sha256 in the staging policy only after review, then perform the staging POST above.
+
+Retain the draft ID and revision. Retry identical evidence after timeout. Inspect the journal and receipt before correction. Do not edit, cancel, delete or bypass receipts to force a retry. Route posted corrections through separately reviewed reversal vouchers. Imported history drafts cannot substitute for posted GL. Match a historical Clover payment once by original transaction and posted voucher, regardless of sales channel. Never include cash.
+
+For a later production release require native tests, reviewed site/account mapping, restore and replay proof, independent merchant evidence and an approved change to the staging restriction. Keep automatic submission disabled. Confirm the exact Ecwid billing line, merchant, gateway/API, POS, refund history and funding rights with the provider before any cancellation.
+
+### Returned deposits
+
+Use draft_deposit_reversal only on an isolated staging copy with a posted original funding receipt and a separately evidenced, unallocated returned-deposit bank debit. Verify the new bank transaction ID, date, amount, posted_revision and absence of prior corrections. Independently pin reversal_sha256 using approval(reversal, dict(batch=batch, plan=settlement_plan(batch, config))). The original funding packet and original posting must match. This path reverses the entire original journal including fees. Stop for partial returns, retained fees, differing currency or ambiguous matches. Never change the original allocation or submit the generated draft automatically.
+## Distinguishing inventory assignment from handover
+
+MP assignment reserves the physical unit and can mark the movement fulfilled before handover. Check the assignment handoff time, linked box handover time and per-target shipment delivery rows. A ready box with no handover and no targets is still awaiting physical handover. Do not replay a movement to advance the Sales Order. A handover without targets requires dispatch investigation. For pending targets check attempts and errors. For an acknowledged ERP target compare the movement receipt and Commerce Order State quantities. The acknowledgment is stock-neutral and does not advance native ERP delivered quantities. Use MP as physical authority. Verify shipment delivery SELECT access for the restricted worker before rollout.
+## Inventory & Commerce Mapping (`catalog_mode=dynamic_reviewed`)
+
+Replaces the fixed 24-product cohort (`ecommerce_id` 62–85) with a versioned,
+explicitly reviewed mapping lifecycle shared consistently by stock publication
+(`scripts/commerce_stock_publish_local.py`) and production order admission
+(`integrations/commerce/production_order.py`).
+
+### Ownership and editorial boundaries
+
+- **MushroomProcess** owns physical inventory, `public.ecommerce` mappings,
+  lifecycle state (`074_inventory_commerce_mapping.sql`), reservations, and fulfillment.
+- **ERPNext** (`rootedops_commerce` `0.3.11`) owns `Item`, `Item Price`,
+  `Commercial Product Content` (canonical public title, short/full description,
+  SEO title/description, channel overrides),
+  `Commerce Channel Mapping`, and tax classification.
+- **WordPress/WooCommerce** (`https://dankmushrooms.net`, ledger site key
+  `danks.store`) projects ERPNext content and MushroomProcess stock and retains
+  primary public media, storefront layout and media library presentation. Editorial projection remains
+  staging draft-only (`editorial_projection.py`); mapping activation never writes
+  live WooCommerce descriptions or images and never reverse-syncs WooCommerce
+  into ERPNext.
+
+### Cohort bootstrap, dynamic publication, and rollback
+
+1. Apply MushroomProcess migration `074_inventory_commerce_mapping.sql` then
+   `075_preserve_disabled_order_holds.sql`. Provision `mp_catalog_operator` and `mp_catalog_worker` with
+   `074_catalog_provision.sql` / `074_catalog_verify_roles.sql`.
+2. Deploy `rootedops_commerce` `0.3.12` and update the stock publisher checkout
+   (`~/commerce-migration/woo-public-opening-code` on the Linode host).
+3. Run `bootstrap_existing_cohort` against the exact existing 24-product
+   `orders.json` cohort (`ecommerce_id` 62–85) without altering published stock
+   or storefront content.
+4. Set `"catalog_mode": "dynamic_reviewed"` and `"min_active_mappings": 24` in
+   private `orders.json` only after verifying readback. Legacy 24-product mode
+   (`"catalog_mode": "legacy_24"`) remains the default when `catalog_mode` is
+   omitted; any unrecognized `catalog_mode` fails closed.
+5. **Consistent fail-closed admission (`dynamic_reviewed`)**: Stock publication
+   (`scripts/commerce_stock_publish_local.py`, `integrations/commerce/mp_publication.py`),
+   order review (`production_order.py review`), and order admission (`work-once`,
+   `cycle`) all require `COMMERCE_LIVE_MP_DSN` and consume the live MushroomProcess
+   reviewed cohort without falling back to stale static `orders.json` mappings.
+6. **Pause vs Disable**: `pause_sync` temporarily skips stock updates while keeping
+   the mapping active for order admission. `disable` marks `disable_pending=true`,
+   stops new order admission (`item_disabled` while pending or open orders remain;
+   `item_unmapped` once drained), zeros stock atomically via `rootedops_mp_stock`
+   (or verifies zero on hidden listings) on readback, and preserves all open orders,
+   reservations, and fulfillment history.
+7. **Rollback preconditions (NOT automatically safe after dynamic changes)**:
+   Switching back to `"catalog_mode": "legacy_24"` is blocked by runtime guards
+   (`validate_legacy_24_rollback`) whenever MushroomProcess `074` has diverged from
+   the exact 24-product static cohort (`ecommerce_id` 62–85). Before rolling back
+   to `legacy_24`, an operator must complete a reviewed reconciliation:
+   - Disable every non-legacy mapping (`ecommerce_id` outside 62–85), confirm Woo
+     zero-stock/shutdown readback (`disable_pending=false`), and fulfill or resolve
+     every open order (`open_order_count=0`) so no active listing or order is orphaned.
+   - Resolve any paused (`sync_paused=true`) or `disable_pending` legacy mapping,
+     and confirm all 24 legacy mappings (`62..85`) are active with unchanged
+     `woo_id`, `sku`, and `source_key` identities (preventing silent reactivation
+     of disabled products or stale stock publication).
+   - If any legacy listing must remain disabled or non-legacy listings have open
+     orders, stay in `dynamic_reviewed` (or pause the stock timer/order cycle
+     cleanly) rather than forcing `legacy_24`.
+   - Retain `mp_catalog_*` tables and `mp_catalog_mapping_revisions` as immutable
+     audit history; never overwrite active commerce databases with an older dump.
+
+## Recurring Commercial Catalog Publication (`#86`)
+
+`scripts/commerce_catalog_publish.py` projects approved (`publication_status = "Published"`) ERPNext `Commercial Product Content`, `Item Price`, commercial identifiers (`SKU`/`GTIN`), and explicit `Commerce Channel Override` fields to reviewed WooCommerce products and variations without touching WordPress imagery, physical stock, reservations, orders, or draft visibility.
+
+1. **Initial reconciliation & reviewed backfill (read-only first):**
+   - Export private ERPNext and WooCommerce (`context=edit`) snapshots and run `python3 scripts/commerce_catalog_publish.py reconcile --erp <erp.json> --woo <woo.json> --site-key danks.store --output <plan.json>`.
+   - Blank ERPNext fields never overwrite non-empty WooCommerce content; they appear in `backfill_plan` with a deterministic `approve_digest`. Newer WooCommerce edits (`woo.date_modified_gmt > erp.modified`) are preserved as `conflict_review` until explicitly resolved (`use_erp` or `backfill_erp`).
+   - Apply reviewed backfill in ERPNext via `rootedops_commerce.catalog_publication.apply_reviewed_backfill` with matching `approve_digest` and `idempotency_key`.
+2. **Dry-run & supervised recurring publication:**
+   - Run `python3 scripts/commerce_catalog_publish.py publish --erp <erp.json> --woo <woo.json> --ledger <pub.sqlite3> --lock <catalog-editorial.lock> --output <report.json>` (read-only by default).
+   - Set `COMMERCE_EDITORIAL_ENABLED=1` and supply `MP_CATALOG_WORKER_DSN` through the restricted worker projection only after mapping activation. Enable `--apply` only after operator approval with private `WOO_CATALOG_CONSUMER_KEY` / `WOO_CATALOG_CONSUMER_SECRET` and `--shop-origin`. Each chunk verifies exact `context=edit` destination readback and records durable receipts; interrupted runs resume cleanly on restart.
+   - Keep `catalog-editorial.lock` separate from the stock publisher lock (`woo-stock.lock`).
+3. **Rollback:**
+   - Stop/disable any scheduled catalog publication timer and preserve the SQLite receipt ledger (`pub.sqlite3`) and ERPNext `Commerce External Receipt` history for forensic diffing. Existing WooCommerce storefront imagery, stock quantities, and order intake continue unaffected.
+   - See [Recurring Commercial Catalog Publication acceptance](../engineering/acceptance/recurring-catalog-publication.md).
+
+## Google Shopping & Meta Commerce Feeds (`#155`)
+
+Replacement WooCommerce-compatible feeds for Google Merchant Center, Google Shopping, Facebook Shop, and Instagram Shop are generated from authoritative ERPNext commercial data, MushroomProcess-derived availability, WordPress public media (`https://dankmushrooms.net`), and verified product/variation identities via `scripts/commerce_channel_feeds.py` without purchasing paid plugins or introducing a second stock authority.
+
+See [Google Shopping & Meta Commerce Migration Plan](google-meta-commerce-migration.md) for the consolidated operator asset inventory checklist, legacy Ecwid feed parity diffing, Pixel/CAPI `content_ids` alignment verification, anti-conflict phased cutover, and rollback procedure.
 
 ## Recover an order whose MushroomProcess target already applied
 
@@ -173,3 +403,44 @@ Use the deployed order pilot launcher with its existing private configuration. I
 In an approved maintenance window, if the selected receipt is dead, use `replay --order-id <order-id> --event-id <sha256>` to requeue the same receipt. Use `work-once --order-id <order-id> --event-id <sha256> --tax-quote <reviewed-private-file>` to recover a pending receipt whose MushroomProcess target already applied and ERP target remains unfinished. The worker verifies the exact applied event and revision and preserves its existing hold. It uses the existing ERP source key and draft fingerprint to recover documents after an uncertain response. Check the returned receipts and query both destinations again. A processed attempt alone does not establish success.
 
 Native preflight fills in and calculates an unsaved Sales Order using ERPNext's pricing methods. It does not test insert or submit hooks. Staging revalidates current policy and checks after insertion in the ERP request transaction. Keep manually approved financial treatment and document submission separate. For no-payment orders use the reviewed stock-neutral Sales Invoice and the existing zero-balance evidence step before assignment. Never substitute a Payment Entry for that step. If recovery fails, preserve both target receipts and the hold while investigating. Restore only the corresponding application and worker source during rollback. Keep the ledgers and holds intact.
+
+## Admission and tax coverage review
+
+Run the existing production order launcher with `admission-status --order-id <order-id>` to read the earliest unresolved prerequisite from the inbox and MushroomProcess. The status includes the authenticated receipt revision, current target work and financial references. It does not authorize physical assignment. The fulfillment workspace still enforces its own eligibility and shipping checks.
+
+From the ERP installation owner account, run `scripts/commerce_tax_coverage.py` with the private site configuration, full approved classification policy and a protected list of Item codes from the currently reviewed catalog. The default mode reports coverage without changing classifications. Resolve conflicts, blocked POS items and unexpected installed entries before approval. For a new Item use a separately approved extension with the exact Item, class, reviewer and review reference. After separate approval apply the exact reviewed digest and repeat coverage after restore and before enabling an expanded catalog. This procedure only adds reviewed classes. Collection settings, tax amounts and destination evidence are separate.
+
+The existing loopback inbox can expose admission status to an authorized server-side proxy when private order configuration enables `operator_admission_enabled` and the private worker projection supplies a distinct `COMMERCE_ORDER_OPERATOR_TOKEN`. Keep the token in the proxy or server datasource. Do not route the endpoint to public callers or put the credential in browser code. GET on `/operator/admission/<order-id>` returns redacted status. POST with an empty body on `/operator/admission/<order-id>/retry/<receipt-sha256>` can only queue the latest dead receipt with MP applied and ERP unfinished. It runs no target synchronously. Retain normal cycle approval and policy checks. Appsmith integration must enforce operator access and display explicit requeue confirmation.
+
+For a reviewed free order, use `commerce_live_approve.py zero-review` with the exact order ID, current authenticated review digest, accounting treatment and review reference. After separate accounting submission, select the reviewed invoice with `zero-invoice`, the same digest and exact invoice name. These commands record approval only. The existing ERP attachment validates the current event, the submitted order and the stock-neutral invoice before issuing zero-balance evidence.
+
+### Channel-owned checkout tax evidence
+
+ERPNext remains the authority for Item tax classes and approved tax policy.
+WooCommerce executes the approved checkout policy. The order worker verifies
+the signed order and binds its allocations to a reviewed policy ID, effective
+window, full destination-address reference, separately reviewed jurisdiction
+record, approved class/rate IDs, and ERP tax-liability mappings. ERP validates
+the same policy, amount allocations and exact draft total before storing the
+checkout evidence with the order revision.
+
+The development path is available through the existing `work-once` invocation
+when its private `channel_tax_policy` is enabled and no explicit legacy quote
+file is supplied. ERP must have a matching `commerce_channel_tax_policy`,
+its existing `commerce_tax_item_class_map`, and an identical dedicated
+`commerce_channel_tax_evidence_key` injected into the worker as
+`COMMERCE_CHANNEL_TAX_EVIDENCE_KEY`. The authority publishes the approved
+policy to both servers. Keep full address/jurisdiction evidence in protected
+storage and use references in the policy and receipts. The policy needs
+`version: 1`, `enabled`, `policy_id`, `site_key`, `valid_from`, `valid_through`,
+`address_basis: shipping`, `shipping_item`, approved coupon codes, approved ERP
+Item classes and reviewed address records. Each record binds its evidence ID
+and validity window, shipping methods, classifications with their expected Woo
+rate IDs, zero-tax reason where applicable, and the approved liability account
+and jurisdiction level for each rate ID.
+
+This scope supports tax-exclusive USD checkout evidence. Pickup, local
+delivery methods with different sourcing, inclusive pricing, unreviewed
+destinations, unexpected fees and tax allocations that cannot be reconciled
+remain cases for review. A zero-net line does not establish the tax treatment
+of the product. Retail delivery fees need their own reviewed treatment.

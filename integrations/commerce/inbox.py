@@ -144,6 +144,28 @@ class Inbox:
                 WHERE provider=%s AND site_key=%s AND event_id=%s AND state='dead' RETURNING event_id''',key).fetchone()
             if not row:raise ValueError('Only a dead letter can be replayed')
 
+    def requeue_held_order(self, key, event_id):
+        """Requeue only the latest dead ERP target with an applied MP receipt.
+
+        The normal worker still validates authorization and current evidence.
+        No target work occurs inside this operation.
+        """
+        with self.connect() as db:
+            row = db.execute("""UPDATE commerce_delivery d
+                SET state='pending',attempts=0,next_attempt_at=now(),last_error=NULL
+                FROM commerce_inbox i
+                WHERE (d.provider,d.site_key,d.event_id)=(i.provider,i.site_key,i.event_id)
+                  AND (i.provider,i.site_key,i.external_order_id,i.event_id)=(%s,%s,%s,%s)
+                  AND d.state='dead' AND d.erp_receipt IS NULL
+                  AND d.mp_receipt->>'status' IN ('applied','duplicate')
+                  AND NOT EXISTS (
+                      SELECT 1 FROM commerce_inbox n
+                      WHERE (n.provider,n.site_key,n.external_order_id)=
+                            (i.provider,i.site_key,i.external_order_id)
+                        AND (n.revision,n.received_at,n.event_id)>(i.revision,i.received_at,i.event_id))
+                RETURNING d.event_id""", (*key, event_id)).fetchone()
+        return bool(row)
+
     def status(self):
         with self.connect() as db:
             return db.execute('''SELECT state,last_error,count(*) FROM commerce_delivery
@@ -263,7 +285,7 @@ def deliver_one(inbox, mp_target, erp_target, *, max_attempts=5, retry_seconds=3
         if mp is None:
             if production and not validated:
                 erp_target.validate_production(event)
-            operational = {key: value for key, value in event.items() if key != 'compiled_draft'}
+            operational = {key: value for key, value in event.items() if key not in ('compiled_draft', 'channel_tax_evidence')}
             if operational.get('commercial') and 'line_subtotals' in operational['commercial']:
                 operational['commercial'] = {k: v for k, v in operational['commercial'].items()
                                              if k != 'line_subtotals'}
@@ -301,12 +323,51 @@ class PostgresInventory:
         self.erp_site = (erp_site if production and erp_site == 'erp.danks.store'
                          else urlsplit(staging_origin('https://'+erp_site,'erp')).hostname)
         self.connect=connect
+        self.production = production
+
+    @staticmethod
+    def admitted_snapshot(db, key):
+        row = db.execute("""SELECT snapshot FROM public.mp_commerce_orders
+            WHERE provider=%s AND site_key=%s AND external_order_id=%s""", key).fetchone()
+        return row[0] if row else None
+
+    def verify_admission(self, db, event):
+        from catalog_mapping import validate_legacy_24_rollback
+        db.execute("SELECT pg_advisory_xact_lock_shared(520074)")
+        key = tuple(event[k] for k in ('provider', 'site_key', 'external_order_id'))
+        prior = self.admitted_snapshot(db, key)
+        if prior:
+            if any(prior.get(k) != event[k] for k in ('lines', 'line_sources')):
+                raise OrderReview('item_mapping_review')
+            return
+        config = self.catalog_config
+        if config.get('catalog_mode', 'legacy_24') == 'legacy_24':
+            if event.get('catalog_revision'):
+                raise OrderReview('item_mapping_review')
+            validate_legacy_24_rollback(self, config, site=key[1])
+        else:
+            cohort = db.execute("SELECT public.mp_catalog_worker(%s::jsonb)", (
+                json.dumps(dict(action='active_cohort', provider=key[0], site_key=key[1])),)).fetchone()[0]
+            if (config.get('catalog_mode') != 'dynamic_reviewed' or not event.get('catalog_revision')
+                    or event['catalog_revision'] != cohort['cohort_revision']):
+                raise OrderReview('item_mapping_review')
+            enabled = {m['ecommerce_id'] for m in cohort['order_mappings'] if m['enabled'] is True}
+            if any(line['ecommerce_id'] not in enabled for line in event['lines']):
+                raise OrderReview('item_mapping_review')
+        self.verify_pilot_mappings(db, event)
+
     def __call__(self,event):
         try:
             with self.connect() as db:
-                if event.get('order_intake_mode') in ('unpaid_pilot', 'reviewed_mapping') and event['status'] != 'cancelled':
-                    self.verify_pilot_mappings(db, event)
-                status=db.execute('SELECT public.mp_commerce_ingest(%s::jsonb)',(json.dumps(event),)).fetchone()[0]
+                if event.get('order_intake_mode') in ('unpaid_pilot', 'reviewed_mapping'):
+                    if self.production:
+                        self.verify_admission(db, event)
+                    elif event['status'] != 'cancelled':
+                        self.verify_pilot_mappings(db, event)
+                # Keep review evidence in the inbox. MP compares the complete
+                # business payload on retries and on equal Woo revisions.
+                payload = {k: v for k, v in event.items() if k != 'catalog_revision'}
+                status=db.execute('SELECT public.mp_commerce_ingest(%s::jsonb)',(json.dumps(payload),)).fetchone()[0]
         except Exception as exc:
             reason = getattr(getattr(exc, 'diag', None), 'message_primary', None)
             review_codes = {
@@ -401,11 +462,21 @@ class ReviewedERP:
         if event.get('order_intake_mode') == 'reviewed_mapping':
             compiled = event['compiled_draft']
             draft = compiled['draft']
-            event = {key: value for key, value in event.items() if key != 'compiled_draft'}
+            event = {key: value for key, value in event.items() if key not in ('compiled_draft', 'channel_tax_evidence')}
             event['tax_quote'] = compiled['quote']
         else:
             draft = self.draft_for(event)
         payload={'event':event,'reviewed_draft':draft}
+        quote = event.get('tax_quote')
+        if quote and quote.get('schema_version') == 2:
+            import hmac
+            import os
+
+            secret = os.environ.get('COMMERCE_CHANNEL_TAX_EVIDENCE_KEY', '')
+            if len(secret) < 32:
+                raise OrderReview('channel_tax_configuration_review')
+            message = json.dumps(quote, sort_keys=True, separators=(',', ':')).encode()
+            payload['channel_tax_signature'] = hmac.digest(secret.encode(), message, 'sha256').hex()
         if preflight:
             payload['preflight'] = True
         return self.request(self.base+'/api/method/rootedops_commerce.order_service.stage_order',

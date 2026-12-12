@@ -162,3 +162,104 @@ def validate_erp_taxes(expected, draft_taxes):
     if any(v == 0 for v in actual.values()):
         raise ValueError("Zero tax rows require explicit omission")
     return True
+
+
+def validate_channel_evidence(quote, event, values, policy, classes):
+    """Match authenticated checkout tax to approved liabilities without tax recalculation."""
+    import hashlib
+    import json
+
+    day = values['transaction_date']
+    if (policy.get('version') != 1 or policy.get('enabled') is not True
+            or quote.get('provider') != 'woocommerce' or quote.get('site_key') != event['site_key']
+            or quote.get('source_order') != event['external_order_id']
+            or quote.get('revision') != event['revision'] or quote.get('source_event') != event['event_id']
+            or quote.get('policy_id') != policy.get('policy_id') or not quote.get('policy_id')
+            or not policy['valid_from'] <= day <= policy['valid_through']
+            or quote.get('currency') != values['currency'] or quote['currency'] != 'USD'
+            or quote.get('payment_reference') != event.get('processor_payment_id')
+            or quote.get('channel') != 'shipping'):
+        raise ValueError('Channel tax evidence is outside the current ERP policy')
+    packet = {key: value for key, value in quote.items() if key != 'quote_id'}
+    if quote.get('quote_id') != hashlib.sha256(json.dumps(packet, sort_keys=True,
+            separators=(',', ':')).encode()).hexdigest():
+        raise ValueError('Channel tax evidence identity mismatch')
+    rule = policy['destinations'][quote['address_ref']]
+    if (quote.get('jurisdiction_evidence') != rule['evidence_id']
+            or not rule['valid_from'] <= day <= rule['valid_through']
+            or quote.get('responsibility') != {
+                'calculator': 'channel', 'collector': 'merchant', 'holder': 'merchant',
+                'remitter': 'merchant', 'settlement_recipient': 'merchant', 'tax_in_settlement': True,
+            }):
+        raise ValueError('Unapproved jurisdiction or tax responsibility')
+    totals = {'merchandise': defaultdict(Decimal), 'shipping': defaultdict(Decimal)}
+    expected_items = defaultdict(lambda: [Decimal(0), Decimal(0)])
+    signed_lines = {line['line_id']: line for line in event['lines']}
+    seen_lines = set()
+    for line in quote['lines']:
+        kind, item = line['kind'], line['item_code']
+        line_id = (kind, _text(line['line_id'], 'line ID'))
+        if kind not in totals or line_id in seen_lines:
+            raise ValueError('Invalid or duplicate channel tax line')
+        seen_lines.add(line_id)
+        qty, net = _decimal(line['quantity']), _money(line['line_total'])
+        if kind == 'merchandise':
+            signed = signed_lines[line_id[1]]
+            tax_class = classes.get(item)
+            if (tax_class not in ALLOWED_CLASSES or item != signed['erp_item_code'] or qty != signed['quantity']
+                    or net != _money(event['commercial']['line_totals'][line_id[1]])):
+                raise ValueError('Tax line differs from signed merchandise and ERP class')
+        else:
+            tax_class = 'shipping'
+            if (qty != 1 or item != policy['shipping_item'] or net != _money(event['commercial']['shipping'])
+                    or sum(kind == key[0] for key in seen_lines) != 1):
+                raise ValueError('Shipping evidence differs from signed shipping')
+        if line['tax_class'] != tax_class or qty <= 0 or _money(line['subtotal']) < net:
+            raise ValueError('Invalid approved channel product class or amount')
+        rule_class = rule['classes'][tax_class]
+        allocations = {rate: _decimal(amount) for rate, amount in line['rate_allocations'].items()}
+        approved_rates = set(rule_class['rate_ids'])
+        if set(allocations) - approved_rates or (net and set(allocations) != approved_rates):
+            raise ValueError('Tax evidence rate identities differ from approved class')
+        if sum(allocations.values()).quantize(CENT, rounding=ROUND_HALF_UP) != _money(line['tax']):
+            raise ValueError('Tax line allocations do not reconcile')
+        if not any(allocations.values()):
+            reason = rule_class.get('zero_reason') if net else 'zero_net_amount'
+            if not reason or reason != line.get('zero_reason'):
+                raise ValueError('Missing reviewed zero tax reason')
+        for rate, amount in allocations.items():
+            totals[kind][rate] += amount
+        if net or kind == 'merchandise':
+            expected_items[item][0] += qty
+            expected_items[item][1] += net
+    if {key[1] for key in seen_lines if key[0] == 'merchandise'} != set(signed_lines):
+        raise ValueError('Incomplete channel tax merchandise evidence')
+    actual_items = defaultdict(lambda: [Decimal(0), Decimal(0)])
+    for row in values['items']:
+        qty = _decimal(row['qty'])
+        actual_items[row['item_code']][0] += qty
+        actual_items[row['item_code']][1] += qty * _money(row['rate'])
+    if expected_items != actual_items:
+        raise ValueError('Channel tax evidence differs from the ERP draft')
+    accounts = defaultdict(Decimal)
+    seen_rates = set()
+    for component in quote['components']:
+        rate = component['rate_id']
+        approved = rule['rates'][rate]
+        if rate in seen_rates or any(component[k] != approved[k] for k in
+                ('level', 'authority', 'jurisdiction_id', 'account_head')):
+            raise ValueError('Unapproved channel tax jurisdiction or liability')
+        seen_rates.add(rate)
+        merchandise, shipping = (_money(component[key]) for key in ('merchandise_tax', 'shipping_tax'))
+        if (merchandise != totals['merchandise'][rate].quantize(CENT, rounding=ROUND_HALF_UP)
+                or shipping != totals['shipping'][rate].quantize(CENT, rounding=ROUND_HALF_UP)
+                or merchandise + shipping != _money(component['tax_amount'])):
+            raise ValueError('Channel tax components do not reconcile')
+        accounts[component['account_head']] += merchandise + shipping
+    net = sum(amount[1] for amount in actual_items.values())
+    tax = sum(accounts.values())
+    if (seen_rates != set(totals['merchandise']) | set(totals['shipping'])
+            or tax != _money(quote['tax_total']) or tax != _money(event['commercial']['tax'])
+            or net + tax != _money(event['total']) or net + tax != _money(quote['calculated_total'])):
+        raise ValueError('Channel tax totals differ from signed checkout')
+    return [dict(account_head=account, tax_amount=str(amount)) for account, amount in accounts.items() if amount]

@@ -1,11 +1,50 @@
 """Project MP actual-postage outbox references to ERP drafts once; no purchase or stock edits."""
 import hmac
+import hashlib
 import json
+from decimal import Decimal
+from urllib.parse import quote
 from staging_origin import staging_pair
 
 ACTUAL_PROVENANCE = frozenset({'production', 'manual_actual'})
 PRODUCTION_ERP = 'https://erp.danks.store'
 PRODUCTION_WOO = 'danks.store'
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(',', ':')).encode()
+
+
+def verify_erp_readback(erp, data, result):
+    identity = [data['site_key'], data['reference']]
+    key = hashlib.sha256(canonical(['mp_postage', identity])).hexdigest()
+    receipt = erp.request(erp.base + '/api/resource/Commerce%20External%20Receipt/' + key,
+                          erp.authorization)['data']
+    scope = ('external_order_id', 'box_id', 'kind')
+    if (receipt.get('name') != key
+            or receipt.get('fingerprint') != hashlib.sha256(canonical(data)).hexdigest()
+            or json.loads(receipt['result']) != result
+            or any(result.get(field) != data[field] for field in scope)):
+        raise ValueError('ERP postage readback does not match the immutable cost event')
+    if result['status'] == 'no_cost':
+        return
+    name = result['journal_entry']
+    journal = erp.request(erp.base + '/api/resource/Journal%20Entry/' + quote(name, safe=''),
+                          erp.authorization)['data']
+    debit, credit = result['expense_account'], result['funding_account']
+    if data['kind'] == 'refund':
+        debit, credit = credit, debit
+    amount = Decimal(data['amount'])
+    expected = sorted([(debit, amount, Decimal(0)), (credit, Decimal(0), amount)])
+    actual = sorted((row['account'], Decimal(str(row['debit_in_account_currency'] or 0)),
+                     Decimal(str(row['credit_in_account_currency'] or 0)))
+                    for row in journal['accounts'])
+    remark = (f"MushroomProcess actual {data['kind']} {data['reference']}; "
+              f"carrier {data['carrier_reference']} [{data['carrier_environment']}]")
+    if (journal.get('name') != name or journal.get('docstatus') != 0
+            or journal.get('company') != result['company'] or journal.get('user_remark') != remark
+            or actual != expected):
+        raise ValueError('ERP postage journal readback does not match the accounting draft')
 
 
 def reconcile_postage(mp, erp, reference, secret, *, production=False):
@@ -34,16 +73,18 @@ def reconcile_postage(mp, erp, reference, secret, *, production=False):
             raise ValueError('Production postage reconciliation requires matched production ERP and WooCommerce sites')
     else:
         staging_pair(erp.base, 'https://' + data['site_key'])
-    signature = hmac.digest(secret.encode(), json.dumps(data, sort_keys=True, separators=(',', ':')).encode(), 'sha256').hex()
+    signature = hmac.digest(secret.encode(), canonical(data), 'sha256').hex()
     try:
         result = erp.request(erp.base + '/api/method/rootedops_commerce.postage.record', erp.authorization, 'POST',
                              {'payload': json.dumps(data), 'signature': signature})['message']
         if (result.get('reference') != reference or result.get('amount') != data['amount']
                 or result.get('docstatus') != 0
-                or result.get('carrier_environment') not in (None, cost_env)
+                or result.get('carrier_environment') != cost_env
                 or (result.get('status') != 'draft_for_review' or not result.get('journal_entry'))
                 and not (result.get('status') == 'no_cost' and data['amount'] == '0.00' and not result.get('journal_entry'))):
             raise ValueError('ERP draft accounting receipt mismatch')
+        if production:
+            verify_erp_readback(erp, data, result)
     except Exception:
         with mp.connect() as db:
             db.execute("UPDATE public.mp_shipping_cost_events SET attempts=attempts+1,last_error='ERP postage reconciliation failed; retry same reference' WHERE reference=%s AND carrier_environment IN ('production','manual_actual')", (reference,))
@@ -62,11 +103,21 @@ if __name__=='__main__':
     from runtime import connect_test
     from inbox import PostgresInventory, ReviewedERP
     from ecwid_migrate import api
+    from production_order import connector
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--reference',required=True)
     parser.add_argument('--erp-url',required=True)
+    parser.add_argument('--production-database', help='Enable production mode for this exact reviewed MP database name')
     args=parser.parse_args()
-    # Existing runtime guards require explicit staging opt-in and a local disposable DB.
-    erp=ReviewedERP(args.erp_url,os.environ['ERP_AUTHORIZATION'],{},api)
-    mp=PostgresInventory(connect_test(os.environ['MP_TEST_DSN']),erp_site=urlsplit(erp.base).hostname)
-    print(json.dumps(reconcile_postage(mp,erp,args.reference,os.environ['COMMERCE_POSTAGE_EVIDENCE_KEY'])))
+    production = args.production_database is not None
+    if production and args.erp_url != PRODUCTION_ERP:
+        parser.error('Production mode requires the exact production ERP URL')
+    erp = ReviewedERP(args.erp_url, os.environ['ERP_AUTHORIZATION'], {}, api, production=production)
+    if production:
+        connect = connector(os.environ['MP_POSTAGE_DSN'], args.production_database)
+    else:
+        connect = connect_test(os.environ['MP_TEST_DSN'])
+    mp = PostgresInventory(connect, erp_site=urlsplit(erp.base).hostname, production=production)
+    result = reconcile_postage(mp, erp, args.reference, os.environ['COMMERCE_POSTAGE_EVIDENCE_KEY'],
+                               production=production)
+    print(json.dumps(result))

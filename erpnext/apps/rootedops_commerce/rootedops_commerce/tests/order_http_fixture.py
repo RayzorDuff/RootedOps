@@ -93,3 +93,42 @@ def verify_zero_balance():
         print('Native zero-balance order and invoice evidence verified')
     finally:
         frappe.db.rollback()
+
+
+def verify_history_pair():
+    """Bind a real disposable Woo readback to a prior draft and retry twice."""
+    import base64
+    import hashlib
+    import json
+    from rootedops_commerce.external_receipt import canonical
+    from rootedops_commerce.history_drafts import fingerprint, rehearse
+
+    if os.environ.get('COMMERCE_NATIVE_CI') != '1' or frappe.local.site != 'erp-test.danks.store':
+        raise ValueError('Disposable native CI only')
+    row = json.loads(base64.b64decode(os.environ['SYNTHETIC_HISTORY_PAIR'], validate=True))
+    assert row['source_key'].startswith('synthetic-history-') and row['woo_id'] > 0
+    assert (row['currency'], row['total'], row['date']) == ('USD', '30.91', '2025-01-01')
+    frappe.flags.mute_emails = True
+    try:
+        customer = 'Native Woo Guest'
+        order = frappe.get_doc(dict(doctype='Sales Order', company='Native Woo Fixture',
+            customer=customer, transaction_date=row['date'], delivery_date=row['date'],
+            selling_price_list='Native Woo USD', currency='USD', ignore_pricing_rule=1,
+            items=[dict(item_code='ERP-SYN-1', qty=1, rate=row['total'])])).insert()
+        key = hashlib.sha256(row['source_key'].encode()).hexdigest()
+        payload = hashlib.sha256(canonical(row)).hexdigest()
+        frappe.get_doc(dict(doctype='Commerce Migration Identity', source_key=key,
+            payload_hash=payload, source_payload=json.dumps(row), target_doctype='Sales Order',
+            target_name=order.name)).insert()
+        prior = dict(woo_id=row['woo_id'], sales_order=order.name, payload_hash=payload,
+                     draft_hash=fingerprint(frappe.get_doc('Sales Order', order.name)))
+        packet = dict(orders=[dict(erp_key=key, erp_customer=customer, currency=row['currency'],
+                                   total=row['total'], prior=prior, drafts=[])])
+        approval = hashlib.sha256(canonical(packet)).hexdigest()
+        kinds = ['Sales Order', 'Sales Invoice', 'Payment Entry', 'Stock Ledger Entry', 'Email Queue']
+        before = [frappe.db.count(kind) for kind in kinds]
+        assert rehearse(packet, approval) == rehearse(packet, approval) == [{'documents': []}]
+        assert before == [frappe.db.count(kind) for kind in kinds]
+        print('Native Woo to ERP historical pair replay verified')
+    finally:
+        frappe.db.rollback()

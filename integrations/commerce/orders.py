@@ -37,6 +37,14 @@ class OrderReview(ValueError):
         self.code = code
 
 
+def exclude_history(order):
+    if (order.get('created_via') == 'rootedops-ecwid-history'
+            or order.get('payment_method') == 'ecwid_history'
+            or any(row.get('key') == '_rootedops_ecwid_history_key'
+                   for row in order.get('meta_data', []))):
+        raise OrderReview('historical_order_excluded')
+
+
 def woo_source(raw, site, event_id):
     def unique_object(pairs):
         result = {}
@@ -47,6 +55,7 @@ def woo_source(raw, site, event_id):
         return result
 
     order = json.loads(raw, object_pairs_hook=unique_object)
+    exclude_history(order)
     if not site or type(order['id']) is not int or not 0 < order['id'] < 2**63:
         raise ValueError('Site and stable numeric Woo order ID required')
     # Woo's GMT field has no offset. Arrival time cannot order same-second changes.
@@ -62,7 +71,8 @@ def normalize_woo(raw, signature, secrets, site, mappings, gateways, tax_policy=
     return normalize_order(order, identity, mappings, gateways, tax_policy=tax_policy)
 
 
-def normalize_order(order, identity, mappings, gateways, *, tax_policy=None, pilot_items=None, reviewed_mapping=False, clover_capture_pilot=False, production=False, cash_receipt_pilot=False):
+def normalize_order(order, identity, mappings, gateways, *, tax_policy=None, pilot_items=None, reviewed_mapping=False, clover_capture_pilot=False, production=False, cash_receipt_pilot=False, catalog_revision=None, channel_tax_policy=None):
+    exclude_history(order)
     statuses = {'pending', 'on-hold', 'processing', 'completed', 'cancelled', 'failed', 'refunded'}
     if order['status'] not in statuses:
         raise OrderReview('order_status_review')
@@ -165,6 +175,8 @@ def normalize_order(order, identity, mappings, gateways, *, tax_policy=None, pil
             raise OrderReview('customer_mapping_review')
         if reviewed_mapping:
             if production:
+                if catalog_revision:
+                    result['catalog_revision'] = catalog_revision
                 result['source_created_gmt'] = order['date_created_gmt']
             result.update(order_intake_mode='reviewed_mapping', line_sources=sources,
                           commercial=woo_commercial(order, amounts))
@@ -179,6 +191,9 @@ def normalize_order(order, identity, mappings, gateways, *, tax_policy=None, pil
                 commercial = result['commercial']
                 commercial['line_subtotals'] = {
                     str(row['id']): money(row['subtotal']) for row in order['line_items']}
+            if channel_tax_policy is not None:
+                from channel_tax import woo_evidence
+                result['channel_tax_evidence'] = woo_evidence(order, result, channel_tax_policy)
             return result
         for key in ('shipping_lines', 'fee_lines', 'coupon_lines', 'tax_lines'):
             if order[key]:
