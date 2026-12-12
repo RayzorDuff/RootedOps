@@ -247,7 +247,15 @@ def main():
             parser.error('Dedicated production webhook secret required')
         route = dict(unpaid_pilot=True, secrets=[secret],
                      admit=lambda order: admit_order(order, order_id, cutoff))
-        with make_server('127.0.0.1', args.port, application(inbox, {SITE: route})) as server:
+        handler = application(inbox, {SITE: route})
+        if config.get('operator_admission_enabled') is True:
+            from operator_admission import mount_operator_admission
+            reader = PostgresInventory(connector(os.environ['COMMERCE_LIVE_MP_DSN'], config['mp_database']),
+                                       erp_site='erp.danks.store', production=True)
+            handler = mount_operator_admission(handler, inbox, reader, SITE,
+                                               os.environ['COMMERCE_ORDER_OPERATOR_TOKEN'],
+                                               admission_status, order_ledger)
+        with make_server('127.0.0.1', args.port, handler) as server:
             server.serve_forever()
         return
     mp = PostgresInventory(connector(os.environ['COMMERCE_LIVE_MP_DSN'], config['mp_database']),
