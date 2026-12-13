@@ -58,6 +58,7 @@ def validate_draft(values,event, *, source_event=None):
         from rootedops_commerce.tax_contract import validate_channel_evidence, validate_erp_taxes
         expected_taxes = validate_channel_evidence(
             quote, channel_event, values, frappe.conf.get('commerce_channel_tax_policy') or {}, class_map,
+            checkout_key=frappe.conf.get('commerce_checkout_tax_evidence_key'),
         )
         validate_erp_taxes(expected_taxes, values.get('taxes', []))
         for component in expected_taxes:

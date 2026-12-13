@@ -24,3 +24,26 @@ Actual recurring cost remains open until provider bids distinguish calculation f
 - Verify independently in ERPNext. Confirm origin and destination, checkout policy and quote authentication, product class, liability accounts, responsibility and effective registration. Recompute expected arithmetic and compare it with Woo and provider amounts. Reconcile the legal rule against authoritative reference data or a second determination where practical. Keep exact rate/component evidence distinct from remittance or tax credit documents.
 - Stage and reserve using existing RootedOps and MushroomProcess boundaries, then verify an existing Clover capture or zero payable. Once accounting effects exist, prefer independent readback by durable identity. Complete the MushroomProcess linkage only after verified native financial evidence. MushroomProcess owns physical inventory and fulfillment. Woo order tax calculation must work with carrier purchasing disabled.
 - Start sandbox validation with Johnstown pickup, two different tax profiles sharing a ZIP, a previously unseen Colorado address, the Greeley gift basket, taxable and exempt mixed goods, an authorized out-of-state collection case and a reviewed no-nexus sale. Add fee trigger/exemption, partial refund and post-payment amount drift. Restore the disposable site and rerun the same synthetic references to verify membership, lease recovery and zero duplicate effects. Expand only with explicitly verified geographic and commercial coverage.
+
+
+## Pre-payment verifier implementation
+
+The next increment uses Woo’s native calculator and independently verifies its
+result against the same private v2 policy used by ERP. This fits a reviewed
+small cohort without adopting a new vendor. The verifier has no accounting or
+gateway credentials. It signs only the immutable tax proof. A broker can add
+authoritative jurisdiction data without coupling Woo or the worker to a vendor
+response format. Use a commercial calculation extension if Woo cannot produce
+the reviewed result. A mismatched amount stops payment until the active
+calculator and approved policy agree.
+
+Rate computation follows materiality. Net-zero merchandise skips its rate
+lookup while preserving class and gross price evidence. An approved
+no-obligation scope avoids local rate resolution. An optional-freight
+exemption names exact participating profiles and a shipping/pickup offer.
+Positive freight in self-collecting cities requires its own reviewed
+treatment. The current candidate independently handles reviewed no-fee scopes.
+A fee-bearing cart still requires a separate posting and calculation release.
+This software adds no subscription charge. Broker and vendor charges depend
+on the selected provider and contract. The existing sandbox comparison
+remains the way to measure commercial costs and Colorado coverage.

@@ -118,7 +118,16 @@ class OrderUnitContractTests(unittest.TestCase):
             self.assertIs(config[key], False, key)
         self.assertIs(config['routine_order_policy']['enabled'], False)
         self.assertIs(config['channel_tax_policy']['enabled'], False)
-        self.assertEqual(set(ROLES), {'receiver', 'worker', 'gift-worker', 'operator'})
+        self.assertEqual(set(ROLES), {'receiver', 'worker', 'gift-worker', 'operator', 'checkout-tax'})
+
+    def test_checkout_listens_apart_from_admission_and_requires_volatile_authorization(self):
+        service = self.unit('rootedops-checkout-tax.service')
+        for setting in ('ConditionPathExists=/run/rootedops/commerce-checkout-tax-authorized',
+                        'DynamicUser=yes', 'ProtectHome=yes', 'checkout_tax.py --config'):
+            self.assertIn(setting, service)
+        role = ROLES['checkout-tax']
+        self.assertEqual(role['required'], {'COMMERCE_CHECKOUT_TAX_TOKEN', 'COMMERCE_CHECKOUT_TAX_EVIDENCE_KEY'})
+        self.assertEqual(role['optional'], {'COMMERCE_JURISDICTION_EVIDENCE_KEY', 'COMMERCE_CHECKOUT_RESOLVER_TOKEN'})
 
 
 if __name__ == '__main__':

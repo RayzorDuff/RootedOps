@@ -341,6 +341,15 @@ def deliver_one(inbox, mp_target, erp_target, *, max_attempts=5, retry_seconds=3
                 order, identity = woo_source(bytes(claim['raw_pending']), event['site_key'], event['event_id'])
                 try:
                     routine = config.get('channel_tax_policy') and (getattr(erp_target, 'mapping_policy', None) or {}).get('routine')
+                    if (routine and config['channel_tax_policy'].get('prepayment_required') is True
+                            and order['status'] == 'pending'):
+                        # A native order-create notification can arrive before
+                        # Woo calls the payment hook. Await the paid revision.
+                        receipt = {'status': 'awaiting_checkout_completion'}
+                        inbox.record(claim, 'mp', receipt)
+                        inbox.record(claim, 'erp', receipt)
+                        inbox.finish(claim)
+                        return True
                     adverse = order['status'] in ('on-hold', 'cancelled', 'failed', 'refunded') or bool(order.get('refunds'))
                     if routine and adverse:
                         if not mp_target.has_admitted_order(identity):

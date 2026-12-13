@@ -104,7 +104,131 @@ function rootedops_checkout_jurisdiction($order, $persist = false): void {
     }
 }
 
-add_action('woocommerce_checkout_create_order', 'rootedops_checkout_jurisdiction', 20, 1);
-add_action('woocommerce_store_api_checkout_order_processed', static function ($order) {
-    rootedops_checkout_jurisdiction($order, true);
+add_action('woocommerce_checkout_create_order', static function ($order) {
+    if (!rootedops_checkout_tax_required()) {
+        rootedops_checkout_jurisdiction($order);
+    }
 }, 20);
+add_action('woocommerce_store_api_checkout_order_processed', static function ($order) {
+    if (!rootedops_checkout_tax_required()) {
+        rootedops_checkout_jurisdiction($order, true);
+    }
+}, 20);
+
+/**
+ * Send only the fields the same v3 order webhook will supply to RootedOps.
+ * The REST representation also preserves Woo's rounding and item formatting.
+ */
+function rootedops_checkout_tax_payload($order, string $nonce): array {
+    rest_get_server();
+    $request = new WP_REST_Request('GET', '/wc/v3/orders/' . $order->get_id());
+    $request->set_param('context', 'view');
+    $controller = new WC_REST_Orders_Controller();
+    $native = $controller->prepare_object_for_response($order, $request)->get_data();
+    $pick = static function (array $row, array $keys): array {
+        return array_intersect_key($row, array_fill_keys($keys, true));
+    };
+    $data = $pick($native, ['id', 'status', 'currency', 'customer_id', 'created_via', 'date_paid_gmt',
+        'date_created_gmt', 'date_modified_gmt', 'prices_include_tax', 'total', 'total_tax', 'cart_tax',
+        'shipping_tax', 'shipping_total', 'discount_total', 'discount_tax']);
+    $data['checkout_nonce'] = $nonce;
+    $data['shipping'] = $pick($native['shipping'], ['country', 'state', 'postcode', 'city', 'address_1', 'address_2']);
+    $data['billing'] = $pick($native['billing'], ['country', 'state', 'postcode', 'city']);
+    $data['meta_data'] = [];
+    $resolution = $order->get_meta('rootedops_jurisdiction_v1');
+    if (is_string($resolution) && $resolution !== '') {
+        $data['meta_data'][] = ['key' => 'rootedops_jurisdiction_v1', 'value' => $resolution];
+    }
+    foreach ([
+        'line_items' => ['id', 'product_id', 'variation_id', 'sku', 'quantity', 'subtotal', 'total', 'total_tax', 'taxes'],
+        'shipping_lines' => ['id', 'method_id', 'instance_id', 'total', 'total_tax', 'taxes'],
+        'coupon_lines' => ['code', 'discount', 'discount_tax'],
+        'tax_lines' => ['rate_id', 'tax_total', 'shipping_tax_total'],
+        'fee_lines' => ['id'],
+    ] as $kind => $keys) {
+        $data[$kind] = array_map(static function ($row) use ($pick, $keys) {
+            return $pick($row, $keys);
+        }, $native[$kind]);
+    }
+    return $data;
+}
+
+function rootedops_checkout_tax_required(): bool {
+    return defined('ROOTEDOPS_CHECKOUT_TAX_REQUIRED') && ROOTEDOPS_CHECKOUT_TAX_REQUIRED === true;
+}
+
+function rootedops_verify_before_payment($order, ?string $pay_method = null): void {
+    $config = apply_filters('rootedops_checkout_tax_configuration', null);
+    $url = is_array($config) ? parse_url($config['url'] ?? '') : false;
+    if (!$url || ($url['scheme'] ?? '') !== 'https' || empty($url['host'])
+        || ($url['path'] ?? '') !== '/verify' || array_intersect(['user', 'pass', 'query', 'fragment'], array_keys($url))
+        || !preg_match('/^[A-Za-z0-9_-]{43,128}$/D', $config['token'] ?? '')
+        || !preg_match('/^[a-f0-9]{64}$/D', $config['policy_sha256'] ?? '')
+        || ($order->get_total() > 0 && !in_array(
+            $pay_method ?? $order->get_payment_method(), $config['gateways'], true
+        ))) {
+        throw new RuntimeException('Checkout tax verification unavailable');
+    }
+    // Address evidence is optional only when the verifier establishes a
+    // decision from an approved independent scope, such as reviewed no nexus.
+    rootedops_checkout_jurisdiction($order);
+    $nonce = bin2hex(random_bytes(16));
+    $response = wp_remote_post($config['url'], [
+        'headers' => ['Authorization' => 'Bearer ' . $config['token'], 'Content-Type' => 'application/json'],
+        'body' => json_encode(rootedops_checkout_tax_payload($order, $nonce), JSON_THROW_ON_ERROR),
+        'timeout' => 4, 'redirection' => 0, 'sslverify' => true, 'limit_response_size' => 8192,
+    ]);
+    if (is_wp_error($response) || wp_remote_retrieve_response_code($response) !== 200) {
+        throw new RuntimeException('Checkout tax verification unavailable');
+    }
+    $raw = wp_remote_retrieve_body($response);
+    $envelope = json_decode($raw, true, 32, JSON_THROW_ON_ERROR);
+    $proof = $envelope['proof'];
+    if ($proof['order_id'] !== $order->get_id() || $proof['nonce'] !== $nonce
+        || $proof['policy_sha256'] !== $config['policy_sha256'] || $proof['site_key'] !== $config['site_key']
+        || $proof['version'] !== 1 || !is_int($proof['expires_at']) || time() >= $proof['expires_at']
+        || !preg_match('/^[a-f0-9]{64}$/D', $envelope['signature'])) {
+        throw new RuntimeException('Checkout tax verification unavailable');
+    }
+    if (isset($envelope['jurisdiction'])) {
+        if (!is_string($envelope['jurisdiction'])) {
+            throw new RuntimeException('Checkout tax verification unavailable');
+        }
+        $order->update_meta_data('rootedops_jurisdiction_v1', $envelope['jurisdiction']);
+        unset($envelope['jurisdiction']);
+    }
+    $order->update_meta_data('rootedops_checkout_tax_v1', json_encode($envelope, JSON_THROW_ON_ERROR));
+    $order->save_meta_data();
+}
+
+function rootedops_checkout_tax_gate($order, string $route): void {
+    if (!rootedops_checkout_tax_required()) {
+        return;
+    }
+    try {
+        $method = $route === 'pay' ? (string) wc_clean(wp_unslash($_POST['payment_method'] ?? '')) : null;
+        rootedops_verify_before_payment($order, $method);
+    } catch (Throwable $error) {
+        $message = 'We could not verify tax for this order. Please try again or contact the store.';
+        if ($route === 'store-api') {
+            throw new \Automattic\WooCommerce\StoreApi\Exceptions\RouteException(
+                'rootedops_checkout_tax_unavailable', $message, 503
+            );
+        }
+        if ($route === 'pay') {
+            // Woo's classic existing-order pay action is outside its catch block.
+            wp_die($message, 'Checkout temporarily unavailable', ['response' => 503, 'back_link' => true]);
+        }
+        throw new RuntimeException($message);
+    }
+}
+
+add_action('woocommerce_checkout_order_processed', static function ($id, $data, $order) {
+    rootedops_checkout_tax_gate($order, 'classic');
+}, PHP_INT_MAX, 3);
+add_action('woocommerce_store_api_checkout_order_processed', static function ($order) {
+    rootedops_checkout_tax_gate($order, 'store-api');
+}, PHP_INT_MAX);
+add_action('woocommerce_before_pay_action', static function ($order) {
+    rootedops_checkout_tax_gate($order, 'pay');
+}, PHP_INT_MAX);

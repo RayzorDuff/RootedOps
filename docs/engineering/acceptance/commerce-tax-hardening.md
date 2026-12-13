@@ -43,3 +43,32 @@ The retained commerce release and admission work references were reviewed withou
 5. Approve commercial and privacy terms before provider enrollment or sharing live data. Select desired collection/filing responsibilities, whether a qualifying delivery fee is absorbed or passed on, approved price/coupon/freight policy, and separate accounting for owner distributions and promotions. Obtain a current read-only production plugin/configuration inventory and coordinate restored environment ownership before activation.
 
 No production order, charge, Tax/SUTS registration, ERP configuration, fulfillment action or carrier purchasing was operated for this increment.
+
+## Pre-payment candidate acceptance
+
+The dependent increment keeps the existing financial retry release independent.
+Working scope is approved USD profiles, a known Colorado pickup origin, state
+no-obligation decisions with local coverage, and reviewed zero-consideration
+transactions. The protected resolver and checkout paths can run independently
+from payment and carrier services. Pre-payment proof is active only when
+explicitly configured. No production credential use, checkout setting change,
+real order activity, registration or carrier authorization occurred.
+
+The Python synthetic cases exercise exact proof and policy binding, changed
+cart/destination, expired proof, provider unavailability, out-of-scope requests,
+a previously unseen reviewed no-collection address, seller-funded zero
+consideration, Colorado-style pickup and explicitly covered optional freight.
+The $8.55 profile is synthetic and does not establish Greeley policy.
+The hosted native Woo fixture exercises native tax calculation, rejection on a
+synthetic verifier outage, and proof persistence through the classic hook.
+Browser checkout, real merchant capture, independently reviewed Greeley
+checkout, authenticated GIS and buyer-to-fulfillment acceptance are separate
+and remain pending.
+
+Operator prerequisites are the installed Woo configuration audit with pickup
+coverage, a privately published policy and mapped catalog, a validated
+verifier and ingress, approved/verified GIS terms and API methods if the
+cohort needs exact addresses, and current reviewed business history and nexus
+facts. The service supports an aggregate ceiling as a historical evidence
+path when a dated reconciled upper bound disproves all required triggers.
+No actual merchant upper bound or no-collection policy was approved.

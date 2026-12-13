@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Add opt-in pre-payment tax proof verification for reviewed Woo checkout cohorts, including pickup, zero-consideration, and no-collection pathways.
+- Accept independently reviewed economic-nexus ceilings where the full threshold can be ruled out without customer-level destinations.
 - Retry transient routine financial failures from durable receipts with bounded backoff and sanitize commerce ERP RPC failure diagnostics.
 - Add offline economic-nexus monitoring for reviewed, cross-channel snapshots and record Colorado and provider evidence gaps.
 - Add an opt-in, gift-only routine admission scope for reviewed zero-balance owner distributions.

@@ -39,6 +39,7 @@ TAX_REVIEW_ACTIONS = {
     'tax_delivery_fee_review': 'Review fee applicability, exemption evidence and separate fee accounting.',
     'tax_policy_expired_review': 'Approve policy and jurisdiction evidence effective on the checkout date.',
     'tax_sourcing_method_review': 'Approve the sourcing basis for this fulfillment method.',
+    'tax_evidence_unavailable': 'Check the paid snapshot against the pre-payment proof. Review order dates, policy, and checkout changes before any retry.',
 }
 
 

@@ -24,6 +24,77 @@ Verified December 13, 2026. These records describe researched rules and remainin
 | OR-01 | Oregon DOR, [sales-tax guidance](https://www.oregon.gov/dor/programs/businesses/pages/sales-tax.aspx) | No general sales, use or transaction tax. | Confirm any relevant specialized tax independently. | No checkout coverage. |
 | HI-01 | Hawaii DOTAX, [GET guidance](https://tax.hawaii.gov/geT/), HRS Ch. 237 | GET taxes business activity and can be passed on under applicable rules. | Keep seller GET exposure distinct from state sales tax and verify applicable sourcing, nexus and surcharge. | No checkout coverage. |
 
+## Colorado freight groups and sourcing
+
+Colorado DOR identifies transportation after property is offered for sale as
+separable when the shopper can choose an alternative, including pickup, without
+paying the delivery charge. Separate statement and the prohibition on shifting
+merchandise consideration into freight are additional requirements. The DOR
+FAQ also addresses transportation that follows a legally exempt sale. Use the
+state-administered rule across the state and covered local authorities. Require
+explicit authority for each self-collecting component in a reused profile.
+Johnstown pickup uses the actual possession location. Common-carrier shipping
+uses the applicable destination sourcing and can include a self-collecting
+authority even when the seller has no facility in the destination city.
+[Colorado Sales Tax Guide](https://tax.colorado.gov/sales-tax-guide) ·
+[Colorado DOR sales and use tax FAQ](https://tax.colorado.gov/sales-use-tax-FAQ)
+
+Boulder guidance specifically treats vendor-invoiced shipping as part of
+the negotiated purchase price. It distinguishes a contract solely between
+the purchaser and the carrier with payment made directly and no delivery
+line on the vendor invoice. Simply offering free pickup does not meet those
+separate-contract conditions. The guidance does not explicitly resolve a
+vendor-invoiced charge where there is no merchandise consideration or a
+separately exempt primary sale. Review the underlying city exemption or
+taxable-transaction provision before applying an amount to that edge case.
+[City of Boulder, Tax Compliance Guides, freight section](https://bouldercolorado.gov/tax-compliance-guides)
+
+Greeley Ordinance 07, 2021 amended the levy on the purchase price of
+tangible personal property sold at retail unless specifically exempt.
+Its definition of purchase or sale requires consideration; the same
+ordinance's Exhibit A includes transportation to effect delivery in the
+purchase price and allows genuine unreimbursed discounts. The city
+exemption instructions indicate that food for home consumption can be
+taxable at the city level. The separately published proposed state fee
+exemption addresses the statutory Retail Delivery Fee, a different charge.
+The public consolidated-code search identified the edition codified through
+Ordinance 44, 2026, but the operative text was behind the publisher's
+availability challenge during verification. The unresolved question is whether
+the remaining vendor-invoiced optional $8.55 constitutes a taxable city retail
+purchase price when the seller-funded discount removes all merchandise
+consideration, or is a separate transportation service outside that levy.
+Keep that fact pattern outside the unattended profile until current
+§§ 6-4 and 6-90 and any applicable exemptions or published construction
+resolve it. The historical checkout, processor record and synthetic
+calculation of the state component do not settle the city component.
+[Signed Greeley ordinance](https://www.cml.org/docs/default-source/uploadedfiles/resources/sales_tax_model_ordinance/greeley-econ-nexus-ordinance.pdf) ·
+[Greeley consolidated code](https://library.municode.com/co/greeley/codes/municipal_code?nodeId=18000) ·
+[Greeley tax guidance](https://greeleyco.gov/Business/Business-Operations/Sales-Tax)
+
+For GIS reliance, DOR distinguishes a complete and correct address query
+from its published protections for a data error. DOR also says its legacy
+electronic-address database certifications expired June 30, 2021. Assess
+current third parties against verified/current GIS data, documentation and
+applicable jurisdiction provisions. The DOR still lists a September pause
+and a managed January 1, 2027 bulk restart. The official single-address API
+method reference remains behind a SUTS business login. Public address
+and annexation maps can corroborate a finding, but require a dated
+boundary, special-district and exact-address match before substituting
+them for the resolver. [DOR GIS hold-harmless guidance](https://tax.colorado.gov/gis-hold-harmless-provision) ·
+[DOR local government and certification](https://tax.colorado.gov/local-government) ·
+[SUTS status](https://tax.colorado.gov/SUTS-info)
+
+### Additional nexus authority checks
+
+| ID | Primary authority | Verified rule and monitoring implications |
+| --- | --- | --- |
+| CA-01 | [California CDTFA online retailers](https://cdtfa.ca.gov/industry/local-and-district-retailer-taxes/online-retailers-registration-and-local-tax.htm), R&TC §§ 6203 and 6044, [marketplace guide](https://cdtfa.ca.gov/industry/mpfact.htm) | As of April 1, 2019, more than $500,000 in tangible personal property delivered to California in the current or preceding calendar year. Include relevant related persons and facilitated sales. Separate seller collection and facilitator obligations. A single merchant's Woo totals cannot establish the ceiling when other related sales may count. |
+| NY-01 | [New York DTF remote registration](https://www.tax.ny.gov/pubs_and_bulls/publications/sales/nexus.htm), Tax Law § 1101(b)(8), [TSB-M-19(4)S](https://www.tax.ny.gov/pdf/memos/sales/m19-4s.pdf) | More than $500,000 and more than 100 tangible personal property sales delivered to New York over its prior four complete sales-tax quarters. The amount superseded $300,000 effective retroactively June 21, 2018. Use the March/June/September/December cycle. A verified ceiling ruling out either necessary trigger can suffice where other nexus is absent. |
+| TX-01 | [Texas Comptroller remote sellers](https://comptroller.texas.gov/taxes/sales/remote-sellers.php), 34 TAC § 3.286 | Safe harbor described as less than $500,000 in the preceding 12 full calendar months. Include taxable, exempt and resale revenue and separately stated ancillary charges counted under the rule. The published commencement guidance for exceeding the amount uses the first day of the fourth following month. Keep exactly equal totals out of unattended no-obligation pending comparator review. Separate franchise tax. |
+| WA-01 | [Washington DOR remote seller guide](https://dor.wa.gov/taxes-rates/retail-sales-tax/marketplace-fairness-leveling-playing-field/remote-sellers), RCW 82.04.067 and 82.08.052 | More than $100,000 in current or prior-year combined sourcing-attributed gross receipts, including exempt, wholesale and marketplace income. Capture B&O exposure and collection start separately. For the new in-year sales tax obligation, see the first-of-month at least 30 days after crossing rule. |
+| NM-01 | [New Mexico TRD determining nexus](https://www.tax.newmexico.gov/businesses/determining-nexus/), NMSA 1978 §§ 7-9-3.3 and 7-1-14 | At least $100,000 of taxable gross receipts sourced to New Mexico in the prior calendar year for a seller without physical presence. Keep GRT and marketplace deduction treatment in the source review. Inclusive gross across all destinations may rule out a smaller taxable-GRT population. |
+| CT-01 | [Connecticut DRS legislative overview](https://portal.ct.gov/drs/legislative-summaries/2019-legislative-updates/regular-session-state-tax-legislation-overview), Conn. Gen. Stat. § 12-407 | July 1, 2019 amendment to the dollar threshold, with a transaction-count requirement. Confirm the operative comparison and measurement window directly before activation. Two-trigger arithmetic with metric-specific comparisons is supported; this row is evidence for follow-up rather than an executable Connecticut policy. |
+
 ## Nationwide coverage queue
 
 The [Streamlined Sales Tax remote seller index](https://www.streamlinedsalestax.org/for-businesses/remote-seller-faqs/remote-seller-state-guidance) links to member and nonmember authority guidance and supplies a starting point for checking effective nexus thresholds and marketplace rules. It is not the executable rule set. The states and districts without individual entries above remain queued for primary-source review.
@@ -31,7 +102,8 @@ The [Streamlined Sales Tax remote seller index](https://www.streamlinedsalestax.
 | Scope | Jurisdictions | Status |
 | --- | --- | --- |
 | Individual rows above | AK, CO, DE, HI, MT, NH, OR | Authority findings recorded. Confirm the gaps above and dated business facts before approval. |
-| State primary-source review pending | AL, AR, AZ, CA, CT, FL, GA, IA, ID, IL, IN, KS, KY, LA, MA, MD, ME, MI, MN, MO, MS, NC, ND, NE, NJ, NM, NV, NY, OH, OK, PA, RI, SC, SD, TN, TX, UT, VA, VT, WA, WI, WV, WY | Complete physical presence, economic nexus comparator and time window, sales basis and refunds, counts, registration and collection timing, facilitator, sourcing, local administration, products, freight, discounts and special-fee primary-source records. Missing facts are unknown. |
+| State primary-source review pending | AL, AR, AZ, FL, GA, IA, ID, IL, IN, KS, KY, LA, MA, MD, ME, MI, MN, MO, MS, NC, ND, NE, NJ, NV, OH, OK, PA, RI, SC, SD, TN, UT, VA, VT, WI, WV, WY | Complete physical presence, economic nexus comparator and time window, sales basis and refunds, counts, registration and collection timing, facilitator, sourcing, local administration, products, freight, discounts and special-fee primary-source records. Missing facts are unknown. |
+| Additional individual authority rows | CA, CT, NM, NY, TX, WA | Threshold and reporting source checks above. Remaining operations and tax classification require jurisdiction review. |
 | District primary-source review pending | DC | Same review requirements as states. |
 | Separate fulfillment and tax scope | AS, GU, MP, PR, VI, UM and APO/FPO/DPO (AA, AE, AP); other special case addresses including tribal jurisdictions and freight forwarders | Excluded from this ordinary-checkout acceptance cohort. Define specific jurisdiction, possession, carrier, registration and tax treatment before enabling. |
 

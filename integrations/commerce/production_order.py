@@ -153,6 +153,9 @@ def admission_status(receipts, ledger):
     if current['state'] == 'leased':
         step = 'worker_processing'
         stage = 'delivery'
+    elif mp_receipt.get('status') == 'awaiting_checkout_completion':
+        step = 'await_completed_checkout'
+        stage = 'checkout'
     elif error in TAX_REVIEW_ACTIONS or error in ('tax_review', 'channel_tax_review', 'channel_tax_configuration_review', 'destination_jurisdiction_review', 'promotion_policy_review') or error and (error.startswith('erp_preflight:') or error.endswith(':tax_class')):
         step = error
         stage, failed_target = 'erp_preflight', 'erp'
@@ -287,6 +290,8 @@ def routine_cycle(inbox, mp, config):
             or gift_only and (not finance.get('gift_coupon_code')
                               or finance['gift_coupon_code'] not in tax.get('approved_coupons', []))):
         raise ValueError('Explicit checkout tax and routine financial policy required')
+    if tax.get('prepayment_required') is True and len(os.environ.get('COMMERCE_CHECKOUT_TAX_EVIDENCE_KEY', '')) < 32:
+        raise ValueError('Pre-payment verification key is unavailable')
     _, cutoff = order_scope(config, 'cycle')
     policies = dict(config['draft_policy'], routine=True, gift_only=gift_only)
     if policies.get('allow_zero_tax_fixture'):

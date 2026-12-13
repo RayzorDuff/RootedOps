@@ -548,6 +548,130 @@ before any scoped retry. Unmaterialized tax holds continue to use the
 admission worker's existing receipt lifecycle. The protected retry endpoint
 keeps its existing scope for receipts already applied to inventory.
 
+#### Pre-payment tax verification
+
+This opt-in extension of channel evidence v2 covers USD orders in reviewed shipping
+and Colorado pickup cohorts. WooCommerce calculates and displays the checkout
+totals. The private verifier checks those totals and line allocations against
+effective-dated tax and fee policy before the Woo checkout path can call the
+gateway or finish a free order. It writes a five-minute, same-UTC-day proof bound
+to the merchant, policy and exact Woo facts. Review late or asynchronous capture
+and accelerated routes separately before enabling them. The worker checks the
+proof against the paid webhook, and ERP independently checks its signature,
+reviewed calculation and liability accounts. Earlier v2 policies do not require
+this proof.
+
+Use these private policy fields in addition to the existing v2 fields.
+
+- Set `prepayment_required` to true and `merchant_id` to a stable merchant code.
+  Share the exact policy with the verifier, worker and ERP. The signature key is
+  distinct from the Woo webhook, resolver, worker-to-ERP and payment keys.
+- For `coupon_funding`, list each reviewed seller-funded offer with the value
+  `seller`. Preserve the public promotion accounting scope in ERP. The ordinary
+  verifier does not activate the owner-distribution worker.
+- Use `pickup` keyed by exact Woo method and instance. Include the approved
+  Colorado origin with its physical address, source references, class/rate rules,
+  dates and independently reviewed fee result. Verify Woo selects the same
+  physical origin and that the pickup charge is zero.
+- Use `no_collection` keyed by approved US state, excluding Colorado and Alaska
+  in this release. Each entry requires `determination: reviewed_no_obligation`,
+  `covers_local_obligations: true`, a review reference and dates covering the
+  current determination, reviewed shipping methods and independent fee decision.
+  Exclude ZIP/state and special-destination exceptions from the approved service
+  area. Review merchant presence and history even where a state has no general
+  sales tax.
+- A `zero_consideration` entry can authorize a full-zero shipment without local
+  rates. Include an explicit state, review reference, effective dates, allowed
+  shipping method, dated authorities and independent fee outcome. Any positive
+  merchandise or freight consideration requires its applicable rule. For every
+  branch link Items to the reviewed Woo catalog. Fees payable at checkout
+  require an additional fee-accounting integration before activation.
+- Use `freight_policies` for shared optional separately stated freight treatment.
+  Require `treatment: optional_separately_stated_exempt`, the exact resolved
+  profile keys and Woo methods, the authority reference and the approved pickup
+  offer record. Each covered profile points to that policy by `freight_policy`
+  and omits a competing freight rate class. A shipping profile that includes a
+  self-collecting city needs separate municipal authority before it can join.
+
+For the sanitized installed capability inventory, run this one command on
+the authorized Woo host or a controlled clone using the actual canonical
+WordPress hostname. It reports active plugin versions, selected tax settings,
+coupon mode, checkout page type and shipping-zone pickup methods. It reports
+whether the resolver and verifier filters are registered without reading
+their returned configuration. Confirm coverage across zone precedence and
+through checkout, including the shipping-zone catchall and Blocks pickup.
+
+```sh
+docker compose -f docker/docker-compose.dank-wordpress.yml run --rm --no-deps -T dank-wordpress-cli eval-file /dev/stdin "$REVIEWED_WOO_HOST" < scripts/commerce_woo_tax_preflight.php
+```
+
+If using a private resolver broker, configure only an explicitly approved
+`resolver_broker_url` for HTTPS POST and provide its separate bearer token.
+The normalized request contains `address` with the six Woo shipping fields
+and `effective_date`. Require a single exact match and a response with
+`effective_date`, `match`, `matched_address_ref`, `provider`, `dataset`,
+`record_id` and the complete jurisdiction set. The broker must use the
+authorized published API contract and retain authority proof under the
+applicable terms. No cross-request lookup cache is used. Timeouts, stale
+datasets and ambiguous responses stop the affected route. The signed
+order proof is retained for verification and has no use as a future rate
+cache. The resolver does not depend on USPS address validation.
+
+After operator approval and isolated acceptance, install the checkout verifier
+on the reviewed RootedOps host. Use the same pinned source installation as
+the finance-worker procedure. The verifier needs no database, ERP, carrier
+or merchant payment credentials.
+
+```sh
+sudo install -m 0644 config/systemd/rootedops-checkout-tax.service /etc/systemd/system/rootedops-checkout-tax.service
+sudo install -m 0600 "$REVIEWED_CHECKOUT_CONFIG" /etc/rootedops/commerce-checkout-tax.json
+sudo python3 /opt/rootedops/scripts/commerce_order_worker_env.py checkout-tax /opt/rootedops/.env /run/rootedops/commerce-checkout-tax.env
+sudo systemctl daemon-reload
+sudo systemd-analyze verify /etc/systemd/system/rootedops-checkout-tax.service
+```
+
+The private verifier config contains `channel_tax_policy`, an exact Woo
+product/variation `mappings` snapshot using the existing admission fields, and
+the optional broker URL. Project `COMMERCE_CHECKOUT_TAX_TOKEN`,
+`COMMERCE_CHECKOUT_TAX_EVIDENCE_KEY` and, when used, the resolver key and
+`COMMERCE_CHECKOUT_RESOLVER_TOKEN`. Project the checkout evidence key into
+the routine worker too. Set `commerce_checkout_tax_evidence_key` in the
+private ERP site configuration. Configure a private HTTPS ingress for
+`/verify` and `/health` backed by `127.0.0.1:8104`. Set bounded body and
+read time limits and omit headers and request bodies from logs.
+
+The WordPress `rootedops_checkout_tax_configuration` filter returns the
+private HTTPS verify URL, bearer token, approved `gateways`, `site_key`,
+and expected `policy_sha256`. Match the digest reported by authenticated
+`GET /health`. The health response covers process/policy freshness and
+mapped-product count. It does not make a speculative external provider call.
+Check a synthetic exact-address lookup separately. Only after acceptance
+should the operator create `/run/rootedops/commerce-checkout-tax-authorized`,
+start `rootedops-checkout-tax.service`, and enable
+`ROOTEDOPS_CHECKOUT_TAX_REQUIRED` in the reviewed private Woo configuration
+with the matching worker and ERP policy and cutoff. A required verifier
+that is down blocks payment. Look for sanitized `checkout_tax` error codes
+and correlation IDs in the service journal. Keep the authorization marker
+absent across restore until the checkout environment is re-reviewed.
+
+For rollback, fence routine admission before changing checkout policy.
+Restore the previous reviewed Woo policy and flag, worker and ERP policy
+together after reviewing pending orders. Retain the signed receipts.
+The immediate stop sequence is
+
+```sh
+sudo systemctl stop rootedops-order-admission.timer
+sudo rm -f /run/rootedops/commerce-order-worker-authorized
+test "$(systemctl show -p ActiveState --value rootedops-order-admission.service)" = inactive
+sudo systemctl stop rootedops-checkout-tax.service
+sudo rm -f /run/rootedops/commerce-checkout-tax-authorized
+```
+
+Keep the new gate active if the store must refuse checkout while the
+verifier is down. Reuse the previous approved checkout only after deciding
+how its orders will be handled. Use the backup and recovery procedure for
+service or data restoration.
+
 ## Scheduled order admission worker (disabled until activated)
 
 Git-managed units are `config/systemd/rootedops-order-{receiver,admission,operator}` with `commerce-order.example.json`. Three capabilities run as separate `DynamicUser` services. The receiver (`serve`) holds only the inbox DSN and webhook secret. The admission oneshot (`cycle`, timer measured from the previous completion, so runs cannot overlap) holds inbox, MP, ERP, read-only Clover and evidence keys. The operator API (`operator`, loopback 8103) holds only the inbox and MP DSNs and its dedicated token. Keep `operator_admission_enabled` false in the shared config; the receiver must not mount the operator API.
@@ -666,6 +790,20 @@ reviewed basis and lookback windows per jurisdiction. Optional reviewed
 presence, legal basis and decision. For a registered jurisdiction, include
 the private registration reference and approved collection start date. See the
 [authority register](../engineering/context/commerce-tax-authorities.md).
+
+When destination-level source coverage is incomplete, the monitor accepts
+an independently approved ceiling in `upper_bounds`, keyed by measurement
+period. Use the exact period dates, all required revenue sources, the
+`gross_before_returns_all_destinations` basis, the complete retained
+source digest and review reference. Establish that the ceiling includes
+all receipts contributing to the applicable threshold, including in-scope
+related entities. Intentional overcount can be conservative if the full
+population is accounted for. Currency conversion, negative entries,
+missing sources or inconsistent windows require reconciliation.
+Supply a transaction ceiling if needed to rule out that trigger.
+A ceiling at or above a threshold never establishes that the threshold
+was reached. Archive the basis calculations and keep registration and
+presence evidence independent.
 
 Run after monthly close and more frequently where close to a threshold.
 Investigate incomplete or stale coverage before relying on a below-threshold
