@@ -233,6 +233,9 @@ def application(config, token, secret, *, resolver=None, calculator=None, clock=
                 status = '200 OK' if active else '503 Service Unavailable'
                 body = dict(policy_sha256=policy_digest(policy), policy_current=active,
                             mapped_products=len(config['mappings']),
+                            colorado_dynamic=calculator is not None,
+                            colorado_reviewed_item_classes=len(policy.get('co_gis', {}).get('item_classifications', {})),
+                            colorado_reviewed_authorities=len(policy.get('co_gis', {}).get('authorities', {})),
                             resolver_path=(policy.get('address_resolution', {}).get('provider', 'configured')
                                            if resolver is not None else 'woo_or_reviewed_policy'))
             elif method == 'POST' and path in ('/verify', '/calculate'):

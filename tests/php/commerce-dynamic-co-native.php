@@ -83,7 +83,7 @@ if (count(array_filter($payment['tax_lines'], static function ($row) {
 }
 $rest = rest_do_request(new WP_REST_Request('GET', '/wc/store/v1/cart'));
 $data = $rest->get_data();
-if ($rest->get_status() !== 200 || ($data['totals']['total_items_tax'] ?? null) !== '175') {
+if ($rest->get_status() !== 200 || (((array) ($data['totals'] ?? []))['total_items_tax'] ?? null) !== '175') {
     WP_CLI::error('Native Store API did not display mixed cart tax');
 }
 $draft = (new \Automattic\WooCommerce\StoreApi\Utilities\OrderController())->create_order_from_cart();

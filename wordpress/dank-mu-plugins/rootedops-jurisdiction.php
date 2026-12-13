@@ -299,6 +299,7 @@ function rootedops_dynamic_tax_request($config, array $request): array {
         || !preg_match('/^[a-f0-9]{64}$/D', $config['policy_sha256'] ?? '')) {
         throw new RuntimeException('Invalid checkout tax service');
     }
+    ksort($request['address']);
     $body = json_encode($request, JSON_THROW_ON_ERROR);
     $key = hash('sha256', $config['url'] . $config['policy_sha256'] . $body);
     if (!array_key_exists($key, $responses)) {
