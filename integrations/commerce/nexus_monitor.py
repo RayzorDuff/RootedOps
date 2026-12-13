@@ -21,7 +21,7 @@ def cents(value):
     return value
 
 
-def window(period, as_of):
+def window(period, as_of, *, first_quarter_month=1):
     match period:
         case 'current_calendar':
             return date(as_of.year, 1, 1), as_of
@@ -30,8 +30,12 @@ def window(period, as_of):
         case 'prior_12_complete_months':
             return date(as_of.year - 1, as_of.month, 1), as_of.replace(day=1) - timedelta(days=1)
         case 'prior_4_complete_quarters':
-            quarter_month = ((as_of.month - 1) // 3) * 3 + 1
-            return date(as_of.year - 1, quarter_month, 1), date(as_of.year, quarter_month, 1) - timedelta(days=1)
+            if type(first_quarter_month) is not int or first_quarter_month not in (1, 2, 3):
+                raise ValueError('Require the first month of the sales-tax quarter cycle')
+            quarter_month = as_of.month - (as_of.month - first_quarter_month) % 3
+            year = as_of.year - int(quarter_month <= 0)
+            month = (quarter_month - 1) % 12 + 1
+            return date(year - 1, month, 1), date(year, month, 1) - timedelta(days=1)
         case _:
             raise ValueError('Unsupported economic-nexus measurement period')
 
@@ -71,6 +75,21 @@ def canonical_sales(rows, expected_sources, as_of):
     return sales.values()
 
 
+def threshold_tests(rule):
+    tests = []
+    for metric, field in (('amount', 'threshold_cents'), ('transactions', 'threshold_transactions')):
+        if rule.get(field) is None:
+            continue
+        limit = cents(rule[field])
+        comparison = rule.get(metric + '_comparison', rule.get('comparison'))
+        if not limit or comparison not in ('at_least', 'more_than'):
+            raise ValueError('Explicit positive threshold and comparison are required')
+        tests.append((metric, limit, comparison))
+    if not tests or rule['combine'] not in ('any', 'all'):
+        raise ValueError('Explicit threshold combination is required')
+    return tests
+
+
 def measure(rule, rows, start, end):
     basis = rule['basis']
     if basis not in AMOUNTS or type(rule['include_marketplace']) is not bool:
@@ -79,12 +98,7 @@ def measure(rule, rows, start, end):
     # sales. Refunds are netted here only for rules reviewed on that basis.
     if rule['refunds'] not in ('ignore_refunds', 'net_against_original'):
         raise ValueError('Unsupported refunds basis')
-    threshold = cents(rule['threshold_cents']) if rule.get('threshold_cents') is not None else None
-    count_threshold = cents(rule['threshold_transactions']) if rule.get('threshold_transactions') is not None else None
-    comparison, combine = rule['comparison'], rule['combine']
-    if (comparison not in ('at_least', 'more_than') or combine not in ('any', 'all')
-            or not (threshold or count_threshold) or threshold == 0 or count_threshold == 0):
-        raise ValueError('Explicit positive threshold and comparison are required')
+    tests = threshold_tests(rule)
     warning_percent = rule['warning_percent']
     if type(warning_percent) is not int or not 1 <= warning_percent <= 99:
         raise ValueError('Warning percentage must be between 1 and 99')
@@ -102,11 +116,11 @@ def measure(rule, rows, start, end):
         amount += base
         count += int(row['count_eligible'][basis] and not reversed_sale)
 
-    pairs = [(value, limit) for value, limit in ((amount, threshold), (count, count_threshold))
-             if limit is not None]
-    comparisons = [(value >= limit if comparison == 'at_least' else value > limit) for value, limit in pairs]
-    crossed = (any if combine == 'any' else all)(comparisons)
-    near = any(value * 100 >= limit * warning_percent for value, limit in pairs)
+    observed = dict(amount=amount, transactions=count)
+    comparisons = [(observed[metric] >= limit if comparison == 'at_least' else observed[metric] > limit)
+                   for metric, limit, comparison in tests]
+    crossed = (any if rule['combine'] == 'any' else all)(comparisons)
+    near = any(observed[metric] * 100 >= limit * warning_percent for metric, limit, _ in tests)
     return dict(start=start.isoformat(), end=end.isoformat(), amount_cents=amount, transactions=count,
                 status='threshold_met' if crossed else 'approaching' if near else 'below_in_snapshot')
 
@@ -132,9 +146,36 @@ def collection_readiness(facts, measurement, as_of):
     if presence == 'present' or measurement == 'threshold_met':
         return 'registration_review_required'
     if (decision == 'no_obligation' and presence == 'absent'
-            and measurement in ('below_in_snapshot', 'approaching')):
+            and measurement in ('below_in_snapshot', 'approaching', 'below_upper_bound')):
         return 'reviewed_no_obligation'
     return 'obligation_unresolved'
+
+
+def measure_upper_bound(bound, rule, expected, start, end):
+    """Use an independently reviewed inclusive USD gross ceiling only as a ceiling."""
+    if not bound:
+        return {'status': 'history_incomplete'}
+    if (bound['from'] != start.isoformat() or bound['through'] != end.isoformat()
+            or bound['basis'] != 'gross_before_returns_all_destinations'
+            or set(bound['covered_sources']) != expected or not bound['review_reference']
+            or not re.fullmatch(r'[0-9a-f]{64}', bound['source_sha256'])):
+        raise ValueError('Conservative bound must cover the complete measurement period and every source')
+    gross = cents(bound['amount_cents'])
+    count = bound.get('transactions')
+    if count is not None:
+        count = cents(count)
+    ceiling = dict(amount=gross, transactions=count)
+    tests = []
+    for metric, limit, comparison in threshold_tests(rule):
+        bound_value = ceiling[metric]
+        tests.append(bound_value is not None and
+                     (bound_value < limit if comparison == 'at_least' else bound_value <= limit))
+    # For an OR-law, every trigger must be impossible. For an AND-law,
+    # ruling out one necessary trigger suffices even without a count ceiling.
+    ruled_out = bool(tests) and (all if rule['combine'] == 'any' else any)(tests)
+    return dict(status='below_upper_bound' if ruled_out else 'history_incomplete',
+                ceiling_cents=gross, ceiling_transactions=count,
+                from_date=start.isoformat(), through_date=end.isoformat())
 
 
 def report(policy, snapshot):
@@ -147,6 +188,7 @@ def report(policy, snapshot):
             or not business_facts.keys() <= US_DESTINATIONS):
         raise ValueError('Explicit source inventory and supported jurisdictions required')
     coverage = snapshot['coverage']
+    upper_bounds = snapshot.get('upper_bounds', {})
     if set(coverage) - expected:
         raise ValueError('Unreviewed history source')
     spans = {}
@@ -172,14 +214,15 @@ def report(policy, snapshot):
             continue
         periods = {}
         for period in rule['periods']:
-            start, end = window(period, as_of)
+            start, end = window(period, as_of, first_quarter_month=rule.get('first_quarter_month', 1))
             if not all(source in spans and spans[source][0] <= start <= end <= spans[source][1]
                        for source in expected):
-                periods[period] = {'status': 'history_incomplete'}
+                periods[period] = measure_upper_bound(upper_bounds.get(period), rule, expected, start, end)
                 continue
             periods[period] = measure(rule, groups[state], start, end)
         states = {result['status'] for result in periods.values()}
-        status = next(label for label in ('threshold_met', 'history_incomplete', 'approaching', 'below_in_snapshot')
+        status = next(label for label in ('threshold_met', 'history_incomplete', 'approaching',
+                                         'below_upper_bound', 'below_in_snapshot')
                       if label in states)
         jurisdictions[state] = dict(status=status, periods=periods)
     for state, result in jurisdictions.items():
