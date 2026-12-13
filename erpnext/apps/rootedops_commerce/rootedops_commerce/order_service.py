@@ -44,10 +44,18 @@ def validate_draft(values,event, *, source_event=None):
         if getattr(frappe, 'conf', {}).get('commerce_tax_quote_required'):
             raise ValueError('Approved jurisdiction tax quote required')
     elif isinstance(quote, dict) and quote.get('schema_version') == 2:
+        class_map = frappe.conf.get('commerce_tax_item_class_map') or {}
+        channel_event = source_event or event
+        taxable_items = {line['erp_item_code'] for line in channel_event['lines']}
+        if Decimal(str(channel_event['commercial']['shipping'])):
+            taxable_items.add(frappe.conf.get('commerce_order_shipping_item'))
+        if not isinstance(class_map, dict) or any(
+                class_map.get(line.get('item_code')) != line.get('tax_class')
+                for line in quote.get('lines', []) if line.get('item_code') in taxable_items):
+            raise CommerceTaxClassError('Missing or mismatched authoritative Item classification')
         from rootedops_commerce.tax_contract import validate_channel_evidence, validate_erp_taxes
         expected_taxes = validate_channel_evidence(
-            quote, source_event or event, values, frappe.conf.get('commerce_channel_tax_policy') or {},
-            frappe.conf.get('commerce_tax_item_class_map') or {},
+            quote, channel_event, values, frappe.conf.get('commerce_channel_tax_policy') or {}, class_map,
         )
         validate_erp_taxes(expected_taxes, values.get('taxes', []))
         for component in expected_taxes:
@@ -70,7 +78,7 @@ def validate_draft(values,event, *, source_event=None):
             if not isinstance(line, dict) or class_map.get(line.get('item_code')) != line.get('tax_class'):
                 raise CommerceTaxClassError('Missing or mismatched authoritative item tax class')
         expected_taxes = validate_quote(quote, values['items'], values['currency'],
-                                        event['total'])
+                                        event['total'], shipping_item=frappe.conf.get('commerce_order_shipping_item'))
         validate_erp_taxes(expected_taxes, values.get('taxes', []))
         # Providers are responsible for determining jurisdiction, nexus and
         # taxability, NOT for choosing our ledger accounts. Exact account
@@ -201,6 +209,8 @@ def stage_order(payload):
         if not isinstance(quote, dict) or quote.get('schema_version') != 2:
             raise ValueError('Routine order requires authenticated checkout evidence')
         routine_policy = stage_scope(event, values)
+        if (data.get('gift_only') is True) != (routine_policy.get('gift_only') is True):
+            raise ValueError('Worker and ERP routine gift scope differ')
     live = live_order.authorize(event) if not routine else frappe.local.site == live_order.ERP_SITE
     if event.get('payment_processor') == 'no_payment_required':
         _authorized(financial=True)

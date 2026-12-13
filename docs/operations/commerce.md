@@ -408,11 +408,23 @@ Native preflight fills in and calculates an unsaved Sales Order using ERPNext's 
 
 Run the existing production order launcher with `admission-status --order-id <order-id>` to read the earliest unresolved prerequisite from the inbox and MushroomProcess. The status includes the authenticated receipt revision, current target work and financial references. It does not authorize physical assignment. The fulfillment workspace still enforces its own eligibility and shipping checks.
 
-From the ERP installation owner account, run `scripts/commerce_tax_coverage.py` with the private site configuration, full approved classification policy and a protected list of Item codes from the currently reviewed catalog. The default mode reports coverage without changing classifications. Resolve conflicts, blocked POS items and unexpected installed entries before approval. For a new Item use a separately approved extension with the exact Item, class, reviewer and review reference. After separate approval apply the exact reviewed digest and repeat coverage after restore and before enabling an expanded catalog. This procedure only adds reviewed classes. Collection settings, tax amounts and destination evidence are separate.
+From the ERP installation owner account, run `scripts/commerce_tax_coverage.py` with the private site configuration, full approved classification policy and a protected list of Item codes from the currently reviewed catalog. The default mode reports coverage without changing classifications. Resolve conflicts, blocked POS items and unexpected installed entries before approval. For a new Item use a separately approved extension with the exact Item, class, reviewer and review reference. After separate approval apply the exact reviewed digest and repeat coverage after restore and before enabling an expanded catalog. For freight, use the exact Item configured in `commerce_order_shipping_item` and a separate extension with `tax_class: shipping`, `reviewed_by` and `review_reference`. The audit automatically requires this Item and checks the enabled ERP channel policy uses the same identity. Confirm the Item is enabled, non-stock and has no variants. The worker draft policy must use that same Item. Run the same command with `--check` after approved application and after restore. It exits nonzero on gaps or drift. The classification carries no taxability decision.
 
 The existing loopback inbox can expose admission status to an authorized server-side proxy when private order configuration enables `operator_admission_enabled` and the private worker projection supplies a distinct `COMMERCE_ORDER_OPERATOR_TOKEN`. Keep the token in the proxy or server datasource. Do not route the endpoint to public callers or put the credential in browser code. GET on `/operator/admission/<order-id>` returns redacted status. POST with an empty body on `/operator/admission/<order-id>/retry/<receipt-sha256>` can only queue the latest dead receipt with MP applied and ERP unfinished. It runs no target synchronously. Retain normal cycle approval and policy checks. Appsmith integration must enforce operator access and display explicit requeue confirmation.
 
 For a reviewed free order, use `commerce_live_approve.py zero-review` with the exact order ID, current authenticated review digest, accounting treatment and review reference. After separate accounting submission, select the reviewed invoice with `zero-invoice`, the same digest and exact invoice name. These commands record approval only. The existing ERP attachment validates the current event, the submitted order and the stock-neutral invoice before issuing zero-balance evidence.
+
+### Tax calculation ownership
+
+For individual reviewed orders, use the existing private destination quote and
+exact receipt. Managed commerce should use a reviewed external calculation
+provider or native ERPNext templates for known physical sale locations. Carry
+the source and revision, provider transaction reference, line allocations,
+freight, fee disposition and approved liability mappings into ERP review.
+Use the signed checkout policy below only for explicitly approved cohorts.
+Its address resolver and rate policy are optional checkout components.
+A new provider integration needs its own authenticated evidence binding and
+checkout-to-ERP reconciliation before routine posting is approved.
 
 ### Channel-owned checkout tax evidence
 
@@ -432,12 +444,18 @@ its existing `commerce_tax_item_class_map`, and an identical dedicated
 `COMMERCE_CHANNEL_TAX_EVIDENCE_KEY`. The authority publishes the approved
 policy to both servers. Keep full address/jurisdiction evidence in protected
 storage and use references in the policy and receipts. The policy needs
-`version: 1`, `enabled`, `policy_id`, `site_key`, `valid_from`, `valid_through`,
+`version: 2`, `enabled`, `policy_id`, `site_key`, `valid_from`, `valid_through`,
 `address_basis: shipping`, `shipping_item`, approved coupon codes, approved ERP
 Item classes and reviewed address records. Each record binds its evidence ID
 and validity window, shipping methods, classifications with their expected Woo
-rate IDs, zero-tax reason where applicable, and the approved liability account
-and jurisdiction level for each rate ID.
+rate IDs, zero-tax reason where applicable, and the approved liability account,
+jurisdiction level and decimal-string `rate_percent` for each rate ID. Use
+`method_id:instance_id` for the exact Woo implementation, and record each rule's
+`rounding` (`line` or `subtotal`) and `source_references`, `freight_review_reference` and `retail_delivery_fee`
+disposition and review reference. See the
+[versioned policy requirements](../engineering/specifications/commerce.md#checkout-tax-policy-v2)
+for approval scope. Use version 2 for new cohorts. The verifier retains version
+1 compatibility for previously reviewed configurations.
 
 This scope supports tax-exclusive USD checkout evidence. Pickup, local
 delivery methods with different sourcing, inclusive pricing, unreviewed
@@ -488,20 +506,111 @@ identity, dataset revisions, and profiles keyed by the sorted complete set of
 state plus the existing effective dates, class, rate and liability mappings.
 Existing explicit address overrides remain supported.
 
-A checkout-side adapter must resolve the complete normalized address for the
-order date and produce one exact match. The provider-neutral
-`destination_jurisdiction.attest` function accepts a normalized lookup result
-with match status, matching address reference, provider, dataset, record ID
-and jurisdiction identifiers. Store the JSON envelope as order metadata
-`rootedops_jurisdiction_v1` before the signed Woo webhook is generated. Give
-the attestation issuer and admission worker a private dedicated
-`COMMERCE_JURISDICTION_EVIDENCE_KEY`. Keep the original provider evidence in
-protected storage. The signed envelope contains identifiers and a digest,
-without the street address. Missing, ambiguous, stale and unmatched evidence
-goes to destination jurisdiction review.
+The Woo `rootedops-jurisdiction.php` MU plugin is mounted by the tracked
+WordPress Compose and checked by `dank-wordpress-mu-preflight.sh`. It stays
+inactive until a server-side callback supplies enabled configuration through
+the `rootedops_jurisdiction_configuration` filter. The classic and Store API
+checkout hooks write `rootedops_jurisdiction_v1` order metadata. Match the
+worker and ERP policy ID and digest. The producer configuration contains
+`enabled`, `site_key`, `policy_id`, `policy_sha256`, `valid_from`,
+`valid_through`, `provider`, `datasets`, an array of allowed `profiles`
+keys, a dedicated `signing_key`, and `lookup`. Project the signing key from
+protected WordPress configuration and as `COMMERCE_JURISDICTION_EVIDENCE_KEY`
+in the worker. Keep it separate from the Woo webhook and worker-to-ERP keys.
 
-The provider adapter supplies geography only. WooCommerce still executes the
-approved tax policy and ERP owns taxability and liability configuration. The
-Colorado GIS adapter requires the authenticated method documentation, match
-semantics, jurisdiction identifiers, effective-date and dataset behavior,
-limits and terms. No external GIS calls are enabled by this contract.
+The `lookup(address, day)` callback takes the six normalized address fields,
+including the unit when supplied, and the UTC order date. Return
+`match: exact` only when the provider confirms one full-address match for that
+date. Include `matched_address_ref` from the confirmed full address,
+`provider`, `dataset`, `record_id`, and `jurisdictions` as a complete
+array of `{level, id}` entries. Use opaque provider identifiers. Retain the
+provider response in protected storage with appropriate retention and access
+control. Leave the order in destination review if a match or scope cannot be
+established. Review a changed destination using its new authenticated checkout
+revision. ZIP and rate totals are insufficient address evidence.
+
+Colorado SUTS GIS is the preferred candidate for Colorado geography. The
+operator must register in SUTS, sign in, choose **Sales Tax Rates → GIS API
+Key**, select the business and obtain the API method documentation from the
+same screen. Share a sanitized contract and an approved synthetic test
+environment with the implementer. Confirm authentication, supported use,
+full-address and unit matching, boundary IDs, effective-date behavior,
+dataset revision, response retention, quota and failure semantics before
+implementing the HTTP adapter. Use a bounded timeout and confirm tests for
+ambiguous, unmatched, inaccessible and expired results in isolation. The
+public GIS page supplies the registration path. The authenticated method
+contract and test access are an external dependency for this release.
+[Colorado GIS API instructions](https://tax.colorado.gov/GIS-API)
+
+Use the existing restricted admission GET to display `next_step` and the
+optional `review_action`. Use the review action to locate the source issue
+before any scoped retry. Unmaterialized tax holds continue to use the
+admission worker's existing receipt lifecycle. The protected retry endpoint
+keeps its existing scope for receipts already applied to inventory.
+
+## Scheduled order admission worker (disabled until activated)
+
+Git-managed units are `config/systemd/rootedops-order-{receiver,admission,operator}` with `commerce-order.example.json`. Three capabilities run as separate `DynamicUser` services. The receiver (`serve`) holds only the inbox DSN and webhook secret. The admission oneshot (`cycle`, timer measured from the previous completion, so runs cannot overlap) holds inbox, MP, ERP, read-only Clover and evidence keys. The operator API (`operator`, loopback 8103) holds only the inbox and MP DSNs and its dedicated token. Keep `operator_admission_enabled` false in the shared config; the receiver must not mount the operator API.
+
+Install (no activation): copy the units to `/etc/systemd/system`, the repository to `/opt/rootedops` with a venv at `/opt/rootedops/.commerce-venv` (psycopg), and the reviewed config to `/etc/rootedops/commerce-order.json` (root, 0600). Project each role from the private `.env` into tmpfs, for example `python3 scripts/commerce_order_worker_env.py worker /opt/rootedops/.env /run/rootedops/commerce-order-worker.env`. The projector refuses group/world-readable sources, duplicate or placeholder values and unlisted names.
+
+Activate only with operator approval, after the routine financial and tax policy review: `touch /run/rootedops/commerce-order-worker-authorized` then `systemctl start rootedops-order-admission.timer`. `/run` is tmpfs, so a reboot or restore leaves every unit disabled. Stop with `systemctl stop rootedops-order-admission.timer` and remove the authorization file. Receipts and idempotency stay in the inbox and ERP. Before activation, enable and verify commerce timer fencing on the backup host. For a same-host restore, stop the admission timer, remove its authorization marker, and verify the oneshot has drained before replacing any inbox, MP or ERP data. Keep runtime authorization and environment projections out of restored state.
+
+### Appsmith admission binding (operator API)
+
+The canonical Appsmith export holds only the placeholder origin `https://commerce-admission.invalid`, no headers and no credentials. After importing, edit the `mushroomprocess-commerce-admission` datasource in Appsmith: set the private origin of `rootedops-order-operator` and add one header `Authorization: Bearer <COMMERCE_ORDER_OPERATOR_TOKEN>`; Appsmith stores it encrypted outside the export. The service listens on loopback by default. If Appsmith runs in a container, set `COMMERCE_OPERATOR_BIND` in the private `.env` to the host's private bridge address (the projector passes it to the operator role only); wildcard and public addresses are refused. Use a token distinct from the webhook secret and every ERP or payment credential. Verify with `GET /operator/admission/<order-id>` (200 with `admission_stage`, `next_step`, and ERP links when present) and that a wrong token returns 404.
+
+### Reviewed owner-distribution batch
+
+Use this temporary scope for operator-created zero-payable gifts after accounting
+approves the common withdrawal purpose, valuation and any use-tax treatment.
+Keep the supporting records and exact address decisions private. Record the
+source, freight treatment and delivery fee decision for each covered address.
+The batch links those reviews to authentic Woo receipts and native zero-balance
+ERP documents. Accounting separately records any cost, equity or use-tax entry.
+
+Create one private JSON batch manifest with `policy_id`, `erp_site`, ISO
+`valid_from` and `valid_through`, restricted Woo `coupon_code`, the exact
+`shipping_method` such as `free_shipping:17`, accounting `review_reference`,
+per-order `max_discount` as a decimal string, and `item_classes` mapping exact ERP
+Item codes to approved classes. Each `destinations` row has an `address` object
+with Woo's country, state, postcode, city, address_1 and address_2, and the
+approved `evidence_id`, `source_reference`, `freight_review_reference` and
+`fee_review_reference`. Include only destinations approved for zero checkout
+tax and no customer delivery fee. Configure Woo's restricted coupon for the
+approved users, Items and period and enable its already reviewed free-shipping
+method. Verify that no payment gateway is selected for the free checkout.
+
+```sh
+umask 077
+mkdir -m 0700 "$PRIVATE_OUTPUT"
+python3 scripts/commerce_gift_policy.py "$WORKER_CONFIG" "$APPROVED_BATCH" "$PRIVATE_OUTPUT"
+```
+
+The renderer stages only `worker.json` and `erp-policy.json`. Review both,
+preserve the previous config, and install them on the existing worker and ERP
+hosts during the approved window. Put the two top-level ERP policy keys into
+the private site config, retaining the existing integration credentials, ERP
+Item classification map, freight Item identity and integration enablement.
+Use the same worker-to-ERP channel tax evidence key on both hosts.
+Keep the worker inactive while applying both sides. Never overwrite an active
+routine cohort with this temporary policy.
+
+Install the generated worker config and use the normal boot-local timer
+authorization with `gift-worker` as the environment projector role. This role
+does not load Clover credentials. The admitted orders must have the single
+approved gift coupon, verified zero merchandise, zero freight, zero collected
+tax, zero total, an approved exact destination and a verified absence of payment
+and refunds. The worker constructs the evidence from the signed webhook.
+A resolver service, municipal rate table, per-order quote file and per-order ERP
+approval are unnecessary for this scope. Review any exceptions, including a
+lifecycle revision that removes the gift coupon, through the existing restricted
+order status and exact receipt recovery procedure.
+
+The approved scope automatically stages and submits a stock-neutral Sales
+Order and invoice, reads the exact native ERP receipt back and confirms the
+MushroomProcess reservation. Verify the linked invoice and empty Payment Entry.
+When the batch is done, stop and drain the timer, remove its boot-local marker
+and close the restricted Woo coupon. Retain policy and source evidence for
+exact receipt recovery and existing shipment dispatch. Restore any earlier
+active policy only after reconciling the still-open gift dispatches.

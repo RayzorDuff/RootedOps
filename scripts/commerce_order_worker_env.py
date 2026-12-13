@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Project one order-admission role's settings from the private RootedOps dotenv.
+
+Roles are separate capabilities. A role file contains only the names allowed for
+that role, so the webhook receiver never holds ERP, Clover or operator secrets,
+and the operator API never holds payment or ERP posting credentials.
+"""
+import argparse
+import os
+from pathlib import Path
+import stat
+import tempfile
+
+ROLES = {
+    # Authenticated Woo webhook intake into the durable inbox only.
+    'receiver': {
+        'required': {'COMMERCE_LIVE_INBOX_DSN', 'COMMERCE_LIVE_WEBHOOK_SECRET'},
+        'optional': set(),
+    },
+    # Routine admission: inbox, MP, ERP, read-only Clover verification and evidence keys.
+    'worker': {
+        'required': {'COMMERCE_LIVE_INBOX_DSN', 'COMMERCE_LIVE_MP_DSN', 'ERP_AUTHORIZATION',
+                     'COMMERCE_CAPTURE_EVIDENCE_KEY', 'COMMERCE_CHANNEL_TAX_EVIDENCE_KEY',
+                     'CLOVER_LIVE_MERCHANT_ID', 'CLOVER_LIVE_PRIVATE_KEY'},
+        'optional': {'CLOVER_LIVE_PLATFORM_TOKEN', 'COMMERCE_JURISDICTION_EVIDENCE_KEY',
+                     'COMMERCE_SHIPMENT_EVIDENCE_KEY'},
+    },
+    'gift-worker': {
+        'required': {'COMMERCE_LIVE_INBOX_DSN', 'COMMERCE_LIVE_MP_DSN', 'ERP_AUTHORIZATION',
+                     'COMMERCE_CHANNEL_TAX_EVIDENCE_KEY'},
+        'optional': set(),
+    },
+    # Appsmith-facing status and bounded requeue. No payment or ERP posting credential.
+    'operator': {
+        'required': {'COMMERCE_LIVE_INBOX_DSN', 'COMMERCE_LIVE_MP_DSN', 'COMMERCE_ORDER_OPERATOR_TOKEN'},
+        # Private bridge address reachable by the Appsmith container; default is loopback.
+        'optional': {'COMMERCE_OPERATOR_BIND'},
+    },
+}
+FORBIDDEN_VALUES = ('INJECT', 'CHANGE_ME', 'your_')
+
+
+def project(source, destination, role):
+    spec = ROLES[role]
+    allowed = spec['required'] | spec['optional']
+    fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    seen = {}
+    with os.fdopen(fd) as file:
+        mode = os.fstat(file.fileno()).st_mode
+        if not stat.S_ISREG(mode) or stat.S_IMODE(mode) & 0o077:
+            raise ValueError('Private regular RootedOps dotenv required')
+        for line in file:
+            name, separator, value = line.partition('=')
+            name = name.strip()
+            if not separator or name not in allowed:
+                continue
+            if name in seen:
+                raise ValueError('Duplicate order worker setting ' + name)
+            value = value.strip()
+            if not value or any(marker in value for marker in FORBIDDEN_VALUES) or '\n' in value:
+                raise ValueError('Unset or placeholder order worker setting ' + name)
+            seen[name] = value
+    missing = sorted(spec['required'] - set(seen))
+    if missing:
+        raise ValueError('Missing order worker settings: ' + ', '.join(missing))
+    if role == 'operator' and len(seen['COMMERCE_ORDER_OPERATOR_TOKEN']) < 43:
+        raise ValueError('Operator token must be high entropy')
+    if role == 'receiver' and len(seen['COMMERCE_LIVE_WEBHOOK_SECRET']) < 32:
+        raise ValueError('Webhook secret must be at least 32 characters')
+    seen['COMMERCE_PRODUCTION_ORDER_PILOT'] = '1'
+    fd, temporary = tempfile.mkstemp(dir=destination.parent)
+    try:
+        with os.fdopen(fd, 'w') as file:
+            file.write(''.join(f'{name}={seen[name]}\n' for name in sorted(seen)))
+            file.flush()
+            os.fsync(file.fileno())
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, destination)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('role', choices=sorted(ROLES))
+    parser.add_argument('source', type=Path)
+    parser.add_argument('destination', type=Path)
+    args = parser.parse_args()
+    project(args.source, args.destination, args.role)

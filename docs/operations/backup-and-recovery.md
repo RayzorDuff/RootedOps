@@ -28,7 +28,7 @@ Use the operational checkout and its existing private `.env`. The script loads t
 | `LOCAL_STAGING_PARENT` | Local temporary snapshot storage; default `/var/tmp/rootedops-backups`. |
 | `KEEP_DAILY_DAYS` | Daily retention window; default `7`. |
 | `BACKUP_QUIESCE_MODE` | `global` or `grouped`; source default is `global`. |
-| `BACKUP_FENCE_COMMERCE_TIMERS` | Enable the two supported commerce timer safeguards; source default is `false`. |
+| `BACKUP_FENCE_COMMERCE_TIMERS` | Enable commerce writer timer fencing; source default is `false`. |
 | `BACKUP_COMMERCE_DRAIN_SECONDS` | Shared writer-drain timeout; default `300` seconds. |
 
 Choose these settings for your installation after reviewing writers and recovery requirements. They are not inferred from another deployment. An explicitly supplied `BACKUP_QUIESCE_MODE` takes priority over `.env`; check scheduler overrides when confirming the effective mode.
@@ -57,7 +57,7 @@ This safeguard covers those two reviewed timer/service pairs. It does not block 
 
 Inspect the existing scheduler as its backup owner: `crontab -l` and `sudo systemctl list-timers --all`. Confirm the actual user, working directory, command, logging, time/timezone and environment overrides. Never infer the active schedule from a historical packet. Use `sudo systemctl cat dank-customer-sync.timer dank-customer-sync.service dank-woo-stock.timer dank-woo-stock.service` privately to check oneshot behavior, restart policy and noninteractive privileges; unit configuration can contain secrets.
 
-When changing mode, preserve a private permission-restricted copy of `.env` and reconcile duplicate assignments before editing `BACKUP_QUIESCE_MODE` and `BACKUP_FENCE_COMMERCE_TIMERS`. Reconcile any scheduler override separately while retaining its timing and owner. Do not add another schedule. With fencing enabled, inspect timer ActiveState/NextElapseUSecRealtime and service ActiveState/Result/Type before and after scheduled runs. Confirm writer drain precedes the operations snapshot, previously inactive timers stay inactive and the next ordinary executions succeed. No additional release gate or repeated full restore is implied by this routine monitoring.
+When changing mode, preserve a private permission-restricted copy of `.env` and reconcile duplicate assignments before editing `BACKUP_QUIESCE_MODE` and `BACKUP_FENCE_COMMERCE_TIMERS`. Reconcile any scheduler override separately while retaining its timing and owner. Do not add another schedule. With fencing enabled, inspect timer ActiveState/NextElapseUSecRealtime and service ActiveState/Result/Type before and after scheduled runs. The fence also stops and drains order admission when its units are installed. Confirm writer drain precedes the operations snapshot, previously inactive timers stay inactive and the next ordinary executions succeed. No additional release gate or repeated full restore is implied by this routine monitoring.
 
 ## Run and monitor
 

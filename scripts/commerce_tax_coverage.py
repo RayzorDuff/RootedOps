@@ -25,7 +25,9 @@ def main():
     parser.add_argument('--policy', required=True, type=Path)
     parser.add_argument('--required-items', required=True, type=Path)
     parser.add_argument('--extensions', type=Path)
-    parser.add_argument('--apply-reviewed')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--apply-reviewed')
+    mode.add_argument('--check', action='store_true', help='Fail unless required approved classes are installed')
     args = parser.parse_args()
     os.umask(0o077)
     policy = load_policy(args.policy)
@@ -38,11 +40,15 @@ def main():
     with lock.open('a') as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         config = private_load(args.site_config)
+        shipping_item = config.get('commerce_order_shipping_item')
+        channel = config.get('commerce_channel_tax_policy') or {}
+        if channel.get('enabled') and (not shipping_item or channel.get('shipping_item') != shipping_item):
+            raise ValueError('Channel and ERP shipping Item configuration must agree')
         installed = config.get(key, {})
-        plan = plan_coverage(policy, installed, required=required, extensions=extensions)
+        plan = plan_coverage(policy, installed, required=required, extensions=extensions, shipping_item=shipping_item)
         if args.apply_reviewed:
             expected = reconcile_coverage(policy, installed, expected_digest=args.apply_reviewed,
-                                          required=required, extensions=extensions)
+                                          required=required, extensions=extensions, shipping_item=shipping_item)
             if expected != installed:
                 config[key] = expected
                 with tempfile.NamedTemporaryFile(mode='w', dir=lock.parent, delete=False) as out:
@@ -58,9 +64,12 @@ def main():
             readback = private_load(args.site_config).get(key, {})
             if readback != expected:
                 raise ValueError('Classification readback differs')
-            plan = plan_coverage(policy, readback, required=required, extensions=extensions)
+            plan = plan_coverage(policy, readback, required=required, extensions=extensions, shipping_item=shipping_item)
         print(json.dumps(plan, sort_keys=True))
+        if args.check and any(plan[key] for key in ('additions', 'conflicts', 'unexpected', 'blocked', 'unclassified')):
+            return 1
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

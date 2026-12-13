@@ -31,6 +31,10 @@ def jurisdiction_key(jurisdictions):
     return '|'.join(sorted(keys))
 
 
+def policy_digest(policy):
+    return hashlib.sha256(json.dumps(policy, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
 def sign(packet, secret):
     if not isinstance(secret, str) or len(secret) < 32:
         raise ValueError('Dedicated resolver signing key required')
@@ -49,6 +53,8 @@ def attest(destination, day, policy, lookup, secret):
                   address_ref=reference, country=address['country'], state=address['state'],
                   day=day, provider=result['provider'], dataset=result['dataset'],
                   record_id=result['record_id'], profile=jurisdiction_key(result['jurisdictions']))
+    if policy.get('version') == 2:
+        packet['policy_sha256'] = policy_digest(policy)
     profile_for(packet, policy, address, reference, day)
     return dict(packet=packet, signature=sign(packet, secret))
 
@@ -58,6 +64,7 @@ def profile_for(packet, policy, address, reference, day):
     profile = config['profiles'][packet['profile']]
     if (config['enabled'] is not True or packet['version'] != 1
             or packet['site_key'] != policy['site_key'] or packet['policy_id'] != policy['policy_id']
+            or (policy.get('version') == 2 and packet.get('policy_sha256') != policy_digest(policy))
             or packet['address_ref'] != reference or packet['day'] != day
             or packet['provider'] != config['provider'] or packet['dataset'] not in config['datasets']
             or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}', packet['record_id'])

@@ -100,3 +100,45 @@ available for controlled cutover and rollback:
   [Inventory & Commerce Mapping](../../operations/commerce.md#inventory--commerce-mapping-catalog_modedynamic_reviewed).
 - **Recurring commercial catalog publication (`MushroomProcess#86`)**: `rootedops_commerce` `0.3.12` (`catalog_publication.py` and extended `Commerce Channel Override`) + `integrations/commerce/catalog_publication.py` + `scripts/commerce_catalog_publish.py` implement reviewed initial reconciliation, digest-locked ERP backfill, recurring ERPNext-to-WooCommerce projection of shared titles, short/full descriptions, shared SEO metadata, base prices with explicit channel overrides, and commercial identifiers (SKU/GTIN) across simple products and variations with `context=edit` readback, durable SQLite receipts, revision-aware retries, and strict protection of WordPress imagery, physical stock, reservations, orders, and non-sellable draft status. See [Recurring Commercial Catalog Publication acceptance](../acceptance/recurring-catalog-publication.md).
 - **Google Shopping & Meta commerce feed migration (`#155`)**: `integrations/commerce/channel_feeds.py` and `scripts/commerce_channel_feeds.py` generate validated Google Merchant Center RSS 2.0 XML (`g:` namespace) and Meta Commerce Manager CSV feeds grounded in ERPNext commercial authority, MushroomProcess-derived availability (with stale-stock drift exclusion), WordPress public media (`https://dankmushrooms.net`), and reviewed external offer/retailer ID crosswalks with legacy Ecwid diff verification. See [Google Shopping & Meta Commerce Migration Plan](../../operations/google-meta-commerce-migration.md).
+
+
+## Checkout tax policy v2
+
+ERP policy approval must cover the exact collector, storefront, effective
+dates, address sourcing, item and fulfillment method, Woo settings and ERP
+liability account. Give each policy revision a new ID, preserve the effective
+interval and canonical digest in both destinations, and record the reviewer,
+approval reference, authority publication and jurisdiction evidence. Match the
+rule to the applicable date before admitting an order. The current routine
+implementation uses the UTC checkout day. Any authority or accounting requirement
+for a different transaction date basis must be resolved before approval.
+
+| Area | Established basis and required approval evidence |
+| --- | --- |
+| Colorado state and state-administered local | Review each state, city, county and special district component, its authority, rate and applicable exemptions. Record the effective DR 1002 edition and exact GIS jurisdiction set. [Colorado Sales Tax Guide](https://tax.colorado.gov/sales-tax-guide), [DR 1002](https://tax.colorado.gov/DR1002) |
+| Self-collected home-rule municipalities | Review the city's ordinance and administration on the transaction date for food, freight, coupons, fees, sourcing and registration. Confirm coverage even where a city participates in SUTS. Greeley's municipal treatment remains an operator decision. [Colorado local tax administration](https://tax.colorado.gov/local-government-sales-tax), [Greeley Sales Tax](https://greeleyco.gov/Business/Business-Operations/Sales-Tax) |
+| Grocery food and cultivation supplies | Colorado has an exemption for qualifying food for home consumption, and local treatment can differ. Review each grocery SKU against that definition and each local rule. Review cultivation SKUs and any agricultural exemption prerequisites by product and use. Record the approved class and tax treatment per jurisdiction. [Colorado Sales Tax Guide](https://tax.colorado.gov/sales-tax-guide), [Agriculture guidance](https://tax.colorado.gov/sales-use-tax-topics-agriculture) |
+| Freight | Associated delivery charges generally enter Colorado's taxable purchase price unless separately stated and separable. An actual no-charge pickup alternative can establish separability, subject to the facts and the restriction on overstated or shifted charges. Record method-specific customer choice, invoice presentation and the approved treatment and base for every applicable authority. A fully discounted cart with paid freight still requires this review. [Colorado Sales Tax Guide, calculation of tax](https://tax.colorado.gov/sales-tax-guide#calculation-of-tax) |
+| Discounts | A retailer-funded store coupon generally reduces Colorado's taxable selling price. Manufacturer or other reimbursed coupons can require a different base. Approve coupon funding, applicable gross/net basis, line allocation, rounding and jurisdiction treatment. Keep owner-distribution or use-tax treatment separate. [Colorado Sales Tax Guide](https://tax.colorado.gov/sales-tax-guide) |
+| Pickup and local delivery | Colorado generally sources possession at the seller's business to that location, and delivery elsewhere to the receipt location. Require the pickup facility or actual delivery address, the approved source basis and effective local rules. This version routes pickup and delivery needing a different basis to review. [Colorado Sales Tax Guide](https://tax.colorado.gov/sales-tax-guide) |
+| Retail delivery fee | Review motor vehicle delivery into Colorado, whether any item is subject to state sales or use tax, qualified retailer eligibility, and current fee period. The state has a prior-year qualifying retailer exemption and rules for businesses with no prior-year sales. Keep fee liability and any home-rule tax on the fee separate from sales tax and freight. Routine v2 admits only cohorts with an explicit approved `not_due` disposition covering every admitted cart. Actual fees, retailer-paid fees requiring recognition, or uncertain applicability go to review. [DR 1786](https://tax.colorado.gov/DR1786), [Fee rates and municipal treatment](https://tax.colorado.gov/retail-delivery-fee-rates) |
+| Interstate | For each ship-to state document physical and economic nexus, thresholds and measurement periods, registrations, marketplace responsibility, collection start or end dates, and local sourcing/rules. Colorado's inbound remote-seller rules are Colorado-specific. Keep outbound states outside routine coverage until their own official authorities and the operator review support the decision. [Colorado out-of-state business guidance](https://tax.colorado.gov/out-of-state-businesses) |
+| Jurisdiction records | Retain the full-address provider response privately, with the provider and dataset edition, match quality, stable IDs, effective day and evidence reference. Establish policy from authority material even when GIS also reports rates. Preserve revisions and prohibit ZIP-only resolution. [Colorado GIS](https://tax.colorado.gov/GIS-info), [GIS API](https://tax.colorado.gov/GIS-API) |
+
+Version 2 verifies signed, tax-exclusive USD shipments using a single reviewed
+Woo method instance. It verifies the approved rate percentage against each
+allocation using the net merchandise amount or the separately stated freight
+line amount with cent half-up comparison, then independently reconciles per-rate
+merchandise and freight totals and exact ERP liability rows. The approved
+rounding rule selects whether the component total sums rounded line amounts
+or rounds the subtotal of unrounded allocations. Use cohorts whose approved
+calculation fits that model. Mixed freight bases, alternative rounding, coupon
+reimbursement, jurisdictions with incompatible rules and fee posting require
+separate approved implementation or review. A freight class identifies the
+non-stock charge line and does not provide its rate or exemption.
+
+These requirements contain no approved production rates, nexus determinations,
+municipal decisions or retailer fee exemption. Operator approval is still
+required for the jurisdiction/method cohorts, exemptions, retailer status,
+liability accounts and Woo parity. See the
+[operator contract](../../operations/commerce.md#address-resolution-contract).

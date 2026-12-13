@@ -27,8 +27,8 @@ def stage_scope(event, values):
     day = values['transaction_date']
     zero = event.get('payment_processor') == 'no_payment_required'
     if zero:
-        promotion_review(event, quote, policy)
-    elif (event.get('payment_processor') != 'clover' or not event.get('processor_payment_id')
+        zero_checkout_review(event, quote, policy)
+    elif (policy.get('gift_only') is True or event.get('payment_processor') != 'clover' or not event.get('processor_payment_id')
           or not 0 < _money(event['total']) <= _money(policy['max_order_total'])
           or datetime.fromisoformat(quote['paid_at_gmt']).date().isoformat() != day):
         raise ValueError('Order lacks routine paid checkout evidence')
@@ -43,6 +43,28 @@ def stage_scope(event, values):
     if event.get('external_customer_id') is None and values.get('customer') != policy['guest_customer']:
         raise ValueError('Routine guest Customer differs from approved policy')
     return policy
+
+
+def zero_checkout_review(event, quote, policy):
+    if policy.get('gift_only') is not True:
+        return promotion_review(event, quote, policy)
+
+    gift = policy.get('owner_distribution') or {}
+    merchandise = [row for row in quote['lines'] if row['kind'] == 'merchandise']
+    discount = sum(_money(row['subtotal']) - _money(row['line_total']) for row in merchandise)
+    if (not gift.get('review_reference') or not gift.get('coupon_code')
+            or quote.get('promotion_codes') != [gift['coupon_code']]
+            or event.get('payment_processor') != 'no_payment_required'
+            or event.get('processor_payment_id') is not None or quote.get('payment_reference') is not None
+            or not event.get('commercial_sha256') or quote.get('promotion_digest') != event['commercial_sha256']
+            or _money(event['total']) or _money(quote['tax_total']) or quote['components']
+            or any(_money(row['line_total']) or _money(row['tax']) for row in quote['lines'])
+            or not merchandise or {row['item_code'] for row in merchandise} - set(gift['items'])
+            or not 0 < discount <= _money(gift['max_discount'])
+            or not gift.get('destinations', {}).get(quote.get('address_ref'))
+            or gift['destinations'][quote['address_ref']] != quote.get('jurisdiction_evidence')):
+        raise ValueError('Zero checkout requires reviewed owner-distribution policy')
+    return dict(treatment='owner_distribution', review_reference=gift['review_reference'])
 
 
 def promotion_review(event, quote, policy):
@@ -74,7 +96,7 @@ def checkout_for_state(state, order):
 
 def verify_capture(data, state, order, capture_config):
     policy = policy_for(data['site_key'])
-    if (data['routine_policy_id'] != policy['policy_id']
+    if (policy.get('gift_only') is True or data['routine_policy_id'] != policy['policy_id']
             or state.revision != data['source_revision']
             or capture_config.get('merchant_id') != policy['merchant_id']
             or capture_config.get('clearing_account') != policy['clearing_account']

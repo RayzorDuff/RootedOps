@@ -12,7 +12,7 @@ from clover_sandbox import CloverSandboxEvidence
 from customer_signals import request_erp_customer
 from inbox import Inbox, PostgresInventory, ReviewedERP, application, deliver_one
 from payment_reconciliation import reconcile_capture
-from orders import normalize_order
+from orders import TAX_REVIEW_ACTIONS, normalize_order
 from shipment_reconciliation import reconcile_shipment
 from zero_balance_reconciliation import reconcile_zero_balance
 from mp_publication import publish
@@ -43,13 +43,24 @@ def order_scope(config, command, selected=None):
     if config.get('mode') != 'review' or config.get('enabled') is not True:
         raise ValueError('Explicit production review mode required')
     cutoff = datetime.strptime(config['not_before_gmt'], STAMP)
-    if command in ('serve', 'init', 'queue', 'publish', 'cycle'):
+    if command in ('serve', 'operator', 'init', 'queue', 'publish', 'cycle'):
         if selected is not None:
             raise ValueError('This command does not take an order ID')
         return None, cutoff
     if not selected or not re.fullmatch(r'[1-9][0-9]{0,18}', selected) or int(selected) >= 2**63:
         raise ValueError('Select a single numeric Woo order with --order-id')
     return selected, cutoff
+
+
+def operator_bind(value):
+    """Loopback by default. A container bridge needs an explicit private (RFC 1918) address, never a wildcard."""
+    import ipaddress
+    if not value:
+        return '127.0.0.1'
+    address = ipaddress.ip_address(value)
+    if address.is_unspecified or not (address.is_loopback or address.is_private):
+        raise ValueError('Operator API may bind only loopback or an explicit private address')
+    return str(address)
 
 
 def pilot_config(config, *, mp=None, order_id=None):
@@ -142,7 +153,7 @@ def admission_status(receipts, ledger):
     if current['state'] == 'leased':
         step = 'worker_processing'
         stage = 'delivery'
-    elif error in ('tax_review', 'channel_tax_review', 'channel_tax_configuration_review', 'destination_jurisdiction_review', 'promotion_policy_review') or error and (error.startswith('erp_preflight:') or error.endswith(':tax_class')):
+    elif error in TAX_REVIEW_ACTIONS or error in ('tax_review', 'channel_tax_review', 'channel_tax_configuration_review', 'destination_jurisdiction_review', 'promotion_policy_review') or error and (error.startswith('erp_preflight:') or error.endswith(':tax_class')):
         step = error
         stage, failed_target = 'erp_preflight', 'erp'
     elif not current['mushroomprocess']:
@@ -176,6 +187,7 @@ def admission_status(receipts, ledger):
     if ledger.get('reservation_confirmed') and ledger.get('sales_invoice'):
         payment = 'payment_entry_linked' if ledger.get('payment_entry') else 'financial_evidence_linked'
     return {'event_id': current['event_id'], 'revision': current['revision'], 'delivery': current['state'],
+            **({'review_action': TAX_REVIEW_ACTIONS[error]} if error in TAX_REVIEW_ACTIONS else {}),
             'next_step': step, 'admission_stage': stage, 'failed_target': failed_target,
             'tax_evidence': tax, 'payment_evidence': payment,
             'safe_retry_event_id': current['event_id'] if retry else None,
@@ -262,31 +274,38 @@ def routine_cycle(inbox, mp, config):
     """Drive the existing intake and payment paths for a bounded reviewed cohort."""
     finance = config['routine_order_policy']
     tax = config['channel_tax_policy']
+    gift_only = finance.get('gift_only') is True
     if (finance.get('version') != 1 or not finance.get('policy_id')
             or finance.get('tax_policy_id') != tax.get('policy_id') or tax.get('enabled') is not True
-            or config.get('automatic_capture') is not True
+            or (config.get('automatic_capture') is True) == gift_only
+            or (tax.get('gift_only') is True) != gift_only
             or finance.get('posting_date_basis') != 'same_utc_checkout_and_paid_day'
-            or config.get('cash_accounting_config')):
+            or config.get('cash_accounting_config')
+            or gift_only and (not finance.get('gift_coupon_code')
+                              or finance['gift_coupon_code'] not in tax.get('approved_coupons', []))):
         raise ValueError('Explicit checkout tax and routine financial policy required')
     _, cutoff = order_scope(config, 'cycle')
-    policies = dict(config['draft_policy'], routine=True)
+    policies = dict(config['draft_policy'], routine=True, gift_only=gift_only)
     if policies.get('allow_zero_tax_fixture'):
         raise ValueError('Routine production admission requires channel tax evidence')
     erp = ReviewedERP(ERP, os.environ['ERP_AUTHORIZATION'], {}, request_erp_customer,
                       mapping_policy=policies, production=True)
-    clover = CloverSandboxEvidence(
-        site_key=SITE, merchant_id=os.environ['CLOVER_LIVE_MERCHANT_ID'],
-        private_key=os.environ['CLOVER_LIVE_PRIVATE_KEY'], enabled=True, production=True,
-        platform_token=os.environ.get('CLOVER_LIVE_PLATFORM_TOKEN'),
-    )
-    if clover.merchant != finance.get('merchant_id'):
-        raise ValueError('Clover merchant differs from routine financial policy')
-    secret = os.environ['COMMERCE_CAPTURE_EVIDENCE_KEY']
+    if not gift_only:
+        clover = CloverSandboxEvidence(
+            site_key=SITE, merchant_id=os.environ['CLOVER_LIVE_MERCHANT_ID'],
+            private_key=os.environ['CLOVER_LIVE_PRIVATE_KEY'], enabled=True, production=True,
+            platform_token=os.environ.get('CLOVER_LIVE_PLATFORM_TOKEN'),
+        )
+        if clover.merchant != finance.get('merchant_id'):
+            raise ValueError('Clover merchant differs from routine financial policy')
+        secret = os.environ['COMMERCE_CAPTURE_EVIDENCE_KEY']
     outcomes = []
     for order_id in inbox.routine_order_ids(SITE, cutoff.isoformat() + '+00:00'):
         key = ('woocommerce', SITE, order_id)
         raw, _ = inbox.latest_order_source(key)
         if not admit_order(raw, order_id, cutoff):
+            continue
+        if gift_only and [row.get('code') for row in (raw.get('coupon_lines') or [])] != [finance['gift_coupon_code']]:
             continue
         ledger = order_ledger(mp, key)
         # Ingest later lifecycle receipts even when the reservation already exists.
@@ -310,7 +329,7 @@ def routine_cycle(inbox, mp, config):
             if event['payment_processor'] == 'no_payment_required':
                 outcome['capture'] = reconcile_zero_balance(inbox, mp, erp, key, production=True,
                                                             routine_policy_id=finance['policy_id'])['status']
-            else:
+            elif not gift_only:
                 paid_at = datetime.strptime(event['channel_tax_evidence']['paid_at_gmt'], STAMP)
                 checkout = event['commercial']['order_date']
                 if paid_at.date().isoformat() != checkout:
@@ -326,9 +345,9 @@ def routine_cycle(inbox, mp, config):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('init', 'serve', 'status', 'queue', 'review', 'ledger', 'admission-status', 'work-once', 'capture', 'shipment', 'zero-balance', 'replay', 'publish', 'cycle'))
+    parser.add_argument('command', choices=('init', 'serve', 'status', 'queue', 'review', 'ledger', 'admission-status', 'work-once', 'capture', 'shipment', 'zero-balance', 'replay', 'publish', 'cycle', 'operator'))
     parser.add_argument('--config', required=True, type=Path)
-    parser.add_argument('--port', type=int, default=8102)
+    parser.add_argument('--port', type=int)
     parser.add_argument('--order-id')
     parser.add_argument('--charge-id')
     parser.add_argument('--tax-quote', type=Path)
@@ -397,7 +416,24 @@ def main():
             handler = mount_operator_admission(handler, inbox, reader, SITE,
                                                os.environ['COMMERCE_ORDER_OPERATOR_TOKEN'],
                                                admission_status, order_ledger, erp_origin=ERP)
-        with make_server('127.0.0.1', args.port, handler) as server:
+        with make_server('127.0.0.1', args.port or 8102, handler) as server:
+            server.serve_forever()
+        return
+    if command == 'operator':
+        # Separate capability from webhook receipt: status and exact-receipt requeue only.
+        # No webhook secret, ERP posting credential or payment credential is loaded here.
+        from operator_admission import mount_operator_admission
+
+        def not_found(environ, start_response):
+            start_response('404 Not Found', [('Content-Type', 'text/plain'), ('Content-Length', '0')])
+            return [b'']
+
+        reader = PostgresInventory(connector(os.environ['COMMERCE_LIVE_MP_DSN'], config['mp_database']),
+                                   erp_site='erp.danks.store', production=True)
+        handler = mount_operator_admission(not_found, inbox, reader, SITE,
+                                           os.environ['COMMERCE_ORDER_OPERATOR_TOKEN'],
+                                           admission_status, order_ledger, erp_origin=ERP)
+        with make_server(operator_bind(os.environ.get('COMMERCE_OPERATOR_BIND')), args.port or 8103, handler) as server:
             server.serve_forever()
         return
     mp = PostgresInventory(connector(os.environ['COMMERCE_LIVE_MP_DSN'], config['mp_database']),

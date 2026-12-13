@@ -43,7 +43,7 @@ def _text(value, field):
     return value.strip()
 
 
-def validate_quote(quote, order_lines, currency, total):
+def validate_quote(quote, order_lines, currency, total, *, shipping_item=None):
     """Return expected ERP 'Actual' tax rows, never a remittance or filing credit.
 
     v1 quote contract:
@@ -83,7 +83,8 @@ def validate_quote(quote, order_lines, currency, total):
             raise ValueError("Stable tax line_index required")
         if _text(tax_line.get("item_code"), "item_code") != order_line["item_code"]:
             raise ValueError("Tax quote item identity mismatch")
-        if tax_line.get("tax_class") not in ALLOWED_CLASSES:
+        classes = {"shipping"} if order_line["item_code"] == shipping_item else ALLOWED_CLASSES
+        if tax_line.get("tax_class") not in classes:
             raise ValueError("Unreviewed item tax class")
         if _decimal(tax_line.get("quantity")) != _decimal(order_line["qty"]):
             raise ValueError("Tax quote quantity mismatch")
@@ -94,6 +95,7 @@ def validate_quote(quote, order_lines, currency, total):
     components = quote.get("components")
     if not isinstance(components, list):
         raise ValueError("Explicit jurisdiction components required")
+    freight_indices = {index for index, line in enumerate(lines) if line['tax_class'] == 'shipping'}
     per_account = defaultdict(lambda: Decimal("0"))
     seen = set()
     for part in components:
@@ -122,7 +124,10 @@ def validate_quote(quote, order_lines, currency, total):
             raise ValueError("Jurisdiction tax component arithmetic mismatch")
         if collection == "not_required" and amount:
             raise ValueError("No-collection determination cannot charge tax")
+        freight_indices.discard(index)
         per_account[account] += amount
+    for index in freight_indices:
+        _text(lines[index].get('zero_reason'), 'reviewed zero freight tax reason')
     tax_total = sum(per_account.values(), Decimal("0"))
     if tax_total != _money(quote.get("tax_total")):
         raise ValueError("Provider quote tax total mismatch")
@@ -171,7 +176,7 @@ def validate_channel_evidence(quote, event, values, policy, classes):
 
     day = values['transaction_date']
     policy_digest = hashlib.sha256(json.dumps(policy, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
-    if (quote.get('policy_sha256') != policy_digest or policy.get('version') != 1 or policy.get('enabled') is not True
+    if (quote.get('policy_sha256') != policy_digest or policy.get('version') not in (1, 2) or policy.get('enabled') is not True
             or quote.get('provider') != 'woocommerce' or quote.get('site_key') != event['site_key']
             or quote.get('source_order') != event['external_order_id']
             or quote.get('revision') != event['revision'] or quote.get('source_event') != event['event_id']
@@ -193,6 +198,7 @@ def validate_channel_evidence(quote, event, values, policy, classes):
         config = policy['address_resolution']
         rule = config['profiles'][quote['jurisdiction_profile']]
         if (config['enabled'] is not True or resolution.get('version') != 1
+                or (policy['version'] == 2 and resolution.get('policy_sha256') != policy_digest)
                 or resolution.get('profile') != quote['jurisdiction_profile']
                 or resolution.get('site_key') != event['site_key'] or resolution.get('policy_id') != policy['policy_id']
                 or resolution.get('address_ref') != quote['address_ref'] or resolution.get('day') != day
@@ -207,7 +213,16 @@ def validate_channel_evidence(quote, event, values, policy, classes):
                 'remitter': 'merchant', 'settlement_recipient': 'merchant', 'tax_in_settlement': True,
             }):
         raise ValueError('Unapproved jurisdiction or tax responsibility')
+    rounding = rule.get('rounding')
+    if policy['version'] == 2:
+        fee = rule.get('retail_delivery_fee', {})
+        if (rounding not in ('line', 'subtotal') or fee.get('disposition') != 'not_due' or not fee.get('review_reference')
+                or not isinstance(rule.get('source_references'), list) or not rule['source_references']
+                or not rule.get('freight_review_reference')
+                or quote.get('shipping_method') not in rule['shipping_methods']):
+            raise ValueError('Missing approved tax, freight or retail delivery fee policy')
     totals = {'merchandise': defaultdict(Decimal), 'shipping': defaultdict(Decimal)}
+    calculated = {'merchandise': defaultdict(Decimal), 'shipping': defaultdict(Decimal)}
     expected_items = defaultdict(lambda: [Decimal(0), Decimal(0)])
     signed_lines = {line['line_id']: line for line in event['lines']}
     seen_lines = set()
@@ -226,7 +241,8 @@ def validate_channel_evidence(quote, event, values, policy, classes):
                 raise ValueError('Tax line differs from signed merchandise and ERP class')
         else:
             tax_class = 'shipping'
-            if (qty != 1 or item != policy['shipping_item'] or net != _money(event['commercial']['shipping'])
+            if (qty != 1 or item != policy['shipping_item']
+                    or (net and classes.get(item) != tax_class) or net != _money(event['commercial']['shipping'])
                     or sum(kind == key[0] for key in seen_lines) != 1):
                 raise ValueError('Shipping evidence differs from signed shipping')
         if line['tax_class'] != tax_class or qty <= 0 or _money(line['subtotal']) < net:
@@ -243,12 +259,21 @@ def validate_channel_evidence(quote, event, values, policy, classes):
             if not reason or reason != line.get('zero_reason'):
                 raise ValueError('Missing reviewed zero tax reason')
         for rate, amount in allocations.items():
+            if policy['version'] == 2:
+                percent = _decimal(rule['rates'][rate].get('rate_percent'))
+                expected = net * percent / 100
+                rounded = expected.quantize(CENT, rounding=ROUND_HALF_UP)
+                if percent > 100 or amount.quantize(CENT, rounding=ROUND_HALF_UP) != rounded:
+                    raise ValueError('Checkout allocation differs from approved percentage')
+                calculated[kind][rate] += rounded if rounding == 'line' else expected
             totals[kind][rate] += amount
         if net or kind == 'merchandise':
             expected_items[item][0] += qty
             expected_items[item][1] += net
     if {key[1] for key in seen_lines if key[0] == 'merchandise'} != set(signed_lines):
         raise ValueError('Incomplete channel tax merchandise evidence')
+    if _money(event['commercial']['shipping']) and not any(kind == 'shipping' for kind, _ in seen_lines):
+        raise ValueError('Missing paid shipping evidence')
     actual_items = defaultdict(lambda: [Decimal(0), Decimal(0)])
     for row in values['items']:
         qty = _decimal(row['qty'])
@@ -261,6 +286,8 @@ def validate_channel_evidence(quote, event, values, policy, classes):
     for component in quote['components']:
         rate = component['rate_id']
         approved = rule['rates'][rate]
+        if resolution and f"{approved['level']}:{approved['jurisdiction_id']}" not in resolution['profile'].split('|'):
+            raise ValueError('Tax rate jurisdiction differs from the resolved profile')
         if rate in seen_rates or any(component[k] != approved[k] for k in
                 ('level', 'authority', 'jurisdiction_id', 'account_head')):
             raise ValueError('Unapproved channel tax jurisdiction or liability')
@@ -270,6 +297,10 @@ def validate_channel_evidence(quote, event, values, policy, classes):
                 or shipping != totals['shipping'][rate].quantize(CENT, rounding=ROUND_HALF_UP)
                 or merchandise + shipping != _money(component['tax_amount'])):
             raise ValueError('Channel tax components do not reconcile')
+        if policy['version'] == 2 and any(
+                observed != calculated[kind][rate].quantize(CENT, rounding=ROUND_HALF_UP)
+                for kind, observed in (('merchandise', merchandise), ('shipping', shipping))):
+            raise ValueError('Checkout rate total differs from approved rounding')
         accounts[component['account_head']] += merchandise + shipping
     net = sum(amount[1] for amount in actual_items.values())
     tax = sum(accounts.values())

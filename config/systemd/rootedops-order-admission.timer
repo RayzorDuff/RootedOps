@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the RootedOps routine order admission cycle
+ConditionPathExists=/run/rootedops/commerce-order-worker-authorized
+
+[Timer]
+OnActiveSec=15s
+# Measured from completion of the previous oneshot, so cycles cannot overlap.
+OnUnitInactiveSec=60s
+AccuracySec=5s
+Unit=rootedops-order-admission.service

@@ -6,23 +6,32 @@ commerce_systemctl() { sudo systemctl "$@"; }
 resume_commerce_timers() {
   local timer failed=0
   local -a remaining=()
-  for timer in "${FENCED_COMMERCE_TIMERS[@]}"; do
+  for timer in ${FENCED_COMMERCE_TIMERS[@]+"${FENCED_COMMERCE_TIMERS[@]}"}; do
     if ! commerce_systemctl start "$timer"; then
       remaining+=("$timer"); failed=1
     fi
   done
-  FENCED_COMMERCE_TIMERS=("${remaining[@]}")
+  FENCED_COMMERCE_TIMERS=(${remaining[@]+"${remaining[@]}"})
   return "$failed"
 }
 fence_commerce_timers() {
   local timer service state result deadline
+  local -a services=()
   [[ "${BACKUP_FENCE_COMMERCE_TIMERS:-false}" == true ]] || return 0
   [[ -z "${TEST_DEPLOYMENT:-}" ]] || { echo 'Host timer fencing forbidden in test profile' >&2; return 1; }
   [[ "${BACKUP_COMMERCE_DRAIN_SECONDS:-300}" =~ ^[1-9][0-9]*$ ]] || return 1
-  # Fixed reviewed service set. Additional external writers need separate review.
-  for timer in dank-customer-sync.timer dank-woo-stock.timer; do
+  # Admission may be absent on hosts that precede its installation.
+  for timer in dank-customer-sync.timer dank-woo-stock.timer rootedops-order-admission.timer; do
     state=$(commerce_systemctl show "$timer" --property=LoadState --value) || return 1
+    if [[ "$timer" == rootedops-order-admission.timer && "$state" == not-found ]]; then
+      state=$(commerce_systemctl show "${timer%.timer}.service" --property=LoadState --value) || return 1
+      [[ "$state" == not-found ]] && continue
+      [[ "$state" == loaded ]] || return 1
+      services+=("${timer%.timer}.service")
+      continue
+    fi
     [[ "$state" == loaded ]] || { echo "Missing commerce timer: $timer" >&2; return 1; }
+    services+=("${timer%.timer}.service")
     state=$(commerce_systemctl show "$timer" --property=ActiveState --value) || return 1
     case "$state" in
       active) FENCED_COMMERCE_TIMERS+=("$timer"); commerce_systemctl stop "$timer" || return 1 ;;
@@ -31,7 +40,7 @@ fence_commerce_timers() {
     esac
   done
   deadline=$((SECONDS + ${BACKUP_COMMERCE_DRAIN_SECONDS:-300}))
-  for service in dank-customer-sync.service dank-woo-stock.service; do
+  for service in "${services[@]}"; do
     while :; do
       state=$(commerce_systemctl show "$service" --property=ActiveState --value) || return 1
       case "$state" in

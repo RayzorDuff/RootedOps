@@ -59,7 +59,7 @@ def deliver_dispatches(mp, erp, config, request=woo_request):
                 except Exception:
                     error = 'target_error'
                 db.execute("""UPDATE public.mp_commerce_shipment_delivery SET attempts=attempts+1,
-                    last_error=%s,delivered_at=CASE WHEN %s IS NULL THEN now() ELSE NULL END
+                    last_error=%s,delivered_at=CASE WHEN %s::text IS NULL THEN now() ELSE NULL END
                     WHERE provider=%s AND site_key=%s AND movement_reference=%s AND target=%s""",
                            (error, error, provider, site, reference, target))
                 db.commit()

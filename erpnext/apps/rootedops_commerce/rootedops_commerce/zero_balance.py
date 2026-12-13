@@ -128,7 +128,7 @@ def attach(payload):
 
 def _routine_review(event, state, order):
     from erpnext.accounts.utils import get_fiscal_year
-    from rootedops_commerce.routine_order import checkout_for_state, policy_for, promotion_review
+    from rootedops_commerce.routine_order import checkout_for_state, policy_for, zero_checkout_review
 
     policy = policy_for(event['site_key'])
     quote = checkout_for_state(state, order)
@@ -140,9 +140,9 @@ def _routine_review(event, state, order):
             or order.company != policy['company'] or order.selling_price_list != policy['selling_price_list']
             or order.currency != 'USD' or order.grand_total != 0
             or not policy['valid_from'] <= str(order.transaction_date) <= policy['valid_through']):
-        raise ValueError('Routine promotion is outside the reviewed ERP scope')
+        raise ValueError('Routine zero checkout is outside the reviewed ERP scope')
     get_fiscal_year(order.transaction_date, company=order.company)
-    return promotion_review(event, quote, policy)
+    return zero_checkout_review(event, quote, policy)
 
 
 @frappe.whitelist(methods=['POST'])

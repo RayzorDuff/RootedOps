@@ -48,6 +48,21 @@ class AdmissionStatusTests(TestCase):
             reconcile_coverage(policy, {'old': 'cultivation_supply'}, expected_digest=plan['review_sha256'],
                                required=['new'], extensions=extensions)
 
+    def test_configured_freight_is_required_and_separately_approved(self):
+        policy = dict(approved={'FOOD': 'grocery_food'}, blocked={'POS'})
+        self.assertEqual(plan_coverage(policy, {}, shipping_item='FREIGHT')['unclassified'], ['FREIGHT'])
+        extension = dict(tax_class='shipping', reviewed_by='synthetic-reviewer', review_reference='freight-1')
+        with self.assertRaisesRegex(ValueError, 'Invalid separately reviewed'):
+            plan_coverage(policy, {}, extensions={'other': extension}, shipping_item='FREIGHT')
+        reviewed = {'FREIGHT': extension}
+        plan = plan_coverage(policy, {}, extensions=reviewed, shipping_item='FREIGHT')
+        self.assertEqual(reconcile_coverage(policy, {}, expected_digest=plan['review_sha256'],
+                                           extensions=reviewed, shipping_item='FREIGHT'),
+                         {'FOOD': 'grocery_food', 'FREIGHT': 'shipping'})
+        conflict = plan_coverage(policy, {'FREIGHT': 'other_reviewed'},
+                                 extensions=reviewed, shipping_item='FREIGHT')
+        self.assertEqual(conflict['conflicts'], ['FREIGHT'])
+
     def test_operator_actions_are_scoped_authenticated_and_redacted(self):
         import json
         from unittest.mock import Mock
