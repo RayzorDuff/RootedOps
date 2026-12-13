@@ -1009,3 +1009,22 @@ documented commands above. Restore the previous coordinated policy and
 Woo flags and retained ERP image. Keep native row IDs, signed proofs and
 private credential permissions. Drain or explicitly reconcile paid orders
 against the prior signed policy before retiring its effective window.
+
+Run the offline catalog readiness report using mode-0600 JSON inputs.
+The Woo export maps numeric product or variation IDs to `tax_status` and
+`tax_class` only. The ERP export lists account names already verified as
+active tax liabilities for the target company. Keep the report private.
+
+```sh
+umask 077
+python3 scripts/commerce_co_catalog_readiness.py "$REVIEWED_CHECKOUT_CONFIG" "$PRIVATE_WOO_TAX_EXPORT" "$VERIFIED_ERP_TAX_LIABILITIES" > "$PRIVATE_CO_READINESS_REPORT"
+```
+
+When changing the active tax policy, install any still-needed prior
+prepayment policies in `channel_tax_policy_history` in the worker and
+`commerce_channel_tax_policy_history` in the ERP site config. Key both
+maps by the exact prior canonical policy digest. Keep the merchant and
+site scope identical. ERP rechecks the original signed proof, date,
+classification and accounting before accepting a retained policy. Retire
+a historical entry only after confirming its paid receipts and retries
+are reconciled.

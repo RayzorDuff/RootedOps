@@ -261,30 +261,33 @@ function rootedops_dynamic_tax_rates($rates, $item, $cart): array {
     try {
         $quoted = rootedops_dynamic_tax_request($config, $request);
         $product = $item->product;
-        $row = $quoted[$product->get_id()] ?? null;
-        if (!is_array($row)) {
-            throw new RuntimeException('Missing native tax rates');
-        }
-        $rates = [];
-        foreach ($row as $id => $expected) {
-            $native = WC_Tax::_get_tax_rate((int) $id);
-            if (!$native || $native['tax_rate_country'] !== 'US' || $native['tax_rate_state'] !== 'CO'
-                || (int) $native['tax_rate_compound'] !== 0 || (int) $native['tax_rate_shipping'] !== 0
-                || (float) $native['tax_rate'] !== (float) $expected['rate_percent']
-                || (isset($expected['native_label']) && (
-                    $native['tax_rate_class'] !== 'rootedops-co-evidence'
-                    || $native['tax_rate_name'] !== $expected['native_label']))) {
-                throw new RuntimeException('Native tax rate identity differs');
-            }
-            $rates[$id] = ['rate' => $native['tax_rate'], 'label' => $native['tax_rate_name'],
-                'shipping' => 'no', 'compound' => 'no'];
-        }
-        return $rates;
+        return rootedops_dynamic_native_rates($quoted[$product->get_id()] ?? null);
     } catch (Throwable $error) {
         // A cart may not have a complete address yet. The independent verify
         // gate refuses payment when any required determination is missing.
         return [];
     }
+}
+
+function rootedops_dynamic_native_rates($row): array {
+    if (!is_array($row)) {
+        throw new RuntimeException('Missing native tax rates');
+    }
+    $rates = [];
+    foreach ($row as $id => $expected) {
+        $native = WC_Tax::_get_tax_rate((int) $id);
+        if (!$native || $native['tax_rate_country'] !== 'US' || $native['tax_rate_state'] !== 'CO'
+            || (int) $native['tax_rate_compound'] !== 0 || (int) $native['tax_rate_shipping'] !== 0
+            || (float) $native['tax_rate'] !== (float) $expected['rate_percent']
+            || (isset($expected['native_label']) && (
+                $native['tax_rate_class'] !== 'rootedops-co-evidence'
+                || $native['tax_rate_name'] !== $expected['native_label']))) {
+            throw new RuntimeException('Native tax rate identity differs');
+        }
+        $rates[$id] = ['rate' => $native['tax_rate'], 'label' => $native['tax_rate_name'],
+            'shipping' => 'no', 'compound' => 'no'];
+    }
+    return $rates;
 }
 
 function rootedops_dynamic_tax_request($config, array $request): array {
@@ -337,3 +340,65 @@ add_filter('woocommerce_cart_shipping_packages', static function ($packages) {
     }
     return $packages;
 }, PHP_INT_MAX);
+
+function rootedops_order_tax_context(): WeakMap {
+    static $context;
+    return $context ??= new WeakMap();
+}
+
+add_action('woocommerce_order_before_calculate_taxes', static function ($location, $order) {
+    if (!rootedops_dynamic_tax_enabled() || $order->get_created_via() !== 'store-api'
+        || !$order->has_status(['checkout-draft', 'pending', 'failed'])) {
+        return;
+    }
+    $context = rootedops_order_tax_context();
+    $items = $order->get_items();
+    $shipping = array_values($order->get_shipping_methods());
+    $draft = $order->has_status('checkout-draft');
+    $rates = [];
+    if ($draft) {
+        $address = array_intersect_key($order->get_address('shipping'), array_fill_keys(
+            ['country', 'state', 'postcode', 'city', 'address_1', 'address_2'], true
+        ));
+        $products = array_values(array_unique(array_map(static function ($item) {
+            return (int) ($item->get_variation_id() ?: $item->get_product_id());
+        }, $items)));
+        sort($products);
+        $method = count($shipping) === 1
+            ? $shipping[0]->get_method_id() . ':' . $shipping[0]->get_instance_id() : '';
+        try {
+            $quotes = rootedops_dynamic_tax_request(apply_filters('rootedops_checkout_tax_configuration', null),
+                ['address' => $address, 'method' => $method, 'products' => $products]);
+            foreach ($products as $product) {
+                $rates[$product] = rootedops_dynamic_native_rates($quotes[$product] ?? null);
+            }
+        } catch (Throwable $error) {
+            $rates = [];
+        }
+    }
+    foreach ($items as $item) {
+        if ($draft) {
+            $rate = $rates[$item->get_variation_id() ?: $item->get_product_id()] ?? [];
+            $context[$item] = ['total' => WC_Tax::calc_tax($item->get_total(), $rate, false),
+                'subtotal' => WC_Tax::calc_tax($item->get_subtotal(), $rate, false)];
+        } else {
+            // An existing payment route must preserve its displayed order total.
+            // The verifier rejects it if the current legal amount differs.
+            $context[$item] = $item->get_taxes();
+        }
+    }
+    foreach ($shipping as $item) {
+        $context[$item] = $draft ? ['total' => []] : $item->get_taxes();
+    }
+}, PHP_INT_MAX, 2);
+
+function rootedops_restore_order_item_tax($item): void {
+    $context = rootedops_order_tax_context();
+    if (isset($context[$item])) {
+        $item->set_taxes($context[$item]);
+        unset($context[$item]);
+    }
+}
+
+add_action('woocommerce_order_item_after_calculate_taxes', 'rootedops_restore_order_item_tax', PHP_INT_MAX);
+add_action('woocommerce_order_item_shipping_after_calculate_taxes', 'rootedops_restore_order_item_tax', PHP_INT_MAX);

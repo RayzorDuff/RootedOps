@@ -188,6 +188,29 @@ def verify_order_proof(order, quote):
         raise OrderReview('tax_evidence_unavailable') from error
 
 
+def policy_for_paid_order(order, current, retained):
+    """Choose an explicitly retained policy using the authenticated checkout digest."""
+    if not retained or current.get('prepayment_required') is not True:
+        return current
+    try:
+        raw, = [row['value'] for row in order.get('meta_data', []) if row['key'] == META]
+        envelope = json.loads(raw)
+        proof = envelope['proof']
+        if not hmac.compare_digest(envelope['signature'], signature(proof, os.environ.get(KEY_ENV))):
+            raise ValueError('Unauthenticated checkout policy')
+        key = proof['policy_sha256']
+        if key == policy_digest(current):
+            return current
+        previous = retained[key]
+        if (policy_digest(previous) != key or previous.get('prepayment_required') is not True
+                or previous['site_key'] != current['site_key'] or previous['merchant_id'] != current['merchant_id']
+                or previous.get('gift_only') != current.get('gift_only')):
+            raise ValueError('Retained policy conflicts with current checkout scope')
+        return previous
+    except (KeyError, TypeError, ValueError) as error:
+        raise OrderReview('tax_evidence_unavailable') from error
+
+
 def application(config, token, secret, *, resolver=None, calculator=None, clock=lambda: int(datetime.now(timezone.utc).timestamp())):
     policy = config['channel_tax_policy']
     if (not re.fullmatch(r'[A-Za-z0-9_-]{43,128}', token)

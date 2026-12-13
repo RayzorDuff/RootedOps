@@ -169,6 +169,26 @@ def validate_erp_taxes(expected, draft_taxes):
     return True
 
 
+def channel_policy_for_quote(quote, current, retained):
+    """Select only explicitly reviewed retained policy for ERP proof verification."""
+    if not retained or current.get('prepayment_required') is not True:
+        return current
+    import hashlib
+    import json
+
+    key = quote.get('policy_sha256')
+    current_key = hashlib.sha256(json.dumps(current, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    if key == current_key:
+        return current
+    policy = retained.get(key) or {}
+    if (policy.get('prepayment_required') is not True or policy.get('site_key') != current.get('site_key')
+            or policy.get('merchant_id') != current.get('merchant_id')
+            or policy.get('gift_only') != current.get('gift_only')):
+        raise ValueError('Unapproved retained commerce tax policy')
+    # validate_channel_evidence independently verifies the exact policy digest and proof.
+    return policy
+
+
 def validate_channel_evidence(quote, event, values, policy, classes, *, checkout_key=None):
     """Validate checkout proof, independent approved rules and native liabilities."""
     from datetime import datetime, timezone

@@ -86,4 +86,14 @@ $data = $rest->get_data();
 if ($rest->get_status() !== 200 || ($data['totals']['total_items_tax'] ?? null) !== '175') {
     WP_CLI::error('Native Store API did not display mixed cart tax');
 }
+$draft = (new \Automattic\WooCommerce\StoreApi\Utilities\OrderController())->create_order_from_cart();
+$draft->save();
+if ((float) $draft->get_cart_tax() !== 1.75 || count($draft->get_items('tax')) !== 3) {
+    WP_CLI::error('Store API draft order did not preserve the native dynamic taxes');
+}
+$draft->set_status('pending');
+$draft->calculate_totals();
+if ((float) $draft->get_cart_tax() !== 1.75) {
+    WP_CLI::error('Existing Store API payment route repriced native taxes');
+}
 WP_CLI::success('Dynamic native mixed cart, durable classic tax lines and Store API tax display verified');

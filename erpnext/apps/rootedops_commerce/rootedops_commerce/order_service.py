@@ -55,9 +55,12 @@ def validate_draft(values,event, *, source_event=None):
                 class_map.get(line.get('item_code')) != line.get('tax_class')
                 for line in quote.get('lines', []) if line.get('item_code') in taxable_items):
             raise CommerceTaxClassError('Missing or mismatched authoritative Item classification')
-        from rootedops_commerce.tax_contract import validate_channel_evidence, validate_erp_taxes
+        from rootedops_commerce.tax_contract import channel_policy_for_quote, validate_channel_evidence, validate_erp_taxes
+
+        policy = channel_policy_for_quote(quote, frappe.conf.get('commerce_channel_tax_policy') or {},
+                                          frappe.conf.get('commerce_channel_tax_policy_history'))
         expected_taxes = validate_channel_evidence(
-            quote, channel_event, values, frappe.conf.get('commerce_channel_tax_policy') or {}, class_map,
+            quote, channel_event, values, policy, class_map,
             checkout_key=frappe.conf.get('commerce_checkout_tax_evidence_key'),
         )
         validate_erp_taxes(expected_taxes, values.get('taxes', []))

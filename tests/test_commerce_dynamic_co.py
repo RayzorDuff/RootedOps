@@ -9,11 +9,11 @@ from unittest.mock import patch
 
 from test_commerce_checkout_tax import DAY, NOW, SECRET, fixtures
 from checkout_co_gis import cart_rates, determine
-from checkout_tax import KEY_ENV, META, digest, issue
+from checkout_tax import KEY_ENV, META, digest, issue, policy_for_paid_order
 from destination_jurisdiction import address_identity
 from draft_mapping import compile_draft
 from orders import OrderReview, normalize_order, woo_source
-from rootedops_commerce.tax_contract import validate_channel_evidence
+from rootedops_commerce.tax_contract import channel_policy_for_quote, validate_channel_evidence
 
 CITIES = {
     'Greeley': [('county', 'Weld', '0', '0'), ('municipal', 'Greeley', '0.0411', '0.0346')],
@@ -159,6 +159,27 @@ class ColoradoDynamicTest(unittest.TestCase):
         self.order['tax_lines'][0]['rate_percent'] = '9.99'
         with self.assertRaisesRegex(OrderReview, 'tax_rate_review'):
             self.issue()
+
+    def test_retained_signed_policy_survives_checkout_rollover(self):
+        self.prepared('Greeley')
+        proof = self.issue()
+        historic = deepcopy(self.policy)
+        event = self.event(self.order, proof)
+        draft, quote = compile_draft(event, self.draft)
+        key = proof['proof']['policy_sha256']
+        current = deepcopy(historic)
+        current['policy_id'] = 'synthetic-next'
+        paid = dict(self.order, meta_data=[dict(key=META, value=json.dumps(proof))])
+        with patch.dict(os.environ, {KEY_ENV: SECRET}):
+            self.assertEqual(policy_for_paid_order(paid, current, {key: historic}), historic)
+            self.event(self.order, proof)
+            with self.assertRaises(OrderReview):
+                policy_for_paid_order(paid, current, {'incorrect': historic})
+        selected = channel_policy_for_quote(quote, current, {key: historic})
+        self.assertTrue(validate_channel_evidence(quote, event, draft, selected,
+                                                  self.policy['item_classes'], checkout_key=SECRET))
+        with self.assertRaises(ValueError):
+            channel_policy_for_quote(quote, current, {key: dict(historic, merchant_id='different')})
 
     def test_free_net_and_paid_freight_require_only_material_lookups(self):
         self.calls.clear()

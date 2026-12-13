@@ -324,6 +324,8 @@ def routine_cycle(inbox, mp, config):
         # Ingest later lifecycle receipts even when the reservation already exists.
         config_for_order = pilot_config(config, mp=mp, order_id=order_id)
         config_for_order['channel_tax_policy'] = tax
+        if proof_required:
+            config_for_order['channel_tax_policy_history'] = config.get('channel_tax_policy_history')
         worked = deliver_one(inbox, mp, erp, site=SITE, order_id=order_id,
                              lease_seconds=240 if proof_required else 60,
                              pilot_configs={SITE: config_for_order})

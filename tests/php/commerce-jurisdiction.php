@@ -3,6 +3,7 @@ define('ABSPATH', __DIR__);
 
 function add_action(...$args) {}
 
+function add_filter(...$args) {}
 require __DIR__ . '/../../wordpress/dank-mu-plugins/rootedops-jurisdiction.php';
 
 $address = [
