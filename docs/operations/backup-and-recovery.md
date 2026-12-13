@@ -144,6 +144,29 @@ Before application startup, inspect saved datasource destinations and disable re
 
 There is no generic safe "start everything" command for recovered production data. Use a reviewed service-by-service startup plan and verify authenticated application access before enabling more writers. **Do not run `host_recovery.py start` on the recovered environment.** For persistent execution across disconnects, the existing controller uses sealed plans, explicit startup hooks and durable receipts described in [recovery contracts](../engineering/specifications/recovery.md). The [source record index](../engineering/archive/README.md) retains detailed transport/fixture recipes for maintainers; they must be reconciled with the chosen target and current source.
 
+### Appsmith datasource recovery
+
+Recover the same Appsmith image and the complete `appsmith_stacks.tgz` volume
+including the embedded MongoDB datasource records and instance configuration.
+If MongoDB is external, inventory and back it up separately. Preserve the
+effective Appsmith encryption password and salt together in protected recovery
+storage. For installations using the stack's `configuration/docker.env` keep
+it in the protected archive. If deployment configuration overrides either key,
+preserve those effective values and the original precedence. An application
+JSON export complements the instance backup for application rollback. The
+active workspace datasource IDs and encrypted credentials live in MongoDB.
+[Appsmith disaster recovery](https://docs.appsmith.com/getting-started/setup/instance-management/disaster-recovery).
+
+Restore to a fresh isolated destination with production egress blocked before
+Appsmith starts. Verify the restore archive and effective encryption
+configuration without printing keys. Confirm the restored workspace and apps,
+the original datasource IDs and their settings, and authenticated read-only
+probes against isolated fixtures. Exercise the same application update and
+rollback gate from [MushroomProcess application maintenance](https://github.com/RayzorDuff/MushroomProcess/blob/main/docs/operations/application-maintenance.md).
+Keep any production-origin bindings inert until reviewed. Keep order operator
+authorization, projected credentials and network rules out of restored
+activation state.
+
 ## Failure handling and rollback
 
 A failed backup should retain its safety checks and alert the operator. Investigate inventory drift, missing mounts, space/quota, credentials or writer-drain failure before retrying. Do not disable drift detection or manually fill missing archives from another date.

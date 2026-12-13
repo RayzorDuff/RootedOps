@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Document standalone private admission status deployment and verification and Appsmith datasource recovery.
+
 - Add an opt-in, gift-only routine admission scope for reviewed zero-balance owner distributions.
 - Persist successful WooCommerce and ERP dispatch acknowledgments in PostgreSQL so acknowledged targets are skipped on retry.
 - Require reviewed freight classification, verify versioned checkout tax allocations, and support signed full-address jurisdiction evidence from a configured Woo resolver.
