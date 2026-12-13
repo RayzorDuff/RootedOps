@@ -119,12 +119,14 @@ class TestRoutineOrder(IntegrationTestCase):
                 ('9806', '0.00', '0.00', 'approved-gift'),
                 ('9807', '0.00', '0.00', 'approved-gift'),
                 ('9808', '10.00', '2.00', None),
+                ('9809', '10.00', '0.00', None),
             ):
                 gift = number in ('9806', '9807')
                 zero = number == '9804' or gift
                 total = {'9801': '10.00', '9802': '7.35', '9803': '2.00', '9804': '0.00', '9805': '2.10',
-                         '9806': '0.00', '9807': '0.00', '9808': '12.00'}[number]
-                taxed = number == '9802'
+                         '9806': '0.00', '9807': '0.00', '9808': '12.00', '9809': '10.35'}[number]
+                dynamic = number == '9809'
+                taxed = number == '9802' or dynamic
                 freight_taxed = number == '9805'
                 merchandise_tax = '0.35' if taxed else '0.00'
                 freight_tax = '0.10' if freight_taxed else '0.00'
@@ -165,6 +167,31 @@ class TestRoutineOrder(IntegrationTestCase):
                 if taxed or freight_taxed:
                     quote['components'] = [dict(**tax_rate, rate_id='8', merchandise_tax=merchandise_tax,
                                                 shipping_tax=freight_tax, tax_amount=tax_amount)]
+                if dynamic:
+                    state_id, city_id = 'a' * 32, 'b' * 32
+                    address_ref = 'c' * 64
+                    rule = tax['destinations']['synthetic-address']
+                    tax['item_classes'] = {item.name: 'grocery_food', freight.name: 'shipping'}
+                    tax['co_gis'] = dict(rule=rule, item_classifications={item.name: 623}, authorities={
+                        'state:' + state_id: dict(name='Colorado', tax_types={}),
+                        'municipal:' + city_id: dict(name='Synthetic Municipality', tax_types={
+                            'Grocery': dict(account_head=tax_account.name, rate_ids={'0.0346': '8'})}),
+                    })
+                    quote.update(address_ref=address_ref,
+                                 components=[dict(**dict(tax_rate, jurisdiction_id=city_id), rate_id='8',
+                                                  merchandise_tax='0.35', shipping_tax='0.00', tax_amount='0.35')],
+                                 policy_sha256=hashlib.sha256(canonical(tax)).hexdigest(),
+                                 co_gis=dict(version=1, provider='co-ttr', dataset='co-ttr-current-v1',
+                                             address_ref=address_ref, day=day, determinations={'623': dict(
+                                                 location_code='00-0100', classification_id=623, total_rate='0.0346',
+                                                 record_id='sha256:' + 'd' * 64, taxes=[
+                                                     dict(level='state', id=state_id, name='Colorado', answer='exempt',
+                                                          tax_type='Sales', rate='0.029'),
+                                                     dict(level='municipal', id=city_id, name='Synthetic Municipality',
+                                                          answer='taxable', tax_type='Grocery', rate='0.0346')])}))
+                    quote['lines'][0].update(zero_reason='rounded_zero', tax_outcome='positive_tax')
+                    quote['lines'][1].update(tax_outcome='zero_taxable_base')
+                    quote.update(merchant_id='synthetic-seller', rounding='line', fee_disposition='not_due')
                 if number == '9808':
                     policy.pop('gift_only', None)
                     tax.update(prepayment_required=True, merchant_id='synthetic-seller', no_collection={'OR': {
@@ -179,6 +206,7 @@ class TestRoutineOrder(IntegrationTestCase):
                                                    tax_in_settlement=False)
                     for line in quote['lines']:
                         line.update(zero_reason='no_collection_obligation', tax_outcome='no_collection')
+                if number == '9808' or dynamic:
                     excluded = {'revision', 'source_event', 'payment_reference', 'paid_at_gmt', 'promotion_digest'}
                     basis = {key: value for key, value in quote.items() if key not in excluded}
                     paid = int(datetime.fromisoformat(quote['paid_at_gmt']).replace(tzinfo=timezone.utc).timestamp())
