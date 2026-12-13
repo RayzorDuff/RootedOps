@@ -12,6 +12,7 @@ import re
 from uuid import uuid4
 from wsgiref.simple_server import WSGIRequestHandler, make_server
 
+from checkout_co_gis import cart_rates, determine, scope
 from co_ttr import DATASET as CO_TTR_DATASET, PROVIDER as CO_TTR_PROVIDER, TOKEN_ENV as CO_TTR_TOKEN, ColoradoGIS
 from destination_jurisdiction import FIELDS, METADATA_KEY, address_identity, attest, broker_lookup, policy_digest
 from draft_mapping import cents
@@ -25,6 +26,7 @@ TOTALS = ('total', 'total_tax', 'cart_tax', 'shipping_tax', 'shipping_total', 'd
 TRANSIENT = frozenset({
     'destination_jurisdiction_review', 'tax_rate_review', 'tax_policy_expired_review',
     'tax_delivery_fee_review', 'channel_tax_configuration_review', 'tax_evidence_unavailable',
+    'colorado_gis_review',
 })
 LOG = logging.getLogger('rootedops.checkout_tax')
 
@@ -111,8 +113,8 @@ def optional_resolution(order, policy, resolver):
     return encode(result).decode()
 
 
-def issue(raw, config, secret, now, *, resolver=None):
-    from channel_tax import woo_evidence
+def issue(raw, config, secret, now, *, resolver=None, calculator=None):
+    from channel_tax import woo_evidence, zero_consideration
 
     policy = config['channel_tax_policy']
     order, identity = woo_source(raw, policy['site_key'], 'prepayment')
@@ -133,10 +135,24 @@ def issue(raw, config, secret, now, *, resolver=None):
     candidate = dict(order, status='pending', payment_method='', transaction_id='', refunds=[])
     event = normalize_order(candidate, identity, mappings, {'': 'manual_unpaid'},
                             reviewed_mapping=True, pilot_items={m['erp_item_code'] for m in mappings.values()})
-    resolved = optional_resolution(order, policy, resolver) if len(order['shipping_lines']) == 1 else None
+    dynamic = resolved = None
+    if len(order['shipping_lines']) == 1:
+        shipping = order['shipping_lines'][0]
+        method = f"{shipping['method_id']}:{shipping['instance_id']}"
+        if policy.get('co_gis'):
+            address, reference, pickup = scope(policy, order['shipping'], method)
+            if (address['country'], address['state']) == ('US', 'CO') and (
+                    pickup.get('co_gis') is True if pickup else
+                    not (zero_consideration(order) and 'CO' in policy.get('zero_consideration', {}))):
+                items = {row['line_id']: row['erp_item_code'] for row in event['lines']}
+                required = {items[str(row['id'])] for row in order['line_items'] if cents(row['total'])}
+                dynamic, _ = determine(policy, address, reference, order['date_created_gmt'][:10], method,
+                                       required, bool(cents(shipping['total'])), calculator)
+        if dynamic is None:
+            resolved = optional_resolution(order, policy, resolver)
     if resolved:
         order = dict(order, meta_data=[*order.get('meta_data', []), dict(key=METADATA_KEY, value=resolved)])
-    tax = woo_evidence(order, event, policy, issuing=True)
+    tax = woo_evidence(order, event, policy, issuing=True, dynamic=dynamic)
     expires_at = min(now + MAX_VALIDITY, (now // 86400 + 1) * 86400 - 1)
     proof = dict(version=1, site_key=policy['site_key'], merchant_id=policy['merchant_id'],
                  order_id=order['id'],
@@ -145,6 +161,8 @@ def issue(raw, config, secret, now, *, resolver=None):
     result = {'proof': proof, 'signature': signature(proof, secret)}
     if resolved:
         result['jurisdiction'] = resolved
+    if dynamic is not None:
+        result['co_gis'] = dynamic
     return result
 
 
@@ -170,7 +188,7 @@ def verify_order_proof(order, quote):
         raise OrderReview('tax_evidence_unavailable') from error
 
 
-def application(config, token, secret, *, resolver=None, clock=lambda: int(datetime.now(timezone.utc).timestamp())):
+def application(config, token, secret, *, resolver=None, calculator=None, clock=lambda: int(datetime.now(timezone.utc).timestamp())):
     policy = config['channel_tax_policy']
     if (not re.fullmatch(r'[A-Za-z0-9_-]{43,128}', token)
             or token == secret or not isinstance(secret, str) or len(secret) < 32
@@ -194,12 +212,20 @@ def application(config, token, secret, *, resolver=None, clock=lambda: int(datet
                             mapped_products=len(config['mappings']),
                             resolver_path=(policy.get('address_resolution', {}).get('provider', 'configured')
                                            if resolver is not None else 'woo_or_reviewed_policy'))
-            elif (method, path) == ('POST', '/verify'):
+            elif method == 'POST' and path in ('/verify', '/calculate'):
                 try:
                     size = int(environ.get('CONTENT_LENGTH', ''))
                     if not 0 < size <= 262144:
                         raise ValueError('Bounded checkout request required')
-                    body = issue(environ['wsgi.input'].read(size), config, secret, now, resolver=resolver)
+                    raw = environ['wsgi.input'].read(size)
+                    if path == '/calculate':
+                        if not policy.get('co_gis'):
+                            raise ValueError('Dynamic tax is disabled')
+                        day = datetime.fromtimestamp(now, timezone.utc).date().isoformat()
+                        body = dict(rates=cart_rates(json.loads(raw), config, day, calculator),
+                                    policy_sha256=policy_digest(policy))
+                    else:
+                        body = issue(raw, config, secret, now, resolver=resolver, calculator=calculator)
                     status = '200 OK'
                 except OrderReview as error:
                     status = '503 Service Unavailable' if error.code in TRANSIENT else '422 Unprocessable Entity'
@@ -241,9 +267,11 @@ if __name__ == '__main__':
     settings = json.loads(args.config.read_text())
     try:
         resolver = configured_resolver(settings, os.environ)
+        calculator = (ColoradoGIS(os.environ.get(CO_TTR_TOKEN)).determine
+                      if settings['channel_tax_policy'].get('co_gis') else None)
     except (KeyError, TypeError, ValueError):
         parser.error('Invalid private checkout jurisdiction resolver configuration')
     service = application(settings, os.environ['COMMERCE_CHECKOUT_TAX_TOKEN'], os.environ[KEY_ENV],
-                          resolver=resolver)
+                          resolver=resolver, calculator=calculator)
     with make_server('127.0.0.1', args.port, service, handler_class=PrivateRequestHandler) as server:
         server.serve_forever()

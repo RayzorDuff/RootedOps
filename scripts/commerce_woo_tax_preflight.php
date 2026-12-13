@@ -33,6 +33,19 @@ foreach (array_merge([0], array_keys(WC_Shipping_Zones::get_zones())) as $id) {
 }
 $checkout = get_post(wc_get_page_id('checkout'));
 $block_pickup = get_option('woocommerce_pickup_location_settings', []);
+global $wpdb;
+$tax_rate_table = $wpdb->prefix . 'woocommerce_tax_rates';
+$native_rate_counts = $wpdb->get_results(
+    "SELECT tax_rate_class AS class, tax_rate_shipping AS shipping, COUNT(*) AS rate_count
+     FROM `$tax_rate_table` GROUP BY tax_rate_class, tax_rate_shipping ORDER BY tax_rate_class, tax_rate_shipping",
+    ARRAY_A
+);
+$gateways = [];
+foreach (WC()->payment_gateways()->payment_gateways() as $gateway) {
+    if ($gateway->enabled === 'yes') {
+        $gateways[] = $gateway->id;
+    }
+}
 $result = [
     'woo_version' => WC_VERSION,
     'active_plugins' => $plugins,
@@ -43,6 +56,9 @@ $result = [
     'round_at_subtotal' => get_option('woocommerce_tax_round_at_subtotal') === 'yes',
     'shipping_tax_class' => get_option('woocommerce_shipping_tax_class'),
     'tax_class_slugs' => WC_Tax::get_tax_class_slugs(),
+    'native_rate_counts' => $native_rate_counts,
+    'enabled_gateway_ids' => $gateways,
+    'dynamic_co_tax_enabled' => function_exists('rootedops_dynamic_tax_enabled') && rootedops_dynamic_tax_enabled(),
     'coupons_enabled' => get_option('woocommerce_enable_coupons') === 'yes',
     'sequential_coupons' => get_option('woocommerce_calc_discounts_sequentially') === 'yes',
     'checkout_block' => $checkout && has_block('woocommerce/checkout', $checkout),

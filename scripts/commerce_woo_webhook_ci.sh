@@ -59,3 +59,4 @@ mkdir -m 700 "$fixture/hostname-private"
 python integrations/commerce/test_inbox_postgres.py -v
 cp wordpress/dank-mu-plugins/rootedops-jurisdiction.php "$fixture/wordpress/wp-content/mu-plugins/"
 "$COMMERCE_WP_CLI" eval-file "$GITHUB_WORKSPACE/tests/php/commerce-checkout-tax-native.php"
+"$COMMERCE_WP_CLI" eval-file "$GITHUB_WORKSPACE/tests/php/commerce-dynamic-co-native.php"

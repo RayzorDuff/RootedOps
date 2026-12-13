@@ -225,7 +225,26 @@ def validate_channel_evidence(quote, event, values, policy, classes, *, checkout
                 or any(policy.get('coupon_funding', {}).get(code) != 'seller'
                        for code in quote['promotion_codes'])):
             raise ValueError('ERP pre-payment proof differs from checkout determination')
-    if pickup:
+    dynamic = quote.get('co_gis')
+    if dynamic is not None:
+        from .co_gis_policy import effective_rule
+
+        if not scoped or no_collection or zero_scope or resolution or not policy.get('co_gis'):
+            raise ValueError('Invalid dynamic Colorado evidence scope')
+        if pickup:
+            scope = policy['pickup'][quote['shipping_method']]
+            origin = scope['origin']
+            address = [origin.get(key, '').strip().upper() for key in
+                       ('country', 'state', 'postcode', 'city', 'address_1', 'address_2')]
+            if (scope.get('co_gis') is not True or address[:2] != ['US', 'CO']
+                    or quote['address_ref'] != hashlib.sha256(json.dumps(address).encode()).hexdigest()
+                    or _money(event['commercial']['shipping'])):
+                raise ValueError('Dynamic pickup differs from approved origin')
+        required = {row['erp_item_code'] for row in event['lines']
+                    if _money(event['commercial']['line_totals'][row['line_id']])}
+        rule = effective_rule(policy, dynamic, quote['address_ref'], day, quote['shipping_method'],
+                              required, bool(_money(event['commercial']['shipping'])))
+    elif pickup:
         if not scoped or no_collection or zero_scope or resolution or _money(event['commercial']['shipping']):
             raise ValueError('Pickup requires separately approved source policy')
         rule = policy['pickup'][quote['shipping_method']]
@@ -326,7 +345,8 @@ def validate_channel_evidence(quote, event, values, policy, classes, *, checkout
         else:
             if kind == 'shipping' and policy['version'] == 2 and not rule.get('freight_review_reference'):
                 raise ValueError('Missing reviewed freight policy')
-            rule_class = rule['classes'][tax_class]
+            rule_class = (rule['dynamic_classes'][item] if dynamic is not None and kind == 'merchandise'
+                          else rule['classes'][tax_class])
         approved_rates = set(rule_class['rate_ids'])
         if scoped:
             outcome = ('zero_taxable_base' if not net else 'no_collection' if no_collection

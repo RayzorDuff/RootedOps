@@ -85,3 +85,20 @@ configured for this acceptance and no authenticated provider response or
 municipal rate was asserted. Run the three public classification-166 probes
 in the [operating guide](../../operations/commerce.md) before an isolated Woo
 checkout using live GIS. A profile requires separate freight and fee review.
+
+## Dynamic Colorado calculation
+
+Authenticated public civic results supplied by the operator for
+2026-12-13, as percentages for classes 1, 623 and 235, were Greeley
+7.01/3.46/7.01, Boulder 9.195/3.86/9.195 and Johnstown
+6.40/3.50/6.40. A read-only Greeley 623 probe in the development
+session independently returned 3.46% with municipal type Grocery.
+Class 166 returned geography without classification, so it supplies
+no freight determination.
+
+The deterministic fixtures cover mixed city Sales and Grocery, separate
+Boulder county/city/district rates, native rate rollover rejection and
+signed replay into reviewed ERP liabilities without GIS network use.
+The native CI fixture exercises Woo cart calculations, classic order
+tax rows and the Store API cart response. Actual checkout and passage
+through Product Fulfillment still require isolated end-to-end acceptance.

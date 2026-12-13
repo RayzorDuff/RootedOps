@@ -932,3 +932,80 @@ When the batch is done, stop and drain the timer, remove its boot-local marker
 and close the restricted Woo coupon. Retain policy and source evidence for
 exact receipt recovery and existing shipment dispatch. Restore any earlier
 active policy only after reconciling the still-open gift dispatches.
+
+### Dynamic Colorado merchandise tax
+
+Review and merge the financial/recovery increment, prepayment increment,
+official GIS adapter, then the dynamic calculation increment. Keep the
+MushroomProcess dependency at commit
+`525f6376f4ab7aecf89b316d32c94a8f2e061ee0` or a reviewed compatible
+revision with migration 079 installed. The dynamic shared policy validator
+must exist both in the root-owned RootedOps source tree and in the pinned
+ERPNext commerce app image. Use a persistent rebuilt image through the
+normal ERPNext release procedure. This increment requires no new database
+migration. Preserve the previous image and policy for rollback.
+
+Run the read-only Woo preflight first. Confirm WooCommerce version, active
+plugins, shipping sourcing, exclusive merchandise pricing and configured
+gateway support. Check free pickup at each supported shipping zone and
+in a disposable Blocks checkout. Disable competing tax calculators only
+as part of a separately approved production configuration change.
+
+In the operative v2 `channel_tax_policy`, the optional `co_gis` object
+requires the following reviewed values.
+
+- `item_classifications` maps explicit ERP Item codes to integer 1
+  (general merchandise), 623 (culinary food), or 235 (labeled dietary
+  supplements). Retain the installed ERP tax classes and native catalog
+  mappings. Review powders, extracts and unrelated `other_reviewed` items
+  individually before assigning a code.
+- `authorities` maps each `level:id` from the civic and inventory probes
+  to its exact provider `name`. The `tax_types` map distinguishes
+  `Sales` and `Grocery`. Each collected type requires its reviewed
+  ERP `account_head` and `rate_ids` mapping the canonical fractional rate
+  string to its existing Woo row ID string. A reported exemption or a
+  taxable zero-percent row does not require a Woo row. All returned
+  jurisdictions still require a reviewed authority entry.
+- `rule` carries the v2 date window, `evidence_id`, `shipping_methods`,
+  verified `retail_delivery_fee` with `not_due` disposition, authoritative
+  `source_references` and reviewed rounding. Add `co_gis: true`
+  to each reviewed pickup method allowed to use the dynamic calculation.
+  The method's `origin` provides the reviewed exact Colorado address.
+- `optional_freight` lists only reviewed `methods` and a
+  `pickup_offer_reference`. Add an `optional_freight_reference` to each
+  separately reviewed authority in the exemption group. An uncovered
+  authority blocks paid freight. Leave Greeley uncovered pending the
+  operative rule review.
+
+Create a mode-0600 reviewed JSON manifest with up to 256 entries.
+Each entry includes `jurisdiction` (`level:id`), `authority` (the
+provider name), `tax_type`, and `fraction` (for example `"0.0346"`).
+Run the first command to preview on the isolated reviewed target. Run
+the second only after separate authorization for the target. The
+manifest path is inside the WordPress CLI container.
+
+```sh
+docker compose -f docker/docker-compose.dank-wordpress.yml run --rm --no-deps -T dank-wordpress-cli eval-file /dev/stdin preview "$REVIEWED_WOO_HOST" "$PRIVATE_RATE_MANIFEST" < scripts/commerce_co_woo_rates.php
+docker compose -f docker/docker-compose.dank-wordpress.yml run --rm --no-deps -T dank-wordpress-cli eval-file /dev/stdin apply "$REVIEWED_WOO_HOST" "$PRIVATE_RATE_MANIFEST" < scripts/commerce_co_woo_rates.php
+```
+
+Install the returned Woo row ID crosswalk in the reviewed private policy.
+Never assign the `rootedops-co-evidence` class to products or shipping.
+The cart hook selects those IDs from the verified determination. Rerun
+preview after any interrupted apply. Retain prior versions. Set the
+restricted GIS key in the checkout-tax role as documented above and expose
+`/calculate` and `/verify` only on the private authenticated ingress.
+Allow at least seven seconds for the bounded checkout request. After the
+isolated browser, provider, financial and fulfillment gates pass, install
+the same policy in checkout, ERP and the admission worker. Set
+`ROOTEDOPS_CO_DYNAMIC_TAX` and `ROOTEDOPS_CHECKOUT_TAX_REQUIRED` together
+in the reviewed Woo configuration. Then activate routine admission under
+the existing restore authorization procedure. A rate or authority change
+requiring a new manifest entry must be reviewed before the affected route
+can capture payment.
+
+For rollback, fence routine admission and stop the verifier using the
+documented commands above. Restore the previous coordinated policy and
+Woo flags and retained ERP image. Keep native row IDs, signed proofs and
+private credential permissions. Drain or explicitly reconcile paid orders
+against the prior signed policy before retiring its effective window.

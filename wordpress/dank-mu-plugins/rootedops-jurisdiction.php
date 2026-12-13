@@ -143,7 +143,7 @@ function rootedops_checkout_tax_payload($order, string $nonce): array {
         'line_items' => ['id', 'product_id', 'variation_id', 'sku', 'quantity', 'subtotal', 'total', 'total_tax', 'taxes'],
         'shipping_lines' => ['id', 'method_id', 'instance_id', 'total', 'total_tax', 'taxes'],
         'coupon_lines' => ['code', 'discount', 'discount_tax'],
-        'tax_lines' => ['rate_id', 'tax_total', 'shipping_tax_total'],
+        'tax_lines' => ['rate_id', 'tax_total', 'shipping_tax_total', 'rate_percent', 'label', 'compound'],
         'fee_lines' => ['id'],
     ] as $kind => $keys) {
         $data[$kind] = array_map(static function ($row) use ($pick, $keys) {
@@ -176,7 +176,7 @@ function rootedops_verify_before_payment($order, ?string $pay_method = null): vo
     $response = wp_remote_post($config['url'], [
         'headers' => ['Authorization' => 'Bearer ' . $config['token'], 'Content-Type' => 'application/json'],
         'body' => json_encode(rootedops_checkout_tax_payload($order, $nonce), JSON_THROW_ON_ERROR),
-        'timeout' => 4, 'redirection' => 0, 'sslverify' => true, 'limit_response_size' => 8192,
+        'timeout' => 7, 'redirection' => 0, 'sslverify' => true, 'limit_response_size' => 65536,
     ]);
     if (is_wp_error($response) || wp_remote_retrieve_response_code($response) !== 200) {
         throw new RuntimeException('Checkout tax verification unavailable');
@@ -232,4 +232,108 @@ add_action('woocommerce_store_api_checkout_order_processed', static function ($o
 }, PHP_INT_MAX);
 add_action('woocommerce_before_pay_action', static function ($order) {
     rootedops_checkout_tax_gate($order, 'pay');
+}, PHP_INT_MAX);
+
+function rootedops_dynamic_tax_enabled(): bool {
+    return rootedops_checkout_tax_required() && defined('ROOTEDOPS_CO_DYNAMIC_TAX') && ROOTEDOPS_CO_DYNAMIC_TAX === true;
+}
+
+function rootedops_dynamic_tax_rates($rates, $item, $cart): array {
+    if (!rootedops_dynamic_tax_enabled()) {
+        return $rates;
+    }
+    $customer = $cart->get_customer();
+    $address = [];
+    foreach (['country', 'state', 'postcode', 'city', 'address_1', 'address_2'] as $field) {
+        $address[$field] = $customer->{'get_shipping_' . $field}();
+    }
+    $choice = array_values((array) WC()->session->get('chosen_shipping_methods', []));
+    $method = count($choice) === 1 ? (string) $choice[0] : '';
+    if (in_array($method, ['local_pickup', 'pickup_location'], true)) {
+        $method .= ':0';
+    }
+    $products = array_values(array_unique(array_map(static function ($row) {
+        return (int) ($row['variation_id'] ?: $row['product_id']);
+    }, $cart->get_cart())));
+    sort($products);
+    $request = ['address' => $address, 'method' => $method, 'products' => $products];
+    $config = apply_filters('rootedops_checkout_tax_configuration', null);
+    try {
+        $quoted = rootedops_dynamic_tax_request($config, $request);
+        $product = $item->product;
+        $row = $quoted[$product->get_id()] ?? null;
+        if (!is_array($row)) {
+            throw new RuntimeException('Missing native tax rates');
+        }
+        $rates = [];
+        foreach ($row as $id => $expected) {
+            $native = WC_Tax::_get_tax_rate((int) $id);
+            if (!$native || $native['tax_rate_country'] !== 'US' || $native['tax_rate_state'] !== 'CO'
+                || (int) $native['tax_rate_compound'] !== 0 || (int) $native['tax_rate_shipping'] !== 0
+                || (float) $native['tax_rate'] !== (float) $expected['rate_percent']
+                || (isset($expected['native_label']) && (
+                    $native['tax_rate_class'] !== 'rootedops-co-evidence'
+                    || $native['tax_rate_name'] !== $expected['native_label']))) {
+                throw new RuntimeException('Native tax rate identity differs');
+            }
+            $rates[$id] = ['rate' => $native['tax_rate'], 'label' => $native['tax_rate_name'],
+                'shipping' => 'no', 'compound' => 'no'];
+        }
+        return $rates;
+    } catch (Throwable $error) {
+        // A cart may not have a complete address yet. The independent verify
+        // gate refuses payment when any required determination is missing.
+        return [];
+    }
+}
+
+function rootedops_dynamic_tax_request($config, array $request): array {
+    static $responses = [];
+    $url = is_array($config) ? parse_url($config['url'] ?? '') : false;
+    if (!$url || ($url['scheme'] ?? '') !== 'https' || empty($url['host'])
+        || ($url['path'] ?? '') !== '/verify' || array_intersect(['user', 'pass', 'query', 'fragment'], array_keys($url))
+        || !preg_match('/^[A-Za-z0-9_-]{43,128}$/D', $config['token'] ?? '')
+        || !preg_match('/^[a-f0-9]{64}$/D', $config['policy_sha256'] ?? '')) {
+        throw new RuntimeException('Invalid checkout tax service');
+    }
+    $body = json_encode($request, JSON_THROW_ON_ERROR);
+    $key = hash('sha256', $config['url'] . $config['policy_sha256'] . $body);
+    if (!array_key_exists($key, $responses)) {
+        $responses[$key] = null;
+        $response = wp_remote_post(substr($config['url'], 0, -7) . '/calculate', [
+            'headers' => ['Authorization' => 'Bearer ' . $config['token'], 'Content-Type' => 'application/json'],
+            'body' => $body, 'timeout' => 7, 'redirection' => 0, 'sslverify' => true, 'limit_response_size' => 65536,
+        ]);
+        if (!is_wp_error($response) && wp_remote_retrieve_response_code($response) === 200) {
+            $decoded = json_decode(wp_remote_retrieve_body($response), true, 32, JSON_THROW_ON_ERROR);
+            if (($decoded['policy_sha256'] ?? null) === $config['policy_sha256'] && is_array($decoded['rates'] ?? null)) {
+                $responses[$key] = $decoded['rates'];
+            }
+        }
+    }
+    if (!is_array($responses[$key])) {
+        throw new RuntimeException('Required tax calculation unavailable');
+    }
+    return $responses[$key];
+}
+
+add_filter('woocommerce_cart_totals_get_item_tax_rates', 'rootedops_dynamic_tax_rates', PHP_INT_MAX, 3);
+
+add_filter('woocommerce_shipping_method_add_rate_args', static function ($args) {
+    if (rootedops_dynamic_tax_enabled()) {
+        // Positive freight is admitted only after the separate reviewed
+        // exemption check in /verify. Shipping price and eligibility stay native.
+        $args['taxes'] = false;
+    }
+    return $args;
+}, PHP_INT_MAX);
+
+add_filter('woocommerce_cart_shipping_packages', static function ($packages) {
+    if (rootedops_dynamic_tax_enabled()) {
+        // Keep previously cached native shipping taxes outside the new scope.
+        foreach ($packages as &$package) {
+            $package['rootedops_shipping_tax_mode'] = 'reviewed-exemption-v1';
+        }
+    }
+    return $packages;
 }, PHP_INT_MAX);

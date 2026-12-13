@@ -63,3 +63,41 @@ liability mappings in a subsequent increment. Keep conditional freight
 exceptions and independent fees in the effective-dated merchant policy.
 Defer additional commercial services until verified collection obligations
 or missing Colorado capabilities warrant their cost.
+
+## Native Colorado checkout calculation
+
+Use WooCommerce 11.2.1's `woocommerce_cart_totals_get_item_tax_rates`.
+Classic checkout and Store API reuse the same cart totals implementation.
+The application calls the protected `/calculate` endpoint once per checkout
+address/method/product set in a PHP request. The service resolves each
+required classification once and returns native numeric rate IDs with their
+reviewed rates. The private `/verify` handler independently obtains current
+evidence for positive post-discount consideration. A different address,
+rate, item class or native allocation prevents capture. Past paid events
+use signed retained evidence without another provider lookup.
+
+Use explicit ERP Item classifications and effective-dated authority keys.
+Key a native row by jurisdiction level and normalized GIS name, tax type,
+and exact fractional rate. Location codes stay attached to the provider
+evidence and cross-check each applicable classification. Account mappings
+are reviewed separately by jurisdiction and tax type, including Grocery
+versus Sales. Identical display names across levels have independent
+identities. If distinct authorities share the same level and normalized
+name, pause coverage for that identity until the crosswalk has authoritative
+disambiguation.
+
+Provision native rate rows under a reserved Woo tax class in bounded,
+reviewed WP-CLI batches. Never assign the reserved class to products or
+shipping. Rows are append-only and concurrent provisioning is serialized.
+A changed provider rate uses a previously enrolled matching native identity
+or stops the dependent checkout until the new rate is reviewed. Historic
+rows and the policy used to verify paid orders must be retained. This avoids
+writing the global tax table during a shopper request.
+
+Classification 166 yielded geography without a classification answer in
+the authenticated civic checks. Positive freight requires all resolved
+jurisdictions to be in a reviewed optional freight exemption and the
+selected method to be explicitly covered. Free shipping, free pickup and
+approved no-collection sales retain their separate dependency tests.
+The initial calculation release has no route for taxable freight or
+fee-bearing Colorado transactions.

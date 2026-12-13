@@ -31,17 +31,17 @@ def zero_consideration(order):
             and not any(cents(row['total']) for row in order['line_items']))
 
 
-def woo_evidence(order, event, policy, *, issuing=False):
+def woo_evidence(order, event, policy, *, issuing=False, dynamic=None):
     """Use signed checkout amounts and match rate IDs, never derive a tax charge."""
     try:
-        return _woo_evidence(order, event, policy, issuing=issuing)
+        return _woo_evidence(order, event, policy, issuing=issuing, dynamic=dynamic)
     except OrderReview:
         raise
     except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError) as exc:
         raise OrderReview('channel_tax_review') from exc
 
 
-def _woo_evidence(order, event, policy, *, issuing):
+def _woo_evidence(order, event, policy, *, issuing, dynamic):
     if (policy['version'] not in (1, 2) or policy['enabled'] is not True
             or policy['site_key'] != event['site_key']
             or not policy['policy_id'] or event['currency'] != 'USD'
@@ -70,7 +70,18 @@ def _woo_evidence(order, event, policy, *, issuing):
     resolution = None
     no_collection = None
     zero_scope = None
-    if pickup:
+    if (scoped and policy.get('co_gis') and (address['country'], address['state']) == ('US', 'CO')
+            and (policy['pickup'][method].get('co_gis') is True if pickup else
+                 not (zero_consideration(order) and 'CO' in policy.get('zero_consideration', {})))):
+        from checkout_co_gis import effective_rule
+        if not issuing:
+            from checkout_tax import META
+            raw, = [row['value'] for row in order.get('meta_data', []) if row['key'] == META]
+            dynamic = json.loads(raw)['co_gis']
+        items = {row['line_id']: row['erp_item_code'] for row in event['lines']}
+        required = {items[str(row['id'])] for row in order['line_items'] if cents(row['total'])}
+        rule = effective_rule(policy, dynamic, address_ref, day, method, required, bool(cents(shipping[0]['total'])))
+    elif pickup:
         rule = policy['pickup'][method]
         if (address['country'], address['state']) != ('US', 'CO'):
             raise OrderReview('tax_sourcing_method_review')
@@ -149,7 +160,8 @@ def _woo_evidence(order, event, policy, *, issuing):
                 raise OrderReview('tax_shipping_policy_review')
             approved = {'rate_ids': [], 'zero_reason': 'optional_separately_stated_freight'}
         else:
-            approved = rule['classes'].get(tax_class)
+            approved = (rule['dynamic_classes'].get(item) if dynamic is not None and kind == 'merchandise'
+                        else rule['classes'].get(tax_class))
         if approved is None:
             raise OrderReview('tax_classification_review')
         allocations = {}
@@ -210,6 +222,10 @@ def _woo_evidence(order, event, policy, *, issuing):
         if approved_jurisdictions is not None and (
                 f"{mapping['level']}:{mapping['jurisdiction_id']}" not in approved_jurisdictions):
             raise OrderReview('tax_rate_review')
+        if dynamic is not None and (
+                Decimal(str(row.get('rate_percent'))) != Decimal(mapping['rate_percent'])
+                or row.get('label') != mapping['native_label'] or row.get('compound') is not False):
+            raise OrderReview('tax_rate_review')
         merchandise, freight = cents(row['tax_total']), cents(row['shipping_tax_total'])
         if (merchandise != totals['merchandise'][rate].quantize(Decimal('.01'), rounding=ROUND_HALF_UP)
                 or freight != totals['shipping'][rate].quantize(Decimal('.01'), rounding=ROUND_HALF_UP)):
@@ -253,6 +269,8 @@ def _woo_evidence(order, event, policy, *, issuing):
         packet['shipping_method'] = method
     if resolution is not None:
         packet.update(resolution=resolution, jurisdiction_profile=resolution['profile'])
+    if dynamic is not None:
+        packet['co_gis'] = dynamic
     if no_collection:
         packet.update(collection_status='no_collection', nexus_state=no_collection)
     if zero_scope:
