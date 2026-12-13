@@ -18,6 +18,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 - Accept independently reviewed economic-nexus ceilings where the full threshold can be ruled out without customer-level destinations.
 - Retry transient routine financial failures from durable receipts with bounded backoff and sanitize commerce ERP RPC failure diagnostics.
 - Add offline economic-nexus monitoring for reviewed, cross-channel snapshots and record Colorado and provider evidence gaps.
+- Document standalone private admission status deployment and verification and Appsmith datasource recovery.
 - Add an opt-in, gift-only routine admission scope for reviewed zero-balance owner distributions.
 - Persist successful WooCommerce and ERP dispatch acknowledgments in PostgreSQL so acknowledged targets are skipped on retry.
 - Require reviewed freight classification, verify versioned checkout tax allocations, and support signed full-address jurisdiction evidence from a configured Woo resolver.
