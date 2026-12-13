@@ -238,6 +238,8 @@ def application(config, token, secret, *, resolver=None, calculator=None, clock=
                             colorado_reviewed_authorities=len(policy.get('co_gis', {}).get('authorities', {})),
                             resolver_path=(policy.get('address_resolution', {}).get('provider', 'configured')
                                            if resolver is not None else 'woo_or_reviewed_policy'))
+                if config.get('catalog_job'):
+                    body.update(catalog_job=config['catalog_job'], catalog_active=config['mappings'])
             elif method == 'POST' and path in ('/verify', '/calculate'):
                 try:
                     size = int(environ.get('CONTENT_LENGTH', ''))
@@ -297,7 +299,21 @@ if __name__ == '__main__':
                       if settings['channel_tax_policy'].get('co_gis') else None)
     except (KeyError, TypeError, ValueError):
         parser.error('Invalid private checkout jurisdiction resolver configuration')
-    service = application(settings, os.environ['COMMERCE_CHECKOUT_TAX_TOKEN'], os.environ[KEY_ENV],
-                          resolver=resolver, calculator=calculator)
+
+    def service(environ, respond):
+        # Bind each request to one complete policy generation. Never fall back
+        # to cached mappings after a failed reload or an empty active cohort.
+        try:
+            with args.config.open('rb') as stream:
+                if os.fstat(stream.fileno()).st_mode & 0o077:
+                    raise ValueError()
+                current = json.load(stream)
+            current_service = application(current, os.environ['COMMERCE_CHECKOUT_TAX_TOKEN'], os.environ[KEY_ENV],
+                                          resolver=resolver, calculator=calculator)
+        except (OSError, KeyError, ValueError, TypeError):
+            respond('503 Service Unavailable', [('Content-Type', 'application/json')])
+            return [b'{"error":"checkout_unavailable"}']
+        return current_service(environ, respond)
+
     with make_server('127.0.0.1', args.port, service, handler_class=PrivateRequestHandler) as server:
         server.serve_forever()

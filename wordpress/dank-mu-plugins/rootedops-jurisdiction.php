@@ -169,6 +169,16 @@ function rootedops_verify_before_payment($order, ?string $pay_method = null): vo
         ))) {
         throw new RuntimeException('Checkout tax verification unavailable');
     }
+    if (defined('ROOTEDOPS_CHECKOUT_CATALOG_FILE')) {
+        foreach ($order->get_items() as $line) {
+            $id = $line->get_variation_id() ?: $line->get_product_id();
+            $product = $line->get_product();
+            if (!$product || !isset($config['catalog_active'][$id])
+                || $config['catalog_active'][$id]['sku'] !== $product->get_sku()) {
+                throw new RuntimeException('Checkout mapping unavailable');
+            }
+        }
+    }
     // Address evidence is optional only when the verifier establishes a
     // decision from an approved independent scope, such as reviewed no nexus.
     rootedops_checkout_jurisdiction($order);
@@ -403,3 +413,21 @@ function rootedops_restore_order_item_tax($item): void {
 
 add_action('woocommerce_order_item_after_calculate_taxes', 'rootedops_restore_order_item_tax', PHP_INT_MAX);
 add_action('woocommerce_order_item_shipping_after_calculate_taxes', 'rootedops_restore_order_item_tax', PHP_INT_MAX);
+
+// A private directory mount permits atomic replacement without a PHP restart.
+if (defined('ROOTEDOPS_CHECKOUT_CATALOG_FILE')) {
+    add_filter('rootedops_checkout_tax_configuration', static function ($config) {
+        $raw = @file_get_contents(ROOTEDOPS_CHECKOUT_CATALOG_FILE, false, null, 0, 2000001);
+        $data = is_string($raw) && strlen($raw) <= 2000000 ? json_decode($raw, true) : null;
+        if (!is_array($config) || !is_array($data)
+            || ($data['site_key'] ?? '') !== ($config['site_key'] ?? null)
+            || ($data['channel_tax_policy']['merchant_id'] ?? '') !== ($config['merchant_id'] ?? null)
+            || !preg_match('/^[a-f0-9]{64}$/D', $data['policy_sha256'] ?? '')) {
+            return null;
+        }
+        $config['catalog_job'] = $data['catalog_job'] ?? null;
+        $config['catalog_active'] = $data['catalog_active'] ?? null;
+        $config['policy_sha256'] = $data['policy_sha256'];
+        return $config;
+    }, PHP_INT_MAX);
+}

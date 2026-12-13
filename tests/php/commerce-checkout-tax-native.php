@@ -17,12 +17,16 @@ update_option('woocommerce_tax_based_on', 'shipping');
 update_option('woocommerce_prices_include_tax', 'no');
 update_option('woocommerce_tax_round_at_subtotal', 'no');
 
-$rate = WC_Tax::_insert_tax_rate([
+global $wpdb;
+$rate = (int) $wpdb->get_var("SELECT MIN(tax_rate_id) FROM {$wpdb->prefix}woocommerce_tax_rates
+    WHERE tax_rate_name='Synthetic Tax' AND tax_rate_country='US' AND tax_rate_state='OR'
+    AND tax_rate=5 AND tax_rate_shipping=1 AND tax_rate_class=''");
+$rate = $rate ?: WC_Tax::_insert_tax_rate([
     'tax_rate_country' => 'US', 'tax_rate_state' => 'OR', 'tax_rate' => '5.0000',
     'tax_rate_name' => 'Synthetic Tax', 'tax_rate_priority' => 1, 'tax_rate_compound' => 0,
     'tax_rate_shipping' => 1, 'tax_rate_order' => 0, 'tax_rate_class' => '',
 ]);
-$product = new WC_Product_Simple();
+$product = new WC_Product_Simple(wc_get_product_id_by_sku('ROOTEDOPS-SYNTHETIC-CHECKOUT'));
 $product->set_name('Synthetic checkout test');
 $product->set_sku('ROOTEDOPS-SYNTHETIC-CHECKOUT');
 $product->set_regular_price('10.00');

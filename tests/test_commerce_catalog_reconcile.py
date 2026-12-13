@@ -33,7 +33,7 @@ class Fixture:
                 raise TimeoutError('sensitive')
             return dict(committed=p['digest'])
 
-    def project(self, change):
+    def project(self, job, change):
         self.writes.append(change)
         self.woo[change['id']].update(change['after'])
 
@@ -64,7 +64,10 @@ class ReconcileTest(unittest.TestCase):
         self.assertEqual(api.woo['17']['tax_status'], 'taxable')
         self.assertEqual(len(api.calls), 12)
         self.assertEqual(cycle(api, self.db, NOW + 1), 'ready')
-        self.assertEqual(len(api.calls), 12)
+        self.assertEqual(len(api.calls), 16)
+        api.fail = 'woo'
+        self.assertEqual(cycle(api, self.db, NOW + 1), 'policy_pending')
+        api.fail = None
         self.assertEqual(self.db.execute('SELECT count(*) FROM policies').fetchone()[0], 2)
         api.rows[0].update(lifecycle_state='active', revision=2)
         self.assertEqual(cycle(api, self.db, NOW + 2), 'ready')

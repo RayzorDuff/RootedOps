@@ -89,7 +89,7 @@ def read_woo(config, parent, item, *, body=None):
                      method='PUT' if body is not None else 'GET', body=body)
     if parent:
         result.setdefault('parent_id', parent)
-    return {key: result.get(key) for key in ('id', 'sku', 'type', 'parent_id', 'tax_status', 'tax_class')}
+    return {key: result.get(key) for key in ('id', 'sku', 'type', 'parent_id', 'tax_status', 'tax_class', 'status')}
 
 
 def main():

@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Stage reviewed catalog policies in four private runtime adapters, restrict Woo draft tax writes and check live observations before committing readiness.
+
 - Add a fenced catalog reconciliation client with durable attempts and verified policy publication checks.
 
 - Record immutable ERP Item tax and geographic eligibility reviews and compile approved tax classifications for reviewed Woo catalog mappings.

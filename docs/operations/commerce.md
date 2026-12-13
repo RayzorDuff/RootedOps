@@ -1171,3 +1171,46 @@ Stop and drain the timer before backing up the private StateDirectory
 `rootedops-catalog-tax`. Preserve its complete SQLite database with MP
 commit receipts, retained policies and ERP review history. Verify them
 together before authorizing a recovered publisher.
+
+#### Candidate participant bindings
+
+Run one instance of `scripts/commerce_catalog_participant.py PRIVATE_JSON`
+per role on loopback behind the role's private TLS ingress. No installation
+or enrollment is automatic. The JSON contains `party` (erp, worker, woo or
+checkout), `port`, a unique `authorization` header of at least 40 bytes,
+`state` (private durable directory), `runtime` (absolute private JSON file
+owned by the service account), `source` (readback connection fields for
+`commerce_catalog_tax.collect`) and `probe` (fixed argument array starting
+with an absolute executable path). Use separate read credentials. Only
+the Woo participant needs a tax projection capability. The coordinator
+sends a staged change to POST `/catalog/v1/project`. A fresh review,
+draft status, exact identity and before-state are required. Keep catalog
+edits fenced during rollout. The Woo REST write has no atomic comparison
+against a concurrent product publish.
+
+Mount the parent directory for atomic replacement. Use a single writer
+per config and retain the stage directory across restarts. The ERP target
+is the site's private configuration with `commerce_channel_tax_policy`.
+The others start with the enrolled `channel_tax_policy`. The Woo sidecar
+also needs the pinned `site_key` and `policy_sha256`. Set
+`ROOTEDOPS_CHECKOUT_CATALOG_FILE` to that sidecar only with the required
+gate and the private verifier filter already configured. Use the worker's
+dynamic reviewed mode. Never use a production config for synthetic tests.
+
+The probe must output one JSON object within five seconds. Invoke the
+actual runtime using a local, operator-owned wrapper where necessary.
+
+* ERP uses bench execute `rootedops_commerce.item_tax_review.catalog_observed`
+  for the enrolled site.
+* Woo uses WP-CLI eval-file `scripts/commerce_woo_catalog_observed.php`.
+* Admission uses `production_order.py catalog-observed --config FILE`
+  with the worker's existing private environment.
+* Checkout uses authenticated GET `/health` on the private verifier.
+  Require HTTP success and keep the token out of command arguments.
+
+An unobserved job fences competing stages. On timeout inspect the
+private packet, previous digest, active job and MP receipt before retry.
+A changed cohort during partial activation requires fenced operator
+recovery. A failed observation on a previously ready job returns
+`policy_pending`. This does not revoke a prior MP readiness receipt.
+Keep activation disabled until the complete private binding is verified.

@@ -9,8 +9,8 @@ import sqlite3
 import sys
 import time
 
-from commerce_catalog_tax import (apply_woo_change, collect, compile_policy, inspect_cohort,
-                                  mp_call, origin, policy_digest, private_json, read_woo,
+from commerce_catalog_tax import (collect, compile_policy, inspect_cohort,
+                                  mp_call, origin, policy_digest, private_json,
                                   readiness_projection, request, target)
 
 PARTIES = ('erp', 'worker', 'woo', 'checkout')
@@ -79,9 +79,8 @@ class Services:
     def mp(self, payload):
         return mp_call(self.config, payload, readonly=False)
 
-    def project(self, change):
-        return apply_woo_change(change, lambda p, i: read_woo(self.config, p, i),
-                                lambda p, i, body: read_woo(self.config, p, i, body=body))
+    def project(self, job, change):
+        require(self.peer('woo', 'project', dict(job=job, change=change)) == dict(verified=job))
 
     def peer(self, party, action, payload):
         remote = self.config['participants'][party]
@@ -141,7 +140,20 @@ def cycle(api, db, now):
         db.execute("INSERT OR IGNORE INTO jobs VALUES(?,?,0,0,'pending')", (job, json.dumps(packet)))
     attempts, due, state = db.execute('SELECT attempts,due,state FROM jobs WHERE job=?', (job,)).fetchone()
     uncertain = db.execute("SELECT 1 FROM events WHERE job=? AND state='committing'", (job,)).fetchone()
+
+    def observe():
+        observed = {}
+        for party in PARTIES:
+            result = api.peer(party, 'observed', dict(job=job))
+            require(result == dict(job=job, party=party, digest=digest, active_sha256=policy_digest(packet['active'])))
+            observed[party] = result['digest']
+        return observed
+
     if state == 'ready' and not changes and digest == previous:
+        try:
+            observe()
+        except Exception:
+            return 'policy_pending'
         return 'ready'
     if state == 'ready' or attempts >= LIMIT or due > now:
         return 'sync_failed' if attempts >= LIMIT or state == 'ready' else 'pending'
@@ -168,18 +180,14 @@ def cycle(api, db, now):
         with db:
             event('staged')
         for change in changes.values():
-            api.project(change)
+            api.project(job, change)
         fresh, results, residual, plan = prepare(base, api.snapshot(), day)
         require(policy_digest(fresh) == job and not residual)
         for party in PARTIES:
             require(api.peer(party, 'activate', dict(job=job, previous=previous)) == dict(active=job))
         with db:
             event('verifying')
-        observed = {}
-        for party in PARTIES:
-            result = api.peer(party, 'observed', dict(job=job))
-            require(result == dict(job=job, party=party, digest=digest, active_sha256=policy_digest(packet['active'])))
-            observed[party] = result['digest']
+        observed = observe()
         fresh, results, residual, plan = prepare(base, api.snapshot(), day)
         require(policy_digest(fresh) == job and not residual)
         records = {}

@@ -44,7 +44,7 @@ def order_scope(config, command, selected=None):
     if config.get('mode') != 'review' or config.get('enabled') is not True:
         raise ValueError('Explicit production review mode required')
     cutoff = datetime.strptime(config['not_before_gmt'], STAMP)
-    if command in ('serve', 'operator', 'init', 'queue', 'publish', 'cycle'):
+    if command in ('serve', 'operator', 'init', 'queue', 'publish', 'cycle', 'catalog-observed'):
         if selected is not None:
             raise ValueError('This command does not take an order ID')
         return None, cutoff
@@ -80,6 +80,11 @@ def pilot_config(config, *, mp=None, order_id=None):
         cohort = load_reviewed_cohort(mp, dict(config, min_active_mappings=0) if retained else config, site=config.get('site_key', SITE))
         revision = cohort['cohort_revision']
         mappings, items = merge_order_admission_config(config, cohort)
+        if 'catalog_job' in config and not retained:
+            active = {key: {field: entry[field] for field in ('sku', 'erp_item_code', 'ecommerce_id')}
+                      for key, entry in mappings.items() if entry['enabled']}
+            if active != config.get('catalog_active'):
+                raise ValueError('Admission mappings differ from the published policy')
         if retained:
             # Scoped to this ledger key. Ingestion verifies the complete original line set.
             mappings = {}
@@ -373,7 +378,7 @@ def routine_cycle(inbox, mp, config):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('init', 'serve', 'status', 'queue', 'review', 'ledger', 'admission-status', 'work-once', 'capture', 'shipment', 'zero-balance', 'replay', 'publish', 'cycle', 'operator'))
+    parser.add_argument('command', choices=('init', 'serve', 'status', 'queue', 'review', 'ledger', 'admission-status', 'work-once', 'capture', 'shipment', 'zero-balance', 'replay', 'publish', 'cycle', 'operator', 'catalog-observed'))
     parser.add_argument('--config', required=True, type=Path)
     parser.add_argument('--port', type=int)
     parser.add_argument('--order-id')
@@ -466,6 +471,14 @@ def main():
         return
     mp = PostgresInventory(connector(os.environ['COMMERCE_LIVE_MP_DSN'], config['mp_database']),
                            erp_site='erp.danks.store', production=True)
+    if command == 'catalog-observed':
+        from destination_jurisdiction import policy_digest
+        if config.get('catalog_mode') != 'dynamic_reviewed':
+            parser.error('Reviewed dynamic mappings required')
+        pilot_config(config, mp=mp)
+        print(json.dumps(dict(catalog_job=config['catalog_job'], catalog_active=config['catalog_active'],
+                              policy_sha256=policy_digest(config['channel_tax_policy']))))
+        return
     if command == 'admission-status':
         status = admission_status(inbox.order_status(key), order_ledger(mp, key))
         print(json.dumps(status, default=str))

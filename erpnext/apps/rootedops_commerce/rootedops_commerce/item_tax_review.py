@@ -102,3 +102,13 @@ def validate_policy_review(policy, item, on_date):
             or review.gis_classification != config['item_classifications'][item]):
         raise ValueError('Compiled policy differs from its retained ERP Item tax review')
     return review.commercial_class
+
+
+def catalog_observed():
+    """Local bench execution only. Read the policy selected by Frappe."""
+    import json
+
+    policy = frappe.conf['commerce_channel_tax_policy']
+    digest = hashlib.sha256(json.dumps(policy, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    return dict(catalog_job=frappe.conf['catalog_job'], catalog_active=frappe.conf['catalog_active'],
+                policy_sha256=digest)
