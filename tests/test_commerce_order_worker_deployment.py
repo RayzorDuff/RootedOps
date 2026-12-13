@@ -56,6 +56,12 @@ class OrderWorkerEnvTests(unittest.TestCase):
         self.assertNotIn('COMMERCE_ORDER_OPERATOR_TOKEN', worker)
         self.assertTrue(all('SHIPPING_UNRELATED' not in k for r in (receiver, worker, operator) for k in r))
 
+    def test_gift_worker_projects_no_capture_or_resolver_credentials(self):
+        self.write(extra='COMMERCE_JURISDICTION_EVIDENCE_KEY=' + 'a' * 40 + '\n')
+        self.assertEqual(set(self.projected('gift-worker')),
+                         {'COMMERCE_LIVE_INBOX_DSN', 'COMMERCE_LIVE_MP_DSN', 'ERP_AUTHORIZATION',
+                          'COMMERCE_CHANNEL_TAX_EVIDENCE_KEY', 'COMMERCE_PRODUCTION_ORDER_PILOT'})
+
     def test_rejects_unsafe_sources(self):
         self.write(mode=0o640)
         with self.assertRaisesRegex(ValueError, 'Private'):
@@ -112,7 +118,7 @@ class OrderUnitContractTests(unittest.TestCase):
             self.assertIs(config[key], False, key)
         self.assertIs(config['routine_order_policy']['enabled'], False)
         self.assertIs(config['channel_tax_policy']['enabled'], False)
-        self.assertEqual(set(ROLES), {'receiver', 'worker', 'operator'})
+        self.assertEqual(set(ROLES), {'receiver', 'worker', 'gift-worker', 'operator'})
 
 
 if __name__ == '__main__':
