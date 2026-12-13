@@ -50,8 +50,8 @@ jobs:
           sudo cp -r integrations/commerce "$probe_dir/commerce"
           printf '{"enabled":true,"mode":"review","site_key":"danks.store","inbox_database":"inbox","mp_database":"mp","operator_admission_enabled":true,"draft_policy":{},"mappings":{}}\n' \
             | sudo install -m 0600 /dev/stdin "$probe_dir/commerce-order.json"
-          printf '{"unsafe":true}\n' | sudo install -m 0640 /dev/stdin "$probe_dir/unsafe-0640.json"
-          sudo systemd-run --unit=rootedops-order-operator-probe --wait --collect \
+          printf '{"unsafe":true}\n' | sudo install -m 0644 /dev/stdin "$probe_dir/unsafe-0644.json"
+          sudo systemd-run --unit=rootedops-order-operator-probe --pipe --wait --collect \
             -p DynamicUser=yes -p ProtectSystem=strict -p ProtectHome=yes -p PrivateNetwork=yes \
             -p "LoadCredential=commerce-order.json:$probe_dir/commerce-order.json" \
             -p "WorkingDirectory=$probe_dir/commerce" \
@@ -68,10 +68,10 @@ jobs:
           assert file_mode in (0o400, 0o440), f"unexpected file mode {oct(file_mode)}"
           data = read_private_json(cred, expected_credential_names={"commerce-order.json"})
           assert data["site_key"] == "danks.store"
-          # Ordinary 0640 file outside /run/credentials MUST still be rejected.
+          # Ordinary readable file outside /run/credentials MUST still be rejected.
           try:
-              read_private_json(Path("../unsafe-0640.json"), expected_credential_names={"unsafe-0640.json"})
-              raise AssertionError("0640 file outside CREDENTIALS_DIRECTORY must fail")
+              read_private_json(Path("../unsafe-0644.json"), expected_credential_names={"unsafe-0644.json"})
+              raise AssertionError("0644 file outside CREDENTIALS_DIRECTORY must fail")
           except ValueError:
               pass
           # Invoke production_order.py directly against %d/commerce-order.json: must pass
