@@ -17,7 +17,7 @@ class TestCatalog(IntegrationTestCase):
             frappe.get_doc({'doctype':'UOM','uom_name':'Nos','must_be_whole_number':1}).insert()
 
     def test_guest_cannot_read_catalog(self):
-        item = frappe.get_doc({'doctype':'Item','item_code':'_Test Commerce Permission',
+        item = frappe.get_doc({'doctype':'Item','item_code':'_Test Commerce Permission ' + frappe.generate_hash(length=8),
                               'item_name':'Permission test','item_group':'_Test Commerce Group',
                               'stock_uom':'Nos','is_stock_item':0}).insert()
         frappe.get_doc({'doctype':'Commercial Product Content','item':item.name,
@@ -30,7 +30,7 @@ class TestCatalog(IntegrationTestCase):
             frappe.set_user('Administrator')
 
     def test_duplicate_override_rejected(self):
-        item = frappe.get_doc({'doctype':'Item','item_code':'_Test Commerce Overrides',
+        item = frappe.get_doc({'doctype':'Item','item_code':'_Test Commerce Overrides ' + frappe.generate_hash(length=8),
                               'item_name':'Overrides test','item_group':'_Test Commerce Group',
                               'stock_uom':'Nos','is_stock_item':0}).insert()
         doc=frappe.get_doc({'doctype':'Commercial Product Content','item':item.name,
@@ -141,9 +141,17 @@ class TestCatalog(IntegrationTestCase):
             autoname=frappe.get_meta('Warehouse Type').autoname or ''
             if autoname.startswith('field:'):values[autoname.split(':',1)[1]]='Transit'
             frappe.get_doc(values).insert()
-        company='_Test Commerce Company'
+        year = today()[:4]
+        if not frappe.db.exists('Fiscal Year', {'year_start_date': year + '-01-01',
+                                               'year_end_date': year + '-12-31'}):
+            frappe.get_doc(dict(doctype='Fiscal Year', year='Commerce ' + year,
+                                year_start_date=year + '-01-01', year_end_date=year + '-12-31')).insert()
+        if not frappe.db.exists('Party Type', 'Customer'):
+            frappe.get_doc(dict(doctype='Party Type', party_type='Customer', account_type='Receivable')).insert()
+        run_id = frappe.generate_hash(length=5)
+        company='_Test Commerce Company ' + run_id
         if not frappe.db.exists('Company',company):
-            frappe.get_doc({'doctype':'Company','company_name':company,'abbr':'TCC',
+            frappe.get_doc({'doctype':'Company','company_name':company,'abbr':run_id.upper(),
                 'default_currency':'USD','country':'United States','chart_of_accounts':'Standard'}).insert()
         if not frappe.db.exists('Price List','_Test Commerce USD'):
             frappe.get_doc({'doctype':'Price List','price_list_name':'_Test Commerce USD','currency':'USD','selling':1,'enabled':1}).insert()
@@ -220,11 +228,6 @@ class TestCatalog(IntegrationTestCase):
         from rootedops_commerce.external_receipt import canonical
         from rootedops_commerce.order_service import stage_order
 
-        year = draft['transaction_date'][:4]
-        if not frappe.db.exists('Fiscal Year', {'year_start_date': year + '-01-01',
-                                               'year_end_date': year + '-12-31'}):
-            frappe.get_doc(dict(doctype='Fiscal Year', year='Commerce ' + year,
-                                year_start_date=year + '-01-01', year_end_date=year + '-12-31')).insert()
         parent = frappe.db.get_value('Account', {'company': company, 'root_type': 'Asset', 'is_group': 1})
         account_name = 'Fixture Clover Clearing'
         clearing = frappe.get_doc(dict(doctype='Account', account_name=account_name, parent_account=parent,
