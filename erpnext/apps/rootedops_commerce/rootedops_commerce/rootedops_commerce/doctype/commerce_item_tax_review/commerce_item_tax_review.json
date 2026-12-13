@@ -1,0 +1,84 @@
+{
+  "doctype": "DocType",
+  "name": "Commerce Item Tax Review",
+  "module": "RootedOps Commerce",
+  "engine": "InnoDB",
+  "title_field": "item",
+  "field_order": [
+    "item",
+    "effective_from",
+    "category",
+    "commercial_class",
+    "gis_classification",
+    "reviewer",
+    "review_reference",
+    "prior_review"
+  ],
+  "fields": [
+    {
+      "fieldname": "item",
+      "label": "Item",
+      "fieldtype": "Link",
+      "read_only": 1,
+      "options": "Item"
+    },
+    {
+      "fieldname": "effective_from",
+      "label": "Effective From",
+      "fieldtype": "Date",
+      "read_only": 1
+    },
+    {
+      "fieldname": "category",
+      "label": "Reviewed Category",
+      "fieldtype": "Data",
+      "read_only": 1
+    },
+    {
+      "fieldname": "commercial_class",
+      "label": "Commercial Tax Class",
+      "fieldtype": "Data",
+      "read_only": 1
+    },
+    {
+      "fieldname": "gis_classification",
+      "label": "Colorado Classification",
+      "fieldtype": "Int",
+      "read_only": 1
+    },
+    {
+      "fieldname": "reviewer",
+      "label": "Reviewer",
+      "fieldtype": "Link",
+      "read_only": 1,
+      "options": "User"
+    },
+    {
+      "fieldname": "review_reference",
+      "label": "Review Reference",
+      "fieldtype": "Small Text",
+      "read_only": 1
+    },
+    {
+      "fieldname": "prior_review",
+      "label": "Prior Review",
+      "fieldtype": "Link",
+      "read_only": 1,
+      "options": "Commerce Item Tax Review"
+    }
+  ],
+  "permissions": [
+    {
+      "role": "Accounts Manager",
+      "read": 1
+    },
+    {
+      "role": "System Manager",
+      "read": 1
+    },
+    {
+      "role": "Sales Manager",
+      "read": 1
+    }
+  ]
+}

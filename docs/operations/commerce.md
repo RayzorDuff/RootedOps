@@ -602,7 +602,7 @@ their returned configuration. Confirm coverage across zone precedence and
 through checkout, including the shipping-zone catchall and Blocks pickup.
 
 ```sh
-docker compose -f docker/docker-compose.dank-wordpress.yml run --rm --no-deps -T dank-wordpress-cli eval-file /dev/stdin "$REVIEWED_WOO_HOST" < scripts/commerce_woo_tax_preflight.php
+docker compose --env-file "$PRIVATE_ROOTEDOPS_ENV" -p "$REVIEWED_WP_PROJECT" -f docker/docker-compose.dank-wordpress.yml run --rm --no-deps -T --volume "$PWD/scripts/commerce_woo_tax_preflight.php:/tmp/rootedops-woo-tax-preflight.php:ro" dank-wordpress-cli eval-file /tmp/rootedops-woo-tax-preflight.php "$REVIEWED_WOO_HOST"
 ```
 
 For the official Colorado GIS directly, set `co_ttr_resolver` to `true`
@@ -985,8 +985,8 @@ the second only after separate authorization for the target. The
 manifest path is inside the WordPress CLI container.
 
 ```sh
-docker compose -f docker/docker-compose.dank-wordpress.yml run --rm --no-deps -T dank-wordpress-cli eval-file /dev/stdin preview "$REVIEWED_WOO_HOST" "$PRIVATE_RATE_MANIFEST" < scripts/commerce_co_woo_rates.php
-docker compose -f docker/docker-compose.dank-wordpress.yml run --rm --no-deps -T dank-wordpress-cli eval-file /dev/stdin apply "$REVIEWED_WOO_HOST" "$PRIVATE_RATE_MANIFEST" < scripts/commerce_co_woo_rates.php
+docker compose --env-file "$PRIVATE_ROOTEDOPS_ENV" -p "$REVIEWED_WP_PROJECT" -f docker/docker-compose.dank-wordpress.yml run --rm --no-deps -T --volume "$PWD/scripts/commerce_co_woo_rates.php:/tmp/rootedops-co-woo-rates.php:ro" --volume "$PRIVATE_RATE_MANIFEST:/tmp/rootedops-co-rates.json:ro" dank-wordpress-cli eval-file /tmp/rootedops-co-woo-rates.php preview "$REVIEWED_WOO_HOST" /tmp/rootedops-co-rates.json
+docker compose --env-file "$PRIVATE_ROOTEDOPS_ENV" -p "$REVIEWED_WP_PROJECT" -f docker/docker-compose.dank-wordpress.yml run --rm --no-deps -T --volume "$PWD/scripts/commerce_co_woo_rates.php:/tmp/rootedops-co-woo-rates.php:ro" --volume "$PRIVATE_RATE_MANIFEST:/tmp/rootedops-co-rates.json:ro" dank-wordpress-cli eval-file /tmp/rootedops-co-woo-rates.php apply "$REVIEWED_WOO_HOST" /tmp/rootedops-co-rates.json
 ```
 
 Install the returned Woo row ID crosswalk in the reviewed private policy.
@@ -1028,3 +1028,90 @@ site scope identical. ERP rechecks the original signed proof, date,
 classification and accounting before accepting a retained policy. Retire
 a historical entry only after confirming its paid receipts and retries
 are reconciled.
+
+### ERP Item tax reviews and catalog policy compilation
+
+The Inventory & Commerce Mapping workspace links to the authoritative ERP
+Item. In that Item's **Commerce** menu, open **Tax Classification**.
+Accounts Managers and System Managers can record reviewed culinary food,
+ordinary merchandise, cultivation supplies, or labeled supplements. The
+ERP session records the reviewer. A prior effective date cannot be edited
+or reused. Preserve older review records and the signed policy that refers
+to them. The old ERP site-map lookup remains available for previously
+issued policies. A classification candidate in the mapping form or export
+requires an explicit ERP review before it participates in a compiled policy.
+
+Install the ERP app image from the coordinated RootedOps revision, run
+the normal ERP application migration, and apply MushroomProcess migration
+080 after migration 079. Reprovision and verify the restricted catalog
+roles from the matching MushroomProcess revision. Import the canonical
+Appsmith export for that revision. Reviewers need Item read access and an
+ERP accounting review role. Keep the automation principal on read access
+to ERP Item and Commerce Channel Mapping; it needs no authority to approve
+reviews. Geographic Eligibility on the same ERP Item has its own dated
+reviews and applies independently of tax. Keep geographic checkout and
+dispatch enforcement inactive until both channel integration points and
+policy coverage have been tested.
+
+Use a mode-0600 connection JSON containing `mp_dsn`, `site_key`,
+`erp_origin`, `erp_authorization`, `woo_origin`, and `woo_authorization`.
+Use the restricted catalog worker DSN and credentials scoped to the
+target. The storefront hostname and commerce ledger site key are separate.
+The historical pilot config and running stock service configuration are
+independent of the future restricted tax and order-worker service files.
+No publication or activation commands follow from finding those paths.
+
+```sh
+umask 077
+python3 scripts/commerce_catalog_tax.py snapshot "$PRIVATE_CONNECTION" "$NEW_SNAPSHOT"
+python3 scripts/commerce_catalog_tax.py preview "$NEW_SNAPSHOT" "$BUSINESS_POLICY_CONFIG" "$NEW_PREVIEW" --candidates "$REVIEWED_CANDIDATES"
+```
+
+An optional `--woo-export` on snapshot helps expose published products
+without a verified mapping. The review payload requires exact matching
+ERP channel mapping, MushroomProcess mapping and Woo product/variation
+identity. A SKU by itself is insufficient. Add reviewed draft mapping IDs
+with `--include-draft` only after completing identity review. Blocked
+active mappings prevent grading the candidate ready. The preview rebuilds
+only Item classification and catalog mapping portions. Collection, nexus,
+freight, fee and liability policy remain separately reviewed.
+
+The approved Woo update touches only `tax_status=taxable` and the empty
+native `tax_class`. Culinary food still participates in local tax
+calculation. Run the command only after separately approving the target
+and the exact preview digest. Collect a fresh snapshot after applying.
+
+```sh
+python3 scripts/commerce_catalog_tax.py apply-woo "$PRIVATE_CONNECTION" "$APPROVED_PREVIEW" --approve "$PREVIEW_SHA256" --woo-origin "$REVIEWED_WOO_ORIGIN"
+python3 scripts/commerce_catalog_tax.py record-readbacks "$PRIVATE_CONNECTION" "$READBACK_PREVIEW" "$ACTIVE_POLICY_DIGESTS"
+```
+
+Record observed installed digests for checkout, Woo, admission worker and ERP
+in the protected `ACTIVE_POLICY_DIGESTS` file. Empty or mismatched inputs
+leave policy readiness pending. Stage the compiled policy with the existing
+policy and history procedures. Keep payment and admission fenced until
+all four surfaces have been checked and smoke-tested. Put the approved
+active digest in the MushroomProcess catalog channel config only after
+the coordinated rollout is authorized. Status readback never changes stock
+or activates a mapping. Keep historic reviews, policy versions and the
+private deployment receipt in backups. Recovery runs with the tax and
+admission authorization markers absent until readback passes again.
+
+#### WordPress runtime preflight
+
+Use the actual Compose project name and public hostname. Mount the reviewed
+PHP file explicitly, with no credentials in the mount. Use the explicit
+protected dotenv path and pass the read-only file through WP-CLI.
+
+```sh
+docker compose --env-file "$PRIVATE_ROOTEDOPS_ENV" -p "$REVIEWED_WP_PROJECT" -f docker/docker-compose.dank-wordpress.yml run --rm --no-deps -T --volume "$PWD/scripts/commerce_woo_tax_preflight.php:/tmp/rootedops-woo-tax-preflight.php:ro" dank-wordpress-cli eval-file /tmp/rootedops-woo-tax-preflight.php "$REVIEWED_WOO_HOST"
+bash scripts/dank-wordpress-mu-preflight.sh --check "$REVIEWED_WP_CONTAINER"
+```
+
+The MU check validates that the live service mounts each reviewed source
+read-only, that UID 33 can read a nonempty plugin, and that the content
+matches the checkout. A runtime preservation override from an earlier
+deployment must be reconciled against this revision's mounts before
+recreation. Keep the plugin disabled until the native checkout test and
+installed runtime readback pass. A separate approved rollout is required
+to recreate the WordPress service.

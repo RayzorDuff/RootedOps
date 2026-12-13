@@ -83,14 +83,15 @@ services:
         - CMD-SHELL
         - >-
           su -s /bin/sh www-data -c
-          'test -f /var/www/html/wp-content/mu-plugins/rootedops-customer-webhook.php &&
+          'test -s /var/www/html/wp-content/mu-plugins/rootedops-customer-webhook.php &&
           test -r /var/www/html/wp-content/mu-plugins/rootedops-customer-webhook.php &&
-          test -f /var/www/html/wp-content/mu-plugins/rootedops-fulfillment.php &&
+          test -s /var/www/html/wp-content/mu-plugins/rootedops-fulfillment.php &&
           test -r /var/www/html/wp-content/mu-plugins/rootedops-fulfillment.php &&
-          test -f /var/www/html/wp-content/mu-plugins/rootedops-ecwid-history.php &&
+          test -s /var/www/html/wp-content/mu-plugins/rootedops-ecwid-history.php &&
           test -r /var/www/html/wp-content/mu-plugins/rootedops-ecwid-history.php &&
-          test -f /var/www/html/wp-content/mu-plugins/rootedops-shipping-default.php &&
+          test -s /var/www/html/wp-content/mu-plugins/rootedops-shipping-default.php &&
           test -r /var/www/html/wp-content/mu-plugins/rootedops-shipping-default.php &&
+          test -s /var/www/html/wp-content/mu-plugins/rootedops-jurisdiction.php &&
           test -r /var/www/html/wp-content/mu-plugins/rootedops-jurisdiction.php'
       interval: 30s
       timeout: 5s

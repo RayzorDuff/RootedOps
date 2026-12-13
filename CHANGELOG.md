@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Record immutable ERP Item tax and geographic eligibility reviews and compile approved tax classifications for reviewed Woo catalog mappings.
+
 - Calculate native WooCommerce Colorado merchandise tax from current official GIS evidence and reviewed jurisdiction and liability mappings.
 
 - Add an opt-in official Colorado GIS adapter and a private classification probe for reviewed checkout jurisdiction profiles.

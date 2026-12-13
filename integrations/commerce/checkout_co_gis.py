@@ -18,22 +18,28 @@ def scope(policy, destination, method):
     return address, reference, pickup
 
 
+def item_determinations(policy, address, reference, day, item_codes, provider, *, geography_required=False):
+    """Resolve ERP Items and geography independently of a checkout or native channel IDs."""
+    ids = {classification(policy, item) for item in item_codes} or ({'1'} if geography_required else set())
+    if ids and provider is None:
+        raise ValueError('Colorado GIS calculator unavailable')
+    determinations = {}
+    for code in sorted(ids):
+        result = provider(address, day, int(code))
+        if (result['matched_address_ref'], result['effective_date']) != (reference, day):
+            raise ValueError('Colorado GIS returned an unrelated determination')
+        determinations[code] = dict(
+            classification_id=result['classification_id'], location_code=result['location_code'],
+            record_id=result['record_id'], total_rate=format(result['total_rate'].normalize(), 'f'),
+            taxes=[dict(row, rate=format(row['rate'].normalize(), 'f')) for row in result['taxes']])
+    return dict(version=1, provider=PROVIDER, dataset=DATASET, address_ref=reference,
+                day=day, determinations=determinations)
+
+
 def determine(policy, address, reference, day, method, item_codes, paid_freight, provider):
     try:
-        ids = {classification(policy, item) for item in item_codes} or ({'1'} if paid_freight else set())
-        if ids and provider is None:
-            raise ValueError('Colorado GIS calculator unavailable')
-        determinations = {}
-        for code in sorted(ids):
-            result = provider(address, day, int(code))
-            if (result['matched_address_ref'], result['effective_date']) != (reference, day):
-                raise ValueError('Colorado GIS returned an unrelated determination')
-            determinations[code] = dict(
-                classification_id=result['classification_id'], location_code=result['location_code'],
-                record_id=result['record_id'], total_rate=format(result['total_rate'].normalize(), 'f'),
-                taxes=[dict(row, rate=format(row['rate'].normalize(), 'f')) for row in result['taxes']])
-        evidence = dict(version=1, provider=PROVIDER, dataset=DATASET, address_ref=reference,
-                        day=day, determinations=determinations)
+        evidence = item_determinations(policy, address, reference, day, item_codes, provider,
+                                       geography_required=paid_freight)
         return evidence, effective_rule(policy, evidence, reference, day, method, item_codes, paid_freight)
     except (ArithmeticError, KeyError, TypeError, ValueError) as error:
         raise OrderReview('colorado_gis_review') from error
