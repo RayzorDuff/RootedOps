@@ -55,8 +55,14 @@ def tax_basis(quote):
 
 
 def allocations(row):
-    return sorted((str(part['id']), format(Decimal(str(part['total'])).normalize(), 'f'))
-                  for part in row['taxes'])
+    result = []
+    for part in row['taxes']:
+        amount = Decimal(str(part['total']))
+        if (not amount.is_finite() or not 0 <= amount <= 10_000_000
+                or amount != amount.quantize(Decimal('0.00000001'))):
+            raise ValueError('Bounded positive or zero Woo tax allocation required')
+        result.append((str(part['id']), format(amount.normalize(), 'f')))
+    return sorted(result)
 
 
 def snapshot(order):
@@ -99,7 +105,7 @@ def optional_resolution(order, policy, resolver):
     try:
         result = attest(order['shipping'], order['date_created_gmt'][:10], policy, resolver,
                         os.environ.get('COMMERCE_JURISDICTION_EVIDENCE_KEY'))
-    except (OSError, ArithmeticError, KeyError, TypeError, ValueError) as error:
+    except (OSError, ArithmeticError, AttributeError, KeyError, TypeError, ValueError) as error:
         raise OrderReview('destination_jurisdiction_review') from error
     return encode(result).decode()
 

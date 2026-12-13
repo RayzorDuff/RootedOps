@@ -208,11 +208,41 @@ class Inbox:
         fields = ('order_id', 'latest_receipt', 'pending', 'leased', 'review', 'done')
         return [dict(zip(fields, row)) for row in rows]
 
-    def routine_order_ids(self, site, cutoff):
+    def routine_order_ids(self, site, cutoff, *, due_only=False):
         with self.connect() as db:
-            rows = db.execute("""SELECT DISTINCT external_order_id FROM commerce_inbox
-                WHERE provider='woocommerce' AND site_key=%s AND received_at >= %s::timestamptz
-                ORDER BY external_order_id""", (site, cutoff)).fetchall()
+            if due_only:
+                rows = db.execute("""WITH scoped AS (
+                    SELECT i.external_order_id,i.received_at,i.event_id,i.revision,i.payload,d.state,
+                        d.next_attempt_at,d.lease_until,d.last_error,d.financial_completed_at,
+                        d.financial_next_attempt_at,d.financial_lease_until
+                    FROM commerce_inbox i JOIN commerce_delivery d USING(provider,site_key,event_id)
+                    WHERE i.provider='woocommerce' AND i.site_key=%s AND i.received_at >= %s::timestamptz
+                ), first_delivery AS (
+                    SELECT DISTINCT ON (external_order_id) * FROM scoped
+                    WHERE state IN ('pending','leased')
+                    ORDER BY external_order_id,received_at,event_id
+                ), latest AS (
+                    SELECT DISTINCT ON (external_order_id) * FROM scoped
+                    ORDER BY external_order_id,revision DESC,received_at DESC,event_id DESC
+                ), due AS (
+                    SELECT external_order_id,received_at FROM first_delivery
+                    WHERE (state='pending' AND next_attempt_at<=now()) OR (state='leased' AND lease_until<now())
+                    UNION ALL
+                    SELECT external_order_id,received_at FROM latest
+                    WHERE state='done' AND financial_completed_at IS NULL
+                      AND payload ? 'channel_tax_evidence'
+                      AND payload->>'status' IN ('processing','completed')
+                      AND payload->>'payment_processor' IN ('clover','no_payment_required')
+                      AND payload->'refunds'='[]'::jsonb
+                      AND (last_error IS NULL OR last_error='routine_financial_retry')
+                      AND (financial_next_attempt_at IS NULL OR financial_next_attempt_at<=now())
+                      AND (financial_lease_until IS NULL OR financial_lease_until<now())
+                ) SELECT external_order_id FROM due GROUP BY external_order_id
+                  ORDER BY min(received_at),external_order_id LIMIT 32""", (site, cutoff)).fetchall()
+            else:
+                rows = db.execute("""SELECT DISTINCT external_order_id FROM commerce_inbox
+                    WHERE provider='woocommerce' AND site_key=%s AND received_at >= %s::timestamptz
+                    ORDER BY external_order_id""", (site, cutoff)).fetchall()
         return [row[0] for row in rows]
 
     def claim_routine_finance(self, key, event_id):
@@ -223,7 +253,8 @@ class Inbox:
             db.execute("""UPDATE commerce_delivery SET last_error='routine_financial_retry_exhausted',
                             financial_lease_token=NULL, financial_lease_until=NULL
                           WHERE (provider,site_key,event_id)=(%s,%s,%s)
-                            AND financial_attempts >= %s AND financial_lease_until < now()""",
+                            AND financial_attempts >= %s AND financial_lease_until < now()
+                            AND financial_completed_at IS NULL""",
                        (*key[:2], event_id, FINANCIAL_MAX_ATTEMPTS))
             row = db.execute("""UPDATE commerce_delivery d
                 SET financial_attempts=d.financial_attempts+1, financial_lease_token=%s,
@@ -231,7 +262,7 @@ class Inbox:
                 FROM commerce_inbox i
                 WHERE (d.provider,d.site_key,d.event_id)=(i.provider,i.site_key,i.event_id)
                   AND (i.provider,i.site_key,i.external_order_id,i.event_id)=(%s,%s,%s,%s)
-                  AND d.state='done' AND d.financial_attempts < %s
+                  AND d.state='done' AND d.financial_attempts < %s AND d.financial_completed_at IS NULL
                   AND (d.last_error IS NULL OR d.last_error='routine_financial_retry')
                   AND (d.financial_next_attempt_at IS NULL OR d.financial_next_attempt_at<=now())
                   AND (d.financial_lease_until IS NULL OR d.financial_lease_until<now())
@@ -256,11 +287,22 @@ class Inbox:
             code = 'routine_financial_review'
         with self.connect() as db:
             db.execute("""UPDATE commerce_delivery SET last_error=%s, financial_lease_token=NULL,
-                        financial_lease_until=NULL, financial_next_attempt_at=now()+(%s * interval '1 second')
+                        financial_lease_until=NULL, financial_next_attempt_at=now()+(%s * interval '1 second'),
+                        financial_completed_at=CASE WHEN %s THEN now() END
                         WHERE (provider,site_key,event_id)=(%s,%s,%s)
                           AND financial_lease_token=%s AND financial_lease_until>=now()""",
-                       (code, delay, *key[:2], event_id, token))
+                       (code, delay, code is None, *key[:2], event_id, token))
         return code
+
+    def note_confirmed_ledger(self, key, event_id):
+        """Record a successful prior reconciliation recovered from the MP ledger."""
+        with self.connect() as db:
+            db.execute("""UPDATE commerce_delivery SET financial_completed_at=now(),last_error=NULL,
+                          financial_next_attempt_at=NULL,financial_lease_token=NULL,financial_lease_until=NULL
+                WHERE (provider,site_key,event_id)=(%s,%s,%s) AND state='done'
+                  AND financial_completed_at IS NULL
+                  AND (financial_lease_until IS NULL OR financial_lease_until<now())""",
+                       (*key[:2], event_id))
 
     def requeue_routine_finance(self, key, event_id):
         """Reset a final retry state for the latest fully delivered snapshot."""
@@ -272,6 +314,7 @@ class Inbox:
                 WHERE (d.provider,d.site_key,d.event_id)=(i.provider,i.site_key,i.event_id)
                   AND (i.provider,i.site_key,i.external_order_id,i.event_id)=(%s,%s,%s,%s)
                   AND d.state='done' AND d.last_error IN (%s,%s) AND d.financial_lease_token IS NULL
+                  AND d.financial_completed_at IS NULL
                   AND i.payload ? 'channel_tax_evidence'
                   AND NOT EXISTS (
                       SELECT 1 FROM commerce_inbox n
@@ -318,11 +361,11 @@ def reconcile_order(inbox, mp_target, erp_target, key):
     return {'reconciled':True,'accounting_posted':False,'physical_fulfillment':False}
 
 
-def deliver_one(inbox, mp_target, erp_target, *, max_attempts=5, retry_seconds=30,
+def deliver_one(inbox, mp_target, erp_target, *, max_attempts=5, retry_seconds=30, lease_seconds=60,
                 tax_policies=None, pilot_configs=None, site=None, order_id=None, event_id=None):
     if event_id and (not site or not order_id):
         raise ValueError('Exact recovery requires site and order identity')
-    recovery = {'event_id': event_id, 'lease_seconds': 240} if event_id else {}
+    recovery = {'event_id': event_id, 'lease_seconds': 240} if event_id else {'lease_seconds': lease_seconds}
     claim = inbox.claim(site=site, order_id=order_id, **recovery) if order_id else (
         inbox.claim(site=site) if site else inbox.claim())
     if not claim:

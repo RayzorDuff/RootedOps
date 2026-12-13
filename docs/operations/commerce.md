@@ -642,7 +642,7 @@ read time limits and omit headers and request bodies from logs.
 
 The WordPress `rootedops_checkout_tax_configuration` filter returns the
 private HTTPS verify URL, bearer token, approved `gateways`, `site_key`,
-and expected `policy_sha256`. Match the digest reported by authenticated
+`merchant_id` and expected `policy_sha256`. Match the digest reported by authenticated
 `GET /health`. The health response covers process/policy freshness and
 mapped-product count. It does not make a speculative external provider call.
 Check a synthetic exact-address lookup separately. Only after acceptance
@@ -666,6 +666,12 @@ test "$(systemctl show -p ActiveState --value rootedops-order-admission.service)
 sudo systemctl stop rootedops-checkout-tax.service
 sudo rm -f /run/rootedops/commerce-checkout-tax-authorized
 ```
+
+The pre-payment cohort schedules up to 32 due orders by oldest receipt
+and stops taking new work after the first minute of a cycle. Durable
+successful finance receipts leave the ready set. Apply the additive
+inbox SQL before replacing the worker. In addition to the original
+retry fields, check the `financial_completed_at` column.
 
 Keep the new gate active if the store must refuse checkout while the
 verifier is down. Reuse the previous approved checkout only after deciding

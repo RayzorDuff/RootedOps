@@ -230,6 +230,7 @@ def _woo_evidence(order, event, policy, *, issuing):
         coupons = order['coupon_lines']
         if ((cents(order['discount_total']) and not coupons)
                 or any(row['code'] not in policy['approved_coupons'] for row in coupons)
+                or scoped and len({row['code'] for row in coupons}) != len(coupons)
                 or scoped and any(policy.get('coupon_funding', {}).get(row['code']) != 'seller'
                                   for row in coupons)
                 or sum(cents(row['discount']) for row in coupons) != cents(order['discount_total'])

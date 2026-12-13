@@ -150,6 +150,26 @@ class NativeInboxTests(unittest.TestCase):
                          'routine_financial_retry_exhausted')
         self.assertIsNone(restarted.claim_routine_finance(key, first))
 
+    def test_checkout_cohort_only_selects_actionable_work(self):
+        paid = self.receive()['event_id']
+        waiting = self.receive(id=11)['event_id']
+        self.receive(id=12)
+        cutoff = '2026-01-01T00:00:00Z'
+        key = ('woocommerce', 'synthetic', '10')
+        with self.connect() as db:
+            db.execute("UPDATE commerce_delivery SET state='done' WHERE event_id=%s", (paid,))
+            db.execute("""UPDATE commerce_inbox
+                              SET payload=payload||'{"channel_tax_evidence":{}}'::jsonb
+                            WHERE event_id=%s""", (paid,))
+            db.execute("UPDATE commerce_delivery SET next_attempt_at=now()+interval '1 hour' WHERE event_id=%s",
+                       (waiting,))
+        self.assertEqual(self.inbox.routine_order_ids('synthetic', cutoff, due_only=True), ['10', '12'])
+        claim = self.inbox.claim_routine_finance(key, paid)
+        self.assertIsNotNone(claim)
+        self.inbox.note_routine_financial_result(key, paid, claim)
+        self.assertEqual(self.inbox.routine_order_ids('synthetic', cutoff, due_only=True), ['12'])
+        self.assertIsNone(self.inbox.claim_routine_finance(key, paid))
+
     def test_explicit_financial_reference_refresh_does_not_replay_order(self):
         from types import SimpleNamespace
         self.receive();key=('woocommerce','synthetic','10')

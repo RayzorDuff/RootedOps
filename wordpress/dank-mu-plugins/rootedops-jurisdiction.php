@@ -186,6 +186,7 @@ function rootedops_verify_before_payment($order, ?string $pay_method = null): vo
     $proof = $envelope['proof'];
     if ($proof['order_id'] !== $order->get_id() || $proof['nonce'] !== $nonce
         || $proof['policy_sha256'] !== $config['policy_sha256'] || $proof['site_key'] !== $config['site_key']
+        || empty($config['merchant_id']) || $proof['merchant_id'] !== $config['merchant_id']
         || $proof['version'] !== 1 || !is_int($proof['expires_at']) || time() >= $proof['expires_at']
         || !preg_match('/^[a-f0-9]{64}$/D', $envelope['signature'])) {
         throw new RuntimeException('Checkout tax verification unavailable');

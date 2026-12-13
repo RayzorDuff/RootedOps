@@ -12,8 +12,8 @@ foreach (get_plugins() as $file => $meta) {
     }
 }
 $zones = [];
-foreach (array_merge([['id' => 0]], array_values(WC_Shipping_Zones::get_zones())) as $row) {
-    $zone = new WC_Shipping_Zone((int) $row['id']);
+foreach (array_merge([0], array_keys(WC_Shipping_Zones::get_zones())) as $id) {
+    $zone = new WC_Shipping_Zone((int) $id);
     $locations = [];
     foreach ($zone->get_zone_locations() as $location) {
         // Preserve public region coverage but do not disclose restricted postal ranges.

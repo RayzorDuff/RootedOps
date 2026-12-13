@@ -5,6 +5,7 @@ import json
 import os
 import re
 from pathlib import Path
+from time import monotonic
 from wsgiref.simple_server import make_server
 
 from catalog_mapping import SUPPORTED_CATALOG_MODES, load_reviewed_cohort, merge_order_admission_config, validate_legacy_24_rollback
@@ -308,7 +309,11 @@ def routine_cycle(inbox, mp, config):
             raise ValueError('Clover merchant differs from routine financial policy')
         secret = os.environ['COMMERCE_CAPTURE_EVIDENCE_KEY']
     outcomes = []
-    for order_id in inbox.routine_order_ids(SITE, cutoff.isoformat() + '+00:00'):
+    proof_required = tax.get('prepayment_required') is True
+    deadline = monotonic() + 60
+    for order_id in inbox.routine_order_ids(SITE, cutoff.isoformat() + '+00:00', due_only=proof_required):
+        if proof_required and monotonic() >= deadline:
+            break
         key = ('woocommerce', SITE, order_id)
         raw, _ = inbox.latest_order_source(key)
         if not admit_order(raw, order_id, cutoff):
@@ -320,10 +325,11 @@ def routine_cycle(inbox, mp, config):
         config_for_order = pilot_config(config, mp=mp, order_id=order_id)
         config_for_order['channel_tax_policy'] = tax
         worked = deliver_one(inbox, mp, erp, site=SITE, order_id=order_id,
+                             lease_seconds=240 if proof_required else 60,
                              pilot_configs={SITE: config_for_order})
         outcome = dict(order_id=order_id, worked=worked)
         outcomes.append(outcome)
-        if ledger.get('reservation_confirmed'):
+        if ledger.get('reservation_confirmed') and not proof_required:
             continue
         try:
             event, _ = inbox.completed_woo_payment_source(key)
@@ -333,6 +339,10 @@ def routine_cycle(inbox, mp, config):
                 or event['status'] not in ('processing', 'completed')
                 or 'channel_tax_evidence' not in event
                 or gift_only and event['payment_processor'] != 'no_payment_required'):
+            continue
+        if ledger.get('reservation_confirmed') and ledger.get('sales_invoice'):
+            if ledger.get('revision') == event['revision']:
+                inbox.note_confirmed_ledger(key, event['event_id'])
             continue
         claim = inbox.claim_routine_finance(key, event['event_id'])
         if claim is None:

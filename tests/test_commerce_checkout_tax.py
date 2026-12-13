@@ -1,20 +1,18 @@
 import copy
-from datetime import datetime, timezone
 from io import BytesIO
 import json
 import os
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'integrations/commerce'))
 sys.path.insert(0, str(ROOT / 'erpnext/apps/rootedops_commerce'))
 
-from channel_tax import woo_evidence
 from checkout_tax import KEY_ENV, META, application, digest, issue, timestamp
-from destination_jurisdiction import METADATA_KEY, address_identity, attest
+from destination_jurisdiction import METADATA_KEY, address_identity, attest, broker_lookup
 from draft_mapping import compile_draft
 from orders import OrderReview, normalize_order, woo_source
 from rootedops_commerce.tax_contract import validate_channel_evidence
@@ -151,6 +149,29 @@ class CheckoutTaxTests(unittest.TestCase):
         with self.assertRaisesRegex(OrderReview, 'promotion_policy_review'):
             self.issue()
 
+    def test_fully_discounted_shipping_still_checks_independent_fee_and_freight(self):
+        self.zero_tax()
+        self.order.update(total='0.00', shipping_total='0.00', discount_total='10.00')
+        self.order['coupon_lines'][0]['discount'] = '10.00'
+        self.order['line_items'][0]['total'] = '0.00'
+        self.order['shipping_lines'][0]['total'] = '0.00'
+        self.policy['destinations'] = {}
+        self.policy['zero_consideration'] = {'CO': {
+            **self.rule, 'rates': {}, 'classes': {}, 'review_reference': 'synthetic-full-zero-scope',
+        }}
+        quote, taxes = self.stage(self.paid())
+        self.assertEqual(quote['collection_status'], 'not_applicable')
+        self.assertEqual(taxes, [])
+        fee = self.policy['zero_consideration']['CO']['retail_delivery_fee']
+        fee['disposition'] = 'due'
+        with self.assertRaisesRegex(OrderReview, 'tax_delivery_fee_review'):
+            self.issue()
+        fee['disposition'] = 'not_due'
+        self.order.update(total='8.55', shipping_total='8.55')
+        self.order['shipping_lines'][0]['total'] = '8.55'
+        with self.assertRaisesRegex(OrderReview, 'destination_jurisdiction_review'):
+            self.issue()
+
     def test_optional_freight_requires_complete_explicit_profile_coverage(self):
         self.zero_tax()
         self.order.update(total='8.55', shipping_total='8.55', discount_total='29.85')
@@ -202,3 +223,25 @@ class CheckoutTaxTests(unittest.TestCase):
         self.assertEqual(body['error'], 'destination_jurisdiction_review')
         self.assertNotIn('proof', body)
         self.assertNotIn(self.order['shipping']['address_1'], json.dumps(body))
+
+    def test_authenticated_broker_uses_complete_address_and_effective_day(self):
+        profile = 'state:synthetic-state'
+        self.policy.update(destinations={}, address_resolution=dict(
+            enabled=True, provider='synthetic-broker', datasets=['v1'],
+            profiles={profile: dict(self.rule, country='US', state='CO')}))
+        broker = MagicMock()
+        response = broker.open.return_value.__enter__.return_value
+        lookup = broker_lookup('https://broker.invalid/lookup', 'b' * 45, opener=broker)
+        address, reference = address_identity(self.order['shipping'])
+        result = dict(effective_date=DAY, match='exact', matched_address_ref=reference, provider='synthetic-broker',
+                      dataset='v1', record_id='synthetic-result',
+                      jurisdictions=[dict(level='state', id='synthetic-state')])
+        response.read.return_value = json.dumps(result).encode()
+        envelope = issue(json.dumps(self.order).encode(), self.config, SECRET, NOW, resolver=lookup)
+        call = broker.open.call_args
+        self.assertEqual(call.kwargs, {'timeout': 2})
+        self.assertEqual(json.loads(call.args[0].data), dict(address=address, effective_date=DAY))
+        self.assertEqual(json.loads(envelope['jurisdiction'])['packet']['profile'], profile)
+        response.read.return_value = json.dumps(dict(result, effective_date='2026-12-12')).encode()
+        with self.assertRaisesRegex(OrderReview, 'destination_jurisdiction_review'):
+            issue(json.dumps(self.order).encode(), self.config, SECRET, NOW, resolver=lookup)

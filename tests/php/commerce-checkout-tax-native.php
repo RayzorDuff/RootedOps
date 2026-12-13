@@ -8,7 +8,8 @@ define('ROOTEDOPS_CHECKOUT_TAX_REQUIRED', true);
 add_filter('rootedops_checkout_tax_configuration', static function () {
     return [
         'url' => 'https://tax-fixture.invalid/verify', 'token' => str_repeat('t', 45),
-        'site_key' => 'synthetic.invalid', 'policy_sha256' => str_repeat('a', 64), 'gateways' => ['fixture_gateway'],
+        'site_key' => 'synthetic.invalid', 'merchant_id' => 'synthetic-seller',
+        'policy_sha256' => str_repeat('a', 64), 'gateways' => ['fixture_gateway'],
     ];
 });
 update_option('woocommerce_calc_taxes', 'yes');
@@ -62,7 +63,8 @@ add_filter('pre_http_request', static function ($empty, $request, $url) use (&$s
         return new WP_Error('fixture_unavailable', 'Synthetic verifier outage');
     }
     return ['response' => ['code' => 200], 'body' => wp_json_encode([
-        'proof' => ['version' => 1, 'site_key' => 'synthetic.invalid', 'order_id' => $body['id'],
+        'proof' => ['version' => 1, 'site_key' => 'synthetic.invalid', 'merchant_id' => 'synthetic-seller',
+                    'order_id' => $body['id'],
                     'nonce' => $body['checkout_nonce'], 'policy_sha256' => str_repeat('a', 64),
                     'expires_at' => time() + 30],
         'signature' => str_repeat('f', 64),
@@ -85,4 +87,13 @@ do_action('woocommerce_checkout_order_processed', $order->get_id(), [], $order);
 if ($seen !== 2 || !wc_get_order($order->get_id())->get_meta('rootedops_checkout_tax_v1')) {
     WP_CLI::error('Verified classic order proof was not saved');
 }
-WP_CLI::success('Native tax calculation, classic outage and checkout evidence persistence verified');
+$unavailable = true;
+try {
+    do_action('woocommerce_store_api_checkout_order_processed', $order);
+    WP_CLI::error('Verifier outage did not abort the Store API checkout hook');
+} catch (\Automattic\WooCommerce\StoreApi\Exceptions\RouteException $error) {
+    if ($error->getErrorCode() !== 'rootedops_checkout_tax_unavailable' || $error->getCode() !== 503) {
+        throw $error;
+    }
+}
+WP_CLI::success('Native tax calculation, classic and Store API outage and checkout evidence persistence verified');
