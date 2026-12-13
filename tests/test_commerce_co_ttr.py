@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'integrations/commerce'))
 
 from checkout_tax import configured_resolver
-from co_ttr import (ColoradoGIS, DATASET, ENDPOINT, PRODUCT_LABELS, PROVIDER, TOKEN_ENV,
+from co_ttr import (ClassificationUnavailable, ColoradoGIS, DATASET, ENDPOINT, PRODUCT_LABELS, PROVIDER, TOKEN_ENV,
                     read_private_token)
 from destination_jurisdiction import address_identity, attest, jurisdiction_key
 
@@ -29,9 +29,9 @@ def sample(product=166):
                 jurisdictionCode='00-0000', productService=PRODUCT_LABELS[product],
                 totalSalesTax=0.041,
                 salesTax=[
-                    dict(jurisdiction='Colorado', type='state', answer='exempt', value=0.029),
-                    dict(jurisdiction='Example City', type='city', answer='taxable', value=0.04),
-                    dict(jurisdiction='Example District', type='district', answer='taxable', value=0.001),
+                    dict(jurisdiction='Colorado', type='state', answer='exempt', value=0.029, taxType='Sales'),
+                    dict(jurisdiction='Example City', type='city', answer='taxable', value=0.04, taxType='Sales'),
+                    dict(jurisdiction='Example District', type='district', answer='taxable', value=0.001, taxType='Sales'),
                 ])
 
 
@@ -57,6 +57,41 @@ class ColoradoGISTest(unittest.TestCase):
         self.assertEqual(result['taxes'][0]['rate'], Decimal('0.029'))
         self.assertEqual(result['taxes'][0]['answer'], 'exempt')
         self.assertEqual(result['matched_address_ref'], address_identity(ADDRESS)[1])
+
+    def test_observed_us_suffix_and_grocery_tax_type(self):
+        address = dict(country='US', state='CO', city='Greeley', postcode='80631',
+                       address_1='1200 11th Ave')
+        payload = dict(address='1200 11th Ave, Greeley, CO 80631, USA',
+                       jurisdictionCode='03-0057', productService=PRODUCT_LABELS[623],
+                       totalSalesTax=0.0346, salesTax=[
+                           dict(jurisdiction='Colorado', type='state', answer='exempt',
+                                value=0.029, taxType='Sales'),
+                           dict(jurisdiction='Weld', type='county', answer='taxable',
+                                value=0, taxType='Sales'),
+                           dict(jurisdiction='Greeley', type='city', answer='taxable',
+                                value=0.0346, taxType='Grocery'),
+                       ])
+        self.respond(payload)
+        result = self.client.determine(address, DAY, 623)
+        self.assertEqual(result['total_rate'], Decimal('0.0346'))
+        self.assertEqual(result['taxes'][2]['tax_type'], 'Grocery')
+        self.assertEqual(result['taxes'][0]['answer'], 'exempt')
+        for wrong in ('1201 11th Ave, Greeley, CO 80631, USA',
+                      '1200 11th Ave, Greeley, CO 80632, USA',
+                      '1200 11th Ave, Greeley, CO 80631, Canada'):
+            self.respond(dict(payload, address=wrong))
+            with self.assertRaises(ValueError):
+                self.client.determine(address, DAY, 623)
+
+    def test_geographic_fallback_never_becomes_freight_taxability(self):
+        payload = sample()
+        del payload['productService']
+        for row in payload['salesTax']:
+            row['answer'] = ''
+        payload['totalSalesTax'] = 0.07
+        self.respond(payload)
+        with self.assertRaises(ClassificationUnavailable):
+            self.client.determine(ADDRESS, DAY, 166)
 
     def test_classification_one_resolves_and_signs_existing_profile(self):
         self.respond(sample(product=1))
