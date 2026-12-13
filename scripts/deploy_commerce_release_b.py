@@ -175,8 +175,105 @@ def migrate_legacy_config(source: Path, destination: Path, *, preserve_enabled: 
     )
 
 
+def check_venv_psycopg(venv_dir: Path) -> dict:
+    """Verify that the target virtual environment exists and can import psycopg."""
+    python_bin = venv_dir / 'bin' / 'python'
+    if not python_bin.is_file():
+        return dict(ok=False, detail='missing_venv_python', version=None)
+    res = subprocess.run(
+        [str(python_bin), '-c', 'import psycopg; print(psycopg.__version__)'],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+    )
+    if res.returncode != 0:
+        return dict(ok=False, detail='missing_psycopg', version=None)
+    return dict(ok=True, detail='ok', version=res.stdout.strip())
+
+
+def _safe_stat_file(path: Path):
+    try:
+        st = path.stat()
+        return stat.S_ISREG(st.st_mode), (stat.S_IMODE(st.st_mode) & 0o077) == 0
+    except OSError:
+        return False, False
+
+
+def _safe_is_dir(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
+def detect_standalone_operator(systemd_dir: Path, etc_dir: Path,
+                               standalone_root: Path = Path('/opt/rootedops-order-operator')) -> dict:
+    """Detect an existing standalone Release A operator installation without reading secrets."""
+    dropin_dir = systemd_dir / 'rootedops-order-operator.service.d'
+    try:
+        dropins = sorted(p.name for p in dropin_dir.glob('*.conf')) if dropin_dir.is_dir() else []
+    except OSError:
+        dropins = []
+    op_cfg = etc_dir / 'commerce-order-operator.json'
+    op_env = etc_dir / 'commerce-order-operator.env'
+    cfg_present, cfg_private = _safe_stat_file(op_cfg)
+    env_present, env_private = _safe_stat_file(op_env)
+    venv_exists, _ = _safe_stat_file(standalone_root / '.venv' / 'bin' / 'python')
+    runtime_exists = _safe_is_dir(standalone_root)
+    present = any((runtime_exists, cfg_present, env_present, bool(dropins)))
+    return dict(
+        present=present,
+        runtime_dir_exists=runtime_exists,
+        venv_exists=venv_exists,
+        config_present=cfg_present,
+        config_private=cfg_private,
+        env_present=env_present,
+        env_private=env_private,
+        dropins=dropins,
+    )
+
+
+def validate_dotenv_for_roles(dotenv: Path, roles: list) -> dict:
+    """Validate a private .env against requested roles in a temp dir without printing secrets."""
+    if not dotenv.is_file() or (stat.S_IMODE(dotenv.stat().st_mode) & 0o077) != 0:
+        return dict(ok=False, failed_roles=list(roles), error='dotenv_missing_or_not_private')
+    failed = []
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_dir = Path(tmp)
+        for role in roles:
+            try:
+                project_env(dotenv, tmp_dir / f'{role}.env', role)
+            except Exception:
+                failed.append(role)
+    return dict(ok=not failed, failed_roles=failed)
+
+
+def detect_interrupted_activation(run_dir: Path) -> dict:
+    """Detect partial marker sets (e.g. only 2 of 4 catalog participants) or missing env files."""
+    partial_components = []
+    for comp, markers in COMPONENT_MARKERS.items():
+        present = [m for m in markers if (run_dir / m).exists()]
+        if present and len(present) < len(markers):
+            partial_components.append(comp)
+    marker_env_map = {
+        'commerce-order-operator-authorized': 'commerce-order-operator.env',
+        'commerce-order-receiver-authorized': 'commerce-order-receiver.env',
+        'commerce-order-worker-authorized': 'commerce-order-worker.env',
+        'commerce-checkout-tax-authorized': 'commerce-checkout-tax.env',
+    }
+    missing_env_for_active = [
+        env_name for marker, env_name in marker_env_map.items()
+        if (run_dir / marker).exists() and not (run_dir / env_name).is_file()
+    ]
+    return dict(
+        interrupted=bool(partial_components or missing_env_for_active),
+        partial_components=sorted(partial_components),
+        missing_env_for_active=sorted(missing_env_for_active),
+    )
+
+
 def build_readiness_report(repo: Path, systemd_dir: Path, run_dir: Path,
-                           config_path: Path = None, mp_repo: Path = None) -> dict:
+                           config_path: Path = None, mp_repo: Path = None,
+                           etc_dir: Path = Path('/etc/rootedops'),
+                           standalone_root: Path = Path('/opt/rootedops-order-operator')) -> dict:
     """Produce a redacted readiness report with zero secrets or customer data."""
     units = {}
     for name in SYSTEMD_UNITS:
@@ -189,6 +286,8 @@ def build_readiness_report(repo: Path, systemd_dir: Path, run_dir: Path,
         )
     all_markers = sorted({m for markers in COMPONENT_MARKERS.values() for m in markers})
     active_markers = [m for m in all_markers if (run_dir / m).exists()]
+    interruption = detect_interrupted_activation(run_dir)
+    standalone = detect_standalone_operator(systemd_dir, etc_dir, standalone_root)
     config_summary = dict(present=False)
     if config_path and config_path.is_file():
         cfg_mode = stat.S_IMODE(config_path.stat().st_mode)
@@ -217,6 +316,9 @@ def build_readiness_report(repo: Path, systemd_dir: Path, run_dir: Path,
         all_units_match=all(u['matches_repo'] for u in units.values()),
         active_authorization_markers=active_markers,
         writers_fenced=(len(active_markers) == 0),
+        interrupted_activation=interruption['interrupted'],
+        interruption_detail=interruption,
+        standalone_operator=standalone,
         config=config_summary,
     )
     return report
@@ -285,7 +387,9 @@ def validate_private_bind(bind_address: str) -> bool:
 def preflight_checks(repo: Path, systemd_dir: Path, run_dir: Path, *,
                      dotenv: Path = None, config_path: Path = None,
                      mp_repo: Path = None, operator_bind: str = '127.0.0.1',
-                     appsmith_manifest: Path = None) -> dict:
+                     appsmith_manifest: Path = None, venv_dir: Path = None,
+                     roles: list = None, etc_dir: Path = Path('/etc/rootedops'),
+                     standalone_root: Path = Path('/opt/rootedops-order-operator')) -> dict:
     """Run automated read-only preflight checks against installed runtime and source revisions."""
     checks = []
     checks.append(dict(name='python_version', ok=sys.version_info >= (3, 10),
@@ -295,6 +399,9 @@ def preflight_checks(repo: Path, systemd_dir: Path, run_dir: Path, *,
     if mp_repo is not None:
         mp_rev = git_revision(mp_repo)
         checks.append(dict(name='mushroomprocess_revision', ok=mp_rev != 'unknown', detail=mp_rev))
+    if venv_dir is not None:
+        venv_check = check_venv_psycopg(venv_dir)
+        checks.append(dict(name='runtime_venv_psycopg', ok=venv_check['ok'], detail=venv_check))
     checks.append(dict(name='private_operator_bind', ok=validate_private_bind(operator_bind),
                        detail=operator_bind))
     fence_script = repo / 'backup' / 'commerce-timer-fence.sh'
@@ -307,18 +414,28 @@ def preflight_checks(repo: Path, systemd_dir: Path, run_dir: Path, *,
     if dotenv is not None:
         dotenv_ok = dotenv.is_file() and (stat.S_IMODE(dotenv.stat().st_mode) & 0o077) == 0
         checks.append(dict(name='private_dotenv', ok=dotenv_ok, detail=dotenv.name))
+        if roles:
+            role_check = validate_dotenv_for_roles(dotenv, roles)
+            checks.append(dict(name='dotenv_role_requirements', ok=role_check['ok'], detail=role_check))
     if config_path is not None:
         cfg_ok = config_path.is_file() and (stat.S_IMODE(config_path.stat().st_mode) & 0o077) == 0
         checks.append(dict(name='private_config', ok=cfg_ok, detail=config_path.name))
-    dropin = systemd_dir / 'rootedops-order-operator.service.d'
-    checks.append(dict(name='operator_dropin_dir', ok=True,
-                       detail=sorted(p.name for p in dropin.glob('*.conf')) if dropin.is_dir() else []))
+    standalone = detect_standalone_operator(systemd_dir, etc_dir, standalone_root)
+    standalone_ok = True
+    if standalone['present']:
+        if standalone['config_present'] and not standalone['config_private']:
+            standalone_ok = False
+        if standalone['env_present'] and not standalone['env_private']:
+            standalone_ok = False
+    checks.append(dict(name='standalone_operator_preserved', ok=standalone_ok, detail=standalone))
     if appsmith_manifest is not None:
         manifest_ok = False
         ds_names = []
         if appsmith_manifest.is_file():
             manifest = json.loads(appsmith_manifest.read_text())
-            ds_names = sorted(d.get('name', '') for d in manifest.get('datasources', []))
+            ds_obj = manifest.get('datasources', {})
+            ds_names = sorted(ds_obj.keys()) if isinstance(ds_obj, dict) else sorted(
+                d.get('name', '') for d in ds_obj)
             manifest_ok = 'mushroomprocess-commerce-admission' in ds_names
         checks.append(dict(name='appsmith_datasource_manifest', ok=manifest_ok, detail=ds_names))
     return dict(
@@ -329,15 +446,20 @@ def preflight_checks(repo: Path, systemd_dir: Path, run_dir: Path, *,
 
 
 def operational_acceptance(repo: Path, systemd_dir: Path, run_dir: Path, *,
-                           config_path: Path = None, mp_repo: Path = None) -> dict:
+                           config_path: Path = None, mp_repo: Path = None,
+                           etc_dir: Path = Path('/etc/rootedops'),
+                           standalone_root: Path = Path('/opt/rootedops-order-operator')) -> dict:
     """Run non-destructive post-install/activation acceptance checks and emit redacted summary."""
-    report = build_readiness_report(repo, systemd_dir, run_dir, config_path=config_path, mp_repo=mp_repo)
+    report = build_readiness_report(repo, systemd_dir, run_dir, config_path=config_path,
+                                    mp_repo=mp_repo, etc_dir=etc_dir, standalone_root=standalone_root)
     fence_script = repo / 'backup' / 'commerce-timer-fence.sh'
     fence_syntax = subprocess.run(['bash', '-n', str(fence_script)],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    cfg_ok = (not report['config']['present']) or report['config'].get('private_permissions', False)
     return dict(
         phase='accept',
-        ok=bool(report['all_units_match'] and report['erp_app_present'] and fence_syntax),
+        ok=bool(report['all_units_match'] and report['erp_app_present']
+                and fence_syntax and cfg_ok and not report['interrupted_activation']),
         backup_timer_fence_valid=fence_syntax,
         readiness=report,
     )
@@ -348,18 +470,23 @@ def main():
     parser.add_argument('--repo', type=Path, default=ROOT)
     parser.add_argument('--systemd-dir', type=Path, default=Path('/etc/systemd/system'))
     parser.add_argument('--run-dir', type=Path, default=Path('/run/rootedops'))
+    parser.add_argument('--etc-dir', type=Path, default=Path('/etc/rootedops'))
+    parser.add_argument('--standalone-root', type=Path, default=Path('/opt/rootedops-order-operator'))
     sub = parser.add_subparsers(dest='command', required=True)
 
     pre = sub.add_parser('preflight', help='Run read-only preflight checks against installed runtime and revisions')
     pre.add_argument('--dotenv', type=Path)
     pre.add_argument('--config', type=Path)
     pre.add_argument('--mp-repo', type=Path)
+    pre.add_argument('--venv', type=Path)
+    pre.add_argument('--roles', nargs='*', default=[], choices=sorted(ROLES))
     pre.add_argument('--operator-bind', default='127.0.0.1')
     pre.add_argument('--appsmith-manifest', type=Path)
 
     inst = sub.add_parser('install', help='Install units and project role .env files without activating writers')
     inst.add_argument('--dotenv', type=Path, help='Private RootedOps .env file')
     inst.add_argument('--roles', nargs='*', default=[], choices=sorted(ROLES))
+    inst.add_argument('--venv', type=Path, help='Verify runtime venv and psycopg before installing')
     inst.add_argument('--dry-run', action='store_true')
 
     mig = sub.add_parser('migrate-config', help='Upgrade legacy commerce-order.json to Release B schema')
@@ -387,24 +514,36 @@ def main():
         res = preflight_checks(args.repo, args.systemd_dir, args.run_dir,
                                dotenv=args.dotenv, config_path=args.config,
                                mp_repo=args.mp_repo, operator_bind=args.operator_bind,
-                               appsmith_manifest=args.appsmith_manifest)
+                               appsmith_manifest=args.appsmith_manifest,
+                               venv_dir=args.venv, roles=args.roles,
+                               etc_dir=args.etc_dir, standalone_root=args.standalone_root)
         print(json.dumps(res, indent=2, sort_keys=True))
         sys.exit(0 if res['ok'] else 1)
     elif args.command == 'install':
+        if args.venv:
+            vc = check_venv_psycopg(args.venv)
+            if not vc['ok']:
+                raise RuntimeError(f"Target runtime venv check failed: {vc['detail']}")
+        standalone = detect_standalone_operator(args.systemd_dir, args.etc_dir, args.standalone_root)
         units = install_units(args.repo, args.systemd_dir, dry_run=args.dry_run)
         roles = project_roles(args.dotenv, args.run_dir, args.roles, dry_run=args.dry_run) if args.dotenv else []
-        print(json.dumps(dict(installed_units=units, projected_roles=roles, writers_activated=False), indent=2, sort_keys=True))
+        print(json.dumps(dict(installed_units=units, projected_roles=roles,
+                              standalone_operator_preserved=standalone['present'],
+                              writers_activated=False), indent=2, sort_keys=True))
     elif args.command == 'migrate-config':
         print(json.dumps(migrate_legacy_config(args.source, args.destination), indent=2, sort_keys=True))
     elif args.command == 'verify':
         print(json.dumps(build_readiness_report(args.repo, args.systemd_dir, args.run_dir,
-                                                config_path=args.config, mp_repo=args.mp_repo), indent=2, sort_keys=True))
+                                                config_path=args.config, mp_repo=args.mp_repo,
+                                                etc_dir=args.etc_dir, standalone_root=args.standalone_root),
+                         indent=2, sort_keys=True))
     elif args.command == 'activate':
         print(json.dumps(activate_component(args.component, args.run_dir, args.config,
                                             args.confirm_policy_sha256), indent=2, sort_keys=True))
     elif args.command == 'accept':
         res = operational_acceptance(args.repo, args.systemd_dir, args.run_dir,
-                                     config_path=args.config, mp_repo=args.mp_repo)
+                                     config_path=args.config, mp_repo=args.mp_repo,
+                                     etc_dir=args.etc_dir, standalone_root=args.standalone_root)
         print(json.dumps(res, indent=2, sort_keys=True))
         sys.exit(0 if res['ok'] else 1)
     elif args.command == 'rollback':
