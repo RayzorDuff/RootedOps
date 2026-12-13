@@ -10,15 +10,11 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'integrations/commerce'))
 from checkout_co_gis import classification
+from private_config import read_private_json
 
 
 def private_json(path):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd) as file:
-        attributes = os.fstat(file.fileno())
-        if not stat.S_ISREG(attributes.st_mode) or attributes.st_mode & 0o077 or attributes.st_size > 2_000_000:
-            raise ValueError('Private regular JSON export required')
-        return json.load(file)
+    return read_private_json(path, expected_credential_names={'catalog.json', 'participant.json'})
 
 
 def report(config, woo_classes, liabilities):

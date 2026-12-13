@@ -11,9 +11,26 @@ Installation, policy approval, activation, and production verification are stric
 - **Release A preservation**: never overwrite installed Appsmith datasource credentials, shipping controls, retry confirmation, print-daemon business-ID hydration, or n8n webhook routes.
 - **No recurring commercial tax subscriptions**: Colorado destination tax uses the official Colorado GIS adapter (`integrations/commerce/co_ttr.py`) and reviewed ERP classifications (`rootedops_commerce.item_tax_review`).
 
-## 2. Phase 1 — Installation (Writers Inactive)
+## 2. Six-Stage Operator Deployment Procedure
 
-Run on the target host using the established private `/opt/rootedops/.env` (mode `0600`, never printed or rotated):
+All deployment, verification, activation, acceptance, and rollback stages run through `scripts/deploy_commerce_release_b.py` using the established private `/opt/rootedops/.env` (`0600`, never printed or rotated).
+
+### Stage 1 — Preflight (Read-Only)
+
+Verify installed runtime versions, source revisions, private operator network binding (`127.0.0.1` or private bridge only), backup timer fence syntax, standalone operator drop-ins, and Appsmith datasource manifest alignment:
+
+```bash
+sudo python3 /opt/rootedops/scripts/deploy_commerce_release_b.py preflight \
+  --dotenv /opt/rootedops/.env \
+  --config /etc/rootedops/commerce-order.json \
+  --mp-repo /opt/mushroomprocess \
+  --operator-bind 127.0.0.1 \
+  --appsmith-manifest /opt/mushroomprocess/appsmith/datasources.json
+```
+
+### Stage 2 — Installation (Writers Inactive)
+
+Run on the target host:
 
 ```bash
 set -euo pipefail
@@ -60,6 +77,20 @@ sudo python3 /opt/rootedops/scripts/deploy_commerce_release_b.py verify \
 ```
 
 Confirm `"all_units_match": true` and `"writers_fenced": true` before proceeding to policy approval.
+
+### Operational Acceptance and Systemd Credential Boundary
+
+After explicit component activation, run non-destructive operational acceptance:
+
+```bash
+sudo python3 /opt/rootedops/scripts/deploy_commerce_release_b.py accept \
+  --config /etc/rootedops/commerce-order.json \
+  --mp-repo /opt/mushroomprocess
+```
+
+All `DynamicUser=yes` units (`rootedops-order-operator.service`, `rootedops-order-receiver.service`, `rootedops-order-admission.service`, `rootedops-checkout-tax.service`, `rootedops-catalog-tax.service`, `rootedops-catalog-participant@.service`) load private JSON configuration through systemd `LoadCredential=`. `integrations/commerce/private_config.py` verifies the root-owned, non-writable `/run/credentials/<unit>.service` chain before accepting systemd's `0440` credential mode while continuing to reject any group- or world-readable files outside systemd's credential directory.
+
+Backups must include persistent `/etc/rootedops/commerce-order.json` and `/opt/rootedops/.env` (`0600`), and must **never** include volatile `/run/rootedops/*-authorized` markers or `/run/rootedops/*.env` projections.
 
 ## 3. Phase 2 — Policy Approval and Private TLS Participant Bindings
 

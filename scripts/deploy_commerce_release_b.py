@@ -17,6 +17,7 @@ import argparse
 from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -205,7 +206,7 @@ def build_readiness_report(repo: Path, systemd_dir: Path, run_dir: Path,
             routine_order_enabled=bool(cfg.get('routine_order_policy', {}).get('enabled')),
             gift_only=bool(cfg.get('routine_order_policy', {}).get('gift_only')),
         )
-    erp_app = repo / 'frappe' / 'apps' / 'rootedops_commerce'
+    erp_app = repo / 'erpnext' / 'apps' / 'rootedops_commerce'
     report = dict(
         release='commerce-release-b',
         generated_at=datetime.now(timezone.utc).isoformat(),
@@ -272,12 +273,89 @@ def rollback_component(component: str, run_dir: Path) -> dict:
     )
 
 
+def validate_private_bind(bind_address: str) -> bool:
+    """Allow only loopback or RFC1918 private bridge addresses (never 0.0.0.0 or public IPs)."""
+    try:
+        ip = ipaddress.ip_address(bind_address)
+    except ValueError:
+        return False
+    return (ip.is_loopback or ip.is_private) and not ip.is_unspecified
+
+
+def preflight_checks(repo: Path, systemd_dir: Path, run_dir: Path, *,
+                     dotenv: Path = None, config_path: Path = None,
+                     mp_repo: Path = None, operator_bind: str = '127.0.0.1',
+                     appsmith_manifest: Path = None) -> dict:
+    """Run automated read-only preflight checks against installed runtime and source revisions."""
+    checks = []
+    checks.append(dict(name='python_version', ok=sys.version_info >= (3, 10),
+                       detail=f'{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}'))
+    ro_rev = git_revision(repo)
+    checks.append(dict(name='rootedops_revision', ok=ro_rev != 'unknown', detail=ro_rev))
+    if mp_repo is not None:
+        mp_rev = git_revision(mp_repo)
+        checks.append(dict(name='mushroomprocess_revision', ok=mp_rev != 'unknown', detail=mp_rev))
+    checks.append(dict(name='private_operator_bind', ok=validate_private_bind(operator_bind),
+                       detail=operator_bind))
+    fence_script = repo / 'backup' / 'commerce-timer-fence.sh'
+    fence_ok = fence_script.is_file()
+    if fence_ok:
+        res = subprocess.run(['bash', '-n', str(fence_script)],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        fence_ok = res.returncode == 0
+    checks.append(dict(name='backup_timer_fence', ok=fence_ok, detail='backup/commerce-timer-fence.sh'))
+    if dotenv is not None:
+        dotenv_ok = dotenv.is_file() and (stat.S_IMODE(dotenv.stat().st_mode) & 0o077) == 0
+        checks.append(dict(name='private_dotenv', ok=dotenv_ok, detail=dotenv.name))
+    if config_path is not None:
+        cfg_ok = config_path.is_file() and (stat.S_IMODE(config_path.stat().st_mode) & 0o077) == 0
+        checks.append(dict(name='private_config', ok=cfg_ok, detail=config_path.name))
+    dropin = systemd_dir / 'rootedops-order-operator.service.d'
+    checks.append(dict(name='operator_dropin_dir', ok=True,
+                       detail=sorted(p.name for p in dropin.glob('*.conf')) if dropin.is_dir() else []))
+    if appsmith_manifest is not None:
+        manifest_ok = False
+        ds_names = []
+        if appsmith_manifest.is_file():
+            manifest = json.loads(appsmith_manifest.read_text())
+            ds_names = sorted(d.get('name', '') for d in manifest.get('datasources', []))
+            manifest_ok = 'mushroomprocess-commerce-admission' in ds_names
+        checks.append(dict(name='appsmith_datasource_manifest', ok=manifest_ok, detail=ds_names))
+    return dict(
+        phase='preflight',
+        ok=all(c['ok'] for c in checks),
+        checks=checks,
+    )
+
+
+def operational_acceptance(repo: Path, systemd_dir: Path, run_dir: Path, *,
+                           config_path: Path = None, mp_repo: Path = None) -> dict:
+    """Run non-destructive post-install/activation acceptance checks and emit redacted summary."""
+    report = build_readiness_report(repo, systemd_dir, run_dir, config_path=config_path, mp_repo=mp_repo)
+    fence_script = repo / 'backup' / 'commerce-timer-fence.sh'
+    fence_syntax = subprocess.run(['bash', '-n', str(fence_script)],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    return dict(
+        phase='accept',
+        ok=bool(report['all_units_match'] and report['erp_app_present'] and fence_syntax),
+        backup_timer_fence_valid=fence_syntax,
+        readiness=report,
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--repo', type=Path, default=ROOT)
     parser.add_argument('--systemd-dir', type=Path, default=Path('/etc/systemd/system'))
     parser.add_argument('--run-dir', type=Path, default=Path('/run/rootedops'))
     sub = parser.add_subparsers(dest='command', required=True)
+
+    pre = sub.add_parser('preflight', help='Run read-only preflight checks against installed runtime and revisions')
+    pre.add_argument('--dotenv', type=Path)
+    pre.add_argument('--config', type=Path)
+    pre.add_argument('--mp-repo', type=Path)
+    pre.add_argument('--operator-bind', default='127.0.0.1')
+    pre.add_argument('--appsmith-manifest', type=Path)
 
     inst = sub.add_parser('install', help='Install units and project role .env files without activating writers')
     inst.add_argument('--dotenv', type=Path, help='Private RootedOps .env file')
@@ -297,11 +375,22 @@ def main():
     act.add_argument('--config', type=Path, required=True)
     act.add_argument('--confirm-policy-sha256', required=True)
 
+    acc = sub.add_parser('accept', help='Run non-destructive operational acceptance verification')
+    acc.add_argument('--config', type=Path)
+    acc.add_argument('--mp-repo', type=Path)
+
     rb = sub.add_parser('rollback', help='Remove volatile authorization markers to fence writers')
     rb.add_argument('--component', default='all', choices=['all'] + sorted(COMPONENT_MARKERS))
 
     args = parser.parse_args()
-    if args.command == 'install':
+    if args.command == 'preflight':
+        res = preflight_checks(args.repo, args.systemd_dir, args.run_dir,
+                               dotenv=args.dotenv, config_path=args.config,
+                               mp_repo=args.mp_repo, operator_bind=args.operator_bind,
+                               appsmith_manifest=args.appsmith_manifest)
+        print(json.dumps(res, indent=2, sort_keys=True))
+        sys.exit(0 if res['ok'] else 1)
+    elif args.command == 'install':
         units = install_units(args.repo, args.systemd_dir, dry_run=args.dry_run)
         roles = project_roles(args.dotenv, args.run_dir, args.roles, dry_run=args.dry_run) if args.dotenv else []
         print(json.dumps(dict(installed_units=units, projected_roles=roles, writers_activated=False), indent=2, sort_keys=True))
@@ -313,6 +402,11 @@ def main():
     elif args.command == 'activate':
         print(json.dumps(activate_component(args.component, args.run_dir, args.config,
                                             args.confirm_policy_sha256), indent=2, sort_keys=True))
+    elif args.command == 'accept':
+        res = operational_acceptance(args.repo, args.systemd_dir, args.run_dir,
+                                     config_path=args.config, mp_repo=args.mp_repo)
+        print(json.dumps(res, indent=2, sort_keys=True))
+        sys.exit(0 if res['ok'] else 1)
     elif args.command == 'rollback':
         print(json.dumps(rollback_component(args.component, args.run_dir), indent=2, sort_keys=True))
 

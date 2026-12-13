@@ -290,9 +290,11 @@ if __name__ == '__main__':
     parser.add_argument('--config', type=Path, required=True)
     parser.add_argument('--port', type=int, default=8104)
     args = parser.parse_args()
-    if args.config.stat().st_mode & 0o077:
+    from private_config import read_private_json
+    try:
+        settings = read_private_json(args.config, expected_credential_names={'checkout-tax.json'})
+    except (OSError, ValueError):
         parser.error('Private checkout configuration file required')
-    settings = json.loads(args.config.read_text())
     try:
         resolver = configured_resolver(settings, os.environ)
         calculator = (ColoradoGIS(os.environ.get(CO_TTR_TOKEN)).determine
@@ -304,10 +306,7 @@ if __name__ == '__main__':
         # Bind each request to one complete policy generation. Never fall back
         # to cached mappings after a failed reload or an empty active cohort.
         try:
-            with args.config.open('rb') as stream:
-                if os.fstat(stream.fileno()).st_mode & 0o077:
-                    raise ValueError()
-                current = json.load(stream)
+            current = read_private_json(args.config, expected_credential_names={'checkout-tax.json'})
             current_service = application(current, os.environ['COMMERCE_CHECKOUT_TAX_TOKEN'], os.environ[KEY_ENV],
                                           resolver=resolver, calculator=calculator)
         except (OSError, KeyError, ValueError, TypeError):

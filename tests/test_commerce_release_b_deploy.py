@@ -9,8 +9,10 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path.insert(0, str(ROOT / 'integrations' / 'commerce'))
 import deploy_commerce_release_b as deploy  # noqa: E402
 import commerce_gift_policy as gift_policy  # noqa: E402
+import private_config  # noqa: E402
 
 
 SAMPLE_ENV = dict(
@@ -150,6 +152,43 @@ class ReleaseBDeployTests(unittest.TestCase):
         self.assertEqual(owner_dist['review_reference'], 'ACCT-2026-OWNER-DIST-01')
         self.assertEqual(len(owner_dist['destinations']), 2)
         self.assertEqual(owner_dist['items'], ['ITEM-KIT', 'ITEM-LION'])
+
+    def test_preflight_accept_and_private_bind_checks(self):
+        cfg = self.etc_dir / 'commerce-order.json'
+        cfg.write_text(json.dumps(dict(enabled=False, mode='review', site_key='danks.store')))
+        os.chmod(cfg, 0o600)
+        self.assertTrue(deploy.validate_private_bind('127.0.0.1'))
+        self.assertTrue(deploy.validate_private_bind('172.18.0.1'))
+        self.assertFalse(deploy.validate_private_bind('0.0.0.0'))
+        self.assertFalse(deploy.validate_private_bind('8.8.8.8'))
+        pre = deploy.preflight_checks(ROOT, self.systemd, self.run_dir,
+                                      dotenv=self.dotenv, config_path=cfg, operator_bind='127.0.0.1')
+        self.assertTrue(pre['ok'])
+        bad_pre = deploy.preflight_checks(ROOT, self.systemd, self.run_dir,
+                                          dotenv=self.dotenv, config_path=cfg, operator_bind='0.0.0.0')
+        self.assertFalse(bad_pre['ok'])
+        deploy.install_units(ROOT, self.systemd)
+        acc = deploy.operational_acceptance(ROOT, self.systemd, self.run_dir, config_path=cfg)
+        self.assertTrue(acc['ok'])
+        self.assertTrue(acc['backup_timer_fence_valid'])
+
+    def test_private_config_rejects_non_credential_group_readable_and_symlinks(self):
+        cfg = self.etc_dir / 'commerce-order.json'
+        cfg.write_text('{"site_key": "danks.store"}')
+        os.chmod(cfg, 0o600)
+        self.assertEqual(private_config.read_private_json(cfg, expected_credential_names={'commerce-order.json'}),
+                         {'site_key': 'danks.store'})
+        os.chmod(cfg, 0o640)
+        with self.assertRaises(ValueError):
+            private_config.read_private_json(cfg, expected_credential_names={'commerce-order.json'})
+        os.chmod(cfg, 0o440)
+        # Outside /run/credentials/<unit>.service, 0440 MUST still be rejected.
+        with self.assertRaises(ValueError):
+            private_config.read_private_json(cfg, expected_credential_names={'commerce-order.json'})
+        link = self.etc_dir / 'link.json'
+        link.symlink_to(cfg)
+        with self.assertRaises(OSError):
+            private_config.read_private_json(link)
 
 
 if __name__ == '__main__':
