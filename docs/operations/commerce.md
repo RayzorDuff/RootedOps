@@ -1132,3 +1132,42 @@ liability. Use a distinct independently remitted liability where the
 accounting review requires it. Compare existing account usage and
 remittance periods before adding any account or reusing a generic rate
 account. This candidate does not assign production accounts.
+
+### Restricted catalog reconciliation candidate
+
+Keep the catalog timer off on recovered hosts. The reconciliation client
+requires MP migration 081 and a separately enrolled channel. It is not a
+standalone activation procedure. The current checkout health endpoint
+alone is insufficient. Before installation each participant needs an
+authenticated adapter implementing the following contract on a distinct
+private HTTPS origin.
+
+* POST `/catalog/v1/stage` must validate the previous digest, immutable
+  business terms, enrolled site, exact MP revisions and ERP reviews.
+  Retain the previous policy, fence new products and ensure compatibility
+  before acknowledging the job. Reject a competing job until resolved.
+* POST `/catalog/v1/activate` selects that staged job idempotently. Serve
+  only active mappings and retain prior versions for historical quotes.
+* GET `/catalog/v1/observed/{job}` must read the running participant's
+  selected policy and active mapping digests. Do not echo a requested
+  digest or substitute an installation file for runtime evidence.
+
+Provision separate scoped authorizations for checkout, Woo, worker and
+ERP in `participants` with each participant's `origin` and `authorization`.
+Use the snapshot connection fields plus the pinned `channel_tax_policy`.
+Require a Woo proxy restricted to tax fields on reviewed unsellable drafts.
+Do not use shared Appsmith credentials. The service requires both private
+`/run/rootedops/catalog-tax.json` and a separate volatile
+`/run/rootedops/catalog-tax-authorized` marker. Do not back up either.
+Use a single timer host and fence the previous host before failover.
+
+The worker polls immutable effective reviews, stages an active allowlist
+and a separate reviewed cohort, verifies Woo tax fields and all four
+participants, then commits readiness with MP's revision check. It does
+not activate a mapping. Refresh Mapping after approval and again after
+activation. A changed revision creates a new job. After four failed
+attempts investigate the job history before administrative recovery.
+Stop and drain the timer before backing up the private StateDirectory
+`rootedops-catalog-tax`. Preserve its complete SQLite database with MP
+commit receipts, retained policies and ERP review history. Verify them
+together before authorizing a recovered publisher.
