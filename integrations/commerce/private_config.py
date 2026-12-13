@@ -11,10 +11,10 @@ def is_systemd_credential(path, metadata, *, expected_names=None):
     """Return True only when *path* is a root-owned systemd LoadCredential file.
 
     With ``DynamicUser=yes``, systemd places ``LoadCredential=`` files under
-    ``/run/credentials/<unit>.service/<name>`` with mode ``0440`` (group-read
-    for the dynamic service user, world-inaccessible). Accepting ``0440`` only
-    after verifying the entire root-owned, non-writable directory chain from
-    ``/run/credentials`` preserves the private-config security boundary.
+    ``/run/credentials/<unit>.service/<name>`` (directory mode ``0500``/``0550``,
+    file mode ``0400``/``0440``, owned by root). Accepting ``0440`` only after
+    verifying the entire root-owned, non-writable directory chain from
+    ``/run/credentials`` preserves strict ``0600`` validation for ordinary files.
     """
     path = Path(path)
     directory = path.parent

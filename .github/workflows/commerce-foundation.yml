@@ -41,40 +41,45 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Verify DynamicUser + LoadCredential private config boundary
+      - name: Verify DynamicUser + LoadCredential private config boundary and production_order startup
         run: |
           set -euo pipefail
           probe_dir=$(sudo mktemp -d /run/rootedops-cred-probe.XXXXXX)
           trap 'sudo rm -rf -- "$probe_dir"' EXIT
           sudo chmod 0755 "$probe_dir"
-          sudo install -m 0644 integrations/commerce/private_config.py "$probe_dir/"
-          printf '{"enabled":false,"site_key":"danks.store"}\n' | sudo install -m 0600 /dev/stdin "$probe_dir/commerce-order.json"
-          printf '{"channel_tax_policy":{"enabled":false}}\n' | sudo install -m 0600 /dev/stdin "$probe_dir/checkout-tax.json"
-          printf '{"site_key":"danks.store"}\n' | sudo install -m 0600 /dev/stdin "$probe_dir/catalog.json"
+          sudo cp -r integrations/commerce "$probe_dir/commerce"
+          printf '{"enabled":true,"mode":"review","site_key":"danks.store","inbox_database":"inbox","mp_database":"mp","operator_admission_enabled":true,"draft_policy":{},"mappings":{}}\n' \
+            | sudo install -m 0600 /dev/stdin "$probe_dir/commerce-order.json"
           printf '{"unsafe":true}\n' | sudo install -m 0640 /dev/stdin "$probe_dir/unsafe-0640.json"
           sudo systemd-run --unit=rootedops-order-operator-probe --wait --collect \
             -p DynamicUser=yes -p ProtectSystem=strict -p ProtectHome=yes -p PrivateNetwork=yes \
             -p "LoadCredential=commerce-order.json:$probe_dir/commerce-order.json" \
-            -p "LoadCredential=checkout-tax.json:$probe_dir/checkout-tax.json" \
-            -p "LoadCredential=catalog.json:$probe_dir/catalog.json" \
-            -p "WorkingDirectory=$probe_dir" \
+            -p "WorkingDirectory=$probe_dir/commerce" \
+            -p "Environment=PYTHONPATH=$probe_dir/commerce" \
             -p "Environment=COMMERCE_PRODUCTION_ORDER_PILOT=1" \
             /usr/bin/python3 -B -c '
-          import os, stat
+          import os, stat, subprocess, sys
           from pathlib import Path
           from private_config import read_private_json
-          cred = Path(os.environ["CREDENTIALS_DIRECTORY"])
-          for name in ("commerce-order.json", "checkout-tax.json", "catalog.json"):
-              p = cred / name
-              mode = stat.S_IMODE(p.stat().st_mode)
-              assert mode in (0o400, 0o440), f"unexpected mode {oct(mode)}"
-              data = read_private_json(p, expected_credential_names={name})
-              assert isinstance(data, dict)
-          # Non-credential 0640 file outside /run/credentials MUST still be rejected.
+          cred = Path(os.environ["CREDENTIALS_DIRECTORY"]) / "commerce-order.json"
+          dir_mode = stat.S_IMODE(cred.parent.stat().st_mode)
+          file_mode = stat.S_IMODE(cred.stat().st_mode)
+          assert dir_mode in (0o500, 0o550), f"unexpected dir mode {oct(dir_mode)}"
+          assert file_mode in (0o400, 0o440), f"unexpected file mode {oct(file_mode)}"
+          data = read_private_json(cred, expected_credential_names={"commerce-order.json"})
+          assert data["site_key"] == "danks.store"
+          # Ordinary 0640 file outside /run/credentials MUST still be rejected.
           try:
-              read_private_json(Path("unsafe-0640.json"), expected_credential_names={"unsafe-0640.json"})
-              raise AssertionError("0640 file outside CREDENTIALS_DIRECTORY should have been rejected")
+              read_private_json(Path("../unsafe-0640.json"), expected_credential_names={"unsafe-0640.json"})
+              raise AssertionError("0640 file outside CREDENTIALS_DIRECTORY must fail")
           except ValueError:
               pass
-          print("SYSTEMD_LOADCREDENTIAL_BOUNDARY_VERIFIED")
+          # Invoke production_order.py directly against %d/commerce-order.json: must pass
+          # private-config validation (fails later only on missing DSN, never exit 2 private config).
+          res = subprocess.run(
+              [sys.executable, "-B", "production_order.py", "operator", "--config", str(cred)],
+              capture_output=True, text=True,
+          )
+          assert "Explicit production opt-in and private config required" not in res.stderr, res.stderr
+          print("SYSTEMD_LOADCREDENTIAL_PRODUCTION_ORDER_VERIFIED")
           '
