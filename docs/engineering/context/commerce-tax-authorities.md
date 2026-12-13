@@ -76,13 +76,49 @@ from its published protections for a data error. DOR also says its legacy
 electronic-address database certifications expired June 30, 2021. Assess
 current third parties against verified/current GIS data, documentation and
 applicable jurisdiction provisions. The DOR still lists a September pause
-and a managed January 1, 2027 bulk restart. The official single-address API
-method reference remains behind a SUTS business login. Public address
+and a managed January 1, 2027 bulk restart. The official single-address API method reference supplied through
+an authenticated SUTS business login was reviewed on 2026-12-13. Public address
 and annexation maps can corroborate a finding, but require a dated
 boundary, special-district and exact-address match before substituting
 them for the resolver. [DOR GIS hold-harmless guidance](https://tax.colorado.gov/gis-hold-harmless-provision) ·
 [DOR local government and certification](https://tax.colorado.gov/local-government) ·
 [SUTS status](https://tax.colorado.gov/SUTS-info)
+
+### Colorado GIS classifications and freight evidence
+
+On 2026-12-13 the merchant supplied the official TTR method reference and
+classification list from SUTS. The fixed endpoint accepts a complete street
+address and an optional classification ID. The response includes the matched
+address, a combined jurisdiction code, a classification label and individual
+jurisdiction rates with taxable or exempt answers. Freight classification 166
+has no documented input for optional pickup, billing by the merchant versus
+a carrier, separately stated charges, freight-in, or a zero merchandise
+subtotal. The response has no documented field for conditional reasons.
+Resolve these commercial facts under a reviewed rule. Account for independent
+fees separately. The method gives current results and supplies no documented
+historical lookup or dataset revision. Limits, caching rights, match
+normalization behavior and live municipal responses remain to be verified.
+[Colorado DOR GIS API](https://tax.colorado.gov/GIS-API)
+
+| Material | Candidate TTR ID | Review before enabling |
+| --- | --- | --- |
+| Fresh culinary mushrooms and plain dried or freeze-dried food | 623 | Confirm ingredients, labeling and ordinary preparation/use. Compare 139 and 249 by jurisdiction because their grocery labels describe different legal definitions. |
+| Dietary supplements | 235 | Confirm supplement labeling and composition. Assess powders and extracts from the actual ingredients, intended use and claims. |
+| Kits, substrate, grain bags, liquid culture, equipment and general merchandise | 1 | Review a specific documented exemption before assigning a specialized ID. Classify packaging according to who buys it and how it is used. |
+| Transportation | 166 | Keep commercial facts in a dated freight policy and verify the classification response across jurisdictions. |
+| Handling or packing | 165 | Keep handling separate from transportation. Review bundled charges against the governing price and freight rules. |
+
+For Johnstown, the town lists its municipal sales tax as state-administered,
+and its code connects delivery charges in gross receipts to their state tax
+treatment. Apply the group rule for genuinely optional freight when the
+resolved jurisdictions and checkout facts support it. Boulder has distinct
+vendor-billing and direct-carrier rules. Greeley remains a separate policy
+pending review of the zero-merchandise, $8.55 vendor-billed fact pattern,
+even if a civic lookup yields a binary transportation answer.
+[Johnstown sales and use tax](https://johnstownco.gov/426/Sales-and-Use-Tax) ·
+[Johnstown Code, Article IV](https://ecode360.com/48623625) ·
+[Colorado DOR sales and use tax FAQ](https://tax.colorado.gov/sales-use-tax-FAQ) ·
+[Boulder Tax Compliance Guides](https://bouldercolorado.gov/tax-compliance-guides)
 
 ### Additional nexus authority checks
 

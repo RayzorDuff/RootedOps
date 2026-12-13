@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Add an opt-in official Colorado GIS adapter and a private classification probe for reviewed checkout jurisdiction profiles.
+
 - Add opt-in pre-payment tax proof verification for reviewed Woo checkout cohorts, including pickup, zero-consideration, and no-collection pathways.
 - Accept independently reviewed economic-nexus ceilings where the full threshold can be ruled out without customer-level destinations.
 - Retry transient routine financial failures from durable receipts with bounded backoff and sanitize commerce ERP RPC failure diagnostics.

@@ -37,7 +37,7 @@ The retained commerce release and admission work references were reviewed withou
 ## Remaining delivery dependencies
 
 1. Obtain private business history and registration facts for every channel and physical location. Crosswalk canonical transactions including Clover captures, ledger mirrors and historical Ecwid and in-person sales. Obtain tax reviewer sign-off on states with documented absence of nexus, effective registration and marketplace responsibility.
-2. Obtain a sanitized authenticated Colorado GIS method contract and tax-provider sandbox access. Verify reviewable municipality-specific Greeley freight treatment for the synthetic gift; separately verify locality, grocery class, delivery fee trigger and current city code. Keep exact historical cases private.
+2. Run an authenticated public-address Colorado GIS probe and obtain any required tax-provider sandbox access. Verify reviewable municipality-specific Greeley freight treatment for the synthetic gift; separately verify locality, grocery class, delivery fee trigger and current city code. Keep exact historical cases private.
 3. Build and exercise the before-capture quote, verifier and outage behavior described in the [decision](../decisions/commerce-tax-determination.md). Include pickup/delivery and tax/fee liability mapping. Test the ordinary website checkout and independently authenticated Woo-to-ERP-to-MushroomProcess path with authorized synthetic inputs. Test provider unavailability, destination change, duplicate and out-of-order notifications, concurrent/ambiguous financial effects, refund/cancellation and a fresh daily recovery target.
 4. Complete authoritative coverage for the remaining states and local profiles and publish verified coverage by date and scenario. The current [authority register](../context/commerce-tax-authorities.md) indexes all 51, with verified evidence for selected rules and explicit unknowns. An offline threshold report does not authorize checkout or establish a current merchant obligation.
 5. Approve commercial and privacy terms before provider enrollment or sharing live data. Select desired collection/filing responsibilities, whether a qualifying delivery fee is absorbed or passed on, approved price/coupon/freight policy, and separate accounting for owner distributions and promotions. Obtain a current read-only production plugin/configuration inventory and coordinate restored environment ownership before activation.
@@ -72,3 +72,16 @@ cohort needs exact addresses, and current reviewed business history and nexus
 facts. The service supports an aggregate ceiling as a historical evidence
 path when a dated reconciled upper bound disproves all required triggers.
 No actual merchant upper bound or no-collection policy was approved.
+
+## Official Colorado GIS adapter
+
+`test_commerce_co_ttr.py` verifies the fixed host and method, outbound
+classification, current-day limit, matching address and unit, the existing
+signed profile contract, private file permissions, API failure handling, and
+precise arithmetic excluding exempt rates. Synthetic malformed responses,
+unknown taxability, echo mismatch and unsupported routes fail closed. The
+official reference was inspected privately. No merchant GIS credential was
+configured for this acceptance and no authenticated provider response or
+municipal rate was asserted. Run the three public classification-166 probes
+in the [operating guide](../../operations/commerce.md) before an isolated Woo
+checkout using live GIS. A profile requires separate freight and fee review.

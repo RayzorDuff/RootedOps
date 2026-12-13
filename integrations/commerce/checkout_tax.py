@@ -12,6 +12,7 @@ import re
 from uuid import uuid4
 from wsgiref.simple_server import WSGIRequestHandler, make_server
 
+from co_ttr import DATASET as CO_TTR_DATASET, PROVIDER as CO_TTR_PROVIDER, TOKEN_ENV as CO_TTR_TOKEN, ColoradoGIS
 from destination_jurisdiction import FIELDS, METADATA_KEY, address_identity, attest, broker_lookup, policy_digest
 from draft_mapping import cents
 from orders import OrderReview, normalize_order, woo_source
@@ -191,7 +192,8 @@ def application(config, token, secret, *, resolver=None, clock=lambda: int(datet
                 status = '200 OK' if active else '503 Service Unavailable'
                 body = dict(policy_sha256=policy_digest(policy), policy_current=active,
                             mapped_products=len(config['mappings']),
-                            resolver_path='broker' if resolver is not None else 'woo_or_reviewed_policy')
+                            resolver_path=(policy.get('address_resolution', {}).get('provider', 'configured')
+                                           if resolver is not None else 'woo_or_reviewed_policy'))
             elif (method, path) == ('POST', '/verify'):
                 try:
                     size = int(environ.get('CONTENT_LENGTH', ''))
@@ -214,6 +216,21 @@ def application(config, token, secret, *, resolver=None, clock=lambda: int(datet
     return handle
 
 
+def configured_resolver(settings, environment):
+    broker = settings.get('resolver_broker_url')
+    use_co_ttr = settings.get('co_ttr_resolver', False)
+    if type(use_co_ttr) is not bool or (broker and use_co_ttr):
+        raise ValueError('Select one checkout resolver')
+    if use_co_ttr:
+        policy = settings['channel_tax_policy']['address_resolution']
+        if (policy.get('enabled') is not True or policy.get('provider') != CO_TTR_PROVIDER
+                or CO_TTR_DATASET not in policy.get('datasets', [])
+                or len(environment.get('COMMERCE_JURISDICTION_EVIDENCE_KEY', '')) < 32):
+            raise ValueError('A reviewed Colorado GIS resolution policy and signing key are required')
+        return ColoradoGIS(environment.get(CO_TTR_TOKEN)).lookup
+    return broker_lookup(broker, environment.get('COMMERCE_CHECKOUT_RESOLVER_TOKEN')) if broker else None
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', type=Path, required=True)
@@ -222,8 +239,10 @@ if __name__ == '__main__':
     if args.config.stat().st_mode & 0o077:
         parser.error('Private checkout configuration file required')
     settings = json.loads(args.config.read_text())
-    broker = settings.get('resolver_broker_url')
-    resolver = broker_lookup(broker, os.environ.get('COMMERCE_CHECKOUT_RESOLVER_TOKEN')) if broker else None
+    try:
+        resolver = configured_resolver(settings, os.environ)
+    except (KeyError, TypeError, ValueError):
+        parser.error('Invalid private checkout jurisdiction resolver configuration')
     service = application(settings, os.environ['COMMERCE_CHECKOUT_TAX_TOKEN'], os.environ[KEY_ENV],
                           resolver=resolver)
     with make_server('127.0.0.1', args.port, service, handler_class=PrivateRequestHandler) as server:

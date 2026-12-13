@@ -18,7 +18,7 @@ Actual recurring cost remains open until provider bids distinguish calculation f
 
 ## Ownership and acceptance
 
-- Resolve where possession transfers first. A tax resolver must return exact destination-match evidence, a stable source record, the effective date, and all tax jurisdiction identifiers. Pickup uses the precise fulfillment location; USPS address validation and postage remain independent. Acquire a sanitized GIS response contract through reviewed SUTS access. Verify quota, outage behavior, permitted caching, address-unit behavior and historical availability before deciding whether any cache can support checkout.
+- Resolve where possession transfers first. A tax resolver must return exact destination-match evidence, a stable source record, the effective date, and all tax jurisdiction identifiers. Pickup uses the precise fulfillment location; USPS address validation and postage remain independent. Use the official Colorado GIS single-address method supplied through SUTS. Verify quota, outage behavior, permitted caching, address-unit behavior and historical availability before deciding whether any cache can support checkout.
 - Evaluate scope and obligation from reviewed business facts. Represent no collection obligation, exemption and zero consideration explicitly. Unavailable determination and mismatch are separate failure states. A marketplace facilitator, payment processor, collector, settlement holder and remitter can be different parties. Registration authority and valid dates are distinct from monitoring signals.
 - Calculate before capture. The provider response must bind to canonical checkout lines, quantities, Item classifications, list and net prices, discount allocation and funding, coupon codes, shipping method and price, location, fees, currency, legal effective date, policy digest and expiry. Invalidate it after an input changes. Keep the Woo-approved checkout snapshot and an immutable provider evidence reference. Test both classic and Store API paths including saved checkout/payment retries. Fail before capture when the verifier and exact source cannot produce a valid result. Publicly expose only a concise checkout availability message.
 - Verify independently in ERPNext. Confirm origin and destination, checkout policy and quote authentication, product class, liability accounts, responsibility and effective registration. Recompute expected arithmetic and compare it with Woo and provider amounts. Reconcile the legal rule against authoritative reference data or a second determination where practical. Keep exact rate/component evidence distinct from remittance or tax credit documents.
@@ -47,3 +47,19 @@ A fee-bearing cart still requires a separate posting and calculation release.
 This software adds no subscription charge. Broker and vendor charges depend
 on the selected provider and contract. The existing sandbox comparison
 remains the way to measure commercial costs and Colorado coverage.
+
+## Colorado provider boundary
+
+Use official Colorado GIS first for current Colorado jurisdiction resolution
+and product/rate corroboration. The adapter provides normalized current
+jurisdiction evidence to the existing checkout verification contract.
+Retain the exact policy profile and private signed evidence with each order.
+TTR supplies location codes and row names but no stable per-row IDs or dated
+dataset identity. The adapter fingerprints names within level and hashes
+the response for evidence correlation. It requires a complete address
+echo and performs no cross-request caching. Rate and product assignments
+can be derived from reviewed GIS responses against approved Woo and ERP
+liability mappings in a subsequent increment. Keep conditional freight
+exceptions and independent fees in the effective-dated merchant policy.
+Defer additional commercial services until verified collection obligations
+or missing Colorado capabilities warrant their cost.

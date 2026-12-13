@@ -605,6 +605,45 @@ through checkout, including the shipping-zone catchall and Blocks pickup.
 docker compose -f docker/docker-compose.dank-wordpress.yml run --rm --no-deps -T dank-wordpress-cli eval-file /dev/stdin "$REVIEWED_WOO_HOST" < scripts/commerce_woo_tax_preflight.php
 ```
 
+For the official Colorado GIS directly, set `co_ttr_resolver` to `true`
+in the private verifier JSON. Omit `resolver_broker_url`. In the reviewed
+address-resolution policy use provider `co-ttr` and allow
+`co-ttr-current-v1` as the adapter identity. Create profiles only from
+reviewed exact-address evidence. A profile key is the sorted
+`level:id` pairs joined with `|`, using the identifiers reported by the
+probe. Use the general-merchandise classification (1) to verify the
+jurisdiction profile itself. The checkout path uses that profile's independently
+reviewed class, freight, fee and liability rules. It sends the shipping
+address to GIS over HTTPS and makes a new call when resolution is needed.
+
+For an isolated public-address probe, open a new protected dotenv and enter
+`COMMERCE_CO_TTR_API_TOKEN` as a single unquoted assignment using the editor.
+Keep shell tracing off. The probe reads the file directly.
+
+```sh
+umask 077
+install -d -m 0700 .private
+probe_env=.private/co-gis-probe.env
+if [ ! -e "$probe_env" ]; then
+  (set -C; : > "$probe_env")
+fi
+chmod 0600 "$probe_env"
+"${EDITOR:-vi}" "$probe_env"
+python3 integrations/commerce/co_ttr.py --env-file "$probe_env" --street '1200 11th Ave' --city Greeley --zip 80631 --classification 166
+python3 integrations/commerce/co_ttr.py --env-file "$probe_env" --street '1777 Broadway' --city Boulder --zip 80302 --classification 166
+python3 integrations/commerce/co_ttr.py --env-file "$probe_env" --street '450 S Parish Ave' --city Johnstown --zip 80534 --classification 166
+```
+
+For geography and rate cross-checks, rerun each civic probe with
+`--classification 1`. The probe outputs only tax rows, location code,
+classification, the observation date and response digest. If a normalized
+street spelling differs, retry with the verified official spelling for that
+public building. Obtain operator review of the provider response coverage and
+permitted handling of merchant customer addresses before checkout activation.
+Public probe locations are [Greeley City Hall](https://greeleyco.gov/contact-us),
+the [Boulder Municipal Building](https://bouldercolorado.gov/locations/penfield-tate-ii-municipal-building)
+and [Johnstown Town Hall](https://johnstownco.gov/DocumentCenter/View/1451/RFP---CMAR-for-Senior-Community-Center?bidId=).
+
 If using a private resolver broker, configure only an explicitly approved
 `resolver_broker_url` for HTTPS POST and provide its separate bearer token.
 The normalized request contains `address` with the six Woo shipping fields
@@ -632,10 +671,20 @@ sudo systemd-analyze verify /etc/systemd/system/rootedops-checkout-tax.service
 
 The private verifier config contains `channel_tax_policy`, an exact Woo
 product/variation `mappings` snapshot using the existing admission fields, and
-the optional broker URL. Project `COMMERCE_CHECKOUT_TAX_TOKEN`,
+the optional direct GIS switch or broker URL. Project `COMMERCE_CHECKOUT_TAX_TOKEN`,
 `COMMERCE_CHECKOUT_TAX_EVIDENCE_KEY` and, when used, the resolver key and
 `COMMERCE_CHECKOUT_RESOLVER_TOKEN`. Project the checkout evidence key into
-the routine worker too. Set `commerce_checkout_tax_evidence_key` in the
+the routine worker too. Once operator approval and isolated acceptance are
+recorded, add the GIS variable to the private host dotenv before the existing
+checkout-tax projection step. Only the checkout-tax role receives it.
+
+```sh
+sudo chmod 0600 /opt/rootedops/.env
+sudoedit /opt/rootedops/.env
+sudo python3 /opt/rootedops/scripts/commerce_order_worker_env.py checkout-tax /opt/rootedops/.env /run/rootedops/commerce-checkout-tax.env
+```
+
+Set `commerce_checkout_tax_evidence_key` in the
 private ERP site configuration. Configure a private HTTPS ingress for
 `/verify` and `/health` backed by `127.0.0.1:8104`. Set bounded body and
 read time limits and omit headers and request bodies from logs.

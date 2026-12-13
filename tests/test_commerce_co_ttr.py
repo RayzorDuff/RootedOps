@@ -1,0 +1,126 @@
+from datetime import date
+from decimal import Decimal
+from io import BytesIO
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock
+from urllib.error import HTTPError
+from urllib.request import Request
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'integrations/commerce'))
+
+from checkout_tax import configured_resolver
+from co_ttr import (ColoradoGIS, DATASET, ENDPOINT, PRODUCT_LABELS, PROVIDER, TOKEN_ENV,
+                    read_private_token)
+from destination_jurisdiction import address_identity, attest, jurisdiction_key
+
+DAY = date(2026, 12, 13).isoformat()
+ADDRESS = dict(country='US', state='CO', city='Example', postcode='80000',
+               address_1='17 Synthetic Way', address_2='Unit 2')
+TOKEN = 'synthetic-secret'
+
+
+def sample(product=166):
+    return dict(address='17 Synthetic Way, Unit 2 Example, CO 80000-1234',
+                jurisdictionCode='00-0000', productService=PRODUCT_LABELS[product],
+                totalSalesTax=0.041,
+                salesTax=[
+                    dict(jurisdiction='Colorado', type='state', answer='exempt', value=0.029),
+                    dict(jurisdiction='Example City', type='city', answer='taxable', value=0.04),
+                    dict(jurisdiction='Example District', type='district', answer='taxable', value=0.001),
+                ])
+
+
+class ColoradoGISTest(unittest.TestCase):
+    def setUp(self):
+        self.transport = Mock()
+        self.client = ColoradoGIS(TOKEN, opener=self.transport, today=lambda: DAY)
+
+    def respond(self, payload):
+        self.transport.open.return_value = BytesIO(json.dumps(payload).encode())
+
+    def test_freight_query_and_exact_decimal_result(self):
+        self.respond(sample())
+        result = self.client.determine(ADDRESS, DAY, 166)
+        request = self.transport.open.call_args.args[0]
+        self.assertIsInstance(request, Request)
+        self.assertEqual(request.get_method(), 'POST')
+        self.assertEqual(request.full_url, ENDPOINT)
+        self.assertEqual(request.get_header('Authorization'), 'Bearer ' + TOKEN)
+        self.assertEqual(json.loads(request.data),
+                         dict(address='17 SYNTHETIC WAY UNIT 2 EXAMPLE, CO 80000', productServiceId=166))
+        self.assertEqual(result['total_rate'], Decimal('0.041'))
+        self.assertEqual(result['taxes'][0]['rate'], Decimal('0.029'))
+        self.assertEqual(result['taxes'][0]['answer'], 'exempt')
+        self.assertEqual(result['matched_address_ref'], address_identity(ADDRESS)[1])
+
+    def test_classification_one_resolves_and_signs_existing_profile(self):
+        self.respond(sample(product=1))
+        resolution = self.client.lookup(ADDRESS, DAY)
+        self.respond(sample(product=1))
+        profile = jurisdiction_key(resolution['jurisdictions'])
+        policy = dict(version=2, policy_id='fixture', site_key='synthetic.invalid',
+                      address_resolution=dict(enabled=True, provider=PROVIDER, datasets=[DATASET],
+                                              profiles={profile: dict(country='US', state='CO')}))
+        proof = attest(ADDRESS, DAY, policy, self.client.lookup, 'k' * 32)
+        self.assertEqual(proof['packet']['profile'], profile)
+        self.assertEqual(proof['packet']['provider'], PROVIDER)
+        self.assertNotIn('SYNTHETIC WAY', json.dumps(proof))
+
+    def test_invalid_response_blocks_for_each_dependency(self):
+        for change in (dict(address='17 Synthetic Way Unit 3 Example CO 80000'),
+                       dict(address='17 Synthetic Way Unit 2 Example CO 800001'),
+                       dict(productService=PRODUCT_LABELS[165]),
+                       dict(totalSalesTax=0.07), dict(totalSalesTax=float('nan')),
+                       dict(salesTax=[dict(jurisdiction='Colorado', type='state',
+                                           answer='conditional', value=0.029)]),
+                       dict(salesTax=[dict(jurisdiction='Colorado', type='unknown',
+                                           answer='taxable', value=0.029)])):
+            with self.subTest(change=change):
+                self.respond(dict(sample(), **change))
+                with self.assertRaisesRegex(ValueError, 'unavailable or invalid'):
+                    self.client.determine(ADDRESS, DAY, 166)
+
+    def test_no_lookup_for_historical_out_of_state_or_unreviewed_class(self):
+        for address, day, product in ((ADDRESS, '2026-12-12', 166),
+                                      (dict(ADDRESS, state='WY'), DAY, 166),
+                                      (ADDRESS, DAY, 888), (ADDRESS, DAY, True)):
+            with self.assertRaises(ValueError):
+                self.client.determine(address, day, product)
+        self.transport.open.assert_not_called()
+
+    def test_timeout_http_and_excess_response(self):
+        for error in (TimeoutError(TOKEN), HTTPError(ENDPOINT, 403, TOKEN, None, None)):
+            self.transport.open.side_effect = error
+            with self.assertRaises(ValueError) as result:
+                self.client.determine(ADDRESS, DAY, 166)
+            self.assertNotIn(TOKEN, str(result.exception))
+        self.transport.open.side_effect = None
+        self.transport.open.return_value = BytesIO(b'x' * 65537)
+        with self.assertRaises(ValueError):
+            self.client.determine(ADDRESS, DAY, 166)
+
+    def test_private_env_mode_duplicates_and_independent_resolver_configuration(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'test.env'
+            path.write_text(TOKEN_ENV + '=' + TOKEN + '\n')
+            path.chmod(0o644)
+            with self.assertRaises(ValueError):
+                read_private_token(path)
+            path.chmod(0o600)
+            self.assertEqual(read_private_token(path), TOKEN)
+            path.write_text(path.read_text() * 2)
+            with self.assertRaises(ValueError):
+                read_private_token(path)
+        settings = dict(co_ttr_resolver=True, channel_tax_policy=dict(address_resolution=dict(
+            enabled=True, provider=PROVIDER, datasets=[DATASET])))
+        environment = {TOKEN_ENV: TOKEN, 'COMMERCE_JURISDICTION_EVIDENCE_KEY': 'k' * 32}
+        self.assertTrue(callable(configured_resolver(settings, environment)))
+        with self.assertRaises(ValueError):
+            configured_resolver(settings, {})
+        with self.assertRaises(ValueError):
+            configured_resolver(dict(settings, resolver_broker_url='https://synthetic.invalid/'), environment)
