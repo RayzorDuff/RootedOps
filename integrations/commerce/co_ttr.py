@@ -63,8 +63,12 @@ def request_address(address):
 def validate_address(address, returned):
     suffix = r'(?:-\d{4})?' if len(address['postcode']) == 5 else ''
     if not isinstance(returned, str) or not re.fullmatch(
-            re.escape(normalized(request_address(address))) + suffix, normalized(returned)):
+            re.escape(normalized(request_address(address))) + suffix + r'(?: USA)?', normalized(returned)):
         raise ValueError('Colorado GIS did not echo the complete requested address')
+
+
+class ClassificationUnavailable(ValueError):
+    """Provider returned geographic rates, not a classification determination."""
 
 
 def parse_response(raw, address, product_id):
@@ -76,6 +80,9 @@ def parse_response(raw, address, product_id):
     code = payload.get('jurisdictionCode')
     label = payload.get('productService')
     rows = payload.get('salesTax')
+    if label is None and isinstance(rows, list) and rows and all(
+            isinstance(row, dict) and row.get('answer') == '' for row in rows):
+        raise ClassificationUnavailable('Colorado GIS classification-specific determination unavailable')
     if (not isinstance(code, str) or not re.fullmatch(r'[A-Za-z0-9-]{1,32}', code)
             or not isinstance(label, str) or normalized(label) != normalized(PRODUCT_LABELS[product_id])
             or not isinstance(rows, list) or not 1 <= len(rows) <= 32):
@@ -94,8 +101,11 @@ def parse_response(raw, address, product_id):
             raise ValueError('Unexpected state jurisdiction in Colorado GIS response')
         # TTR supplies a combined location code and display names, without individual row IDs.
         identifier = hashlib.sha256(normalized(name).encode()).hexdigest()[:32]
+        tax_type = row.get('taxType')
+        if tax_type not in ('Sales', 'Grocery'):
+            raise ValueError('Unsupported Colorado GIS tax type')
         taxes.append(dict(level=level, id=identifier, name=name, answer=answer,
-                          rate=rate(row.get('value'))))
+                          rate=rate(row.get('value')), tax_type=tax_type))
     jurisdiction_key([dict(level=row['level'], id=row['id']) for row in taxes])
     total = rate(payload.get('totalSalesTax'))
     if sum(row['rate'] for row in taxes if row['answer'] == 'taxable') != total:
@@ -127,6 +137,8 @@ class ColoradoGIS:
             if len(raw) > RESPONSE_LIMIT:
                 raise ValueError('Colorado GIS response exceeds limit')
             result = parse_response(raw, address, product_id)
+        except ClassificationUnavailable:
+            raise
         except (OSError, HTTPException, ArithmeticError, TypeError, ValueError):
             raise ValueError('Colorado GIS lookup unavailable or invalid') from None
         return dict(result, matched_address_ref=reference, effective_date=day)
@@ -164,6 +176,8 @@ def main():
         result = provider.determine(dict(country='US', state='CO', address_1=args.street,
                                          city=args.city, postcode=args.zip),
                                     datetime.now(timezone.utc).date().isoformat(), args.classification)
+    except ClassificationUnavailable:
+        parser.exit(1, 'Colorado GIS classification-specific determination unavailable\n')
     except (OSError, ValueError):
         parser.exit(1, 'Colorado GIS probe unavailable or response failed validation\n')
     result.pop('matched_address_ref')
