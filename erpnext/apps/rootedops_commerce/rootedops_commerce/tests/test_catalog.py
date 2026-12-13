@@ -471,3 +471,47 @@ class TestCatalog(IntegrationTestCase):
                 self.assertEqual(frappe.db.count('Sales Invoice'),invoices+2)
                 self.assertEqual(frappe.db.count('Payment Entry'),payments+2)
                 self.assertEqual(frappe.db.count('Stock Ledger Entry'),stock_entries)
+
+    def test_native_tax_and_geographic_reviews_authorization_and_reuse(self):
+        from datetime import date, timedelta
+        from unittest.mock import patch
+
+        from rootedops_commerce.catalog_mapping import sync_channel_mapping
+        from rootedops_commerce.geographic_eligibility import ACTIONS, verify_dispatch, evaluate
+        from rootedops_commerce.geographic_review import approve_geographic_review
+        from rootedops_commerce.item_tax_review import (
+            approve_item_tax, channel_item_tax_status, item_tax_status, utc_day, validate_policy_review,
+        )
+
+        code = '_Test Commerce Reviews'
+        frappe.get_doc(dict(doctype='Item', item_code=code, item_name='Synthetic ordinary Item',
+                            item_group='_Test Commerce Group', stock_uom='Nos', is_stock_item=0)).insert()
+        self.assertIsNone(item_tax_status(code)['current'])
+        with patch('frappe.get_roles', return_value=['Sales Manager']):
+            with self.assertRaises(frappe.PermissionError):
+                approve_item_tax(code, 'culinary_food', utc_day(), 'Synthetic reviewed label')
+            with self.assertRaises(frappe.PermissionError):
+                approve_geographic_review(code, utc_day(), 'Synthetic reviewed origin', {})
+        review = approve_item_tax(code, 'culinary_food', utc_day(), 'Synthetic reviewed label')
+        self.assertEqual(review['reviewer'], frappe.session.user)
+        self.assertEqual(review, approve_item_tax(code, 'culinary_food', utc_day(), 'Synthetic reviewed label'))
+        for provider, identity in [('woocommerce', '12345'), ('clover', 'synthetic-12345')]:
+            sync_channel_mapping(dict(item_code=code, provider=provider, site_key='synthetic',
+                                      external_product_id=identity, external_sku=code, ecommerce_id=123))
+            self.assertEqual(channel_item_tax_status(provider, 'synthetic', identity)['review']['name'],
+                             review['name'])
+        tomorrow = (date.fromisoformat(utc_day()) + timedelta(days=1)).isoformat()
+        revised = approve_item_tax(code, 'ordinary_merchandise', tomorrow, 'Synthetic second review', review['name'])
+        self.assertEqual(revised['prior_review'], review['name'])
+        self.assertEqual(item_tax_status(code)['current']['name'], review['name'])
+        self.assertEqual(validate_policy_review(dict(item_classes={code: 'grocery_food'}, co_gis=dict(
+            item_classifications={code: 623}, item_reviews={code: review['name']})), code, tomorrow), 'grocery_food')
+        rules = {action: dict(mode='unrestricted', jurisdictions=[]) for action in ACTIONS}
+        geographic = approve_geographic_review(code, utc_day(), 'Synthetic ordinary-product policy', rules)
+        accepted = evaluate(code, geographic['policy'], 'shipping', 'US', 'CO', utc_day())
+        self.assertEqual(verify_dispatch(code, geographic['policy'], accepted, 'shipping', 'US', 'CO',
+                                         utc_day())['status'], 'eligible')
+        self.assertEqual(verify_dispatch(code, geographic['policy'], accepted, 'shipping', 'US', 'OR',
+                                         utc_day())['reason'], 'fulfillment_destination_changed')
+        self.assertEqual(channel_item_tax_status('woocommerce', 'synthetic', '12345')['geographic']['revision'],
+                         geographic['revision'])

@@ -110,7 +110,7 @@ def readiness_projection(result, active_digests, plan, row):
     review = result['review'] or {}
     woo = result.get('woo') or {}
     digest = plan['policy_sha256']
-    ready = (plan['ready'] and set(active_digests) == {'checkout', 'woo', 'worker', 'erp'}
+    ready = (plan['ready'] and not result['issue'] and bool(review.get('name')) and set(active_digests) == {'checkout', 'woo', 'worker', 'erp'}
              and all(value == digest for value in active_digests.values())
              and plan['policy']['co_gis']['item_reviews'].get(row['erp_item_code']) == review.get('name')
              and target(row) in plan['mappings'])
@@ -143,3 +143,31 @@ def apply_woo_change(change, read, write):
     if state() != WOO_TAX:
         raise ValueError('Woo tax status could not be verified')
     return 'verified'
+
+
+def preview_rate_updates(authorities, responses):
+    """Suggest append-only native rows for already approved Sales or Grocery authorities."""
+    from rootedops_commerce.co_gis_policy import fraction
+
+    missing, uncovered = {}, set()
+    for evidence in responses:
+        if (evidence.get('provider'), evidence.get('dataset')) != ('co-ttr', 'co-ttr-current-v1'):
+            raise ValueError('Reviewed Colorado GIS evidence required')
+        for determination in evidence['determinations'].values():
+            if not re.fullmatch(r'sha256:[a-f0-9]{64}', determination['record_id']):
+                raise ValueError('An authoritative provider response fingerprint is required')
+            for row in determination['taxes']:
+                if row['answer'] != 'taxable' or not fraction(row['rate']):
+                    continue
+                key = row['level'] + ':' + row['id']
+                authority = authorities.get(key) or {}
+                config = authority.get('tax_types', {}).get(row['tax_type']) or {}
+                if (row['name'] != authority.get('name') or not config.get('account_head')):
+                    uncovered.add((key, row['tax_type']))
+                    continue
+                if row['rate'] not in config.get('rate_ids', {}):
+                    missing[(key, row['tax_type'], row['rate'])] = dict(
+                        jurisdiction=key, authority=row['name'], tax_type=row['tax_type'], fraction=row['rate'])
+    manifest = [missing[key] for key in sorted(missing)]
+    return dict(batches=[manifest[i:i + 256] for i in range(0, len(manifest), 256)],
+                unresolved=[dict(jurisdiction=key, tax_type=tax_type) for key, tax_type in sorted(uncovered)])

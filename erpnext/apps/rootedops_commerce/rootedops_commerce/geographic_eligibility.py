@@ -83,3 +83,15 @@ def evaluate(item, document, action, country, subdivision, day, *, accepted_revi
 
 def evaluate_cart(lines, action, country, subdivision, day):
     return [evaluate(item, policy, action, country, subdivision, day) for item, policy in lines]
+
+
+def verify_dispatch(item, current, accepted, action, country, subdivision, day):
+    """Validate a previously authenticated geographic receipt at physical handoff."""
+    if action not in ('shipping', 'delivery', 'pickup'):
+        raise ValueError('Physical fulfillment method required')
+    if not accepted or accepted.get('status') != 'eligible' or not accepted.get('revision'):
+        return dict(status='review_required', reason='missing_accepted_eligibility')
+    if (accepted.get('item'), accepted.get('action'), accepted.get('country'),
+            accepted.get('subdivision')) != (item, action, country, subdivision):
+        return dict(status='review_required', reason='fulfillment_destination_changed')
+    return evaluate(item, current, action, country, subdivision, day, accepted_revision=accepted['revision'])

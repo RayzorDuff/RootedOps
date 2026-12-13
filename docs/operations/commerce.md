@@ -1115,3 +1115,20 @@ deployment must be reconciled against this revision's mounts before
 recreation. Keep the plugin disabled until the native checkout test and
 installed runtime readback pass. A separate approved rollout is required
 to recreate the WordPress service.
+
+Stage rate changes separately from Item classifications. Use the existing
+reviewed Colorado evidence format from exact authoritative lookups. The
+rate preview emits append-only native rate manifests in batches of at most
+256 and reports unknown jurisdictions or tax types separately. Review
+each manifest and keep the exact previous rates and liability policy.
+
+```sh
+python3 scripts/commerce_catalog_tax.py preview-rates "$BUSINESS_POLICY_CONFIG" "$REVIEWED_GIS_EVIDENCE" "$NEW_RATE_PREVIEW"
+```
+
+Retain individual jurisdiction, tax type and location evidence even when
+several state-administered jurisdictions use an approved shared clearing
+liability. Use a distinct independently remitted liability where the
+accounting review requires it. Compare existing account usage and
+remittance periods before adding any account or reusing a generic rate
+account. This candidate does not assign production accounts.

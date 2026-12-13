@@ -12,7 +12,7 @@ from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, build_opener, HTTPSHandler
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'integrations/commerce'))
-from catalog_tax import apply_woo_change, compile_policy, inspect_cohort, readiness_projection, target
+from catalog_tax import apply_woo_change, compile_policy, inspect_cohort, readiness_projection, target, preview_rate_updates
 from destination_jurisdiction import RefuseRedirect, policy_digest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -104,6 +104,9 @@ def main():
         preview.add_argument(name, type=Path)
     preview.add_argument('--candidates', type=Path)
     preview.add_argument('--include-draft', action='append', default=[])
+    rates = modes.add_parser('preview-rates')
+    for name in ('base_policy', 'gis_evidence', 'output'):
+        rates.add_argument(name, type=Path)
     apply = modes.add_parser('apply-woo')
     for name in ('connection', 'preview'):
         apply.add_argument(name, type=Path)
@@ -127,6 +130,10 @@ def main():
             plan = compile_policy(base, snapshot['rows'], findings, args.include_draft)
             document = dict(findings=findings, unmatched_woo_ids=unmatched, rows=snapshot['rows'], plan=plan)
             private_output(args.output, dict(document, approval_sha256=policy_digest(document)))
+        elif args.mode == 'preview-rates':
+            authorities = private_json(args.base_policy)['channel_tax_policy']['co_gis']['authorities']
+            result = preview_rate_updates(authorities, private_json(args.gis_evidence))
+            private_output(args.output, result)
         else:
             config, document = private_json(args.connection), private_json(args.preview)
             approval = document.pop('approval_sha256')
@@ -141,12 +148,19 @@ def main():
                                          lambda p, i, body: read_woo(config, p, i, body=body))
             else:
                 digests = private_json(args.active_digests)
+                rejected = 0
                 for row in document['rows']:
                     if row['erp_item_code']:
                         finding = document['findings'][str(row['ecommerce_id'])]
                         result = readiness_projection(finding, digests, document['plan'], row)
-                        mp_call(config, dict(action='record', ecommerce_id=row['ecommerce_id'], revision=row['revision'],
-                                             erp_item_code=row['erp_item_code'], result=result), readonly=False)
+                        try:
+                            mp_call(config, dict(action='record', ecommerce_id=row['ecommerce_id'],
+                                                 revision=row['revision'], erp_item_code=row['erp_item_code'],
+                                                 result=result), readonly=False)
+                        except Exception:
+                            rejected += 1
+                if rejected:
+                    parser.exit(1, f'{rejected} mapping readbacks need a fresh snapshot before retry.\n')
     except Exception:
         parser.exit(1, 'Catalog tax workflow paused. Verify private inputs and remote configuration before retry.\n')
 
