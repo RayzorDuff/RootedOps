@@ -556,9 +556,182 @@ Install (no activation): copy the units to `/etc/systemd/system`, the repository
 
 Activate only with operator approval, after the routine financial and tax policy review: `touch /run/rootedops/commerce-order-worker-authorized` then `systemctl start rootedops-order-admission.timer`. `/run` is tmpfs, so a reboot or restore leaves every unit disabled. Stop with `systemctl stop rootedops-order-admission.timer` and remove the authorization file. Receipts and idempotency stay in the inbox and ERP. Before activation, enable and verify commerce timer fencing on the backup host. For a same-host restore, stop the admission timer, remove its authorization marker, and verify the oneshot has drained before replacing any inbox, MP or ERP data. Keep runtime authorization and environment projections out of restored state.
 
-### Appsmith admission binding (operator API)
+### Appsmith admission binding
 
-The canonical Appsmith export holds only the placeholder origin `https://commerce-admission.invalid`, no headers and no credentials. After importing, edit the `mushroomprocess-commerce-admission` datasource in Appsmith: set the private origin of `rootedops-order-operator` and add one header `Authorization: Bearer <COMMERCE_ORDER_OPERATOR_TOKEN>`; Appsmith stores it encrypted outside the export. The service listens on loopback by default. If Appsmith runs in a container, set `COMMERCE_OPERATOR_BIND` in the private `.env` to the host's private bridge address (the projector passes it to the operator role only); wildcard and public addresses are refused. Use a token distinct from the webhook secret and every ERP or payment credential. Verify with `GET /operator/admission/<order-id>` (200 with `admission_stage`, `next_step`, and ERP links when present) and that a wrong token returns 404.
+The dedicated operator service can be installed independently from the webhook
+receiver and routine financial worker. The current receiver, stock units, Woo
+configuration and ERP services keep their existing installation. Use the Git-managed
+[MushroomProcess application maintenance procedure](https://github.com/RayzorDuff/MushroomProcess/blob/main/docs/operations/application-maintenance.md)
+for the workspace datasource identity and application publication gate.
+
+#### Provision admission status by itself
+
+Get operator approval for the unit, private routing, database login grants and
+datasource change before running these commands. Use the runtime source from the
+installed-compatible RootedOps revision. Confirm the checked-out SHA and pin the
+approved psycopg dependency in the service venv. Start with SELECT-only database
+logins for the inbox and MP. In the inbox grant SELECT on the columns used by
+`Inbox.order_status` in `commerce_inbox` and `commerce_delivery`. In MP grant SELECT
+on the columns used by `order_ledger` in `mp_commerce_orders`, `mp_commerce_erp_links`,
+`mp_commerce_reservations` and `mp_commerce_shipped_units`. Use explicit database
+names as required by `connector`, login roles with no ownership or inherited
+writer roles, and verify effective grants including PUBLIC and routine execution.
+The first rollout leaves retry disabled by database privileges. The status unit
+needs no Woo webhook, ERP, Clover or tax credential. As the appropriate
+database owners, use these grants with the reviewed role names supplied as
+psql variables. Grant CONNECT on the respective database and USAGE on the
+tables' schema to each role where needed. Verify SELECT and the absence of
+INSERT, UPDATE, DELETE and TRUNCATE before activation.
+
+```sql
+-- Inbox database, with -v status_inbox_role=<reviewed-login>
+GRANT SELECT (provider, site_key, event_id, external_order_id, revision, received_at)
+  ON public.commerce_inbox TO :"status_inbox_role";
+GRANT SELECT (provider, site_key, event_id, state, last_error, mp_receipt, erp_receipt)
+  ON public.commerce_delivery TO :"status_inbox_role";
+
+-- MushroomProcess database, with -v status_mp_role=<reviewed-login>
+GRANT SELECT (provider, site_key, external_order_id, status, reservation_confirmed, inventory_committed, revision)
+  ON public.mp_commerce_orders TO :"status_mp_role";
+GRANT SELECT (provider, site_key, external_order_id, sales_order, sales_invoice, payment_entry)
+  ON public.mp_commerce_erp_links TO :"status_mp_role";
+GRANT SELECT (provider, site_key, external_order_id, quantity)
+  ON public.mp_commerce_reservations TO :"status_mp_role";
+GRANT SELECT (provider, site_key, external_order_id)
+  ON public.mp_commerce_shipped_units TO :"status_mp_role";
+```
+
+From a privileged shell, set `runtime_repo` to the reviewed checkout, `runtime_sha`
+to its approved commit, `orders_config` to the installed inbox config path and
+`operator_venv` to a root-owned venv provisioned with the approved psycopg version.
+Check the existing systemd paths and ownership first. The separate runtime and
+config paths below allow the future worker stack to use its own installation.
+
+```bash
+set -euo pipefail
+test "$(git -C "$runtime_repo" rev-parse HEAD)" = "$runtime_sha"
+test -x "$operator_venv/bin/python"
+"$operator_venv/bin/python" -c 'import psycopg'
+install -d -m 0755 /opt/rootedops-order-operator/integrations/commerce
+git -C "$runtime_repo" archive "$runtime_sha" integrations/commerce |
+  tar -x -C /opt/rootedops-order-operator --no-same-owner
+install -d -m 0700 /etc/rootedops /run/rootedops
+python3 - "$orders_config" <<'PY'
+import json, os, sys, tempfile
+from pathlib import Path
+source = json.loads(Path(sys.argv[1]).read_text())
+fields = ("enabled", "mode", "woo_order_id", "not_before_gmt",
+          "catalog_mode", "inbox_database", "mp_database")
+target = Path("/etc/rootedops/commerce-order-operator.json")
+with tempfile.NamedTemporaryFile(mode="w", dir=target.parent, delete=False) as stream:
+    json.dump({key: source[key] for key in fields if key in source}, stream)
+os.replace(stream.name, target)
+PY
+git -C "$runtime_repo" show "$runtime_sha:config/systemd/rootedops-order-operator.service" |
+  install -m 0644 /dev/stdin /etc/systemd/system/rootedops-order-operator.service
+install -d -m 0755 /etc/systemd/system/rootedops-order-operator.service.d
+cat > /etc/systemd/system/rootedops-order-operator.service.d/standalone.conf <<EOF_UNIT
+[Service]
+WorkingDirectory=/opt/rootedops-order-operator/integrations/commerce
+Environment=PYTHONPATH=/opt/rootedops-order-operator/integrations/commerce
+LoadCredential=
+LoadCredential=commerce-order.json:/etc/rootedops/commerce-order-operator.json
+ExecStart=
+ExecStart=$operator_venv/bin/python -B /opt/rootedops-order-operator/integrations/commerce/production_order.py operator --config %d/commerce-order.json --port 8103
+EOF_UNIT
+systemd-analyze verify rootedops-order-operator.service
+systemctl daemon-reload
+```
+
+Inspect the actual Appsmith container and select its reviewed bridge. The image
+and network inspection commands below project only topology fields. Docker
+container loopback is local to the container. Use its bridge gateway for the
+listener, and check that the Appsmith container IP belongs to that bridge.
+
+```bash
+docker inspect appsmith --format '{{.Config.Image}} {{.HostConfig.NetworkMode}}'
+docker inspect appsmith --format '{{range $name,$n := .NetworkSettings.Networks}}{{println $name $n.IPAddress $n.Gateway}}{{end}}'
+docker network inspect "$appsmith_network" --format '{{.Driver}} {{.Id}} {{index .Options "com.docker.network.bridge.name"}}'
+ip -brief -4 address show dev "$appsmith_bridge"
+```
+
+Set `appsmith_ip`, `appsmith_gateway` and `appsmith_bridge` from that review.
+Confirm the bridge gateway is a local RFC 1918 address. In the private RootedOps
+`.env` set `COMMERCE_LIVE_INBOX_DSN`, `COMMERCE_LIVE_MP_DSN`,
+`COMMERCE_ORDER_OPERATOR_TOKEN` and `COMMERCE_OPERATOR_BIND` (the bridge gateway).
+Keep the source file mode 0600. Use a dedicated high-entropy token. Keep shell
+tracing off and use the private secret editor or vault transfer flow.
+
+Before activation, inspect existing host firewall rules and reverse proxy
+configuration. Install a host INPUT guard for TCP 8103. On an nftables host the
+following is a separate table with a default accept policy for unrelated ports.
+An existing table must be reviewed before reuse. Never flush the host ruleset.
+If another firewall chain denies the allowed bridge path, reconcile that denial
+in the host's existing firewall procedure.
+
+```bash
+# For a fresh repair. For a repeat, verify the existing table exactly matches
+# the current bridge, source address and gateway before reusing it.
+if nft list table inet rootedops_order_operator >/dev/null 2>&1; then
+  echo 'Review the existing operator firewall table before reactivation' >&2
+  exit 1
+fi
+nft -f - <<EOF_NFT
+table inet rootedops_order_operator {
+  chain input {
+    type filter hook input priority -10; policy accept;
+    iifname "lo" ip daddr $appsmith_gateway tcp dport 8103 accept
+    iifname "$appsmith_bridge" ip saddr $appsmith_ip ip daddr $appsmith_gateway tcp dport 8103 accept
+    tcp dport 8103 drop
+  }
+}
+EOF_NFT
+nft list table inet rootedops_order_operator
+python3 "$runtime_repo/scripts/commerce_order_worker_env.py" operator   "$runtime_repo/.env" /run/rootedops/commerce-order-operator.env
+grep -Fxq "COMMERCE_OPERATOR_BIND=$appsmith_gateway" /run/rootedops/commerce-order-operator.env
+touch /run/rootedops/commerce-order-operator-authorized
+systemctl start rootedops-order-operator.service
+systemctl is-active rootedops-order-operator.service
+ss -ltn '( sport = :8103 )'
+```
+
+Before changing Appsmith, run a GET with no token from the actual container
+network namespace. Expect 404 JSON from the operator service. Also verify an
+unrelated network cannot connect and no public ingress forwards this path. Use
+the namespace probe even when the app container lacks curl.
+
+```bash
+appsmith_pid=$(docker inspect appsmith --format '{{.State.Pid}}')
+test "$appsmith_pid" -gt 1
+test "$(nsenter -t "$appsmith_pid" -n curl --noproxy '*' --max-time 5 -sS   -o /dev/null -w '%{http_code}' "http://$appsmith_gateway:8103/operator/admission/$review_order")" = 404
+python3 "$repair_tools/scripts/check_commerce_operator.py" "$appsmith_gateway" "$review_order"   --projection /run/rootedops/commerce-order-operator.env
+```
+
+Set `repair_tools` to the reviewed checkout containing the probe. In Appsmith
+edit the existing `mushroomprocess-commerce-admission` datasource by its recorded
+ID. Set the reviewed private origin and select the **Bearer token**
+authentication type. Enter the raw token in its dedicated field. Keep the query
+and datasource header lists free of Authorization entries. Save, confirm the
+existing published GET uses that ID, refresh the existing Fulfillment page and
+open its ERP document links with the operator's normal ERP permissions. Compare
+the known inventory and ERP references by GET. An outer Appsmith HTTP 200 also
+requires a successful inner execution result. This repair uses the published
+application as installed.
+
+Leave SQL UPDATE to `commerce_delivery` absent on the initial status login. A
+later retry activation requires separately approved scoped grants and a verified
+confirmation dialog in the published Appsmith query. The existing handler queues
+only the latest eligible exact receipt and executes no financial target inline.
+Test retry eligibility and confirmation in a synthetic environment, retaining
+the existing admission worker's approval and policy gates.
+
+For rollback, restore the prior datasource fields on the same ID, stop the
+operator unit, remove the two `/run/rootedops/commerce-order-operator*` activation
+files, then remove the specific firewall table if added for this repair. Confirm
+the inbox and stock timer are still active. Reboots clear the activation files.
+Reinspect container address, firewall and Appsmith binding before reactivation,
+including after container recreation. The restore procedure keeps the order
+operator inactive until this scope is separately authorized again.
 
 ### Reviewed owner-distribution batch
 
