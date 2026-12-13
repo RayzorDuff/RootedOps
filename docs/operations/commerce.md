@@ -18,7 +18,7 @@ Physical Product/Lot assignment, partial shipment, dispatch, invoice/payment and
 
 Provider setup, payment collection/refunds, financial posting, customer notices, postage and carrier pickup require explicitly approved configuration and operational authority. Keep sandbox/mocked work separate. New USPS, Moov or device-payment development is not incorporated merely because related integration files exist.
 
-The [commerce specification](../engineering/specifications/commerce.md) gives the maintained contracts. Migration tools remain under `integrations/commerce/`; use their current help/source and restricted private input directories. Existing staged-host safeguards are intentional, not values to bypass for a different live host. Production cutover needs a reviewed installation-specific plan, backups, rollback and provider acceptance; no universal "enable commerce" command is supplied.
+The [commerce specification](../engineering/specifications/commerce.md) gives the maintained contracts, and the [Commerce Release B deployment runbook](commerce-release-b.md) provides the consolidated installation, migration, activation, verification and rollback procedure. Migration tools remain under `integrations/commerce/`; use their current help/source and restricted private input directories. Existing staged-host safeguards are intentional, not values to bypass for a different live host. Production cutover needs a reviewed installation-specific plan, backups, rollback and provider acceptance; no universal "enable commerce" command is supplied.
 
 ## Accept new WooCommerce orders with a discount
 

@@ -4,6 +4,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Add repeatable Commerce Release B deployment, legacy config migration, readiness verification, gated activation/rollback, private participant TLS/recovery, and prior readiness revocation on failed observation.
 - Stage reviewed catalog policies in four private runtime adapters, restrict Woo draft tax writes and check live observations before committing readiness.
 
 - Add a fenced catalog reconciliation client with durable attempts and verified policy publication checks.

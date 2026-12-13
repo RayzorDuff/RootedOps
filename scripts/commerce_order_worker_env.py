@@ -41,6 +41,21 @@ ROLES = {
         # Private bridge address reachable by the Appsmith container; default is loopback.
         'optional': {'COMMERCE_OPERATOR_BIND'},
     },
+    # Catalog tax reconciliation coordinator: MP catalog worker role + ERP/Woo readback + participant auth.
+    'catalog-tax': {
+        'required': {'COMMERCE_CATALOG_MP_DSN', 'ERP_AUTHORIZATION', 'WOO_AUTHORIZATION',
+                     'COMMERCE_CATALOG_PARTICIPANT_ERP_TOKEN', 'COMMERCE_CATALOG_PARTICIPANT_WORKER_TOKEN',
+                     'COMMERCE_CATALOG_PARTICIPANT_WOO_TOKEN', 'COMMERCE_CATALOG_PARTICIPANT_CHECKOUT_TOKEN'},
+        'optional': {'COMMERCE_CATALOG_TLS_CA_FILE', 'COMMERCE_CATALOG_TLS_CLIENT_CERT',
+                     'COMMERCE_CATALOG_TLS_CLIENT_KEY'},
+    },
+    # Individual private catalog participant service (erp, worker, woo, checkout).
+    'catalog-participant': {
+        'required': {'COMMERCE_CATALOG_PARTICIPANT_TOKEN', 'COMMERCE_CATALOG_MP_DSN',
+                     'ERP_AUTHORIZATION', 'WOO_AUTHORIZATION'},
+        'optional': {'COMMERCE_CATALOG_TLS_CERT', 'COMMERCE_CATALOG_TLS_KEY',
+                     'COMMERCE_CATALOG_TLS_CLIENT_CA'},
+    },
 }
 FORBIDDEN_VALUES = ('INJECT', 'CHANGE_ME', 'your_')
 

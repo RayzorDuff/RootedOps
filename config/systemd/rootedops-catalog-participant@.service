@@ -1,0 +1,28 @@
+[Unit]
+Description=RootedOps private catalog tax participant adapter (%i)
+After=network-online.target
+ConditionPathExists=/run/rootedops/catalog-participant-%i-authorized
+ConditionPathExists=/run/rootedops/catalog-participant-%i.json
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=rootedops-catalog-participant-%i
+StateDirectoryMode=0700
+LoadCredential=participant.json:/run/rootedops/catalog-participant-%i.json
+WorkingDirectory=/opt/rootedops
+ExecStart=/opt/rootedops/.commerce-venv/bin/python -B /opt/rootedops/scripts/commerce_catalog_participant.py %d/participant.json
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+UMask=0077

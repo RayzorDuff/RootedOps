@@ -34,8 +34,13 @@ def origin(value):
     return value.rstrip('/')
 
 
-def request(base, authorization, path, method='GET', body=None):
-    opener = build_opener(HTTPSHandler(context=ssl.create_default_context()), RefuseRedirect)
+def request(base, authorization, path, method='GET', body=None, *,
+            ca_file=None, client_cert=None, client_key=None):
+    context = ssl.create_default_context(cafile=ca_file)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    if client_cert:
+        context.load_cert_chain(certfile=client_cert, keyfile=client_key)
+    opener = build_opener(HTTPSHandler(context=context), RefuseRedirect)
     headers = {'Authorization': authorization, 'Accept': 'application/json'}
     if body is not None:
         headers['Content-Type'] = 'application/json'

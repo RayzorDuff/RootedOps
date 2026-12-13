@@ -89,7 +89,10 @@ class Services:
             path += '/' + payload['job']
         return request(origin(remote['origin']), remote['authorization'], path,
                        'GET' if action == 'observed' else 'POST',
-                       None if action == 'observed' else payload)
+                       None if action == 'observed' else payload,
+                       ca_file=remote.get('ca_file') or self.config.get('tls_ca_file'),
+                       client_cert=remote.get('client_cert') or self.config.get('tls_client_cert'),
+                       client_key=remote.get('client_key') or self.config.get('tls_client_key'))
 
 
 def initialize(db, base):
@@ -153,6 +156,14 @@ def cycle(api, db, now):
         try:
             observe()
         except Exception:
+            try:
+                api.mp(dict(action='revoke', provider='woocommerce', site_key=base['site_key'],
+                            job=job, digest=digest, reason='observation_failed'))
+            except Exception:
+                pass
+            with db:
+                db.execute('INSERT INTO events VALUES(?,?,?)', (job, now, 'revoked'))
+                db.execute("UPDATE jobs SET state='policy_pending' WHERE job=?", (job,))
             return 'policy_pending'
         return 'ready'
     if state == 'ready' or attempts >= LIMIT or due > now:
@@ -216,9 +227,33 @@ def cycle(api, db, now):
         return issue
 
 
+def recover(api, db, job, now, *, rollback=False):
+    """Operator-authorized recovery of an interrupted or failed catalog rollout."""
+    row = db.execute('SELECT packet,state FROM jobs WHERE job=?', (job,)).fetchone()
+    require(row is not None)
+    packet = json.loads(row[0])
+    previous = packet['previous']
+    current_digest = db.execute('SELECT current FROM channel WHERE id=1').fetchone()[0]
+    # Refuse to roll back a job that is already the committed channel policy unless explicitly requested.
+    if row[1] == 'ready' and current_digest == packet['digest'] and not rollback:
+        raise Blocked()
+    results = {}
+    for party in PARTIES:
+        results[party] = api.peer(party, 'recover', dict(job=job, previous=previous, rollback=rollback))
+    if rollback:
+        api.mp(dict(action='revoke', provider='woocommerce', site_key=packet['site_key'],
+                    job=job, digest=packet['digest'], reason='interrupted_rollout'))
+    with db:
+        db.execute('INSERT INTO events VALUES(?,?,?)', (job, now, 'recovered'))
+        db.execute("UPDATE jobs SET state='recovered', attempts=0, due=0 WHERE job=?", (job,))
+    return dict(recovered=job, parties=results)
+
+
 def main():
     os.umask(0o077)
-    config = private_json(sys.argv[1])
+    args = sys.argv[1:]
+    config_path = args[0]
+    config = private_json(config_path)
     state = Path(os.environ['STATE_DIRECTORY'])
     with (state / 'lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -226,7 +261,11 @@ def main():
         base = config['channel_tax_policy']
         require(base['site_key'] == config['site_key'])
         initialize(db, base)
-        print(cycle(Services(config), db, int(time.time())))
+        if len(args) >= 3 and args[1] == '--recover':
+            rollback = '--rollback' in args[3:]
+            print(json.dumps(recover(Services(config), db, args[2], int(time.time()), rollback=rollback), sort_keys=True))
+        else:
+            print(cycle(Services(config), db, int(time.time())))
 
 
 if __name__ == '__main__':

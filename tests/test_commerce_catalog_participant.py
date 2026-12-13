@@ -86,3 +86,51 @@ class ParticipantTests(unittest.TestCase):
                                dict(fixture.woo['17'], status='draft', **change['after'])]
             self.assertEqual(adapter.execute('project', request), dict(verified=packet['job']))
             self.assertEqual(woo.call_args_list[-2].kwargs, dict(body=change['after']))
+
+    def test_interrupted_rollout_recovery_and_historical_replay_rejection(self):
+        fixture = Fixture()
+        fixture.rows[0]['lifecycle_state'] = 'active'
+        fixture.woo['17']['tax_status'] = 'taxable'
+        packet, *_ = prepare(fixture.base, fixture.snapshot(), DAY)
+        previous = policy_digest(fixture.base)
+        job = policy_digest(packet)
+        packet.update(previous=previous, job=job)
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(peer, 'collect', side_effect=lambda *_: fixture.snapshot()), \
+                patch.object(peer.subprocess, 'run') as probe, \
+                patch.object(peer, 'datetime') as clock:
+            probe.return_value.stdout = json.dumps(dict(catalog_job=job, catalog_active=packet['active'],
+                                                       policy_sha256=packet['digest']))
+            clock.now.return_value.date.return_value.isoformat.return_value = DAY
+            path = Path(directory) / 'runtime'
+            peer.publish(path, dict(channel_tax_policy=fixture.base, site_key=fixture.base['site_key'],
+                                    policy_sha256=previous))
+            adapter = peer.Participant(dict(party='worker', runtime=path, state=directory,
+                                            probe=['/test/probe'], source=dict(site_key=fixture.base['site_key'])))
+            # Stage then recover before activation (interrupted rollout).
+            adapter.execute('stage', packet)
+            self.assertTrue((Path(directory) / 'pending.json').exists())
+            rec = adapter.execute('recover', dict(job=job, previous=previous, rollback=False))
+            self.assertEqual(rec, dict(recovered=job, active_digest=previous, rolled_back=False))
+            self.assertFalse((Path(directory) / 'pending.json').exists())
+            # Stage + activate, then reject stale/historical replay and verify authorized rollback.
+            adapter.execute('stage', packet)
+            adapter.execute('activate', dict(job=job, previous=previous))
+            # Stale previous digest must be rejected on stage.
+            stale_packet = dict(packet, previous='0' * 64)
+            with self.assertRaises(Blocked):
+                adapter.execute('stage', stale_packet)
+            # Authorized rollback restores previous policy digest.
+            rb = adapter.execute('recover', dict(job=job, previous=previous, rollback=True))
+            self.assertEqual(rb, dict(recovered=job, active_digest=previous, rolled_back=True))
+            self.assertEqual(policy_digest(peer.private_json(path)['channel_tax_policy']), previous)
+
+    def test_non_loopback_binding_requires_tls(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'runtime'
+            peer.publish(path, dict(channel_tax_policy={}))
+            with self.assertRaises(Blocked):
+                peer.build_server(dict(party='worker', runtime=path, state=directory, port=0,
+                                       bind='0.0.0.0', probe=['/test/probe'],
+                                       source=dict(site_key='danks.store'),
+                                       authorization='Bearer ' + 'x' * 45))

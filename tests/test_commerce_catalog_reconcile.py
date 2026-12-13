@@ -8,7 +8,7 @@ from test_commerce_catalog_tax import fixtures, DAY
 from test_commerce_checkout_tax import NOW
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
-from commerce_catalog_reconcile import cycle, initialize, policy_digest, Blocked, prepare
+from commerce_catalog_reconcile import cycle, initialize, policy_digest, Blocked, prepare, recover
 
 
 class Fixture:
@@ -21,6 +21,7 @@ class Fixture:
         self.calls = []
         self.writes = []
         self.commits = {}
+        self.revocations = []
         self.fail = None
 
     def snapshot(self):
@@ -32,6 +33,9 @@ class Fixture:
             if self.fail == 'ack':
                 raise TimeoutError('sensitive')
             return dict(committed=p['digest'])
+        if p['action'] == 'revoke':
+            self.revocations.append(p)
+            return dict(revoked=p['digest'])
 
     def project(self, job, change):
         self.writes.append(change)
@@ -44,6 +48,8 @@ class Fixture:
             return dict(staged=packet['job'], retained=packet['previous'], compatible=True)
         if action == 'activate':
             return dict(active=packet['job'])
+        if action == 'recover':
+            return dict(recovered=packet['job'], active_digest=packet['previous'], rolled_back=packet.get('rollback', False))
         if self.fail == party:
             raise ValueError('sensitive')
         return dict(party=party, digest=self.packet['digest'], job=packet['job'],
@@ -110,3 +116,27 @@ class ReconcileTest(unittest.TestCase):
         self.assertEqual(cycle(api, self.db, NOW), 'ready')
         self.assertEqual(set(api.packet['active']), {'17'})
         self.assertEqual(api.woo['19']['tax_status'], 'none')
+
+    def test_failed_observation_revokes_prior_readiness(self):
+        api = self.api
+        self.assertEqual(cycle(api, self.db, NOW), 'ready')
+        self.assertEqual(api.revocations, [])
+        api.fail = 'checkout'
+        self.assertEqual(cycle(api, self.db, NOW + 10), 'policy_pending')
+        self.assertEqual(len(api.revocations), 1)
+        self.assertEqual(api.revocations[0]['reason'], 'observation_failed')
+        self.assertEqual(api.revocations[0]['digest'], api.packet['digest'])
+
+    def test_authorized_recovery_of_interrupted_rollout(self):
+        api = self.api
+        api.fail = 'woo'
+        self.assertEqual(cycle(api, self.db, NOW), 'policy_pending')
+        job = self.db.execute('SELECT job FROM jobs').fetchone()[0]
+        api.fail = None
+        result = recover(api, self.db, job, NOW + 30, rollback=True)
+        self.assertEqual(result['recovered'], job)
+        self.assertEqual(set(result['parties']), {'erp', 'worker', 'woo', 'checkout'})
+        self.assertEqual(len(api.revocations), 1)
+        self.assertEqual(api.revocations[0]['reason'], 'interrupted_rollout')
+        self.assertEqual(self.db.execute('SELECT state,attempts FROM jobs WHERE job=?', (job,)).fetchone(),
+                         ('recovered', 0))

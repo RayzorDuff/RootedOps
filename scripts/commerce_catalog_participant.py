@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -63,10 +64,17 @@ class Participant:
         with (self.state / 'lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             pending = self.state / 'pending.json'
+            current = private_json(self.runtime)
+            history = current.get(self.key + '_history', {})
+            if action == 'recover':
+                return self._recover(body, current, history, pending)
             if pending.exists():
                 require(private_json(pending)['job'] == job)
-            current = private_json(self.runtime)
             if action == 'stage' and not path.exists():
+                current_digest = policy_digest(current[self.key])
+                # Reject stale policy base and historical digest replay/downgrade.
+                require(body.get('previous') == current_digest)
+                require(body.get('digest') not in history or body.get('digest') == current_digest)
                 self.validate(body, current[self.key], action)
                 publish(pending, dict(job=job))
                 publish(path, dict(packet=body, before=policy_digest(current)))
@@ -85,7 +93,8 @@ class Participant:
             active = current.get('catalog_job') == job
             if not active:
                 require(record['before'] == policy_digest(current))
-            history = current.get(self.key + '_history', {})
+                require(previous == policy_digest(current[self.key]))
+                require(packet['digest'] not in history or packet['digest'] == previous)
             base = history[previous] if active else current[self.key]
             changes = self.validate(packet, base, action)
             if action == 'project':
@@ -132,6 +141,31 @@ class Participant:
             return dict(job=job, party=self.party, digest=observed['policy_sha256'],
                         active_sha256=policy_digest(observed['catalog_active']))
 
+    def _recover(self, body, current, history, pending):
+        """Clear an interrupted staged job or perform an authorized rollback to previous."""
+        job = body['job']
+        previous = body.get('previous', '')
+        require(re.fullmatch('[a-f0-9]{64}', previous))
+        rollback = body.get('rollback', False) is True
+        if pending.exists():
+            require(private_json(pending)['job'] == job)
+        is_active = current.get('catalog_job') == job
+        if not is_active:
+            pending.unlink(missing_ok=True)
+            (self.state / (job + '.json')).unlink(missing_ok=True)
+            return dict(recovered=job, active_digest=policy_digest(current[self.key]), rolled_back=False)
+        require(rollback and previous in history)
+        prior_policy = history[previous]
+        require(policy_digest(prior_policy) == previous)
+        restored = dict(current)
+        restored[self.key] = prior_policy
+        restored.pop('catalog_job', None)
+        if self.party == 'woo':
+            restored['policy_sha256'] = previous
+        publish(self.runtime, restored)
+        pending.unlink(missing_ok=True)
+        return dict(recovered=job, active_digest=previous, rolled_back=True)
+
 
 def application(config):
     adapter = Participant(config)
@@ -146,7 +180,8 @@ def application(config):
                 if env['REQUEST_METHOD'] == 'GET' and re.fullmatch('/catalog/v1/observed/[a-f0-9]{64}', route):
                     result = adapter.execute('observed', dict(job=route.split('/')[-1]))
                 else:
-                    require(env['REQUEST_METHOD'] == 'POST' and route in ('/catalog/v1/stage', '/catalog/v1/activate', '/catalog/v1/project'))
+                    require(env['REQUEST_METHOD'] == 'POST' and route in (
+                        '/catalog/v1/stage', '/catalog/v1/activate', '/catalog/v1/project', '/catalog/v1/recover'))
                     size = int(env['CONTENT_LENGTH'])
                     require(0 < size <= 1_048_576)
                     result = adapter.execute(route.split('/')[-1], json.loads(env['wsgi.input'].read(size)))
@@ -158,8 +193,27 @@ def application(config):
     return handle
 
 
+def build_server(settings):
+    bind = settings.get('bind', '127.0.0.1')
+    use_tls = bool(settings.get('tls_cert') or settings.get('tls_key'))
+    if use_tls:
+        require(bool(settings.get('tls_cert')) and bool(settings.get('tls_key')))
+    else:
+        require(bind in ('127.0.0.1', '::1'))
+    server = make_server(bind, settings['port'], application(settings))
+    if use_tls:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(certfile=settings['tls_cert'], keyfile=settings['tls_key'])
+        if settings.get('tls_client_ca'):
+            context.verify_mode = ssl.CERT_REQUIRED
+            context.load_verify_locations(cafile=settings['tls_client_ca'])
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+    return server
+
+
 if __name__ == '__main__':
     os.umask(0o077)
     settings = private_json(sys.argv[1])
-    with make_server('127.0.0.1', settings['port'], application(settings)) as server:
+    with build_server(settings) as server:
         server.serve_forever()

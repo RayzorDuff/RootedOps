@@ -118,7 +118,17 @@ class OrderUnitContractTests(unittest.TestCase):
             self.assertIs(config[key], False, key)
         self.assertIs(config['routine_order_policy']['enabled'], False)
         self.assertIs(config['channel_tax_policy']['enabled'], False)
-        self.assertEqual(set(ROLES), {'receiver', 'worker', 'gift-worker', 'operator', 'checkout-tax'})
+        self.assertEqual(set(ROLES), {'receiver', 'worker', 'gift-worker', 'operator', 'checkout-tax',
+                                      'catalog-tax', 'catalog-participant'})
+
+    def test_catalog_participant_unit_is_gated_and_hardened(self):
+        service = self.unit('rootedops-catalog-participant@.service')
+        for setting in ('ConditionPathExists=/run/rootedops/catalog-participant-%i-authorized',
+                        'ConditionPathExists=/run/rootedops/catalog-participant-%i.json',
+                        'DynamicUser=yes', 'NoNewPrivileges=yes', 'ProtectSystem=strict',
+                        'CapabilityBoundingSet=', 'commerce_catalog_participant.py'):
+            self.assertIn(setting, service)
+        self.assertNotIn('WantedBy', service)
 
     def test_checkout_listens_apart_from_admission_and_requires_volatile_authorization(self):
         service = self.unit('rootedops-checkout-tax.service')
