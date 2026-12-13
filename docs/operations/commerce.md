@@ -556,6 +556,128 @@ Install (no activation): copy the units to `/etc/systemd/system`, the repository
 
 Activate only with operator approval, after the routine financial and tax policy review: `touch /run/rootedops/commerce-order-worker-authorized` then `systemctl start rootedops-order-admission.timer`. `/run` is tmpfs, so a reboot or restore leaves every unit disabled. Stop with `systemctl stop rootedops-order-admission.timer` and remove the authorization file. Receipts and idempotency stay in the inbox and ERP. Before activation, enable and verify commerce timer fencing on the backup host. For a same-host restore, stop the admission timer, remove its authorization marker, and verify the oneshot has drained before replacing any inbox, MP or ERP data. Keep runtime authorization and environment projections out of restored state.
 
+### Routine financial retry and diagnosis
+
+A lost ERP response or retryable ERP or Clover HTTP failure schedules a new
+attempt on the same authenticated Woo snapshot. The next attempt reads by
+durable ERP financial identity before posting. For an existing receipt, ERP
+checks the native invoice and any payment and the worker completes the
+MushroomProcess linkage. An active unlinked native invoice blocks routine
+posting. A cancelled invoice may coexist with the new reconciliation.
+
+The admission GET reports `financial_attempts`, `financial_next_attempt_at`
+and the last action code. `routine_financial_retry` means the worker will
+retry automatically. `routine_financial_retry_exhausted` means the five
+attempts or the final lease have been exhausted. `routine_financial_review`
+requires correcting the reported business or configuration problem. Check
+restricted worker and ERP logs with the shared request correlation, and
+review the current links to the native documents. After correcting the
+problem, POST the supported exact-receipt retry using the event ID surfaced
+by the operator API. The API resets scheduling only. It cannot charge a card
+or create a document directly.
+
+#### Apply the financial retry schema and runtime
+
+Use a reviewed merge, a protected backup of the current integration runtime
+and inbox, and the existing ERP deployment and restore procedure. Coordinate
+a maintenance window with owners of the worker, ERP and backup fencing.
+These commands apply to the financial retry increment. Nationwide checkout
+activation requires a separate validated release.
+
+```bash
+# Run from the reviewed RootedOps main checkout using Bash.
+set -euo pipefail
+test "$(git branch --show-current)" = main
+test "$(git rev-parse HEAD)" = "${APPROVED_ROOTEDOPS_SHA:?reviewed merge SHA required}"
+sudo systemctl stop rootedops-order-admission.timer
+sudo rm -f /run/rootedops/commerce-order-worker-authorized
+# Allow the current oneshot to drain. An inactive result is required.
+test "$(systemctl show -p ActiveState --value rootedops-order-admission.service)" = inactive
+
+# Use the existing private libpq service for the exact order inbox database.
+psql 'service=rootedops-order-inbox-schema' -X -v ON_ERROR_STOP=1 -c 'SELECT current_database()'
+psql 'service=rootedops-order-inbox-schema' -X -v ON_ERROR_STOP=1 -f integrations/commerce/inbox.sql
+
+./erpnext/deploy.sh erp.danks.store commerce
+test "$(git rev-parse HEAD)" = "$APPROVED_ROOTEDOPS_SHA"
+
+git archive "$APPROVED_ROOTEDOPS_SHA" integrations/commerce scripts/commerce_order_worker_env.py |
+  sudo tar -x -C /opt/rootedops
+sudo systemd-analyze verify /etc/systemd/system/rootedops-order-admission.service /etc/systemd/system/rootedops-order-admission.timer
+sudo python3 /opt/rootedops/scripts/commerce_order_worker_env.py worker /opt/rootedops/.env /run/rootedops/commerce-order-worker.env
+```
+
+Match the displayed database with the reviewed inbox database before applying
+the SQL. The schema role owns the inbox table. Verify the runtime roles'
+existing table grants and read back the four `financial_*` columns. Verify
+the ERP method behavior on a synthetic installation before deploying the
+worker. The production deployment script follows `origin/main`, so hold
+concurrent deployments during the reviewed window. Do not run `cycle` as a
+production smoke test. Verify the restricted health and status paths, then
+follow the existing explicit activation procedure only for the approved
+tax and financial scope. Postage authorization is independent.
+
+For immediate rollback, stop the timer, remove the marker and wait for the
+oneshot to drain as shown above. Keep the additive PostgreSQL columns and
+receipts. Restore the verified worker files from the prior reviewed Git SHA
+and leave the marker absent until ERP and worker compatibility is confirmed.
+Use a reviewed revert PR plus the same ERP deployment command for a source
+rollback. Use the [backup and recovery procedure](backup-and-recovery.md)
+for restoration of data or images. Do not roll back financial effects by
+restoring the worker alone or replaying orders.
+
+#### Credential exposure response
+
+Treat the affected Woo Basic credential as exposed. Determine which API key
+it used in the protected store, restrict access to affected Error Logs,
+telemetry, backups and log forwarding, and record the affected window
+privately. Preserve incident evidence under restricted retention. With
+operator authorization, create a replacement scoped Woo REST key for the
+authorized integration, update the private ERP customer-sync setting, verify
+profile read and approved write behavior on a synthetic tenant, and revoke
+the old key after safe cutover. Verify the old key fails an authorized
+read-only check. Review whether ERP API, Clover, resolver, Woo webhook and
+HMAC secrets appeared in the same logs or backups. Rotate affected
+credentials individually with both trusted ends coordinated. Preserve
+verification of earlier signed receipts through the agreed key transition.
+Do not copy raw Frappe tracebacks into a ticket. Use operation, error type,
+HTTP status and correlation ID. Verify Frappe traceback settings and
+forwarder redaction separately for requests outside the protected commerce
+RPCs.
+
+### Economic-nexus monitoring
+
+Run the read-only evaluator against archived, reviewed input snapshots.
+
+```sh
+python3 integrations/commerce/nexus_monitor.py "$NEXUS_POLICY" "$NEXUS_SNAPSHOT" > "$NEXUS_REPORT"
+```
+
+Keep inputs and report in protected accounting storage. Capture covered
+periods and SHA-256 of source exports from Woo, Ecwid history, Clover,
+farmers markets, ERPNext and MushroomProcess, plus any new channels. Tie
+overlapping records to a canonical sale and reconcile totals and counts to
+the source exports before marking coverage complete. An export with no sales
+requires evidence of complete coverage. Include destination state, receipts,
+marketplace responsibility, amount categories, returns and transaction-count
+eligibility without exporting full addresses or tender details. Record the
+reviewed basis and lookback windows per jurisdiction. See the
+[authority register](../engineering/context/commerce-tax-authorities.md).
+
+Run after monthly close and more frequently where close to a threshold.
+Investigate incomplete or stale coverage before relying on a below-threshold
+observation. Retain dated snapshots and investigate any previous crossing
+even if subsequent refunds lower the current aggregate. Confirm physical
+presence separately, including inventory and event locations, staff,
+contractors and prior registration commitments. For a threshold alert,
+confirm the first legally relevant crossing date and the jurisdiction's
+registration and commencement date. Obtain the appropriate approvals,
+document registration status and effective dates, and activate a new policy
+only after independent checkout and ERP tests. Renew evidence on business
+changes and rate or law changes. The monitor reports observed threshold
+status and does not grant permission to collect or produce a no-collection
+checkout determination.
+
 ### Appsmith admission binding (operator API)
 
 The canonical Appsmith export holds only the placeholder origin `https://commerce-admission.invalid`, no headers and no credentials. After importing, edit the `mushroomprocess-commerce-admission` datasource in Appsmith: set the private origin of `rootedops-order-operator` and add one header `Authorization: Bearer <COMMERCE_ORDER_OPERATOR_TOKEN>`; Appsmith stores it encrypted outside the export. The service listens on loopback by default. If Appsmith runs in a container, set `COMMERCE_OPERATOR_BIND` in the private `.env` to the host's private bridge address (the projector passes it to the operator role only); wildcard and public addresses are refused. Use a token distinct from the webhook secret and every ERP or payment credential. Verify with `GET /operator/admission/<order-id>` (200 with `admission_stage`, `next_step`, and ERP links when present) and that a wrong token returns 404.
