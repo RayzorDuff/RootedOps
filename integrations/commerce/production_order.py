@@ -8,9 +8,9 @@ from pathlib import Path
 from wsgiref.simple_server import make_server
 
 from catalog_mapping import SUPPORTED_CATALOG_MODES, load_reviewed_cohort, merge_order_admission_config, validate_legacy_24_rollback
-from clover_sandbox import CloverSandboxEvidence
-from customer_signals import request_erp_customer
-from inbox import Inbox, PostgresInventory, ReviewedERP, application, deliver_one
+from clover_sandbox import CloverSandboxEvidence, CloverUnavailable
+from customer_signals import ERPRequestError, request_erp_customer
+from inbox import FINANCIAL_REVIEW_CODES, Inbox, PostgresInventory, ReviewedERP, application, deliver_one
 from payment_reconciliation import reconcile_capture
 from orders import TAX_REVIEW_ACTIONS, normalize_order
 from shipment_reconciliation import reconcile_shipment
@@ -173,6 +173,7 @@ def admission_status(receipts, ledger):
     elif not ledger.get('reservation_confirmed'):
         step = error or 'verify_financial_evidence_and_reservation'
         stage = 'financial_review'
+        retry = current is latest and error in FINANCIAL_REVIEW_CODES
     elif not ledger.get('sales_invoice'):
         step = 'verify_invoice_link'
         stage = 'financial_review'
@@ -190,6 +191,8 @@ def admission_status(receipts, ledger):
             **({'review_action': TAX_REVIEW_ACTIONS[error]} if error in TAX_REVIEW_ACTIONS else {}),
             'next_step': step, 'admission_stage': stage, 'failed_target': failed_target,
             'tax_evidence': tax, 'payment_evidence': payment,
+            'financial_attempts': current.get('financial_attempts', 0),
+            'financial_next_attempt_at': current.get('financial_next_attempt_at'),
             'safe_retry_event_id': current['event_id'] if retry else None,
             'fulfillment_prerequisites_verified': step == 'review_fulfillment_workspace',
             'ledger': ledger}
@@ -323,7 +326,11 @@ def routine_cycle(inbox, mp, config):
             continue
         if (event.get('payment_processor') not in ('clover', 'no_payment_required') or event.get('refunds')
                 or event['status'] not in ('processing', 'completed')
-                or 'channel_tax_evidence' not in event):
+                or 'channel_tax_evidence' not in event
+                or gift_only and event['payment_processor'] != 'no_payment_required'):
+            continue
+        claim = inbox.claim_routine_finance(key, event['event_id'])
+        if claim is None:
             continue
         try:
             if event['payment_processor'] == 'no_payment_required':
@@ -336,10 +343,14 @@ def routine_cycle(inbox, mp, config):
                     raise ValueError('Posting date requires reconciliation')
                 outcome['capture'] = reconcile_capture(inbox, mp, erp, clover, key, checkout, secret,
                                                        production=True, routine_policy_id=finance['policy_id'])['status']
-            inbox.note_routine_financial_result(key, event['event_id'], None)
-        except (TypeError, ValueError, RuntimeError):
-            outcome['capture'] = 'routine_financial_review'
-            inbox.note_routine_financial_result(key, event['event_id'], outcome['capture'])
+        except (ERPRequestError, CloverUnavailable) as error:
+            outcome['capture'] = inbox.note_routine_financial_result(
+                key, event['event_id'], claim, retryable=error.retryable)
+        except (KeyError, TypeError, ValueError, RuntimeError):
+            outcome['capture'] = inbox.note_routine_financial_result(
+                key, event['event_id'], claim, retryable=False)
+        else:
+            inbox.note_routine_financial_result(key, event['event_id'], claim)
     return outcomes
 
 

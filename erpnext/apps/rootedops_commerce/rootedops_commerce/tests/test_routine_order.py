@@ -10,12 +10,32 @@ from frappe.tests import IntegrationTestCase
 from frappe.utils import today
 
 from rootedops_commerce.clover_payment import read_routine_capture, reconcile_capture
+from rootedops_commerce.diagnostics import commerce_rpc
 from rootedops_commerce.external_receipt import canonical
 from rootedops_commerce.order_service import stage_order
 from rootedops_commerce.zero_balance import attach, read_routine_zero_balance
 
 
 class TestRoutineOrder(IntegrationTestCase):
+    def test_commerce_rpc_rolls_back_with_sanitized_diagnostics(self):
+        @commerce_rpc
+        def operation(payload):
+            raise RuntimeError('instance-secret ' + payload)
+
+        with (patch.object(frappe.local, 'request', object(), create=True),
+              patch.object(frappe, 'get_request_header', return_value='a' * 32),
+              patch.object(frappe.db, 'rollback') as rollback,
+              patch.object(frappe, 'clear_messages') as clear_messages,
+              patch.object(frappe, 'logger') as logger):
+            response = operation('private-payload')
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(response.get_json(), dict(operation='operation', exc_type='RuntimeError',
+                                                   correlation='a' * 32, status=500))
+        rollback.assert_called_once()
+        clear_messages.assert_called_once()
+        self.assertNotIn('instance-secret', str(logger.mock_calls))
+        self.assertNotIn('private-payload', str(logger.mock_calls))
+
     def test_paid_and_promotional_checkout(self):
         def make(doctype, **fields):
             return frappe.get_doc(dict(doctype=doctype, **fields)).insert()
@@ -171,6 +191,8 @@ class TestRoutineOrder(IntegrationTestCase):
                 if zero:
                     proof = dict(event, routine_policy_id=policy['policy_id'], channel_tax_evidence=quote)
                     before = frappe.db.count('Payment Entry', {'company': company.name})
+                    self.assertEqual(read_routine_zero_balance(proof, allow_missing=True),
+                                     {'status': 'not_posted'})
                     first = attach(proof)
                     self.assertEqual(first['treatment'], 'owner_distribution' if gift else 'promotional_expense')
                     self.assertEqual(first, attach(proof))
@@ -184,6 +206,8 @@ class TestRoutineOrder(IntegrationTestCase):
                                  provider_environment='sandbox', verification='verified_adapter', state='captured',
                                  processor_reference_type='clover_ecommerce_charge', refunded_amount='0.00',
                                  captured_amount=total, currency='USD')
+                    self.assertEqual(read_routine_capture(json.dumps(proof), sign(proof), allow_missing=True),
+                                     {'status': 'not_posted'})
                     first = reconcile_capture(json.dumps(proof), sign(proof))
                     self.assertEqual(first, reconcile_capture(json.dumps(proof), sign(proof)))
                     self.assertEqual(first, read_routine_capture(json.dumps(proof), sign(proof)))

@@ -4,6 +4,8 @@ import json
 
 import frappe
 
+from rootedops_commerce.diagnostics import commerce_rpc
+
 from rootedops_commerce.contract import mapping_key
 from rootedops_commerce import live_order
 from rootedops_commerce.external_receipt import canonical, finish, lock_receipt
@@ -42,6 +44,7 @@ def verified_config(data, signature):
 
 
 @frappe.whitelist(methods=['POST'])
+@commerce_rpc
 def reconcile_capture(payload, signature):
     _authorized(financial=True)
     data = frappe.parse_json(payload)
@@ -78,13 +81,14 @@ def reconcile_capture(payload, signature):
         _verify_clearing(prior['payment_entry'], clearing.name, data)
         attach(dict(source, sales_invoice=state.sales_invoice, payment_entry=state.payment_entry))
         return prior
+    if routine:
+        from rootedops_commerce.routine_order import require_no_financial_effects
+        require_no_financial_effects(state, order)
     if order.docstatus == 0:
         if state.sales_invoice or state.payment_entry:
             raise ValueError('Draft order has linked financial documents; review required')
         order.submit()
     if state.sales_invoice or state.payment_entry:
-        if routine:
-            raise ValueError('Pre-existing financial effects require explicit reconciliation')
         if not state.sales_invoice or not state.payment_entry:
             raise ValueError('Partial pre-existing ERP links require reviewed reconciliation')
         invoice_name, payment_name = state.sales_invoice, state.payment_entry
@@ -131,7 +135,8 @@ def _verify_invoice_taxes(invoice, order):
         raise ValueError('Native invoice tax liabilities differ from checkout evidence')
 
 @frappe.whitelist(methods=['POST'])
-def read_routine_capture(payload, signature):
+@commerce_rpc
+def read_routine_capture(payload, signature, allow_missing=False):
     """Read durable receipt and native documents independently of the write response."""
     import hashlib
 
@@ -142,25 +147,29 @@ def read_routine_capture(payload, signature):
     config = verified_config(data, signature)
     identity = [data['provider_environment'], data['merchant_id'], data['payment_id']]
     key = hashlib.sha256(canonical(['clover_capture', identity])).hexdigest()
+    state = frappe.get_doc('Commerce Order State', mapping_key(data['provider'], data['site_key'], data['external_order_id']))
+    state.check_permission('read')
+    order = frappe.get_doc('Sales Order', state.sales_order)
+    order.check_permission('read')
+    from rootedops_commerce.routine_order import require_no_financial_effects, verify_capture
+    verify_capture(data, state, order, config)
+    if allow_missing is True and not frappe.db.exists('Commerce External Receipt', key):
+        require_no_financial_effects(state, order)
+        return {'status': 'not_posted'}
     receipt = frappe.get_doc('Commerce External Receipt', key)
     receipt.check_permission('read')
     basis = {k: v for k, v in data.items() if k not in ('source_revision', 'channel_quote_id')}
     if receipt.fingerprint != hashlib.sha256(canonical(basis)).hexdigest():
         raise ValueError('Routine capture receipt fingerprint differs')
-    state = frappe.get_doc('Commerce Order State', mapping_key(data['provider'], data['site_key'], data['external_order_id']))
-    state.check_permission('read')
     result = json.loads(receipt.result)
     if result != dict(sales_order=state.sales_order, sales_invoice=state.sales_invoice, payment_entry=state.payment_entry):
         raise ValueError('Routine capture native links differ')
-    order = frappe.get_doc('Sales Order', state.sales_order)
     invoice = frappe.get_doc('Sales Invoice', state.sales_invoice)
     payment = frappe.get_doc('Payment Entry', state.payment_entry)
-    for doc in (order, invoice, payment):
+    for doc in (invoice, payment):
         doc.check_permission('read')
-        if doc.docstatus != 1:
-            raise ValueError('Routine financial documents are not submitted')
-    from rootedops_commerce.routine_order import verify_capture
-    verify_capture(data, state, order, config)
+    if any(doc.docstatus != 1 for doc in (order, invoice, payment)):
+        raise ValueError('Routine financial documents are not submitted')
     _verify_invoice_taxes(invoice, order)
     if (invoice.update_stock or invoice.is_return or invoice.currency != data['currency']
             or invoice.company != order.company or invoice.customer != order.customer

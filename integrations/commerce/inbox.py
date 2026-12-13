@@ -5,6 +5,7 @@ once: downstream operations MUST use the event/order identities idempotently.
 """
 import json
 from pathlib import Path
+from random import randint
 import uuid
 from customer_signals import ERPRequestError
 from orders import TAX_REVIEW_ACTIONS, OrderReview, authenticate, normalize_order, normalize_woo, woo_source
@@ -17,6 +18,8 @@ ORDER_REVIEW_CODES = TAX_REVIEW_ACTIONS.keys() | {
     'channel_tax_configuration_review', 'destination_jurisdiction_review', 'promotion_policy_review',
     'routine_exception_review', 'owner_distribution_review',
 }
+FINANCIAL_MAX_ATTEMPTS = 5
+FINANCIAL_REVIEW_CODES = ('routine_financial_review', 'routine_financial_retry_exhausted')
 
 
 def same_receipt(stored, incoming):
@@ -180,11 +183,14 @@ class Inbox:
 
     def order_status(self, key):
         with self.connect() as db:
-            rows = db.execute("""SELECT i.event_id,i.revision,d.state,d.last_error,d.mp_receipt,d.erp_receipt
+            rows = db.execute("""SELECT i.event_id,i.revision,d.state,d.last_error,d.mp_receipt,d.erp_receipt,
+                        d.financial_attempts, to_char(d.financial_next_attempt_at AT TIME ZONE 'UTC',
+                            'YYYY-MM-DD"T"HH24:MI:SS"Z"')
                 FROM commerce_inbox i JOIN commerce_delivery d USING(provider,site_key,event_id)
                 WHERE i.provider=%s AND i.site_key=%s AND i.external_order_id=%s
                 ORDER BY i.received_at,i.event_id""", key).fetchall()
-        fields = ('event_id', 'revision', 'state', 'last_error', 'mushroomprocess', 'erp')
+        fields = ('event_id', 'revision', 'state', 'last_error', 'mushroomprocess', 'erp',
+                  'financial_attempts', 'financial_next_attempt_at')
         return [dict(zip(fields, row)) for row in rows]
 
     def order_queue(self, provider, site):
@@ -209,14 +215,70 @@ class Inbox:
                 ORDER BY external_order_id""", (site, cutoff)).fetchall()
         return [row[0] for row in rows]
 
-    def note_routine_financial_result(self, key, event_id, code):
-        if code not in (None, 'routine_financial_review'):
-            raise ValueError('Unknown financial review code')
+    def claim_routine_finance(self, key, event_id):
+        token = uuid.uuid4().hex
         with self.connect() as db:
-            db.execute("""UPDATE commerce_delivery d SET last_error=%s FROM commerce_inbox i
+            # An expired final attempt may have posted before the worker stopped.
+            # Surface it for scoped reconciliation instead of granting another write.
+            db.execute("""UPDATE commerce_delivery SET last_error='routine_financial_retry_exhausted',
+                            financial_lease_token=NULL, financial_lease_until=NULL
+                          WHERE (provider,site_key,event_id)=(%s,%s,%s)
+                            AND financial_attempts >= %s AND financial_lease_until < now()""",
+                       (*key[:2], event_id, FINANCIAL_MAX_ATTEMPTS))
+            row = db.execute("""UPDATE commerce_delivery d
+                SET financial_attempts=d.financial_attempts+1, financial_lease_token=%s,
+                    financial_lease_until=now()+interval '5 minutes', financial_next_attempt_at=NULL
+                FROM commerce_inbox i
                 WHERE (d.provider,d.site_key,d.event_id)=(i.provider,i.site_key,i.event_id)
                   AND (i.provider,i.site_key,i.external_order_id,i.event_id)=(%s,%s,%s,%s)
-                  AND d.state='done'""", (code, *key, event_id))
+                  AND d.state='done' AND d.financial_attempts < %s
+                  AND (d.last_error IS NULL OR d.last_error='routine_financial_retry')
+                  AND (d.financial_next_attempt_at IS NULL OR d.financial_next_attempt_at<=now())
+                  AND (d.financial_lease_until IS NULL OR d.financial_lease_until<now())
+                  AND NOT EXISTS (
+                      SELECT 1 FROM commerce_inbox n
+                      WHERE (n.provider,n.site_key,n.external_order_id)=(i.provider,i.site_key,i.external_order_id)
+                        AND (n.revision,n.received_at,n.event_id)>(i.revision,i.received_at,i.event_id))
+                RETURNING d.financial_attempts""", (token, *key, event_id, FINANCIAL_MAX_ATTEMPTS)).fetchone()
+        return (token, row[0]) if row else None
+
+    def note_routine_financial_result(self, key, event_id, claim, *, retryable=None):
+        token, attempt = claim
+        code = None
+        delay = None
+        if retryable is True:
+            code = 'routine_financial_retry_exhausted'
+            if attempt < FINANCIAL_MAX_ATTEMPTS:
+                code = 'routine_financial_retry'
+                base = 30 * 2 ** (attempt - 1)
+                delay = base + randint(0, base // 2)
+        elif retryable is False:
+            code = 'routine_financial_review'
+        with self.connect() as db:
+            db.execute("""UPDATE commerce_delivery SET last_error=%s, financial_lease_token=NULL,
+                        financial_lease_until=NULL, financial_next_attempt_at=now()+(%s * interval '1 second')
+                        WHERE (provider,site_key,event_id)=(%s,%s,%s)
+                          AND financial_lease_token=%s AND financial_lease_until>=now()""",
+                       (code, delay, *key[:2], event_id, token))
+        return code
+
+    def requeue_routine_finance(self, key, event_id):
+        """Reset a final retry state for the latest fully delivered snapshot."""
+        with self.connect() as db:
+            row = db.execute("""UPDATE commerce_delivery d SET financial_attempts=0,
+                        last_error=NULL, financial_next_attempt_at=NULL, financial_lease_until=NULL,
+                        financial_lease_token=NULL
+                FROM commerce_inbox i
+                WHERE (d.provider,d.site_key,d.event_id)=(i.provider,i.site_key,i.event_id)
+                  AND (i.provider,i.site_key,i.external_order_id,i.event_id)=(%s,%s,%s,%s)
+                  AND d.state='done' AND d.last_error IN (%s,%s) AND d.financial_lease_token IS NULL
+                  AND i.payload ? 'channel_tax_evidence'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM commerce_inbox n
+                      WHERE (n.provider,n.site_key,n.external_order_id)=(i.provider,i.site_key,i.external_order_id)
+                        AND (n.revision,n.received_at,n.event_id)>(i.revision,i.received_at,i.event_id))
+                RETURNING d.event_id""", (*key, event_id, *FINANCIAL_REVIEW_CODES)).fetchone()
+        return bool(row)
 
     def latest_order_source(self, key):
         with self.connect() as db:

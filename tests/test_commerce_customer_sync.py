@@ -240,7 +240,11 @@ class ProfileSync(unittest.TestCase):
                             conf={'commerce_customer_sync': conf},
                             local=SimpleNamespace(site='erp.danks.store'),
                             get_roles=lambda: ['Sales Manager']):
-            self.assertIs(self.sync.settings('shop-test.danks.store'), conf)
+            self.assertEqual(self.sync.settings('shop-test.danks.store'), conf)
+            with patch.dict(conf, woo_authorization='Basic synthetic', extra_secret='synthetic'):
+                settings = self.sync.settings('shop-test.danks.store')
+                self.assertNotIn('woo_authorization', settings)
+                self.assertNotIn('extra_secret', settings)
             with self.assertRaises(ValueError):
                 self.sync.settings('shop-test2.danks.store')
             with patch.dict(conf, woo_customer_ids=["invalid"]), self.assertRaises(ValueError):
@@ -272,11 +276,11 @@ class ProfileSync(unittest.TestCase):
                             conf={'commerce_customer_sync': conf},
                             local=SimpleNamespace(site='erp.danks.store'),
                             get_roles=lambda: ['Sales Manager']):
-            self.assertIs(self.sync.settings('shop-test.danks.store'), conf)
+            self.assertEqual(self.sync.settings('shop-test.danks.store'), conf)
             with patch.dict(conf, territory=''), self.assertRaisesRegex(ValueError, 'Territory'):
                 self.sync.settings('shop-test.danks.store')
             with patch.dict(conf, provision_new_woo_customers=False):
-                self.assertIs(self.sync.settings('shop-test.danks.store'), conf)
+                self.assertEqual(self.sync.settings('shop-test.danks.store'), conf)
 
     def test_ui_approved_link_syncs_without_a_file_allowlist_or_automatic_signup(self):
         conf = {'production_erp_pilot': True, 'woo_customer_ids': []}

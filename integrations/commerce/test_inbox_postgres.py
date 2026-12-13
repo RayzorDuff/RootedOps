@@ -111,6 +111,45 @@ class NativeInboxTests(unittest.TestCase):
         self.inbox.replay(('woocommerce','synthetic',received['event_id']))
         self.assertEqual(self.inbox.status(),[('pending',None,1)])
 
+    def test_financial_retry_backoff_concurrency_and_restart(self):
+        from inbox import FINANCIAL_MAX_ATTEMPTS
+
+        first = self.receive()['event_id']
+        second = self.receive(id=11)['event_id']
+        key = ('woocommerce', 'synthetic', '10')
+        other_key = ('woocommerce', 'synthetic', '11')
+        self.assertIsNone(self.inbox.claim_routine_finance(key, first))
+        with self.connect() as db:
+            db.execute("UPDATE commerce_delivery SET state='done'")
+        with ThreadPoolExecutor(2) as pool:
+            claims = list(pool.map(lambda _: self.inbox.claim_routine_finance(key, first), range(2)))
+        original, = [claim for claim in claims if claim]
+        self.assertEqual(original[1], 1)
+        self.assertEqual(self.inbox.note_routine_financial_result(key, first, original, retryable=True),
+                         'routine_financial_retry')
+        self.assertIsNone(self.inbox.claim_routine_finance(key, first))
+        status = self.inbox.order_status(key)[0]
+        self.assertEqual(status['financial_attempts'], 1)
+        self.assertIsNotNone(status['financial_next_attempt_at'])
+        self.assertIsNotNone(self.inbox.claim_routine_finance(other_key, second))
+
+        restarted = Inbox(self.connect)
+        with self.connect() as db:
+            db.execute("UPDATE commerce_delivery SET financial_next_attempt_at=now() WHERE event_id=%s",
+                       (first,))
+        interrupted = restarted.claim_routine_finance(key, first)
+        self.assertEqual(interrupted[1], 2)
+        with self.connect() as db:
+            db.execute("UPDATE commerce_delivery SET financial_lease_until=now()-interval '1 second', "
+                       "financial_attempts=%s WHERE event_id=%s", (FINANCIAL_MAX_ATTEMPTS - 1, first))
+        final = restarted.claim_routine_finance(key, first)
+        self.assertEqual(final[1], FINANCIAL_MAX_ATTEMPTS)
+        restarted.note_routine_financial_result(key, first, interrupted)
+        self.assertIsNone(restarted.claim_routine_finance(key, first))
+        self.assertEqual(restarted.note_routine_financial_result(key, first, final, retryable=True),
+                         'routine_financial_retry_exhausted')
+        self.assertIsNone(restarted.claim_routine_finance(key, first))
+
     def test_explicit_financial_reference_refresh_does_not_replay_order(self):
         from types import SimpleNamespace
         self.receive();key=('woocommerce','synthetic','10')

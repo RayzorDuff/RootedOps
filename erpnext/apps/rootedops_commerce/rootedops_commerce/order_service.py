@@ -8,6 +8,8 @@ import hashlib
 import json
 from decimal import Decimal
 import frappe
+
+from rootedops_commerce.diagnostics import commerce_rpc
 from rootedops_commerce.contract import mapping_key
 from rootedops_commerce import live_order, native_pricing
 
@@ -188,6 +190,7 @@ def _validate_mapped_commercial(values, event):
 
 
 @frappe.whitelist(methods=['POST'])
+@commerce_rpc
 def stage_order(payload):
     _authorized();data=frappe.parse_json(payload);event=data['event'];values=deepcopy(data['reviewed_draft'])
     customer_sync = frappe.conf.get('commerce_customer_sync') or {}
@@ -331,6 +334,7 @@ def check_draft_records(values):
 
 
 @frappe.whitelist(methods=['POST'])
+@commerce_rpc
 def resolve_order(payload):
     """Read current durable references after an explicit accounting link, without replay."""
     _authorized();data=frappe.parse_json(payload)
@@ -344,6 +348,7 @@ def resolve_order(payload):
 
 
 @frappe.whitelist(methods=['POST'])
+@commerce_rpc
 def attach_financial_documents(payload):
     """Accounts Manager links already submitted ERP documents; creates none."""
     _authorized(financial=True);data=frappe.parse_json(payload)
