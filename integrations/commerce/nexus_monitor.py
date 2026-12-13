@@ -111,12 +111,40 @@ def measure(rule, rows, start, end):
                 status='threshold_met' if crossed else 'approaching' if near else 'below_in_snapshot')
 
 
+def collection_readiness(facts, measurement, as_of):
+    """Report an administrative decision, without issuing a checkout quote."""
+    if not facts or not date.fromisoformat(facts['valid_from']) <= as_of <= date.fromisoformat(facts['valid_through']):
+        return 'business_review_missing'
+    if not facts['review_reference'] or not facts['legal_basis']:
+        raise ValueError('Collection readiness requires a reviewed legal basis and business facts')
+    presence = facts['physical_presence']
+    if presence not in ('present', 'absent', 'unknown'):
+        raise ValueError('Document physical presence as present, absent, or unknown')
+    decision = facts['decision']
+    if decision == 'registered':
+        if not facts['registration_reference']:
+            raise ValueError('An approved registration reference is required')
+        if as_of < date.fromisoformat(facts['collection_from']):
+            return 'collection_scheduled'
+        return 'approved_for_collection_review'
+    if decision not in ('no_obligation', 'review_required'):
+        raise ValueError('Unknown collection decision')
+    if presence == 'present' or measurement == 'threshold_met':
+        return 'registration_review_required'
+    if (decision == 'no_obligation' and presence == 'absent'
+            and measurement in ('below_in_snapshot', 'approaching')):
+        return 'reviewed_no_obligation'
+    return 'obligation_unresolved'
+
+
 def report(policy, snapshot):
     as_of = date.fromisoformat(snapshot['as_of'])
     if policy['version'] != 1 or snapshot['version'] != 1 or not policy['policy_id']:
         raise ValueError('Explicit versioned nexus monitor policy and snapshot required')
     expected = set(policy['required_sources'])
-    if not expected or not policy['jurisdictions'].keys() <= US_DESTINATIONS:
+    business_facts = policy.get('business_facts', {})
+    if (not expected or not policy['jurisdictions'].keys() <= US_DESTINATIONS
+            or not business_facts.keys() <= US_DESTINATIONS):
         raise ValueError('Explicit source inventory and supported jurisdictions required')
     coverage = snapshot['coverage']
     if set(coverage) - expected:
@@ -154,6 +182,8 @@ def report(policy, snapshot):
         status = next(label for label in ('threshold_met', 'history_incomplete', 'approaching', 'below_in_snapshot')
                       if label in states)
         jurisdictions[state] = dict(status=status, periods=periods)
+    for state, result in jurisdictions.items():
+        result['collection_readiness'] = collection_readiness(business_facts.get(state), result['status'], as_of)
     return dict(policy_id=policy['policy_id'], as_of=as_of.isoformat(), jurisdictions=jurisdictions)
 
 

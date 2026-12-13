@@ -39,6 +39,26 @@ class NexusMonitorTests(unittest.TestCase):
         del self.snapshot['coverage']['clover']
         self.assertEqual(report(self.policy, self.snapshot)['jurisdictions']['CO']['status'], 'history_incomplete')
 
+    def test_no_obligation_requires_business_review_and_complete_measurement(self):
+        def observed():
+            return report(self.policy, self.snapshot)['jurisdictions']['CO']['collection_readiness']
+
+        self.assertEqual(observed(), 'business_review_missing')
+        facts = dict(valid_from='2026-01-01', valid_through='2026-12-31',
+                     review_reference='synthetic-review', legal_basis='synthetic-authority',
+                     physical_presence='unknown', decision='no_obligation')
+        self.policy['business_facts'] = {'CO': facts}
+        self.assertEqual(observed(), 'obligation_unresolved')
+        facts['physical_presence'] = 'absent'
+        self.assertEqual(observed(), 'reviewed_no_obligation')
+        self.rule['threshold_cents'] = 8000
+        self.assertEqual(observed(), 'registration_review_required')
+        facts.update(decision='registered', registration_reference='synthetic-registration',
+                     collection_from='2026-12-14')
+        self.assertEqual(observed(), 'collection_scheduled')
+        facts['collection_from'] = '2026-12-13'
+        self.assertEqual(observed(), 'approved_for_collection_review')
+
     def test_alias_collision_and_special_destination_fail_closed(self):
         self.snapshot['sales'][1]['sale_id'] = 'external:2'
         with self.assertRaisesRegex(ValueError, 'competing canonical sales'):

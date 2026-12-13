@@ -661,7 +661,10 @@ the source exports before marking coverage complete. An export with no sales
 requires evidence of complete coverage. Include destination state, receipts,
 marketplace responsibility, amount categories, returns and transaction-count
 eligibility without exporting full addresses or tender details. Record the
-reviewed basis and lookback windows per jurisdiction. See the
+reviewed basis and lookback windows per jurisdiction. Optional reviewed
+`business_facts` entries record a reference, effective dates, physical
+presence, legal basis and decision. For a registered jurisdiction, include
+the private registration reference and approved collection start date. See the
 [authority register](../engineering/context/commerce-tax-authorities.md).
 
 Run after monthly close and more frequently where close to a threshold.
