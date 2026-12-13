@@ -355,9 +355,13 @@ def main():
     parser.add_argument('--event-id')
     parser.add_argument('--movement-reference')
     args = parser.parse_args()
-    if os.environ.get('COMMERCE_PRODUCTION_ORDER_PILOT') != '1' or args.config.stat().st_mode & 0o077:
+    if os.environ.get('COMMERCE_PRODUCTION_ORDER_PILOT') != '1':
         parser.error('Explicit production opt-in and private config required')
-    config = json.loads(args.config.read_text())
+    try:
+        from private_config import read_private_json
+        config = read_private_json(args.config, expected_credential_names={'commerce-order.json'})
+    except (OSError, ValueError):
+        parser.error('Explicit production opt-in and private config required')
     if config.get('catalog_mode', 'legacy_24') not in SUPPORTED_CATALOG_MODES:
         parser.error('Unsupported catalog_mode')
     if args.event_id and (args.command not in ('replay', 'work-once')
