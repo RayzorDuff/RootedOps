@@ -37,3 +37,49 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install PyYAML==6.0.2
       - run: bash scripts/commerce_restore_smoke.sh
+  systemd-loadcredential:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify DynamicUser + LoadCredential private config boundary and production_order startup
+        run: |
+          set -euo pipefail
+          probe_dir=$(sudo mktemp -d /run/rootedops-cred-probe.XXXXXX)
+          trap 'sudo rm -rf -- "$probe_dir"' EXIT
+          sudo chmod 0755 "$probe_dir"
+          sudo cp -r integrations/commerce "$probe_dir/commerce"
+          printf '{"enabled":true,"mode":"review","site_key":"danks.store","inbox_database":"inbox","mp_database":"mp","operator_admission_enabled":true,"draft_policy":{},"mappings":{}}\n' \
+            | sudo install -m 0600 /dev/stdin "$probe_dir/commerce-order.json"
+          printf '{"unsafe":true}\n' | sudo install -m 0644 /dev/stdin "$probe_dir/unsafe-0644.json"
+          sudo systemd-run --unit=rootedops-order-operator-probe --pipe --wait --collect \
+            -p DynamicUser=yes -p ProtectSystem=strict -p ProtectHome=yes -p PrivateNetwork=yes \
+            -p "LoadCredential=commerce-order.json:$probe_dir/commerce-order.json" \
+            -p "WorkingDirectory=$probe_dir/commerce" \
+            -p "Environment=PYTHONPATH=$probe_dir/commerce" \
+            -p "Environment=COMMERCE_PRODUCTION_ORDER_PILOT=1" \
+            /usr/bin/python3 -B -c '
+          import os, stat, subprocess, sys
+          from pathlib import Path
+          from private_config import read_private_json
+          cred = Path(os.environ["CREDENTIALS_DIRECTORY"]) / "commerce-order.json"
+          dir_mode = stat.S_IMODE(cred.parent.stat().st_mode)
+          file_mode = stat.S_IMODE(cred.stat().st_mode)
+          assert dir_mode in (0o500, 0o550), f"unexpected dir mode {oct(dir_mode)}"
+          assert file_mode in (0o400, 0o440), f"unexpected file mode {oct(file_mode)}"
+          data = read_private_json(cred, expected_credential_names={"commerce-order.json"})
+          assert data["site_key"] == "danks.store"
+          # Ordinary readable file outside /run/credentials MUST still be rejected.
+          try:
+              read_private_json(Path("../unsafe-0644.json"), expected_credential_names={"unsafe-0644.json"})
+              raise AssertionError("0644 file outside CREDENTIALS_DIRECTORY must fail")
+          except ValueError:
+              pass
+          # Invoke production_order.py directly against %d/commerce-order.json: must pass
+          # private-config validation (fails later only on missing DSN, never exit 2 private config).
+          res = subprocess.run(
+              [sys.executable, "-B", "production_order.py", "operator", "--config", str(cred)],
+              capture_output=True, text=True,
+          )
+          assert "Explicit production opt-in and private config required" not in res.stderr, res.stderr
+          print("SYSTEMD_LOADCREDENTIAL_PRODUCTION_ORDER_VERIFIED")
+          '
