@@ -84,10 +84,23 @@ def plan(dotenv, receiver, worker):
     return report, original, additions
 
 
-def stage(dotenv, receiver, worker, output):
+def stage(dotenv, receiver, worker, output, *, verified_empty=()):
     report, original, additions = plan(dotenv, receiver, worker)
-    if report['conflicts'] or report['unconfigured_existing']:
+    pending = set(report['unconfigured_existing'])
+    if report['conflicts'] or pending != set(verified_empty):
         raise ValueError('Conflicting or unconfigured existing values; review privately before staging')
+    if pending:
+        # Only explicitly reviewed empty assignments can be filled; preserve all other lines.
+        values = collect(worker, WORKER_KEYS)
+        values.update(collect(receiver, RECEIVER_KEYS))
+        lines = []
+        for line in original.splitlines(keepends=True):
+            match = KEY_PATTERN.match(line.rstrip('\r\n'))
+            if match and match.group(1) in pending:
+                key = match.group(1)
+                line = f'{key}={values[key]}\n'
+            lines.append(line)
+        original = ''.join(lines)
     if output.resolve() == dotenv.resolve():
         raise ValueError('Output must not be the live dotenv')
     fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -112,16 +125,20 @@ def main():
     parser.add_argument('--receiver', required=True, type=Path)
     parser.add_argument('--worker', required=True, type=Path)
     parser.add_argument('--stage', type=Path)
+    parser.add_argument('--verified-empty', action='append', default=[],
+                        choices=sorted(RECEIVER_KEYS | WORKER_KEYS),
+                        help='Explicitly approved empty setting to fill from the pilot')
     args = parser.parse_args()
     try:
-        report = (stage(args.dotenv, args.receiver, args.worker, args.stage)
+        report = (stage(args.dotenv, args.receiver, args.worker, args.stage,
+                        verified_empty=args.verified_empty)
                   if args.stage else plan(args.dotenv, args.receiver, args.worker)[0])
     except (ValueError, OSError) as error:
         # Do not emit exception text from parsers or private input.
         print(json.dumps(dict(ok=False, error_type=type(error).__name__)))
         return 1
     print(json.dumps(report, indent=2, sort_keys=True))
-    return int(bool(report['conflicts'] or report['unconfigured_existing']))
+    return int(bool(report['conflicts'] or (report['unconfigured_existing'] and not args.stage)))
 
 
 if __name__ == '__main__':
