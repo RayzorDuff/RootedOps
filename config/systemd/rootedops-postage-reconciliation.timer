@@ -1,0 +1,9 @@
+[Unit]
+Description=Schedule RootedOps actual postage accounting reconciliation
+ConditionPathExists=/run/rootedops/commerce-postage-authorized
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=2min
+RandomizedDelaySec=15s
+Unit=rootedops-postage-reconciliation.service

@@ -10,6 +10,19 @@ from rootedops_commerce.external_receipt import canonical
 from rootedops_commerce.tax_contract import _money
 
 
+def require_no_financial_effects(state, order):
+    # A legitimate cancelled invoice can coexist with a fresh reconciliation.
+    # An active invoice linked directly by native Sales Order Item is ambiguous
+    # even when the integration state has no invoice link.
+    existing_invoice = frappe.db.sql(
+        """SELECT 1 FROM `tabSales Invoice Item` item
+        JOIN `tabSales Invoice` invoice ON invoice.name=item.parent
+        WHERE item.sales_order=%s AND item.parenttype='Sales Invoice'
+            AND invoice.docstatus IN (0, 1) LIMIT 1""", (order.name,))
+    if state.sales_invoice or state.payment_entry or existing_invoice:
+        raise ValueError('Pre-existing financial effects require explicit reconciliation')
+
+
 def policy_for(site_key):
     policy = frappe.conf.get('commerce_routine_order') or {}
     if (policy.get('version') != 1 or policy.get('enabled') is not True
@@ -102,7 +115,7 @@ def verify_capture(data, state, order, capture_config):
             or capture_config.get('clearing_account') != policy['clearing_account']
             or capture_config.get('company') != policy['company']
             or order.company != policy['company'] or order.selling_price_list != policy['selling_price_list']
-            or order.currency != 'USD' or order.grand_total <= 0
+            or order.docstatus not in (0, 1) or order.currency != 'USD' or order.grand_total <= 0
             or not policy['valid_from'] <= data['posting_date'] <= policy['valid_through']):
         raise ValueError('Routine capture scope differs from the reviewed ERP state')
     evidence = checkout_for_state(state, order)

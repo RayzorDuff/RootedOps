@@ -1,0 +1,27 @@
+[Unit]
+Description=RootedOps pre-payment checkout tax verification
+After=network-online.target
+ConditionPathExists=/run/rootedops/commerce-checkout-tax-authorized
+ConditionPathExists=/run/rootedops/commerce-checkout-tax.env
+
+[Service]
+Type=simple
+DynamicUser=yes
+EnvironmentFile=/run/rootedops/commerce-checkout-tax.env
+LoadCredential=checkout-tax.json:/etc/rootedops/commerce-checkout-tax.json
+WorkingDirectory=/opt/rootedops/integrations/commerce
+ExecStart=/usr/bin/python3 -B /opt/rootedops/integrations/commerce/checkout_tax.py --config %d/checkout-tax.json
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+UMask=0077

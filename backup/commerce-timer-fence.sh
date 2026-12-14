@@ -20,10 +20,10 @@ fence_commerce_timers() {
   [[ "${BACKUP_FENCE_COMMERCE_TIMERS:-false}" == true ]] || return 0
   [[ -z "${TEST_DEPLOYMENT:-}" ]] || { echo 'Host timer fencing forbidden in test profile' >&2; return 1; }
   [[ "${BACKUP_COMMERCE_DRAIN_SECONDS:-300}" =~ ^[1-9][0-9]*$ ]] || return 1
-  # Admission may be absent on hosts that precede its installation.
-  for timer in dank-customer-sync.timer dank-woo-stock.timer rootedops-order-admission.timer; do
+  # Admission, catalog, postage, and notification timers may be absent on hosts that precede installation.
+  for timer in dank-customer-sync.timer dank-woo-stock.timer rootedops-order-admission.timer rootedops-catalog-tax.timer rootedops-postage-reconciliation.timer rootedops-commerce-notifications.timer; do
     state=$(commerce_systemctl show "$timer" --property=LoadState --value) || return 1
-    if [[ "$timer" == rootedops-order-admission.timer && "$state" == not-found ]]; then
+    if [[ ( "$timer" == rootedops-order-admission.timer || "$timer" == rootedops-catalog-tax.timer || "$timer" == rootedops-postage-reconciliation.timer || "$timer" == rootedops-commerce-notifications.timer ) && "$state" == not-found ]]; then
       state=$(commerce_systemctl show "${timer%.timer}.service" --property=LoadState --value) || return 1
       [[ "$state" == not-found ]] && continue
       [[ "$state" == loaded ]] || return 1

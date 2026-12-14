@@ -4,10 +4,42 @@ import hashlib
 import hmac
 import json
 import re
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 METADATA_KEY = 'rootedops_jurisdiction_v1'
 FIELDS = ('country', 'state', 'postcode', 'city', 'address_1', 'address_2')
 LEVELS = {'state', 'county', 'municipal', 'special_district'}
+
+
+class RefuseRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def broker_lookup(url, token, *, opener=None):
+    """Call an operator-approved broker implementing the normalized resolver contract."""
+    parts = urlsplit(url)
+    if (parts.scheme != 'https' or not parts.hostname or parts.username is not None
+            or parts.query or parts.fragment or not parts.path
+            or not isinstance(token, str) or not re.fullmatch(r'[A-Za-z0-9_-]{43,128}', token)):
+        raise ValueError('Configure a private HTTPS resolver broker and separate token')
+    transport = opener or build_opener(RefuseRedirect)
+
+    def lookup(address, day):
+        payload = json.dumps(dict(address=address, effective_date=day)).encode()
+        request = Request(url, payload, {'Content-Type': 'application/json',
+                                        'Authorization': 'Bearer ' + token}, method='POST')
+        with transport.open(request, timeout=2) as response:
+            raw = response.read(16385)
+        if len(raw) > 16384:
+            raise ValueError('Resolver broker response exceeds limit')
+        result = json.loads(raw)
+        if not isinstance(result, dict) or result.get('effective_date') != day:
+            raise ValueError('Resolver result must identify exact effective date')
+        return result
+
+    return lookup
 
 
 def address_identity(destination):

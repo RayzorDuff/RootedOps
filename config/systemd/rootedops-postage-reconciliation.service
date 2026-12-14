@@ -1,0 +1,28 @@
+[Unit]
+Description=RootedOps actual postage accounting reconciliation to ERPNext
+Wants=network-online.target
+After=network-online.target
+# Explicit activation gate. /run is tmpfs, so reboot or restore leaves this disabled.
+ConditionPathExists=/run/rootedops/commerce-postage-authorized
+ConditionPathExists=/run/rootedops/commerce-postage.env
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+EnvironmentFile=/run/rootedops/commerce-postage.env
+WorkingDirectory=/opt/rootedops/integrations/commerce
+Environment=PYTHONPATH=/opt/rootedops/integrations/commerce
+ExecStart=/opt/rootedops/.commerce-venv/bin/python -B /opt/rootedops/integrations/commerce/postage_reconciliation.py --reconcile-all --erp-url https://erp.danks.store --production-database mushroomprocess
+TimeoutStartSec=180
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+UMask=0077

@@ -6,6 +6,8 @@ import re
 
 import frappe
 
+from rootedops_commerce.diagnostics import commerce_rpc
+
 from rootedops_commerce import live_order
 from rootedops_commerce.contract import mapping_key
 from rootedops_commerce.external_receipt import canonical, finish, lock_receipt
@@ -70,6 +72,7 @@ def validate_invoice(order, invoice):
 
 
 @frappe.whitelist(methods=['POST'])
+@commerce_rpc
 def attach(payload):
     from rootedops_commerce.order_service import _authorized
 
@@ -94,6 +97,8 @@ def attach(payload):
         review = _routine_review(event, state, order)
         invoice_name = state.sales_invoice
         if not invoice_name:
+            from rootedops_commerce.routine_order import require_no_financial_effects
+            require_no_financial_effects(state, order)
             if order.docstatus == 0:
                 order.submit()
             from erpnext.selling.doctype.sales_order.sales_order import make_sales_invoice
@@ -138,7 +143,7 @@ def _routine_review(event, state, order):
             or event['refunds'] != [] or event['channel_tax_evidence'] != quote
             or quote['policy_id'] != policy['tax_policy_id']
             or order.company != policy['company'] or order.selling_price_list != policy['selling_price_list']
-            or order.currency != 'USD' or order.grand_total != 0
+            or order.docstatus not in (0, 1) or order.currency != 'USD' or order.grand_total != 0
             or not policy['valid_from'] <= str(order.transaction_date) <= policy['valid_through']):
         raise ValueError('Routine zero checkout is outside the reviewed ERP scope')
     get_fiscal_year(order.transaction_date, company=order.company)
@@ -146,7 +151,8 @@ def _routine_review(event, state, order):
 
 
 @frappe.whitelist(methods=['POST'])
-def read_routine_zero_balance(payload):
+@commerce_rpc
+def read_routine_zero_balance(payload, allow_missing=False):
     from rootedops_commerce.order_service import _authorized
 
     _authorized(financial=True)
@@ -155,14 +161,18 @@ def read_routine_zero_balance(payload):
     state = frappe.get_doc('Commerce Order State', key)
     state.check_permission('read')
     order = frappe.get_doc('Sales Order', state.sales_order)
-    invoice = frappe.get_doc('Sales Invoice', state.sales_invoice)
     order.check_permission('read')
-    invoice.check_permission('read')
     review = _routine_review(event, state, order)
-    validate_invoice(order, invoice)
     receipt_key = hashlib.sha256(canonical(['woo_zero_balance', key])).hexdigest()
+    if allow_missing is True and not frappe.db.exists('Commerce External Receipt', receipt_key):
+        from rootedops_commerce.routine_order import require_no_financial_effects
+        require_no_financial_effects(state, order)
+        return {'status': 'not_posted'}
     receipt = frappe.get_doc('Commerce External Receipt', receipt_key)
     receipt.check_permission('read')
+    invoice = frappe.get_doc('Sales Invoice', state.sales_invoice)
+    invoice.check_permission('read')
+    validate_invoice(order, invoice)
     expected = dict(classification='verified_no_payment_required', sales_order=order.name,
                     sales_invoice=invoice.name, commercial_sha256=event['commercial_sha256'], **review)
     if (str(invoice.posting_date) != str(order.transaction_date)

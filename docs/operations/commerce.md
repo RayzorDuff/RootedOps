@@ -18,7 +18,7 @@ Physical Product/Lot assignment, partial shipment, dispatch, invoice/payment and
 
 Provider setup, payment collection/refunds, financial posting, customer notices, postage and carrier pickup require explicitly approved configuration and operational authority. Keep sandbox/mocked work separate. New USPS, Moov or device-payment development is not incorporated merely because related integration files exist.
 
-The [commerce specification](../engineering/specifications/commerce.md) gives the maintained contracts. Migration tools remain under `integrations/commerce/`; use their current help/source and restricted private input directories. Existing staged-host safeguards are intentional, not values to bypass for a different live host. Production cutover needs a reviewed installation-specific plan, backups, rollback and provider acceptance; no universal "enable commerce" command is supplied.
+The [commerce specification](../engineering/specifications/commerce.md) gives the maintained contracts, and the [Commerce Release B deployment runbook](commerce-release-b.md) provides the consolidated installation, migration, activation, verification and rollback procedure. Migration tools remain under `integrations/commerce/`; use their current help/source and restricted private input directories. Existing staged-host safeguards are intentional, not values to bypass for a different live host. Production cutover needs a reviewed installation-specific plan, backups, rollback and provider acceptance; no universal "enable commerce" command is supplied.
 
 ## Accept new WooCommerce orders with a discount
 
@@ -548,6 +548,185 @@ before any scoped retry. Unmaterialized tax holds continue to use the
 admission worker's existing receipt lifecycle. The protected retry endpoint
 keeps its existing scope for receipts already applied to inventory.
 
+#### Pre-payment tax verification
+
+This opt-in extension of channel evidence v2 covers USD orders in reviewed shipping
+and Colorado pickup cohorts. WooCommerce calculates and displays the checkout
+totals. The private verifier checks those totals and line allocations against
+effective-dated tax and fee policy before the Woo checkout path can call the
+gateway or finish a free order. It writes a five-minute, same-UTC-day proof bound
+to the merchant, policy and exact Woo facts. Review late or asynchronous capture
+and accelerated routes separately before enabling them. The worker checks the
+proof against the paid webhook, and ERP independently checks its signature,
+reviewed calculation and liability accounts. Earlier v2 policies do not require
+this proof.
+
+Use these private policy fields in addition to the existing v2 fields.
+
+- Set `prepayment_required` to true and `merchant_id` to a stable merchant code.
+  Share the exact policy with the verifier, worker and ERP. The signature key is
+  distinct from the Woo webhook, resolver, worker-to-ERP and payment keys.
+- For `coupon_funding`, list each reviewed seller-funded offer with the value
+  `seller`. Preserve the public promotion accounting scope in ERP. The ordinary
+  verifier does not activate the owner-distribution worker.
+- Use `pickup` keyed by exact Woo method and instance. Include the approved
+  Colorado origin with its physical address, source references, class/rate rules,
+  dates and independently reviewed fee result. Verify Woo selects the same
+  physical origin and that the pickup charge is zero.
+- Use `no_collection` keyed by approved US state, excluding Colorado and Alaska
+  in this release. Each entry requires `determination: reviewed_no_obligation`,
+  `covers_local_obligations: true`, a review reference and dates covering the
+  current determination, reviewed shipping methods and independent fee decision.
+  Exclude ZIP/state and special-destination exceptions from the approved service
+  area. Review merchant presence and history even where a state has no general
+  sales tax.
+- A `zero_consideration` entry can authorize a full-zero shipment without local
+  rates. Include an explicit state, review reference, effective dates, allowed
+  shipping method, dated authorities and independent fee outcome. Any positive
+  merchandise or freight consideration requires its applicable rule. For every
+  branch link Items to the reviewed Woo catalog. Fees payable at checkout
+  require an additional fee-accounting integration before activation.
+- Use `freight_policies` for shared optional separately stated freight treatment.
+  Require `treatment: optional_separately_stated_exempt`, the exact resolved
+  profile keys and Woo methods, the authority reference and the approved pickup
+  offer record. Each covered profile points to that policy by `freight_policy`
+  and omits a competing freight rate class. A shipping profile that includes a
+  self-collecting city needs separate municipal authority before it can join.
+
+For the sanitized installed capability inventory, run this one command on
+the authorized Woo host or a controlled clone using the actual canonical
+WordPress hostname. It reports active plugin versions, selected tax settings,
+coupon mode, checkout page type and shipping-zone pickup methods. It reports
+whether the resolver and verifier filters are registered without reading
+their returned configuration. Confirm coverage across zone precedence and
+through checkout, including the shipping-zone catchall and Blocks pickup.
+
+```sh
+docker compose --env-file "$PRIVATE_ROOTEDOPS_ENV" -p "$REVIEWED_WP_PROJECT" -f docker/docker-compose.dank-wordpress.yml run --rm --no-deps -T --volume "$PWD/scripts/commerce_woo_tax_preflight.php:/tmp/rootedops-woo-tax-preflight.php:ro" dank-wordpress-cli eval-file /tmp/rootedops-woo-tax-preflight.php "$REVIEWED_WOO_HOST"
+```
+
+For the official Colorado GIS directly, set `co_ttr_resolver` to `true`
+in the private verifier JSON. Omit `resolver_broker_url`. In the reviewed
+address-resolution policy use provider `co-ttr` and allow
+`co-ttr-current-v1` as the adapter identity. Create profiles only from
+reviewed exact-address evidence. A profile key is the sorted
+`level:id` pairs joined with `|`, using the identifiers reported by the
+probe. Use the general-merchandise classification (1) to verify the
+jurisdiction profile itself. The checkout path uses that profile's independently
+reviewed class, freight, fee and liability rules. It sends the shipping
+address to GIS over HTTPS and makes a new call when resolution is needed.
+
+For an isolated public-address probe, open a new protected dotenv and enter
+`COMMERCE_CO_TTR_API_TOKEN` as a single unquoted assignment using the editor.
+Keep shell tracing off. The probe reads the file directly.
+
+```sh
+umask 077
+install -d -m 0700 .private
+probe_env=.private/co-gis-probe.env
+if [ ! -e "$probe_env" ]; then
+  (set -C; : > "$probe_env")
+fi
+chmod 0600 "$probe_env"
+"${EDITOR:-vi}" "$probe_env"
+python3 integrations/commerce/co_ttr.py --env-file "$probe_env" --street '1200 11th Ave' --city Greeley --zip 80631 --classification 166
+python3 integrations/commerce/co_ttr.py --env-file "$probe_env" --street '1777 Broadway' --city Boulder --zip 80302 --classification 166
+python3 integrations/commerce/co_ttr.py --env-file "$probe_env" --street '450 S Parish Ave' --city Johnstown --zip 80534 --classification 166
+```
+
+For geography and rate cross-checks, rerun each civic probe with
+`--classification 1`. The probe outputs only tax rows, location code,
+classification, the observation date and response digest. If a normalized
+street spelling differs, retry with the verified official spelling for that
+public building. Obtain operator review of the provider response coverage and
+permitted handling of merchant customer addresses before checkout activation.
+Public probe locations are [Greeley City Hall](https://greeleyco.gov/contact-us),
+the [Boulder Municipal Building](https://bouldercolorado.gov/locations/penfield-tate-ii-municipal-building)
+and [Johnstown Town Hall](https://johnstownco.gov/DocumentCenter/View/1451/RFP---CMAR-for-Senior-Community-Center?bidId=).
+
+If using a private resolver broker, configure only an explicitly approved
+`resolver_broker_url` for HTTPS POST and provide its separate bearer token.
+The normalized request contains `address` with the six Woo shipping fields
+and `effective_date`. Require a single exact match and a response with
+`effective_date`, `match`, `matched_address_ref`, `provider`, `dataset`,
+`record_id` and the complete jurisdiction set. The broker must use the
+authorized published API contract and retain authority proof under the
+applicable terms. No cross-request lookup cache is used. Timeouts, stale
+datasets and ambiguous responses stop the affected route. The signed
+order proof is retained for verification and has no use as a future rate
+cache. The resolver does not depend on USPS address validation.
+
+After operator approval and isolated acceptance, install the checkout verifier
+on the reviewed RootedOps host. Use the same pinned source installation as
+the finance-worker procedure. The verifier needs no database, ERP, carrier
+or merchant payment credentials.
+
+```sh
+sudo install -m 0644 config/systemd/rootedops-checkout-tax.service /etc/systemd/system/rootedops-checkout-tax.service
+sudo install -m 0600 "$REVIEWED_CHECKOUT_CONFIG" /etc/rootedops/commerce-checkout-tax.json
+sudo python3 /opt/rootedops/scripts/commerce_order_worker_env.py checkout-tax /opt/rootedops/.env /run/rootedops/commerce-checkout-tax.env
+sudo systemctl daemon-reload
+sudo systemd-analyze verify /etc/systemd/system/rootedops-checkout-tax.service
+```
+
+The private verifier config contains `channel_tax_policy`, an exact Woo
+product/variation `mappings` snapshot using the existing admission fields, and
+the optional direct GIS switch or broker URL. Project `COMMERCE_CHECKOUT_TAX_TOKEN`,
+`COMMERCE_CHECKOUT_TAX_EVIDENCE_KEY` and, when used, the resolver key and
+`COMMERCE_CHECKOUT_RESOLVER_TOKEN`. Project the checkout evidence key into
+the routine worker too. Once operator approval and isolated acceptance are
+recorded, add the GIS variable to the private host dotenv before the existing
+checkout-tax projection step. Only the checkout-tax role receives it.
+
+```sh
+sudo chmod 0600 /opt/rootedops/.env
+sudoedit /opt/rootedops/.env
+sudo python3 /opt/rootedops/scripts/commerce_order_worker_env.py checkout-tax /opt/rootedops/.env /run/rootedops/commerce-checkout-tax.env
+```
+
+Set `commerce_checkout_tax_evidence_key` in the
+private ERP site configuration. Configure a private HTTPS ingress for
+`/verify` and `/health` backed by `127.0.0.1:8104`. Set bounded body and
+read time limits and omit headers and request bodies from logs.
+
+The WordPress `rootedops_checkout_tax_configuration` filter returns the
+private HTTPS verify URL, bearer token, approved `gateways`, `site_key`,
+`merchant_id` and expected `policy_sha256`. Match the digest reported by authenticated
+`GET /health`. The health response covers process/policy freshness and
+mapped-product count. It does not make a speculative external provider call.
+Check a synthetic exact-address lookup separately. Only after acceptance
+should the operator create `/run/rootedops/commerce-checkout-tax-authorized`,
+start `rootedops-checkout-tax.service`, and enable
+`ROOTEDOPS_CHECKOUT_TAX_REQUIRED` in the reviewed private Woo configuration
+with the matching worker and ERP policy and cutoff. A required verifier
+that is down blocks payment. Look for sanitized `checkout_tax` error codes
+and correlation IDs in the service journal. Keep the authorization marker
+absent across restore until the checkout environment is re-reviewed.
+
+For rollback, fence routine admission before changing checkout policy.
+Restore the previous reviewed Woo policy and flag, worker and ERP policy
+together after reviewing pending orders. Retain the signed receipts.
+The immediate stop sequence is
+
+```sh
+sudo systemctl stop rootedops-order-admission.timer
+sudo rm -f /run/rootedops/commerce-order-worker-authorized
+test "$(systemctl show -p ActiveState --value rootedops-order-admission.service)" = inactive
+sudo systemctl stop rootedops-checkout-tax.service
+sudo rm -f /run/rootedops/commerce-checkout-tax-authorized
+```
+
+The pre-payment cohort schedules up to 32 due orders by oldest receipt
+and stops taking new work after the first minute of a cycle. Durable
+successful finance receipts leave the ready set. Apply the additive
+inbox SQL before replacing the worker. In addition to the original
+retry fields, check the `financial_completed_at` column.
+
+Keep the new gate active if the store must refuse checkout while the
+verifier is down. Reuse the previous approved checkout only after deciding
+how its orders will be handled. Use the backup and recovery procedure for
+service or data restoration.
+
 ## Scheduled order admission worker (disabled until activated)
 
 Git-managed units are `config/systemd/rootedops-order-{receiver,admission,operator}` with `commerce-order.example.json`. Three capabilities run as separate `DynamicUser` services. The receiver (`serve`) holds only the inbox DSN and webhook secret. The admission oneshot (`cycle`, timer measured from the previous completion, so runs cannot overlap) holds inbox, MP, ERP, read-only Clover and evidence keys. The operator API (`operator`, loopback 8103) holds only the inbox and MP DSNs and its dedicated token. Keep `operator_admission_enabled` false in the shared config; the receiver must not mount the operator API.
@@ -555,6 +734,145 @@ Git-managed units are `config/systemd/rootedops-order-{receiver,admission,operat
 Install (no activation): copy the units to `/etc/systemd/system`, the repository to `/opt/rootedops` with a venv at `/opt/rootedops/.commerce-venv` (psycopg), and the reviewed config to `/etc/rootedops/commerce-order.json` (root, 0600). Project each role from the private `.env` into tmpfs, for example `python3 scripts/commerce_order_worker_env.py worker /opt/rootedops/.env /run/rootedops/commerce-order-worker.env`. The projector refuses group/world-readable sources, duplicate or placeholder values and unlisted names.
 
 Activate only with operator approval, after the routine financial and tax policy review: `touch /run/rootedops/commerce-order-worker-authorized` then `systemctl start rootedops-order-admission.timer`. `/run` is tmpfs, so a reboot or restore leaves every unit disabled. Stop with `systemctl stop rootedops-order-admission.timer` and remove the authorization file. Receipts and idempotency stay in the inbox and ERP. Before activation, enable and verify commerce timer fencing on the backup host. For a same-host restore, stop the admission timer, remove its authorization marker, and verify the oneshot has drained before replacing any inbox, MP or ERP data. Keep runtime authorization and environment projections out of restored state.
+
+### Routine financial retry and diagnosis
+
+A lost ERP response or retryable ERP or Clover HTTP failure schedules a new
+attempt on the same authenticated Woo snapshot. The next attempt reads by
+durable ERP financial identity before posting. For an existing receipt, ERP
+checks the native invoice and any payment and the worker completes the
+MushroomProcess linkage. An active unlinked native invoice blocks routine
+posting. A cancelled invoice may coexist with the new reconciliation.
+
+The admission GET reports `financial_attempts`, `financial_next_attempt_at`
+and the last action code. `routine_financial_retry` means the worker will
+retry automatically. `routine_financial_retry_exhausted` means the five
+attempts or the final lease have been exhausted. `routine_financial_review`
+requires correcting the reported business or configuration problem. Check
+restricted worker and ERP logs with the shared request correlation, and
+review the current links to the native documents. After correcting the
+problem, POST the supported exact-receipt retry using the event ID surfaced
+by the operator API. The API resets scheduling only. It cannot charge a card
+or create a document directly.
+
+#### Apply the financial retry schema and runtime
+
+Use a reviewed merge, a protected backup of the current integration runtime
+and inbox, and the existing ERP deployment and restore procedure. Coordinate
+a maintenance window with owners of the worker, ERP and backup fencing.
+These commands apply to the financial retry increment. Nationwide checkout
+activation requires a separate validated release.
+
+```bash
+# Run from the reviewed RootedOps main checkout using Bash.
+set -euo pipefail
+test "$(git branch --show-current)" = main
+test "$(git rev-parse HEAD)" = "${APPROVED_ROOTEDOPS_SHA:?reviewed merge SHA required}"
+sudo systemctl stop rootedops-order-admission.timer
+sudo rm -f /run/rootedops/commerce-order-worker-authorized
+# Allow the current oneshot to drain. An inactive result is required.
+test "$(systemctl show -p ActiveState --value rootedops-order-admission.service)" = inactive
+
+# Use the existing private libpq service for the exact order inbox database.
+psql 'service=rootedops-order-inbox-schema' -X -v ON_ERROR_STOP=1 -c 'SELECT current_database()'
+psql 'service=rootedops-order-inbox-schema' -X -v ON_ERROR_STOP=1 -f integrations/commerce/inbox.sql
+
+./erpnext/deploy.sh erp.danks.store commerce
+test "$(git rev-parse HEAD)" = "$APPROVED_ROOTEDOPS_SHA"
+
+git archive "$APPROVED_ROOTEDOPS_SHA" integrations/commerce scripts/commerce_order_worker_env.py |
+  sudo tar -x -C /opt/rootedops
+sudo systemd-analyze verify /etc/systemd/system/rootedops-order-admission.service /etc/systemd/system/rootedops-order-admission.timer
+sudo python3 /opt/rootedops/scripts/commerce_order_worker_env.py worker /opt/rootedops/.env /run/rootedops/commerce-order-worker.env
+```
+
+Match the displayed database with the reviewed inbox database before applying
+the SQL. The schema role owns the inbox table. Verify the runtime roles'
+existing table grants and read back the four `financial_*` columns. Verify
+the ERP method behavior on a synthetic installation before deploying the
+worker. The production deployment script follows `origin/main`, so hold
+concurrent deployments during the reviewed window. Do not run `cycle` as a
+production smoke test. Verify the restricted health and status paths, then
+follow the existing explicit activation procedure only for the approved
+tax and financial scope. Postage authorization is independent.
+
+For immediate rollback, stop the timer, remove the marker and wait for the
+oneshot to drain as shown above. Keep the additive PostgreSQL columns and
+receipts. Restore the verified worker files from the prior reviewed Git SHA
+and leave the marker absent until ERP and worker compatibility is confirmed.
+Use a reviewed revert PR plus the same ERP deployment command for a source
+rollback. Use the [backup and recovery procedure](backup-and-recovery.md)
+for restoration of data or images. Do not roll back financial effects by
+restoring the worker alone or replaying orders.
+
+#### Credential exposure response
+
+Treat the affected Woo Basic credential as exposed. Determine which API key
+it used in the protected store, restrict access to affected Error Logs,
+telemetry, backups and log forwarding, and record the affected window
+privately. Preserve incident evidence under restricted retention. With
+operator authorization, create a replacement scoped Woo REST key for the
+authorized integration, update the private ERP customer-sync setting, verify
+profile read and approved write behavior on a synthetic tenant, and revoke
+the old key after safe cutover. Verify the old key fails an authorized
+read-only check. Review whether ERP API, Clover, resolver, Woo webhook and
+HMAC secrets appeared in the same logs or backups. Rotate affected
+credentials individually with both trusted ends coordinated. Preserve
+verification of earlier signed receipts through the agreed key transition.
+Do not copy raw Frappe tracebacks into a ticket. Use operation, error type,
+HTTP status and correlation ID. Verify Frappe traceback settings and
+forwarder redaction separately for requests outside the protected commerce
+RPCs.
+
+### Economic-nexus monitoring
+
+Run the read-only evaluator against archived, reviewed input snapshots.
+
+```sh
+python3 integrations/commerce/nexus_monitor.py "$NEXUS_POLICY" "$NEXUS_SNAPSHOT" > "$NEXUS_REPORT"
+```
+
+Keep inputs and report in protected accounting storage. Capture covered
+periods and SHA-256 of source exports from Woo, Ecwid history, Clover,
+farmers markets, ERPNext and MushroomProcess, plus any new channels. Tie
+overlapping records to a canonical sale and reconcile totals and counts to
+the source exports before marking coverage complete. An export with no sales
+requires evidence of complete coverage. Include destination state, receipts,
+marketplace responsibility, amount categories, returns and transaction-count
+eligibility without exporting full addresses or tender details. Record the
+reviewed basis and lookback windows per jurisdiction. Optional reviewed
+`business_facts` entries record a reference, effective dates, physical
+presence, legal basis and decision. For a registered jurisdiction, include
+the private registration reference and approved collection start date. See the
+[authority register](../engineering/context/commerce-tax-authorities.md).
+
+When destination-level source coverage is incomplete, the monitor accepts
+an independently approved ceiling in `upper_bounds`, keyed by measurement
+period. Use the exact period dates, all required revenue sources, the
+`gross_before_returns_all_destinations` basis, the complete retained
+source digest and review reference. Establish that the ceiling includes
+all receipts contributing to the applicable threshold, including in-scope
+related entities. Intentional overcount can be conservative if the full
+population is accounted for. Currency conversion, negative entries,
+missing sources or inconsistent windows require reconciliation.
+Supply a transaction ceiling if needed to rule out that trigger.
+A ceiling at or above a threshold never establishes that the threshold
+was reached. Archive the basis calculations and keep registration and
+presence evidence independent.
+
+Run after monthly close and more frequently where close to a threshold.
+Investigate incomplete or stale coverage before relying on a below-threshold
+observation. Retain dated snapshots and investigate any previous crossing
+even if subsequent refunds lower the current aggregate. Confirm physical
+presence separately, including inventory and event locations, staff,
+contractors and prior registration commitments. For a threshold alert,
+confirm the first legally relevant crossing date and the jurisdiction's
+registration and commencement date. Obtain the appropriate approvals,
+document registration status and effective dates, and activate a new policy
+only after independent checkout and ERP tests. Renew evidence on business
+changes and rate or law changes. The monitor reports observed threshold
+status and does not grant permission to collect or produce a no-collection
+checkout determination.
 
 ### Appsmith admission binding
 
@@ -787,3 +1105,285 @@ When the batch is done, stop and drain the timer, remove its boot-local marker
 and close the restricted Woo coupon. Retain policy and source evidence for
 exact receipt recovery and existing shipment dispatch. Restore any earlier
 active policy only after reconciling the still-open gift dispatches.
+
+### Dynamic Colorado merchandise tax
+
+Review and merge the financial/recovery increment, prepayment increment,
+official GIS adapter, then the dynamic calculation increment. Keep the
+MushroomProcess dependency at commit
+`525f6376f4ab7aecf89b316d32c94a8f2e061ee0` or a reviewed compatible
+revision with migration 079 installed. The dynamic shared policy validator
+must exist both in the root-owned RootedOps source tree and in the pinned
+ERPNext commerce app image. Use a persistent rebuilt image through the
+normal ERPNext release procedure. This increment requires no new database
+migration. Preserve the previous image and policy for rollback.
+
+Run the read-only Woo preflight first. Confirm WooCommerce version, active
+plugins, shipping sourcing, exclusive merchandise pricing and configured
+gateway support. Check free pickup at each supported shipping zone and
+in a disposable Blocks checkout. Disable competing tax calculators only
+as part of a separately approved production configuration change.
+
+In the operative v2 `channel_tax_policy`, the optional `co_gis` object
+requires the following reviewed values.
+
+- `item_classifications` maps explicit ERP Item codes to integer 1
+  (general merchandise), 623 (culinary food), or 235 (labeled dietary
+  supplements). Retain the installed ERP tax classes and native catalog
+  mappings. Review powders, extracts and unrelated `other_reviewed` items
+  individually before assigning a code.
+- `authorities` maps each `level:id` from the civic and inventory probes
+  to its exact provider `name`. The `tax_types` map distinguishes
+  `Sales` and `Grocery`. Each collected type requires its reviewed
+  ERP `account_head` and `rate_ids` mapping the canonical fractional rate
+  string to its existing Woo row ID string. A reported exemption or a
+  taxable zero-percent row does not require a Woo row. All returned
+  jurisdictions still require a reviewed authority entry.
+- `rule` carries the v2 date window, `evidence_id`, `shipping_methods`,
+  verified `retail_delivery_fee` with `not_due` disposition, authoritative
+  `source_references` and reviewed rounding. Add `co_gis: true`
+  to each reviewed pickup method allowed to use the dynamic calculation.
+  The method's `origin` provides the reviewed exact Colorado address.
+- `optional_freight` lists only reviewed `methods` and a
+  `pickup_offer_reference`. Add an `optional_freight_reference` to each
+  separately reviewed authority in the exemption group. An uncovered
+  authority blocks paid freight. Leave Greeley uncovered pending the
+  operative rule review.
+
+Create a mode-0600 reviewed JSON manifest with up to 256 entries.
+Each entry includes `jurisdiction` (`level:id`), `authority` (the
+provider name), `tax_type`, and `fraction` (for example `"0.0346"`).
+Run the first command to preview on the isolated reviewed target. Run
+the second only after separate authorization for the target. The
+manifest path is inside the WordPress CLI container.
+
+```sh
+docker compose --env-file "$PRIVATE_ROOTEDOPS_ENV" -p "$REVIEWED_WP_PROJECT" -f docker/docker-compose.dank-wordpress.yml run --rm --no-deps -T --volume "$PWD/scripts/commerce_co_woo_rates.php:/tmp/rootedops-co-woo-rates.php:ro" --volume "$PRIVATE_RATE_MANIFEST:/tmp/rootedops-co-rates.json:ro" dank-wordpress-cli eval-file /tmp/rootedops-co-woo-rates.php preview "$REVIEWED_WOO_HOST" /tmp/rootedops-co-rates.json
+docker compose --env-file "$PRIVATE_ROOTEDOPS_ENV" -p "$REVIEWED_WP_PROJECT" -f docker/docker-compose.dank-wordpress.yml run --rm --no-deps -T --volume "$PWD/scripts/commerce_co_woo_rates.php:/tmp/rootedops-co-woo-rates.php:ro" --volume "$PRIVATE_RATE_MANIFEST:/tmp/rootedops-co-rates.json:ro" dank-wordpress-cli eval-file /tmp/rootedops-co-woo-rates.php apply "$REVIEWED_WOO_HOST" /tmp/rootedops-co-rates.json
+```
+
+Install the returned Woo row ID crosswalk in the reviewed private policy.
+Never assign the `rootedops-co-evidence` class to products or shipping.
+The cart hook selects those IDs from the verified determination. Rerun
+preview after any interrupted apply. Retain prior versions. Set the
+restricted GIS key in the checkout-tax role as documented above and expose
+`/calculate` and `/verify` only on the private authenticated ingress.
+Allow at least seven seconds for the bounded checkout request. After the
+isolated browser, provider, financial and fulfillment gates pass, install
+the same policy in checkout, ERP and the admission worker. Set
+`ROOTEDOPS_CO_DYNAMIC_TAX` and `ROOTEDOPS_CHECKOUT_TAX_REQUIRED` together
+in the reviewed Woo configuration. Then activate routine admission under
+the existing restore authorization procedure. A rate or authority change
+requiring a new manifest entry must be reviewed before the affected route
+can capture payment.
+
+For rollback, fence routine admission and stop the verifier using the
+documented commands above. Restore the previous coordinated policy and
+Woo flags and retained ERP image. Keep native row IDs, signed proofs and
+private credential permissions. Drain or explicitly reconcile paid orders
+against the prior signed policy before retiring its effective window.
+
+Run the offline catalog readiness report using mode-0600 JSON inputs.
+The Woo export maps numeric product or variation IDs to `tax_status` and
+`tax_class` only. The ERP export lists account names already verified as
+active tax liabilities for the target company. Keep the report private.
+
+```sh
+umask 077
+python3 scripts/commerce_co_catalog_readiness.py "$REVIEWED_CHECKOUT_CONFIG" "$PRIVATE_WOO_TAX_EXPORT" "$VERIFIED_ERP_TAX_LIABILITIES" > "$PRIVATE_CO_READINESS_REPORT"
+```
+
+When changing the active tax policy, install any still-needed prior
+prepayment policies in `channel_tax_policy_history` in the worker and
+`commerce_channel_tax_policy_history` in the ERP site config. Key both
+maps by the exact prior canonical policy digest. Keep the merchant and
+site scope identical. ERP rechecks the original signed proof, date,
+classification and accounting before accepting a retained policy. Retire
+a historical entry only after confirming its paid receipts and retries
+are reconciled.
+
+### ERP Item tax reviews and catalog policy compilation
+
+The Inventory & Commerce Mapping workspace links to the authoritative ERP
+Item. In that Item's **Commerce** menu, open **Tax Classification**.
+Accounts Managers and System Managers can record reviewed culinary food,
+ordinary merchandise, cultivation supplies, or labeled supplements. The
+ERP session records the reviewer. A prior effective date cannot be edited
+or reused. Preserve older review records and the signed policy that refers
+to them. The old ERP site-map lookup remains available for previously
+issued policies. A classification candidate in the mapping form or export
+requires an explicit ERP review before it participates in a compiled policy.
+
+Install the ERP app image from the coordinated RootedOps revision, run
+the normal ERP application migration, and apply MushroomProcess migration
+080 after migration 079. Reprovision and verify the restricted catalog
+roles from the matching MushroomProcess revision. Import the canonical
+Appsmith export for that revision. Reviewers need Item read access and an
+ERP accounting review role. Keep the automation principal on read access
+to ERP Item and Commerce Channel Mapping; it needs no authority to approve
+reviews. Geographic Eligibility on the same ERP Item has its own dated
+reviews and applies independently of tax. Keep geographic checkout and
+dispatch enforcement inactive until both channel integration points and
+policy coverage have been tested.
+
+Use a mode-0600 connection JSON containing `mp_dsn`, `site_key`,
+`erp_origin`, `erp_authorization`, `woo_origin`, and `woo_authorization`.
+Use the restricted catalog worker DSN and credentials scoped to the
+target. The storefront hostname and commerce ledger site key are separate.
+The historical pilot config and running stock service configuration are
+independent of the future restricted tax and order-worker service files.
+No publication or activation commands follow from finding those paths.
+
+```sh
+umask 077
+python3 scripts/commerce_catalog_tax.py snapshot "$PRIVATE_CONNECTION" "$NEW_SNAPSHOT"
+python3 scripts/commerce_catalog_tax.py preview "$NEW_SNAPSHOT" "$BUSINESS_POLICY_CONFIG" "$NEW_PREVIEW" --candidates "$REVIEWED_CANDIDATES"
+```
+
+An optional `--woo-export` on snapshot helps expose published products
+without a verified mapping. The review payload requires exact matching
+ERP channel mapping, MushroomProcess mapping and Woo product/variation
+identity. A SKU by itself is insufficient. Add reviewed draft mapping IDs
+with `--include-draft` only after completing identity review. Blocked
+active mappings prevent grading the candidate ready. The preview rebuilds
+only Item classification and catalog mapping portions. Collection, nexus,
+freight, fee and liability policy remain separately reviewed.
+
+The approved Woo update touches only `tax_status=taxable` and the empty
+native `tax_class`. Culinary food still participates in local tax
+calculation. Run the command only after separately approving the target
+and the exact preview digest. Collect a fresh snapshot after applying.
+
+```sh
+python3 scripts/commerce_catalog_tax.py apply-woo "$PRIVATE_CONNECTION" "$APPROVED_PREVIEW" --approve "$PREVIEW_SHA256" --woo-origin "$REVIEWED_WOO_ORIGIN"
+python3 scripts/commerce_catalog_tax.py record-readbacks "$PRIVATE_CONNECTION" "$READBACK_PREVIEW" "$ACTIVE_POLICY_DIGESTS"
+```
+
+Record observed installed digests for checkout, Woo, admission worker and ERP
+in the protected `ACTIVE_POLICY_DIGESTS` file. Empty or mismatched inputs
+leave policy readiness pending. Stage the compiled policy with the existing
+policy and history procedures. Keep payment and admission fenced until
+all four surfaces have been checked and smoke-tested. Put the approved
+active digest in the MushroomProcess catalog channel config only after
+the coordinated rollout is authorized. Status readback never changes stock
+or activates a mapping. Keep historic reviews, policy versions and the
+private deployment receipt in backups. Recovery runs with the tax and
+admission authorization markers absent until readback passes again.
+
+#### WordPress runtime preflight
+
+Use the actual Compose project name and public hostname. Mount the reviewed
+PHP file explicitly, with no credentials in the mount. Use the explicit
+protected dotenv path and pass the read-only file through WP-CLI.
+
+```sh
+docker compose --env-file "$PRIVATE_ROOTEDOPS_ENV" -p "$REVIEWED_WP_PROJECT" -f docker/docker-compose.dank-wordpress.yml run --rm --no-deps -T --volume "$PWD/scripts/commerce_woo_tax_preflight.php:/tmp/rootedops-woo-tax-preflight.php:ro" dank-wordpress-cli eval-file /tmp/rootedops-woo-tax-preflight.php "$REVIEWED_WOO_HOST"
+bash scripts/dank-wordpress-mu-preflight.sh --check "$REVIEWED_WP_CONTAINER"
+```
+
+The MU check validates that the live service mounts each reviewed source
+read-only, that UID 33 can read a nonempty plugin, and that the content
+matches the checkout. A runtime preservation override from an earlier
+deployment must be reconciled against this revision's mounts before
+recreation. Keep the plugin disabled until the native checkout test and
+installed runtime readback pass. A separate approved rollout is required
+to recreate the WordPress service.
+
+Stage rate changes separately from Item classifications. Use the existing
+reviewed Colorado evidence format from exact authoritative lookups. The
+rate preview emits append-only native rate manifests in batches of at most
+256 and reports unknown jurisdictions or tax types separately. Review
+each manifest and keep the exact previous rates and liability policy.
+
+```sh
+python3 scripts/commerce_catalog_tax.py preview-rates "$BUSINESS_POLICY_CONFIG" "$REVIEWED_GIS_EVIDENCE" "$NEW_RATE_PREVIEW"
+```
+
+Retain individual jurisdiction, tax type and location evidence even when
+several state-administered jurisdictions use an approved shared clearing
+liability. Use a distinct independently remitted liability where the
+accounting review requires it. Compare existing account usage and
+remittance periods before adding any account or reusing a generic rate
+account. This candidate does not assign production accounts.
+
+### Restricted catalog reconciliation candidate
+
+Keep the catalog timer off on recovered hosts. The reconciliation client
+requires MP migration 081 and a separately enrolled channel. It is not a
+standalone activation procedure. The current checkout health endpoint
+alone is insufficient. Before installation each participant needs an
+authenticated adapter implementing the following contract on a distinct
+private HTTPS origin.
+
+* POST `/catalog/v1/stage` must validate the previous digest, immutable
+  business terms, enrolled site, exact MP revisions and ERP reviews.
+  Retain the previous policy, fence new products and ensure compatibility
+  before acknowledging the job. Reject a competing job until resolved.
+* POST `/catalog/v1/activate` selects that staged job idempotently. Serve
+  only active mappings and retain prior versions for historical quotes.
+* GET `/catalog/v1/observed/{job}` must read the running participant's
+  selected policy and active mapping digests. Do not echo a requested
+  digest or substitute an installation file for runtime evidence.
+
+Provision separate scoped authorizations for checkout, Woo, worker and
+ERP in `participants` with each participant's `origin` and `authorization`.
+Use the snapshot connection fields plus the pinned `channel_tax_policy`.
+Require a Woo proxy restricted to tax fields on reviewed unsellable drafts.
+Do not use shared Appsmith credentials. The service requires both private
+`/run/rootedops/catalog-tax.json` and a separate volatile
+`/run/rootedops/catalog-tax-authorized` marker. Do not back up either.
+Use a single timer host and fence the previous host before failover.
+
+The worker polls immutable effective reviews, stages an active allowlist
+and a separate reviewed cohort, verifies Woo tax fields and all four
+participants, then commits readiness with MP's revision check. It does
+not activate a mapping. Refresh Mapping after approval and again after
+activation. A changed revision creates a new job. After four failed
+attempts investigate the job history before administrative recovery.
+Stop and drain the timer before backing up the private StateDirectory
+`rootedops-catalog-tax`. Preserve its complete SQLite database with MP
+commit receipts, retained policies and ERP review history. Verify them
+together before authorizing a recovered publisher.
+
+#### Candidate participant bindings
+
+Run one instance of `scripts/commerce_catalog_participant.py PRIVATE_JSON`
+per role on loopback behind the role's private TLS ingress. No installation
+or enrollment is automatic. The JSON contains `party` (erp, worker, woo or
+checkout), `port`, a unique `authorization` header of at least 40 bytes,
+`state` (private durable directory), `runtime` (absolute private JSON file
+owned by the service account), `source` (readback connection fields for
+`commerce_catalog_tax.collect`) and `probe` (fixed argument array starting
+with an absolute executable path). Use separate read credentials. Only
+the Woo participant needs a tax projection capability. The coordinator
+sends a staged change to POST `/catalog/v1/project`. A fresh review,
+draft status, exact identity and before-state are required. Keep catalog
+edits fenced during rollout. The Woo REST write has no atomic comparison
+against a concurrent product publish.
+
+Mount the parent directory for atomic replacement. Use a single writer
+per config and retain the stage directory across restarts. The ERP target
+is the site's private configuration with `commerce_channel_tax_policy`.
+The others start with the enrolled `channel_tax_policy`. The Woo sidecar
+also needs the pinned `site_key` and `policy_sha256`. Set
+`ROOTEDOPS_CHECKOUT_CATALOG_FILE` to that sidecar only with the required
+gate and the private verifier filter already configured. Use the worker's
+dynamic reviewed mode. Never use a production config for synthetic tests.
+
+The probe must output one JSON object within five seconds. Invoke the
+actual runtime using a local, operator-owned wrapper where necessary.
+
+* ERP uses bench execute `rootedops_commerce.item_tax_review.catalog_observed`
+  for the enrolled site.
+* Woo uses WP-CLI eval-file `scripts/commerce_woo_catalog_observed.php`.
+* Admission uses `production_order.py catalog-observed --config FILE`
+  with the worker's existing private environment.
+* Checkout uses authenticated GET `/health` on the private verifier.
+  Require HTTP success and keep the token out of command arguments.
+
+An unobserved job fences competing stages. On timeout inspect the
+private packet, previous digest, active job and MP receipt before retry.
+A changed cohort during partial activation requires fenced operator
+recovery. A failed observation on a previously ready job returns
+`policy_pending`. This does not revoke a prior MP readiness receipt.
+Keep activation disabled until the complete private binding is verified.

@@ -105,3 +105,99 @@ frappe.ui.form.on("Item", {
     });
   }
 });
+
+// Enter from the Inventory & Commerce Mapping page's verified ERP Item link.
+// The ERP session supplies the reviewer identity and enforces accounting access.
+frappe.ui.form.on("Item", {
+  refresh(frm) {
+    if (frm.is_new()) return;
+    const item = frm.doc.name;
+    frappe.call({
+      method: "rootedops_commerce.item_tax_review.item_tax_status",
+      type: "GET",
+      args: { item },
+      callback(response) {
+        if (frm.doc.name !== item || !response.message) return;
+        const status = response.message;
+        frm.add_custom_button(__("Tax Classification"), () => {
+          const current = status.current;
+          const summary = current
+            ? __("{0} — Colorado GIS {1} — effective {2}", [
+                status.options[current.category], current.gis_classification, current.effective_from])
+            : __("ERP tax review required");
+          if (!status.can_review) {
+            frappe.msgprint(summary);
+            return;
+          }
+          const options = Object.values(status.options);
+          frappe.prompt([
+            { fieldname: "classification", label: __("Classification"), fieldtype: "Select",
+              options: ["", ...options].join("\n"), reqd: 1 },
+            { fieldname: "effective_from", label: __("Effective From (UTC)"), fieldtype: "Date",
+              default: status.day, reqd: 1 },
+            { fieldname: "review_reference", label: __("Review Reference"), fieldtype: "Small Text", reqd: 1 }
+          ], async values => {
+            const category = Object.keys(status.options).find(key => status.options[key] === values.classification);
+            await frappe.call({
+              method: "rootedops_commerce.item_tax_review.approve_item_tax",
+              args: { item, category, effective_from: values.effective_from,
+                review_reference: values.review_reference, expected_prior: status.latest?.name || "" }
+            });
+            frappe.show_alert({ message: __("Tax classification recorded in ERPNext"), indicator: "green" });
+            await frm.reload_doc();
+          }, summary, __("Record Review"));
+        }, __("Commerce"));
+      }
+    });
+  }
+});
+
+frappe.ui.form.on("Item", {
+  refresh(frm) {
+    if (frm.is_new()) return;
+    const item = frm.doc.name;
+    frm.add_custom_button(__("Geographic Eligibility"), async () => {
+      const { message: status } = await frappe.call({
+        method: "rootedops_commerce.geographic_review.geographic_status", type: "GET", args: { item }
+      });
+      const policy = status.current?.policy;
+      const summary = policy
+        ? status.actions.map(action => `${__(action)}: ${policy.rules[action].mode}`).join(" · ")
+        : __("Geographic review required");
+      if (!status.can_review) {
+        frappe.msgprint(summary);
+        return;
+      }
+      const fields = [
+        { fieldname: "effective_from", label: __("Effective From (UTC)"), fieldtype: "Date", default: status.day, reqd: 1 },
+        { fieldname: "review_expires", label: __("Review Expires"), fieldtype: "Date" },
+        { fieldname: "reference", label: __("Compliance Reference"), fieldtype: "Small Text", reqd: 1 }
+      ];
+      const modes = {
+        pending: __("Requires review"), unrestricted: __("No additional restriction"),
+        include: __("Allow listed areas"), exclude: __("Exclude listed areas")
+      };
+      status.actions.forEach(action => {
+        fields.push({ fieldname: action, label: __(action), fieldtype: "Select", reqd: 1,
+          options: Object.values(modes).join("\n"), default: modes[policy?.rules[action].mode || "pending"] });
+        fields.push({ fieldname: action + "_areas", label: __("{0} countries or regions", [action]),
+          fieldtype: "Small Text", default: policy?.rules[action].jurisdictions.join(", ") || "",
+          description: __("Use country or region codes, separated by commas.") });
+      });
+      frappe.prompt(fields, async values => {
+        const rules = {};
+        status.actions.forEach(action => {
+          const mode = Object.keys(modes).find(key => modes[key] === values[action]);
+          const areas = (values[action + "_areas"] || "").split(",").map(v => v.trim().toUpperCase()).filter(Boolean);
+          rules[action] = { mode, jurisdictions: [...new Set(areas)].sort() };
+        });
+        await frappe.call({
+          method: "rootedops_commerce.geographic_review.approve_geographic_review",
+          args: { item, effective_from: values.effective_from, reference: values.reference, rules,
+            review_expires: values.review_expires, expected_prior: status.latest?.revision || "" }
+        });
+        frappe.show_alert({ message: __("Geographic eligibility review recorded"), indicator: "green" });
+      }, summary, __("Record Review"));
+    }, __("Commerce"));
+  }
+});

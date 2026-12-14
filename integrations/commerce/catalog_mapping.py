@@ -401,6 +401,7 @@ def execute_new_product_request(mp, erp, woo, req, *, actor="catalog-worker", pr
     source_key = (p.get("source_key") or f"rootedops:catalog:{idem_key}").strip()
     product_type = p.get("product_type") or "simple"
     parent_woo_id = (str(p["parent_woo_id"]).strip() if p.get("parent_woo_id") else None)
+    tax_hint = p.get("tax_class") or "pending_erp_review"
 
     try:
         price = Decimal(str(p["price"]))
@@ -409,7 +410,7 @@ def execute_new_product_request(mp, erp, woo, req, *, actor="catalog-worker", pr
     except (KeyError, TypeError, InvalidOperation, ValueError):
         raise ValueError("Explicit positive reviewed price required")
 
-    if not all((sku, title, erp_item_code, p.get("uom"), p.get("category"), p.get("currency"), p.get("tax_class"))):
+    if not all((sku, title, erp_item_code, p.get("uom"), p.get("category"), p.get("currency"))):
         raise ValueError("Incomplete reviewed product creation payload")
 
     # 1. Establish canonical ERPNext Item, Commercial Product Content (Draft), and Item Price FIRST
@@ -422,7 +423,7 @@ def execute_new_product_request(mp, erp, woo, req, *, actor="catalog-worker", pr
         "price": format(price, ".2f"),
         "currency": p["currency"],
         "price_list": price_list,
-        "tax_class": p["tax_class"],
+        "tax_class": tax_hint,
         "source_key": source_key,
         "provider": req.get("provider", "woocommerce"),
         "site_key": req.get("site_key", "danks.store"),
@@ -453,9 +454,12 @@ def execute_new_product_request(mp, erp, woo, req, *, actor="catalog-worker", pr
                 "backorders": "no",
                 "meta_data": [
                     {"key": "_rootedops_source_key", "value": source_key},
-                    {"key": "_rootedops_tax_class_review", "value": p["tax_class"]},
                 ],
             }
+            if tax_hint == "pending_erp_review":
+                draft_body["tax_status"] = "none"
+            else:
+                draft_body["meta_data"].append({"key": "_rootedops_tax_class_review", "value": tax_hint})
             if p.get("weight_oz"):
                 draft_body["weight"] = str(p["weight_oz"])
             if p.get("dimensions"):

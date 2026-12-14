@@ -23,7 +23,12 @@ ROLES = {
                      'COMMERCE_CAPTURE_EVIDENCE_KEY', 'COMMERCE_CHANNEL_TAX_EVIDENCE_KEY',
                      'CLOVER_LIVE_MERCHANT_ID', 'CLOVER_LIVE_PRIVATE_KEY'},
         'optional': {'CLOVER_LIVE_PLATFORM_TOKEN', 'COMMERCE_JURISDICTION_EVIDENCE_KEY',
-                     'COMMERCE_SHIPMENT_EVIDENCE_KEY'},
+                     'COMMERCE_SHIPMENT_EVIDENCE_KEY', 'COMMERCE_CHECKOUT_TAX_EVIDENCE_KEY'},
+    },
+    'checkout-tax': {
+        'required': {'COMMERCE_CHECKOUT_TAX_TOKEN', 'COMMERCE_CHECKOUT_TAX_EVIDENCE_KEY'},
+        'optional': {'COMMERCE_JURISDICTION_EVIDENCE_KEY', 'COMMERCE_CHECKOUT_RESOLVER_TOKEN',
+                     'COMMERCE_CO_TTR_API_TOKEN'},
     },
     'gift-worker': {
         'required': {'COMMERCE_LIVE_INBOX_DSN', 'COMMERCE_LIVE_MP_DSN', 'ERP_AUTHORIZATION',
@@ -35,6 +40,33 @@ ROLES = {
         'required': {'COMMERCE_LIVE_INBOX_DSN', 'COMMERCE_LIVE_MP_DSN', 'COMMERCE_ORDER_OPERATOR_TOKEN'},
         # Private bridge address reachable by the Appsmith container; default is loopback.
         'optional': {'COMMERCE_OPERATOR_BIND'},
+    },
+    # Catalog tax reconciliation coordinator: MP catalog worker role + ERP/Woo readback + participant auth.
+    'catalog-tax': {
+        'required': {'COMMERCE_CATALOG_MP_DSN', 'ERP_AUTHORIZATION', 'WOO_AUTHORIZATION',
+                     'COMMERCE_CATALOG_PARTICIPANT_ERP_TOKEN', 'COMMERCE_CATALOG_PARTICIPANT_WORKER_TOKEN',
+                     'COMMERCE_CATALOG_PARTICIPANT_WOO_TOKEN', 'COMMERCE_CATALOG_PARTICIPANT_CHECKOUT_TOKEN'},
+        'optional': {'COMMERCE_CATALOG_TLS_CA_FILE', 'COMMERCE_CATALOG_TLS_CLIENT_CERT',
+                     'COMMERCE_CATALOG_TLS_CLIENT_KEY'},
+    },
+    # Individual private catalog participant service (erp, worker, woo, checkout).
+    'catalog-participant': {
+        'required': {'COMMERCE_CATALOG_PARTICIPANT_TOKEN', 'COMMERCE_CATALOG_MP_DSN',
+                     'ERP_AUTHORIZATION', 'WOO_AUTHORIZATION'},
+        'optional': {'COMMERCE_CATALOG_TLS_CERT', 'COMMERCE_CATALOG_TLS_KEY',
+                     'COMMERCE_CATALOG_TLS_CLIENT_CA'},
+    },
+    # Actual postage reconciliation worker: restricted MP postage role + ERP accounting + proof key.
+    'postage': {
+        'required': {'MP_POSTAGE_DSN', 'ERP_AUTHORIZATION', 'COMMERCE_POSTAGE_EVIDENCE_KEY'},
+        'optional': set(),
+    },
+    # Customer notification worker: read-only MP/Woo metadata + SMTP credentials.
+    'notifications': {
+        'required': {'COMMERCE_LIVE_MP_DSN', 'COMMERCE_NOTIFICATIONS_SMTP_HOST', 'COMMERCE_NOTIFICATIONS_SMTP_PORT',
+                     'COMMERCE_NOTIFICATIONS_FROM'},
+        'optional': {'COMMERCE_NOTIFICATIONS_SMTP_USER', 'COMMERCE_NOTIFICATIONS_SMTP_PASSWORD',
+                     'COMMERCE_NOTIFICATIONS_SMTP_TLS', 'WOO_AUTHORIZATION'},
     },
 }
 FORBIDDEN_VALUES = ('INJECT', 'CHANGE_ME', 'your_')

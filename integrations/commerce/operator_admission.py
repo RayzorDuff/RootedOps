@@ -39,7 +39,7 @@ def mount_operator_admission(webhooks, inbox, mp, site, token, summarize, ledger
                         }
                     status, response = '200 OK', report
                 elif method == 'POST' and match[2] and environ.get('CONTENT_LENGTH', '') in ('', '0'):
-                    if inbox.requeue_held_order(key, match[2]):
+                    if inbox.requeue_held_order(key, match[2]) or inbox.requeue_routine_finance(key, match[2]):
                         status, response = '202 Accepted', {'state': 'pending'}
                     else:
                         status, response = '409 Conflict', {'error': 'receipt_requires_review'}

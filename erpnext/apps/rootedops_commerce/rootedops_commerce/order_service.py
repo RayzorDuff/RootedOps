@@ -8,6 +8,8 @@ import hashlib
 import json
 from decimal import Decimal
 import frappe
+
+from rootedops_commerce.diagnostics import commerce_rpc
 from rootedops_commerce.contract import mapping_key
 from rootedops_commerce import live_order, native_pricing
 
@@ -44,18 +46,26 @@ def validate_draft(values,event, *, source_event=None):
         if getattr(frappe, 'conf', {}).get('commerce_tax_quote_required'):
             raise ValueError('Approved jurisdiction tax quote required')
     elif isinstance(quote, dict) and quote.get('schema_version') == 2:
-        class_map = frappe.conf.get('commerce_tax_item_class_map') or {}
+        from rootedops_commerce.tax_contract import channel_policy_for_quote, validate_channel_evidence, validate_erp_taxes
+
+        policy = channel_policy_for_quote(quote, frappe.conf.get('commerce_channel_tax_policy') or {},
+                                          frappe.conf.get('commerce_channel_tax_policy_history'))
+        class_map = dict(frappe.conf.get('commerce_tax_item_class_map') or {})
         channel_event = source_event or event
         taxable_items = {line['erp_item_code'] for line in channel_event['lines']}
+        if 'item_reviews' in policy.get('co_gis', {}):
+            from rootedops_commerce.item_tax_review import validate_policy_review
+
+            for item in taxable_items:
+                class_map[item] = validate_policy_review(policy, item, values['transaction_date'])
         if Decimal(str(channel_event['commercial']['shipping'])):
             taxable_items.add(frappe.conf.get('commerce_order_shipping_item'))
-        if not isinstance(class_map, dict) or any(
-                class_map.get(line.get('item_code')) != line.get('tax_class')
-                for line in quote.get('lines', []) if line.get('item_code') in taxable_items):
+        if any(class_map.get(line.get('item_code')) != line.get('tax_class')
+               for line in quote.get('lines', []) if line.get('item_code') in taxable_items):
             raise CommerceTaxClassError('Missing or mismatched authoritative Item classification')
-        from rootedops_commerce.tax_contract import validate_channel_evidence, validate_erp_taxes
         expected_taxes = validate_channel_evidence(
-            quote, channel_event, values, frappe.conf.get('commerce_channel_tax_policy') or {}, class_map,
+            quote, channel_event, values, policy, class_map,
+            checkout_key=frappe.conf.get('commerce_checkout_tax_evidence_key'),
         )
         validate_erp_taxes(expected_taxes, values.get('taxes', []))
         for component in expected_taxes:
@@ -188,6 +198,7 @@ def _validate_mapped_commercial(values, event):
 
 
 @frappe.whitelist(methods=['POST'])
+@commerce_rpc
 def stage_order(payload):
     _authorized();data=frappe.parse_json(payload);event=data['event'];values=deepcopy(data['reviewed_draft'])
     customer_sync = frappe.conf.get('commerce_customer_sync') or {}
@@ -331,6 +342,7 @@ def check_draft_records(values):
 
 
 @frappe.whitelist(methods=['POST'])
+@commerce_rpc
 def resolve_order(payload):
     """Read current durable references after an explicit accounting link, without replay."""
     _authorized();data=frappe.parse_json(payload)
@@ -344,6 +356,7 @@ def resolve_order(payload):
 
 
 @frappe.whitelist(methods=['POST'])
+@commerce_rpc
 def attach_financial_documents(payload):
     """Accounts Manager links already submitted ERP documents; creates none."""
     _authorized(financial=True);data=frappe.parse_json(payload)

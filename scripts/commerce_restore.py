@@ -59,6 +59,10 @@ CARRIER_RESTORE_FENCE = """DO $$
 BEGIN
   IF to_regclass('public.mp_shipping_carrier_config') IS NOT NULL THEN
     UPDATE public.mp_shipping_carrier_config SET enabled=false WHERE enabled;
+    IF EXISTS (SELECT FROM pg_catalog.pg_attribute
+               WHERE attrelid='public.mp_shipping_carrier_config'::regclass AND attname='paused' AND NOT attisdropped) THEN
+      UPDATE public.mp_shipping_carrier_config SET paused=true, pause_reason='Restored environment fenced';
+    END IF;
   END IF;
 END $$;"""
 
@@ -236,6 +240,9 @@ sites=pathlib.Path('sites');old=sites/sys.argv[1];new=sites/'erp-test.danks.stor
 if old!=new: old.rename(new)
 p=new/'site_config.json';c=json.loads(p.read_text());c.update(db_host='erpnext-db',db_user=c['db_name'],db_password=sys.argv[2],host_name='https://erp-test.danks.store',maintenance_mode=1,pause_scheduler=1)
 c.pop('commerce_routine_order',None)
+c.pop('commerce_mp_postage',None)
+c.pop('commerce_notifications',None)
+c.pop('commerce_clover_capture_pilot',None)
 p.write_text(json.dumps(c));p.chmod(0o600)
 # Production default-site routing must not survive restore.
 (sites/'currentsite.txt').write_text('erp-test.danks.store\\n')

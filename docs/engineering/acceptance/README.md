@@ -12,6 +12,8 @@ Preserve remaining functional limits: complete commerce/payment/settlement/refun
 
 See the [commerce runtime observation](commerce-runtime.md) for installed evidence and pending checks.
 Additional focused acceptance records:
+
+- [Commerce tax hardening](commerce-tax-hardening.md) covers the installation baseline, finance retry checks and outstanding checkout gates.
 - [Inventory & Commerce Mapping acceptance (Assignment A)](inventory-commerce-mapping.md)
 - [Recurring Commercial Catalog Publication acceptance & capacity benchmarks (Work Package B)](recurring-catalog-publication.md)
 

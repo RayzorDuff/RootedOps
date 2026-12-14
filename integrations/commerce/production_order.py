@@ -5,12 +5,13 @@ import json
 import os
 import re
 from pathlib import Path
+from time import monotonic
 from wsgiref.simple_server import make_server
 
 from catalog_mapping import SUPPORTED_CATALOG_MODES, load_reviewed_cohort, merge_order_admission_config, validate_legacy_24_rollback
-from clover_sandbox import CloverSandboxEvidence
-from customer_signals import request_erp_customer
-from inbox import Inbox, PostgresInventory, ReviewedERP, application, deliver_one
+from clover_sandbox import CloverSandboxEvidence, CloverUnavailable
+from customer_signals import ERPRequestError, request_erp_customer
+from inbox import FINANCIAL_REVIEW_CODES, Inbox, PostgresInventory, ReviewedERP, application, deliver_one
 from payment_reconciliation import reconcile_capture
 from orders import TAX_REVIEW_ACTIONS, normalize_order
 from shipment_reconciliation import reconcile_shipment
@@ -43,7 +44,7 @@ def order_scope(config, command, selected=None):
     if config.get('mode') != 'review' or config.get('enabled') is not True:
         raise ValueError('Explicit production review mode required')
     cutoff = datetime.strptime(config['not_before_gmt'], STAMP)
-    if command in ('serve', 'operator', 'init', 'queue', 'publish', 'cycle'):
+    if command in ('serve', 'operator', 'init', 'queue', 'publish', 'cycle', 'catalog-observed'):
         if selected is not None:
             raise ValueError('This command does not take an order ID')
         return None, cutoff
@@ -79,6 +80,11 @@ def pilot_config(config, *, mp=None, order_id=None):
         cohort = load_reviewed_cohort(mp, dict(config, min_active_mappings=0) if retained else config, site=config.get('site_key', SITE))
         revision = cohort['cohort_revision']
         mappings, items = merge_order_admission_config(config, cohort)
+        if 'catalog_job' in config and not retained:
+            active = {key: {field: entry[field] for field in ('sku', 'erp_item_code', 'ecommerce_id')}
+                      for key, entry in mappings.items() if entry['enabled']}
+            if active != config.get('catalog_active'):
+                raise ValueError('Admission mappings differ from the published policy')
         if retained:
             # Scoped to this ledger key. Ingestion verifies the complete original line set.
             mappings = {}
@@ -153,6 +159,9 @@ def admission_status(receipts, ledger):
     if current['state'] == 'leased':
         step = 'worker_processing'
         stage = 'delivery'
+    elif mp_receipt.get('status') == 'awaiting_checkout_completion':
+        step = 'await_completed_checkout'
+        stage = 'checkout'
     elif error in TAX_REVIEW_ACTIONS or error in ('tax_review', 'channel_tax_review', 'channel_tax_configuration_review', 'destination_jurisdiction_review', 'promotion_policy_review') or error and (error.startswith('erp_preflight:') or error.endswith(':tax_class')):
         step = error
         stage, failed_target = 'erp_preflight', 'erp'
@@ -173,6 +182,7 @@ def admission_status(receipts, ledger):
     elif not ledger.get('reservation_confirmed'):
         step = error or 'verify_financial_evidence_and_reservation'
         stage = 'financial_review'
+        retry = current is latest and error in FINANCIAL_REVIEW_CODES
     elif not ledger.get('sales_invoice'):
         step = 'verify_invoice_link'
         stage = 'financial_review'
@@ -190,6 +200,8 @@ def admission_status(receipts, ledger):
             **({'review_action': TAX_REVIEW_ACTIONS[error]} if error in TAX_REVIEW_ACTIONS else {}),
             'next_step': step, 'admission_stage': stage, 'failed_target': failed_target,
             'tax_evidence': tax, 'payment_evidence': payment,
+            'financial_attempts': current.get('financial_attempts', 0),
+            'financial_next_attempt_at': current.get('financial_next_attempt_at'),
             'safe_retry_event_id': current['event_id'] if retry else None,
             'fulfillment_prerequisites_verified': step == 'review_fulfillment_workspace',
             'ledger': ledger}
@@ -284,6 +296,8 @@ def routine_cycle(inbox, mp, config):
             or gift_only and (not finance.get('gift_coupon_code')
                               or finance['gift_coupon_code'] not in tax.get('approved_coupons', []))):
         raise ValueError('Explicit checkout tax and routine financial policy required')
+    if tax.get('prepayment_required') is True and len(os.environ.get('COMMERCE_CHECKOUT_TAX_EVIDENCE_KEY', '')) < 32:
+        raise ValueError('Pre-payment verification key is unavailable')
     _, cutoff = order_scope(config, 'cycle')
     policies = dict(config['draft_policy'], routine=True, gift_only=gift_only)
     if policies.get('allow_zero_tax_fixture'):
@@ -300,7 +314,11 @@ def routine_cycle(inbox, mp, config):
             raise ValueError('Clover merchant differs from routine financial policy')
         secret = os.environ['COMMERCE_CAPTURE_EVIDENCE_KEY']
     outcomes = []
-    for order_id in inbox.routine_order_ids(SITE, cutoff.isoformat() + '+00:00'):
+    proof_required = tax.get('prepayment_required') is True
+    deadline = monotonic() + 60
+    for order_id in inbox.routine_order_ids(SITE, cutoff.isoformat() + '+00:00', due_only=proof_required):
+        if proof_required and monotonic() >= deadline:
+            break
         key = ('woocommerce', SITE, order_id)
         raw, _ = inbox.latest_order_source(key)
         if not admit_order(raw, order_id, cutoff):
@@ -311,11 +329,14 @@ def routine_cycle(inbox, mp, config):
         # Ingest later lifecycle receipts even when the reservation already exists.
         config_for_order = pilot_config(config, mp=mp, order_id=order_id)
         config_for_order['channel_tax_policy'] = tax
+        if proof_required:
+            config_for_order['channel_tax_policy_history'] = config.get('channel_tax_policy_history')
         worked = deliver_one(inbox, mp, erp, site=SITE, order_id=order_id,
+                             lease_seconds=240 if proof_required else 60,
                              pilot_configs={SITE: config_for_order})
         outcome = dict(order_id=order_id, worked=worked)
         outcomes.append(outcome)
-        if ledger.get('reservation_confirmed'):
+        if ledger.get('reservation_confirmed') and not proof_required:
             continue
         try:
             event, _ = inbox.completed_woo_payment_source(key)
@@ -323,7 +344,15 @@ def routine_cycle(inbox, mp, config):
             continue
         if (event.get('payment_processor') not in ('clover', 'no_payment_required') or event.get('refunds')
                 or event['status'] not in ('processing', 'completed')
-                or 'channel_tax_evidence' not in event):
+                or 'channel_tax_evidence' not in event
+                or gift_only and event['payment_processor'] != 'no_payment_required'):
+            continue
+        if ledger.get('reservation_confirmed') and ledger.get('sales_invoice'):
+            if ledger.get('revision') == event['revision']:
+                inbox.note_confirmed_ledger(key, event['event_id'])
+            continue
+        claim = inbox.claim_routine_finance(key, event['event_id'])
+        if claim is None:
             continue
         try:
             if event['payment_processor'] == 'no_payment_required':
@@ -336,16 +365,20 @@ def routine_cycle(inbox, mp, config):
                     raise ValueError('Posting date requires reconciliation')
                 outcome['capture'] = reconcile_capture(inbox, mp, erp, clover, key, checkout, secret,
                                                        production=True, routine_policy_id=finance['policy_id'])['status']
-            inbox.note_routine_financial_result(key, event['event_id'], None)
-        except (TypeError, ValueError, RuntimeError):
-            outcome['capture'] = 'routine_financial_review'
-            inbox.note_routine_financial_result(key, event['event_id'], outcome['capture'])
+        except (ERPRequestError, CloverUnavailable) as error:
+            outcome['capture'] = inbox.note_routine_financial_result(
+                key, event['event_id'], claim, retryable=error.retryable)
+        except (KeyError, TypeError, ValueError, RuntimeError):
+            outcome['capture'] = inbox.note_routine_financial_result(
+                key, event['event_id'], claim, retryable=False)
+        else:
+            inbox.note_routine_financial_result(key, event['event_id'], claim)
     return outcomes
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('init', 'serve', 'status', 'queue', 'review', 'ledger', 'admission-status', 'work-once', 'capture', 'shipment', 'zero-balance', 'replay', 'publish', 'cycle', 'operator'))
+    parser.add_argument('command', choices=('init', 'serve', 'status', 'queue', 'review', 'ledger', 'admission-status', 'work-once', 'capture', 'shipment', 'zero-balance', 'replay', 'publish', 'cycle', 'operator', 'catalog-observed'))
     parser.add_argument('--config', required=True, type=Path)
     parser.add_argument('--port', type=int)
     parser.add_argument('--order-id')
@@ -442,6 +475,14 @@ def main():
         return
     mp = PostgresInventory(connector(os.environ['COMMERCE_LIVE_MP_DSN'], config['mp_database']),
                            erp_site='erp.danks.store', production=True)
+    if command == 'catalog-observed':
+        from destination_jurisdiction import policy_digest
+        if config.get('catalog_mode') != 'dynamic_reviewed':
+            parser.error('Reviewed dynamic mappings required')
+        pilot_config(config, mp=mp)
+        print(json.dumps(dict(catalog_job=config['catalog_job'], catalog_active=config['catalog_active'],
+                              policy_sha256=policy_digest(config['channel_tax_policy']))))
+        return
     if command == 'admission-status':
         status = admission_status(inbox.order_status(key), order_ledger(mp, key))
         print(json.dumps(status, default=str))

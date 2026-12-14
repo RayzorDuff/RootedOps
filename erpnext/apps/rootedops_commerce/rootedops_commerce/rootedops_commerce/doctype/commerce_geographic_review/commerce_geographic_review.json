@@ -1,0 +1,48 @@
+{
+  "name": "Commerce Geographic Review",
+  "doctype": "DocType",
+  "module": "RootedOps Commerce",
+  "engine": "InnoDB",
+  "field_order": [
+    "item",
+    "effective_from",
+    "policy_json"
+  ],
+  "title_field": "item",
+  "fields": [
+    {
+      "fieldname": "item",
+      "label": "Item",
+      "fieldtype": "Link",
+      "read_only": 1,
+      "options": "Item"
+    },
+    {
+      "fieldname": "effective_from",
+      "label": "Effective From",
+      "fieldtype": "Date",
+      "read_only": 1
+    },
+    {
+      "fieldname": "policy_json",
+      "label": "Reviewed Policy",
+      "fieldtype": "Code",
+      "read_only": 1,
+      "options": "JSON"
+    }
+  ],
+  "permissions": [
+    {
+      "role": "Accounts Manager",
+      "read": 1
+    },
+    {
+      "role": "System Manager",
+      "read": 1
+    },
+    {
+      "role": "Sales Manager",
+      "read": 1
+    }
+  ]
+}

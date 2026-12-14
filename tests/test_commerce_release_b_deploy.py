@@ -1,0 +1,310 @@
+import hashlib
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path.insert(0, str(ROOT / 'integrations' / 'commerce'))
+import deploy_commerce_release_b as deploy  # noqa: E402
+import commerce_gift_policy as gift_policy  # noqa: E402
+import commerce_gift_batch_stage as gift_stage  # noqa: E402
+import private_config  # noqa: E402
+
+
+SAMPLE_ENV = dict(
+    COMMERCE_LIVE_INBOX_DSN='postgresql://inbox:synthetic@127.0.0.1/inbox',
+    COMMERCE_LIVE_MP_DSN='postgresql://mp:synthetic@127.0.0.1/mp',
+    COMMERCE_LIVE_WEBHOOK_SECRET='w' * 40,
+    COMMERCE_ORDER_OPERATOR_TOKEN='o' * 50,
+    ERP_AUTHORIZATION='token synthetic:synthetic',
+    WOO_AUTHORIZATION='Basic c3ludGhldGljOnN5bnRoZXRpYw==',
+    COMMERCE_CAPTURE_EVIDENCE_KEY='c' * 40,
+    COMMERCE_CHANNEL_TAX_EVIDENCE_KEY='t' * 40,
+    COMMERCE_CHECKOUT_TAX_TOKEN='x' * 48,
+    COMMERCE_CHECKOUT_TAX_EVIDENCE_KEY='e' * 40,
+    CLOVER_LIVE_MERCHANT_ID='SYNTHETICMERCHANT',
+    CLOVER_LIVE_PRIVATE_KEY='k' * 40,
+    COMMERCE_CATALOG_MP_DSN='postgresql://catalog:synthetic@127.0.0.1/mp',
+    COMMERCE_CATALOG_PARTICIPANT_ERP_TOKEN='1' * 48,
+    COMMERCE_CATALOG_PARTICIPANT_WORKER_TOKEN='2' * 48,
+    COMMERCE_CATALOG_PARTICIPANT_WOO_TOKEN='3' * 48,
+    COMMERCE_CATALOG_PARTICIPANT_CHECKOUT_TOKEN='4' * 48,
+    COMMERCE_CATALOG_PARTICIPANT_TOKEN='5' * 48,
+)
+
+
+class ReleaseBDeployTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.systemd = self.root / 'systemd'
+        self.run_dir = self.root / 'run'
+        self.etc_dir = self.root / 'etc'
+        self.etc_dir.mkdir()
+        self.dotenv = self.root / '.env'
+        self.dotenv.write_text(''.join(f'{k}={v}\n' for k, v in SAMPLE_ENV.items()))
+        os.chmod(self.dotenv, 0o600)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_install_stages_units_and_env_without_activating_writers(self):
+        units = deploy.install_units(ROOT, self.systemd)
+        self.assertEqual(len(units), len(deploy.SYSTEMD_UNITS))
+        roles = deploy.project_roles(self.dotenv, self.run_dir,
+                                     ['operator', 'receiver', 'checkout-tax', 'catalog-tax', 'worker'])
+        self.assertEqual(len(roles), 5)
+        report = deploy.build_readiness_report(ROOT, self.systemd, self.run_dir,
+                                               etc_dir=self.etc_dir, standalone_root=self.root / 'no-standalone')
+        self.assertTrue(report['all_units_match'])
+        self.assertTrue(report['writers_fenced'])
+        self.assertEqual(report['active_authorization_markers'], [])
+        # Ensure zero secret leakage in readiness report.
+        rendered = json.dumps(report)
+        for secret in (SAMPLE_ENV['COMMERCE_ORDER_OPERATOR_TOKEN'], SAMPLE_ENV['CLOVER_LIVE_PRIVATE_KEY'],
+                       SAMPLE_ENV['ERP_AUTHORIZATION'], 'postgresql://'):
+            self.assertNotIn(secret, rendered)
+
+    def test_legacy_config_migration_preserves_identities_and_fences_writers(self):
+        legacy = self.etc_dir / 'legacy.json'
+        legacy.write_text(json.dumps(dict(
+            enabled=True, mode='review', site_key='danks.store',
+            automation_enabled=True, automatic_capture=True, publication_enabled=True,
+            draft_policy=dict(company='Dank Mushrooms', selling_price_list='Standard Selling',
+                              guest_customer='Guest', shipping_item='SHIP-1'),
+            cutoff='2026-12-10T00:00:00Z',
+        )))
+        os.chmod(legacy, 0o600)
+        migrated = self.etc_dir / 'commerce-order.json'
+        summary = deploy.migrate_legacy_config(legacy, migrated)
+        self.assertTrue(summary['migrated'])
+        self.assertFalse(summary['automation_enabled'])
+        self.assertFalse(summary['automatic_capture'])
+        self.assertFalse(summary['publication_enabled'])
+        self.assertEqual(stat.S_IMODE(migrated.stat().st_mode), 0o600)
+        data = json.loads(migrated.read_text())
+        self.assertEqual(data['cutoff'], '2026-12-10T00:00:00Z')
+        self.assertEqual(data['site_key'], 'danks.store')
+        self.assertEqual(data['release_b_schema_version'], 1)
+
+    def test_gated_activation_and_rollback_fencing(self):
+        cfg = self.etc_dir / 'commerce-order.json'
+        cfg.write_text(json.dumps(dict(enabled=True, mode='review', site_key='danks.store')))
+        os.chmod(cfg, 0o600)
+        actual_sha = hashlib.sha256(cfg.read_bytes()).hexdigest()
+        with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch'):
+            deploy.activate_component('admission', self.run_dir, cfg, '0' * 64)
+        res = deploy.activate_component('catalog-participants', self.run_dir, cfg, actual_sha)
+        self.assertEqual(len(res['markers']), 4)
+        report = deploy.build_readiness_report(ROOT, self.systemd, self.run_dir, config_path=cfg,
+                                               etc_dir=self.etc_dir, standalone_root=self.root / 'no-standalone')
+        self.assertFalse(report['writers_fenced'])
+        rb = deploy.rollback_component('all', self.run_dir)
+        self.assertTrue(rb['writers_fenced'])
+        self.assertEqual(rb['remaining_markers'], [])
+        report_after = deploy.build_readiness_report(ROOT, self.systemd, self.run_dir, config_path=cfg,
+                                                     etc_dir=self.etc_dir, standalone_root=self.root / 'no-standalone')
+        self.assertTrue(report_after['writers_fenced'])
+
+    def test_christmas_gift_batch_policy_renders_distinct_owner_distribution(self):
+        base = dict(
+            enabled=True, mode='review', site_key='danks.store',
+            draft_policy=dict(company='Dank Mushrooms LLC', selling_price_list='Standard Selling',
+                              guest_customer='Web Guest', shipping_item='SHIP-CO'),
+        )
+        batch = dict(
+            policy_id='xmas-2026-gifts',
+            erp_site='erp.dankmushrooms.net',
+            valid_from='2026-12-14',
+            valid_through='2026-12-31',
+            coupon_code='xmasgift2026',
+            review_reference='ACCT-2026-OWNER-DIST-01',
+            shipping_method='free_shipping:3',
+            max_discount='150.00',
+            item_classes={'ITEM-LION': 'grocery_food', 'ITEM-KIT': 'cultivation_supply'},
+            destinations=[
+                dict(
+                    address=dict(address_1='100 Main St', city='Greeley', state='CO', postcode='80631', country='US'),
+                    evidence_id='EV-GIFT-01',
+                    source_reference='CO-GIS-2026-12',
+                    freight_review_reference='FREIGHT-FREE-01',
+                    fee_review_reference='CO-RDF-ZERO-01',
+                ),
+                dict(
+                    address=dict(address_1='200 Oak Ave', city='Fort Collins', state='CO', postcode='80521', country='US'),
+                    evidence_id='EV-GIFT-02',
+                    source_reference='CO-GIS-2026-12',
+                    freight_review_reference='FREIGHT-FREE-01',
+                    fee_review_reference='CO-RDF-ZERO-01',
+                ),
+            ],
+        )
+        worker, erp = gift_policy.render(base, batch)
+        # Eligible gift batch enables unattended gift-only admission while keeping capture/publication off.
+        self.assertTrue(worker['automation_enabled'])
+        self.assertFalse(worker['automatic_capture'])
+        self.assertFalse(worker['publication_enabled'])
+        self.assertTrue(worker['routine_order_policy']['gift_only'])
+        self.assertEqual(worker['routine_order_policy']['gift_coupon_code'], 'xmasgift2026')
+        # ERP policy explicitly records owner_distribution (distinct from promotional_expense) and 2 destinations.
+        owner_dist = erp['commerce_routine_order']['owner_distribution']
+        self.assertEqual(owner_dist['review_reference'], 'ACCT-2026-OWNER-DIST-01')
+        self.assertEqual(len(owner_dist['destinations']), 2)
+        self.assertEqual(owner_dist['items'], ['ITEM-KIT', 'ITEM-LION'])
+
+    def test_preflight_accept_and_private_bind_checks(self):
+        cfg = self.etc_dir / 'commerce-order.json'
+        cfg.write_text(json.dumps(dict(enabled=False, mode='review', site_key='danks.store')))
+        os.chmod(cfg, 0o600)
+        self.assertTrue(deploy.validate_private_bind('127.0.0.1'))
+        self.assertTrue(deploy.validate_private_bind('172.18.0.1'))
+        self.assertFalse(deploy.validate_private_bind('0.0.0.0'))
+        self.assertFalse(deploy.validate_private_bind('8.8.8.8'))
+        pre = deploy.preflight_checks(ROOT, self.systemd, self.run_dir,
+                                      dotenv=self.dotenv, config_path=cfg, operator_bind='127.0.0.1',
+                                      etc_dir=self.etc_dir, standalone_root=self.root / 'no-standalone')
+        self.assertTrue(pre['ok'])
+        bad_pre = deploy.preflight_checks(ROOT, self.systemd, self.run_dir,
+                                          dotenv=self.dotenv, config_path=cfg, operator_bind='0.0.0.0',
+                                          etc_dir=self.etc_dir, standalone_root=self.root / 'no-standalone')
+        self.assertFalse(bad_pre['ok'])
+        deploy.install_units(ROOT, self.systemd)
+        acc = deploy.operational_acceptance(ROOT, self.systemd, self.run_dir, config_path=cfg,
+                                            etc_dir=self.etc_dir, standalone_root=self.root / 'no-standalone')
+        self.assertTrue(acc['ok'])
+        self.assertTrue(acc['backup_timer_fence_valid'])
+
+    def test_private_config_rejects_non_credential_group_readable_and_symlinks(self):
+        cfg = self.etc_dir / 'commerce-order.json'
+        cfg.write_text('{"site_key": "danks.store"}')
+        os.chmod(cfg, 0o600)
+        self.assertEqual(private_config.read_private_json(cfg, expected_credential_names={'commerce-order.json'}),
+                         {'site_key': 'danks.store'})
+        os.chmod(cfg, 0o640)
+        with self.assertRaises(ValueError):
+            private_config.read_private_json(cfg, expected_credential_names={'commerce-order.json'})
+        os.chmod(cfg, 0o440)
+        # Outside /run/credentials/<unit>.service, 0440 MUST still be rejected.
+        with self.assertRaises(ValueError):
+            private_config.read_private_json(cfg, expected_credential_names={'commerce-order.json'})
+        link = self.etc_dir / 'link.json'
+        link.symlink_to(cfg)
+        with self.assertRaises(OSError):
+            private_config.read_private_json(link)
+
+    def test_partial_standalone_operator_preserved_and_failure_injection_detected(self):
+        # Simulate existing production standalone operator layout.
+        standalone = self.root / 'opt-standalone'
+        (standalone / '.venv' / 'bin').mkdir(parents=True)
+        op_cfg = self.etc_dir / 'commerce-order-operator.json'
+        op_env = self.etc_dir / 'commerce-order-operator.env'
+        op_cfg.write_text('{"mode":"operator"}')
+        op_env.write_text('COMMERCE_ORDER_OPERATOR_TOKEN=' + 'x' * 50 + '\n')
+        os.chmod(op_cfg, 0o600)
+        os.chmod(op_env, 0o600)
+        dropin_dir = self.systemd / 'rootedops-order-operator.service.d'
+        dropin_dir.mkdir(parents=True)
+        (dropin_dir / 'standalone.conf').write_text('[Service]\nEnvironmentFile=/etc/rootedops/commerce-order-operator.env\n')
+
+        # Preflight detects standalone operator and fails on missing venv psycopg or missing dotenv vars.
+        bad_venv = deploy.preflight_checks(ROOT, self.systemd, self.run_dir,
+                                           dotenv=self.dotenv, venv_dir=standalone / '.venv',
+                                           etc_dir=self.etc_dir, standalone_root=standalone)
+        self.assertFalse(bad_venv['ok'])
+        bad_dotenv = self.root / 'bad.env'
+        bad_dotenv.write_text('COMMERCE_LIVE_INBOX_DSN=postgresql://x/y\n')
+        os.chmod(bad_dotenv, 0o600)
+        missing_vars = deploy.preflight_checks(ROOT, self.systemd, self.run_dir,
+                                               dotenv=bad_dotenv, roles=['worker'],
+                                               etc_dir=self.etc_dir, standalone_root=standalone)
+        self.assertFalse(missing_vars['ok'])
+
+        # Install units; standalone drop-in and operator files remain untouched.
+        deploy.install_units(ROOT, self.systemd)
+        self.assertTrue((dropin_dir / 'standalone.conf').is_file())
+        self.assertEqual(op_cfg.read_text(), '{"mode":"operator"}')
+
+        # Failure injection: interrupted activation (only 2 of 4 catalog-participant markers).
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        (self.run_dir / 'catalog-participant-erp-authorized').write_text('partial\n')
+        (self.run_dir / 'catalog-participant-woo-authorized').write_text('partial\n')
+        report = deploy.build_readiness_report(ROOT, self.systemd, self.run_dir,
+                                               etc_dir=self.etc_dir, standalone_root=standalone)
+        self.assertTrue(report['interrupted_activation'])
+        self.assertIn('catalog-participants', report['interruption_detail']['partial_components'])
+        self.assertTrue(report['standalone_operator']['present'])
+        acc_fail = deploy.operational_acceptance(ROOT, self.systemd, self.run_dir,
+                                                 etc_dir=self.etc_dir, standalone_root=standalone)
+        self.assertFalse(acc_fail['ok'])
+
+        # Rollback clears interrupted markers and preserves standalone operator files.
+        rb = deploy.rollback_component('all', self.run_dir)
+        self.assertTrue(rb['writers_fenced'])
+        self.assertEqual(op_cfg.read_text(), '{"mode":"operator"}')
+        acc_ok = deploy.operational_acceptance(ROOT, self.systemd, self.run_dir,
+                                               etc_dir=self.etc_dir, standalone_root=standalone)
+        self.assertTrue(acc_ok['ok'])
+
+    def test_christmas_gift_batch_staging_tool_consolidates_reviews_and_renders_idempotently(self):
+        worker_cfg = dict(
+            enabled=True, mode='review', site_key='danks.store',
+            draft_policy=dict(company='Dank Mushrooms LLC', selling_price_list='Standard Selling',
+                              guest_customer='Web Guest', shipping_item='SHIP-CO'),
+        )
+        orders = [
+            dict(
+                id=101, total='0.00', discount_total='45.00',
+                coupon_lines=[dict(code='XmasGift2026')],
+                shipping_lines=[dict(method_id='free_shipping', instance_id='3')],
+                shipping=dict(address_1='100 Main St', city='Greeley', state='CO', postcode='80631', country='US'),
+                line_items=[dict(sku='ITEM-LION', quantity=1)],
+            ),
+            dict(
+                id=102, total='25.00', discount_total='10.00',
+                coupon_lines=[dict(code='XmasGift2026')],
+                shipping_lines=[dict(method_id='free_shipping', instance_id='3')],
+                shipping=dict(address_1='100 Main St', city='Greeley', state='CO', postcode='80631', country='US'),
+                line_items=[dict(sku='ITEM-LION', quantity=1)],
+            ),
+        ]
+        classifications = {'ITEM-LION': 'grocery_food'}
+        # First pass without destination/accounting approvals: refuses to invent approvals.
+        first = gift_stage.stage_gift_batch(
+            orders, classifications, worker_cfg,
+            policy_id='xmas-2026', erp_site='erp.dankmushrooms.net',
+            valid_from='2026-12-14', valid_through='2026-12-31',
+            coupon_code='xmasgift2026', max_discount='150.00',
+        )
+        self.assertFalse(first['review_packet']['ready_to_render'])
+        self.assertIsNone(first['rendered'])
+        self.assertEqual(first['review_packet']['included_order_ids'], ['101'])
+        self.assertEqual(first['review_packet']['ineligible_orders'][0]['order_id'], '102')
+        dest_id = first['review_packet']['destination_identities'][0]
+        # Second pass with reviewed approvals: renders worker + ERP gift configs cleanly.
+        approvals = dict(destinations={
+            dest_id: dict(
+                evidence_id='EV-CO-01', source_reference='CO-GIS-2026-12',
+                freight_review_reference='FREIGHT-FREE-01', fee_review_reference='RDF-ZERO-01',
+            )
+        })
+        second = gift_stage.stage_gift_batch(
+            orders, classifications, worker_cfg,
+            policy_id='xmas-2026', erp_site='erp.dankmushrooms.net',
+            valid_from='2026-12-14', valid_through='2026-12-31',
+            coupon_code='xmasgift2026', max_discount='150.00',
+            review_reference='ACCT-2026-GIFT-01', approvals=approvals,
+        )
+        self.assertTrue(second['review_packet']['ready_to_render'])
+        self.assertIsNotNone(second['rendered'])
+        self.assertTrue(second['rendered']['worker']['routine_order_policy']['gift_only'])
+        self.assertEqual(second['rendered']['erp']['commerce_routine_order']['owner_distribution']['review_reference'],
+                         'ACCT-2026-GIFT-01')
+
+
+if __name__ == '__main__':
+    unittest.main()

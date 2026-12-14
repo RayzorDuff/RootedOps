@@ -104,7 +104,330 @@ function rootedops_checkout_jurisdiction($order, $persist = false): void {
     }
 }
 
-add_action('woocommerce_checkout_create_order', 'rootedops_checkout_jurisdiction', 20, 1);
-add_action('woocommerce_store_api_checkout_order_processed', static function ($order) {
-    rootedops_checkout_jurisdiction($order, true);
+add_action('woocommerce_checkout_create_order', static function ($order) {
+    if (!rootedops_checkout_tax_required()) {
+        rootedops_checkout_jurisdiction($order);
+    }
 }, 20);
+add_action('woocommerce_store_api_checkout_order_processed', static function ($order) {
+    if (!rootedops_checkout_tax_required()) {
+        rootedops_checkout_jurisdiction($order, true);
+    }
+}, 20);
+
+/**
+ * Send only the fields the same v3 order webhook will supply to RootedOps.
+ * The REST representation also preserves Woo's rounding and item formatting.
+ */
+function rootedops_checkout_tax_payload($order, string $nonce): array {
+    rest_get_server();
+    $request = new WP_REST_Request('GET', '/wc/v3/orders/' . $order->get_id());
+    $request->set_param('context', 'view');
+    $controller = new WC_REST_Orders_Controller();
+    $native = $controller->prepare_object_for_response($order, $request)->get_data();
+    $pick = static function (array $row, array $keys): array {
+        return array_intersect_key($row, array_fill_keys($keys, true));
+    };
+    $data = $pick($native, ['id', 'status', 'currency', 'customer_id', 'created_via', 'date_paid_gmt',
+        'date_created_gmt', 'date_modified_gmt', 'prices_include_tax', 'total', 'total_tax', 'cart_tax',
+        'shipping_tax', 'shipping_total', 'discount_total', 'discount_tax']);
+    $data['checkout_nonce'] = $nonce;
+    $data['shipping'] = $pick($native['shipping'], ['country', 'state', 'postcode', 'city', 'address_1', 'address_2']);
+    $data['billing'] = $pick($native['billing'], ['country', 'state', 'postcode', 'city']);
+    $data['meta_data'] = [];
+    $resolution = $order->get_meta('rootedops_jurisdiction_v1');
+    if (is_string($resolution) && $resolution !== '') {
+        $data['meta_data'][] = ['key' => 'rootedops_jurisdiction_v1', 'value' => $resolution];
+    }
+    foreach ([
+        'line_items' => ['id', 'product_id', 'variation_id', 'sku', 'quantity', 'subtotal', 'total', 'total_tax', 'taxes'],
+        'shipping_lines' => ['id', 'method_id', 'instance_id', 'total', 'total_tax', 'taxes'],
+        'coupon_lines' => ['code', 'discount', 'discount_tax'],
+        'tax_lines' => ['rate_id', 'tax_total', 'shipping_tax_total', 'rate_percent', 'label', 'compound'],
+        'fee_lines' => ['id'],
+    ] as $kind => $keys) {
+        $data[$kind] = array_map(static function ($row) use ($pick, $keys) {
+            return $pick($row, $keys);
+        }, $native[$kind]);
+    }
+    return $data;
+}
+
+function rootedops_checkout_tax_required(): bool {
+    return defined('ROOTEDOPS_CHECKOUT_TAX_REQUIRED') && ROOTEDOPS_CHECKOUT_TAX_REQUIRED === true;
+}
+
+function rootedops_verify_before_payment($order, ?string $pay_method = null): void {
+    $config = apply_filters('rootedops_checkout_tax_configuration', null);
+    $url = is_array($config) ? parse_url($config['url'] ?? '') : false;
+    if (!$url || ($url['scheme'] ?? '') !== 'https' || empty($url['host'])
+        || ($url['path'] ?? '') !== '/verify' || array_intersect(['user', 'pass', 'query', 'fragment'], array_keys($url))
+        || !preg_match('/^[A-Za-z0-9_-]{43,128}$/D', $config['token'] ?? '')
+        || !preg_match('/^[a-f0-9]{64}$/D', $config['policy_sha256'] ?? '')
+        || ($order->get_total() > 0 && !in_array(
+            $pay_method ?? $order->get_payment_method(), $config['gateways'], true
+        ))) {
+        throw new RuntimeException('Checkout tax verification unavailable');
+    }
+    if (defined('ROOTEDOPS_CHECKOUT_CATALOG_FILE')) {
+        foreach ($order->get_items() as $line) {
+            $id = $line->get_variation_id() ?: $line->get_product_id();
+            $product = $line->get_product();
+            if (!$product || !isset($config['catalog_active'][$id])
+                || $config['catalog_active'][$id]['sku'] !== $product->get_sku()) {
+                throw new RuntimeException('Checkout mapping unavailable');
+            }
+        }
+    }
+    // Address evidence is optional only when the verifier establishes a
+    // decision from an approved independent scope, such as reviewed no nexus.
+    rootedops_checkout_jurisdiction($order);
+    $nonce = bin2hex(random_bytes(16));
+    $response = wp_remote_post($config['url'], [
+        'headers' => ['Authorization' => 'Bearer ' . $config['token'], 'Content-Type' => 'application/json'],
+        'body' => json_encode(rootedops_checkout_tax_payload($order, $nonce), JSON_THROW_ON_ERROR),
+        'timeout' => 7, 'redirection' => 0, 'sslverify' => true, 'limit_response_size' => 65536,
+    ]);
+    if (is_wp_error($response) || wp_remote_retrieve_response_code($response) !== 200) {
+        throw new RuntimeException('Checkout tax verification unavailable');
+    }
+    $raw = wp_remote_retrieve_body($response);
+    $envelope = json_decode($raw, true, 32, JSON_THROW_ON_ERROR);
+    $proof = $envelope['proof'];
+    if ($proof['order_id'] !== $order->get_id() || $proof['nonce'] !== $nonce
+        || $proof['policy_sha256'] !== $config['policy_sha256'] || $proof['site_key'] !== $config['site_key']
+        || empty($config['merchant_id']) || $proof['merchant_id'] !== $config['merchant_id']
+        || $proof['version'] !== 1 || !is_int($proof['expires_at']) || time() >= $proof['expires_at']
+        || !preg_match('/^[a-f0-9]{64}$/D', $envelope['signature'])) {
+        throw new RuntimeException('Checkout tax verification unavailable');
+    }
+    if (isset($envelope['jurisdiction'])) {
+        if (!is_string($envelope['jurisdiction'])) {
+            throw new RuntimeException('Checkout tax verification unavailable');
+        }
+        $order->update_meta_data('rootedops_jurisdiction_v1', $envelope['jurisdiction']);
+        unset($envelope['jurisdiction']);
+    }
+    $order->update_meta_data('rootedops_checkout_tax_v1', json_encode($envelope, JSON_THROW_ON_ERROR));
+    $order->save_meta_data();
+}
+
+function rootedops_checkout_tax_gate($order, string $route): void {
+    if (!rootedops_checkout_tax_required()) {
+        return;
+    }
+    try {
+        $method = $route === 'pay' ? (string) wc_clean(wp_unslash($_POST['payment_method'] ?? '')) : null;
+        rootedops_verify_before_payment($order, $method);
+    } catch (Throwable $error) {
+        $message = 'We could not verify tax for this order. Please try again or contact the store.';
+        if ($route === 'store-api') {
+            throw new \Automattic\WooCommerce\StoreApi\Exceptions\RouteException(
+                'rootedops_checkout_tax_unavailable', $message, 503
+            );
+        }
+        if ($route === 'pay') {
+            // Woo's classic existing-order pay action is outside its catch block.
+            wp_die($message, 'Checkout temporarily unavailable', ['response' => 503, 'back_link' => true]);
+        }
+        throw new RuntimeException($message);
+    }
+}
+
+add_action('woocommerce_checkout_order_processed', static function ($id, $data, $order) {
+    rootedops_checkout_tax_gate($order, 'classic');
+}, PHP_INT_MAX, 3);
+add_action('woocommerce_store_api_checkout_order_processed', static function ($order) {
+    rootedops_checkout_tax_gate($order, 'store-api');
+}, PHP_INT_MAX);
+add_action('woocommerce_before_pay_action', static function ($order) {
+    rootedops_checkout_tax_gate($order, 'pay');
+}, PHP_INT_MAX);
+
+function rootedops_dynamic_tax_enabled(): bool {
+    return rootedops_checkout_tax_required() && defined('ROOTEDOPS_CO_DYNAMIC_TAX') && ROOTEDOPS_CO_DYNAMIC_TAX === true;
+}
+
+function rootedops_dynamic_tax_rates($rates, $item, $cart): array {
+    if (!rootedops_dynamic_tax_enabled()) {
+        return $rates;
+    }
+    $customer = $cart->get_customer();
+    $address = [];
+    foreach (['country', 'state', 'postcode', 'city', 'address_1', 'address_2'] as $field) {
+        $address[$field] = $customer->{'get_shipping_' . $field}();
+    }
+    $choice = array_values((array) WC()->session->get('chosen_shipping_methods', []));
+    $method = count($choice) === 1 ? (string) $choice[0] : '';
+    if (in_array($method, ['local_pickup', 'pickup_location'], true)) {
+        $method .= ':0';
+    }
+    $products = array_values(array_unique(array_map(static function ($row) {
+        return (int) ($row['variation_id'] ?: $row['product_id']);
+    }, $cart->get_cart())));
+    sort($products);
+    $request = ['address' => $address, 'method' => $method, 'products' => $products];
+    $config = apply_filters('rootedops_checkout_tax_configuration', null);
+    try {
+        $quoted = rootedops_dynamic_tax_request($config, $request);
+        $product = $item->product;
+        return rootedops_dynamic_native_rates($quoted[$product->get_id()] ?? null);
+    } catch (Throwable $error) {
+        // A cart may not have a complete address yet. The independent verify
+        // gate refuses payment when any required determination is missing.
+        return [];
+    }
+}
+
+function rootedops_dynamic_native_rates($row): array {
+    if (!is_array($row)) {
+        throw new RuntimeException('Missing native tax rates');
+    }
+    $rates = [];
+    foreach ($row as $id => $expected) {
+        $native = WC_Tax::_get_tax_rate((int) $id);
+        if (!$native || $native['tax_rate_country'] !== 'US' || $native['tax_rate_state'] !== 'CO'
+            || (int) $native['tax_rate_compound'] !== 0 || (int) $native['tax_rate_shipping'] !== 0
+            || (float) $native['tax_rate'] !== (float) $expected['rate_percent']
+            || (isset($expected['native_label']) && (
+                $native['tax_rate_class'] !== 'rootedops-co-evidence'
+                || $native['tax_rate_name'] !== $expected['native_label']))) {
+            throw new RuntimeException('Native tax rate identity differs');
+        }
+        $rates[$id] = ['rate' => $native['tax_rate'], 'label' => $native['tax_rate_name'],
+            'shipping' => 'no', 'compound' => 'no'];
+    }
+    return $rates;
+}
+
+function rootedops_dynamic_tax_request($config, array $request): array {
+    static $responses = [];
+    $url = is_array($config) ? parse_url($config['url'] ?? '') : false;
+    if (!$url || ($url['scheme'] ?? '') !== 'https' || empty($url['host'])
+        || ($url['path'] ?? '') !== '/verify' || array_intersect(['user', 'pass', 'query', 'fragment'], array_keys($url))
+        || !preg_match('/^[A-Za-z0-9_-]{43,128}$/D', $config['token'] ?? '')
+        || !preg_match('/^[a-f0-9]{64}$/D', $config['policy_sha256'] ?? '')) {
+        throw new RuntimeException('Invalid checkout tax service');
+    }
+    ksort($request['address']);
+    $body = json_encode($request, JSON_THROW_ON_ERROR);
+    $key = hash('sha256', $config['url'] . $config['policy_sha256'] . $body);
+    if (!array_key_exists($key, $responses)) {
+        $responses[$key] = null;
+        $response = wp_remote_post(substr($config['url'], 0, -7) . '/calculate', [
+            'headers' => ['Authorization' => 'Bearer ' . $config['token'], 'Content-Type' => 'application/json'],
+            'body' => $body, 'timeout' => 7, 'redirection' => 0, 'sslverify' => true, 'limit_response_size' => 65536,
+        ]);
+        if (!is_wp_error($response) && wp_remote_retrieve_response_code($response) === 200) {
+            $decoded = json_decode(wp_remote_retrieve_body($response), true, 32, JSON_THROW_ON_ERROR);
+            if (($decoded['policy_sha256'] ?? null) === $config['policy_sha256'] && is_array($decoded['rates'] ?? null)) {
+                $responses[$key] = $decoded['rates'];
+            }
+        }
+    }
+    if (!is_array($responses[$key])) {
+        throw new RuntimeException('Required tax calculation unavailable');
+    }
+    return $responses[$key];
+}
+
+add_filter('woocommerce_cart_totals_get_item_tax_rates', 'rootedops_dynamic_tax_rates', PHP_INT_MAX, 3);
+
+add_filter('woocommerce_shipping_method_add_rate_args', static function ($args) {
+    if (rootedops_dynamic_tax_enabled()) {
+        // Positive freight is admitted only after the separate reviewed
+        // exemption check in /verify. Shipping price and eligibility stay native.
+        $args['taxes'] = false;
+    }
+    return $args;
+}, PHP_INT_MAX);
+
+add_filter('woocommerce_cart_shipping_packages', static function ($packages) {
+    if (rootedops_dynamic_tax_enabled()) {
+        // Keep previously cached native shipping taxes outside the new scope.
+        foreach ($packages as &$package) {
+            $package['rootedops_shipping_tax_mode'] = 'reviewed-exemption-v1';
+        }
+    }
+    return $packages;
+}, PHP_INT_MAX);
+
+function rootedops_order_tax_context(): WeakMap {
+    static $context;
+    return $context ??= new WeakMap();
+}
+
+add_action('woocommerce_order_before_calculate_taxes', static function ($location, $order) {
+    if (!rootedops_dynamic_tax_enabled() || $order->get_created_via() !== 'store-api'
+        || !$order->has_status(['checkout-draft', 'pending', 'failed'])) {
+        return;
+    }
+    $context = rootedops_order_tax_context();
+    $items = $order->get_items();
+    $shipping = array_values($order->get_shipping_methods());
+    $draft = $order->has_status('checkout-draft');
+    $rates = [];
+    if ($draft) {
+        $address = array_intersect_key($order->get_address('shipping'), array_fill_keys(
+            ['country', 'state', 'postcode', 'city', 'address_1', 'address_2'], true
+        ));
+        $products = array_values(array_unique(array_map(static function ($item) {
+            return (int) ($item->get_variation_id() ?: $item->get_product_id());
+        }, $items)));
+        sort($products);
+        $method = count($shipping) === 1
+            ? $shipping[0]->get_method_id() . ':' . $shipping[0]->get_instance_id() : '';
+        try {
+            $quotes = rootedops_dynamic_tax_request(apply_filters('rootedops_checkout_tax_configuration', null),
+                ['address' => $address, 'method' => $method, 'products' => $products]);
+            foreach ($products as $product) {
+                $rates[$product] = rootedops_dynamic_native_rates($quotes[$product] ?? null);
+            }
+        } catch (Throwable $error) {
+            $rates = [];
+        }
+    }
+    foreach ($items as $item) {
+        if ($draft) {
+            $rate = $rates[$item->get_variation_id() ?: $item->get_product_id()] ?? [];
+            $context[$item] = ['total' => WC_Tax::calc_tax($item->get_total(), $rate, false),
+                'subtotal' => WC_Tax::calc_tax($item->get_subtotal(), $rate, false)];
+        } else {
+            // An existing payment route must preserve its displayed order total.
+            // The verifier rejects it if the current legal amount differs.
+            $context[$item] = $item->get_taxes();
+        }
+    }
+    foreach ($shipping as $item) {
+        $context[$item] = $draft ? ['total' => []] : $item->get_taxes();
+    }
+}, PHP_INT_MAX, 2);
+
+function rootedops_restore_order_item_tax($item): void {
+    $context = rootedops_order_tax_context();
+    if (isset($context[$item])) {
+        $item->set_taxes($context[$item]);
+        unset($context[$item]);
+    }
+}
+
+add_action('woocommerce_order_item_after_calculate_taxes', 'rootedops_restore_order_item_tax', PHP_INT_MAX);
+add_action('woocommerce_order_item_shipping_after_calculate_taxes', 'rootedops_restore_order_item_tax', PHP_INT_MAX);
+
+// A private directory mount permits atomic replacement without a PHP restart.
+if (defined('ROOTEDOPS_CHECKOUT_CATALOG_FILE')) {
+    add_filter('rootedops_checkout_tax_configuration', static function ($config) {
+        $raw = @file_get_contents(ROOTEDOPS_CHECKOUT_CATALOG_FILE, false, null, 0, 2000001);
+        $data = is_string($raw) && strlen($raw) <= 2000000 ? json_decode($raw, true) : null;
+        if (!is_array($config) || !is_array($data)
+            || ($data['site_key'] ?? '') !== ($config['site_key'] ?? null)
+            || ($data['channel_tax_policy']['merchant_id'] ?? '') !== ($config['merchant_id'] ?? null)
+            || !preg_match('/^[a-f0-9]{64}$/D', $data['policy_sha256'] ?? '')) {
+            return null;
+        }
+        $config['catalog_job'] = $data['catalog_job'] ?? null;
+        $config['catalog_active'] = $data['catalog_active'] ?? null;
+        $config['policy_sha256'] = $data['policy_sha256'];
+        return $config;
+    }, PHP_INT_MAX);
+}

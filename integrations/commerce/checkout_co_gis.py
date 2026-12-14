@@ -1,0 +1,82 @@
+"""Make current Colorado GIS determinations available to native Woo and checkout proof."""
+from pathlib import Path
+import sys
+
+from destination_jurisdiction import address_identity
+from orders import OrderReview
+
+# The same pure contract ships in the root-owned source and persistent ERP app.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'erpnext/apps/rootedops_commerce'))
+from rootedops_commerce.co_gis_policy import DATASET, PROVIDER, classification, effective_rule
+
+
+def scope(policy, destination, method):
+    pickup = policy.get('pickup', {}).get(method)
+    if pickup is not None:
+        destination = pickup['origin']
+    address, reference = address_identity(destination)
+    return address, reference, pickup
+
+
+def item_determinations(policy, address, reference, day, item_codes, provider, *, geography_required=False):
+    """Resolve ERP Items and geography independently of a checkout or native channel IDs."""
+    ids = {classification(policy, item) for item in item_codes} or ({'1'} if geography_required else set())
+    if ids and provider is None:
+        raise ValueError('Colorado GIS calculator unavailable')
+    determinations = {}
+    for code in sorted(ids):
+        result = provider(address, day, int(code))
+        if (result['matched_address_ref'], result['effective_date']) != (reference, day):
+            raise ValueError('Colorado GIS returned an unrelated determination')
+        determinations[code] = dict(
+            classification_id=result['classification_id'], location_code=result['location_code'],
+            record_id=result['record_id'], total_rate=format(result['total_rate'].normalize(), 'f'),
+            taxes=[dict(row, rate=format(row['rate'].normalize(), 'f')) for row in result['taxes']])
+    return dict(version=1, provider=PROVIDER, dataset=DATASET, address_ref=reference,
+                day=day, determinations=determinations)
+
+
+def determine(policy, address, reference, day, method, item_codes, paid_freight, provider):
+    try:
+        evidence = item_determinations(policy, address, reference, day, item_codes, provider,
+                                       geography_required=paid_freight)
+        return evidence, effective_rule(policy, evidence, reference, day, method, item_codes, paid_freight)
+    except (ArithmeticError, KeyError, TypeError, ValueError) as error:
+        raise OrderReview('colorado_gis_review') from error
+
+
+def cart_rates(data, config, day, provider):
+    from channel_tax import ordinary_domestic
+
+    policy = config['channel_tax_policy']
+    method = data['method']
+    if not policy['valid_from'] <= day <= policy['valid_through']:
+        raise ValueError('Checkout policy is out of date')
+    address, reference, pickup = scope(policy, data['address'], method)
+    products = data['products']
+    if not isinstance(products, list) or not 1 <= len(products) <= 100 or any(
+            type(product) is not int or not 0 < product < 2**63 for product in products):
+        raise ValueError('Bounded set of native Woo products required')
+    mappings = {str(product): config['mappings'][str(product)]['erp_item_code'] for product in products}
+    if not ordinary_domestic(address):
+        raise ValueError('Unsupported commerce destination')
+    if address['state'] != 'CO':
+        rule = policy['no_collection'][address['state']]
+        if (pickup or address['state'] == 'AK' or rule['determination'] != 'reviewed_no_obligation'
+                or rule['covers_local_obligations'] is not True or not rule['review_reference']):
+            raise ValueError('Missing domestic no-collection policy')
+        by_product = {product: {} for product in mappings}
+    elif pickup is not None and pickup.get('co_gis') is not True:
+        rule = pickup
+        by_product = {product: {rate: rule['rates'][rate] for rate in
+                               rule['classes'][policy['item_classes'][item]]['rate_ids']}
+                      for product, item in mappings.items()}
+    else:
+        _, rule = determine(policy, address, reference, day, method, mappings.values(), False, provider)
+        by_product = {product: {rate: rule['rates'][rate] for rate in rule['dynamic_classes'][item]['rate_ids']}
+                      for product, item in mappings.items()}
+    if (not rule['valid_from'] <= day <= rule['valid_through'] or method and method not in rule['shipping_methods']
+            or rule['retail_delivery_fee']['disposition'] != 'not_due'):
+        raise ValueError('Cart is outside the approved tax scope')
+    return {product: {key: {field: row[field] for field in ('rate_percent', 'native_label') if field in row}
+                      for key, row in rates.items()} for product, rates in by_product.items()}

@@ -1,5 +1,5 @@
 """Synthetic native ERP acceptance for signed channel evidence and routine posting."""
-from datetime import date
+from datetime import date, datetime, timezone
 import hashlib
 import hmac
 import json
@@ -10,12 +10,32 @@ from frappe.tests import IntegrationTestCase
 from frappe.utils import today
 
 from rootedops_commerce.clover_payment import read_routine_capture, reconcile_capture
+from rootedops_commerce.diagnostics import commerce_rpc
 from rootedops_commerce.external_receipt import canonical
 from rootedops_commerce.order_service import stage_order
 from rootedops_commerce.zero_balance import attach, read_routine_zero_balance
 
 
 class TestRoutineOrder(IntegrationTestCase):
+    def test_commerce_rpc_rolls_back_with_sanitized_diagnostics(self):
+        @commerce_rpc
+        def operation(payload):
+            raise RuntimeError('instance-secret ' + payload)
+
+        with (patch.object(frappe.local, 'request', object(), create=True),
+              patch.object(frappe, 'get_request_header', return_value='a' * 32),
+              patch.object(frappe.db, 'rollback') as rollback,
+              patch.object(frappe, 'clear_messages') as clear_messages,
+              patch.object(frappe, 'logger') as logger):
+            response = operation('private-payload')
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(response.get_json(), dict(operation='operation', exc_type='RuntimeError',
+                                                   correlation='a' * 32, status=500))
+        rollback.assert_called_once()
+        clear_messages.assert_called_once()
+        self.assertNotIn('instance-secret', str(logger.mock_calls))
+        self.assertNotIn('private-payload', str(logger.mock_calls))
+
     def test_paid_and_promotional_checkout(self):
         def make(doctype, **fields):
             return frappe.get_doc(dict(doctype=doctype, **fields)).insert()
@@ -78,10 +98,11 @@ class TestRoutineOrder(IntegrationTestCase):
         tax['destinations']['synthetic-taxed-freight'] = dict(tax['destinations']['synthetic-taxed-address'],
             classes={'grocery_food': {'rate_ids': ['8']}, 'shipping': {'rate_ids': ['8']}})
         secret = 'synthetic-routine-secret-for-tests-only'
+        checkout_secret = 'synthetic-prepayment-secret-for-native-test'
         cfg = dict(commerce_order_integration_enabled=True, commerce_routine_order=policy,
                    commerce_order_shipping_item=freight.name,
                    commerce_channel_tax_policy=tax, commerce_tax_item_class_map={item.name: 'grocery_food', freight.name: 'shipping'},
-                   commerce_channel_tax_evidence_key=secret,
+                   commerce_channel_tax_evidence_key=secret, commerce_checkout_tax_evidence_key=checkout_secret,
                    commerce_clover_capture_pilot=dict(enabled=True, evidence_hmac=secret,
                        merchant_id=policy['merchant_id'], company=company.name, clearing_account=clearing.name))
 
@@ -97,11 +118,15 @@ class TestRoutineOrder(IntegrationTestCase):
                 ('9805', '0.00', '2.00', 'approved-discount'),
                 ('9806', '0.00', '0.00', 'approved-gift'),
                 ('9807', '0.00', '0.00', 'approved-gift'),
+                ('9808', '10.00', '2.00', None),
+                ('9809', '10.00', '0.00', None),
             ):
                 gift = number in ('9806', '9807')
                 zero = number == '9804' or gift
-                total = {'9801': '10.00', '9802': '7.35', '9803': '2.00', '9804': '0.00', '9805': '2.10', '9806': '0.00', '9807': '0.00'}[number]
-                taxed = number == '9802'
+                total = {'9801': '10.00', '9802': '7.35', '9803': '2.00', '9804': '0.00', '9805': '2.10',
+                         '9806': '0.00', '9807': '0.00', '9808': '12.00', '9809': '10.35'}[number]
+                dynamic = number == '9809'
+                taxed = number == '9802' or dynamic
                 freight_taxed = number == '9805'
                 merchandise_tax = '0.35' if taxed else '0.00'
                 freight_tax = '0.10' if freight_taxed else '0.00'
@@ -142,6 +167,55 @@ class TestRoutineOrder(IntegrationTestCase):
                 if taxed or freight_taxed:
                     quote['components'] = [dict(**tax_rate, rate_id='8', merchandise_tax=merchandise_tax,
                                                 shipping_tax=freight_tax, tax_amount=tax_amount)]
+                if dynamic:
+                    state_id, city_id = 'a' * 32, 'b' * 32
+                    address_ref = 'c' * 64
+                    rule = tax['destinations']['synthetic-address']
+                    tax['item_classes'] = {item.name: 'grocery_food', freight.name: 'shipping'}
+                    tax['co_gis'] = dict(rule=rule, item_classifications={item.name: 623}, authorities={
+                        'state:' + state_id: dict(name='Colorado', tax_types={}),
+                        'municipal:' + city_id: dict(name='Synthetic Municipality', tax_types={
+                            'Grocery': dict(account_head=tax_account.name, rate_ids={'0.0346': '8'})}),
+                    })
+                    quote.update(address_ref=address_ref,
+                                 components=[dict(**dict(tax_rate, jurisdiction_id=city_id), rate_id='8',
+                                                  merchandise_tax='0.35', shipping_tax='0.00', tax_amount='0.35')],
+                                 policy_sha256=hashlib.sha256(canonical(tax)).hexdigest(),
+                                 co_gis=dict(version=1, provider='co-ttr', dataset='co-ttr-current-v1',
+                                             address_ref=address_ref, day=day, determinations={'623': dict(
+                                                 location_code='00-0100', classification_id=623, total_rate='0.0346',
+                                                 record_id='sha256:' + 'd' * 64, taxes=[
+                                                     dict(level='state', id=state_id, name='Colorado', answer='exempt',
+                                                          tax_type='Sales', rate='0.029'),
+                                                     dict(level='municipal', id=city_id, name='Synthetic Municipality',
+                                                          answer='taxable', tax_type='Grocery', rate='0.0346')])}))
+                    quote['lines'][0].update(zero_reason='rounded_zero', tax_outcome='positive_tax')
+                    quote['lines'][1].update(tax_outcome='zero_taxable_base')
+                    quote.update(merchant_id='synthetic-seller', rounding='line', fee_disposition='not_due')
+                if number == '9808':
+                    policy.pop('gift_only', None)
+                    tax.update(prepayment_required=True, merchant_id='synthetic-seller', no_collection={'OR': {
+                        **tax['destinations']['synthetic-address'], 'determination': 'reviewed_no_obligation',
+                        'review_reference': 'synthetic-nexus-approval', 'covers_local_obligations': True,
+                        'classes': {},
+                    }})
+                    quote.update(collection_status='no_collection', nexus_state='OR', merchant_id='synthetic-seller',
+                                 rounding='line', fee_disposition='not_due',
+                                 policy_sha256=hashlib.sha256(canonical(tax)).hexdigest())
+                    quote['responsibility'].update(collector='none', holder='none', remitter='none',
+                                                   tax_in_settlement=False)
+                    for line in quote['lines']:
+                        line.update(zero_reason='no_collection_obligation', tax_outcome='no_collection')
+                if number == '9808' or dynamic:
+                    excluded = {'revision', 'source_event', 'payment_reference', 'paid_at_gmt', 'promotion_digest'}
+                    basis = {key: value for key, value in quote.items() if key not in excluded}
+                    paid = int(datetime.fromisoformat(quote['paid_at_gmt']).replace(tzinfo=timezone.utc).timestamp())
+                    prepayment = dict(version=1, site_key=site_key, merchant_id='synthetic-seller',
+                                      order_id=int(number), policy_sha256=quote['policy_sha256'],
+                                      snapshot_sha256='b' * 64, issued_at=paid - 1, expires_at=paid + 30,
+                                      determination_sha256=hashlib.sha256(canonical(basis)).hexdigest())
+                    quote['prepayment'] = dict(proof=prepayment,
+                        signature=hmac.digest(checkout_secret.encode(), canonical(prepayment), 'sha256').hex())
                 quote['quote_id'] = hashlib.sha256(canonical(quote)).hexdigest()
                 rows = [dict(item_code=item.name, qty=1, rate=net)]
                 if shipping != '0.00':
@@ -171,6 +245,8 @@ class TestRoutineOrder(IntegrationTestCase):
                 if zero:
                     proof = dict(event, routine_policy_id=policy['policy_id'], channel_tax_evidence=quote)
                     before = frappe.db.count('Payment Entry', {'company': company.name})
+                    self.assertEqual(read_routine_zero_balance(proof, allow_missing=True),
+                                     {'status': 'not_posted'})
                     first = attach(proof)
                     self.assertEqual(first['treatment'], 'owner_distribution' if gift else 'promotional_expense')
                     self.assertEqual(first, attach(proof))
@@ -184,6 +260,8 @@ class TestRoutineOrder(IntegrationTestCase):
                                  provider_environment='sandbox', verification='verified_adapter', state='captured',
                                  processor_reference_type='clover_ecommerce_charge', refunded_amount='0.00',
                                  captured_amount=total, currency='USD')
+                    self.assertEqual(read_routine_capture(json.dumps(proof), sign(proof), allow_missing=True),
+                                     {'status': 'not_posted'})
                     first = reconcile_capture(json.dumps(proof), sign(proof))
                     self.assertEqual(first, reconcile_capture(json.dumps(proof), sign(proof)))
                     self.assertEqual(first, read_routine_capture(json.dumps(proof), sign(proof)))

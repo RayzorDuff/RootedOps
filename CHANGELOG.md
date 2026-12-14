@@ -4,8 +4,23 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
-- Document standalone private admission status deployment and verification and Appsmith datasource recovery.
+- Harden and consolidate Commerce Release B for permanent production operation (`#256`, incorporating `#258`): extend the durable customer email and WooCommerce fulfillment milestone lifecycle across all six milestones (`order_received`, `preparing`, `packaged`, `ready_for_pickup`/`ready_for_shipment`, `carrier_handover`, `delivered`) with SMTP dispatch, strict historical shipment cutoffs, and Mailpit verification; add automated batch postage accounting reconciliation (`rootedops-postage-reconciliation.timer`) with explicit ordinary commercial vs. Equity `owner_distribution` treatment; fix reviewed merchandise discount line preservation for free-merchandise/paid-shipping orders (Case B); harden `commerce_restore.py` restore fencing for permanent production shipping policies; and add hardened volatile-authorized systemd units and consolidated operator deployment/acceptance runbook.
+- Add repeatable Commerce Release B deployment, legacy config migration, readiness verification, gated activation/rollback, private participant TLS/recovery, and prior readiness revocation on failed observation.
+- Stage reviewed catalog policies in four private runtime adapters, restrict Woo draft tax writes and check live observations before committing readiness.
 
+- Add a fenced catalog reconciliation client with durable attempts and verified policy publication checks.
+
+- Record immutable ERP Item tax and geographic eligibility reviews and compile approved tax classifications for reviewed Woo catalog mappings.
+
+- Calculate native WooCommerce Colorado merchandise tax from current official GIS evidence and reviewed jurisdiction and liability mappings.
+
+- Add an opt-in official Colorado GIS adapter and a private classification probe for reviewed checkout jurisdiction profiles.
+
+- Add opt-in pre-payment tax proof verification for reviewed Woo checkout cohorts, including pickup, zero-consideration, and no-collection pathways.
+- Accept independently reviewed economic-nexus ceilings where the full threshold can be ruled out without customer-level destinations.
+- Retry transient routine financial failures from durable receipts with bounded backoff and sanitize commerce ERP RPC failure diagnostics.
+- Add offline economic-nexus monitoring for reviewed, cross-channel snapshots and record Colorado and provider evidence gaps.
+- Document standalone private admission status deployment and verification and Appsmith datasource recovery.
 - Add an opt-in, gift-only routine admission scope for reviewed zero-balance owner distributions.
 - Persist successful WooCommerce and ERP dispatch acknowledgments in PostgreSQL so acknowledged targets are skipped on retry.
 - Require reviewed freight classification, verify versioned checkout tax allocations, and support signed full-address jurisdiction evidence from a configured Woo resolver.

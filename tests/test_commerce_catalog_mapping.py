@@ -166,7 +166,7 @@ class CatalogMappingUnitTests(unittest.TestCase):
         complete_arg = json.loads(db.execute.call_args.args[1][0])
         self.assertEqual(complete_arg["action"], "complete_request")
 
-    def test_erp_create_or_link_requires_positive_price_and_tax_class(self):
+    def test_erp_create_or_link_requires_positive_price_and_allows_pending_tax_review(self):
         class FakePermissionError(Exception):
             pass
 
@@ -191,13 +191,14 @@ class CatalogMappingUnitTests(unittest.TestCase):
                     "item_group": "G1", "stock_uom": "Nos", "currency": "USD",
                     "tax_class": "taxable", "source_key": "s1", "price": "0.00",
                 }))
-            # Missing tax class refused
-            with self.assertRaisesRegex(ValueError, "tax_class"):
-                erp_cm.create_or_link_product(json.dumps({
+            # An Item can exist as a draft before an independent ERP tax review.
+            with patch.object(erp_cm, "lock_receipt", return_value=SimpleNamespace(result='{"draft": true}')) as lock:
+                self.assertEqual(erp_cm.create_or_link_product(json.dumps({
                     "idempotency_key": "k0", "item_code": "I1", "public_title": "T1",
                     "item_group": "G1", "stock_uom": "Nos", "currency": "USD",
-                    "tax_class": "", "source_key": "s1", "price": "12.00",
-                }))
+                    "source_key": "s1", "price": "12.00",
+                })), {"draft": True})
+                lock.assert_called_once()
 
     def test_dynamic_local_stock_publisher_handles_25_active_plus_disable_pending_readback(self):
         active_25 = [

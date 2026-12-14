@@ -107,13 +107,13 @@ def create_or_link_product(payload):
     stock_uom = (data.get("stock_uom") or "").strip()
     currency = (data.get("currency") or "").strip()
     price_list = (data.get("price_list") or "Standard Selling").strip()
-    tax_class = (data.get("tax_class") or "").strip()
+    tax_class = (data.get("tax_class") or "pending_erp_review").strip()
     source_key = (data.get("source_key") or "").strip()
     provider = (data.get("provider") or "woocommerce").strip().lower()
     site_key = (data.get("site_key") or "danks.store").strip()
 
-    if not all((item_code, public_title, item_group, stock_uom, currency, tax_class, source_key)):
-        frappe.throw("Reviewed item_code, public_title, item_group, stock_uom, currency, tax_class, and source_key are required")
+    if not all((item_code, public_title, item_group, stock_uom, currency, source_key)):
+        frappe.throw("Reviewed item_code, public_title, item_group, stock_uom, currency, and source_key are required")
 
     try:
         rate = Decimal(str(data["price"]))
@@ -148,6 +148,9 @@ def create_or_link_product(payload):
         if existing_item.item_group != item_group or existing_item.stock_uom != stock_uom:
             frappe.throw("Existing ERP Item group/UOM differs from reviewed payload")
 
+    provenance = {"created_via": "catalog_mapping"}
+    if tax_class != "pending_erp_review":
+        provenance["tax_class"] = tax_class
     if not frappe.db.exists("Commercial Product Content", item_code):
         content_doc = frappe.get_doc({
             "doctype": "Commercial Product Content",
@@ -159,7 +162,7 @@ def create_or_link_product(payload):
             "seo_title": seo_title,
             "seo_description": seo_desc,
             "source_key": source_key,
-            "source_payload": json.dumps({"tax_class": tax_class, "created_via": "catalog_mapping"}, sort_keys=True),
+            "source_payload": json.dumps(provenance, sort_keys=True),
         })
         content_doc.insert()
     else:

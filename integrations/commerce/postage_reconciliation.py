@@ -39,8 +39,12 @@ def verify_erp_readback(erp, data, result):
     actual = sorted((row['account'], Decimal(str(row['debit_in_account_currency'] or 0)),
                      Decimal(str(row['credit_in_account_currency'] or 0)))
                     for row in journal['accounts'])
+    remark_suffix = (
+        f"; owner_distribution [{result.get('review_reference')}] (verify inventory valuation & use-tax review)"
+        if result.get('classification') == 'owner_distribution' else ''
+    )
     remark = (f"MushroomProcess actual {data['kind']} {data['reference']}; "
-              f"carrier {data['carrier_reference']} [{data['carrier_environment']}]")
+              f"carrier {data['carrier_reference']} [{data['carrier_environment']}]{remark_suffix}")
     if (journal.get('name') != name or journal.get('docstatus') != 0
             or journal.get('company') != result['company'] or journal.get('user_remark') != remark
             or actual != expected):
@@ -96,6 +100,39 @@ def reconcile_postage(mp, erp, reference, secret, *, production=False):
     return result
 
 
+def reconcile_pending(mp, erp, secret, *, production=False, limit=50):
+    """Reconcile all eligible unacknowledged actual postage/refund events without blocking on held items."""
+    if not isinstance(secret, str) or len(secret) < 32:
+        raise ValueError('Private postage proof key required')
+    with mp.connect() as db:
+        rows = db.execute(
+            """SELECT c.reference, b.last_error
+               FROM public.mp_shipping_actual_cost_events c
+               JOIN public.mp_shipping_boxes b ON b.id = c.box_id
+               WHERE c.acknowledged_at IS NULL
+               ORDER BY b.created_at, c.reference
+               LIMIT %s""",
+            (int(limit),),
+        ).fetchall()
+    outcomes = []
+    for reference, box_error in rows:
+        if box_error:
+            outcomes.append(dict(reference=reference, status='variance_review_required'))
+            continue
+        try:
+            res = reconcile_postage(mp, erp, reference, secret, production=production)
+            outcomes.append(dict(reference=reference, status='acknowledged',
+                                 journal_entry=res.get('journal_entry'),
+                                 classification=res.get('classification', 'business_postage')))
+        except ValueError as err:
+            outcomes.append(dict(reference=reference, status='accounting_review_required',
+                                 reason=str(err)[:200]))
+        except Exception as err:
+            outcomes.append(dict(reference=reference, status='retryable_error',
+                                 error=type(err).__name__))
+    return outcomes
+
+
 if __name__=='__main__':
     import argparse
     import os
@@ -105,7 +142,10 @@ if __name__=='__main__':
     from ecwid_migrate import api
     from production_order import connector
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--reference',required=True)
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument('--reference')
+    group.add_argument('--reconcile-all', action='store_true')
+    parser.add_argument('--limit', type=int, default=50)
     parser.add_argument('--erp-url',required=True)
     parser.add_argument('--production-database', help='Enable production mode for this exact reviewed MP database name')
     args=parser.parse_args()
@@ -118,6 +158,10 @@ if __name__=='__main__':
     else:
         connect = connect_test(os.environ['MP_TEST_DSN'])
     mp = PostgresInventory(connect, erp_site=urlsplit(erp.base).hostname, production=production)
-    result = reconcile_postage(mp, erp, args.reference, os.environ['COMMERCE_POSTAGE_EVIDENCE_KEY'],
-                               production=production)
+    if args.reconcile_all:
+        result = reconcile_pending(mp, erp, os.environ['COMMERCE_POSTAGE_EVIDENCE_KEY'],
+                                   production=production, limit=args.limit)
+    else:
+        result = reconcile_postage(mp, erp, args.reference, os.environ['COMMERCE_POSTAGE_EVIDENCE_KEY'],
+                                   production=production)
     print(json.dumps(result))
