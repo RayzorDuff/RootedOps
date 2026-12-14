@@ -110,10 +110,14 @@ def atomic_write_private(path: Path, content: str, mode: int = 0o600) -> None:
         Path(tmp).unlink(missing_ok=True)
 
 
-def install_units(repo: Path, systemd_dir: Path, *, dry_run: bool = False) -> list:
+def install_units(repo: Path, systemd_dir: Path, *, dry_run: bool = False,
+                  preserve_operator: bool = False) -> list:
     installed = []
     source_dir = repo / 'config' / 'systemd'
     for name in SYSTEMD_UNITS:
+        if preserve_operator and name == 'rootedops-order-operator.service':
+            installed.append(dict(unit=name, preserved=True))
+            continue
         src = source_dir / name
         if not src.is_file():
             raise FileNotFoundError(f'Missing systemd unit in repository: {name}')
@@ -362,7 +366,7 @@ def rollback_component(component: str, run_dir: Path) -> dict:
     if component == 'all':
         targets = sorted({m for markers in COMPONENT_MARKERS.values() for m in markers})
         units = []
-        for comp in ('admission', 'catalog-tax', 'catalog-participants', 'checkout-tax', 'receiver', 'operator'):
+        for comp in ('notifications', 'postage', 'admission', 'catalog-tax', 'catalog-participants', 'checkout-tax', 'receiver', 'operator'):
             units.extend(COMPONENT_UNITS[comp])
     elif component in COMPONENT_MARKERS:
         targets = list(COMPONENT_MARKERS[component])
@@ -475,6 +479,59 @@ def operational_acceptance(repo: Path, systemd_dir: Path, run_dir: Path, *,
     )
 
 
+def host_install_plan(repo: Path, systemd_dir: Path, run_dir: Path, etc_dir: Path,
+                      standalone_root: Path, dotenv: Path, roles: list,
+                      runtime_root: Path = Path('/opt/rootedops')) -> dict:
+    """Read-only host inventory; never stop a service or print configuration values."""
+    standalone = detect_standalone_operator(systemd_dir, etc_dir, standalone_root)
+    preserve = standalone['present']
+    blockers = []
+    if preserve and not all(standalone[k] for k in (
+            'runtime_dir_exists', 'venv_exists', 'config_present', 'config_private',
+            'env_present', 'env_private')):
+        blockers.append('standalone_operator_incomplete')
+    if preserve and not (systemd_dir / 'rootedops-order-operator.service').is_file():
+        blockers.append('standalone_operator_unit_missing')
+    role_check = validate_dotenv_for_roles(dotenv, roles) if dotenv else dict(ok=False, failed_roles=roles)
+    if not role_check['ok']:
+        blockers.append('role_environment_requirements')
+    runtime = check_venv_psycopg(runtime_root / '.commerce-venv')
+    if not runtime['ok']:
+        blockers.append('runtime_venv_not_ready')
+    for name in ('integrations/commerce/production_order.py', 'scripts/commerce_catalog_participant.py'):
+        if not (runtime_root / name).is_file():
+            blockers.append('runtime_source_missing:' + name)
+    markers = sorted(p.name for p in run_dir.glob('*authorized') if p.is_file())
+    other_markers = [m for m in markers if not (preserve and m == 'commerce-order-operator-authorized')]
+    if other_markers:
+        blockers.append('active_authorization_markers')
+    active = []
+    # Host-only checks: do not use process arguments or environment (may contain secrets).
+    if systemd_dir == Path('/etc/systemd/system'):
+        names = list(SYSTEMD_UNITS) + ['dank-usps-label@production.timer',
+                                        'dank-usps-label@production.service']
+        names += list(COMPONENT_UNITS['catalog-participants'])
+        for name in sorted(set(names)):
+            res = subprocess.run(['systemctl', 'is-active', name],
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            if res.stdout.strip() in ('active', 'activating', 'deactivating', 'reloading'):
+                active.append(name)
+        if any(n != 'rootedops-order-operator.service' or not preserve for n in active):
+            blockers.append('active_services_require_reviewed_drain')
+        sockets = subprocess.run(['ss', '-H', '-ltn', 'sport = :8102'],
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        if sockets.returncode != 0:
+            blockers.append('receiver_socket_probe_failed')
+        elif sockets.stdout.strip():
+            blockers.append('legacy_receiver_listener_requires_cutover')
+    return dict(ok=not blockers, blockers=blockers, preserve_operator=preserve,
+                standalone_operator=standalone, runtime_venv=runtime,
+                role_requirements=role_check, authorization_markers=markers,
+                active_services=active,
+                planned_units=[n for n in SYSTEMD_UNITS if not
+                               (preserve and n == 'rootedops-order-operator.service')])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--repo', type=Path, default=ROOT)
@@ -492,6 +549,10 @@ def main():
     pre.add_argument('--roles', nargs='*', default=[], choices=sorted(ROLES))
     pre.add_argument('--operator-bind', default='127.0.0.1')
     pre.add_argument('--appsmith-manifest', type=Path)
+
+    plan = sub.add_parser('plan', help='Inspect host installation prerequisites without changes')
+    plan.add_argument('--dotenv', type=Path, required=True)
+    plan.add_argument('--roles', nargs='*', default=[], choices=sorted(ROLES))
 
     inst = sub.add_parser('install', help='Install units and project role .env files without activating writers')
     inst.add_argument('--dotenv', type=Path, help='Private RootedOps .env file')
@@ -529,13 +590,24 @@ def main():
                                etc_dir=args.etc_dir, standalone_root=args.standalone_root)
         print(json.dumps(res, indent=2, sort_keys=True))
         sys.exit(0 if res['ok'] else 1)
+    elif args.command == 'plan':
+        result = host_install_plan(args.repo, args.systemd_dir, args.run_dir,
+                                   args.etc_dir, args.standalone_root, args.dotenv, args.roles)
+        print(json.dumps(result, indent=2, sort_keys=True))
+        sys.exit(0 if result['ok'] else 1)
     elif args.command == 'install':
+        plan = host_install_plan(args.repo, args.systemd_dir, args.run_dir,
+                                 args.etc_dir, args.standalone_root, args.dotenv, args.roles)
+        if args.dry_run or not plan['ok']:
+            print(json.dumps(plan, indent=2, sort_keys=True))
+            sys.exit(0 if plan['ok'] else 1)
         if args.venv:
             vc = check_venv_psycopg(args.venv)
             if not vc['ok']:
                 raise RuntimeError(f"Target runtime venv check failed: {vc['detail']}")
         standalone = detect_standalone_operator(args.systemd_dir, args.etc_dir, args.standalone_root)
-        units = install_units(args.repo, args.systemd_dir, dry_run=args.dry_run)
+        units = install_units(args.repo, args.systemd_dir, dry_run=args.dry_run,
+                              preserve_operator=plan['preserve_operator'])
         roles = project_roles(args.dotenv, args.run_dir, args.roles, dry_run=args.dry_run) if args.dotenv else []
         print(json.dumps(dict(installed_units=units, projected_roles=roles,
                               standalone_operator_preserved=standalone['present'],
