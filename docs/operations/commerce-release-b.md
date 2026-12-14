@@ -14,6 +14,22 @@ Installation, policy approval, activation, and production verification are stric
   - Preserve all five already-prepared December 13 Christmas shipments (their ERP documents, postage purchase histories, confirmed labels, and pending pickup records). Never replay, reassign inventory, re-purchase postage, or generate retrospective customer emails for historical shipments.
 - **No recurring commercial tax subscriptions**: Colorado destination tax uses the official Colorado GIS adapter (`integrations/commerce/co_ttr.py`) and reviewed ERP classifications (`rootedops_commerce.item_tax_review`).
 
+## 1a. Existing host discovery and fresh-host prerequisites
+
+Run the read-only host plan from the Git checkout as root, using the existing private dotenv (not a copy committed to Git):
+
+```bash
+sudo python3 "$HOME/RootedOps/scripts/deploy_commerce_release_b.py" plan \
+  --dotenv "$HOME/RootedOps/.env" \
+  --roles operator receiver checkout-tax catalog-tax catalog-participant worker postage notifications
+```
+
+A nonzero exit means installation is blocked; it is not permission to remove markers, stop services or fabricate configuration. The plan reports missing runtime, role requirements, active units, authorization marker names and an occupied receiver port without printing secrets. Existing standalone operator unit is preserved during installation; its effective configuration and upgraded runtime must be separately verified. An existing receiver on 8102 requires a reviewed maintenance cutover, not a second listener. Drain shipping and other writers before installation; preserve existing financial and shipment identities.
+
+Production host discovery (December 14): Git checkouts under the service account home, standalone operator under /opt/rootedops-order-operator with private bridge binding, legacy receiver on loopback 8102, separate /opt/mushroomprocess shipping runtime. /opt/rootedops and its commerce venv were absent. Private source configuration resides in the existing RootedOps dotenv and legacy pilot configuration; do not assume the new /etc files already exist. Build a root-owned runtime from pinned Git source outside home (ProtectHome=yes), install dependencies, review and migrate private configuration without printing values, then rerun plan. Fresh hosts require the same runtime and configuration prerequisites and no restored volatile markers. This plan does not provision those dependencies or replace a full restore test.
+
+The example /opt repository paths below are runtime paths, not necessarily Git checkouts. Use the actual source checkout for script invocation and the existing private dotenv; never copy the entire dirty checkout or untracked files into a runtime. Existing standalone operator and active legacy receiver must not be disrupted until a reviewed cutover is ready.
+
 ## 2. Pre-Deployment Backups (Mandatory)
 
 Before running any migration, service update, or Appsmith import on production:
@@ -25,7 +41,7 @@ Before running any migration, service update, or Appsmith import on production:
 
 ## 3. Six-Stage Operator Deployment Procedure
 
-All deployment, verification, activation, acceptance, and rollback stages run through `scripts/deploy_commerce_release_b.py` using the established private `/opt/rootedops/.env` (`0600`, never printed or rotated).
+Deployment, verification, activation, acceptance, and rollback helpers are provided by `scripts/deploy_commerce_release_b.py` using the established private `/opt/rootedops/.env` (`0600`, never printed or rotated).
 
 ### Stage 1 — Preflight (Read-Only)
 
