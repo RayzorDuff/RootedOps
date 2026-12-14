@@ -68,14 +68,17 @@ def plan(dotenv, receiver, worker):
                 conflicts.add(key)
             existing[key] = value.strip()
     for key in candidates.keys() & existing.keys():
-        if candidates[key] != existing[key]:
+        if existing[key] not in ('', '""', "''") and candidates[key] != existing[key]:
             conflicts.add(key)
     additions = {k: v for k, v in candidates.items() if k not in existing}
+    empty = {k for k, v in existing.items() if v in ('', '""', "''")}
+    pending = candidates.keys() & empty
     report = dict(
+        unconfigured_existing=sorted(pending),
         conflicts=sorted(conflicts),
         additions=sorted(additions),
-        unchanged=sorted(candidates.keys() & existing.keys() - conflicts),
-        missing_by_role={role: sorted(spec['required'] - (existing.keys() | candidates.keys()))
+        unchanged=sorted(candidates.keys() & existing.keys() - conflicts - empty),
+        missing_by_role={role: sorted(spec['required'] - ((existing.keys() - empty) | candidates.keys()))
                          for role, spec in ROLES.items()},
     )
     return report, original, additions
@@ -83,8 +86,8 @@ def plan(dotenv, receiver, worker):
 
 def stage(dotenv, receiver, worker, output):
     report, original, additions = plan(dotenv, receiver, worker)
-    if report['conflicts']:
-        raise ValueError('Conflicting values; review privately before staging')
+    if report['conflicts'] or report['unconfigured_existing']:
+        raise ValueError('Conflicting or unconfigured existing values; review privately before staging')
     if output.resolve() == dotenv.resolve():
         raise ValueError('Output must not be the live dotenv')
     fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -118,7 +121,7 @@ def main():
         print(json.dumps(dict(ok=False, error_type=type(error).__name__)))
         return 1
     print(json.dumps(report, indent=2, sort_keys=True))
-    return int(bool(report['conflicts']))
+    return int(bool(report['conflicts'] or report['unconfigured_existing']))
 
 
 if __name__ == '__main__':
