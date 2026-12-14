@@ -28,6 +28,16 @@ A nonzero exit means installation is blocked; it is not permission to remove mar
 
 Production host discovery (December 14): Git checkouts under the service account home, standalone operator under /opt/rootedops-order-operator with private bridge binding, legacy receiver on loopback 8102, separate /opt/mushroomprocess shipping runtime. /opt/rootedops and its commerce venv were absent. Private source configuration resides in the existing RootedOps dotenv and legacy pilot configuration; do not assume the new /etc files already exist. Build a root-owned runtime from pinned Git source outside home (ProtectHome=yes), install dependencies, review and migrate private configuration without printing values, then rerun plan. Fresh hosts require the same runtime and configuration prerequisites and no restored volatile markers. This plan does not provision those dependencies or replace a full restore test.
 
+### Legacy credential migration and runtime discovery
+
+The existing host has a separate `/opt/mushroomprocess/.shipping-venv` and a standalone operator virtual environment. Resolve effective service paths and credential source paths from systemd rather than assuming the example runtime or configuration filenames. The legacy receiver is an unmanaged listener; do not kill a PID from stale discovery output.
+
+Inventory existing dotenv **names only** and private legacy configuration schema before constructing role projections. Existing deployments may use `COMMERCE_INBOX_DSN`, `COMMERCE_WOO_SECRET`, `MP_SYNC_WOO_AUTHORIZATION`, and `CLOVER_MERCHANT_ID` / `CLOVER_ACCESS_TOKEN`, whereas the Release B projector expects role-specific live names. Do not blindly alias credentials: verify database identity, least privilege, merchant scope, authentication contract and environment first. Preserve previous webhook secret rotation behavior where applicable. Never source arbitrary dotenv as shell code, print values, copy a broad legacy credential set to a restricted service, or reuse historical gift-only policy as an ordinary admission policy.
+
+Use the existing protected backup and restore mechanisms to retain approved persistent configuration and runtime reconstruction instructions; do not persist volatile authorization markers. A verified Appsmith export checksum is one backup artifact, not evidence of complete recovery.
+
+Non-blocking operational enhancements discovered during acceptance belong in GitHub issues, not the deployment patch (e.g. RayzorDuff/MushroomProcess#166 for carrier tracking evidence). Deployment defects that prevent safe installation remain in this follow-up.
+
 The example /opt repository paths below are runtime paths, not necessarily Git checkouts. Use the actual source checkout for script invocation and the existing private dotenv; never copy the entire dirty checkout or untracked files into a runtime. Existing standalone operator and active legacy receiver must not be disrupted until a reviewed cutover is ready.
 
 ## 2. Pre-Deployment Backups (Mandatory)
