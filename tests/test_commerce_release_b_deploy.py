@@ -70,6 +70,24 @@ class ReleaseBDeployTests(unittest.TestCase):
                        SAMPLE_ENV['ERP_AUTHORIZATION'], 'postgresql://'):
             self.assertNotIn(secret, rendered)
 
+    def test_preserve_operator_unit_and_block_unsafe_host_plan(self):
+        self.systemd.mkdir()
+        operator = self.systemd / 'rootedops-order-operator.service'
+        operator.write_text('existing standalone unit\n')
+        deploy.install_units(ROOT, self.systemd, preserve_operator=True)
+        self.assertEqual(operator.read_text(), 'existing standalone unit\n')
+        self.run_dir.mkdir()
+        (self.run_dir / 'usps-production-authorized').write_text('synthetic')
+        plan = deploy.host_install_plan(
+            ROOT, self.systemd, self.run_dir, self.etc_dir,
+            self.root / 'no-standalone', self.dotenv, ['worker'],
+            runtime_root=self.root / 'missing-runtime')
+        self.assertFalse(plan['ok'])
+        self.assertIn('active_authorization_markers', plan['blockers'])
+        self.assertIn('runtime_venv_not_ready', plan['blockers'])
+        self.assertTrue((self.run_dir / 'usps-production-authorized').exists())
+        self.assertNotIn('postgresql://', json.dumps(plan))
+
     def test_legacy_config_migration_preserves_identities_and_fences_writers(self):
         legacy = self.etc_dir / 'legacy.json'
         legacy.write_text(json.dumps(dict(
