@@ -40,6 +40,10 @@ SYSTEMD_UNITS = (
     'rootedops-catalog-tax.service',
     'rootedops-catalog-tax.timer',
     'rootedops-catalog-participant@.service',
+    'rootedops-postage-reconciliation.service',
+    'rootedops-postage-reconciliation.timer',
+    'rootedops-commerce-notifications.service',
+    'rootedops-commerce-notifications.timer',
 )
 
 COMPONENT_MARKERS = {
@@ -55,6 +59,8 @@ COMPONENT_MARKERS = {
     'catalog-tax': ('catalog-tax-authorized',),
     'admission': ('commerce-order-worker-authorized',),
     'gift-admission': ('commerce-order-worker-authorized',),
+    'postage': ('commerce-postage-authorized',),
+    'notifications': ('commerce-notifications-authorized',),
 }
 
 COMPONENT_UNITS = {
@@ -70,6 +76,8 @@ COMPONENT_UNITS = {
     'catalog-tax': ('rootedops-catalog-tax.timer', 'rootedops-catalog-tax.service'),
     'admission': ('rootedops-order-admission.timer', 'rootedops-order-admission.service'),
     'gift-admission': ('rootedops-order-admission.timer', 'rootedops-order-admission.service'),
+    'postage': ('rootedops-postage-reconciliation.timer', 'rootedops-postage-reconciliation.service'),
+    'notifications': ('rootedops-commerce-notifications.timer', 'rootedops-commerce-notifications.service'),
 }
 
 
@@ -130,6 +138,8 @@ def project_roles(dotenv: Path, run_dir: Path, roles: list, *, dry_run: bool = F
         'checkout-tax': 'commerce-checkout-tax.env',
         'catalog-tax': 'commerce-catalog-tax.env',
         'catalog-participant': 'commerce-catalog-participant.env',
+        'postage': 'commerce-postage.env',
+        'notifications': 'commerce-notifications.env',
     }
     for role in roles:
         if role not in ROLES:

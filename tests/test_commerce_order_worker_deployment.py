@@ -119,7 +119,7 @@ class OrderUnitContractTests(unittest.TestCase):
         self.assertIs(config['routine_order_policy']['enabled'], False)
         self.assertIs(config['channel_tax_policy']['enabled'], False)
         self.assertEqual(set(ROLES), {'receiver', 'worker', 'gift-worker', 'operator', 'checkout-tax',
-                                      'catalog-tax', 'catalog-participant'})
+                                      'catalog-tax', 'catalog-participant', 'postage', 'notifications'})
 
     def test_catalog_participant_unit_is_gated_and_hardened(self):
         service = self.unit('rootedops-catalog-participant@.service')

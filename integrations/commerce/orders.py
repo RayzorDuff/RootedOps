@@ -206,7 +206,7 @@ def normalize_order(order, identity, mappings, gateways, *, tax_policy=None, pil
                 result['commercial_sha256'] = hashlib.sha256(json.dumps(
                     [identity['site_key'], identity['external_order_id'], currency, lines, sources, commercial],
                     sort_keys=True, separators=(',', ':')).encode()).hexdigest()
-            elif production:
+            elif production or any(money(row['subtotal']) != money(row['total']) for row in order['line_items']):
                 commercial = result['commercial']
                 commercial['line_subtotals'] = {
                     str(row['id']): money(row['subtotal']) for row in order['line_items']}

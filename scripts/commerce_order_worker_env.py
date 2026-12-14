@@ -56,6 +56,18 @@ ROLES = {
         'optional': {'COMMERCE_CATALOG_TLS_CERT', 'COMMERCE_CATALOG_TLS_KEY',
                      'COMMERCE_CATALOG_TLS_CLIENT_CA'},
     },
+    # Actual postage reconciliation worker: restricted MP postage role + ERP accounting + proof key.
+    'postage': {
+        'required': {'MP_POSTAGE_DSN', 'ERP_AUTHORIZATION', 'COMMERCE_POSTAGE_EVIDENCE_KEY'},
+        'optional': set(),
+    },
+    # Customer notification worker: read-only MP/Woo metadata + SMTP credentials.
+    'notifications': {
+        'required': {'COMMERCE_LIVE_MP_DSN', 'COMMERCE_NOTIFICATIONS_SMTP_HOST', 'COMMERCE_NOTIFICATIONS_SMTP_PORT',
+                     'COMMERCE_NOTIFICATIONS_FROM'},
+        'optional': {'COMMERCE_NOTIFICATIONS_SMTP_USER', 'COMMERCE_NOTIFICATIONS_SMTP_PASSWORD',
+                     'COMMERCE_NOTIFICATIONS_SMTP_TLS', 'WOO_AUTHORIZATION'},
+    },
 }
 FORBIDDEN_VALUES = ('INJECT', 'CHANGE_ME', 'your_')
 

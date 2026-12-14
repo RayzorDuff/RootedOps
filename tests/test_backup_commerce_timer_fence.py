@@ -22,6 +22,12 @@ commerce_systemctl() {{
     show:rootedops-catalog-tax.timer:--property=LoadState) echo "${{catalog_load:-not-found}}" ;;
     show:rootedops-catalog-tax.service:--property=LoadState) echo not-found ;;
     show:rootedops-catalog-tax.timer:--property=ActiveState) echo active ;;
+    show:rootedops-postage-reconciliation.timer:--property=LoadState) echo "${{postage_load:-not-found}}" ;;
+    show:rootedops-postage-reconciliation.service:--property=LoadState) echo not-found ;;
+    show:rootedops-postage-reconciliation.timer:--property=ActiveState) echo active ;;
+    show:rootedops-commerce-notifications.timer:--property=LoadState) echo "${{notif_load:-not-found}}" ;;
+    show:rootedops-commerce-notifications.service:--property=LoadState) echo not-found ;;
+    show:rootedops-commerce-notifications.timer:--property=ActiveState) echo active ;;
     show:*.timer:--property=LoadState) echo loaded ;;
     show:dank-customer-sync.timer:--property=ActiveState) echo active ;;
     show:dank-woo-stock.timer:--property=ActiveState) echo "${{stock_state:-inactive}}" ;;
@@ -37,10 +43,15 @@ commerce_systemctl() {{
         return subprocess.run(['bash', '-c', script], text=True, capture_output=True)
 
     def test_catalog_fence(self):
-        result = self.run_fence('catalog_load=loaded', 'fence_commerce_timers; echo captured; resume_commerce_timers')
+        result = self.run_fence('catalog_load=loaded\npostage_load=loaded\nnotif_load=loaded',
+                                'fence_commerce_timers; echo captured; resume_commerce_timers')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('stop rootedops-catalog-tax.timer\ncaptured', result.stdout)
+        self.assertIn('stop rootedops-catalog-tax.timer', result.stdout)
+        self.assertIn('stop rootedops-postage-reconciliation.timer', result.stdout)
+        self.assertIn('stop rootedops-commerce-notifications.timer', result.stdout)
         self.assertIn('start rootedops-catalog-tax.timer', result.stdout)
+        self.assertIn('start rootedops-postage-reconciliation.timer', result.stdout)
+        self.assertIn('start rootedops-commerce-notifications.timer', result.stdout)
 
     def test_only_previously_active_timer_restored(self):
         result = self.run_fence('', 'fence_commerce_timers; resume_commerce_timers')

@@ -201,4 +201,71 @@ class Postage(unittest.TestCase):
         with self.assertRaises(ValueError):reconcile_postage(mp,erp,'synthetic-postage','x'*32)
         self.assertFalse(any('acknowledged_at=now()' in x.args[0] for x in db.execute.call_args_list))
 
+    def test_ordinary_business_policy_and_owner_distribution_equity_separation(self):
+        module, f, data, signature = self.endpoint(
+            carrier_environment='production', site='erp.danks.store', site_key='danks.store',
+        )
+        f.conf['commerce_mp_postage']['production_policy'] = dict(
+            version=1, enabled=True, ordinary_business_enabled=True,
+        )
+        f.conf['commerce_mp_postage']['owner_distribution_account'] = 'Owner Distributions - DM'
+        # Positive commercial order with Sales Invoice auto-qualifies as business_postage draft
+        state_doc = SimpleNamespace(name='woo:danks.store:660', check_permission=lambda *a: None,
+                                    sales_order='SO-660', sales_invoice='SINV-660')
+        order_doc = SimpleNamespace(check_permission=lambda *a: None, company='Synthetic Company',
+                                    docstatus=1, grand_total=Decimal('45.00'))
+        acct_doc = SimpleNamespace(check_permission=lambda *a: None, company='Synthetic Company',
+                                   is_group=False, disabled=False, account_currency='USD', root_type='Expense')
+        f.get_doc.side_effect = [state_doc, order_doc, acct_doc, acct_doc]
+        f.db.exists.return_value = False
+        receipt = SimpleNamespace(result=None)
+        with patch.object(module, 'frappe', f), patch.object(module, 'lock_receipt', return_value=receipt), \
+                patch.object(module, 'finish', side_effect=lambda r, result: result):
+            result = module.record(json.dumps(data), signature)
+        self.assertEqual(result['docstatus'], 0)
+        self.assertEqual(result['expense_account'], 'Expense')
+
+        # Zero-balance / personal gift order MUST NOT auto-classify as promotional business expense
+        order_zero = SimpleNamespace(check_permission=lambda *a: None, company='Synthetic Company',
+                                     docstatus=1, grand_total=Decimal('0.00'))
+        f.get_doc.side_effect = [state_doc, order_zero]
+        with patch.object(module, 'frappe', f):
+            with self.assertRaisesRegex(ValueError, 'Zero-balance or gift postage requires explicit accounting review'):
+                module.record(json.dumps(data), signature)
+
+        # Explicit owner_distribution approval posts to Equity account (rejecting Expense accounts!)
+        f.conf['commerce_mp_postage']['production_policy']['approved_references'] = {
+            'synthetic': dict(order_id='660', box_id='box', classification='owner_distribution',
+                              review_reference='REV-GIFT-2026'),
+        }
+        equity_doc = SimpleNamespace(check_permission=lambda *a: None, company='Synthetic Company',
+                                     is_group=False, disabled=False, account_currency='USD', root_type='Equity')
+        f.get_doc.side_effect = [state_doc, order_zero, acct_doc, equity_doc]
+        with patch.object(module, 'frappe', f):
+            with self.assertRaisesRegex(ValueError, 'Equity/drawing account'):
+                module.record(json.dumps(data), signature)
+
+        f.get_doc.side_effect = [state_doc, order_zero, equity_doc, equity_doc]
+        with patch.object(module, 'frappe', f), patch.object(module, 'lock_receipt', return_value=receipt), \
+                patch.object(module, 'finish', side_effect=lambda r, result: result):
+            result_od = module.record(json.dumps(data), signature)
+        self.assertEqual(result_od['classification'], 'owner_distribution')
+        self.assertEqual(result_od['expense_account'], 'Owner Distributions - DM')
+
+    def test_reconcile_pending_holds_variances_and_acknowledges_eligible(self):
+        from postage_reconciliation import reconcile_pending
+        db = MagicMock()
+        mp = SimpleNamespace(connect=MagicMock())
+        mp.connect.return_value.__enter__.return_value = db
+        db.execute.return_value.fetchall.return_value = [
+            ('ref-variance', 'Carrier charged a different amount; review before printing'),
+            ('ref-ok', None),
+        ]
+        erp = SimpleNamespace(base='https://erp-test2.danks.store', authorization='synthetic', request=Mock())
+        with patch('postage_reconciliation.reconcile_postage', return_value={'journal_entry': 'JE-1'}) as rec:
+            outcomes = reconcile_pending(mp, erp, 'x' * 32, production=False)
+        self.assertEqual(outcomes[0], {'reference': 'ref-variance', 'status': 'variance_review_required'})
+        self.assertEqual(outcomes[1]['status'], 'acknowledged')
+        rec.assert_called_once()
+
 if __name__=='__main__':unittest.main()

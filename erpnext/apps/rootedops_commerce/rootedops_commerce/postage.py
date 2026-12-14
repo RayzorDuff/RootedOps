@@ -33,20 +33,52 @@ def entries(kind, value, expense, funding):
 
 
 def authorize_scope(config, data):
+    """Verify explicit production or staging scope and return (classification, review_reference)."""
     if frappe.local.site == ERP_SITE:
         policy = config.get('production_policy') or {}
-        approvals = policy.get('approved_references') or {}
-        approval = approvals.get(data['reference']) or {}
-        if (policy.get('version') != 1 or policy.get('enabled') is not True
-                or data['site_key'] != WOO_SITE
-                or approval.get('classification') != 'business_postage'
-                or approval.get('order_id') != data['external_order_id']
-                or approval.get('box_id') != data.get('box_id')
-                or not approval.get('box_id')):
+        if policy.get('version') != 1 or policy.get('enabled') is not True or data['site_key'] != WOO_SITE:
             raise ValueError('Production postage requires an explicitly reviewed business classification and scope')
-        return
+        approvals = policy.get('approved_references') or {}
+        if data['reference'] in approvals:
+            approval = approvals.get(data['reference']) or {}
+            classification = approval.get('classification')
+            if (classification not in ('business_postage', 'owner_distribution')
+                    or approval.get('order_id') != data['external_order_id']
+                    or approval.get('box_id') != data.get('box_id')
+                    or not approval.get('box_id')):
+                raise ValueError('Production postage requires an explicitly reviewed business classification and scope')
+            if classification == 'owner_distribution' and not str(approval.get('review_reference') or '').strip():
+                raise ValueError('Owner distribution postage requires a reviewed reference')
+            return classification, str(approval.get('review_reference') or '').strip() or None
+        if policy.get('ordinary_business_enabled') is True:
+            # Deferred until linked Sales Order / zero-balance state is inspected below;
+            # personal gifts and zero-balance orders are NEVER auto-classified as business expense.
+            return 'ordinary_deferred', None
+        raise ValueError('Production postage requires an explicitly reviewed business classification and scope')
     if STAGING.get(frappe.local.site) != data.get('site_key') or not STAGING.get(frappe.local.site):
         raise ValueError('Postage accounting requires matched isolated staging sites or approved production scope')
+    return 'business_postage', None
+
+
+def _resolve_production_classification(config, state, order, classification, review_reference):
+    if classification != 'ordinary_deferred':
+        return classification, review_reference
+    policy = config.get('production_policy') or {}
+    zb_key = hashlib.sha256(canonical(['woo_zero_balance', state.name])).hexdigest()
+    has_zb_receipt = bool(frappe.db.exists('Commerce External Receipt', zb_key))
+    is_zero = Decimal(str(getattr(order, 'grand_total', 0) or 0)) == 0 or has_zb_receipt
+    if not is_zero:
+        if not getattr(state, 'sales_invoice', None):
+            raise ValueError('Ordinary business postage requires a linked submitted Sales Invoice')
+        return 'business_postage', policy.get('ordinary_review_reference') or 'ordinary_commercial_order'
+    # Never automatically classify personal gifts / zero-balance orders as promotional business expenses.
+    if policy.get('allow_reviewed_zero_balance_owner_distribution') is True and has_zb_receipt:
+        zb_receipt = frappe.get_doc('Commerce External Receipt', zb_key)
+        zb_receipt.check_permission('read')
+        packet = frappe.parse_json(zb_receipt.result)
+        if packet.get('treatment') == 'owner_distribution' and str(packet.get('review_reference') or '').strip():
+            return 'owner_distribution', packet['review_reference']
+    raise ValueError('Zero-balance or gift postage requires explicit accounting review')
 
 
 @frappe.whitelist(methods=['POST'])
@@ -69,20 +101,29 @@ def record(payload,signature):
         raise ValueError('Immutable carrier cost evidence required')
     if data.get('carrier_environment') not in ACTUAL_PROVENANCE:
         raise ValueError('Immutable production or manual_actual carrier provenance required')
-    authorize_scope(config, data)
+    classification, review_ref = authorize_scope(config, data)
     state=frappe.get_doc('Commerce Order State',mapping_key(data['provider'],data['site_key'],data['external_order_id']),for_update=True)
     state.check_permission('read')
     order=frappe.get_doc('Sales Order',state.sales_order)
     order.check_permission('read')
     if order.company!=config.get('company') or order.docstatus!=1:
         raise ValueError('Submitted linked order and reviewed accounting company required')
+    classification, review_ref = _resolve_production_classification(config, state, order, classification, review_ref)
     n=amount(data['amount'])
-    expense,funding=config.get('expense_account'),config.get('funding_account')
-    for name in (expense,funding):
+    funding = config.get('funding_account')
+    if classification == 'owner_distribution':
+        expense = config.get('owner_distribution_account')
+        if not expense:
+            raise ValueError('Reviewed owner distribution Equity account required for owner-distribution postage')
+    else:
+        expense = config.get('expense_account')
+    for idx, name in enumerate((expense, funding)):
         account=frappe.get_doc('Account',name)
         account.check_permission('read')
         if account.company!=order.company or account.is_group or account.disabled or account.account_currency!='USD':
             raise ValueError('Enabled USD posting account in the same company required')
+        if idx == 0 and classification == 'owner_distribution' and getattr(account, 'root_type', None) not in ('Equity', None):
+            raise ValueError('Owner distribution postage must post to an Equity/drawing account, never an expense account')
     if data['kind']=='refund':
         original=data['reference'].removesuffix(':refund')
         if original==data['reference']:raise ValueError('Refund must reference original purchase UUID')
@@ -109,11 +150,16 @@ def record(payload,signature):
     je=frappe.new_doc('Journal Entry')
     je.company=order.company
     je.posting_date=frappe.utils.today()
-    je.user_remark='MushroomProcess actual '+data['kind']+' '+data['reference']+'; carrier '+data['carrier_reference']+' ['+data['carrier_environment']+']'
+    remark_suffix = f"; owner_distribution [{review_ref}] (verify inventory valuation & use-tax review)" if classification == 'owner_distribution' else ''
+    je.user_remark='MushroomProcess actual '+data['kind']+' '+data['reference']+'; carrier '+data['carrier_reference']+' ['+data['carrier_environment']+']'+remark_suffix
     for row in entries(data['kind'],data['amount'],expense,funding):
-        if config.get('cost_center'):row['cost_center']=config['cost_center']
+        if config.get('cost_center') and classification != 'owner_distribution':
+            row['cost_center']=config['cost_center']
         je.append('accounts',row)
     je.insert()  # Deliberately draft; approval/submission remains ERP accounting work.
+    extra_meta = {'classification': classification} if classification == 'owner_distribution' else {}
+    if classification == 'owner_distribution' and review_ref:
+        extra_meta['review_reference'] = review_ref
     return finish(receipt,dict(reference=data['reference'],journal_entry=je.name,docstatus=0,
                               status='draft_for_review',amount=str(n),carrier_environment=data['carrier_environment'],
-                              company=order.company,expense_account=expense,funding_account=funding, **scope))
+                              company=order.company,expense_account=expense,funding_account=funding, **scope, **extra_meta))
