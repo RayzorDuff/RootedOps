@@ -46,7 +46,10 @@ def verify_erp_readback(erp, data, result):
     )
     remark = (f"MushroomProcess actual {data['kind']} {data['reference']}; "
               f"carrier {data['carrier_reference']} [{data['carrier_environment']}]{remark_suffix}")
-    if (journal.get('name') != name or journal.get('docstatus') != 0
+    expected_docstatus = 1 if result.get('status') == 'submitted' else 0
+    if expected_docstatus == 1 and result.get('classification') == 'owner_distribution':
+        raise ValueError('Owner distribution postage must remain draft for accounting review')
+    if (journal.get('name') != name or journal.get('docstatus') != expected_docstatus
             or journal.get('company') != result['company'] or journal.get('user_remark') != remark
             or actual != expected):
         raise ValueError('ERP postage journal readback does not match the accounting draft')
@@ -82,11 +85,17 @@ def reconcile_postage(mp, erp, reference, secret, *, production=False):
     try:
         result = erp.request(erp.base + '/api/method/rootedops_commerce.postage.record', erp.authorization, 'POST',
                              {'payload': json.dumps(data), 'signature': signature})['message']
+        valid_draft = (result.get('status') == 'draft_for_review' and result.get('docstatus') == 0 and bool(result.get('journal_entry')))
+        valid_submitted = (
+            result.get('status') == 'submitted'
+            and result.get('docstatus') == 1
+            and bool(result.get('journal_entry'))
+            and result.get('classification') != 'owner_distribution'
+        )
+        valid_no_cost = (result.get('status') == 'no_cost' and result.get('docstatus') == 0 and data['amount'] == '0.00' and not result.get('journal_entry'))
         if (result.get('reference') != reference or result.get('amount') != data['amount']
-                or result.get('docstatus') != 0
                 or result.get('carrier_environment') != cost_env
-                or (result.get('status') != 'draft_for_review' or not result.get('journal_entry'))
-                and not (result.get('status') == 'no_cost' and data['amount'] == '0.00' and not result.get('journal_entry'))):
+                or not (valid_draft or valid_submitted or valid_no_cost)):
             raise ValueError('ERP draft accounting receipt mismatch')
         if production:
             verify_erp_readback(erp, data, result)

@@ -2,6 +2,7 @@
 import argparse
 from datetime import datetime, timezone
 from decimal import Decimal
+import fcntl
 import hashlib
 from http.client import HTTPException
 import json
@@ -9,15 +10,51 @@ import os
 from pathlib import Path
 import re
 import stat
+import time
+from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 
 from destination_jurisdiction import RefuseRedirect, address_identity, jurisdiction_key
 
 ENDPOINT = 'https://api.ttr.services/v1/automation.rates.list'
 TOKEN_ENV = 'COMMERCE_CO_TTR_API_TOKEN'
+PACE_PATH_ENV = 'COMMERCE_CO_TTR_PACE_PATH'
+MIN_INTERVAL_ENV = 'COMMERCE_CO_TTR_MIN_INTERVAL_SECONDS'
+DEFAULT_PACE_PATH = Path('/tmp/rootedops-co-ttr-pace.lock')
+DEFAULT_MIN_INTERVAL = 1.6
+DEFAULT_RETRY_DELAY = 2.2
+MAX_BOUNDED_DELAY = 5.0
 PROVIDER = 'co-ttr'
 DATASET = 'co-ttr-current-v1'  # Our contract identifier, not a vendor dataset revision.
 RESPONSE_LIMIT = 65536
+USPS_STREET_EQUIVALENTS = {
+    # Standard USPS Pub 28 street suffixes
+    'ALLEY': 'ALY', 'AVENUE': 'AVE', 'BOULEVARD': 'BLVD', 'BYPASS': 'BYP',
+    'CAUSEWAY': 'CSWY', 'CENTER': 'CTR', 'CIRCLE': 'CIR', 'COURT': 'CT',
+    'COURTS': 'CTS', 'COVE': 'CV', 'CREEK': 'CRK', 'CRESCENT': 'CRES',
+    'CROSSING': 'XING', 'DRIVE': 'DR', 'DRIVES': 'DRS', 'ESTATE': 'EST',
+    'EXPRESSWAY': 'EXPY', 'EXTENSION': 'EXT', 'FREEWAY': 'FWY', 'GARDEN': 'GDN',
+    'GATEWAY': 'GTWY', 'GLEN': 'GLN', 'GREEN': 'GRN', 'GROVE': 'GRV',
+    'HARBOR': 'HBR', 'HEIGHTS': 'HTS', 'HIGHWAY': 'HWY', 'HILL': 'HL',
+    'HOLLOW': 'HOLW', 'JUNCTION': 'JCT', 'KNOLL': 'KNL', 'LANDING': 'LNDG',
+    'LANE': 'LN', 'LOOP': 'LOOP', 'MANOR': 'MNR', 'MEADOW': 'MDW',
+    'MEADOWS': 'MDWS', 'MOUNT': 'MT', 'MOUNTAIN': 'MTN', 'ORCHARD': 'ORCH',
+    'OVERPASS': 'OPAS', 'PARK': 'PARK', 'PARKWAY': 'PKWY', 'PASS': 'PASS',
+    'PATH': 'PATH', 'PIKE': 'PIKE', 'PLACE': 'PL', 'PLAZA': 'PLZ',
+    'POINT': 'PT', 'POINTE': 'PT', 'RIDGE': 'RDG', 'RIVER': 'RIV',
+    'ROAD': 'RD', 'ROADS': 'RDS', 'ROUTE': 'RTE', 'ROW': 'ROW', 'RUN': 'RUN',
+    'SHOAL': 'SHL', 'SHORE': 'SHR', 'SPRING': 'SPG', 'SPRINGS': 'SPGS',
+    'SQUARE': 'SQ', 'STATION': 'STA', 'STREET': 'ST', 'STREETS': 'STS',
+    'SUMMIT': 'SMT', 'TERRACE': 'TER', 'TRACE': 'TRCE', 'TRACK': 'TRAK',
+    'TRAIL': 'TRL', 'TURNPIKE': 'TPKE', 'VALLEY': 'VLY', 'VIEW': 'VW',
+    'VILLAGE': 'VLG', 'VISTA': 'VIS', 'WALK': 'WALK', 'WAY': 'WAY',
+    # Standard USPS directional words
+    'NORTH': 'N', 'SOUTH': 'S', 'EAST': 'E', 'WEST': 'W',
+    'NORTHEAST': 'NE', 'NORTHWEST': 'NW', 'SOUTHEAST': 'SE', 'SOUTHWEST': 'SW',
+    # Standard USPS secondary unit designators
+    'APARTMENT': 'APT', 'BUILDING': 'BLDG', 'DEPARTMENT': 'DEPT',
+    'FLOOR': 'FL', 'ROOM': 'RM', 'SPACE': 'SPC', 'SUITE': 'STE', 'UNIT': 'UNIT',
+}
 PRODUCT_LABELS = {
     1: 'General Merchandise (Tangible Personal Property)',
     139: 'Sales of food for domestic home consumption',
@@ -60,10 +97,26 @@ def request_address(address):
     return f"{street} {address['city']}, CO {address['postcode']}"
 
 
+def canonical_street_tokens(street):
+    tokens = normalized(street).split()
+    if not tokens:
+        return ()
+    # Keep the leading civic number verbatim; normalize only USPS suffix/directional/unit equivalents.
+    return (tokens[0],) + tuple(USPS_STREET_EQUIVALENTS.get(tok, tok) for tok in tokens[1:])
+
+
 def validate_address(address, returned):
-    suffix = r'(?:-\d{4})?' if len(address['postcode']) == 5 else ''
-    if not isinstance(returned, str) or not re.fullmatch(
-            re.escape(normalized(request_address(address))) + suffix + r'(?: USA)?', normalized(returned)):
+    if not isinstance(returned, str):
+        raise ValueError('Colorado GIS did not echo the complete requested address')
+    norm_returned = normalized(returned)
+    zip_pattern = re.escape(normalized(address['postcode'])) + (r'(?:-\d{4})?' if len(address['postcode']) == 5 else '')
+    tail_pattern = r'\s+' + re.escape(normalized(address['city'])) + r'\s+CO\s+' + zip_pattern + r'(?:\s+USA)?$'
+    match = re.search(tail_pattern, norm_returned)
+    if not match:
+        raise ValueError('Colorado GIS did not echo the complete requested address')
+    returned_street = norm_returned[:match.start()]
+    requested_street = ' '.join(filter(None, (address['address_1'], address['address_2'])))
+    if canonical_street_tokens(returned_street) != canonical_street_tokens(requested_street):
         raise ValueError('Colorado GIS did not echo the complete requested address')
 
 
@@ -114,11 +167,97 @@ def parse_response(raw, address, product_id):
                 record_id='sha256:' + hashlib.sha256(raw).hexdigest())
 
 
+def _bounded_delay(value, default):
+    if value is None:
+        return default
+    numeric = float(value)
+    if not 0.0 <= numeric <= MAX_BOUNDED_DELAY:
+        raise ValueError('Colorado GIS delay must be between 0 and 5 seconds')
+    return numeric
+
+
+class _SharedPacer:
+    """Cross-process bounded request pacer using an exclusive advisory file lock."""
+
+    def __init__(self, path, min_interval, *, clock=time.time, sleep=time.sleep):
+        self._path = Path(path) if path is not None else None
+        self._min_interval = min_interval
+        self._clock = clock
+        self._sleep = sleep
+        self._last_local = 0.0
+
+    def wait(self, extra_delay=0.0):
+        min_gap = max(self._min_interval, extra_delay)
+        if min_gap <= 0.0:
+            return
+        if self._path is None:
+            now = self._clock()
+            wait_for = (self._last_local + min_gap) - now
+            if wait_for > 0.0:
+                self._sleep(min(wait_for, MAX_BOUNDED_DELAY))
+            self._last_local = self._clock()
+            return
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(self._path), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            with os.fdopen(fd, 'r+') as handle:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+                try:
+                    raw = handle.read().strip()
+                    last_ts = float(raw) if raw else 0.0
+                except ValueError:
+                    last_ts = 0.0
+                now = self._clock()
+                wait_for = (last_ts + min_gap) - now
+                if wait_for > 0.0:
+                    self._sleep(min(wait_for, MAX_BOUNDED_DELAY))
+                    now = self._clock()
+                handle.seek(0)
+                handle.truncate()
+                handle.write(f'{now:.6f}\n')
+                handle.flush()
+        except Exception:
+            # Never leave an unclosed fd if fdopen itself failed
+            raise
+
+
 class ColoradoGIS:
-    def __init__(self, token, *, opener=None, today=None):
+    def __init__(self, token, *, opener=None, today=None, pace_path=None,
+                 min_interval=None, retry_delay=None, max_401_retries=1,
+                 clock=time.time, sleep=time.sleep):
         self._token = valid_token(token)
         self._opener = opener or build_opener(ProxyHandler({}), RefuseRedirect)
         self._today = today or (lambda: datetime.now(timezone.utc).date().isoformat())
+        default_interval = 0.0 if opener is not None else _bounded_delay(
+            os.environ.get(MIN_INTERVAL_ENV), DEFAULT_MIN_INTERVAL,
+        )
+        default_retry = 0.0 if opener is not None else DEFAULT_RETRY_DELAY
+        resolved_pace_path = pace_path
+        if resolved_pace_path is None and opener is None:
+            resolved_pace_path = os.environ.get(PACE_PATH_ENV) or DEFAULT_PACE_PATH
+        self._min_interval = _bounded_delay(min_interval, default_interval)
+        self._retry_delay = _bounded_delay(retry_delay, default_retry)
+        if not isinstance(max_401_retries, int) or isinstance(max_401_retries, bool) or not 0 <= max_401_retries <= 2:
+            raise ValueError('Colorado GIS retry bound must be 0..2')
+        self._max_401_retries = max_401_retries
+        self._pacer = _SharedPacer(resolved_pace_path, self._min_interval, clock=clock, sleep=sleep)
+        self._sleep = sleep
+
+    def _fetch_raw(self, request):
+        attempts = self._max_401_retries + 1
+        for attempt in range(attempts):
+            self._pacer.wait(extra_delay=self._retry_delay if attempt > 0 else 0.0)
+            try:
+                with self._opener.open(request, timeout=5) as response:
+                    raw = response.read(RESPONSE_LIMIT + 1)
+                if len(raw) > RESPONSE_LIMIT:
+                    raise ValueError('Colorado GIS response exceeds limit')
+                return raw
+            except HTTPError as err:
+                # TTR emits undocumented HTTP 401 responses under burst concurrency; retry once after bounded pacing.
+                if err.code == 401 and attempt + 1 < attempts:
+                    continue
+                raise
 
     def determine(self, destination, day, product_id):
         address, reference = address_identity(destination)
@@ -132,10 +271,7 @@ class ColoradoGIS:
                           {'Content-Type': 'application/json', 'Accept': 'application/json',
                            'Authorization': 'Bearer ' + self._token}, method='POST')
         try:
-            with self._opener.open(request, timeout=2) as response:
-                raw = response.read(RESPONSE_LIMIT + 1)
-            if len(raw) > RESPONSE_LIMIT:
-                raise ValueError('Colorado GIS response exceeds limit')
+            raw = self._fetch_raw(request)
             result = parse_response(raw, address, product_id)
         except ClassificationUnavailable:
             raise
