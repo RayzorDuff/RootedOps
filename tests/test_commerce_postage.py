@@ -258,14 +258,43 @@ class Postage(unittest.TestCase):
         mp = SimpleNamespace(connect=MagicMock())
         mp.connect.return_value.__enter__.return_value = db
         db.execute.return_value.fetchall.return_value = [
-            ('ref-variance', 'Carrier charged a different amount; review before printing'),
-            ('ref-ok', None),
+            ('ref-variance', 'Carrier charged a different amount; review before printing', 0),
+            ('ref-exhausted', None, 5),
+            ('ref-ok', None, 1),
         ]
         erp = SimpleNamespace(base='https://erp-test2.danks.store', authorization='synthetic', request=Mock())
         with patch('postage_reconciliation.reconcile_postage', return_value={'journal_entry': 'JE-1'}) as rec:
-            outcomes = reconcile_pending(mp, erp, 'x' * 32, production=False)
+            outcomes = reconcile_pending(mp, erp, 'x' * 32, production=False, max_attempts=5)
         self.assertEqual(outcomes[0], {'reference': 'ref-variance', 'status': 'variance_review_required'})
-        self.assertEqual(outcomes[1]['status'], 'acknowledged')
+        self.assertEqual(outcomes[1], {'reference': 'ref-exhausted', 'status': 'max_attempts_reached', 'attempts': 5})
+        self.assertEqual(outcomes[2]['status'], 'acknowledged')
         rec.assert_called_once()
+
+    def test_http_4xx_rejection_classified_as_accounting_review_required(self):
+        from urllib.error import HTTPError
+        from postage_reconciliation import reconcile_pending
+        db = MagicMock()
+        mp = SimpleNamespace(connect=MagicMock())
+        mp.connect.return_value.__enter__.return_value = db
+        db.execute.return_value.fetchall.return_value = [('ref-gift', None, 0)]
+        db.execute.return_value.fetchone.return_value = (
+            'woocommerce', 'danks.store', '240', 'ref-gift', 'postage',
+            Decimal('6.50'), 'USD', '9400GIFT', 'box-240', 'production', 'production',
+        )
+        erp = SimpleNamespace(
+            base='https://erp.danks.store', authorization='synthetic',
+            request=Mock(side_effect=HTTPError('https://erp.danks.store', 417, 'Expectation Failed', {}, None)),
+        )
+        outcomes = reconcile_pending(mp, erp, 'x' * 32, production=True)
+        self.assertEqual(outcomes[0]['status'], 'accounting_review_required')
+        self.assertIn('417', outcomes[0]['reason'])
+
+    def test_production_database_name_and_grants_cover_reconcile_pending_columns(self):
+        service = (ROOT / 'config/systemd/rootedops-postage-reconciliation.service').read_text()
+        self.assertIn('--production-database mushroomprocess_bridge', service)
+        self.assertNotIn('--production-database mushroomprocess\n', service)
+        grants = (ROOT / 'config/commerce-postage-grants.sql').read_text()
+        for col in ('id', 'provider', 'site_key', 'external_order_id', 'carrier_environment', 'last_error', 'created_at'):
+            self.assertIn(col, grants, f'Missing column {col} in commerce-postage-grants.sql')
 
 if __name__=='__main__':unittest.main()

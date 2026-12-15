@@ -13,7 +13,7 @@ Group=dankmushrooms
 EnvironmentFile=/run/rootedops/commerce-postage.env
 WorkingDirectory=/home/dankmushrooms/RootedOps/integrations/commerce
 Environment=PYTHONPATH=/home/dankmushrooms/RootedOps/integrations/commerce
-ExecStart=/home/dankmushrooms/RootedOps/.commerce-venv/bin/python -B /home/dankmushrooms/RootedOps/integrations/commerce/postage_reconciliation.py --reconcile-all --erp-url https://erp.danks.store --production-database mushroomprocess
+ExecStart=/home/dankmushrooms/RootedOps/.commerce-venv/bin/python -B /home/dankmushrooms/RootedOps/integrations/commerce/postage_reconciliation.py --reconcile-all --erp-url https://erp.danks.store --production-database mushroomprocess_bridge
 TimeoutStartSec=180
 NoNewPrivileges=yes
 ProtectSystem=strict

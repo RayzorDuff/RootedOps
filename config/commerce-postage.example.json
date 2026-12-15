@@ -4,11 +4,14 @@
   "production_policy": {
     "version": 1,
     "enabled": false,
+    "ordinary_business_enabled": false,
+    "allow_reviewed_zero_balance_owner_distribution": false,
     "approved_references": {}
   },
-  "company": "REVIEW_REQUIRED",
-  "expense_account": "REVIEWED_SHIPPING_EXPENSE_ACCOUNT",
-  "funding_account": "REVIEWED_POSTAGE_FUNDING_OR_CLEARING_ACCOUNT",
-  "cost_center": "REVIEW_REQUIRED",
+  "company": "Dank Mushrooms, LLC",
+  "expense_account": "Postage & Shipping Expense - DML",
+  "funding_account": "USPS Postage Clearing - DML",
+  "owner_distribution_account": "REVIEWED_OWNER_DISTRIBUTION_EQUITY_ACCOUNT",
+  "cost_center": "Dank Mushrooms Website - DML",
   "evidence_key": "INJECT_FROM_PRIVATE_SECRET_STORE_AT_LEAST_32_RANDOM_CHARACTERS"
 }

@@ -287,6 +287,8 @@ def detect_interrupted_activation(run_dir: Path) -> dict:
         'commerce-order-receiver-authorized': 'commerce-order-receiver.env',
         'commerce-order-worker-authorized': 'commerce-order-worker.env',
         'commerce-checkout-tax-authorized': 'commerce-checkout-tax.env',
+        'commerce-postage-authorized': 'commerce-postage.env',
+        'commerce-notifications-authorized': 'commerce-notifications.env',
     }
     missing_env_for_active = [
         env_name for marker, env_name in marker_env_map.items()

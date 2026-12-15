@@ -3,6 +3,7 @@ import hmac
 import hashlib
 import json
 from decimal import Decimal
+from urllib.error import HTTPError
 from urllib.parse import quote
 from staging_origin import staging_pair
 
@@ -89,6 +90,16 @@ def reconcile_postage(mp, erp, reference, secret, *, production=False):
             raise ValueError('ERP draft accounting receipt mismatch')
         if production:
             verify_erp_readback(erp, data, result)
+    except HTTPError as err:
+        msg = (f'accounting_review_required: ERP rejected HTTP {err.code}'
+               if 400 <= err.code < 500
+               else f'ERP postage reconciliation HTTP {err.code}; retry same reference')
+        with mp.connect() as db:
+            db.execute("UPDATE public.mp_shipping_cost_events SET attempts=attempts+1,last_error=%s WHERE reference=%s AND carrier_environment IN ('production','manual_actual')", (msg[:200], reference))
+            db.commit()
+        if 400 <= err.code < 500:
+            raise ValueError(msg) from err
+        raise
     except Exception:
         with mp.connect() as db:
             db.execute("UPDATE public.mp_shipping_cost_events SET attempts=attempts+1,last_error='ERP postage reconciliation failed; retry same reference' WHERE reference=%s AND carrier_environment IN ('production','manual_actual')", (reference,))
@@ -100,24 +111,41 @@ def reconcile_postage(mp, erp, reference, secret, *, production=False):
     return result
 
 
-def reconcile_pending(mp, erp, secret, *, production=False, limit=50):
-    """Reconcile all eligible unacknowledged actual postage/refund events without blocking on held items."""
+def reconcile_pending(mp, erp, secret, *, production=False, limit=50, max_attempts=5, order_ids=None):
+    """Reconcile eligible unacknowledged actual postage/refund events without blocking on held items."""
     if not isinstance(secret, str) or len(secret) < 32:
         raise ValueError('Private postage proof key required')
     with mp.connect() as db:
-        rows = db.execute(
-            """SELECT c.reference, b.last_error
-               FROM public.mp_shipping_actual_cost_events c
-               JOIN public.mp_shipping_boxes b ON b.id = c.box_id
-               WHERE c.acknowledged_at IS NULL
-               ORDER BY b.created_at, c.reference
-               LIMIT %s""",
-            (int(limit),),
-        ).fetchall()
+        if order_ids:
+            rows = db.execute(
+                """SELECT c.reference, b.last_error, c.attempts
+                   FROM public.mp_shipping_actual_cost_events c
+                   JOIN public.mp_shipping_boxes b ON b.id = c.box_id
+                   WHERE c.acknowledged_at IS NULL
+                     AND b.external_order_id = ANY(%s)
+                   ORDER BY b.created_at, c.reference
+                   LIMIT %s""",
+                ([str(o) for o in order_ids], int(limit)),
+            ).fetchall()
+        else:
+            rows = db.execute(
+                """SELECT c.reference, b.last_error, c.attempts
+                   FROM public.mp_shipping_actual_cost_events c
+                   JOIN public.mp_shipping_boxes b ON b.id = c.box_id
+                   WHERE c.acknowledged_at IS NULL
+                   ORDER BY b.created_at, c.reference
+                   LIMIT %s""",
+                (int(limit),),
+            ).fetchall()
     outcomes = []
-    for reference, box_error in rows:
+    for row in rows:
+        reference, box_error = row[0], row[1]
+        attempts = int(row[2]) if len(row) > 2 and row[2] is not None else 0
         if box_error:
             outcomes.append(dict(reference=reference, status='variance_review_required'))
+            continue
+        if max_attempts is not None and attempts >= int(max_attempts):
+            outcomes.append(dict(reference=reference, status='max_attempts_reached', attempts=attempts))
             continue
         try:
             res = reconcile_postage(mp, erp, reference, secret, production=production)
@@ -146,8 +174,11 @@ if __name__=='__main__':
     group.add_argument('--reference')
     group.add_argument('--reconcile-all', action='store_true')
     parser.add_argument('--limit', type=int, default=50)
+    parser.add_argument('--max-attempts', type=int, default=5)
+    parser.add_argument('--order-ids', help='Optional comma-separated external_order_ids for reviewed historical scope')
     parser.add_argument('--erp-url',required=True)
-    parser.add_argument('--production-database', help='Enable production mode for this exact reviewed MP database name')
+    parser.add_argument('--production-database',
+                        help='Enable production mode for this exact reviewed MP database name (e.g. mushroomprocess_bridge)')
     args=parser.parse_args()
     production = args.production_database is not None
     if production and args.erp_url != PRODUCTION_ERP:
@@ -158,9 +189,11 @@ if __name__=='__main__':
     else:
         connect = connect_test(os.environ['MP_TEST_DSN'])
     mp = PostgresInventory(connect, erp_site=urlsplit(erp.base).hostname, production=production)
+    scoped_orders = [o.strip() for o in (args.order_ids or '').split(',') if o.strip()] or None
     if args.reconcile_all:
         result = reconcile_pending(mp, erp, os.environ['COMMERCE_POSTAGE_EVIDENCE_KEY'],
-                                   production=production, limit=args.limit)
+                                   production=production, limit=args.limit,
+                                   max_attempts=args.max_attempts, order_ids=scoped_orders)
     else:
         result = reconcile_postage(mp, erp, args.reference, os.environ['COMMERCE_POSTAGE_EVIDENCE_KEY'],
                                    production=production)

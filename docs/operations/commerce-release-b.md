@@ -310,8 +310,8 @@ The commerce units (`rootedops-order-operator.service`, `rootedops-order-receive
 /home/dankmushrooms/mushroomprocess/scripts/shipping_carrier_policy.sh drain --reason "Emergency drain"
 ```
 
-3. **USPS Carrier Pickup Production Eligibility Probe (Migration 086)**:
-   - Before authorizing automated production carrier pickup scheduling, run the read-only eligibility check against the live production USPS credentials without scheduling any pickup:
+3. **USPS Carrier Pickup Production Eligibility Probe (Migration 086) and USPS Tracking Poller (Migration 089)**:
+   - Before authorizing automated production carrier pickup scheduling, run the read-only eligibility check from the canonical production checkout without requiring live pickup scheduling flags or DB writes:
 
 ```bash
 sudo systemd-run --wait --collect -p User=dankmushrooms -p Group=dankmushrooms \
@@ -319,16 +319,24 @@ sudo systemd-run --wait --collect -p User=dankmushrooms -p Group=dankmushrooms \
   -p BindReadOnlyPaths=/home/dankmushrooms/mushroomprocess/integrations/shipping \
   -p BindReadOnlyPaths=/home/dankmushrooms/mushroomprocess/.shipping-venv \
   -p LoadCredential=shipping.env:/run/rootedops/mp-shipping.env \
-  /home/dankmushrooms/mushroomprocess/.shipping-venv/bin/python -B /home/dankmushrooms/mushroomprocess/integrations/shipping/worker.py \
-  --environment production --check-pickup-eligibility
+  /home/dankmushrooms/mushroomprocess/.shipping-venv/bin/python -B \
+  /home/dankmushrooms/mushroomprocess/integrations/shipping/worker.py \
+  --environment production --env-file /run/credentials/shipping.env --check-pickup-eligibility
 ```
 
-   - Only if the probe confirms USPS production address eligibility and available pickup dates, add `MP_SHIPPING_USPS_PICKUP_ENABLED=true` and `MP_SHIPPING_USPS_PICKUP_PRODUCTION_AUTHORIZED=true` to `/home/dankmushrooms/RootedOps/.env` and regenerate the restricted shipping projection. If USPS rejects automated pickup for the origin address, manual website pickup scheduling and manual drop-off fallback remain fully operational in **Carrier Pickup**.
+   - Only if the probe confirms USPS production address eligibility and available pickup dates, add `MP_SHIPPING_USPS_PICKUP_ENABLED=true` and `MP_SHIPPING_USPS_PICKUP_PRODUCTION_AUTHORIZED=true` to `/home/dankmushrooms/RootedOps/.env` and re-project `/run/rootedops/mp-shipping.env`. If USPS rejects automated pickup for the origin address, manual website pickup scheduling and manual drop-off fallback remain fully operational in **Carrier Pickup**.
+   - **Automated USPS Tracking (`dank-usps-tracking@production.timer`)** operates independently of postage purchase authority (`MP_SHIPPING_USPS_ENABLED` and `mp_shipping_carrier_config.paused` do not block tracking). Historical custody reconciliation (e.g., pre-tracking shipments) requires explicit `--tracking-orders <ids> --historical-reconciliation --suppress-woo-sync` authorization and preserves all existing manual operator handover evidence.
 4. **Postage Accounting and Owner Distributions**:
+   - Production MushroomProcess PostgreSQL database identity is **`mushroomprocess_bridge`** (`--production-database mushroomprocess_bridge`). Apply `config/commerce-postage-grants.sql` so the restricted accounting role holds `SELECT(id,provider,site_key,external_order_id,carrier_environment,last_error,created_at)` on `public.mp_shipping_boxes`.
    - In ERPNext `site_config.json` (`commerce_mp_postage`), configure:
-     - `ordinary_business_enabled: true` for ordinary positive commercial orders with linked Sales Invoices (posts to approved Postage & Shipping Expense / USPS Postage Clearing accounts).
-     - Explicit `owner_distribution` rules mapping personal owner-distribution orders to an **Equity / Owner Drawing** account (`root_type = Equity`, never an Expense account). Personal gifts are never automatically classified as promotional business expenses; unconfigured zero-balance shipments remain cleanly held for operator/accountant review.
-5. **Catalog Migration and Ecwid Retirement Gates**:
+     - `company`: `Dank Mushrooms, LLC`, `expense_account`: `Postage & Shipping Expense - DML`, `funding_account`: `USPS Postage Clearing - DML`, `cost_center`: `Dank Mushrooms Website - DML`, `auto_submit: false`.
+     - `ordinary_business_enabled: true` for ordinary positive commercial orders with linked Sales Invoices.
+     - Explicit `owner_distribution` rules mapping personal owner-distribution orders to an **Equity / Owner Drawing** account (`root_type = Equity`, never an Expense account). Personal gifts are never automatically classified as promotional business expenses; unconfigured zero-balance shipments remain cleanly held (`accounting_review_required`) for operator/accountant review without infinite retry loops.
+5. **Customer Fulfillment Notifications (`config/commerce-notifications.example.json`)**:
+   - **WooCommerce owns customer-facing emails and mail transport**: RootedOps (`integrations/commerce/shipment_notifications.py`) does **not** run an independent SMTP mailer or require separate SMTP credentials/mailboxes. It synchronizes validated MushroomProcess fulfillment events to WooCommerce via authenticated server-side REST requests (`POST /wp-json/rootedops/v1/orders/{id}/fulfillment-events` and `GET` reconciliation) using `WOO_AUTHORIZATION`.
+   - `wordpress/dank-mu-plugins/rootedops-fulfillment.php` registers native WooCommerce `WC_Email` milestone classes (`Order preparing`, `Shipment ready & tracking`, `Carrier handover / shipped`, and opt-in `Shipment delivered`) that reuse WooCommerce's existing customer identity, templates, branding, and configured WordPress mailer while leaving normal WooCommerce order emails (`customer_processing_order`, `customer_completed_order`, etc.) intact.
+   - Provision `/etc/rootedops/commerce-notifications.json` (`0600`) with `cutoff_iso` strictly **after** historical pre-activation orders (both `order_created_at` and milestone timestamps are enforced on both RootedOps and WooCommerce sides so historical orders never email when handover is reconciled later). Keep `send_delivered_email: false` until delivery emails are separately approved.
+6. **Catalog Migration and Ecwid Retirement Gates**:
    - Do **not** retire Ecwid solely because Release B is installed.
    - Ecwid retirement remains gated on: (a) complete identity reconciliation with zero ambiguous mappings, (b) verified four-party catalog readiness commit in MP (`mp_catalog_tax_commits`), (c) verified live Woo checkout-to-fulfillment acceptance on ordinary paid and zero-balance orders, and (d) explicit operator sign-off.
 

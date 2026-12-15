@@ -63,12 +63,11 @@ ROLES = {
         'required': {'MP_POSTAGE_DSN', 'ERP_AUTHORIZATION', 'COMMERCE_POSTAGE_EVIDENCE_KEY'},
         'optional': set(),
     },
-    # Customer notification worker: read-only MP/Woo metadata + SMTP credentials.
+    # Customer fulfillment event synchronizer: read-only MP + authenticated WooCommerce REST API.
+    # WooCommerce and its existing WordPress mailer own customer email transport and sender identity.
     'notifications': {
-        'required': {'COMMERCE_LIVE_MP_DSN', 'COMMERCE_NOTIFICATIONS_SMTP_HOST', 'COMMERCE_NOTIFICATIONS_SMTP_PORT',
-                     'COMMERCE_NOTIFICATIONS_FROM'},
-        'optional': {'COMMERCE_NOTIFICATIONS_SMTP_USER', 'COMMERCE_NOTIFICATIONS_SMTP_PASSWORD',
-                     'COMMERCE_NOTIFICATIONS_SMTP_TLS', 'WOO_AUTHORIZATION'},
+        'required': {'COMMERCE_LIVE_MP_DSN', 'WOO_AUTHORIZATION'},
+        'optional': set(),
     },
 }
 FORBIDDEN_VALUES = ('INJECT', 'CHANGE_ME', 'your_')
@@ -91,7 +90,11 @@ def project(source, destination, role):
             if name in seen:
                 raise ValueError('Duplicate order worker setting ' + name)
             value = value.strip()
-            if not value or any(marker in value for marker in FORBIDDEN_VALUES) or '\n' in value:
+            if not value:
+                if name in spec['optional']:
+                    continue
+                raise ValueError('Unset or placeholder order worker setting ' + name)
+            if any(marker in value for marker in FORBIDDEN_VALUES) or '\n' in value:
                 raise ValueError('Unset or placeholder order worker setting ' + name)
             seen[name] = value
     missing = sorted(spec['required'] - set(seen))
