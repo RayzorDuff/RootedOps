@@ -461,8 +461,8 @@ git -C /home/dankmushrooms/RootedOps pull --ff-only origin main
 # 2. Apply any pending MushroomProcess PostgreSQL migrations (088-091 + grants + role verification)
 bash /home/dankmushrooms/mushroomprocess/scripts/deploy_latest_migrations.sh
 
-# 3. Upgrade ERPNext rootedops_commerce (established entrypoint)
-bash /home/dankmushrooms/RootedOps/erpnext/deploy.sh
+# 3. Upgrade ERPNext rootedops_commerce only (established commerce-scoped entrypoint)
+bash /home/dankmushrooms/RootedOps/erpnext/deploy.sh erp.danks.store commerce
 
 # 4. Upgrade WordPress MU plugins, refresh stale bind mounts if needed, and verify health
 bash /home/dankmushrooms/RootedOps/scripts/deploy_wordpress.sh

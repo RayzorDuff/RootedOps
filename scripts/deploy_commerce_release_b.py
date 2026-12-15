@@ -528,7 +528,8 @@ def operational_acceptance(repo: Path, systemd_dir: Path, run_dir: Path, *,
 
 def host_install_plan(repo: Path, systemd_dir: Path, run_dir: Path, etc_dir: Path,
                       standalone_root: Path, dotenv: Path, roles: list,
-                      runtime_root: Path = PRODUCTION_ROOT) -> dict:
+                      runtime_root: Path = PRODUCTION_ROOT,
+                      in_place_upgrade: bool = False) -> dict:
     """Read-only host inventory; never stop a service or print configuration values."""
     standalone = detect_standalone_operator(systemd_dir, etc_dir, standalone_root)
     preserve = standalone['present']
@@ -550,7 +551,10 @@ def host_install_plan(repo: Path, systemd_dir: Path, run_dir: Path, etc_dir: Pat
         if not (runtime_root / name).is_file():
             blockers.append('runtime_source_missing:' + name)
     markers = sorted(p.name for p in run_dir.glob('*authorized') if p.is_file())
-    other_markers = [m for m in markers if not (preserve and m == 'commerce-order-operator-authorized')]
+    allowed_existing_markers = {'commerce-order-operator-authorized'} if preserve else set()
+    if in_place_upgrade:
+        allowed_existing_markers |= {'usps-production-authorized', 'commerce-order-operator-authorized'}
+    other_markers = [m for m in markers if m not in allowed_existing_markers]
     if other_markers:
         blockers.append('active_authorization_markers')
     active = []
@@ -564,14 +568,22 @@ def host_install_plan(repo: Path, systemd_dir: Path, run_dir: Path, etc_dir: Pat
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
             if res.stdout.strip() in ('active', 'activating', 'deactivating', 'reloading'):
                 active.append(name)
-        if any(n != 'rootedops-order-operator.service' or not preserve for n in active):
+        allowed_active = {'rootedops-order-operator.service'} if preserve else set()
+        if in_place_upgrade:
+            allowed_active |= {
+                'rootedops-order-operator.service',
+                'dank-usps-label@production.timer',
+                'dank-usps-label@production.service',
+            }
+        if any(n not in allowed_active for n in active):
             blockers.append('active_services_require_reviewed_drain')
-        sockets = subprocess.run(['ss', '-H', '-ltn', 'sport = :8102'],
-                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-        if sockets.returncode != 0:
-            blockers.append('receiver_socket_probe_failed')
-        elif sockets.stdout.strip():
-            blockers.append('legacy_receiver_listener_requires_cutover')
+        if not in_place_upgrade:
+            sockets = subprocess.run(['ss', '-H', '-ltn', 'sport = :8102'],
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            if sockets.returncode != 0:
+                blockers.append('receiver_socket_probe_failed')
+            elif sockets.stdout.strip():
+                blockers.append('legacy_receiver_listener_requires_cutover')
     return dict(ok=not blockers, blockers=blockers, preserve_operator=preserve,
                 standalone_operator=standalone, runtime_venv=runtime,
                 role_requirements=role_check, authorization_markers=markers,
@@ -609,6 +621,8 @@ def main():
     inst.add_argument('--roles', nargs='*', default=[], choices=sorted(ROLES))
     inst.add_argument('--venv', type=Path, help='Verify runtime venv and psycopg before installing')
     inst.add_argument('--dry-run', action='store_true')
+    inst.add_argument('--in-place-upgrade', action='store_true',
+                      help='Allow existing authorized USPS label worker, operator API, and legacy :8102 receiver during in-place upgrade')
     inst.add_argument('--inbox-config', type=Path, help='Reviewed receiver configuration for inbox schema preparation')
     inst.add_argument('--inbox-operator-env', type=Path, help='Existing separate read-only operator projection')
 
@@ -651,7 +665,8 @@ def main():
     elif args.command == 'install':
         plan = host_install_plan(args.repo, args.systemd_dir, args.run_dir,
                                  args.etc_dir, args.standalone_root, args.dotenv, args.roles,
-                                   runtime_root=args.runtime_root)
+                                 runtime_root=args.runtime_root,
+                                 in_place_upgrade=args.in_place_upgrade)
         if args.dry_run or not plan['ok']:
             print(json.dumps(plan, indent=2, sort_keys=True))
             sys.exit(0 if plan['ok'] else 1)
