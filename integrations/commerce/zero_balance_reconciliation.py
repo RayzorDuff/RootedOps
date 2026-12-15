@@ -5,7 +5,8 @@ from payment_reconciliation import post_and_verify
 from staging_origin import order_pair
 
 
-def reconcile_zero_balance(inbox, inventory, erp, key, *, production=False, routine_policy_id=None):
+def reconcile_zero_balance(inbox, inventory, erp, key, *, production=False, routine_policy_id=None,
+                           operator_decision=None):
     order_pair(erp.base, 'https://' + key[1], production=production)
     event = inbox.completed_order(key)
     if (event.get('payment_processor') != 'no_payment_required'
@@ -13,6 +14,8 @@ def reconcile_zero_balance(inbox, inventory, erp, key, *, production=False, rout
         raise ValueError('Active Woo zero-balance checkout required')
     if routine_policy_id is not None:
         event = dict(event, routine_policy_id=routine_policy_id)
+    if operator_decision is not None:
+        event = dict(event, operator_decision=operator_decision)
     result = post_and_verify(erp, 'zero_balance', 'attach', 'read_routine_zero_balance',
                              {'payload': json.dumps(event)}, routine=routine_policy_id is not None)
     if (result['classification'] != 'verified_no_payment_required'

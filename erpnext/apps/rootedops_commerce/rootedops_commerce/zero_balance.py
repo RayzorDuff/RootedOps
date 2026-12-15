@@ -119,6 +119,9 @@ def attach(payload):
     packet = dict(classification='verified_no_payment_required', sales_order=order.name,
                   sales_invoice=invoice.name, commercial_sha256=event['commercial_sha256'],
                   treatment=review['treatment'], review_reference=review['review_reference'])
+    for audit_key in ('decision_id', 'policy_id', 'actor'):
+        if audit_key in review:
+            packet[audit_key] = review[audit_key]
     receipt = lock_receipt('woo_zero_balance', key, packet)
     if receipt.result:
         return frappe.parse_json(receipt.result)
@@ -133,7 +136,9 @@ def attach(payload):
 
 def _routine_review(event, state, order):
     from erpnext.accounts.utils import get_fiscal_year
-    from rootedops_commerce.routine_order import checkout_for_state, policy_for, zero_checkout_review
+    from rootedops_commerce.routine_order import (
+        checkout_for_state, policy_for, verify_guided_decision, zero_checkout_review,
+    )
 
     policy = policy_for(event['site_key'])
     quote = checkout_for_state(state, order)
@@ -147,6 +152,13 @@ def _routine_review(event, state, order):
             or not policy['valid_from'] <= str(order.transaction_date) <= policy['valid_through']):
         raise ValueError('Routine zero checkout is outside the reviewed ERP scope')
     get_fiscal_year(order.transaction_date, company=order.company)
+    if event.get('operator_decision') is not None:
+        review = verify_guided_decision(
+            event, quote, policy, event['operator_decision'], day=str(order.transaction_date),
+        )
+        if review['treatment'] not in ('owner_distribution', 'promotional_expense'):
+            raise ValueError('Zero-balance guided decision requires owner or promotional treatment')
+        return review
     return zero_checkout_review(event, quote, policy)
 
 
