@@ -179,6 +179,158 @@ class ShipmentNotificationTests(unittest.TestCase):
                                              sender=self.sink, enabled=True, woo_updater=self.woo_sink)
         self.assertEqual(r_deliv_f['status'], 'sent')
         self.assertEqual(r_deliv_f['woo_payload'].get('status'), 'completed')
+        self.assertIn({'key': '_rootedops_notifications_managed', 'value': 'yes'}, r_deliv_f['woo_payload']['meta_data'])
+
+    def test_historical_order_blocked_even_when_handover_recorded_after_cutoff(self):
+        # Simulates Dec 13 historical orders (240, 242, 243) whose handover is reconciled on Dec 15 after cutoff!
+        hist_order = dict(
+            order_id='240',
+            order_created_at='2026-12-13T16:00:00Z',
+            billing_email='customer@example.invalid',
+            first_assigned_unit_code='PROD-240-1',
+            first_assigned_at='2026-12-13T17:00:00Z',
+            assigned_contents=[dict(name='Synthetic Kit', quantity=1)],
+            boxes=[dict(
+                shipment_id='BOX-240',
+                preparation='ready',
+                packaged_at='2026-12-13T18:00:00Z',
+                postage_mode='production',
+                carrier='USPS',
+                service='USPS Ground Advantage',
+                tracking_number='9400111899223456789240',
+                print_state='confirmed',
+                print_confirmed_at='2026-12-13T18:05:00Z',
+                pickup_scheduled_date='2026-12-14',
+                pickup_recorded_at='2026-12-14T10:00:00Z',
+                handoff_at='2026-12-15T01:00:00Z',  # Recorded AFTER cutoff!
+                delivered_at='2026-12-17T18:00:00Z',  # Recorded AFTER cutoff!
+                delivery_evidence='USPS delivered',
+                box_contents=[dict(name='Synthetic Kit', quantity=1)],
+            )],
+        )
+        with self.assertRaisesRegex(sn.NotificationBlocked, 'Historical order precedes notification cutoff'):
+            sn.sync_order_notifications(
+                self.db, hist_order, cutoff_iso=self.cutoff, sender=self.sink, enabled=True,
+                require_order_created_at=True,
+            )
+        # Also blocked on direct dispatch_notification when order_created_at is before cutoff!
+        with self.assertRaisesRegex(sn.NotificationBlocked, 'Historical order precedes notification cutoff'):
+            sn.dispatch_notification(
+                self.db,
+                dict(self.shipment, order_created_at='2026-12-13T16:00:00Z', handoff_at='2026-12-15T12:00:00Z'),
+                'carrier_handover', cutoff_iso=self.cutoff, sender=self.sink, enabled=True,
+            )
+        self.assertEqual(self.sent, [])
+
+    def test_woo_sync_error_does_not_cause_duplicate_email_or_false_ambiguous(self):
+        def failing_woo(_order_id, _payload):
+            raise TimeoutError('woo timeout after smtp already succeeded')
+
+        res = sn.dispatch_notification(
+            self.db, self.shipment, 'ready_for_pickup',
+            cutoff_iso=self.cutoff, sender=self.sink, enabled=True, woo_updater=failing_woo,
+        )
+        self.assertEqual(res['status'], 'sent')
+        self.assertEqual(res['woo_sync_error'], 'TimeoutError')
+        self.assertEqual(len(self.sent), 1)
+        # Retrying does NOT send a duplicate customer email!
+        res2 = sn.dispatch_notification(
+            self.db, self.shipment, 'ready_for_pickup',
+            cutoff_iso=self.cutoff, sender=self.sink, enabled=True, woo_updater=self.woo_sink,
+        )
+        self.assertEqual(res2['status'], 'duplicate')
+        self.assertEqual(len(self.sent), 1)
+
+    def test_delivered_email_opt_in_and_smtp_sender_with_clickable_tracking_links(self):
+        from unittest.mock import patch
+
+        received = []
+
+        class FakeSMTP:
+            def __init__(self, host, port, timeout=None):
+                self.host, self.port, self.timeout = host, port, timeout
+                self.started_tls = False
+                self.logged_in = None
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def starttls(self):
+                self.started_tls = True
+
+            def login(self, user, pw):
+                self.logged_in = (user, pw)
+
+            def send_message(self, msg):
+                received.append((self.host, self.port, self.started_tls, self.logged_in, msg.as_string()))
+
+        sender = sn.smtp_sender(
+            '127.0.0.1', 1025,
+            from_addr='Dank Mushrooms Orders <orders@danks.store>',
+            reply_to='support@dankmushrooms.net',
+            use_tls=False,
+        )
+        order_snap = dict(
+            order_id='9200',
+            order_created_at='2026-12-15T10:00:00Z',
+            payment_mode='paid',
+            billing_email='buyer@example.invalid',
+            order_items=[dict(name='Blue Oyster Grain Spawn', quantity=1)],
+            first_assigned_unit_code='PROD-9200-1',
+            first_assigned_at='2026-12-15T11:00:00Z',
+            assigned_contents=[dict(name='Blue Oyster Grain Spawn', quantity=1)],
+            boxes=[dict(
+                shipment_id='BOX-9200',
+                preparation='ready',
+                packaged_at='2026-12-15T11:30:00Z',
+                postage_mode='production',
+                carrier='USPS',
+                service='USPS Ground Advantage',
+                tracking_number='9400111899223456789200',
+                print_state='confirmed',
+                print_confirmed_at='2026-12-15T11:45:00Z',
+                pickup_scheduled_date='2026-12-16',
+                pickup_recorded_at='2026-12-15T12:00:00Z',
+                handoff_at='2026-12-16T15:13:00-07:00',
+                delivered_at='2026-12-18T14:00:00-07:00',
+                delivery_evidence='USPS delivered',
+                partial_shipment=False,
+                all_order_units_delivered=True,
+                box_contents=[dict(name='Blue Oyster Grain Spawn', quantity=1)],
+            )],
+        )
+        with patch.object(sn.smtplib, 'SMTP', FakeSMTP):
+            # send_delivered_email=False suppresses delivered email while sending preparing, ready, handover!
+            results = sn.sync_order_notifications(
+                self.db, order_snap, cutoff_iso=self.cutoff, sender=sender, enabled=True,
+                require_pickup_scheduled=True, send_delivered_email=False,
+            )
+            statuses = {r['idempotency_key']: r['status'] for r in results}
+            self.assertEqual(statuses['order:9200:order_received'], 'recorded')
+            self.assertEqual(statuses['order:9200:preparing'], 'sent')
+            self.assertEqual(statuses['BOX-9200:packaged'], 'recorded')
+            self.assertEqual(statuses['BOX-9200:ready_for_pickup:9400111899223456789200'], 'sent')
+            self.assertEqual(statuses['BOX-9200:carrier_handover:9400111899223456789200'], 'sent')
+            self.assertEqual(statuses['BOX-9200:delivered:9400111899223456789200'], 'recorded')
+            self.assertEqual(len(received), 3)
+            _, _, _, _, ready_msg = received[1]
+            from email import message_from_string
+            parsed = message_from_string(ready_msg)
+            parts = {p.get_content_type(): p.get_payload(decode=True).decode('utf-8') for p in parsed.walk() if not p.is_multipart()}
+            self.assertIn('https://tools.usps.com/go/TrackConfirmAction?tLabels=9400111899223456789200', parts['text/plain'])
+            self.assertIn('<a href="https://tools.usps.com/go/TrackConfirmAction?tLabels=9400111899223456789200">', parts['text/html'])
+            self.assertEqual(parsed['X-RootedOps-Idempotency-Key'], 'BOX-9200:ready_for_pickup:9400111899223456789200')
+            self.assertEqual(parsed['Reply-To'], 'support@dankmushrooms.net')
+            # Re-running sync sends zero additional emails!
+            results2 = sn.sync_order_notifications(
+                self.db, order_snap, cutoff_iso=self.cutoff, sender=sender, enabled=True,
+                require_pickup_scheduled=True, send_delivered_email=False,
+            )
+            self.assertTrue(all(r['status'] == 'duplicate' for r in results2))
+            self.assertEqual(len(received), 3)
 
 
 if __name__ == '__main__':

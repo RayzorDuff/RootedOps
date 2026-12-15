@@ -26,11 +26,14 @@ shipments prior to the configured cutoff.
 """
 from datetime import datetime, timezone
 from email.message import EmailMessage
+from email.utils import formatdate, make_msgid
 import hashlib
+import html
 import json
 import re
 import smtplib
 import sqlite3
+from urllib.parse import quote
 
 MILESTONES = (
     'order_received',
@@ -85,14 +88,27 @@ def _check_cutoff(event_at: str, cutoff_iso: str, label: str) -> str:
     return event_at
 
 
+def _check_order_cutoff(shipment: dict, cutoff_iso: str, *, required: bool = False) -> None:
+    """Enforce historical order creation cutoff so pre-cutoff orders never notify on post-cutoff events."""
+    order_created = (shipment.get('order_created_at') or shipment.get('source_created_gmt') or '').strip()
+    if not order_created:
+        if required:
+            raise NotificationBlocked('Missing persisted order creation timestamp for cutoff check')
+        return
+    if datetime.fromisoformat(order_created.replace('Z', '+00:00')) < datetime.fromisoformat(cutoff_iso.replace('Z', '+00:00')):
+        raise NotificationBlocked('Historical order precedes notification cutoff')
+
+
 def validate_milestone_evidence(shipment: dict, milestone: str, *, cutoff_iso: str,
-                                require_pickup_scheduled: bool = False) -> dict:
+                                require_pickup_scheduled: bool = False,
+                                require_order_created_at: bool = False) -> dict:
     """Validate persisted physical evidence before constructing a customer notification."""
     canonical = normalize_milestone(milestone)
     if canonical not in MILESTONES:
         raise NotificationBlocked(f'Unsupported milestone: {milestone}')
     if shipment.get('cancelled') or shipment.get('refunded'):
         raise NotificationBlocked('Cancelled or refunded shipment cannot notify')
+    _check_order_cutoff(shipment, cutoff_iso, required=require_order_created_at or canonical == 'order_received')
     recipient = _check_recipient(shipment)
     order_id = str(shipment['order_id'])
 
@@ -226,6 +242,30 @@ def validate_milestone_evidence(shipment: dict, milestone: str, *, cutoff_iso: s
         delivery_evidence=shipment['delivery_evidence'].strip(),
         box_contents=[dict(name=str(i['name']), quantity=int(i['quantity'])) for i in items],
         event_at=event_at,
+        send_email=bool(shipment.get('send_delivered_email', True)),
+    )
+
+
+def _render_html_body(subject: str, body: str, evidence: dict) -> str:
+    paragraphs = []
+    tracking_link = evidence.get('tracking_url')
+    for block in body.strip().split('\n\n'):
+        lines = []
+        for line in block.split('\n'):
+            if tracking_link and tracking_link in line:
+                prefix, _, suffix = line.partition(tracking_link)
+                esc_url = html.escape(tracking_link, quote=True)
+                lines.append(
+                    f'{html.escape(prefix)}<a href="{esc_url}">{esc_url}</a>{html.escape(suffix)}'
+                )
+            else:
+                lines.append(html.escape(line))
+        paragraphs.append('<p>' + '<br>\n'.join(lines) + '</p>')
+    return (
+        '<!doctype html><html><body style="font-family:sans-serif;line-height:1.5;color:#222;">'
+        + f'<h3>{html.escape(subject)}</h3>'
+        + ''.join(paragraphs)
+        + '</body></html>'
     )
 
 
@@ -310,10 +350,12 @@ def render_notification(evidence: dict) -> dict:
         idem_key = f"{evidence['shipment_id']}:delivered:{tracking_part}"
 
     digest = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
+    html_body = _render_html_body(subject, body, evidence)
     return dict(
         to=evidence['recipient_email'],
         subject=subject,
         body=body,
+        html_body=html_body,
         idempotency_key=idem_key,
         evidence_sha256=digest,
         milestone=milestone,
@@ -337,6 +379,7 @@ def woo_fulfillment_status_payload(evidence: dict) -> dict:
         and bool(evidence.get('all_order_units_delivered', False))
     )
     meta = [
+        {'key': '_rootedops_notifications_managed', 'value': 'yes'},
         {'key': '_rootedops_fulfillment_status', 'value': status_map[milestone]},
         {'key': '_rootedops_last_milestone', 'value': milestone},
         {'key': '_rootedops_last_milestone_at', 'value': evidence['event_at']},
@@ -363,17 +406,25 @@ def woo_fulfillment_status_payload(evidence: dict) -> dict:
 
 
 def smtp_sender(host: str, port: int, *, from_addr: str, username: str = None,
-                password: str = None, use_tls: bool = False, timeout: int = 15):
+                password: str = None, use_tls: bool = False, use_ssl: bool = False,
+                reply_to: str = None, timeout: int = 15):
     """Return a transactional SMTP sender compatible with Mailpit or authenticated production SMTP."""
     def send(message: dict) -> str:
         msg = EmailMessage()
         msg['From'] = from_addr
         msg['To'] = message['to']
+        if reply_to:
+            msg['Reply-To'] = reply_to
         msg['Subject'] = message['subject']
+        msg['Date'] = formatdate(localtime=False)
+        msg['Message-ID'] = make_msgid(domain=from_addr.split('@')[-1].strip('> ') if '@' in from_addr else None)
         msg['X-RootedOps-Idempotency-Key'] = message['idempotency_key']
         msg.set_content(message['body'])
-        with smtplib.SMTP(host, port, timeout=timeout) as client:
-            if use_tls:
+        if message.get('html_body'):
+            msg.add_alternative(message['html_body'], subtype='html')
+        smtp_cls = smtplib.SMTP_SSL if use_ssl else smtplib.SMTP
+        with smtp_cls(host, port, timeout=timeout) as client:
+            if use_tls and not use_ssl:
                 client.starttls()
             if username and password:
                 client.login(username, password)
@@ -400,13 +451,15 @@ def init_ledger(db: sqlite3.Connection) -> None:
 
 def dispatch_notification(db: sqlite3.Connection, shipment: dict, milestone: str, *,
                           cutoff_iso: str, sender, enabled: bool = False,
-                          woo_updater=None, require_pickup_scheduled: bool = False) -> dict:
+                          woo_updater=None, require_pickup_scheduled: bool = False,
+                          require_order_created_at: bool = False) -> dict:
     """Idempotently dispatch one milestone notification through *sender* (fail-closed when disabled)."""
     if not enabled:
         raise NotificationBlocked('Customer shipment notifications are disabled')
     evidence = validate_milestone_evidence(
         shipment, milestone, cutoff_iso=cutoff_iso,
         require_pickup_scheduled=require_pickup_scheduled,
+        require_order_created_at=require_order_created_at,
     )
     message = render_notification(evidence)
     key = message['idempotency_key']
@@ -426,6 +479,7 @@ def dispatch_notification(db: sqlite3.Connection, shipment: dict, milestone: str
     skip_email = (
         (evidence['milestone'] == 'order_received' and evidence.get('woo_native_receipt_handled', True))
         or (evidence['milestone'] == 'packaged' and not evidence.get('send_email', False))
+        or (evidence['milestone'] == 'delivered' and not evidence.get('send_email', True))
     )
 
     with db:
@@ -438,9 +492,10 @@ def dispatch_notification(db: sqlite3.Connection, shipment: dict, milestone: str
              evidence.get('tracking_number', ''), message['evidence_sha256'], now),
         )
     woo_payload = woo_fulfillment_status_payload(evidence)
+    # Isolate SMTP delivery from WooCommerce metadata updates: record durable sent/recorded state
+    # before invoking woo_updater so a Woo API timeout can never trigger a duplicate customer email
+    # or misclassify an unsent email as ambiguous.
     try:
-        if woo_updater is not None:
-            woo_updater(evidence['order_id'], woo_payload)
         provider_id = 'status_only' if skip_email else sender(message)
     except TimeoutError:
         with db:
@@ -458,33 +513,58 @@ def dispatch_notification(db: sqlite3.Connection, shipment: dict, milestone: str
             "UPDATE shipment_notifications SET state=?, provider_message_id=?, updated_at=? WHERE idempotency_key=?",
             (final_state, str(provider_id), datetime.now(timezone.utc).isoformat(), key),
         )
-    return dict(status=final_state, idempotency_key=key, provider_message_id=str(provider_id), woo_payload=woo_payload)
+    woo_error = None
+    if woo_updater is not None:
+        try:
+            woo_updater(evidence['order_id'], woo_payload)
+        except Exception as exc:
+            woo_error = type(exc).__name__
+    result = dict(status=final_state, idempotency_key=key, provider_message_id=str(provider_id), woo_payload=woo_payload)
+    if woo_error:
+        result['woo_sync_error'] = woo_error
+    return result
 
 
 def sync_order_notifications(db: sqlite3.Connection, order_snapshot: dict, *,
                              cutoff_iso: str, sender, enabled: bool = False,
-                             woo_updater=None, require_pickup_scheduled: bool = True) -> list:
+                             woo_updater=None, require_pickup_scheduled: bool = True,
+                             require_order_created_at: bool = True,
+                             send_delivered_email: bool = False) -> list:
     """Evaluate all eligible milestones for one order and its boxes in lifecycle order."""
     if not enabled:
         raise NotificationBlocked('Customer shipment notifications are disabled')
+    # Enforce order creation cutoff up front so historical orders never emit new emails
+    # merely because handover or delivery is recorded after the cutoff.
+    _check_order_cutoff(order_snapshot, cutoff_iso, required=require_order_created_at)
     results = []
+    if order_snapshot.get('order_created_at') and order_snapshot.get('payment_mode') in ('paid', 'zero_balance'):
+        if order_snapshot.get('order_items') or order_snapshot.get('assigned_contents'):
+            results.append(dispatch_notification(
+                db, order_snapshot, 'order_received',
+                cutoff_iso=cutoff_iso, sender=sender, enabled=True, woo_updater=woo_updater,
+                require_order_created_at=require_order_created_at,
+            ))
     if order_snapshot.get('first_assigned_unit_code') and order_snapshot.get('first_assigned_at'):
         results.append(dispatch_notification(
             db, order_snapshot, 'preparing',
             cutoff_iso=cutoff_iso, sender=sender, enabled=True, woo_updater=woo_updater,
+            require_order_created_at=require_order_created_at,
         ))
     for box in order_snapshot.get('boxes', []):
         merged = {
             'order_id': order_snapshot['order_id'],
+            'order_created_at': order_snapshot.get('order_created_at'),
             'billing_email': order_snapshot.get('billing_email'),
             'cancelled': order_snapshot.get('cancelled') or box.get('cancelled'),
             'refunded': order_snapshot.get('refunded') or box.get('refunded'),
+            'send_delivered_email': send_delivered_email,
             **box,
         }
         if merged.get('preparation') == 'ready' and merged.get('packaged_at'):
             results.append(dispatch_notification(
                 db, merged, 'packaged',
                 cutoff_iso=cutoff_iso, sender=sender, enabled=True, woo_updater=woo_updater,
+                require_order_created_at=require_order_created_at,
             ))
         if (merged.get('postage_mode') in ('production', 'manual')
                 and merged.get('print_state') == 'confirmed'
@@ -493,18 +573,40 @@ def sync_order_notifications(db: sqlite3.Connection, order_snapshot: dict, *,
                 db, merged, 'ready_for_pickup',
                 cutoff_iso=cutoff_iso, sender=sender, enabled=True,
                 woo_updater=woo_updater, require_pickup_scheduled=require_pickup_scheduled,
+                require_order_created_at=require_order_created_at,
             ))
         if merged.get('handoff_at'):
             results.append(dispatch_notification(
                 db, merged, 'carrier_handover',
                 cutoff_iso=cutoff_iso, sender=sender, enabled=True, woo_updater=woo_updater,
+                require_order_created_at=require_order_created_at,
             ))
         if merged.get('delivered_at') and merged.get('delivery_evidence'):
             results.append(dispatch_notification(
                 db, merged, 'delivered',
                 cutoff_iso=cutoff_iso, sender=sender, enabled=True, woo_updater=woo_updater,
+                require_order_created_at=require_order_created_at,
             ))
     return results
+
+
+def _woo_rest_request(origin: str, authorization: str, method: str, path: str, payload: dict = None) -> dict:
+    import subprocess
+    if origin not in ('https://shop-test.danks.store', 'https://danks.store', 'https://dankmushrooms.net'):
+        raise ValueError('Exact reviewed WooCommerce origin required')
+    if any(ord(c) < 32 for c in authorization):
+        raise ValueError('Invalid Woo authorization header')
+    argv = ['curl', '--disable', '--config', '-', '--silent', '--max-time', '30',
+            '--proto', '=https', '--header', 'Content-Type: application/json', '-X', method]
+    if payload is not None:
+        argv += ['--data-binary', json.dumps(payload)]
+    argv += ['--write-out', '\n%{http_code}', origin + '/wp-json/wc/v3' + path]
+    result = subprocess.run(argv, input='header = ' + json.dumps('Authorization: ' + authorization) + '\n',
+                            text=True, capture_output=True)
+    body, _, code = result.stdout.rpartition('\n')
+    if result.returncode or code not in ('200', '201'):
+        raise RuntimeError(f'WooCommerce REST request failed (HTTP {code or "net"})')
+    return json.loads(body)
 
 
 def _main():
@@ -538,9 +640,17 @@ def _main():
     sender = smtp_sender(
         host, port,
         from_addr=os.environ['COMMERCE_NOTIFICATIONS_FROM'],
-        username=os.environ.get('COMMERCE_NOTIFICATIONS_SMTP_USER'),
-        password=os.environ.get('COMMERCE_NOTIFICATIONS_SMTP_PASSWORD'),
+        username=os.environ.get('COMMERCE_NOTIFICATIONS_SMTP_USER') or None,
+        password=os.environ.get('COMMERCE_NOTIFICATIONS_SMTP_PASSWORD') or None,
         use_tls=os.environ.get('COMMERCE_NOTIFICATIONS_SMTP_TLS', 'false').lower() == 'true',
+        use_ssl=os.environ.get('COMMERCE_NOTIFICATIONS_SMTP_SSL', 'false').lower() == 'true',
+        reply_to=os.environ.get('COMMERCE_NOTIFICATIONS_REPLY_TO') or None,
+    )
+    woo_origin = cfg.get('woo_origin')
+    woo_auth = os.environ.get('WOO_AUTHORIZATION') or None
+    woo_updater = (
+        (lambda oid, payload: _woo_rest_request(woo_origin, woo_auth, 'PUT', f'/orders/{quote(str(oid), safe="")}', payload))
+        if cfg.get('woo_sync_enabled') and woo_origin and woo_auth else None
     )
     import psycopg
     conn = sqlite3.connect(str(args.ledger))
@@ -550,23 +660,43 @@ def _main():
         with psycopg.connect(os.environ['COMMERCE_LIVE_MP_DSN']) as pg:
             site = cfg.get('site_key', 'danks.store')
             orders = pg.execute(
-                """SELECT o.external_order_id, o.status, o.snapshot,
+                """SELECT o.external_order_id, o.status, o.snapshot, o.created_at,
                           min(a.created_at) AS first_assigned_at,
-                          min(a.product_code) AS first_unit_code
+                          min(a.product_code) AS first_unit_code,
+                          count(a.reference) AS total_assigned_units
                    FROM public.mp_commerce_orders o
                    LEFT JOIN public.mp_commerce_inventory_assignments a
                      ON (a.provider, a.site_key, a.external_order_id) = (o.provider, o.site_key, o.external_order_id)
                    WHERE o.provider = 'woocommerce' AND o.site_key = %s
                      AND o.reservation_confirmed
-                   GROUP BY o.external_order_id, o.status, o.snapshot
+                   GROUP BY o.external_order_id, o.status, o.snapshot, o.created_at
                    ORDER BY o.external_order_id::bigint DESC LIMIT 100""",
                 (site,),
             ).fetchall()
-            for order_id, status, snapshot, first_assigned_at, first_unit_code in orders:
+            for order_id, status, snapshot, order_created_at, first_assigned_at, first_unit_code, total_assigned_units in orders:
+                order_created_iso = (
+                    snapshot.get('source_created_gmt')
+                    or (order_created_at.isoformat() if order_created_at else None)
+                )
+                try:
+                    _check_order_cutoff({'order_created_at': order_created_iso}, cfg['cutoff_iso'], required=True)
+                except NotificationBlocked:
+                    continue
                 billing_email = (snapshot.get('billing_email')
                                  or (cfg.get('billing_email_overrides') or {}).get(order_id) or '')
+                woo_line_names = {}
+                if (not billing_email) and woo_origin and woo_auth:
+                    try:
+                        woo_order = _woo_rest_request(woo_origin, woo_auth, 'GET', f'/orders/{quote(str(order_id), safe="")}')
+                        billing_email = ((woo_order.get('billing') or {}).get('email') or '').strip()
+                        for li in woo_order.get('line_items') or []:
+                            woo_line_names[str(li.get('id'))] = str(li.get('name') or 'Item')
+                    except Exception:
+                        continue
                 if not billing_email:
                     continue
+
+                total_ordered_units = sum(int(l.get('quantity', 1)) for l in (snapshot.get('lines') or []))
                 box_rows = pg.execute(
                     """SELECT b.id::text, b.reference, b.preparation, b.postage, b.carrier_environment,
                               b.carrier, b.service, b.tracking, b.print_state, b.handover_at, b.delivered_at,
@@ -576,51 +706,91 @@ def _main():
                                WHERE pb.box_id = b.id AND pb.active AND pk.status = 'scheduled' LIMIT 1),
                               (SELECT pk.confirmation FROM public.mp_carrier_pickup_boxes pb
                                JOIN public.mp_carrier_pickups pk ON pk.id = pb.pickup_id
-                               WHERE pb.box_id = b.id AND pb.active AND pk.status = 'scheduled' LIMIT 1)
+                               WHERE pb.box_id = b.id AND pb.active AND pk.status = 'scheduled' LIMIT 1),
+                              (SELECT max(au.created_at) FROM public.mp_shipping_audit au
+                               WHERE au.box_id = b.id AND au.action = 'prepare'),
+                              (SELECT max(au.created_at) FROM public.mp_shipping_audit au
+                               WHERE au.box_id = b.id AND au.action = 'confirm_print'),
+                              (SELECT max(au.created_at) FROM public.mp_shipping_audit au
+                               WHERE au.box_id = b.id AND au.action = 'note'),
+                              (SELECT count(*) FROM public.mp_shipping_box_units u WHERE u.box_id = b.id)
                        FROM public.mp_shipping_boxes b
                        WHERE b.provider = 'woocommerce' AND b.site_key = %s AND b.external_order_id = %s""",
                     (site, order_id),
                 ).fetchall()
+
+                delivered_units = sum(int(r[19] or 0) for r in box_rows if r[10] is not None)
+                all_delivered = total_ordered_units > 0 and delivered_units >= total_ordered_units
                 boxes = []
                 for row in box_rows:
                     (bid, ref, prep, postage, cenv, carrier, service, tracking, pstate,
-                     handover_at, delivered_at, dnote, pnote, created_at, pk_date, pk_conf) = row
+                     handover_at, delivered_at, dnote, pnote, created_at, pk_date, pk_conf,
+                     prep_at, confirm_at, note_at, unit_count) = row
+                    unit_rows = pg.execute(
+                        """SELECT coalesce(nullif(public.mp_shipping_unit_display(a)->>'item_name', ''), a.product_code, 'Item') AS nm,
+                                  count(*)::int AS qty
+                           FROM public.mp_shipping_box_units u
+                           JOIN public.mp_commerce_inventory_assignments a
+                             ON (a.provider, a.site_key, a.reference) = (u.provider, u.site_key, u.assignment_reference)
+                           WHERE u.box_id = %s::uuid
+                           GROUP BY 1 ORDER BY 1""",
+                        (bid,),
+                    ).fetchall()
+                    box_items = [dict(name=nm, quantity=qty) for nm, qty in unit_rows] or [
+                        dict(name=l.get('name') or woo_line_names.get(str(l.get('line_id'))) or l.get('erp_item_code') or 'Item',
+                             quantity=int(l.get('quantity', 1)))
+                        for l in snapshot.get('lines', [])
+                    ]
                     manual_date = re.match(r'^(\d{4}-\d{2}-\d{2}) · ', pnote or '')
+                    dropoff_planned = bool(pnote and re.search(r'drop[- ]?off|post office', pnote, re.IGNORECASE))
                     scheduled_date = pk_date or (manual_date.group(1) if manual_date else None)
+                    partial = total_ordered_units > 0 and int(unit_count or 0) > 0 and int(unit_count) < total_ordered_units
                     boxes.append(dict(
                         shipment_id=ref,
                         preparation=prep,
-                        packaged_at=created_at.isoformat() if created_at else None,
+                        packaged_at=(prep_at or created_at).isoformat() if (prep_at or created_at) else None,
                         postage_mode='production' if cenv == 'production' else ('manual' if cenv == 'manual_actual' else None),
                         carrier=carrier or 'USPS',
                         service=service or '',
                         tracking_number=tracking or '',
                         print_state=pstate,
-                        print_confirmed_at=created_at.isoformat() if created_at else None,
+                        print_confirmed_at=(confirm_at or created_at).isoformat() if (confirm_at or created_at) else None,
                         pickup_scheduled_date=scheduled_date,
                         pickup_confirmation=pk_conf or (pnote if manual_date else None),
-                        pickup_recorded_at=created_at.isoformat() if created_at else None,
+                        dropoff_planned=dropoff_planned,
+                        pickup_recorded_at=(note_at or confirm_at or created_at).isoformat() if (note_at or confirm_at or created_at) else None,
                         handoff_at=handover_at.isoformat() if handover_at else None,
                         delivered_at=delivered_at.isoformat() if delivered_at else None,
                         delivery_evidence=dnote,
-                        box_contents=[dict(name=l.get('name', 'Item'), quantity=int(l.get('quantity', 1)))
-                                      for l in snapshot.get('lines', [])],
+                        partial_shipment=partial,
+                        all_order_units_delivered=all_delivered,
+                        box_contents=box_items,
                     ))
+                order_items = [
+                    dict(name=l.get('name') or woo_line_names.get(str(l.get('line_id'))) or l.get('erp_item_code') or 'Item',
+                         quantity=int(l.get('quantity', 1)))
+                    for l in snapshot.get('lines', [])
+                ]
                 snap = dict(
                     order_id=order_id,
+                    order_created_at=order_created_iso,
+                    payment_mode='zero_balance' if str(snapshot.get('total', '')) in ('0', '0.00') else 'paid',
+                    order_items=order_items,
                     billing_email=billing_email,
                     cancelled=status == 'cancelled',
                     refunded=bool(snapshot.get('refunds')),
                     first_assigned_unit_code=first_unit_code,
                     first_assigned_at=first_assigned_at.isoformat() if first_assigned_at else None,
-                    assigned_contents=[dict(name=l.get('name', 'Item'), quantity=int(l.get('quantity', 1)))
-                                       for l in snapshot.get('lines', [])],
+                    assigned_contents=order_items,
                     boxes=boxes,
                 )
                 try:
                     dispatched.extend(sync_order_notifications(
                         conn, snap, cutoff_iso=cfg['cutoff_iso'], sender=sender, enabled=True,
+                        woo_updater=woo_updater,
                         require_pickup_scheduled=bool(cfg.get('require_pickup_scheduled', True)),
+                        require_order_created_at=True,
+                        send_delivered_email=bool(cfg.get('send_delivered_email', False)),
                     ))
                 except NotificationBlocked:
                     continue

@@ -268,6 +268,8 @@ def detect_interrupted_activation(run_dir: Path) -> dict:
         'commerce-order-receiver-authorized': 'commerce-order-receiver.env',
         'commerce-order-worker-authorized': 'commerce-order-worker.env',
         'commerce-checkout-tax-authorized': 'commerce-checkout-tax.env',
+        'commerce-postage-authorized': 'commerce-postage.env',
+        'commerce-notifications-authorized': 'commerce-notifications.env',
     }
     missing_env_for_active = [
         env_name for marker, env_name in marker_env_map.items()
@@ -362,7 +364,7 @@ def rollback_component(component: str, run_dir: Path) -> dict:
     if component == 'all':
         targets = sorted({m for markers in COMPONENT_MARKERS.values() for m in markers})
         units = []
-        for comp in ('admission', 'catalog-tax', 'catalog-participants', 'checkout-tax', 'receiver', 'operator'):
+        for comp in ('admission', 'catalog-tax', 'catalog-participants', 'checkout-tax', 'receiver', 'operator', 'postage', 'notifications'):
             units.extend(COMPONENT_UNITS[comp])
     elif component in COMPONENT_MARKERS:
         targets = list(COMPONENT_MARKERS[component])

@@ -72,6 +72,25 @@ function rootedops_mp_native_restore($allowed, $order) {
 add_filter('woocommerce_can_restore_order_stock', 'rootedops_mp_native_restore', 10, 2);
 add_filter('woocommerce_can_restock_refunded_items', 'rootedops_mp_native_restore', 10, 2);
 
+function rootedops_mp_tracking_url($carrier, $tracking_number) {
+    $code = strtoupper(trim((string) $carrier));
+    $num = strtoupper(trim((string) $tracking_number));
+    if ($num === '') return '';
+    if ($code === '' || $code === 'USPS') {
+        return preg_match('/^[A-Z0-9]{10,34}$/', $num)
+            ? 'https://tools.usps.com/go/TrackConfirmAction?tLabels=' . rawurlencode($num) : '';
+    }
+    if ($code === 'UPS') {
+        return preg_match('/^1Z[A-Z0-9]{16}$/', $num)
+            ? 'https://www.ups.com/track?tracknum=' . rawurlencode($num) : '';
+    }
+    if ($code === 'FEDEX') {
+        return preg_match('/^[0-9]{12,22}$/', $num)
+            ? 'https://www.fedex.com/fedextrack/?trknbr=' . rawurlencode($num) : '';
+    }
+    return '';
+}
+
 function rootedops_mp_tracking_details($order) {
     $shipments = $order->get_meta('_rootedops_mp_shipments', true) ?: array();
     $shipments = array_filter($shipments, function ($row) {
@@ -82,7 +101,13 @@ function rootedops_mp_tracking_details($order) {
     foreach ($shipments as $row) {
         $t = $row['tracking'];
         if (empty($t['tracking_number'])) continue;
-        echo '<li>' . esc_html(trim(($t['carrier'] ?? '') . ' ' . ($t['service'] ?? '') . ' ' . $t['tracking_number'])) . '</li>';
+        $label = trim(($t['carrier'] ?? '') . ' ' . ($t['service'] ?? '') . ' ' . $t['tracking_number']);
+        $url = !empty($t['tracking_url']) ? $t['tracking_url'] : rootedops_mp_tracking_url($t['carrier'] ?? 'USPS', $t['tracking_number']);
+        if ($url !== '' && strpos($url, 'https://') === 0) {
+            echo '<li>' . esc_html($label) . ' — <a href="' . esc_url($url) . '" target="_blank" rel="noopener noreferrer">' . esc_html__('Track package', 'rootedops') . '</a></li>';
+        } else {
+            echo '<li>' . esc_html($label) . '</li>';
+        }
     }
     echo '</ul>';
 }
@@ -93,10 +118,30 @@ add_action('woocommerce_email_after_order_table', function ($order, $sent_to_adm
         foreach (($order->get_meta('_rootedops_mp_shipments', true) ?: array()) as $row) {
             $t = $row['tracking'];
             if (empty($t['tracking_number']) || ($t['label_status'] ?? '') === 'voided') continue;
-            echo sanitize_text_field(trim(($t['carrier'] ?? '') . ' ' . ($t['service'] ?? '') . ' ' . ($t['tracking_number'] ?? ''))) . "\n";
+            $line = sanitize_text_field(trim(($t['carrier'] ?? '') . ' ' . ($t['service'] ?? '') . ' ' . ($t['tracking_number'] ?? '')));
+            $url = !empty($t['tracking_url']) ? $t['tracking_url'] : rootedops_mp_tracking_url($t['carrier'] ?? 'USPS', $t['tracking_number']);
+            echo $line . ($url !== '' ? ' (' . esc_url_raw($url) . ')' : '') . "\n";
         }
     } else rootedops_mp_tracking_details($order);
 }, 10, 4);
+
+// Avoid duplicate customer emails when RootedOps transactional notifications manage shipment updates,
+// and allow explicit suppression of retrospective emails on historical pre-cutoff orders.
+add_filter('woocommerce_email_enabled_customer_completed_order', function ($enabled, $order) {
+    if (!$enabled || !rootedops_mp_enabled()) return $enabled;
+    if (defined('ROOTEDOPS_NOTIFICATIONS_MANAGED') && ROOTEDOPS_NOTIFICATIONS_MANAGED === true) {
+        return false;
+    }
+    if ($order instanceof WC_Order) {
+        if ($order->get_meta('_rootedops_notifications_managed', true) === 'yes') {
+            return false;
+        }
+        if ($order->get_meta('_rootedops_suppress_historical_email', true) === 'yes') {
+            return false;
+        }
+    }
+    return $enabled;
+}, 20, 2);
 
 function rootedops_mp_permissions() {
     return rootedops_mp_enabled() && current_user_can('manage_woocommerce');

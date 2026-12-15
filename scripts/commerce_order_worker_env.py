@@ -66,7 +66,8 @@ ROLES = {
         'required': {'COMMERCE_LIVE_MP_DSN', 'COMMERCE_NOTIFICATIONS_SMTP_HOST', 'COMMERCE_NOTIFICATIONS_SMTP_PORT',
                      'COMMERCE_NOTIFICATIONS_FROM'},
         'optional': {'COMMERCE_NOTIFICATIONS_SMTP_USER', 'COMMERCE_NOTIFICATIONS_SMTP_PASSWORD',
-                     'COMMERCE_NOTIFICATIONS_SMTP_TLS', 'WOO_AUTHORIZATION'},
+                     'COMMERCE_NOTIFICATIONS_SMTP_TLS', 'COMMERCE_NOTIFICATIONS_SMTP_SSL',
+                     'COMMERCE_NOTIFICATIONS_REPLY_TO', 'WOO_AUTHORIZATION'},
     },
 }
 FORBIDDEN_VALUES = ('INJECT', 'CHANGE_ME', 'your_')
@@ -89,7 +90,11 @@ def project(source, destination, role):
             if name in seen:
                 raise ValueError('Duplicate order worker setting ' + name)
             value = value.strip()
-            if not value or any(marker in value for marker in FORBIDDEN_VALUES) or '\n' in value:
+            if not value:
+                if name in spec['optional']:
+                    continue
+                raise ValueError('Unset or placeholder order worker setting ' + name)
+            if any(marker in value for marker in FORBIDDEN_VALUES) or '\n' in value:
                 raise ValueError('Unset or placeholder order worker setting ' + name)
             seen[name] = value
     missing = sorted(spec['required'] - set(seen))

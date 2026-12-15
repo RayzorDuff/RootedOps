@@ -1,0 +1,10 @@
+{
+  "enabled": false,
+  "site_key": "danks.store",
+  "woo_origin": "https://dankmushrooms.net",
+  "woo_sync_enabled": false,
+  "cutoff_iso": "2026-12-15T00:00:00Z",
+  "require_pickup_scheduled": true,
+  "send_delivered_email": false,
+  "_note": "Fail-closed template. Set cutoff_iso to the reviewed activation boundary so historical orders (such as Dec 13-14 Christmas shipments) never emit retrospective emails even when handover/delivery is recorded later. Use a dedicated authorized Dank Mushrooms sender in COMMERCE_NOTIFICATIONS_FROM (do NOT reuse Rooted Psyche no-reply@rootedpsyche.com or no-reply@edanks.com)."
+}
