@@ -38,7 +38,15 @@ MILESTONES = (
     'ready_for_pickup',
     'carrier_handover',
     'delivered',
+    'ready_for_customer_pickup',
+    'customer_collected',
+    'local_delivery_started',
+    'local_delivery_completed',
 )
+FULFILLMENT_METHODS = ('shipping', 'local_delivery', 'pickup')
+CARRIER_MILESTONES = ('ready_for_pickup', 'carrier_handover', 'delivered')
+LOCAL_DELIVERY_MILESTONES = ('local_delivery_started', 'local_delivery_completed')
+CUSTOMER_PICKUP_MILESTONES = ('ready_for_customer_pickup', 'customer_collected')
 MILESTONE_ALIASES = {
     'ready_for_shipment': 'ready_for_pickup',
     'shipped': 'carrier_handover',
@@ -104,6 +112,9 @@ def validate_milestone_evidence(shipment: dict, milestone: str, *, cutoff_iso: s
     if shipment.get('cancelled') or shipment.get('refunded'):
         raise NotificationBlocked('Cancelled or refunded shipment cannot notify')
     _check_order_cutoff(shipment, cutoff_iso, required=require_order_created_at or canonical == 'order_received')
+    method = str(shipment.get('fulfillment_method') or shipment.get('method') or 'shipping').strip().lower()
+    if method not in FULFILLMENT_METHODS:
+        raise NotificationBlocked(f'Unsupported fulfillment method: {method}')
     order_id = str(shipment['order_id'])
     order_created_at = (shipment.get('order_created_at') or shipment.get('source_created_gmt') or '').strip() or None
 
@@ -119,6 +130,7 @@ def validate_milestone_evidence(shipment: dict, milestone: str, *, cutoff_iso: s
             shipment_id=f'ORDER-{order_id}',
             order_id=order_id,
             order_created_at=order_created_at,
+            fulfillment_method=method,
             milestone=canonical,
             payment_mode=payment_mode,
             box_contents=[dict(name=str(i['name']), quantity=int(i['quantity'])) for i in items],
@@ -139,6 +151,7 @@ def validate_milestone_evidence(shipment: dict, milestone: str, *, cutoff_iso: s
             shipment_id=f'ORDER-{order_id}',
             order_id=order_id,
             order_created_at=order_created_at,
+            fulfillment_method=method,
             milestone=canonical,
             partial_shipment=bool(shipment.get('partial_shipment', False)),
             box_contents=[dict(name=str(i['name']), quantity=int(i['quantity'])) for i in items],
@@ -157,6 +170,7 @@ def validate_milestone_evidence(shipment: dict, milestone: str, *, cutoff_iso: s
             shipment_id=str(shipment['shipment_id']),
             order_id=order_id,
             order_created_at=order_created_at,
+            fulfillment_method=method,
             milestone=canonical,
             partial_shipment=bool(shipment.get('partial_shipment', False)),
             box_contents=[dict(name=str(i['name']), quantity=int(i['quantity'])) for i in items],
@@ -164,7 +178,89 @@ def validate_milestone_evidence(shipment: dict, milestone: str, *, cutoff_iso: s
             send_email=bool(shipment.get('send_packaged_email', False)),
         )
 
-    # Shipping / carrier / delivery milestones require confirmed physical label & actual postage.
+    if canonical in CUSTOMER_PICKUP_MILESTONES:
+        if method != 'pickup':
+            raise NotificationBlocked('Customer pickup milestone is only valid for customer pickup orders')
+        items = shipment.get('box_contents') or []
+        if not items:
+            raise NotificationBlocked('Explicit package contents required for customer pickup notification')
+        if canonical == 'ready_for_customer_pickup':
+            if shipment.get('preparation') != 'ready':
+                raise NotificationBlocked('Prepared pickup package required before ready-for-customer-pickup notification')
+            event_at = _check_cutoff(shipment.get('packaged_at'), cutoff_iso, canonical)
+            return dict(
+                shipment_id=str(shipment['shipment_id']),
+                order_id=order_id,
+                order_created_at=order_created_at,
+                fulfillment_method='pickup',
+                milestone=canonical,
+                partial_shipment=bool(shipment.get('partial_shipment', False)),
+                box_contents=[dict(name=str(i['name']), quantity=int(i['quantity'])) for i in items],
+                event_at=event_at,
+                send_email=True,
+            )
+        # canonical == 'customer_collected'
+        collected_ts = shipment.get('delivered_at') or shipment.get('handoff_at')
+        event_at = _check_cutoff(collected_ts, cutoff_iso, canonical)
+        if not (shipment.get('delivery_evidence') or '').strip():
+            raise NotificationBlocked('Customer collection evidence required')
+        return dict(
+            shipment_id=str(shipment['shipment_id']),
+            order_id=order_id,
+            order_created_at=order_created_at,
+            fulfillment_method='pickup',
+            milestone=canonical,
+            partial_shipment=bool(shipment.get('partial_shipment', False)),
+            all_order_units_delivered=bool(shipment.get('all_order_units_delivered', False)),
+            delivery_evidence=shipment['delivery_evidence'].strip(),
+            box_contents=[dict(name=str(i['name']), quantity=int(i['quantity'])) for i in items],
+            event_at=event_at,
+            send_email=bool(shipment.get('send_collected_email', False)),
+        )
+
+    if canonical in LOCAL_DELIVERY_MILESTONES:
+        if method != 'local_delivery':
+            raise NotificationBlocked('Local delivery milestone is only valid for local delivery orders')
+        items = shipment.get('box_contents') or []
+        if not items:
+            raise NotificationBlocked('Explicit package contents required for local delivery notification')
+        if canonical == 'local_delivery_started':
+            event_at = _check_cutoff(shipment.get('handoff_at'), cutoff_iso, canonical)
+            return dict(
+                shipment_id=str(shipment['shipment_id']),
+                order_id=order_id,
+                order_created_at=order_created_at,
+                fulfillment_method='local_delivery',
+                milestone=canonical,
+                partial_shipment=bool(shipment.get('partial_shipment', False)),
+                box_contents=[dict(name=str(i['name']), quantity=int(i['quantity'])) for i in items],
+                event_at=event_at,
+                send_email=True,
+            )
+        # canonical == 'local_delivery_completed'
+        if not shipment.get('handoff_at'):
+            raise NotificationBlocked('Local delivery departure required before local delivery completion')
+        if not (shipment.get('delivery_evidence') or '').strip():
+            raise NotificationBlocked('Recipient or authorized drop-location evidence required for local delivery completion')
+        event_at = _check_cutoff(shipment.get('delivered_at'), cutoff_iso, canonical)
+        return dict(
+            shipment_id=str(shipment['shipment_id']),
+            order_id=order_id,
+            order_created_at=order_created_at,
+            fulfillment_method='local_delivery',
+            milestone=canonical,
+            partial_shipment=bool(shipment.get('partial_shipment', False)),
+            all_order_units_delivered=bool(shipment.get('all_order_units_delivered', False)),
+            delivery_evidence=shipment['delivery_evidence'].strip(),
+            box_contents=[dict(name=str(i['name']), quantity=int(i['quantity'])) for i in items],
+            event_at=event_at,
+            send_email=bool(shipment.get('send_delivered_email', False)),
+        )
+
+    # Commercial carrier shipping milestones strictly require method == 'shipping',
+    # confirmed physical label, and actual postage.
+    if method != 'shipping':
+        raise NotificationBlocked('Carrier shipping milestone is only valid for commercial shipping orders')
     if shipment.get('postage_mode') not in ('production', 'manual'):
         raise NotificationBlocked('Valid production or manual postage evidence required')
     if shipment.get('print_state') != 'confirmed':
@@ -189,6 +285,7 @@ def validate_milestone_evidence(shipment: dict, milestone: str, *, cutoff_iso: s
             shipment_id=str(shipment['shipment_id']),
             order_id=order_id,
             order_created_at=order_created_at,
+            fulfillment_method='shipping',
             milestone=canonical,
             carrier=shipment['carrier'].strip().upper(),
             service=str(shipment.get('service') or '').strip(),
@@ -209,6 +306,7 @@ def validate_milestone_evidence(shipment: dict, milestone: str, *, cutoff_iso: s
             shipment_id=str(shipment['shipment_id']),
             order_id=order_id,
             order_created_at=order_created_at,
+            fulfillment_method='shipping',
             milestone=canonical,
             carrier=shipment['carrier'].strip().upper(),
             service=str(shipment.get('service') or '').strip(),
@@ -230,6 +328,7 @@ def validate_milestone_evidence(shipment: dict, milestone: str, *, cutoff_iso: s
         shipment_id=str(shipment['shipment_id']),
         order_id=order_id,
         order_created_at=order_created_at,
+        fulfillment_method='shipping',
         milestone=canonical,
         carrier=shipment['carrier'].strip().upper(),
         service=str(shipment.get('service') or '').strip(),
@@ -248,8 +347,8 @@ def event_idempotency_key(evidence: dict) -> str:
     milestone = evidence['milestone']
     if milestone in ('order_received', 'preparing'):
         return f"order:{evidence['order_id']}:{milestone}"
-    if milestone == 'packaged':
-        return f"{evidence['shipment_id']}:packaged"
+    if milestone in ('packaged',) + CUSTOMER_PICKUP_MILESTONES + LOCAL_DELIVERY_MILESTONES:
+        return f"{evidence['shipment_id']}:{milestone}"
     return f"{evidence['shipment_id']}:{milestone}:{evidence.get('tracking_number', '')}"
 
 
@@ -262,6 +361,7 @@ def build_fulfillment_event(evidence: dict, *, cutoff_iso: str) -> dict:
         idempotency_key=key,
         order_id=evidence['order_id'],
         shipment_id=evidence['shipment_id'],
+        fulfillment_method=evidence.get('fulfillment_method', 'shipping'),
         milestone=evidence['milestone'],
         event_at=evidence['event_at'],
         cutoff_iso=cutoff_iso,
@@ -538,11 +638,49 @@ def sync_order_notifications(db: sqlite3.Connection, order_snapshot: dict, *,
         merged = {
             'order_id': order_snapshot['order_id'],
             'order_created_at': order_snapshot.get('order_created_at'),
+            'fulfillment_method': order_snapshot.get('fulfillment_method', 'shipping'),
             'cancelled': order_snapshot.get('cancelled') or box.get('cancelled'),
             'refunded': order_snapshot.get('refunded') or box.get('refunded'),
             'send_delivered_email': send_delivered_email,
             **box,
         }
+        box_method = str(merged.get('fulfillment_method') or merged.get('method') or 'shipping').strip().lower()
+        merged['fulfillment_method'] = box_method
+        if box_method == 'pickup':
+            if merged.get('preparation') == 'ready' and merged.get('packaged_at'):
+                results.append(dispatch_notification(
+                    db, merged, 'ready_for_customer_pickup',
+                    cutoff_iso=cutoff_iso, deliver=deliver, reconcile=reconcile, enabled=True,
+                    require_order_created_at=require_order_created_at,
+                ))
+            if (merged.get('delivered_at') or merged.get('handoff_at')) and merged.get('delivery_evidence'):
+                results.append(dispatch_notification(
+                    db, merged, 'customer_collected',
+                    cutoff_iso=cutoff_iso, deliver=deliver, reconcile=reconcile, enabled=True,
+                    require_order_created_at=require_order_created_at,
+                ))
+            continue
+        if box_method == 'local_delivery':
+            if merged.get('preparation') == 'ready' and merged.get('packaged_at'):
+                results.append(dispatch_notification(
+                    db, merged, 'packaged',
+                    cutoff_iso=cutoff_iso, deliver=deliver, reconcile=reconcile, enabled=True,
+                    require_order_created_at=require_order_created_at,
+                ))
+            if merged.get('handoff_at'):
+                results.append(dispatch_notification(
+                    db, merged, 'local_delivery_started',
+                    cutoff_iso=cutoff_iso, deliver=deliver, reconcile=reconcile, enabled=True,
+                    require_order_created_at=require_order_created_at,
+                ))
+            if merged.get('delivered_at') and merged.get('delivery_evidence'):
+                results.append(dispatch_notification(
+                    db, merged, 'local_delivery_completed',
+                    cutoff_iso=cutoff_iso, deliver=deliver, reconcile=reconcile, enabled=True,
+                    require_order_created_at=require_order_created_at,
+                ))
+            continue
+        # Commercial carrier shipping lifecycle
         if merged.get('preparation') == 'ready' and merged.get('packaged_at'):
             results.append(dispatch_notification(
                 db, merged, 'packaged',
@@ -655,7 +793,8 @@ def _main():
                                WHERE au.box_id = b.id AND au.action = 'confirm_print'),
                               (SELECT max(au.created_at) FROM public.mp_shipping_audit au
                                WHERE au.box_id = b.id AND au.action = 'note'),
-                              (SELECT count(*) FROM public.mp_shipping_box_units u WHERE u.box_id = b.id)
+                              (SELECT count(*) FROM public.mp_shipping_box_units u WHERE u.box_id = b.id),
+                              b.method
                        FROM public.mp_shipping_boxes b
                        WHERE b.provider = 'woocommerce' AND b.site_key = %s AND b.external_order_id = %s""",
                     (site, order_id),
@@ -667,7 +806,7 @@ def _main():
                 for row in box_rows:
                     (bid, ref, prep, postage, cenv, carrier, service, tracking, pstate,
                      handover_at, delivered_at, dnote, pnote, created_at, pk_date, pk_conf,
-                     prep_at, confirm_at, note_at, unit_count) = row
+                     prep_at, confirm_at, note_at, unit_count, box_method) = row
                     unit_rows = pg.execute(
                         """SELECT coalesce(nullif(public.mp_shipping_unit_display(a)->>'item_name', ''), a.product_code, 'Item') AS nm,
                                   count(*)::int AS qty
@@ -687,20 +826,22 @@ def _main():
                     dropoff_planned = bool(pnote and re.search(r'drop[- ]?off|post office', pnote, re.IGNORECASE))
                     scheduled_date = pk_date or (manual_date.group(1) if manual_date else None)
                     partial = total_ordered_units > 0 and int(unit_count or 0) > 0 and int(unit_count) < total_ordered_units
+                    is_carrier = (box_method or 'shipping') == 'shipping'
                     boxes.append(dict(
                         shipment_id=ref,
+                        fulfillment_method=box_method or 'shipping',
                         preparation=prep,
                         packaged_at=(prep_at or created_at).isoformat() if (prep_at or created_at) else None,
-                        postage_mode='production' if cenv == 'production' else ('manual' if cenv == 'manual_actual' else None),
-                        carrier=carrier or 'USPS',
-                        service=service or '',
-                        tracking_number=tracking or '',
-                        print_state=pstate,
-                        print_confirmed_at=(confirm_at or created_at).isoformat() if (confirm_at or created_at) else None,
-                        pickup_scheduled_date=scheduled_date,
-                        pickup_confirmation=pk_conf or (pnote if manual_date else None),
-                        dropoff_planned=dropoff_planned,
-                        pickup_recorded_at=(note_at or confirm_at or created_at).isoformat() if (note_at or confirm_at or created_at) else None,
+                        postage_mode=('production' if cenv == 'production' else ('manual' if cenv == 'manual_actual' else None)) if is_carrier else None,
+                        carrier=(carrier or 'USPS') if is_carrier else '',
+                        service=(service or '') if is_carrier else '',
+                        tracking_number=(tracking or '') if is_carrier else '',
+                        print_state=pstate if is_carrier else 'unqueued',
+                        print_confirmed_at=(confirm_at or created_at).isoformat() if (is_carrier and (confirm_at or created_at)) else None,
+                        pickup_scheduled_date=scheduled_date if is_carrier else None,
+                        pickup_confirmation=(pk_conf or (pnote if manual_date else None)) if is_carrier else None,
+                        dropoff_planned=dropoff_planned if is_carrier else False,
+                        pickup_recorded_at=(note_at or confirm_at or created_at).isoformat() if (is_carrier and (note_at or confirm_at or created_at)) else None,
                         handoff_at=handover_at.isoformat() if handover_at else None,
                         delivered_at=delivered_at.isoformat() if delivered_at else None,
                         delivery_evidence=dnote,
@@ -713,9 +854,13 @@ def _main():
                          quantity=int(l.get('quantity', 1)))
                     for l in snapshot.get('lines', [])
                 ]
+                order_method = boxes[0]['fulfillment_method'] if boxes else str(snapshot.get('delivery_method') or 'shipping')
+                if order_method not in FULFILLMENT_METHODS:
+                    order_method = 'shipping'
                 snap = dict(
                     order_id=order_id,
                     order_created_at=order_created_iso,
+                    fulfillment_method=order_method,
                     payment_mode='zero_balance' if str(snapshot.get('total', '')) in ('0', '0.00') else 'paid',
                     order_items=order_items,
                     cancelled=status == 'cancelled',
