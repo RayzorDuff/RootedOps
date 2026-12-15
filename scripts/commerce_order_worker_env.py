@@ -35,11 +35,12 @@ ROLES = {
                      'COMMERCE_CHANNEL_TAX_EVIDENCE_KEY'},
         'optional': set(),
     },
-    # Appsmith-facing status and bounded requeue. No payment or ERP posting credential.
+    # Appsmith-facing status, guided decisions, and bounded requeue. No payment or ERP posting credential.
     'operator': {
         'required': {'COMMERCE_LIVE_INBOX_DSN', 'COMMERCE_LIVE_MP_DSN', 'COMMERCE_ORDER_OPERATOR_TOKEN'},
         # Private bridge address reachable by the Appsmith container; default is loopback.
-        'optional': {'COMMERCE_OPERATOR_BIND'},
+        # Optional separate mutation token when read and decision credentials are split.
+        'optional': {'COMMERCE_OPERATOR_BIND', 'COMMERCE_ORDER_DECISION_TOKEN'},
     },
     # Catalog tax reconciliation coordinator: MP catalog worker role + ERP/Woo readback + participant auth.
     'catalog-tax': {
@@ -97,6 +98,8 @@ def project(source, destination, role):
         raise ValueError('Missing order worker settings: ' + ', '.join(missing))
     if role == 'operator' and len(seen['COMMERCE_ORDER_OPERATOR_TOKEN']) < 43:
         raise ValueError('Operator token must be high entropy')
+    if role == 'operator' and 'COMMERCE_ORDER_DECISION_TOKEN' in seen and len(seen['COMMERCE_ORDER_DECISION_TOKEN']) < 43:
+        raise ValueError('Operator decision token must be high entropy')
     if role == 'receiver' and len(seen['COMMERCE_LIVE_WEBHOOK_SECRET']) < 32:
         raise ValueError('Webhook secret must be at least 32 characters')
     seen['COMMERCE_PRODUCTION_ORDER_PILOT'] = '1'

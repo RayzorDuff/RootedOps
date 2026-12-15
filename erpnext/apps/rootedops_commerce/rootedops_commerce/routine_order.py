@@ -1,6 +1,7 @@
 """ERP-side boundary for explicitly enabled routine Clover admission."""
 from datetime import datetime
 import hashlib
+import hmac
 import json
 
 import frappe
@@ -34,17 +35,113 @@ def policy_for(site_key):
     return policy
 
 
-def stage_scope(event, values):
+def verify_guided_decision(event, quote, policy, operator_decision, *, day=None, signing_key=None):
+    """Independently verify a signed operator decision against ERPNext policy."""
+    secret = signing_key if signing_key is not None else (frappe.conf.get('commerce_channel_tax_evidence_key') or '')
+    if not isinstance(secret, str) or len(secret) < 32:
+        raise ValueError('ERP operator decision signing key is unavailable')
+    if (not isinstance(operator_decision, dict)
+            or not isinstance(operator_decision.get('decision'), dict)
+            or not isinstance(operator_decision.get('signature'), str)):
+        raise ValueError('Signed guided operator decision envelope required')
+    dec = operator_decision['decision']
+    encoded = json.dumps(dec, sort_keys=True, separators=(',', ':')).encode()
+    expected = hmac.digest(secret.encode(), encoded, 'sha256').hex()
+    if not hmac.compare_digest(expected, operator_decision['signature']):
+        raise ValueError('Invalid guided operator decision signature')
+    actor = str(dec.get('actor') or '').strip().lower()
+    reason = str(dec.get('reason') or '').strip()
+    decision_id = str(dec.get('decision_id') or '').strip()
+    if (dec.get('version') != 1 or not decision_id or not actor or actor == 'system' or not reason
+            or dec.get('provider') != event.get('provider')
+            or dec.get('site_key') != event.get('site_key')
+            or str(dec.get('external_order_id')) != str(event.get('external_order_id'))
+            or int(dec.get('revision', -1)) != int(event['revision'])
+            or dec.get('event_id') != event.get('event_id')):
+        raise ValueError('Guided operator decision does not match this exact order revision')
+    effective_day = day or str(event.get('commercial', {}).get('order_date') or '')
+    guided = policy.get('guided_decisions') or {}
+    treatment = dec.get('treatment')
+
+    if treatment in ('owner_distribution', 'promotional_expense'):
+        section = guided.get(treatment) or {}
+        merchandise = [row for row in quote['lines'] if row['kind'] == 'merchandise']
+        discount = sum(_money(row['subtotal']) - _money(row['line_total']) for row in merchandise)
+        codes = [str(c).strip().lower() for c in (quote.get('promotion_codes') or [])]
+        allowed_coupons = {str(c).strip().lower() for c in (section.get('coupon_codes') or []) if str(c).strip()}
+        if (section.get('enabled') is not True
+                or section.get('version') != int(dec.get('policy_version', 0))
+                or section.get('policy_id') != dec.get('policy_id')
+                or not str(section.get('review_reference') or '').strip()
+                or not (section['valid_from'] <= effective_day <= section['valid_through'])
+                or event.get('payment_processor') != 'no_payment_required'
+                or event.get('processor_payment_id') is not None or quote.get('payment_reference') is not None
+                or event.get('refunds') != []
+                or not event.get('commercial_sha256')
+                or dec.get('commercial_sha256') != event['commercial_sha256']
+                or quote.get('promotion_digest') != event['commercial_sha256']
+                or _money(event['total']) or _money(quote['tax_total']) or quote['components']
+                or any(_money(row['line_total']) or _money(row['tax']) for row in quote['lines'])
+                or not merchandise
+                or not (0 < discount <= _money(section['max_discount']))
+                or (section.get('items') and ({row['item_code'] for row in merchandise} - set(section['items'])))
+                or (not codes or not allowed_coupons or set(codes) - allowed_coupons)
+                or (section.get('shipping_methods') and quote.get('shipping_method') not in section['shipping_methods'])):
+            raise ValueError('Order is outside the reviewed guided zero-balance policy')
+        return {
+            'treatment': treatment,
+            'review_reference': section['review_reference'],
+            'decision_id': decision_id,
+            'policy_id': section['policy_id'],
+            'actor': actor,
+        }
+
+    if treatment == 'shipping_policy_exception':
+        section = guided.get('shipping_discrepancy') or {}
+        shipping_lines = [row for row in quote['lines'] if row['kind'] == 'shipping']
+        shipping_total = _money(event['commercial']['shipping'])
+        if (section.get('enabled') is not True
+                or section.get('version') != int(dec.get('policy_version', 0))
+                or section.get('policy_id') != dec.get('policy_id')
+                or not str(section.get('review_reference') or '').strip()
+                or not (section['valid_from'] <= effective_day <= section['valid_through'])
+                or event.get('refunds') != []
+                or quote.get('shipping_method') not in (section.get('allowed_shipping_methods') or [])
+                or shipping_total > _money(section['max_shipping_variance'])
+                or any(_money(row['tax']) for row in shipping_lines)):
+            raise ValueError('Order is outside the reviewed discretionary shipping policy')
+        return {
+            'treatment': 'shipping_policy_exception',
+            'review_reference': section['review_reference'],
+            'decision_id': decision_id,
+            'policy_id': section['policy_id'],
+            'actor': actor,
+            'shipping_method': quote.get('shipping_method'),
+        }
+
+    raise ValueError('Unsupported guided operator decision treatment')
+
+
+def stage_scope(event, values, *, operator_decision=None):
     policy = policy_for(event['site_key'])
     quote = event['tax_quote']
     day = values['transaction_date']
     zero = event.get('payment_processor') == 'no_payment_required'
     if zero:
-        zero_checkout_review(event, quote, policy)
+        if operator_decision is not None:
+            review = verify_guided_decision(event, quote, policy, operator_decision, day=day)
+            if review['treatment'] not in ('owner_distribution', 'promotional_expense'):
+                raise ValueError('Zero-balance guided decision requires owner or promotional treatment')
+        else:
+            zero_checkout_review(event, quote, policy)
     elif (policy.get('gift_only') is True or event.get('payment_processor') != 'clover' or not event.get('processor_payment_id')
           or not 0 < _money(event['total']) <= _money(policy['max_order_total'])
           or datetime.fromisoformat(quote['paid_at_gmt']).date().isoformat() != day):
         raise ValueError('Order lacks routine paid checkout evidence')
+    elif operator_decision is not None:
+        review = verify_guided_decision(event, quote, policy, operator_decision, day=day)
+        if review['treatment'] != 'shipping_policy_exception':
+            raise ValueError('Paid order guided decision only supports reviewed shipping exceptions')
     if (event.get('provider') != 'woocommerce' or event.get('order_intake_mode') != 'reviewed_mapping'
             or event.get('status') not in ('processing', 'completed') or event.get('refunds') != []
             or values['company'] != policy['company'] or values['selling_price_list'] != policy['selling_price_list']

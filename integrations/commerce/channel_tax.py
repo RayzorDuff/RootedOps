@@ -31,17 +31,20 @@ def zero_consideration(order):
             and not any(cents(row['total']) for row in order['line_items']))
 
 
-def woo_evidence(order, event, policy, *, issuing=False, dynamic=None):
+def woo_evidence(order, event, policy, *, issuing=False, dynamic=None, shipping_exception_method=None):
     """Use signed checkout amounts and match rate IDs, never derive a tax charge."""
     try:
-        return _woo_evidence(order, event, policy, issuing=issuing, dynamic=dynamic)
+        return _woo_evidence(
+            order, event, policy, issuing=issuing, dynamic=dynamic,
+            shipping_exception_method=shipping_exception_method,
+        )
     except OrderReview:
         raise
     except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError) as exc:
         raise OrderReview('channel_tax_review') from exc
 
 
-def _woo_evidence(order, event, policy, *, issuing, dynamic):
+def _woo_evidence(order, event, policy, *, issuing, dynamic, shipping_exception_method=None):
     if (policy['version'] not in (1, 2) or policy['enabled'] is not True
             or policy['site_key'] != event['site_key']
             or not policy['policy_id'] or event['currency'] != 'USD'
@@ -113,7 +116,7 @@ def _woo_evidence(order, event, policy, *, issuing, dynamic):
             raise OrderReview('destination_jurisdiction_review')
     if not rule['valid_from'] <= day <= rule['valid_through']:
         raise OrderReview('tax_policy_expired_review')
-    if method not in rule['shipping_methods']:
+    if method not in rule['shipping_methods'] and method != shipping_exception_method:
         raise OrderReview('tax_sourcing_method_review')
     rounding = rule.get('rounding')
     if policy['version'] == 2:

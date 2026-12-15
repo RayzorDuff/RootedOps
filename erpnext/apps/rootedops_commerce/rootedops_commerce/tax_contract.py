@@ -189,7 +189,7 @@ def channel_policy_for_quote(quote, current, retained):
     return policy
 
 
-def validate_channel_evidence(quote, event, values, policy, classes, *, checkout_key=None):
+def validate_channel_evidence(quote, event, values, policy, classes, *, checkout_key=None, shipping_exception_method=None):
     """Validate checkout proof, independent approved rules and native liabilities."""
     from datetime import datetime, timezone
     import hashlib
@@ -316,7 +316,8 @@ def validate_channel_evidence(quote, event, values, policy, classes, *, checkout
         fee = rule.get('retail_delivery_fee', {})
         if (rounding not in ('line', 'subtotal') or fee.get('disposition') != 'not_due' or not fee.get('review_reference')
                 or not isinstance(rule.get('source_references'), list) or not rule['source_references']
-                or quote.get('shipping_method') not in rule['shipping_methods']):
+                or (quote.get('shipping_method') not in rule['shipping_methods']
+                    and quote.get('shipping_method') != shipping_exception_method)):
             raise ValueError('Missing approved tax, freight or retail delivery fee policy')
         if scoped and (quote['rounding'] != rounding or quote['fee_disposition'] != fee['disposition']):
             raise ValueError('Checkout fee and rounding evidence differ from ERP policy')

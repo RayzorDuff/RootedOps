@@ -24,7 +24,7 @@ class CommerceTaxClassError(ValueError):
     """An authoritative item class needs operator review."""
 
 
-def validate_draft(values,event, *, source_event=None):
+def validate_draft(values,event, *, source_event=None, shipping_exception_method=None):
     allowed={'customer','company','currency','conversion_rate','transaction_date','delivery_date',
              'selling_price_list','items','taxes','ignore_pricing_rule','remarks','docstatus'}
     if set(values)-allowed or values.get('docstatus')!=0:raise ValueError('Only reviewed draft fields accepted')
@@ -66,6 +66,7 @@ def validate_draft(values,event, *, source_event=None):
         expected_taxes = validate_channel_evidence(
             quote, channel_event, values, policy, class_map,
             checkout_key=frappe.conf.get('commerce_checkout_tax_evidence_key'),
+            shipping_exception_method=shipping_exception_method,
         )
         validate_erp_taxes(expected_taxes, values.get('taxes', []))
         for component in expected_taxes:
@@ -214,14 +215,20 @@ def stage_order(payload):
                 or not hmac.compare_digest(hmac.digest(secret.encode(), canonical(quote), 'sha256').hex(), signature)):
             raise ValueError('Authenticated channel tax evidence required')
     routine = data.get('routine') is True
+    operator_decision = data.get('operator_decision')
+    shipping_exception_method = None
     if routine:
         _authorized(financial=True)
         from rootedops_commerce.routine_order import stage_scope
         if not isinstance(quote, dict) or quote.get('schema_version') != 2:
             raise ValueError('Routine order requires authenticated checkout evidence')
-        routine_policy = stage_scope(event, values)
+        routine_policy = stage_scope(event, values, operator_decision=operator_decision)
         if (data.get('gift_only') is True) != (routine_policy.get('gift_only') is True):
             raise ValueError('Worker and ERP routine gift scope differ')
+        if operator_decision is not None and (operator_decision.get('decision') or {}).get('treatment') == 'shipping_policy_exception':
+            shipping_exception_method = quote.get('shipping_method')
+    elif operator_decision is not None:
+        raise ValueError('Guided operator decisions require routine policy validation')
     live = live_order.authorize(event) if not routine else frappe.local.site == live_order.ERP_SITE
     if event.get('payment_processor') == 'no_payment_required':
         _authorized(financial=True)
@@ -241,7 +248,7 @@ def stage_order(payload):
                 raise ValueError('Reviewed order customer differs from registered Woo link')
             values['customer'] = customer
     validation_event = _validate_mapped_commercial(values, event) if mode == 'reviewed_mapping' else event
-    validate_draft(values, validation_event, source_event=event)
+    validate_draft(values, validation_event, source_event=event, shipping_exception_method=shipping_exception_method)
     if mode == 'unpaid_pilot':
         _validate_pilot_commercial(values, event)
     key=mapping_key(event['provider'],event['site_key'],event['external_order_id'])
@@ -313,8 +320,17 @@ def stage_order(payload):
         from rootedops_commerce.external_receipt import finish, lock_receipt
         receipt = lock_receipt('channel_tax', [key, event['revision']], evidence)
         if not receipt.result:
-            finish(receipt, dict(sales_order=order.name, checkout=evidence,
-                                 routine_policy_id=routine_policy['policy_id'] if routine else None))
+            receipt_data = dict(sales_order=order.name, checkout=evidence,
+                                routine_policy_id=routine_policy['policy_id'] if routine else None)
+            if operator_decision is not None:
+                dec = operator_decision['decision']
+                receipt_data['operator_decision'] = {
+                    'decision_id': dec['decision_id'],
+                    'policy_id': dec['policy_id'],
+                    'treatment': dec['treatment'],
+                    'actor': dec['actor'],
+                }
+            finish(receipt, receipt_data)
         elif routine and json.loads(receipt.result).get('routine_policy_id') != routine_policy['policy_id']:
             raise ValueError('Checkout receipt requires explicit policy transition review')
     if event.get('payment_processor') == 'no_payment_required':
