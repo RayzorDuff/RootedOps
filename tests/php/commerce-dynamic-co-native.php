@@ -110,16 +110,15 @@ $selected = $rates['pickup_location:0'] ?? null;
 if (!$selected || (float) $selected->get_cost() !== 0.0) {
     WP_CLI::error('The enabled native Woo Blocks pickup location did not offer a free rate');
 }
-$shipping = new WC_Order_Item_Shipping();
-$shipping->set_shipping_rate($selected);
 $pickup_order = wc_create_order();
 $pickup_order->set_shipping_state('OR');
-$pickup_order->add_item($shipping);
+WC()->checkout()->create_order_shipping_lines($pickup_order, ['pickup_location:0'], [['rates' => $rates]]);
 $pickup_order->save();
 $payload = rootedops_checkout_tax_payload($pickup_order, str_repeat('a', 32));
 if (($payload['pickup_origin'] ?? []) !== $pickup_origin || $payload['shipping']['state'] !== 'OR') {
     WP_CLI::error('The checkout payload did not retain the native pickup origin independently of shipping');
 }
+$shipping = array_values($pickup_order->get_shipping_methods())[0];
 $shipping->update_meta_data('_pickup_location_address', array_replace($pickup_origin, ['postcode' => '80999']));
 $shipping->save();
 try {
