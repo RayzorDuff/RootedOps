@@ -1134,6 +1134,9 @@ requires the following reviewed values.
   string to its existing Woo row ID string. A reported exemption or a
   taxable zero-percent row does not require a Woo row. All returned
   jurisdictions still require a reviewed authority entry.
+- To restrict a first cohort, set `approved_jurisdiction_sets` to the exact
+  sorted `level:id` profiles joined with `|`. A destination must match a
+  complete approved profile, even when its individual authorities are known.
 - `rule` carries the v2 date window, `evidence_id`, `shipping_methods`,
   verified `retail_delivery_fee` with `not_due` disposition, authoritative
   `source_references` and reviewed rounding. Add `co_gis: true`
@@ -1339,6 +1342,13 @@ Stop and drain the timer before backing up the private StateDirectory
 `rootedops-catalog-tax`. Preserve its complete SQLite database with MP
 commit receipts, retained policies and ERP review history. Verify them
 together before authorizing a recovered publisher.
+
+On the checkout host, set `COMMERCE_CHECKOUT_CATALOG_RUNTIME` to the
+checkout participant’s generated policy path. The verifier reads the
+current atomic generation and checks it against the enrolled store and
+merchant. A missing or invalid generated file stops checkout proof issuance.
+After a catalog change, verify checkout observes the new digest without
+restarting the service.
 
 #### Candidate participant bindings
 

@@ -33,7 +33,11 @@ def effective_rule(policy, evidence, address_ref, day, method, item_codes, paid_
             or evidence['address_ref'] != address_ref or evidence['day'] != day):
         raise ValueError('Colorado GIS evidence is outside the current determination')
     by_item = {item: classification(policy, item) for item in item_codes}
-    required = set(by_item.values()) or ({'1'} if paid_freight else set())
+    approved_sets = config.get('approved_jurisdiction_sets')
+    if approved_sets is not None and (not isinstance(approved_sets, list) or not approved_sets):
+        raise ValueError('A nonempty list of reviewed Colorado jurisdiction sets is required')
+    needs_geography = paid_freight or approved_sets is not None
+    required = set(by_item.values()) or ({'1'} if needs_geography else set())
     determinations = evidence['determinations']
     if set(determinations) != required:
         raise ValueError('Colorado GIS evidence does not cover the required classes')
@@ -81,6 +85,8 @@ def effective_rule(policy, evidence, address_ref, day, method, item_codes, paid_
             raise ValueError('Colorado GIS classifications disagree on jurisdiction')
         common = location
         classes[code] = dict(rate_ids=sorted(active), zero_reason='rounded_zero' if active else 'reviewed_exempt')
+    if approved_sets is not None and (not common or '|'.join(sorted(common[1])) not in approved_sets):
+        raise ValueError('Exact Colorado jurisdiction set is outside the reviewed cohort')
     shipping = None
     if paid_freight:
         freight = config['optional_freight']

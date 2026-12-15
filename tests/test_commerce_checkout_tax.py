@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -11,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'integrations/commerce'))
 sys.path.insert(0, str(ROOT / 'erpnext/apps/rootedops_commerce'))
 
-from checkout_tax import KEY_ENV, META, application, digest, issue, timestamp
+from checkout_tax import KEY_ENV, META, application, checkout_runtime, digest, issue, timestamp
 from destination_jurisdiction import METADATA_KEY, address_identity, attest, broker_lookup
 from draft_mapping import compile_draft
 from orders import OrderReview, normalize_order, woo_source
@@ -66,6 +67,25 @@ class CheckoutTaxTests(unittest.TestCase):
 
     def issue(self):
         return issue(json.dumps(self.order).encode(), self.config, SECRET, NOW)
+
+    def test_checkout_reads_atomic_catalog_generation_without_restarting(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            base, runtime, staged = (root / name for name in ('base.json', 'runtime.json', 'staged.json'))
+            for path in (base, runtime, staged):
+                path.write_text(json.dumps(self.config))
+                path.chmod(0o600)
+            environment = {'COMMERCE_CHECKOUT_CATALOG_RUNTIME': str(runtime)}
+            self.assertEqual(checkout_runtime(base, environment), self.config)
+            updated = copy.deepcopy(self.config)
+            updated['mappings']['8'] = updated['mappings']['4']
+            staged.write_text(json.dumps(updated))
+            staged.replace(runtime)
+            self.assertEqual(checkout_runtime(base, environment), updated)
+            updated['channel_tax_policy']['site_key'] = 'other.invalid'
+            runtime.write_text(json.dumps(updated))
+            with self.assertRaisesRegex(ValueError, 'enrolled store'):
+                checkout_runtime(base, environment)
 
     def event(self, order):
         _, identity = woo_source(json.dumps(order).encode(), self.policy['site_key'], 'synthetic-webhook')
@@ -171,6 +191,24 @@ class CheckoutTaxTests(unittest.TestCase):
         self.order['shipping_lines'][0]['total'] = '8.55'
         with self.assertRaisesRegex(OrderReview, 'destination_jurisdiction_review'):
             self.issue()
+
+    def test_native_block_pickup_uses_selected_reviewed_origin(self):
+        origin = dict(self.order['shipping'])
+        self.order.update(total='8.40', shipping_total='0.00', shipping_tax='0.00', total_tax='0.40',
+                          shipping=dict(origin, state='OR'), pickup_origin=origin)
+        self.order['shipping_lines'][0].update(method_id='pickup_location', instance_id=0,
+                                              total='0.00', total_tax='0.00', taxes=[])
+        self.order['tax_lines'][0]['shipping_tax_total'] = '0.00'
+        self.policy['pickup'] = {'pickup_location:0': {
+            **self.rule, 'origin': origin, 'shipping_methods': ['pickup_location:0']}}
+        quote, taxes = self.stage(self.paid())
+        self.assertEqual(quote['channel'], 'pickup')
+        self.assertEqual(quote['address_ref'], address_identity(origin)[1])
+        self.assertEqual(taxes, [dict(account_head='Synthetic Payable', tax_amount='0.40')])
+        for current in (None, dict(origin, address_1='17 Different Location')):
+            self.order['pickup_origin'] = current
+            with self.assertRaisesRegex(OrderReview, 'tax_sourcing_method_review'):
+                self.issue()
 
     def test_optional_freight_requires_complete_explicit_profile_coverage(self):
         self.zero_tax()

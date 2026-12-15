@@ -10,6 +10,10 @@ from rootedops_commerce.external_receipt import canonical
 from rootedops_commerce.tax_contract import _money
 
 
+class CommerceAdmissionLimitError(ValueError):
+    """The signed Clover checkout exceeds the current routine ERP ceiling."""
+
+
 def require_no_financial_effects(state, order):
     # A legitimate cancelled invoice can coexist with a fresh reconciliation.
     # An active invoice linked directly by native Sales Order Item is ambiguous
@@ -47,7 +51,7 @@ def stage_scope(event, values):
     if zero:
         zero_checkout_review(event, quote, policy)
     elif (policy.get('gift_only') is True or event.get('payment_processor') != 'clover' or not event.get('processor_payment_id')
-          or not 0 < _money(event['total']) <= _money(policy['max_order_total'])
+          or _money(event['total']) <= 0
           or datetime.fromisoformat(quote['paid_at_gmt']).date().isoformat() != day):
         raise ValueError('Order lacks routine paid checkout evidence')
     if (event.get('provider') != 'woocommerce' or event.get('order_intake_mode') != 'reviewed_mapping'
@@ -60,6 +64,8 @@ def stage_scope(event, values):
         raise ValueError('Order is outside routine financial scope')
     if event.get('external_customer_id') is None and values.get('customer') != policy['guest_customer']:
         raise ValueError('Routine guest Customer differs from approved policy')
+    if not zero and _money(event['total']) > _money(policy['max_order_total']):
+        raise CommerceAdmissionLimitError('Clover checkout exceeds the approved automatic admission limit')
     return policy
 
 

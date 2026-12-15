@@ -10,10 +10,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'erpnext/apps/roote
 from rootedops_commerce.co_gis_policy import DATASET, PROVIDER, classification, effective_rule
 
 
-def scope(policy, destination, method):
+def scope(policy, destination, method, pickup_origin=None):
     pickup = policy.get('pickup', {}).get(method)
     if pickup is not None:
         destination = pickup['origin']
+    if method.startswith('pickup_location:'):
+        try:
+            if pickup is None or address_identity(pickup_origin)[1] != address_identity(destination)[1]:
+                raise ValueError('Native pickup origin differs from the reviewed policy')
+        except (AttributeError, TypeError, ValueError) as error:
+            raise OrderReview('tax_sourcing_method_review') from error
     address, reference = address_identity(destination)
     return address, reference, pickup
 
@@ -38,8 +44,9 @@ def item_determinations(policy, address, reference, day, item_codes, provider, *
 
 def determine(policy, address, reference, day, method, item_codes, paid_freight, provider):
     try:
+        needs_geography = paid_freight or policy['co_gis'].get('approved_jurisdiction_sets') is not None
         evidence = item_determinations(policy, address, reference, day, item_codes, provider,
-                                       geography_required=paid_freight)
+                                       geography_required=needs_geography)
         return evidence, effective_rule(policy, evidence, reference, day, method, item_codes, paid_freight)
     except (ArithmeticError, KeyError, TypeError, ValueError) as error:
         raise OrderReview('colorado_gis_review') from error
@@ -52,7 +59,7 @@ def cart_rates(data, config, day, provider):
     method = data['method']
     if not policy['valid_from'] <= day <= policy['valid_through']:
         raise ValueError('Checkout policy is out of date')
-    address, reference, pickup = scope(policy, data['address'], method)
+    address, reference, pickup = scope(policy, data['address'], method, data.get('pickup_origin'))
     products = data['products']
     if not isinstance(products, list) or not 1 <= len(products) <= 100 or any(
             type(product) is not int or not 0 < product < 2**63 for product in products):

@@ -21,7 +21,7 @@ Run the read-only host plan from the Git checkout as root, using the existing pr
 ```bash
 sudo python3 "$HOME/RootedOps/scripts/deploy_commerce_release_b.py" plan \
   --dotenv "$HOME/RootedOps/.env" \
-  --roles operator receiver checkout-tax catalog-tax catalog-participant worker postage notifications
+  --roles operator receiver checkout-tax catalog-tax catalog-participant worker postage
 ```
 
 A nonzero exit means installation is blocked; it is not permission to remove markers, stop services or fabricate configuration. The plan reports missing runtime, role requirements, active units, authorization marker names and an occupied receiver port without printing secrets. Existing standalone operator unit is preserved during installation; its effective configuration and upgraded runtime must be separately verified. An existing receiver on 8102 requires a reviewed maintenance cutover, not a second listener. Drain shipping and other writers before installation; preserve existing financial and shipment identities.
@@ -93,6 +93,59 @@ the fenced components required for ordinary admission on this production host.
    admission and follow the paired Woo/ERP policy rollback in
    [Commerce operations](commerce.md). Leave the receiver and operator up.
 
+#### Customer pickup and free local delivery
+
+On the published Woo Checkout block, use **WooCommerce → Settings →
+Shipping → Local Pickup**. Review the existing enabled zero-cost location
+and its complete physical address. Preserve its location index when keeping
+the same location. Select Pickup with an eligible physical cart and confirm
+that Woo attaches its native pickup address to the shipping line. A
+zone-method listing does not show Blocks pickup. Verify the buyer can also
+choose the existing zero-cost delivery inside the approved drawn area,
+calculated USPS shipping, and coupon-authorized free shipping.
+
+Enroll the actual Blocks method instance and exact pickup address in the
+reviewed `pickup` policy. Checkout compares the selected Woo shipping-line
+address with the enabled location, and the verifier compares that origin
+with the reviewed policy before payment. Test with a customer shipping
+address in a different jurisdiction. Qualification of the pickup origin is
+independent of the cart’s destination. For paid freight, retain evidence of
+the real free buyer alternative and separate invoice charge. Cover each
+applicable authority and both a paid basket and a fully discounted basket
+with paid shipping. Keep unsupported home-rule routes outside payment.
+
+#### Catalog and accounting administration
+
+Start with the reviewed initial mappings in **Inventory - Commerce Mapping**.
+Use the existing ERP Item tax-review and commercial identity forms and the
+mapping lifecycle controls to add, link, enable, pause or disable a product.
+Enable the dynamic catalog only after the four participants independently
+observe the same policy and active mapping generation. Give the checkout
+role `COMMERCE_CHECKOUT_CATALOG_RUNTIME` pointing to the checkout participant’s
+generated private runtime file. The verifier reads each atomic generation on
+the next request. Keep that file separate from the fixed enrollment
+credential. Apply lifecycle changes through the established mapping and
+readiness workflow, preserving prior commitments and reservations on disable.
+
+Record the approved automatic Clover ceiling in ERP
+`commerce_routine_order.max_order_total`. Accounting administrators can update
+the reviewed policy value through the existing ERP site administration
+procedure without deploying application code. A signed checkout above the
+ceiling stays in the inbox as `above_automatic_admission_limit`. Verify the
+existing Clover capture and record its authorized accounting disposition.
+If the reviewed policy changes to cover the exact order, use the separately
+authorized exact-receipt retry. The worker reruns preflight before creating
+financial documents or inventory holds.
+
+Record the Colorado Retail Delivery Fee basis and effective year with the
+reviewed tax policy. Reconcile the preceding Colorado calendar year at each
+annual close using selling records and posting or tender crosswalks. Count
+historical storefront imports and matched tenders only once.
+
+WooCommerce sends customer-facing commerce mail through the existing
+WordPress mailer. Keep the separate RootedOps notification transport
+inactive during this rollout.
+
 ## 2. Pre-Deployment Backups (Mandatory)
 
 Before running any migration, service update, or Appsmith import on production:
@@ -131,7 +184,7 @@ set -euo pipefail
 sudo python3 /home/dankmushrooms/RootedOps/scripts/deploy_commerce_release_b.py install \
   --dotenv /home/dankmushrooms/RootedOps/.env \
   --inbox-config "$REVIEWED_RECEIVER_CONFIG" \
-  --roles operator receiver checkout-tax catalog-tax catalog-participant worker postage notifications
+  --roles operator receiver checkout-tax catalog-tax catalog-participant worker postage
 sudo systemctl daemon-reload
 
 # 2. Update the persistent ERPNext rootedops_commerce application (no live posting activated).
@@ -323,10 +376,7 @@ sudo python3 /home/dankmushrooms/RootedOps/scripts/deploy_commerce_release_b.py 
   --component postage --config /etc/rootedops/commerce-order.json --confirm-policy-sha256 "$POLICY_SHA"
 sudo systemctl start rootedops-postage-reconciliation.timer
 
-# 6. Customer milestone notification timer (verify cutoff_iso > 2026-12-13 first!)
-sudo python3 /home/dankmushrooms/RootedOps/scripts/deploy_commerce_release_b.py activate \
-  --component notifications --config /etc/rootedops/commerce-order.json --confirm-policy-sha256 "$POLICY_SHA"
-sudo systemctl start rootedops-commerce-notifications.timer
+# Customer milestone email uses the WooCommerce notification path.
 ```
 
 ## 6. Rollback, Interrupted Rollout Recovery, and Restore Fencing

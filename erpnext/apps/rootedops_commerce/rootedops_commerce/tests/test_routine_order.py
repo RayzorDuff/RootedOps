@@ -240,6 +240,12 @@ class TestRoutineOrder(IntegrationTestCase):
                     with patch.dict(policy, {'zero_promotion': dict(policy['zero_promotion'], coupon_codes=['unrelated'])}):
                         with self.assertRaisesRegex(ValueError, 'reviewed promotional policy'):
                             stage_order(packet)
+                if number == '9801':
+                    from rootedops_commerce.routine_order import CommerceAdmissionLimitError
+
+                    with patch.dict(policy, max_order_total='9.99'):
+                        with self.assertRaises(CommerceAdmissionLimitError):
+                            stage_order(packet)
                 result = stage_order(packet)
                 self.assertEqual(frappe.db.get_value('Sales Order', result['sales_order'], 'docstatus'), 0)
                 if zero:

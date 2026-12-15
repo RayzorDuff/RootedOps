@@ -11,7 +11,7 @@ from wsgiref.simple_server import make_server
 from catalog_mapping import SUPPORTED_CATALOG_MODES, load_reviewed_cohort, merge_order_admission_config, validate_legacy_24_rollback
 from clover_sandbox import CloverSandboxEvidence, CloverUnavailable
 from customer_signals import ERPRequestError, request_erp_customer
-from inbox import FINANCIAL_REVIEW_CODES, Inbox, PostgresInventory, ReviewedERP, application, deliver_one
+from inbox import ADMISSION_LIMIT_REVIEW, FINANCIAL_REVIEW_CODES, Inbox, PostgresInventory, ReviewedERP, application, deliver_one
 from payment_reconciliation import reconcile_capture
 from orders import TAX_REVIEW_ACTIONS, normalize_order
 from shipment_reconciliation import reconcile_shipment
@@ -165,6 +165,10 @@ def admission_status(receipts, ledger):
     elif error in TAX_REVIEW_ACTIONS or error in ('tax_review', 'channel_tax_review', 'channel_tax_configuration_review', 'destination_jurisdiction_review', 'promotion_policy_review') or error and (error.startswith('erp_preflight:') or error.endswith(':tax_class')):
         step = error
         stage, failed_target = 'erp_preflight', 'erp'
+    elif error == ADMISSION_LIMIT_REVIEW:
+        step = error
+        stage, failed_target = 'financial_review', 'erp'
+        retry = current is latest and current['state'] == 'dead' and current['erp'] is None
     elif not current['mushroomprocess']:
         step = error or 'review_and_admit'
         stage = 'inventory_admission'
@@ -196,8 +200,12 @@ def admission_status(receipts, ledger):
     payment = 'pending'
     if ledger.get('reservation_confirmed') and ledger.get('sales_invoice'):
         payment = 'payment_entry_linked' if ledger.get('payment_entry') else 'financial_evidence_linked'
+    action = TAX_REVIEW_ACTIONS.get(error)
+    if error == ADMISSION_LIMIT_REVIEW:
+        action = ('Verify the existing Clover capture and review the order with accounting. '
+                  'Confirm the current ERP admission ceiling or document the disposition of the capture.')
     return {'event_id': current['event_id'], 'revision': current['revision'], 'delivery': current['state'],
-            **({'review_action': TAX_REVIEW_ACTIONS[error]} if error in TAX_REVIEW_ACTIONS else {}),
+            **({'review_action': action} if action else {}),
             'next_step': step, 'admission_stage': stage, 'failed_target': failed_target,
             'tax_evidence': tax, 'payment_evidence': payment,
             'financial_attempts': current.get('financial_attempts', 0),

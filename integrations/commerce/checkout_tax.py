@@ -139,8 +139,9 @@ def issue(raw, config, secret, now, *, resolver=None, calculator=None):
     if len(order['shipping_lines']) == 1:
         shipping = order['shipping_lines'][0]
         method = f"{shipping['method_id']}:{shipping['instance_id']}"
+        if method.startswith('pickup_location:') or policy.get('co_gis'):
+            address, reference, pickup = scope(policy, order['shipping'], method, order.get('pickup_origin'))
         if policy.get('co_gis'):
-            address, reference, pickup = scope(policy, order['shipping'], method)
             if (address['country'], address['state']) == ('US', 'CO') and (
                     pickup.get('co_gis') is True if pickup else
                     not (zero_consideration(order) and 'CO' in policy.get('zero_consideration', {}))):
@@ -285,15 +286,32 @@ def configured_resolver(settings, environment):
     return broker_lookup(broker, environment.get('COMMERCE_CHECKOUT_RESOLVER_TOKEN')) if broker else None
 
 
+def checkout_runtime(credential, environment):
+    """Read the participant's generated policy after an atomic catalog publication."""
+    from private_config import read_private_json
+
+    base = read_private_json(credential, expected_credential_names={'checkout-tax.json'})
+    generated = environment.get('COMMERCE_CHECKOUT_CATALOG_RUNTIME')
+    if not generated:
+        return base
+    path = Path(generated)
+    if not path.is_absolute():
+        raise ValueError('Catalog checkout runtime must use an absolute path')
+    current = read_private_json(path)
+    for field in ('site_key', 'merchant_id'):
+        if current['channel_tax_policy'][field] != base['channel_tax_policy'][field]:
+            raise ValueError('Catalog checkout runtime differs from the enrolled store')
+    return current
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', type=Path, required=True)
     parser.add_argument('--port', type=int, default=8104)
     args = parser.parse_args()
-    from private_config import read_private_json
     try:
-        settings = read_private_json(args.config, expected_credential_names={'checkout-tax.json'})
-    except (OSError, ValueError):
+        settings = checkout_runtime(args.config, os.environ)
+    except (OSError, ValueError, KeyError, TypeError):
         parser.error('Private checkout configuration file required')
     try:
         resolver = configured_resolver(settings, os.environ)
@@ -306,7 +324,7 @@ if __name__ == '__main__':
         # Bind each request to one complete policy generation. Never fall back
         # to cached mappings after a failed reload or an empty active cohort.
         try:
-            current = read_private_json(args.config, expected_credential_names={'checkout-tax.json'})
+            current = checkout_runtime(args.config, os.environ)
             current_service = application(current, os.environ['COMMERCE_CHECKOUT_TAX_TOKEN'], os.environ[KEY_ENV],
                                           resolver=resolver, calculator=calculator)
         except (OSError, KeyError, ValueError, TypeError):

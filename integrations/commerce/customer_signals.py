@@ -89,7 +89,8 @@ def request_erp_customer(url, authorization, method, payload):
             exception = None
         if isinstance(exception, dict):
             classifications = {'PermissionError': 'permission', 'CommercePricingError': 'native_pricing',
-                               'CommerceTaxClassError': 'tax_class'}
+                               'CommerceTaxClassError': 'tax_class',
+                               'CommerceAdmissionLimitError': 'admission_limit'}
             classification = classifications.get(str(exception.get('exc_type')), classification)
             if classification != 'http_error':
                 retryable = False

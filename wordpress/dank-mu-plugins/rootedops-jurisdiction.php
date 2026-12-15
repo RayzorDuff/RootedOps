@@ -115,9 +115,25 @@ add_action('woocommerce_store_api_checkout_order_processed', static function ($o
     }
 }, 20);
 
+function rootedops_checkout_pickup_origin(string $method): ?array {
+    if (!str_starts_with($method, 'pickup_location:')) {
+        return null;
+    }
+    $settings = get_option('woocommerce_pickup_location_settings', []);
+    $locations = get_option('pickup_location_pickup_locations', []);
+    $instance = substr($method, strlen('pickup_location:'));
+    $location = $locations[$instance] ?? [];
+    if (($settings['enabled'] ?? '') !== 'yes' || empty($location['enabled'])
+        || !wc_string_to_bool($location['enabled']) || !is_array($location['address'] ?? null)) {
+        throw new RuntimeException('The selected pickup location is unavailable');
+    }
+    return array_intersect_key($location['address'], array_flip([
+        'country', 'state', 'postcode', 'city', 'address_1', 'address_2',
+    ]));
+}
+
 /**
- * Send only the fields the same v3 order webhook will supply to RootedOps.
- * The REST representation also preserves Woo's rounding and item formatting.
+ * Send native Woo monetary fields and the current configured pickup origin.
  */
 function rootedops_checkout_tax_payload($order, string $nonce): array {
     rest_get_server();
@@ -149,6 +165,18 @@ function rootedops_checkout_tax_payload($order, string $nonce): array {
         $data[$kind] = array_map(static function ($row) use ($pick, $keys) {
             return $pick($row, $keys);
         }, $native[$kind]);
+    }
+    if (count($data['shipping_lines']) === 1) {
+        $shipping = $data['shipping_lines'][0];
+        $origin = rootedops_checkout_pickup_origin($shipping['method_id'] . ':' . $shipping['instance_id']);
+        if ($origin !== null) {
+            $item = $order->get_item($shipping['id']);
+            $selected = $item ? $item->get_meta('_pickup_location_address') : null;
+            if (!is_array($selected) || rootedops_jurisdiction_address($selected) !== rootedops_jurisdiction_address($origin)) {
+                throw new RuntimeException('The Woo order pickup location differs from checkout');
+            }
+            $data['pickup_origin'] = $origin;
+        }
     }
     return $data;
 }
@@ -335,6 +363,11 @@ function rootedops_dynamic_tax_request($config, array $request): array {
         || !preg_match('/^[A-Za-z0-9_-]{43,128}$/D', $config['token'] ?? '')
         || !preg_match('/^[a-f0-9]{64}$/D', $config['policy_sha256'] ?? '')) {
         throw new RuntimeException('Invalid checkout tax service');
+    }
+    $origin = rootedops_checkout_pickup_origin($request['method']);
+    if ($origin !== null) {
+        ksort($origin);
+        $request['pickup_origin'] = $origin;
     }
     ksort($request['address']);
     $body = json_encode($request, JSON_THROW_ON_ERROR);

@@ -18,6 +18,7 @@ ORDER_REVIEW_CODES = TAX_REVIEW_ACTIONS.keys() | {
     'channel_tax_configuration_review', 'destination_jurisdiction_review', 'promotion_policy_review',
     'routine_exception_review', 'owner_distribution_review',
 }
+ADMISSION_LIMIT_REVIEW = 'above_automatic_admission_limit'
 FINANCIAL_MAX_ATTEMPTS = 5
 FINANCIAL_REVIEW_CODES = ('routine_financial_review', 'routine_financial_retry_exhausted')
 
@@ -154,7 +155,7 @@ class Inbox:
             if not row:raise ValueError('Only a dead letter can be replayed')
 
     def requeue_held_order(self, key, event_id):
-        """Requeue only the latest dead ERP target with an applied MP receipt.
+        """Requeue the latest dead ERP target or a ceiling hold before inventory.
 
         The normal worker still validates authorization and current evidence.
         No target work occurs inside this operation.
@@ -166,14 +167,15 @@ class Inbox:
                 WHERE (d.provider,d.site_key,d.event_id)=(i.provider,i.site_key,i.event_id)
                   AND (i.provider,i.site_key,i.external_order_id,i.event_id)=(%s,%s,%s,%s)
                   AND d.state='dead' AND d.erp_receipt IS NULL
-                  AND d.last_error IS DISTINCT FROM 'routine_exception_review'
-                  AND d.mp_receipt->>'status' IN ('applied','duplicate')
+                  AND (d.last_error IS DISTINCT FROM 'routine_exception_review'
+                       AND d.mp_receipt->>'status' IN ('applied','duplicate')
+                       OR d.last_error=%s AND d.mp_receipt IS NULL)
                   AND NOT EXISTS (
                       SELECT 1 FROM commerce_inbox n
                       WHERE (n.provider,n.site_key,n.external_order_id)=
                             (i.provider,i.site_key,i.external_order_id)
                         AND (n.revision,n.received_at,n.event_id)>(i.revision,i.received_at,i.event_id))
-                RETURNING d.event_id""", (*key, event_id)).fetchone()
+                RETURNING d.event_id""", (*key, event_id, ADMISSION_LIMIT_REVIEW)).fetchone()
         return bool(row)
 
     def status(self):
@@ -457,7 +459,8 @@ def deliver_one(inbox, mp_target, erp_target, *, max_attempts=5, retry_seconds=3
     except OrderReview as exc:
         inbox.fail(claim, exc.code, max_attempts=1, retry_seconds=0)
     except ERPRequestError as exc:
-        inbox.fail(claim, f'{target}:{exc.classification}', max_attempts if exc.retryable else 1,
+        code = ADMISSION_LIMIT_REVIEW if exc.classification == 'admission_limit' else f'{target}:{exc.classification}'
+        inbox.fail(claim, code, max_attempts if exc.retryable else 1,
                    retry_seconds if exc.retryable else 0)
     except Exception:
         inbox.fail(claim, 'target_error', max_attempts, retry_seconds)
