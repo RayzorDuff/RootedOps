@@ -41,7 +41,8 @@ def request(base, authorization, path, method='GET', body=None, *,
     if client_cert:
         context.load_cert_chain(certfile=client_cert, keyfile=client_key)
     opener = build_opener(HTTPSHandler(context=context), RefuseRedirect)
-    headers = {'Authorization': authorization, 'Accept': 'application/json'}
+    headers = {'Authorization': authorization, 'Accept': 'application/json',
+               'User-Agent': 'RootedOps-Commerce/1.0'}
     if body is not None:
         headers['Content-Type'] = 'application/json'
     with opener.open(Request(base + path, data=json.dumps(body).encode() if body is not None else None,
