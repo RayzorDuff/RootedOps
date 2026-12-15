@@ -46,6 +46,7 @@ ROLES = {
         'optional': {
             'COMMERCE_OPERATOR_BIND',
             'COMMERCE_ORDER_DECISION_TOKEN',
+            'COMMERCE_ORDER_DECISION_PRINCIPAL',
             'COMMERCE_OPERATOR_IDENTITY_KEY',
             'COMMERCE_ORDER_ACTOR_TOKENS_FILE',
         },
