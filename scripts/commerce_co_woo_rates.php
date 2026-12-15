@@ -1,20 +1,49 @@
 <?php
-/** WP-CLI only. Preview or install explicitly reviewed, append-only Colorado rate identities. */
-defined('WP_CLI') && WP_CLI || exit(2);
+/** CLI only. Preview or install explicitly reviewed, append-only Colorado rate identities.
+ * WP-CLI eval-file remains supported. Native PHP CLI uses the existing container
+ * WordPress bootstrap without pretending WP-CLI is installed.
+ */
+if (PHP_SAPI !== 'cli') {
+    exit(2);
+}
+function rootedops_rate_cli_error($message) {
+    if (defined('WP_CLI') && WP_CLI) {
+        WP_CLI::error($message);
+    }
+    file_put_contents('php://stderr', $message . PHP_EOL);
+    exit(1);
+}
+function rootedops_rate_cli_line($message) {
+    if (defined('WP_CLI') && WP_CLI) {
+        WP_CLI::line($message);
+        return;
+    }
+    echo $message . PHP_EOL;
+}
+if (!(defined('WP_CLI') && WP_CLI)) {
+    $args = array_slice($argv ?? [], 1);
+    if (count($args) !== 3 || !in_array($args[0], ['preview', 'apply'], true)) {
+        rootedops_rate_cli_error('Usage: php commerce_co_woo_rates.php preview|apply exact-host private-manifest');
+    }
+    require_once '/var/www/html/wp-load.php';
+}
+if (!class_exists('WC_Tax')) {
+    rootedops_rate_cli_error('WooCommerce tax runtime unavailable');
+}
 
 if (count($args) !== 3 || !in_array($args[0], ['preview', 'apply'], true)
     || wp_parse_url(home_url(), PHP_URL_HOST) !== $args[1]
     || !is_file($args[2]) || is_link($args[2]) || (fileperms($args[2]) & 0077)
     || filesize($args[2]) > 65536) {
-    WP_CLI::error('Provide preview or apply, the exact reviewed Woo host and a private rate manifest');
+    rootedops_rate_cli_error('Provide preview or apply, the exact reviewed Woo host and a private rate manifest');
 }
 try {
     $manifest = json_decode(file_get_contents($args[2]), true, 32, JSON_THROW_ON_ERROR);
 } catch (Throwable $error) {
-    WP_CLI::error('Invalid Colorado rate manifest');
+    rootedops_rate_cli_error('Invalid Colorado rate manifest');
 }
 if (!is_array($manifest) || !array_is_list($manifest) || count($manifest) < 1 || count($manifest) > 256) {
-    WP_CLI::error('The reviewed manifest must contain 1 to 256 rates');
+    rootedops_rate_cli_error('The reviewed manifest must contain 1 to 256 rates');
 }
 $class = 'rootedops-co-evidence';
 $desired = [];
@@ -26,12 +55,12 @@ foreach ($manifest as $entry) {
         || !in_array($entry['tax_type'] ?? '', ['Sales', 'Grocery'], true)
         || !is_string($entry['fraction'] ?? null)
         || !preg_match('/^(?:0\.[0-9]{0,5}[1-9]|1)$/D', $entry['fraction'])) {
-        WP_CLI::error('Invalid reviewed Colorado rate row');
+        rootedops_rate_cli_error('Invalid reviewed Colorado rate row');
     }
     $fingerprint = substr(hash('sha256', implode('|', [$entry['jurisdiction'], $entry['tax_type'], $entry['fraction']])), 0, 24);
     $label = $entry['authority'] . ' ' . $entry['tax_type'] . ' (CO ' . $fingerprint . ')';
     if (isset($desired[$label])) {
-        WP_CLI::error('Duplicate reviewed Colorado rate row');
+        rootedops_rate_cli_error('Duplicate reviewed Colorado rate row');
     }
     $desired[$label] = ['tax_rate_country' => 'US', 'tax_rate_state' => 'CO',
         'tax_rate' => number_format((float) $entry['fraction'] * 100, 4, '.', ''),
@@ -42,7 +71,7 @@ global $wpdb;
 $table = $wpdb->prefix . 'woocommerce_tax_rates';
 $lock = 'rootedops-co-rates-' . substr(hash('sha256', DB_NAME . ':' . $table), 0, 32);
 if ('1' !== (string) $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 10)', $lock))) {
-    WP_CLI::error('Another Colorado rate provisioning operation is in progress');
+    rootedops_rate_cli_error('Another Colorado rate provisioning operation is in progress');
 }
 try {
     $rate_ids = [];
@@ -71,12 +100,12 @@ try {
             }
         }
     }
-    WP_CLI::line(wp_json_encode($rate_ids, JSON_PRETTY_PRINT));
+    rootedops_rate_cli_line(wp_json_encode($rate_ids, JSON_PRETTY_PRINT));
 } catch (Throwable $error) {
     $failure = 'Reviewed Colorado rate provisioning could not finish. Rerun preview before retrying.';
 } finally {
     $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $lock));
 }
 if (isset($failure)) {
-    WP_CLI::error($failure);
+    rootedops_rate_cli_error($failure);
 }
