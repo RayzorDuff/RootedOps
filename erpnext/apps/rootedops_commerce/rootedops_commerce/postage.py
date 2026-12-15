@@ -88,8 +88,8 @@ def record(payload,signature):
     data=frappe.parse_json(payload)
     if config.get('enabled') is not True or len(secret)<32:
         raise ValueError('Postage reconciliation is disabled')
-    if config.get('auto_submit') is True:
-        raise ValueError('Automated postage journal submission is prohibited')
+    if config.get('auto_submit') is True and not str(config.get('auto_submit_policy_reference') or '').strip():
+        raise ValueError('Automated postage journal submission is prohibited without a reviewed auto_submit_policy_reference')
     if not {'System Manager','Accounts Manager'} & set(frappe.get_roles()):
         frappe.throw('Commerce accounting role required',frappe.PermissionError)
     expected=hmac.digest(secret.encode(),canonical(data),'sha256').hex()
@@ -156,10 +156,23 @@ def record(payload,signature):
         if config.get('cost_center') and classification != 'owner_distribution':
             row['cost_center']=config['cost_center']
         je.append('accounts',row)
-    je.insert()  # Deliberately draft; approval/submission remains ERP accounting work.
+    je.insert()
+    auto_submit_ref = str(config.get('auto_submit_policy_reference') or '').strip()
+    should_submit = (
+        config.get('auto_submit') is True
+        and bool(auto_submit_ref)
+        and classification == 'business_postage'
+    )
+    if should_submit:
+        je.submit()
+        docstatus, status = 1, 'submitted'
+    else:
+        docstatus, status = 0, 'draft_for_review'
     extra_meta = {'classification': classification} if classification == 'owner_distribution' else {}
     if classification == 'owner_distribution' and review_ref:
         extra_meta['review_reference'] = review_ref
-    return finish(receipt,dict(reference=data['reference'],journal_entry=je.name,docstatus=0,
-                              status='draft_for_review',amount=str(n),carrier_environment=data['carrier_environment'],
+    if should_submit:
+        extra_meta['auto_submit_policy_reference'] = auto_submit_ref
+    return finish(receipt,dict(reference=data['reference'],journal_entry=je.name,docstatus=docstatus,
+                              status=status,amount=str(n),carrier_environment=data['carrier_environment'],
                               company=order.company,expense_account=expense,funding_account=funding, **scope, **extra_meta))

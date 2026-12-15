@@ -345,6 +345,52 @@ class ReleaseBDeployTests(unittest.TestCase):
         self.assertEqual(second['rendered']['erp']['commerce_routine_order']['owner_distribution']['review_reference'],
                          'ACCT-2026-GIFT-01')
 
+    def test_in_place_upgrade_allows_existing_usps_and_operator_markers_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            systemd = t / 'systemd'
+            run = t / 'run'
+            etc = t / 'etc'
+            systemd.mkdir(); run.mkdir(); etc.mkdir()
+            dotenv = t / '.env'
+            dotenv.write_text('\n'.join([
+                'COMMERCE_OPERATOR_INBOX_DSN=postgresql://reader:pw@127.0.0.1:5432/commerce_test',
+                'COMMERCE_OPERATOR_MP_DSN=postgresql://reader:pw@127.0.0.1:5432/mushroomprocess_bridge',
+                'COMMERCE_ORDER_OPERATOR_TOKEN=' + 'a' * 64,
+            ]) + '\n')
+            dotenv.chmod(0o600)
+            op_cfg = etc / 'commerce-order-operator.json'
+            op_cfg.write_text('{"enabled":true,"mode":"review"}\n')
+            op_cfg.chmod(0o600)
+            (systemd / 'rootedops-order-operator.service').write_text('[Unit]\n')
+            (run / 'usps-production-authorized').write_text('')
+            (run / 'commerce-order-operator-authorized').write_text('')
+            runtime = t / 'runtime'
+            (runtime / 'integrations/commerce').mkdir(parents=True)
+            (runtime / 'scripts').mkdir(parents=True)
+            (runtime / 'integrations/commerce/production_order.py').write_text('# stub\n')
+            (runtime / 'scripts/commerce_catalog_participant.py').write_text('# stub\n')
+            fake_venv = runtime / '.commerce-venv/bin'
+            fake_venv.mkdir(parents=True)
+            (fake_venv / 'python').write_text('#!/bin/sh\nexit 0\n')
+            (fake_venv / 'python').chmod(0o755)
+
+            # Default fresh-cutover plan blocks on usps-production-authorized
+            fresh = deploy.host_install_plan(ROOT, systemd, run, etc, None, dotenv, ['operator'],
+                                             runtime_root=runtime, in_place_upgrade=False)
+            self.assertIn('active_authorization_markers', fresh['blockers'])
+
+            # In-place upgrade allows existing authorized USPS & operator markers
+            upgrade = deploy.host_install_plan(ROOT, systemd, run, etc, None, dotenv, ['operator'],
+                                               runtime_root=runtime, in_place_upgrade=True)
+            self.assertTrue(upgrade['ok'], upgrade)
+
+            # Unapproved writer marker MUST still block even during in-place upgrade
+            (run / 'commerce-order-worker-authorized').write_text('')
+            blocked = deploy.host_install_plan(ROOT, systemd, run, etc, None, dotenv, ['operator'],
+                                               runtime_root=runtime, in_place_upgrade=True)
+            self.assertIn('active_authorization_markers', blocked['blockers'])
+
 
 if __name__ == '__main__':
     unittest.main()

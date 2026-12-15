@@ -297,4 +297,71 @@ class Postage(unittest.TestCase):
         for col in ('id', 'provider', 'site_key', 'external_order_id', 'carrier_environment', 'last_error', 'created_at'):
             self.assertIn(col, grants, f'Missing column {col} in commerce-postage-grants.sql')
 
+    def test_reviewed_auto_submit_submits_business_postage_but_keeps_owner_distribution_draft(self):
+        import hashlib
+        from postage_reconciliation import canonical
+
+        module, f, data, signature = self.endpoint(
+            carrier_environment='production', site='erp.danks.store', site_key='danks.store',
+        )
+        f.conf['commerce_mp_postage']['auto_submit'] = True
+        f.conf['commerce_mp_postage']['auto_submit_policy_reference'] = 'REV-ORDINARY-POSTAGE-2026'
+        f.new_doc.return_value.name = 'JE-PROD-SUB'
+        receipt = SimpleNamespace(result=None)
+        with patch.object(module, 'frappe', f), patch.object(module, 'lock_receipt', return_value=receipt), \
+                patch.object(module, 'finish', side_effect=lambda r, result: result):
+            result = module.record(json.dumps(data), signature)
+        self.assertEqual(result['docstatus'], 1)
+        self.assertEqual(result['status'], 'submitted')
+        self.assertEqual(result['auto_submit_policy_reference'], 'REV-ORDINARY-POSTAGE-2026')
+        f.new_doc.return_value.insert.assert_called_once()
+        f.new_doc.return_value.submit.assert_called_once()
+
+        # Reconciler readback verifies docstatus=1 and acknowledges cleanly
+        db = MagicMock()
+        mp = SimpleNamespace(connect=MagicMock())
+        mp.connect.return_value.__enter__.return_value = db
+        db.execute.return_value.fetchone.return_value = (
+            'woocommerce', 'danks.store', '660', 'synthetic', 'postage',
+            Decimal('7.50'), 'USD', 'receipt', 'box', 'production', 'production',
+        )
+        identity = hashlib.sha256(canonical(['mp_postage', ['danks.store', 'synthetic']])).hexdigest()
+        erp_receipt = {'data': dict(name=identity, fingerprint=hashlib.sha256(canonical(data)).hexdigest(),
+                                    result=json.dumps(result))}
+        journal = dict(
+            name='JE-PROD-SUB', docstatus=1, company='Synthetic Company',
+            user_remark='MushroomProcess actual postage synthetic; carrier receipt [production]',
+            accounts=[
+                dict(account='Expense', debit_in_account_currency=7.5, credit_in_account_currency=0),
+                dict(account='Clearing', debit_in_account_currency=0, credit_in_account_currency=7.5),
+            ],
+        )
+        erp = SimpleNamespace(base='https://erp.danks.store', authorization='synthetic', request=Mock())
+        erp.request.side_effect = [{'message': result}, erp_receipt, {'data': journal}]
+        rec = reconcile_postage(mp, erp, 'synthetic', 'x' * 32, production=True)
+        self.assertEqual(rec['docstatus'], 1)
+        self.assertTrue(any('acknowledged_at=now()' in c.args[0] for c in db.execute.call_args_list))
+
+        # Owner distribution MUST remain draft even when auto_submit=True
+        module2, f2, data2, sig2 = self.endpoint(
+            carrier_environment='production', site='erp.danks.store', site_key='danks.store',
+        )
+        f2.conf['commerce_mp_postage']['auto_submit'] = True
+        f2.conf['commerce_mp_postage']['auto_submit_policy_reference'] = 'REV-ORDINARY-POSTAGE-2026'
+        f2.conf['commerce_mp_postage']['owner_distribution_account'] = 'Owner Distributions - DM'
+        f2.conf['commerce_mp_postage']['production_policy']['approved_references']['synthetic'] = dict(
+            order_id='660', box_id='box', classification='owner_distribution', review_reference='REV-GIFT-2026',
+        )
+        equity_doc = SimpleNamespace(check_permission=lambda *a: None, company='Synthetic Company',
+                                     is_group=False, disabled=False, account_currency='USD', root_type='Equity')
+        state_doc = SimpleNamespace(name='woo:danks.store:660', check_permission=lambda *a: None, sales_order='SO')
+        order_doc = SimpleNamespace(check_permission=lambda *a: None, company='Synthetic Company', docstatus=1)
+        f2.get_doc.side_effect = [state_doc, order_doc, equity_doc, equity_doc]
+        with patch.object(module2, 'frappe', f2), patch.object(module2, 'lock_receipt', return_value=SimpleNamespace(result=None)), \
+                patch.object(module2, 'finish', side_effect=lambda r, result: result):
+            res_od = module2.record(json.dumps(data2), sig2)
+        self.assertEqual(res_od['docstatus'], 0)
+        self.assertEqual(res_od['status'], 'draft_for_review')
+        f2.new_doc.return_value.submit.assert_not_called()
+
 if __name__=='__main__':unittest.main()

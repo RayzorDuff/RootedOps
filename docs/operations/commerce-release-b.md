@@ -446,3 +446,35 @@ partial fulfillment, preserved reservations and zero-balance accounting. During
 ordinary acceptance, stop at readiness for physical assignment. Use the
 independently authorized shipping procedures for any subsequent label,
 pickup or notification work.
+
+## 8. Routine Operator Upgrade Commands (RootedOps #264)
+
+Upgrades follow natural application boundaries directly from the canonical Git
+checkouts (`/home/dankmushrooms/RootedOps` and `/home/dankmushrooms/mushroomprocess`).
+Never run `git clean` on production and never create copies under `/opt`.
+
+```bash
+# 1. Fast-forward canonical Git checkouts
+git -C /home/dankmushrooms/mushroomprocess pull --ff-only origin main
+git -C /home/dankmushrooms/RootedOps pull --ff-only origin main
+
+# 2. Apply any pending MushroomProcess PostgreSQL migrations (088-091 + grants + role verification)
+bash /home/dankmushrooms/mushroomprocess/scripts/deploy_latest_migrations.sh
+
+# 3. Upgrade ERPNext rootedops_commerce only (established commerce-scoped entrypoint)
+bash /home/dankmushrooms/RootedOps/erpnext/deploy.sh erp.danks.store commerce
+
+# 4. Upgrade WordPress MU plugins, refresh stale bind mounts if needed, and verify health
+bash /home/dankmushrooms/RootedOps/scripts/deploy_wordpress.sh
+
+# 5. Upgrade Commerce inbox schema, systemd units, runtime projections, and restart active services
+bash /home/dankmushrooms/RootedOps/scripts/deploy_commerce.sh \
+  --backup-dir "/home/dankmushrooms/private-backups/upgrade-$(date -u +%Y%m%dT%H%M%SZ)" \
+  --apply-postage-grants
+```
+
+Manual authenticated UI steps remain separate and explicit:
+
+- **Appsmith**: import `/home/dankmushrooms/mushroomprocess/appsmith/MushroomProcess.json`, confirm datasource bindings (`mushroomprocess-postgres`, `mushroomprocess-shipping`, `mushroomprocess-catalog`, `mushroomprocess-commerce-n8n`, `mushroomprocess-commerce-admission`), and publish.
+- **n8n**: import and publish updated fulfillment workflows only when workflow JSON changes.
+- **Activation**: new financial, tracking, notification, or checkout-tax capabilities remain fenced until separately authorized.

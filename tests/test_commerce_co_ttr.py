@@ -159,3 +159,81 @@ class ColoradoGISTest(unittest.TestCase):
             configured_resolver(settings, {})
         with self.assertRaises(ValueError):
             configured_resolver(dict(settings, resolver_broker_url='https://synthetic.invalid/'), environment)
+
+    def test_usps_street_suffix_and_directional_normalization_preserves_exact_validation(self):
+        address = dict(country='US', state='CO', city='Johnstown', postcode='80534',
+                       address_1='450 South Parish Drive', address_2='Suite 4')
+        payload = dict(address='450 S Parish Dr, Ste 4, Johnstown, CO 80534, USA',
+                       jurisdictionCode='03-0075', productService=PRODUCT_LABELS[1],
+                       totalSalesTax=0.064, salesTax=[
+                           dict(jurisdiction='Colorado', type='state', answer='taxable',
+                                value=0.029, taxType='Sales'),
+                           dict(jurisdiction='Weld', type='county', answer='taxable',
+                                value=0, taxType='Sales'),
+                           dict(jurisdiction='Johnstown', type='city', answer='taxable',
+                                value=0.035, taxType='Sales'),
+                       ])
+        self.respond(payload)
+        result = self.client.determine(address, DAY, 1)
+        self.assertEqual(result['location_code'], '03-0075')
+        self.assertEqual(result['total_rate'], Decimal('0.064'))
+
+        # Non-equivalent suffix, civic number, stem, unit, city, or ZIP5 MUST still fail closed
+        for bad in (
+            '450 S Parish Ln, Ste 4, Johnstown, CO 80534, USA',
+            '451 S Parish Dr, Ste 4, Johnstown, CO 80534, USA',
+            '450 S Other Dr, Ste 4, Johnstown, CO 80534, USA',
+            '450 S Parish Dr, Ste 5, Johnstown, CO 80534, USA',
+            '450 S Parish Dr, Ste 4, Loveland, CO 80534, USA',
+            '450 S Parish Dr, Ste 4, Johnstown, CO 80535, USA',
+        ):
+            with self.subTest(bad=bad):
+                self.respond(dict(payload, address=bad))
+                with self.assertRaises(ValueError):
+                    self.client.determine(address, DAY, 1)
+
+    def test_shared_bounded_pacing_and_single_401_burst_retry(self):
+        now = [1000.0]
+        sleeps = []
+
+        def fake_clock():
+            return now[0]
+
+        def fake_sleep(seconds):
+            sleeps.append(round(seconds, 3))
+            now[0] += seconds
+
+        with TemporaryDirectory() as directory:
+            pace_file = Path(directory) / 'co-ttr.lock'
+            t1 = Mock()
+            t1.open.return_value = BytesIO(json.dumps(sample(product=1)).encode())
+            t2 = Mock()
+            t2.open.side_effect = [
+                HTTPError(ENDPOINT, 401, TOKEN, None, None),
+                BytesIO(json.dumps(sample(product=623)).encode()),
+            ]
+            c1 = ColoradoGIS(TOKEN, opener=t1, today=lambda: DAY, pace_path=pace_file,
+                             min_interval=1.6, retry_delay=2.2, clock=fake_clock, sleep=fake_sleep)
+            c2 = ColoradoGIS(TOKEN, opener=t2, today=lambda: DAY, pace_path=pace_file,
+                             min_interval=1.6, retry_delay=2.2, clock=fake_clock, sleep=fake_sleep)
+
+            r1 = c1.determine(ADDRESS, DAY, 1)
+            self.assertEqual(r1['classification_id'], 1)
+            # Second independent client sharing pace_file must wait min_interval (1.6s), then on 401 wait retry_delay (2.2s)
+            r2 = c2.determine(ADDRESS, DAY, 623)
+            self.assertEqual(r2['classification_id'], 623)
+            self.assertEqual(sleeps, [1.6, 2.2])
+            self.assertEqual(t2.open.call_count, 2)
+
+            # Persistent 401 fails closed after single bounded retry without leaking token
+            t3 = Mock()
+            t3.open.side_effect = [
+                HTTPError(ENDPOINT, 401, TOKEN, None, None),
+                HTTPError(ENDPOINT, 401, TOKEN, None, None),
+            ]
+            c3 = ColoradoGIS(TOKEN, opener=t3, today=lambda: DAY, pace_path=pace_file,
+                             min_interval=1.6, retry_delay=2.2, clock=fake_clock, sleep=fake_sleep)
+            with self.assertRaises(ValueError) as exc:
+                c3.determine(ADDRESS, DAY, 1)
+            self.assertNotIn(TOKEN, str(exc.exception))
+            self.assertEqual(t3.open.call_count, 2)
