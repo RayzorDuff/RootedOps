@@ -61,13 +61,11 @@ ROLES = {
         'required': {'MP_POSTAGE_DSN', 'ERP_AUTHORIZATION', 'COMMERCE_POSTAGE_EVIDENCE_KEY'},
         'optional': set(),
     },
-    # Customer notification worker: read-only MP/Woo metadata + SMTP credentials.
+    # Customer fulfillment event synchronizer: read-only MP + authenticated WooCommerce REST API.
+    # WooCommerce and its existing WordPress mailer own customer email transport and sender identity.
     'notifications': {
-        'required': {'COMMERCE_LIVE_MP_DSN', 'COMMERCE_NOTIFICATIONS_SMTP_HOST', 'COMMERCE_NOTIFICATIONS_SMTP_PORT',
-                     'COMMERCE_NOTIFICATIONS_FROM'},
-        'optional': {'COMMERCE_NOTIFICATIONS_SMTP_USER', 'COMMERCE_NOTIFICATIONS_SMTP_PASSWORD',
-                     'COMMERCE_NOTIFICATIONS_SMTP_TLS', 'COMMERCE_NOTIFICATIONS_SMTP_SSL',
-                     'COMMERCE_NOTIFICATIONS_REPLY_TO', 'WOO_AUTHORIZATION'},
+        'required': {'COMMERCE_LIVE_MP_DSN', 'WOO_AUTHORIZATION'},
+        'optional': set(),
     },
 }
 FORBIDDEN_VALUES = ('INJECT', 'CHANGE_ME', 'your_')

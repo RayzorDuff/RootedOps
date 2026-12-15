@@ -62,6 +62,15 @@ class OrderWorkerEnvTests(unittest.TestCase):
                          {'COMMERCE_LIVE_INBOX_DSN', 'COMMERCE_LIVE_MP_DSN', 'ERP_AUTHORIZATION',
                           'COMMERCE_CHANNEL_TAX_EVIDENCE_KEY', 'COMMERCE_PRODUCTION_ORDER_PILOT'})
 
+    def test_notifications_role_uses_woo_api_only_without_smtp_credentials(self):
+        self.write(extra='WOO_AUTHORIZATION=Basic c3ludGhldGljOnN5bnRoZXRpYw==\n'
+                         'DOCUMENSO_SMTP_HOST=smtp.example.invalid\n'
+                         'DOCUMENSO_SMTP_PASSWORD=must-not-copy\n')
+        projected = self.projected('notifications')
+        self.assertEqual(set(projected), {'COMMERCE_LIVE_MP_DSN', 'WOO_AUTHORIZATION',
+                                          'COMMERCE_PRODUCTION_ORDER_PILOT'})
+        self.assertTrue(all('SMTP' not in k and 'FROM' not in k for k in projected))
+
     def test_rejects_unsafe_sources(self):
         self.write(mode=0o640)
         with self.assertRaisesRegex(ValueError, 'Private'):

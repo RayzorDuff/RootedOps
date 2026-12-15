@@ -125,23 +125,320 @@ add_action('woocommerce_email_after_order_table', function ($order, $sent_to_adm
     } else rootedops_mp_tracking_details($order);
 }, 10, 4);
 
-// Avoid duplicate customer emails when RootedOps transactional notifications manage shipment updates,
-// and allow explicit suppression of retrospective emails on historical pre-cutoff orders.
-add_filter('woocommerce_email_enabled_customer_completed_order', function ($enabled, $order) {
-    if (!$enabled || !rootedops_mp_enabled()) return $enabled;
-    if (defined('ROOTEDOPS_NOTIFICATIONS_MANAGED') && ROOTEDOPS_NOTIFICATIONS_MANAGED === true) {
-        return false;
-    }
-    if ($order instanceof WC_Order) {
-        if ($order->get_meta('_rootedops_notifications_managed', true) === 'yes') {
-            return false;
+function rootedops_mp_register_email_classes($emails) {
+    if (!class_exists('WC_Email')) return $emails;
+    if (!class_exists('WC_Email_RootedOps_Fulfillment')) {
+        class WC_Email_RootedOps_Fulfillment extends WC_Email {
+            public $rootedops_event = array();
+            protected $milestone_key = '';
+
+            public function __construct($id, $title, $description, $milestone_key) {
+                $this->id = $id;
+                $this->customer_email = true;
+                $this->title = $title;
+                $this->description = $description;
+                $this->milestone_key = $milestone_key;
+                $this->placeholders = array(
+                    '{order_date}' => '',
+                    '{order_number}' => '',
+                );
+                parent::__construct();
+            }
+
+            public function init_form_fields() {
+                $this->form_fields = array(
+                    'enabled' => array(
+                        'title' => __('Enable/Disable', 'woocommerce'),
+                        'type' => 'checkbox',
+                        'label' => __('Enable this email notification', 'woocommerce'),
+                        'default' => 'yes',
+                    ),
+                    'subject' => array(
+                        'title' => __('Subject', 'woocommerce'),
+                        'type' => 'text',
+                        'desc_tip' => true,
+                        'placeholder' => $this->get_default_subject(),
+                        'default' => '',
+                    ),
+                    'heading' => array(
+                        'title' => __('Email heading', 'woocommerce'),
+                        'type' => 'text',
+                        'desc_tip' => true,
+                        'placeholder' => $this->get_default_heading(),
+                        'default' => '',
+                    ),
+                    'additional_content' => array(
+                        'title' => __('Additional content', 'woocommerce'),
+                        'type' => 'textarea',
+                        'css' => 'width:400px; height: 75px;',
+                        'placeholder' => __('Optional closing note.', 'rootedops'),
+                        'default' => '',
+                        'desc_tip' => true,
+                    ),
+                    'email_type' => array(
+                        'title' => __('Email type', 'woocommerce'),
+                        'type' => 'select',
+                        'description' => __('Choose which format of email to send.', 'woocommerce'),
+                        'default' => 'html',
+                        'class' => 'email_type wc-enhanced-select',
+                        'options' => $this->get_email_type_options(),
+                        'desc_tip' => true,
+                    ),
+                );
+            }
+
+            public function get_headers() {
+                $headers = parent::get_headers();
+                $key = preg_replace('/[^A-Za-z0-9_.:-]/', '', (string) ($this->rootedops_event['event_key'] ?? ''));
+                if ($key !== '') {
+                    $headers .= "X-RootedOps-Event-Key: {$key}\r\n";
+                }
+                return $headers;
+            }
+
+            public function trigger_rootedops_event($order, $event) {
+                $this->setup_locale();
+                $sent = false;
+                if ($order instanceof WC_Order) {
+                    $this->object = $order;
+                    $this->rootedops_event = is_array($event) ? $event : array();
+                    $this->recipient = $order->get_billing_email();
+                    $this->placeholders['{order_date}'] = wc_format_datetime($order->get_date_created());
+                    $this->placeholders['{order_number}'] = $order->get_order_number();
+                    if ($this->is_enabled() && $this->get_recipient()) {
+                        $sent = (bool) $this->send(
+                            $this->get_recipient(),
+                            $this->get_subject(),
+                            $this->get_content(),
+                            $this->get_headers(),
+                            $this->get_attachments()
+                        );
+                    }
+                }
+                $this->restore_locale();
+                return $sent;
+            }
+
+            protected function event_scope_text() {
+                return !empty($this->rootedops_event['partial_shipment'])
+                    ? __('Part of your order', 'rootedops')
+                    : __('Your order', 'rootedops');
+            }
+
+            protected function event_contents_items() {
+                $items = array();
+                foreach (($this->rootedops_event['box_contents'] ?? array()) as $row) {
+                    if (!is_array($row)) continue;
+                    $name = sanitize_text_field((string) ($row['name'] ?? 'Item'));
+                    $qty = max(1, (int) ($row['quantity'] ?? 1));
+                    $items[] = array('name' => $name, 'quantity' => $qty);
+                }
+                return $items;
+            }
+
+            protected function render_intro_lines() {
+                $order_num = $this->object ? $this->object->get_order_number() : '';
+                $scope = $this->event_scope_text();
+                $ev = $this->rootedops_event;
+                $carrier = sanitize_text_field((string) ($ev['carrier'] ?? 'USPS'));
+                $service = sanitize_text_field((string) ($ev['service'] ?? ''));
+                $carrier_desc = $service !== '' ? "{$carrier} ({$service})" : $carrier;
+                if ($this->milestone_key === 'preparing') {
+                    return array(
+                        sprintf(__('Good news — we have started physically preparing your order (#%s).', 'rootedops'), $order_num),
+                        __('We will send another update once your shipment is labeled and scheduled for carrier pickup.', 'rootedops'),
+                    );
+                }
+                if ($this->milestone_key === 'ready_for_pickup') {
+                    $lines = array(
+                        sprintf(__('%1$s (#%2$s) is packed with a confirmed shipping label and ready for %3$s pickup or drop-off.', 'rootedops'), $scope, $order_num, $carrier_desc),
+                    );
+                    if (!empty($ev['pickup_scheduled_date'])) {
+                        $lines[] = sprintf(__('Scheduled %1$s pickup date: %2$s', 'rootedops'), $carrier, sanitize_text_field((string) $ev['pickup_scheduled_date']));
+                    } elseif (!empty($ev['dropoff_planned'])) {
+                        $lines[] = sprintf(__('Dispatch method: Planned %s drop-off', 'rootedops'), $carrier);
+                    }
+                    $lines[] = sprintf(
+                        __('Note: %1$s has not yet taken custody of this package, and carrier tracking may not update until %1$s scans the package into custody.', 'rootedops'),
+                        $carrier
+                    );
+                    return $lines;
+                }
+                if ($this->milestone_key === 'carrier_handover') {
+                    return array(
+                        sprintf(__('%1$s (#%2$s) has been confirmed in %3$s custody.', 'rootedops'), $scope, $order_num, $carrier_desc),
+                    );
+                }
+                return array(
+                    sprintf(__('%1$s (#%2$s) has been delivered by %3$s.', 'rootedops'), $scope, $order_num, $carrier_desc),
+                );
+            }
+
+            public function get_content_html() {
+                $ev = $this->rootedops_event;
+                $first_name = $this->object ? trim((string) $this->object->get_billing_first_name()) : '';
+                $tracking_number = sanitize_text_field((string) ($ev['tracking_number'] ?? ''));
+                $tracking_url = (string) ($ev['tracking_url'] ?? '');
+                if ($tracking_url === '' && $tracking_number !== '') {
+                    $tracking_url = rootedops_mp_tracking_url($ev['carrier'] ?? 'USPS', $tracking_number);
+                }
+                $shipment_id = sanitize_text_field((string) ($ev['shipment_id'] ?? ''));
+                $items = $this->event_contents_items();
+                ob_start();
+                do_action('woocommerce_email_header', $this->get_heading(), $this);
+                echo '<p>' . esc_html($first_name !== '' ? sprintf(__('Hi %s,', 'woocommerce'), $first_name) : __('Hi there,', 'woocommerce')) . '</p>';
+                foreach ($this->render_intro_lines() as $line) {
+                    echo '<p>' . esc_html($line) . '</p>';
+                }
+                if ($shipment_id !== '' && $this->milestone_key !== 'preparing') {
+                    echo '<p><strong>' . esc_html__('Shipment reference:', 'rootedops') . '</strong> ' . esc_html($shipment_id) . '</p>';
+                }
+                if ($tracking_number !== '') {
+                    echo '<p><strong>' . esc_html__('Tracking number:', 'rootedops') . '</strong> ' . esc_html($tracking_number);
+                    if ($tracking_url !== '' && strpos($tracking_url, 'https://') === 0) {
+                        echo '<br><a href="' . esc_url($tracking_url) . '" target="_blank" rel="noopener noreferrer">' . esc_html__('Track your package', 'rootedops') . '</a>';
+                    }
+                    echo '</p>';
+                }
+                if (!empty($items)) {
+                    $heading = $this->milestone_key === 'preparing'
+                        ? __('Items being prepared', 'rootedops')
+                        : ($this->milestone_key === 'delivered'
+                            ? __('Items delivered', 'rootedops')
+                            : __('Items in this package', 'rootedops'));
+                    echo '<h2>' . esc_html($heading) . '</h2><ul>';
+                    foreach ($items as $item) {
+                        echo '<li>' . esc_html($item['quantity'] . 'x ' . $item['name']) . '</li>';
+                    }
+                    echo '</ul>';
+                }
+                if ($this->get_additional_content()) {
+                    echo wp_kses_post(wpautop(wptexturize($this->get_additional_content())));
+                }
+                do_action('woocommerce_email_footer', $this);
+                return ob_get_clean();
+            }
+
+            public function get_content_plain() {
+                $ev = $this->rootedops_event;
+                $first_name = $this->object ? trim((string) $this->object->get_billing_first_name()) : '';
+                $tracking_number = sanitize_text_field((string) ($ev['tracking_number'] ?? ''));
+                $tracking_url = (string) ($ev['tracking_url'] ?? '');
+                if ($tracking_url === '' && $tracking_number !== '') {
+                    $tracking_url = rootedops_mp_tracking_url($ev['carrier'] ?? 'USPS', $tracking_number);
+                }
+                $shipment_id = sanitize_text_field((string) ($ev['shipment_id'] ?? ''));
+                $items = $this->event_contents_items();
+                $out = "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=\n";
+                $out .= wp_strip_all_tags($this->get_heading()) . "\n";
+                $out .= "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=\n\n";
+                $out .= ($first_name !== '' ? "Hi {$first_name},\n\n" : "Hi there,\n\n");
+                foreach ($this->render_intro_lines() as $line) {
+                    $out .= $line . "\n\n";
+                }
+                if ($shipment_id !== '' && $this->milestone_key !== 'preparing') {
+                    $out .= "Shipment reference: {$shipment_id}\n";
+                }
+                if ($tracking_number !== '') {
+                    $out .= "Tracking number: {$tracking_number}\n";
+                    if ($tracking_url !== '' && strpos($tracking_url, 'https://') === 0) {
+                        $out .= 'Track package: ' . esc_url_raw($tracking_url) . "\n";
+                    }
+                    $out .= "\n";
+                }
+                if (!empty($items)) {
+                    $heading = $this->milestone_key === 'preparing'
+                        ? 'Items being prepared:'
+                        : ($this->milestone_key === 'delivered' ? 'Items delivered:' : 'Items in this package:');
+                    $out .= $heading . "\n";
+                    foreach ($items as $item) {
+                        $out .= '- ' . $item['quantity'] . 'x ' . $item['name'] . "\n";
+                    }
+                    $out .= "\n";
+                }
+                if ($this->get_additional_content()) {
+                    $out .= wp_strip_all_tags($this->get_additional_content()) . "\n\n";
+                }
+                $out .= wp_strip_all_tags(apply_filters('woocommerce_email_footer_text', get_option('woocommerce_email_footer_text')));
+                return $out;
+            }
         }
-        if ($order->get_meta('_rootedops_suppress_historical_email', true) === 'yes') {
-            return false;
+
+        class WC_Email_RootedOps_Order_Preparing extends WC_Email_RootedOps_Fulfillment {
+            public function __construct() {
+                parent::__construct(
+                    'rootedops_order_preparing',
+                    __('Order preparing (MushroomProcess)', 'rootedops'),
+                    __('Sent to customers when physical inventory units are first assigned in MushroomProcess.', 'rootedops'),
+                    'preparing'
+                );
+            }
+            public function get_default_subject() {
+                return __('We are preparing your {site_title} order #{order_number}', 'rootedops');
+            }
+            public function get_default_heading() {
+                return __('We are preparing your order', 'rootedops');
+            }
+        }
+
+        class WC_Email_RootedOps_Shipment_Ready extends WC_Email_RootedOps_Fulfillment {
+            public function __construct() {
+                parent::__construct(
+                    'rootedops_shipment_ready',
+                    __('Shipment ready & tracking (MushroomProcess)', 'rootedops'),
+                    __('Sent to customers when a package has a confirmed label and tracking number awaiting carrier custody.', 'rootedops'),
+                    'ready_for_pickup'
+                );
+            }
+            public function get_default_subject() {
+                return __('Your {site_title} order #{order_number} is ready for shipment', 'rootedops');
+            }
+            public function get_default_heading() {
+                return __('Your shipment is ready for carrier pickup', 'rootedops');
+            }
+        }
+
+        class WC_Email_RootedOps_Carrier_Handover extends WC_Email_RootedOps_Fulfillment {
+            public function __construct() {
+                parent::__construct(
+                    'rootedops_carrier_handover',
+                    __('Carrier handover / shipped (MushroomProcess)', 'rootedops'),
+                    __('Sent to customers once actual carrier custody is confirmed.', 'rootedops'),
+                    'carrier_handover'
+                );
+            }
+            public function get_default_subject() {
+                return __('Your {site_title} order #{order_number} has shipped', 'rootedops');
+            }
+            public function get_default_heading() {
+                return __('Your package is with the carrier', 'rootedops');
+            }
+        }
+
+        class WC_Email_RootedOps_Shipment_Delivered extends WC_Email_RootedOps_Fulfillment {
+            public function __construct() {
+                parent::__construct(
+                    'rootedops_shipment_delivered',
+                    __('Shipment delivered (MushroomProcess)', 'rootedops'),
+                    __('Optional customer notification sent when verified carrier delivery evidence is recorded.', 'rootedops'),
+                    'delivered'
+                );
+            }
+            public function get_default_subject() {
+                return __('Your {site_title} order #{order_number} has been delivered', 'rootedops');
+            }
+            public function get_default_heading() {
+                return __('Your shipment has been delivered', 'rootedops');
+            }
         }
     }
-    return $enabled;
-}, 20, 2);
+    $emails['WC_Email_RootedOps_Order_Preparing'] = new WC_Email_RootedOps_Order_Preparing();
+    $emails['WC_Email_RootedOps_Shipment_Ready'] = new WC_Email_RootedOps_Shipment_Ready();
+    $emails['WC_Email_RootedOps_Carrier_Handover'] = new WC_Email_RootedOps_Carrier_Handover();
+    $emails['WC_Email_RootedOps_Shipment_Delivered'] = new WC_Email_RootedOps_Shipment_Delivered();
+    return $emails;
+}
+add_filter('woocommerce_email_classes', 'rootedops_mp_register_email_classes');
 
 function rootedops_mp_permissions() {
     return rootedops_mp_enabled() && current_user_can('manage_woocommerce');
@@ -346,10 +643,222 @@ function rootedops_mp_cash_receipt($request) {
     return array('status' => $stored ? 'duplicate' : 'recorded', 'order_status' => $order->get_status());
 }
 
+function rootedops_mp_fulfillment_events_status($request) {
+    $order = rootedops_mp_order((int) $request['id']);
+    $events = $order->get_meta('_rootedops_mp_fulfillment_events', true);
+    if (!is_array($events)) $events = array();
+    return array(
+        'order_id' => $order->get_id(),
+        'order_status' => $order->get_status(),
+        'fulfillment_status' => (string) $order->get_meta('_rootedops_fulfillment_status', true),
+        'events' => $events,
+    );
+}
+
+function rootedops_mp_fulfillment_event($request) {
+    rootedops_mp_lock();
+    $p = $request->get_json_params();
+    if (!is_array($p)) throw new InvalidArgumentException('JSON fulfillment event payload required');
+    $order = rootedops_mp_order((int) $request['id']);
+
+    $event_key = $p['event_key'] ?? '';
+    if (!is_string($event_key) || !preg_match('/^[A-Za-z0-9_.:-]{1,180}$/D', $event_key)) {
+        throw new InvalidArgumentException('Valid durable event_key required');
+    }
+    $aliases = array('ready_for_shipment' => 'ready_for_pickup', 'shipped' => 'carrier_handover');
+    $raw_milestone = (string) ($p['milestone'] ?? '');
+    $milestone = $aliases[$raw_milestone] ?? $raw_milestone;
+    $status_map = array(
+        'order_received' => 'received',
+        'preparing' => 'preparing',
+        'packaged' => 'packaged',
+        'ready_for_pickup' => 'ready_for_shipment',
+        'carrier_handover' => 'shipped',
+        'delivered' => 'delivered',
+    );
+    if (!isset($status_map[$milestone])) {
+        throw new InvalidArgumentException('Unsupported fulfillment milestone');
+    }
+    $event_at = (string) ($p['event_at'] ?? '');
+    $event_ts = $event_at !== '' ? strtotime($event_at) : false;
+    if ($event_ts === false) {
+        throw new InvalidArgumentException('Valid ISO-8601 event_at timestamp required');
+    }
+    if (in_array($order->get_status(), array('cancelled', 'refunded', 'failed'), true) || $order->get_total_refunded() > 0) {
+        throw new InvalidArgumentException('Cancelled or refunded order cannot emit fulfillment notifications');
+    }
+
+    // Enforce historical order and event cutoffs server-side inside WooCommerce.
+    $created = $order->get_date_created();
+    $created_ts = $created ? $created->getTimestamp() : 0;
+    if (defined('ROOTEDOPS_MP_WOO_CUTOFF') && is_int(ROOTEDOPS_MP_WOO_CUTOFF) && ROOTEDOPS_MP_WOO_CUTOFF > 0) {
+        if ($created_ts < ROOTEDOPS_MP_WOO_CUTOFF) {
+            throw new InvalidArgumentException('Historical order precedes WooCommerce cutoff');
+        }
+    }
+    $cutoff_iso = (string) ($p['cutoff_iso'] ?? '');
+    if ($cutoff_iso !== '') {
+        $cutoff_ts = strtotime($cutoff_iso);
+        if ($cutoff_ts === false) {
+            throw new InvalidArgumentException('Invalid cutoff_iso timestamp');
+        }
+        if ($created_ts < $cutoff_ts) {
+            throw new InvalidArgumentException('Historical order precedes notification cutoff');
+        }
+        if ($event_ts < $cutoff_ts) {
+            throw new InvalidArgumentException('Historical shipment event precedes notification cutoff');
+        }
+    }
+
+    // Durable server-side idempotency: duplicate deliveries and retries after ambiguous responses
+    // never emit a second customer email.
+    $events = $order->get_meta('_rootedops_mp_fulfillment_events', true);
+    if (!is_array($events)) $events = array();
+    if (isset($events[$event_key])) {
+        $prior = $events[$event_key];
+        return array(
+            'status' => 'duplicate',
+            'prior_status' => $prior['status'] ?? 'recorded',
+            'event_key' => $event_key,
+            'milestone' => $prior['milestone'] ?? $milestone,
+            'email_id' => $prior['email_id'] ?? null,
+            'email_sent' => false,
+            'order_status' => $order->get_status(),
+        );
+    }
+
+    $shipment_id = sanitize_text_field((string) ($p['shipment_id'] ?? ('ORDER-' . $order->get_id())));
+    $carrier = strtoupper(trim((string) ($p['carrier'] ?? '')));
+    $service = sanitize_text_field((string) ($p['service'] ?? ''));
+    $tracking_number = strtoupper(trim((string) ($p['tracking_number'] ?? '')));
+    $tracking_url = trim((string) ($p['tracking_url'] ?? ''));
+    if ($tracking_url === '' && $tracking_number !== '') {
+        $tracking_url = rootedops_mp_tracking_url($carrier !== '' ? $carrier : 'USPS', $tracking_number);
+    }
+    $box_contents = array();
+    if (!empty($p['box_contents']) && is_array($p['box_contents'])) {
+        foreach ($p['box_contents'] as $row) {
+            if (!is_array($row) || empty($row['name'])) continue;
+            $box_contents[] = array(
+                'name' => sanitize_text_field((string) $row['name']),
+                'quantity' => max(1, (int) ($row['quantity'] ?? 1)),
+            );
+        }
+    }
+    if (in_array($milestone, array('ready_for_pickup', 'carrier_handover', 'delivered'), true)) {
+        if ($tracking_number === '' || strpos($tracking_url, 'https://') !== 0) {
+            throw new InvalidArgumentException('Valid carrier tracking number and HTTPS tracking URL required');
+        }
+        if (empty($box_contents)) {
+            throw new InvalidArgumentException('Explicit per-box shipment contents required');
+        }
+    }
+
+    $email_class_map = array(
+        'preparing' => 'WC_Email_RootedOps_Order_Preparing',
+        'ready_for_pickup' => 'WC_Email_RootedOps_Shipment_Ready',
+        'carrier_handover' => 'WC_Email_RootedOps_Carrier_Handover',
+        'delivered' => 'WC_Email_RootedOps_Shipment_Delivered',
+    );
+    $default_send = in_array($milestone, array('preparing', 'ready_for_pickup', 'carrier_handover'), true);
+    $send_email = array_key_exists('send_email', $p) ? (bool) $p['send_email'] : $default_send;
+    $email_class = $email_class_map[$milestone] ?? null;
+
+    $event_data = array(
+        'event_key' => $event_key,
+        'milestone' => $milestone,
+        'shipment_id' => $shipment_id,
+        'carrier' => $carrier !== '' ? $carrier : 'USPS',
+        'service' => $service,
+        'tracking_number' => $tracking_number,
+        'tracking_url' => $tracking_url,
+        'pickup_scheduled_date' => sanitize_text_field((string) ($p['pickup_scheduled_date'] ?? '')),
+        'dropoff_planned' => !empty($p['dropoff_planned']),
+        'partial_shipment' => !empty($p['partial_shipment']),
+        'box_contents' => $box_contents,
+        'event_at' => $event_at,
+    );
+
+    $email_sent = false;
+    $email_id = null;
+    $email_disabled = false;
+    if ($send_email && $email_class !== null) {
+        if (!is_email($order->get_billing_email())) {
+            throw new InvalidArgumentException('WooCommerce order has no valid customer billing email');
+        }
+        $mailer = WC()->mailer();
+        $registered = $mailer ? $mailer->get_emails() : array();
+        $email_obj = $registered[$email_class] ?? null;
+        if (!$email_obj) {
+            throw new RuntimeException('WooCommerce fulfillment email class is not registered');
+        }
+        $email_id = $email_obj->id;
+        if ($email_obj->is_enabled()) {
+            $sent = $email_obj->trigger_rootedops_event($order, $event_data);
+            if (!$sent) {
+                throw new RuntimeException('WooCommerce mailer failed to send notification. Retry fulfillment event.');
+            }
+            $email_sent = true;
+        } else {
+            $email_disabled = true;
+        }
+    }
+
+    $order->update_meta_data('_rootedops_fulfillment_status', $status_map[$milestone]);
+    $order->update_meta_data('_rootedops_last_milestone', $milestone);
+    $order->update_meta_data('_rootedops_last_milestone_at', $event_at);
+    if ($tracking_number !== '') {
+        $order->update_meta_data('_rootedops_shipment_' . $shipment_id, wp_json_encode(array(
+            'shipment_id' => $shipment_id,
+            'milestone' => $milestone,
+            'carrier' => $event_data['carrier'],
+            'service' => $service,
+            'tracking_number' => $tracking_number,
+            'tracking_url' => $tracking_url,
+            'pickup_scheduled_date' => $event_data['pickup_scheduled_date'] !== '' ? $event_data['pickup_scheduled_date'] : null,
+            'partial_shipment' => $event_data['partial_shipment'],
+            'box_contents' => $box_contents,
+        )));
+    }
+    $events[$event_key] = array(
+        'status' => $email_sent ? 'sent' : 'recorded',
+        'milestone' => $milestone,
+        'shipment_id' => $shipment_id,
+        'email_id' => $email_id,
+        'email_disabled' => $email_disabled,
+        'event_at' => $event_at,
+        'recorded_at' => gmdate('c'),
+        'evidence_sha256' => sanitize_text_field((string) ($p['evidence_sha256'] ?? '')),
+    );
+    $order->update_meta_data('_rootedops_mp_fulfillment_events', $events);
+    $order->save();
+    if (method_exists($order, 'get_last_save_error') && $order->get_last_save_error() !== null) {
+        throw new RuntimeException('Woo fulfillment event save failed.');
+    }
+    $saved = new WC_Order($order->get_id());
+    $saved->read_meta_data(true);
+    $saved_events = $saved->get_meta('_rootedops_mp_fulfillment_events', true);
+    if (!is_array($saved_events) || !isset($saved_events[$event_key])) {
+        throw new RuntimeException('Woo fulfillment event receipt did not persist.');
+    }
+
+    return array(
+        'status' => $email_sent ? 'sent' : 'recorded',
+        'event_key' => $event_key,
+        'milestone' => $milestone,
+        'email_id' => $email_id,
+        'email_sent' => $email_sent,
+        'email_disabled' => $email_disabled,
+        'order_status' => $order->get_status(),
+    );
+}
+
 add_action('rest_api_init', function () {
     foreach (array(
         array('/orders/(?P<id>[1-9][0-9]*)/edit-link', 'GET', 'rootedops_mp_identity'),
         array('/orders/(?P<id>[1-9][0-9]*)/shipments', 'POST', 'rootedops_mp_shipment'),
+        array('/orders/(?P<id>[1-9][0-9]*)/fulfillment-events', 'POST', 'rootedops_mp_fulfillment_event'),
+        array('/orders/(?P<id>[1-9][0-9]*)/fulfillment-events', 'GET', 'rootedops_mp_fulfillment_events_status'),
         array('/orders/(?P<id>[1-9][0-9]*)/cash-receipt', 'POST', 'rootedops_mp_cash_receipt'),
         array('/inventory', 'POST', 'rootedops_mp_stock')
     ) as $route) register_rest_route('rootedops/v1', $route[0], array(
