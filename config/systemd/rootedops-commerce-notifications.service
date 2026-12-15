@@ -8,18 +8,21 @@ ConditionPathExists=/run/rootedops/commerce-notifications.env
 
 [Service]
 Type=oneshot
-DynamicUser=yes
+User=dankmushrooms
+Group=dankmushrooms
 StateDirectory=rootedops-commerce-notifications
 StateDirectoryMode=0700
 EnvironmentFile=/run/rootedops/commerce-notifications.env
 LoadCredential=commerce-notifications.json:/etc/rootedops/commerce-notifications.json
-WorkingDirectory=/opt/rootedops/integrations/commerce
-Environment=PYTHONPATH=/opt/rootedops/integrations/commerce
-ExecStart=/opt/rootedops/.commerce-venv/bin/python -B /opt/rootedops/integrations/commerce/shipment_notifications.py sync --config %d/commerce-notifications.json --ledger /var/lib/rootedops-commerce-notifications/ledger.sqlite3
+WorkingDirectory=/home/dankmushrooms/RootedOps/integrations/commerce
+Environment=PYTHONPATH=/home/dankmushrooms/RootedOps/integrations/commerce
+ExecStart=/home/dankmushrooms/RootedOps/.commerce-venv/bin/python -B /home/dankmushrooms/RootedOps/integrations/commerce/shipment_notifications.py sync --config %d/commerce-notifications.json --ledger /var/lib/rootedops-commerce-notifications/ledger.sqlite3
 TimeoutStartSec=120
 NoNewPrivileges=yes
 ProtectSystem=strict
-ProtectHome=yes
+ProtectHome=tmpfs
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/integrations/commerce
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/.commerce-venv
 PrivateTmp=yes
 PrivateDevices=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

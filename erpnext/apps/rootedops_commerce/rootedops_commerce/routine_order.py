@@ -23,8 +23,13 @@ def require_no_financial_effects(state, order):
         raise ValueError('Pre-existing financial effects require explicit reconciliation')
 
 
-def policy_for(site_key):
+def policy_for(site_key, *, shipment_receipt_policy_id=None):
     policy = frappe.conf.get('commerce_routine_order') or {}
+    if shipment_receipt_policy_id and shipment_receipt_policy_id != policy.get('policy_id'):
+        history = frappe.conf.get('commerce_routine_order_history') or {}
+        policy = history.get(shipment_receipt_policy_id) or {}
+        if policy.get('policy_id') != shipment_receipt_policy_id:
+            raise ValueError('Retained routine shipment policy is unavailable')
     if (policy.get('version') != 1 or policy.get('enabled') is not True
             or not policy.get('policy_id') or policy.get('site_key') != site_key
             or policy.get('erp_site') != frappe.local.site):
@@ -96,15 +101,24 @@ def promotion_review(event, quote, policy):
     return dict(treatment='promotional_expense', review_reference=promo['review_reference'])
 
 
-def checkout_for_state(state, order):
-    identity = hashlib.sha256(canonical(['channel_tax', [state.name, state.revision]])).hexdigest()
-    receipt = frappe.get_doc('Commerce External Receipt', identity)
+def checkout_identity(state):
+    return hashlib.sha256(canonical(['channel_tax', [state.name, state.revision]])).hexdigest()
+
+
+def checkout_for_state(state, order, *, shipment=False):
+    receipt = frappe.get_doc('Commerce External Receipt', checkout_identity(state))
     receipt.check_permission('read')
     prior = json.loads(receipt.result)
-    policy = policy_for(state.site_key)
-    if prior['sales_order'] != order.name or prior.get('routine_policy_id') != policy['policy_id']:
+    policy = policy_for(
+        state.site_key,
+        shipment_receipt_policy_id=prior.get('routine_policy_id') if shipment else None,
+    )
+    quote = prior.get('checkout')
+    if (prior.get('sales_order') != order.name or prior.get('routine_policy_id') != policy['policy_id']
+            or not isinstance(quote, dict) or quote.get('policy_id') != policy['tax_policy_id']
+            or (shipment and order.company != policy['company'])):
         raise ValueError('Checkout evidence does not belong to the ERP order')
-    return prior['checkout']
+    return quote
 
 
 def verify_capture(data, state, order, capture_config):
@@ -130,15 +144,11 @@ def verify_capture(data, state, order, capture_config):
 
 
 def allow_shipment(state, order):
-    policy = frappe.conf.get('commerce_routine_order') or {}
-    if policy.get('enabled') is not True or policy.get('site_key') != state.site_key:
-        return False
-    key = hashlib.sha256(canonical(['channel_tax', [state.name, state.revision]])).hexdigest()
-    if not frappe.db.exists('Commerce External Receipt', key):
+    if (state.status not in ('processing', 'completed')
+            or not frappe.db.exists('Commerce External Receipt', checkout_identity(state))):
         return False
     try:
-        quote = checkout_for_state(state, order)
+        checkout_for_state(state, order, shipment=True)
     except ValueError:
         return False
-    return (state.status in ('processing', 'completed') and order.company == policy['company']
-            and quote['policy_id'] == policy['tax_policy_id'])
+    return True

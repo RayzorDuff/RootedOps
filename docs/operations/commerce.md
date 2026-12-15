@@ -663,8 +663,8 @@ or merchant payment credentials.
 
 ```sh
 sudo install -m 0644 config/systemd/rootedops-checkout-tax.service /etc/systemd/system/rootedops-checkout-tax.service
-sudo install -m 0600 "$REVIEWED_CHECKOUT_CONFIG" /etc/rootedops/commerce-checkout-tax.json
-sudo python3 /opt/rootedops/scripts/commerce_order_worker_env.py checkout-tax /opt/rootedops/.env /run/rootedops/commerce-checkout-tax.env
+sudo install -m 0600 "$REVIEWED_CHECKOUT_CONFIG" /run/rootedops/commerce-checkout-tax.json
+sudo python3 /home/dankmushrooms/RootedOps/scripts/commerce_order_worker_env.py checkout-tax /home/dankmushrooms/RootedOps/.env /run/rootedops/commerce-checkout-tax.env
 sudo systemctl daemon-reload
 sudo systemd-analyze verify /etc/systemd/system/rootedops-checkout-tax.service
 ```
@@ -679,14 +679,14 @@ recorded, add the GIS variable to the private host dotenv before the existing
 checkout-tax projection step. Only the checkout-tax role receives it.
 
 ```sh
-sudo chmod 0600 /opt/rootedops/.env
-sudoedit /opt/rootedops/.env
-sudo python3 /opt/rootedops/scripts/commerce_order_worker_env.py checkout-tax /opt/rootedops/.env /run/rootedops/commerce-checkout-tax.env
+sudo chmod 0600 /home/dankmushrooms/RootedOps/.env
+sudoedit /home/dankmushrooms/RootedOps/.env
+sudo python3 /home/dankmushrooms/RootedOps/scripts/commerce_order_worker_env.py checkout-tax /home/dankmushrooms/RootedOps/.env /run/rootedops/commerce-checkout-tax.env
 ```
 
 Set `commerce_checkout_tax_evidence_key` in the
 private ERP site configuration. Configure a private HTTPS ingress for
-`/verify` and `/health` backed by `127.0.0.1:8104`. Set bounded body and
+`/calculate`, `/verify` and `/health` backed by `127.0.0.1:8104`. Set bounded body and
 read time limits and omit headers and request bodies from logs.
 
 The WordPress `rootedops_checkout_tax_configuration` filter returns the

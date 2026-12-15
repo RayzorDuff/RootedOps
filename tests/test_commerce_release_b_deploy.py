@@ -129,6 +129,26 @@ class ReleaseBDeployTests(unittest.TestCase):
                                                      etc_dir=self.etc_dir, standalone_root=self.root / 'no-standalone')
         self.assertTrue(report_after['writers_fenced'])
 
+    def test_admission_gate_requires_the_staged_ordinary_policy(self):
+        self.run_dir.mkdir()
+        credential = self.run_dir / 'commerce-order.json'
+        config = dict(automation_enabled=True, automatic_capture=True,
+                      channel_tax_policy=dict(enabled=True, policy_id='tax', prepayment_required=False),
+                      routine_order_policy=dict(enabled=True, policy_id='ordinary', tax_policy_id='tax'))
+        credential.write_text(json.dumps(config))
+        credential.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, 'matching enabled ordinary'):
+            deploy.activate_component('admission', self.run_dir, credential, deploy.sha256_file(credential))
+        config['channel_tax_policy']['prepayment_required'] = True
+        credential.write_text(json.dumps(config))
+        other = self.etc_dir / credential.name
+        other.write_bytes(credential.read_bytes())
+        other.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, 'exact staged service credential'):
+            deploy.activate_component('admission', self.run_dir, other, deploy.sha256_file(other))
+        deploy.activate_component('admission', self.run_dir, credential, deploy.sha256_file(credential))
+        self.assertTrue((self.run_dir / 'commerce-order-worker-authorized').is_file())
+
     def test_christmas_gift_batch_policy_renders_distinct_owner_distribution(self):
         base = dict(
             enabled=True, mode='review', site_key='danks.store',

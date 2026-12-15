@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Run Release B commerce services from their production Git checkouts under the dedicated service account. Document staged ordinary admission and verified local ERP HTTPS transport.
+
 - Harden and consolidate Commerce Release B for permanent production operation (`#256`, incorporating `#258`): extend the durable customer email and WooCommerce fulfillment milestone lifecycle across all six milestones (`order_received`, `preparing`, `packaged`, `ready_for_pickup`/`ready_for_shipment`, `carrier_handover`, `delivered`) with SMTP dispatch, strict historical shipment cutoffs, and Mailpit verification; add automated batch postage accounting reconciliation (`rootedops-postage-reconciliation.timer`) with explicit ordinary commercial vs. Equity `owner_distribution` treatment; fix reviewed merchandise discount line preservation for free-merchandise/paid-shipping orders (Case B); harden `commerce_restore.py` restore fencing for permanent production shipping policies; and add hardened volatile-authorized systemd units and consolidated operator deployment/acceptance runbook.
 - Add repeatable Commerce Release B deployment, legacy config migration, readiness verification, gated activation/rollback, private participant TLS/recovery, and prior readiness revocation on failed observation.
 - Stage reviewed catalog policies in four private runtime adapters, restrict Woo draft tax writes and check live observations before committing readiness.

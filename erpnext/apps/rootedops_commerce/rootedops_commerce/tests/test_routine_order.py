@@ -252,6 +252,22 @@ class TestRoutineOrder(IntegrationTestCase):
                     self.assertEqual(first, attach(proof))
                     self.assertEqual(first, read_routine_zero_balance(proof))
                     self.assertEqual(before, frappe.db.count('Payment Entry', {'company': company.name}))
+                    if gift:
+                        from rootedops_commerce.contract import mapping_key
+                        from rootedops_commerce.routine_order import allow_shipment
+
+                        state = frappe.get_doc('Commerce Order State',
+                                               mapping_key('woocommerce', site_key, number))
+                        order = frappe.get_doc('Sales Order', result['sales_order'])
+                        next_policy = dict(policy, policy_id='routine-successor', tax_policy_id='tax-successor')
+                        with patch.dict(frappe.conf, commerce_routine_order=next_policy,
+                                        commerce_routine_order_history={}):
+                            self.assertFalse(allow_shipment(state, order))
+                        with patch.dict(frappe.conf, commerce_routine_order=next_policy,
+                                        commerce_routine_order_history={policy['policy_id']: dict(policy)}):
+                            self.assertTrue(allow_shipment(state, order))
+                            with self.assertRaisesRegex(ValueError, 'Checkout evidence does not belong'):
+                                read_routine_zero_balance(proof)
                 else:
                     proof = dict(provider='woocommerce', site_key=site_key, external_order_id=number,
                                  routine_policy_id=policy['policy_id'], source_revision=1,
