@@ -122,6 +122,26 @@ class ColoradoDynamicTest(unittest.TestCase):
                                                 tax_total=val, shipping_tax_total='0.00')
                                            for (key, value), val in zip(rates.items(), amounts))
 
+    def test_cohort_requires_the_complete_reviewed_jurisdiction_set(self):
+        origin = destination('Johnstown')
+        rows = location(origin, DAY, 1)['taxes']
+        self.policy['co_gis']['approved_jurisdiction_sets'] = [
+            '|'.join(sorted(f"{row['level']}:{row['id']}" for row in rows))
+        ]
+        address, reference = address_identity(origin)
+        # A fully discounted basket still needs geographic evidence for the cohort.
+        evidence, _ = determine(self.policy, address, reference, DAY, 'flat_rate:17', [], False, self.lookup)
+        self.assertEqual(set(evidence['determinations']), {'1'})
+
+        def unincorporated(address, day, code):
+            result = location(address, day, code)
+            result['taxes'] = [row for row in result['taxes'] if row['level'] != 'municipal']
+            result['total_rate'] = sum(row['rate'] for row in result['taxes'] if row['answer'] == 'taxable')
+            return result
+
+        with self.assertRaisesRegex(OrderReview, 'colorado_gis_review'):
+            determine(self.policy, address, reference, DAY, 'flat_rate:17', ['KIT'], False, unincorporated)
+
     def issue(self):
         return issue(json.dumps(self.order).encode(), self.config, SECRET, NOW, calculator=self.lookup)
 

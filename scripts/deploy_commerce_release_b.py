@@ -20,6 +20,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import stat
@@ -28,6 +29,8 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+PRODUCTION_ROOT = Path('/home/dankmushrooms/RootedOps')
+PRODUCTION_USER = 'dankmushrooms'
 sys.path.insert(0, str(ROOT / 'scripts'))
 from commerce_order_worker_env import ROLES, project as project_env  # noqa: E402
 
@@ -110,14 +113,30 @@ def atomic_write_private(path: Path, content: str, mode: int = 0o600) -> None:
         Path(tmp).unlink(missing_ok=True)
 
 
-def install_units(repo: Path, systemd_dir: Path, *, dry_run: bool = False) -> list:
+def render_unit(path: Path, runtime_root: Path, runtime_user: str) -> str:
+    # Reject systemd escapes, substitutions and whitespace in interpolated settings.
+    if not runtime_root.is_absolute() or not re.fullmatch(r'/[A-Za-z0-9_./-]+', str(runtime_root)):
+        raise ValueError('Use an absolute Git checkout path safe for systemd')
+    if not re.fullmatch(r'[a-z_][a-z0-9_-]*', runtime_user):
+        raise ValueError('Use an existing dedicated systemd execution identity')
+    return (path.read_text().replace(str(PRODUCTION_ROOT), str(runtime_root))
+            .replace(f'User={PRODUCTION_USER}\n', f'User={runtime_user}\n')
+            .replace(f'Group={PRODUCTION_USER}\n', f'Group={runtime_user}\n'))
+
+
+def install_units(repo: Path, systemd_dir: Path, *, dry_run: bool = False,
+                  preserve_operator: bool = False, runtime_root: Path = PRODUCTION_ROOT,
+                  runtime_user: str = PRODUCTION_USER) -> list:
     installed = []
     source_dir = repo / 'config' / 'systemd'
     for name in SYSTEMD_UNITS:
+        if preserve_operator and name == 'rootedops-order-operator.service':
+            installed.append(dict(unit=name, preserved=True))
+            continue
         src = source_dir / name
         if not src.is_file():
             raise FileNotFoundError(f'Missing systemd unit in repository: {name}')
-        text = src.read_text()
+        text = render_unit(src, runtime_root, runtime_user)
         if 'WantedBy=' in text:
             raise ValueError(f'Unit {name} must not define WantedBy= (writers must remain inactive on install)')
         dst = systemd_dir / name
@@ -215,7 +234,7 @@ def _safe_is_dir(path: Path) -> bool:
 
 
 def detect_standalone_operator(systemd_dir: Path, etc_dir: Path,
-                               standalone_root: Path = Path('/opt/rootedops-order-operator')) -> dict:
+                               standalone_root: Path = None) -> dict:
     """Detect an existing standalone Release A operator installation without reading secrets."""
     dropin_dir = systemd_dir / 'rootedops-order-operator.service.d'
     try:
@@ -226,8 +245,8 @@ def detect_standalone_operator(systemd_dir: Path, etc_dir: Path,
     op_env = etc_dir / 'commerce-order-operator.env'
     cfg_present, cfg_private = _safe_stat_file(op_cfg)
     env_present, env_private = _safe_stat_file(op_env)
-    venv_exists, _ = _safe_stat_file(standalone_root / '.venv' / 'bin' / 'python')
-    runtime_exists = _safe_is_dir(standalone_root)
+    venv_exists = bool(standalone_root and (standalone_root / '.venv/bin/python').is_file())
+    runtime_exists = bool(standalone_root and _safe_is_dir(standalone_root))
     present = any((runtime_exists, cfg_present, env_present, bool(dropins)))
     return dict(
         present=present,
@@ -283,7 +302,8 @@ def detect_interrupted_activation(run_dir: Path) -> dict:
 def build_readiness_report(repo: Path, systemd_dir: Path, run_dir: Path,
                            config_path: Path = None, mp_repo: Path = None,
                            etc_dir: Path = Path('/etc/rootedops'),
-                           standalone_root: Path = Path('/opt/rootedops-order-operator')) -> dict:
+                           standalone_root: Path = None, runtime_root: Path = PRODUCTION_ROOT,
+                           runtime_user: str = PRODUCTION_USER) -> dict:
     """Produce a redacted readiness report with zero secrets or customer data."""
     units = {}
     for name in SYSTEMD_UNITS:
@@ -292,7 +312,7 @@ def build_readiness_report(repo: Path, systemd_dir: Path, run_dir: Path,
         units[name] = dict(
             installed=installed.is_file(),
             matches_repo=(installed.is_file() and repo_unit.is_file()
-                          and sha256_file(installed) == sha256_file(repo_unit)),
+                          and installed.read_text() == render_unit(repo_unit, runtime_root, runtime_user)),
         )
     all_markers = sorted({m for markers in COMPONENT_MARKERS.values() for m in markers})
     active_markers = [m for m in all_markers if (run_dir / m).exists()]
@@ -344,6 +364,33 @@ def activate_component(component: str, run_dir: Path, config_path: Path, confirm
     actual = sha256_file(config_path)
     if actual != confirm_sha256:
         raise ValueError('Policy SHA-256 mismatch; review current configuration before activating')
+    staged_configs = {
+        'admission': 'commerce-order.json',
+        'gift-admission': 'commerce-order.json',
+        'checkout-tax': 'commerce-checkout-tax.json',
+    }
+    if component in staged_configs:
+        staged = run_dir / staged_configs[component]
+        if config_path.is_symlink() or config_path.resolve() != staged.absolute():
+            raise ValueError('Review the exact staged service credential before activation')
+        cfg = json.loads(config_path.read_text())
+        tax = cfg.get('channel_tax_policy', {})
+        if tax.get('enabled') is not True or not tax.get('policy_id'):
+            raise ValueError('An enabled reviewed channel tax policy is required')
+        if component == 'checkout-tax':
+            if tax.get('prepayment_required') is not True or not cfg.get('mappings'):
+                raise ValueError('Checkout requires prepayment verification and reviewed product mappings')
+        else:
+            routine = cfg.get('routine_order_policy', {})
+            gift = component == 'gift-admission'
+            if (routine.get('enabled') is not True or not routine.get('policy_id')
+                    or routine.get('tax_policy_id') != tax['policy_id']
+                    or (routine.get('gift_only') is True) != gift
+                    or (tax.get('gift_only') is True) != gift
+                    or (cfg.get('automatic_capture') is True) == gift
+                    or cfg.get('automation_enabled') is not True
+                    or (not gift and tax.get('prepayment_required') is not True)):
+                raise ValueError('Worker requires a matching enabled ordinary or gift policy')
     run_dir.mkdir(parents=True, exist_ok=True)
     written = []
     for marker in COMPONENT_MARKERS[component]:
@@ -362,7 +409,7 @@ def rollback_component(component: str, run_dir: Path) -> dict:
     if component == 'all':
         targets = sorted({m for markers in COMPONENT_MARKERS.values() for m in markers})
         units = []
-        for comp in ('admission', 'catalog-tax', 'catalog-participants', 'checkout-tax', 'receiver', 'operator'):
+        for comp in ('notifications', 'postage', 'admission', 'catalog-tax', 'catalog-participants', 'checkout-tax', 'receiver', 'operator'):
             units.extend(COMPONENT_UNITS[comp])
     elif component in COMPONENT_MARKERS:
         targets = list(COMPONENT_MARKERS[component])
@@ -399,7 +446,7 @@ def preflight_checks(repo: Path, systemd_dir: Path, run_dir: Path, *,
                      mp_repo: Path = None, operator_bind: str = '127.0.0.1',
                      appsmith_manifest: Path = None, venv_dir: Path = None,
                      roles: list = None, etc_dir: Path = Path('/etc/rootedops'),
-                     standalone_root: Path = Path('/opt/rootedops-order-operator')) -> dict:
+                     standalone_root: Path = None) -> dict:
     """Run automated read-only preflight checks against installed runtime and source revisions."""
     checks = []
     checks.append(dict(name='python_version', ok=sys.version_info >= (3, 10),
@@ -458,10 +505,12 @@ def preflight_checks(repo: Path, systemd_dir: Path, run_dir: Path, *,
 def operational_acceptance(repo: Path, systemd_dir: Path, run_dir: Path, *,
                            config_path: Path = None, mp_repo: Path = None,
                            etc_dir: Path = Path('/etc/rootedops'),
-                           standalone_root: Path = Path('/opt/rootedops-order-operator')) -> dict:
+                           standalone_root: Path = None, runtime_root: Path = PRODUCTION_ROOT,
+                           runtime_user: str = PRODUCTION_USER) -> dict:
     """Run non-destructive post-install/activation acceptance checks and emit redacted summary."""
     report = build_readiness_report(repo, systemd_dir, run_dir, config_path=config_path,
-                                    mp_repo=mp_repo, etc_dir=etc_dir, standalone_root=standalone_root)
+                                    mp_repo=mp_repo, etc_dir=etc_dir, standalone_root=standalone_root,
+                                    runtime_root=runtime_root, runtime_user=runtime_user)
     fence_script = repo / 'backup' / 'commerce-timer-fence.sh'
     fence_syntax = subprocess.run(['bash', '-n', str(fence_script)],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
@@ -475,13 +524,69 @@ def operational_acceptance(repo: Path, systemd_dir: Path, run_dir: Path, *,
     )
 
 
+def host_install_plan(repo: Path, systemd_dir: Path, run_dir: Path, etc_dir: Path,
+                      standalone_root: Path, dotenv: Path, roles: list,
+                      runtime_root: Path = PRODUCTION_ROOT) -> dict:
+    """Read-only host inventory; never stop a service or print configuration values."""
+    standalone = detect_standalone_operator(systemd_dir, etc_dir, standalone_root)
+    preserve = standalone['present']
+    blockers = []
+    if preserve and (not standalone['config_private']
+                     or standalone['env_present'] and not standalone['env_private']
+                     or standalone_root is not None and not all(standalone[k] for k in (
+                         'runtime_dir_exists', 'venv_exists', 'env_present'))):
+        blockers.append('standalone_operator_incomplete')
+    if preserve and not (systemd_dir / 'rootedops-order-operator.service').is_file():
+        blockers.append('standalone_operator_unit_missing')
+    role_check = validate_dotenv_for_roles(dotenv, roles) if dotenv else dict(ok=False, failed_roles=roles)
+    if not role_check['ok']:
+        blockers.append('role_environment_requirements')
+    runtime = check_venv_psycopg(runtime_root / '.commerce-venv')
+    if not runtime['ok']:
+        blockers.append('runtime_venv_not_ready')
+    for name in ('integrations/commerce/production_order.py', 'scripts/commerce_catalog_participant.py'):
+        if not (runtime_root / name).is_file():
+            blockers.append('runtime_source_missing:' + name)
+    markers = sorted(p.name for p in run_dir.glob('*authorized') if p.is_file())
+    other_markers = [m for m in markers if not (preserve and m == 'commerce-order-operator-authorized')]
+    if other_markers:
+        blockers.append('active_authorization_markers')
+    active = []
+    # Host-only checks: do not use process arguments or environment (may contain secrets).
+    if systemd_dir == Path('/etc/systemd/system'):
+        names = list(SYSTEMD_UNITS) + ['dank-usps-label@production.timer',
+                                        'dank-usps-label@production.service']
+        names += list(COMPONENT_UNITS['catalog-participants'])
+        for name in sorted(set(names)):
+            res = subprocess.run(['systemctl', 'is-active', name],
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            if res.stdout.strip() in ('active', 'activating', 'deactivating', 'reloading'):
+                active.append(name)
+        if any(n != 'rootedops-order-operator.service' or not preserve for n in active):
+            blockers.append('active_services_require_reviewed_drain')
+        sockets = subprocess.run(['ss', '-H', '-ltn', 'sport = :8102'],
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        if sockets.returncode != 0:
+            blockers.append('receiver_socket_probe_failed')
+        elif sockets.stdout.strip():
+            blockers.append('legacy_receiver_listener_requires_cutover')
+    return dict(ok=not blockers, blockers=blockers, preserve_operator=preserve,
+                standalone_operator=standalone, runtime_venv=runtime,
+                role_requirements=role_check, authorization_markers=markers,
+                active_services=active,
+                planned_units=[n for n in SYSTEMD_UNITS if not
+                               (preserve and n == 'rootedops-order-operator.service')])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--repo', type=Path, default=ROOT)
     parser.add_argument('--systemd-dir', type=Path, default=Path('/etc/systemd/system'))
     parser.add_argument('--run-dir', type=Path, default=Path('/run/rootedops'))
     parser.add_argument('--etc-dir', type=Path, default=Path('/etc/rootedops'))
-    parser.add_argument('--standalone-root', type=Path, default=Path('/opt/rootedops-order-operator'))
+    parser.add_argument('--runtime-root', type=Path, default=PRODUCTION_ROOT, help='Installed Git checkout')
+    parser.add_argument('--runtime-user', default=PRODUCTION_USER, help='Installed execution user and group')
+    parser.add_argument('--standalone-root', type=Path, help='Optional existing historical operator runtime to preserve')
     sub = parser.add_subparsers(dest='command', required=True)
 
     pre = sub.add_parser('preflight', help='Run read-only preflight checks against installed runtime and revisions')
@@ -493,11 +598,17 @@ def main():
     pre.add_argument('--operator-bind', default='127.0.0.1')
     pre.add_argument('--appsmith-manifest', type=Path)
 
+    plan = sub.add_parser('plan', help='Inspect host installation prerequisites without changes')
+    plan.add_argument('--dotenv', type=Path, required=True)
+    plan.add_argument('--roles', nargs='*', default=[], choices=sorted(ROLES))
+
     inst = sub.add_parser('install', help='Install units and project role .env files without activating writers')
     inst.add_argument('--dotenv', type=Path, help='Private RootedOps .env file')
     inst.add_argument('--roles', nargs='*', default=[], choices=sorted(ROLES))
     inst.add_argument('--venv', type=Path, help='Verify runtime venv and psycopg before installing')
     inst.add_argument('--dry-run', action='store_true')
+    inst.add_argument('--inbox-config', type=Path, help='Reviewed receiver configuration for inbox schema preparation')
+    inst.add_argument('--inbox-operator-env', type=Path, help='Existing separate read-only operator projection')
 
     mig = sub.add_parser('migrate-config', help='Upgrade legacy commerce-order.json to Release B schema')
     mig.add_argument('source', type=Path)
@@ -529,23 +640,51 @@ def main():
                                etc_dir=args.etc_dir, standalone_root=args.standalone_root)
         print(json.dumps(res, indent=2, sort_keys=True))
         sys.exit(0 if res['ok'] else 1)
+    elif args.command == 'plan':
+        result = host_install_plan(args.repo, args.systemd_dir, args.run_dir,
+                                   args.etc_dir, args.standalone_root, args.dotenv, args.roles,
+                                   runtime_root=args.runtime_root)
+        print(json.dumps(result, indent=2, sort_keys=True))
+        sys.exit(0 if result['ok'] else 1)
     elif args.command == 'install':
+        plan = host_install_plan(args.repo, args.systemd_dir, args.run_dir,
+                                 args.etc_dir, args.standalone_root, args.dotenv, args.roles,
+                                   runtime_root=args.runtime_root)
+        if args.dry_run or not plan['ok']:
+            print(json.dumps(plan, indent=2, sort_keys=True))
+            sys.exit(0 if plan['ok'] else 1)
         if args.venv:
             vc = check_venv_psycopg(args.venv)
             if not vc['ok']:
                 raise RuntimeError(f"Target runtime venv check failed: {vc['detail']}")
+        inbox_roles = {'receiver', 'worker', 'gift-worker'} & set(args.roles)
+        if inbox_roles:
+            if not args.inbox_config or not args.dotenv:
+                parser.error('Inbox roles require the reviewed receiver configuration and private dotenv')
+            command = [
+                str((args.venv or args.runtime_root / '.commerce-venv') / 'bin/python'),
+                '-B', str(args.repo / 'scripts/commerce_inbox_schema.py'),
+                '--dotenv', str(args.dotenv), '--receiver-config', str(args.inbox_config),
+            ]
+            operator_env = args.inbox_operator_env or args.run_dir / 'commerce-order-operator.env'
+            if args.inbox_operator_env or operator_env.is_file():
+                command.extend(['--operator-env', str(operator_env)])
+            subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
         standalone = detect_standalone_operator(args.systemd_dir, args.etc_dir, args.standalone_root)
-        units = install_units(args.repo, args.systemd_dir, dry_run=args.dry_run)
+        units = install_units(args.repo, args.systemd_dir, dry_run=args.dry_run,
+                              preserve_operator=plan['preserve_operator'], runtime_root=args.runtime_root,
+                              runtime_user=args.runtime_user)
         roles = project_roles(args.dotenv, args.run_dir, args.roles, dry_run=args.dry_run) if args.dotenv else []
         print(json.dumps(dict(installed_units=units, projected_roles=roles,
                               standalone_operator_preserved=standalone['present'],
-                              writers_activated=False), indent=2, sort_keys=True))
+                              inbox_schema_prepared=bool(inbox_roles), writers_activated=False), indent=2, sort_keys=True))
     elif args.command == 'migrate-config':
         print(json.dumps(migrate_legacy_config(args.source, args.destination), indent=2, sort_keys=True))
     elif args.command == 'verify':
         print(json.dumps(build_readiness_report(args.repo, args.systemd_dir, args.run_dir,
                                                 config_path=args.config, mp_repo=args.mp_repo,
-                                                etc_dir=args.etc_dir, standalone_root=args.standalone_root),
+                                                etc_dir=args.etc_dir, standalone_root=args.standalone_root,
+                                                runtime_root=args.runtime_root, runtime_user=args.runtime_user),
                          indent=2, sort_keys=True))
     elif args.command == 'activate':
         print(json.dumps(activate_component(args.component, args.run_dir, args.config,
@@ -553,7 +692,8 @@ def main():
     elif args.command == 'accept':
         res = operational_acceptance(args.repo, args.systemd_dir, args.run_dir,
                                      config_path=args.config, mp_repo=args.mp_repo,
-                                     etc_dir=args.etc_dir, standalone_root=args.standalone_root)
+                                     etc_dir=args.etc_dir, standalone_root=args.standalone_root,
+                                     runtime_root=args.runtime_root, runtime_user=args.runtime_user)
         print(json.dumps(res, indent=2, sort_keys=True))
         sys.exit(0 if res['ok'] else 1)
     elif args.command == 'rollback':

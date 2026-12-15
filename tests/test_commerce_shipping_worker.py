@@ -45,7 +45,9 @@ class ShippingWorkerTests(unittest.TestCase):
             self.assertIn('ConditionPathExists=/run/rootedops/usps-%i-authorized', unit)
         self.assertIn('LoadCredential=shipping.env:/run/rootedops/mp-shipping.env', service)
         self.assertIn('--environment %i', service)
-        self.assertIn('DynamicUser=yes', service)
+        self.assertIn('User=dankmushrooms', service)
+        self.assertIn('ProtectHome=tmpfs', service)
+        self.assertIn('BindReadOnlyPaths=/home/dankmushrooms/mushroomprocess/.shipping-venv', service)
 
     def test_projection_refuses_symlinks(self):
         with tempfile.TemporaryDirectory() as directory:

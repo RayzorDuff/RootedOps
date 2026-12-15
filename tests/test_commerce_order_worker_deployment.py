@@ -16,6 +16,8 @@ VALUES = dict(
     COMMERCE_LIVE_MP_DSN='postgresql://mp@127.0.0.1/mp',
     COMMERCE_LIVE_WEBHOOK_SECRET='w' * 40,
     COMMERCE_ORDER_OPERATOR_TOKEN='o' * 50,
+    COMMERCE_OPERATOR_INBOX_DSN='postgresql://read_inbox@127.0.0.1/inbox',
+    COMMERCE_OPERATOR_MP_DSN='postgresql://read_mp@127.0.0.1/mp',
     ERP_AUTHORIZATION='token synthetic:synthetic',
     COMMERCE_CAPTURE_EVIDENCE_KEY='c' * 40,
     COMMERCE_CHANNEL_TAX_EVIDENCE_KEY='t' * 40,
@@ -51,6 +53,8 @@ class OrderWorkerEnvTests(unittest.TestCase):
                                          'COMMERCE_PRODUCTION_ORDER_PILOT'})
         self.assertNotIn('COMMERCE_LIVE_WEBHOOK_SECRET', worker)
         self.assertNotIn('COMMERCE_LIVE_WEBHOOK_SECRET', operator)
+        self.assertEqual(operator['COMMERCE_LIVE_INBOX_DSN'], VALUES['COMMERCE_OPERATOR_INBOX_DSN'])
+        self.assertEqual(operator['COMMERCE_LIVE_MP_DSN'], VALUES['COMMERCE_OPERATOR_MP_DSN'])
         self.assertNotIn('ERP_AUTHORIZATION', operator)
         self.assertNotIn('CLOVER_LIVE_PRIVATE_KEY', operator)
         self.assertNotIn('COMMERCE_ORDER_OPERATOR_TOKEN', worker)
@@ -89,8 +93,9 @@ class OrderUnitContractTests(unittest.TestCase):
                      'rootedops-order-operator.service'):
             text = self.unit(name)
             self.assertRegex(text, r'ConditionPathExists=/run/rootedops/commerce-order-[a-z]+-authorized', name)
-            for line in ('DynamicUser=yes', 'NoNewPrivileges=yes', 'ProtectSystem=strict', 'CapabilityBoundingSet=',
-                         'LoadCredential=commerce-order.json:/etc/rootedops/commerce-order.json'):
+            for line in ('User=dankmushrooms', 'Group=dankmushrooms', 'NoNewPrivileges=yes', 'ProtectSystem=strict', 'CapabilityBoundingSet=',
+                         'LoadCredential=commerce-order.json:', 'ProtectHome=tmpfs',
+                         'BindReadOnlyPaths=/home/dankmushrooms/RootedOps/integrations/commerce'):
                 self.assertIn(line, text, name)
             self.assertNotRegex(text, r'(?i)(secret|token|password|key)=\S')
 
@@ -125,7 +130,7 @@ class OrderUnitContractTests(unittest.TestCase):
         service = self.unit('rootedops-catalog-participant@.service')
         for setting in ('ConditionPathExists=/run/rootedops/catalog-participant-%i-authorized',
                         'ConditionPathExists=/run/rootedops/catalog-participant-%i.json',
-                        'DynamicUser=yes', 'NoNewPrivileges=yes', 'ProtectSystem=strict',
+                        'User=dankmushrooms', 'Group=dankmushrooms', 'NoNewPrivileges=yes', 'ProtectSystem=strict',
                         'CapabilityBoundingSet=', 'commerce_catalog_participant.py'):
             self.assertIn(setting, service)
         self.assertNotIn('WantedBy', service)
@@ -133,12 +138,13 @@ class OrderUnitContractTests(unittest.TestCase):
     def test_checkout_listens_apart_from_admission_and_requires_volatile_authorization(self):
         service = self.unit('rootedops-checkout-tax.service')
         for setting in ('ConditionPathExists=/run/rootedops/commerce-checkout-tax-authorized',
-                        'DynamicUser=yes', 'ProtectHome=yes', 'checkout_tax.py --config'):
+                        'User=dankmushrooms', 'Group=dankmushrooms', 'ProtectHome=tmpfs', 'checkout_tax.py --config'):
             self.assertIn(setting, service)
         role = ROLES['checkout-tax']
         self.assertEqual(role['required'], {'COMMERCE_CHECKOUT_TAX_TOKEN', 'COMMERCE_CHECKOUT_TAX_EVIDENCE_KEY'})
         self.assertEqual(role['optional'], {'COMMERCE_JURISDICTION_EVIDENCE_KEY',
-                                            'COMMERCE_CHECKOUT_RESOLVER_TOKEN', 'COMMERCE_CO_TTR_API_TOKEN'})
+                                            'COMMERCE_CHECKOUT_RESOLVER_TOKEN', 'COMMERCE_CO_TTR_API_TOKEN',
+                                            'COMMERCE_CHECKOUT_CATALOG_RUNTIME'})
 
 
 if __name__ == '__main__':

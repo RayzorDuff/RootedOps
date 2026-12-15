@@ -6,17 +6,23 @@ ConditionPathExists=/run/rootedops/catalog-participant-%i.json
 
 [Service]
 Type=simple
-DynamicUser=yes
+User=dankmushrooms
+Group=dankmushrooms
 StateDirectory=rootedops-catalog-participant-%i
 StateDirectoryMode=0700
 LoadCredential=participant.json:/run/rootedops/catalog-participant-%i.json
-WorkingDirectory=/opt/rootedops
-ExecStart=/opt/rootedops/.commerce-venv/bin/python -B /opt/rootedops/scripts/commerce_catalog_participant.py %d/participant.json
+WorkingDirectory=/home/dankmushrooms/RootedOps
+ExecStart=/home/dankmushrooms/RootedOps/.commerce-venv/bin/python -B /home/dankmushrooms/RootedOps/scripts/commerce_catalog_participant.py %d/participant.json
 Restart=on-failure
 RestartSec=5s
 NoNewPrivileges=yes
 ProtectSystem=strict
-ProtectHome=yes
+ProtectHome=tmpfs
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/integrations/commerce
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/.commerce-venv
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/scripts
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/erpnext/apps/rootedops_commerce
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/backup
 PrivateTmp=yes
 PrivateDevices=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

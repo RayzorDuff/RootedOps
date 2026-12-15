@@ -8,6 +8,16 @@ from tax_coverage import plan_coverage, reconcile_coverage
 
 
 class AdmissionStatusTests(TestCase):
+    def test_clover_ceiling_hold_is_actionable_and_remains_unfulfilled(self):
+        receipt = dict(revision=1, event_id='a', last_error='above_automatic_admission_limit',
+                       state='dead', mushroomprocess=None, erp=None)
+        status = admission_status([receipt], {})
+        self.assertEqual(status['admission_stage'], 'financial_review')
+        self.assertEqual(status['next_step'], 'above_automatic_admission_limit')
+        self.assertIn('existing Clover capture', status['review_action'])
+        self.assertEqual(status['safe_retry_event_id'], 'a')
+        self.assertFalse(status['fulfillment_prerequisites_verified'])
+
     def test_held_units_await_erp_and_cannot_be_assigned(self):
         receipt = dict(revision=1, event_id='a', last_error='erp_staging:native_pricing',
                        state='dead', mushroomprocess={'status': 'applied'}, erp=None)

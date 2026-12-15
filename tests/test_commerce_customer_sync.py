@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import hmac
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -80,6 +81,18 @@ class CustomerSignals(unittest.TestCase):
         self.assertIn('operation=consume_signal', stderr.getvalue())
         self.assertIn('status=403', stderr.getvalue())
         self.assertNotIn('private response body', stderr.getvalue())
+
+    @patch.dict(os.environ, COMMERCE_ERP_LOCAL_TLS='1')
+    @patch('customer_signals.subprocess.run')
+    def test_local_erp_transport_routes_only_the_canonical_tls_origin(self, run):
+        run.return_value = SimpleNamespace(returncode=0, stdout='{}\n200')
+        for origin, local in (('erp.danks.store', True), ('erp-test.danks.store', False)):
+            request_erp_customer(f'https://{origin}/api/method/ping', 'synthetic', 'POST', {})
+            argv = run.call_args.args[0]
+            self.assertEqual('--resolve' in argv, local)
+            if local:
+                self.assertIn('erp.danks.store:443:127.0.0.1', argv)
+            self.assertNotIn('--insecure', argv)
 
     def test_customer_worker_does_not_apply_inventory_and_resumes_erp_receipt(self):
         raw, signature = signed()
