@@ -1096,6 +1096,89 @@ class GuidedDecisionsAcceptanceTests(unittest.TestCase):
         self.assertEqual(len(erp_calls), 1)
         self.assertEqual(row['state'], 'done')
 
+    def test_interim_shared_authorized_principal_via_server_decision_token(self):
+        import os
+        from unittest.mock import patch
+        import production_order
+
+        interim_token = 'I' * 64
+        interim_principal = 'appsmith-operator@danks.store'
+        with patch.dict(os.environ, {
+            'COMMERCE_ORDER_DECISION_TOKEN': interim_token,
+            'COMMERCE_ORDER_DECISION_PRINCIPAL': interim_principal,
+        }, clear=False):
+            os.environ.pop('COMMERCE_OPERATOR_IDENTITY_KEY', None)
+            os.environ.pop('COMMERCE_ORDER_ACTOR_TOKENS_FILE', None)
+            tokens = production_order._load_operator_actor_tokens()
+            proxy_tok = production_order._proxy_decision_token()
+        self.assertEqual(tokens, {interim_token: interim_principal})
+        self.assertIsNone(proxy_tok)
+
+        inbox = InMemoryInbox()
+        gift = make_woo_order(
+            805, subtotal='24.00', line_total='0.00',
+            coupons=[{'code': 'ownergift', 'discount': '24.00', 'discount_tax': '0.00'}],
+            payment_method='', transaction_id='',
+        )
+        key, row = inbox.add_order(gift)
+        row['state'] = 'dead'
+        row['last_error'] = 'owner_distribution_decision_required'
+        cfg = {
+            **BASE_CONFIG,
+            'guided_decisions': {
+                **GUIDED_POLICY,
+                'authorities': {
+                    'roles': {
+                        **GUIDED_POLICY['authorities']['roles'],
+                        'owner': [*GUIDED_POLICY['authorities']['roles']['owner'], interim_principal],
+                    },
+                },
+            },
+        }
+        ro_token = 'R' * 64
+        app = mount_operator_admission(
+            lambda e, sr: (sr('404 Not Found', []), [b''])[1],
+            inbox, {}, SITE, ro_token,
+            admission_status, lambda mp, k: {},
+            erp_origin='https://erp.danks.store',
+            config=cfg,
+            actor_tokens=tokens,
+        )
+        # Browser sends NO X-Operator-Actor header and NO body.actor; server derives principal from server token!
+        st, status_body = call_wsgi(app, 'GET', '/operator/admission/805', token=interim_token)
+        self.assertEqual(st, '200 OK')
+        self.assertTrue(status_body['blocker']['authorization']['actor_authorized'])
+        self.assertEqual(status_body['blocker']['authorization']['actor'], interim_principal)
+
+        opt = status_body['blocker']['allowed_decisions'][0]
+        payload = {
+            'event_id': row['event_id'],
+            'revision': row['revision'],
+            'commercial_sha256': status_body['order_identity']['commercial_sha256'],
+            'decision': opt['decision'],
+            'policy_id': opt['policy_id'],
+            'policy_version': opt['policy_version'],
+            'reason': 'Owner authorized personal gift via interim Appsmith principal',
+            'supporting_reference': 'GIFT-805',
+        }
+        # Read-only token still fails closed
+        st_ro, body_ro = call_wsgi(app, 'POST', '/operator/admission/805/decision', token=ro_token, body=payload)
+        self.assertEqual(st_ro, '403 Forbidden')
+        self.assertEqual(body_ro['error'], 'unverified_operator_identity')
+
+        # Spoofed browser actor header still rejected
+        st_spoof, body_spoof = call_wsgi(
+            app, 'POST', '/operator/admission/805/decision', token=interim_token,
+            actor='someoneelse@danks.store', body=payload,
+        )
+        self.assertEqual(st_spoof, '403 Forbidden')
+        self.assertEqual(body_spoof['error'], 'spoofed_actor')
+
+        # Clean server-side interim principal succeeds and records actual shared principal!
+        st_ok, body_ok = call_wsgi(app, 'POST', '/operator/admission/805/decision', token=interim_token, body=payload)
+        self.assertEqual(st_ok, '202 Accepted')
+        self.assertEqual(body_ok['decision']['actor'], interim_principal)
+
 
 if __name__ == '__main__':
     unittest.main()
