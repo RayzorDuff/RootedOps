@@ -393,6 +393,42 @@ class ShipmentNotificationTests(unittest.TestCase):
             )
         self.assertEqual(res['status'], 'ambiguous_review_required')
 
+    def test_interrupted_in_flight_sending_claim_escalates_ambiguous_never_resends(self):
+        # Simulate crash inside WooCommerce after pre-send 'sending' claim and external mail handoff.
+        ship = dict(self.shipment, handoff_at='2026-12-16T15:13:00-07:00')
+        def timeout_deliver(order_id, event):
+            raise TimeoutError('Connection dropped after WooCommerce started wp_mail')
+
+        res1 = sn.dispatch_notification(
+            self.db, ship, 'carrier_handover',
+            cutoff_iso=self.cutoff, deliver=timeout_deliver,
+            reconcile=lambda oid, key: dict(found=True, status='sending', email_id='rootedops_carrier_handover'),
+            enabled=True,
+        )
+        self.assertEqual(res1['status'], 'ambiguous_review_required')
+
+        # Subsequent retry reconciles against WooCommerce: 'sending' MUST stay ambiguous (no duplicate resend).
+        deliver_called = []
+        res2 = sn.dispatch_notification(
+            self.db, ship, 'carrier_handover',
+            cutoff_iso=self.cutoff, deliver=lambda oid, ev: deliver_called.append(ev) or {'status': 'sent'},
+            reconcile=lambda oid, key: dict(found=True, status='sending', email_id='rootedops_carrier_handover'),
+            enabled=True,
+        )
+        self.assertEqual(res2['status'], 'ambiguous_review_required')
+        self.assertEqual(res2['prior_status'], 'sending')
+        self.assertEqual(deliver_called, [])
+
+        # If WooCommerce explicitly persisted status='failed' (wp_mail returned false), retry is safe.
+        res3 = sn.dispatch_notification(
+            self.db, ship, 'carrier_handover',
+            cutoff_iso=self.cutoff, deliver=self.woo.deliver,
+            reconcile=lambda oid, key: dict(found=True, status='failed', email_id='rootedops_carrier_handover'),
+            enabled=True,
+        )
+        self.assertEqual(res3['status'], 'sent')
+        self.assertEqual(len(self.woo.emails), 1)
+
 
 if __name__ == '__main__':
     unittest.main()

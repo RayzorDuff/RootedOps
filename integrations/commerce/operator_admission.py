@@ -1,8 +1,10 @@
 """Restricted server-side intake status, guided operator decisions, and bounded requeue."""
 
+import hashlib
 import hmac
 import json
 import re
+import time
 from urllib.parse import quote
 
 from guided_decisions import (
@@ -16,6 +18,9 @@ from guided_decisions import (
 from inbox import DecisionConflictError, StaleOrderRevisionError
 
 MAX_DECISION_BODY_BYTES = 8192
+MAX_IDENTITY_SKEW_SECONDS = 120
+TOKEN_RE = re.compile(r'^[A-Za-z0-9_-]{43,128}$')
+UNTRUSTED_AUTH_FIELDS = frozenset({'roles', 'actor_roles', 'authorized', 'actor_authorized'})
 
 
 def _token_valid(environ, expected):
@@ -25,6 +30,62 @@ def _token_valid(environ, expected):
         environ.get('HTTP_AUTHORIZATION', '').encode(),
         ('Bearer ' + expected).encode(),
     )
+
+
+def sign_operator_identity(actor, method, path, timestamp, signing_key):
+    """Sign a server-verified operator identity assertion for proxy -> operator transport."""
+    normalized = normalize_actor(actor)
+    if not normalized:
+        raise ValueError('Verified operator email required')
+    if not isinstance(signing_key, str) or len(signing_key) < 32:
+        raise ValueError('High-entropy operator identity signing key required')
+    ts = str(int(timestamp))
+    message = f'v1\n{ts}\n{method.upper()}\n{path}\n{normalized}'.encode()
+    return hmac.digest(signing_key.encode(), message, 'sha256').hex()
+
+
+def verify_operator_identity(environ, signing_key, *, now=None, max_skew_seconds=MAX_IDENTITY_SKEW_SECONDS):
+    """Verify an HMAC-SHA256 server-signed operator identity assertion.
+
+    Returns the verified lowercase email when valid, or None if absent/invalid.
+    Never falls back to unsigned browser headers or request body claims.
+    """
+    if not isinstance(signing_key, str) or len(signing_key) < 32:
+        return None
+    raw_actor = environ.get('HTTP_X_OPERATOR_VERIFIED_ACTOR')
+    raw_ts = environ.get('HTTP_X_OPERATOR_VERIFIED_TIMESTAMP')
+    raw_sig = environ.get('HTTP_X_OPERATOR_VERIFIED_SIGNATURE')
+    if not raw_actor or not raw_ts or not raw_sig:
+        return None
+    actor = normalize_actor(raw_actor)
+    if not actor or not re.fullmatch(r'[0-9]{10,12}', str(raw_ts).strip()):
+        return None
+    if not re.fullmatch(r'[a-f0-9]{64}', str(raw_sig).strip()):
+        return None
+    ts = int(raw_ts)
+    current = int(time.time()) if now is None else int(now)
+    if abs(current - ts) > max_skew_seconds:
+        return None
+    method = environ.get('REQUEST_METHOD', '').upper()
+    path = environ.get('PATH_INFO', '')
+    expected = sign_operator_identity(actor, method, path, ts, signing_key)
+    if not hmac.compare_digest(expected, str(raw_sig).strip()):
+        return None
+    return actor
+
+
+def _match_actor_token(environ, actor_tokens):
+    if not actor_tokens:
+        return None
+    auth = environ.get('HTTP_AUTHORIZATION', '')
+    if not auth.startswith('Bearer '):
+        return None
+    presented = auth[len('Bearer '):].encode()
+    matched = None
+    for secret, email in actor_tokens.items():
+        if hmac.compare_digest(presented, secret.encode()):
+            matched = email
+    return matched
 
 
 def _format_admission_report(report, erp_origin):
@@ -116,12 +177,31 @@ def mount_operator_admission(
     erp_origin=None,
     config=None,
     decision_token=None,
+    actor_tokens=None,
+    identity_signing_key=None,
     resume_trigger=None,
 ):
-    if not re.fullmatch(r'[A-Za-z0-9_-]{43,128}', token):
+    if not TOKEN_RE.fullmatch(token):
         raise ValueError('Use a dedicated high-entropy operator admission token')
-    if decision_token is not None and not re.fullmatch(r'[A-Za-z0-9_-]{43,128}', decision_token):
+    if decision_token is not None and not TOKEN_RE.fullmatch(decision_token):
         raise ValueError('Use a dedicated high-entropy operator decision token')
+    if decision_token is not None and hmac.compare_digest(decision_token.encode(), token.encode()):
+        raise ValueError('Operator decision token must be distinct from the read-only operator token')
+    if identity_signing_key is not None and (not isinstance(identity_signing_key, str) or len(identity_signing_key) < 32):
+        raise ValueError('Use a dedicated high-entropy operator identity signing key')
+    normalized_actor_tokens = {}
+    if actor_tokens is not None:
+        if not isinstance(actor_tokens, dict):
+            raise ValueError('Actor tokens must map high-entropy tokens to verified operator emails')
+        for secret, email in actor_tokens.items():
+            norm_email = normalize_actor(email)
+            if not isinstance(secret, str) or not TOKEN_RE.fullmatch(secret) or not norm_email:
+                raise ValueError('Each actor token requires a high-entropy token and verified operator email')
+            if hmac.compare_digest(secret.encode(), token.encode()):
+                raise ValueError('Actor token must be distinct from the shared read-only operator token')
+            if decision_token is not None and hmac.compare_digest(secret.encode(), decision_token.encode()):
+                raise ValueError('Actor token must be distinct from the proxy decision token')
+            normalized_actor_tokens[secret] = norm_email
     prefix = '/operator/admission/'
 
     def application(environ, start_response):
@@ -130,22 +210,32 @@ def mount_operator_admission(
             return webhooks(environ, start_response)
         status, response = '404 Not Found', {'error': 'not_found'}
         read_valid = _token_valid(environ, token)
-        write_valid = _token_valid(environ, decision_token or token)
+        token_actor = _match_actor_token(environ, normalized_actor_tokens)
+        proxy_valid = bool(decision_token and _token_valid(environ, decision_token))
+        signed_actor = verify_operator_identity(environ, identity_signing_key) if proxy_valid else None
         suffix = path[len(prefix):]
         match_status_or_retry = re.fullmatch(r'([1-9][0-9]{0,18})(?:/retry/([a-f0-9]{64}))?', suffix)
         match_decision = re.fullmatch(r'([1-9][0-9]{0,18})/decision', suffix)
 
         method = environ.get('REQUEST_METHOD')
         if not environ.get('QUERY_STRING'):
-            if read_valid and match_status_or_retry and int(match_status_or_retry[1]) < 2**63:
+            if (read_valid or token_actor or proxy_valid) and match_status_or_retry and int(match_status_or_retry[1]) < 2**63:
                 key = ('woocommerce', site, match_status_or_retry[1])
                 try:
                     if method == 'GET' and not match_status_or_retry[2]:
+                        verified_read_actor = token_actor or signed_actor
                         header_actor = environ.get('HTTP_X_OPERATOR_ACTOR')
-                        report, *_ = _load_order_state(
-                            inbox, mp, key, summarize, ledger, config, header_actor, erp_origin,
-                        )
-                        status, response = '200 OK', report
+                        if verified_read_actor and header_actor and normalize_actor(header_actor) != verified_read_actor:
+                            status, response = '403 Forbidden', {
+                                'error': 'spoofed_actor',
+                                'message': 'Presented operator header disagrees with server-verified identity.',
+                            }
+                        else:
+                            display_actor = verified_read_actor or header_actor
+                            report, *_ = _load_order_state(
+                                inbox, mp, key, summarize, ledger, config, display_actor, erp_origin,
+                            )
+                            status, response = '200 OK', report
                     elif (method == 'POST' and match_status_or_retry[2]
                           and environ.get('CONTENT_LENGTH', '') in ('', '0')):
                         if (inbox.requeue_held_order(key, match_status_or_retry[2])
@@ -164,20 +254,28 @@ def mount_operator_admission(
                             status, response = '409 Conflict', {'error': 'receipt_requires_review'}
                 except Exception:
                     status, response = '503 Service Unavailable', {'error': 'admission_status_unavailable'}
-            elif write_valid and match_decision and int(match_decision[1]) < 2**63 and method == 'POST':
-                key = ('woocommerce', site, match_decision[1])
-                try:
-                    body = _parse_decision_body(environ)
-                except (ValueError, json.JSONDecodeError):
-                    status, response = '400 Bad Request', {
-                        'error': 'invalid_decision_request',
-                        'message': 'Provide a valid JSON decision payload.',
+            elif match_decision and int(match_decision[1]) < 2**63 and method == 'POST':
+                verified_actor = token_actor or signed_actor
+                if verified_actor:
+                    key = ('woocommerce', site, match_decision[1])
+                    try:
+                        body = _parse_decision_body(environ)
+                    except (ValueError, json.JSONDecodeError):
+                        status, response = '400 Bad Request', {
+                            'error': 'invalid_decision_request',
+                            'message': 'Provide a valid JSON decision payload.',
+                        }
+                    else:
+                        status, response = _handle_decision(
+                            environ, body, key, inbox, mp, summarize, ledger,
+                            config, erp_origin, resume_trigger, verified_actor=verified_actor,
+                        )
+                elif read_valid or proxy_valid:
+                    # Shared read-only token or unsigned browser actor headers cannot authorize decisions.
+                    status, response = '403 Forbidden', {
+                        'error': 'unverified_operator_identity',
+                        'message': 'Server-verified operator identity is required to submit an admission decision.',
                     }
-                else:
-                    status, response = _handle_decision(
-                        environ, body, key, inbox, mp, summarize, ledger,
-                        config, erp_origin, resume_trigger,
-                    )
 
         raw_body = json.dumps(response, default=str).encode()
         start_response(
@@ -193,7 +291,13 @@ def mount_operator_admission(
     return application
 
 
-def _handle_decision(environ, body, key, inbox, mp, summarize, ledger, config, erp_origin, resume_trigger):
+def _handle_decision(environ, body, key, inbox, mp, summarize, ledger, config, erp_origin, resume_trigger, *, verified_actor):
+    if UNTRUSTED_AUTH_FIELDS & set(body):
+        return '400 Bad Request', {
+            'error': 'untrusted_authorization_fields',
+            'message': 'Role or authorization labels must not be supplied by the browser.',
+        }
+
     event_id = body.get('event_id')
     revision = body.get('revision')
     decision = body.get('decision')
@@ -203,19 +307,26 @@ def _handle_decision(environ, body, key, inbox, mp, summarize, ledger, config, e
     reason = body.get('reason')
     supporting_reference = body.get('supporting_reference') or ''
 
-    header_actor = environ.get('HTTP_X_OPERATOR_ACTOR')
-    body_actor = body.get('actor')
-    if header_actor and body_actor and normalize_actor(header_actor) != normalize_actor(body_actor):
-        return '400 Bad Request', {
-            'error': 'actor_mismatch',
-            'message': 'Authenticated operator header and payload actor do not match.',
-        }
-    actor = normalize_actor(header_actor or body_actor)
+    actor = normalize_actor(verified_actor)
     if not actor:
         return '403 Forbidden', {
-            'error': 'unauthorized_actor',
-            'message': 'A verified operator email identity is required to submit an admission decision.',
+            'error': 'unverified_operator_identity',
+            'message': 'A server-verified operator email identity is required to submit an admission decision.',
             'required_roles': [],
+        }
+
+    # Cross-check any browser-provided actor hint so spoofed actors are explicitly rejected.
+    header_actor = environ.get('HTTP_X_OPERATOR_ACTOR')
+    body_actor = body.get('actor')
+    if header_actor is not None and str(header_actor).strip() and normalize_actor(header_actor) != actor:
+        return '403 Forbidden', {
+            'error': 'spoofed_actor',
+            'message': 'Browser-provided operator header disagrees with server-verified identity.',
+        }
+    if body_actor is not None and str(body_actor).strip() and normalize_actor(body_actor) != actor:
+        return '403 Forbidden', {
+            'error': 'spoofed_actor',
+            'message': 'Browser-provided actor field disagrees with server-verified identity.',
         }
 
     if (not isinstance(event_id, str) or not re.fullmatch(r'[a-f0-9]{64}', event_id)

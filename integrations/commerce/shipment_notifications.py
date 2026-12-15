@@ -414,22 +414,38 @@ def dispatch_notification(db: sqlite3.Connection, shipment: dict, milestone: str
                 return dict(status='ambiguous_review_required', idempotency_key=key, event_key=key,
                             provider_message_id=msg_id)
             if checked.get('found'):
-                prior_state = checked.get('status') if checked.get('status') in ('sent', 'recorded') else 'recorded'
-                receipt_id = f"woo:{checked.get('email_id') or 'event'}:{key}"
-                with db:
-                    db.execute(
-                        "UPDATE shipment_notifications SET state=?, provider_message_id=?, updated_at=? WHERE idempotency_key=?",
-                        (prior_state, receipt_id, datetime.now(timezone.utc).isoformat(), key),
+                remote_status = checked.get('status')
+                if remote_status == 'sending':
+                    with db:
+                        db.execute(
+                            "UPDATE shipment_notifications SET state='ambiguous', updated_at=? WHERE idempotency_key=?",
+                            (datetime.now(timezone.utc).isoformat(), key),
+                        )
+                    return dict(
+                        status='ambiguous_review_required',
+                        prior_status='sending',
+                        idempotency_key=key,
+                        event_key=key,
+                        provider_message_id=msg_id,
+                        email_sent=False,
                     )
-                return dict(
-                    status='reconciled_delivered',
-                    prior_status=prior_state,
-                    idempotency_key=key,
-                    event_key=key,
-                    provider_message_id=receipt_id,
-                    email_sent=False,
-                )
-            # WooCommerce confirmed the ambiguous request never persisted: safe to retry below.
+                if remote_status != 'failed':
+                    prior_state = remote_status if remote_status in ('sent', 'recorded') else 'recorded'
+                    receipt_id = f"woo:{checked.get('email_id') or 'event'}:{key}"
+                    with db:
+                        db.execute(
+                            "UPDATE shipment_notifications SET state=?, provider_message_id=?, updated_at=? WHERE idempotency_key=?",
+                            (prior_state, receipt_id, datetime.now(timezone.utc).isoformat(), key),
+                        )
+                    return dict(
+                        status='reconciled_delivered',
+                        prior_status=prior_state,
+                        idempotency_key=key,
+                        event_key=key,
+                        provider_message_id=receipt_id,
+                        email_sent=False,
+                    )
+            # WooCommerce confirmed the request either never arrived or failed before delivery: safe to retry below.
 
     with db:
         db.execute(
@@ -455,6 +471,18 @@ def dispatch_notification(db: sqlite3.Connection, shipment: dict, milestone: str
         raise
 
     woo_status = response.get('status') if isinstance(response, dict) else None
+    if woo_status == 'ambiguous':
+        with db:
+            db.execute("UPDATE shipment_notifications SET state='ambiguous', updated_at=? WHERE idempotency_key=?",
+                       (datetime.now(timezone.utc).isoformat(), key))
+        return dict(
+            status='ambiguous_review_required',
+            prior_status=response.get('prior_status'),
+            idempotency_key=key,
+            event_key=key,
+            provider_message_id=None,
+            email_sent=False,
+        )
     if woo_status == 'duplicate':
         prior = response.get('prior_status')
         final_state = prior if prior in ('sent', 'recorded') else 'recorded'

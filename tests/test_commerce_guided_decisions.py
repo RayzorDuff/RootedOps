@@ -41,7 +41,7 @@ from inbox import (  # noqa: E402
     StaleOrderRevisionError,
     deliver_one,
 )
-from operator_admission import mount_operator_admission  # noqa: E402
+from operator_admission import mount_operator_admission, sign_operator_identity  # noqa: E402
 from orders import OrderReview, normalize_order, woo_source  # noqa: E402
 from production_order import admission_status, routine_cycle  # noqa: E402
 
@@ -50,8 +50,16 @@ ERP_ORIGIN = 'https://erp.danks.store'
 SHIPPING_ITEM = 'SHIPPING-USPS'
 ITEM_CODE = 'DRIED-LM-1OZ'
 SIGNING_KEY = 's' * 48
+IDENTITY_SIGNING_KEY = 'i' * 48
 OPERATOR_TOKEN = 'op_' + 'A' * 48
 DECISION_TOKEN = 'dec_' + 'B' * 48
+ACTOR_TOKENS = {
+    'act_owner_' + 'O' * 43: 'owner@danks.store',
+    'act_acct_' + 'C' * 44: 'accountant@danks.store',
+    'act_lead_' + 'L' * 44: 'lead@danks.store',
+    'act_cult_' + 'U' * 44: 'cultivator@danks.store',
+}
+TOKEN_BY_ACTOR = {email: tok for tok, email in ACTOR_TOKENS.items()}
 
 SHIPPING_ADDR = {
     'first_name': 'PrivateFirst',
@@ -491,12 +499,23 @@ class InMemoryInbox:
         return False
 
 
-def call_wsgi(app, method, path, *, token=OPERATOR_TOKEN, actor=None, body=None):
+def call_wsgi(app, method, path, *, token=OPERATOR_TOKEN, actor=None, body=None,
+              verified_actor=None, identity_key=None, identity_timestamp=None, extra_headers=None):
     headers = {}
     if token is not None:
         headers['HTTP_AUTHORIZATION'] = 'Bearer ' + token
     if actor is not None:
         headers['HTTP_X_OPERATOR_ACTOR'] = actor
+    if verified_actor is not None and identity_key is not None:
+        import time as _time
+        ts = int(_time.time()) if identity_timestamp is None else int(identity_timestamp)
+        headers['HTTP_X_OPERATOR_VERIFIED_ACTOR'] = verified_actor
+        headers['HTTP_X_OPERATOR_VERIFIED_TIMESTAMP'] = str(ts)
+        headers['HTTP_X_OPERATOR_VERIFIED_SIGNATURE'] = sign_operator_identity(
+            verified_actor, method, path, ts, identity_key,
+        )
+    if extra_headers:
+        headers.update(extra_headers)
     raw = b''
     if body is not None:
         raw = json.dumps(body).encode()
@@ -515,7 +534,8 @@ def call_wsgi(app, method, path, *, token=OPERATOR_TOKEN, actor=None, body=None)
 
 
 class GuidedDecisionsAcceptanceTests(unittest.TestCase):
-    def make_app(self, inbox, ledgers, *, config=None, decision_token=None, resume_trigger=None):
+    def make_app(self, inbox, ledgers, *, config=None, decision_token=DECISION_TOKEN,
+                 actor_tokens=None, identity_signing_key=IDENTITY_SIGNING_KEY, resume_trigger=None):
         return mount_operator_admission(
             Mock(), inbox, Mock(), SITE, OPERATOR_TOKEN,
             admission_status,
@@ -523,6 +543,8 @@ class GuidedDecisionsAcceptanceTests(unittest.TestCase):
             erp_origin=ERP_ORIGIN,
             config=config if config is not None else BASE_CONFIG,
             decision_token=decision_token,
+            actor_tokens=ACTOR_TOKENS if actor_tokens is None else actor_tokens,
+            identity_signing_key=identity_signing_key,
             resume_trigger=resume_trigger,
         )
 
@@ -635,7 +657,7 @@ class GuidedDecisionsAcceptanceTests(unittest.TestCase):
             'actor': 'cultivator@danks.store',
             'reason': 'Trying to self-approve gift',
         }
-        status, denied = call_wsgi(app, 'POST', '/operator/admission/401/decision', actor='cultivator@danks.store', body=decision_body)
+        status, denied = call_wsgi(app, 'POST', '/operator/admission/401/decision', token=TOKEN_BY_ACTOR['cultivator@danks.store'], actor='cultivator@danks.store', body=decision_body)
         self.assertEqual(status, '403 Forbidden')
         self.assertEqual(denied['error'], 'unauthorized_actor')
         self.assertEqual(len(inbox.order_decisions(key)), 0)
@@ -646,7 +668,7 @@ class GuidedDecisionsAcceptanceTests(unittest.TestCase):
         self.assertTrue(owner_view['blocker']['authorization']['actor_authorized'])
 
         owner_body = dict(decision_body, actor='owner@danks.store', reason='Personal gift for family friend', supporting_reference='GIFT-MEMO-401')
-        status, accepted = call_wsgi(app, 'POST', '/operator/admission/401/decision', actor='owner@danks.store', body=owner_body)
+        status, accepted = call_wsgi(app, 'POST', '/operator/admission/401/decision', token=TOKEN_BY_ACTOR['owner@danks.store'], actor='owner@danks.store', body=owner_body)
         self.assertEqual(status, '202 Accepted')
         self.assertFalse(accepted['idempotent'])
         self.assertTrue(accepted['resumption']['queued'])
@@ -655,7 +677,7 @@ class GuidedDecisionsAcceptanceTests(unittest.TestCase):
         self.assertEqual(inbox.order_status(key)[0]['state'], 'pending')
 
         # 5. Duplicate submission is idempotent (200 OK, no duplicate decision or trigger).
-        status, dup = call_wsgi(app, 'POST', '/operator/admission/401/decision', actor='owner@danks.store', body=owner_body)
+        status, dup = call_wsgi(app, 'POST', '/operator/admission/401/decision', token=TOKEN_BY_ACTOR['owner@danks.store'], actor='owner@danks.store', body=owner_body)
         self.assertEqual(status, '200 OK')
         self.assertTrue(dup['idempotent'])
         self.assertEqual(len(inbox.order_decisions(key)), 1)
@@ -663,7 +685,7 @@ class GuidedDecisionsAcceptanceTests(unittest.TestCase):
 
         # 6. Conflicting decision on the same revision is rejected (409 Conflict).
         conflict_body = dict(owner_body, decision='escalate_administrator')
-        status, conflict = call_wsgi(app, 'POST', '/operator/admission/401/decision', actor='owner@danks.store', body=conflict_body)
+        status, conflict = call_wsgi(app, 'POST', '/operator/admission/401/decision', token=TOKEN_BY_ACTOR['owner@danks.store'], actor='owner@danks.store', body=conflict_body)
         self.assertEqual(status, '409 Conflict')
         self.assertEqual(conflict['error'], 'decision_conflict')
 
@@ -729,7 +751,7 @@ class GuidedDecisionsAcceptanceTests(unittest.TestCase):
             'actor': 'owner@danks.store',
             'reason': 'Approving stale snapshot',
         }
-        status, err = call_wsgi(app, 'POST', '/operator/admission/402/decision', actor='owner@danks.store', body=stale_payload)
+        status, err = call_wsgi(app, 'POST', '/operator/admission/402/decision', token=TOKEN_BY_ACTOR['owner@danks.store'], actor='owner@danks.store', body=stale_payload)
         self.assertEqual(status, '409 Conflict')
         self.assertEqual(err['error'], 'stale_order_revision')
 
@@ -765,7 +787,7 @@ class GuidedDecisionsAcceptanceTests(unittest.TestCase):
                     'actor': 'owner@danks.store',
                     'reason': 'Attempting forbidden override',
                 }
-                post_status, post_body = call_wsgi(app, 'POST', f'/operator/admission/{order["id"]}/decision', actor='owner@danks.store', body=attempt)
+                post_status, post_body = call_wsgi(app, 'POST', f'/operator/admission/{order["id"]}/decision', token=TOKEN_BY_ACTOR['owner@danks.store'], actor='owner@danks.store', body=attempt)
                 self.assertEqual(post_status, '409 Conflict')
                 self.assertEqual(post_body['error'], 'decision_not_allowed')
 
@@ -801,7 +823,7 @@ class GuidedDecisionsAcceptanceTests(unittest.TestCase):
         self.assertEqual(view2['blocker']['allowed_decisions'][0]['decision'], 'approve_shipping_exception')
         self.assertTrue(view2['blocker']['allowed_decisions'][0]['actor_authorized'])
 
-        st, _ = call_wsgi(app2, 'POST', '/operator/admission/602/decision', actor='lead@danks.store', body={
+        st, _ = call_wsgi(app2, 'POST', '/operator/admission/602/decision', token=TOKEN_BY_ACTOR['lead@danks.store'], actor='lead@danks.store', body={
             'event_id': row2['event_id'],
             'revision': row2['revision'],
             'commercial_sha256': None,
@@ -843,12 +865,108 @@ class GuidedDecisionsAcceptanceTests(unittest.TestCase):
             'actor': 'owner@danks.store',
             'reason': 'Owner gift approval',
         }
-        # Read-only token CANNOT submit decision when DECISION_TOKEN is separate
-        st, _ = call_wsgi(app, 'POST', '/operator/admission/650/decision', token=OPERATOR_TOKEN, actor='owner@danks.store', body=payload)
-        self.assertEqual(st, '404 Not Found')
-        # DECISION_TOKEN succeeds
-        st, _ = call_wsgi(app, 'POST', '/operator/admission/650/decision', token=DECISION_TOKEN, actor='owner@danks.store', body=payload)
+        # Read-only token CANNOT submit decision even with spoofed browser actor header/body
+        st, err = call_wsgi(app, 'POST', '/operator/admission/650/decision', token=OPERATOR_TOKEN, actor='owner@danks.store', body=payload)
+        self.assertEqual(st, '403 Forbidden')
+        self.assertEqual(err['error'], 'unverified_operator_identity')
+        # DECISION_TOKEN without server-signed identity assertion is also rejected
+        st, err = call_wsgi(app, 'POST', '/operator/admission/650/decision', token=DECISION_TOKEN, actor='owner@danks.store', body=payload)
+        self.assertEqual(st, '403 Forbidden')
+        self.assertEqual(err['error'], 'unverified_operator_identity')
+        # DECISION_TOKEN + valid HMAC-signed server identity assertion succeeds
+        st, _ = call_wsgi(app, 'POST', '/operator/admission/650/decision', token=DECISION_TOKEN,
+                          verified_actor='owner@danks.store', identity_key=IDENTITY_SIGNING_KEY, body=payload)
         self.assertEqual(st, '202 Accepted')
+
+    def test_spoofed_browser_actor_and_role_claims_are_rejected(self):
+        inbox = InMemoryInbox()
+        gift = make_woo_order(
+            651, subtotal='36.00', line_total='0.00',
+            coupons=[{'code': 'ownergift', 'discount': '36.00', 'discount_tax': '0.00'}],
+            payment_method='', transaction_id='',
+        )
+        key, row = inbox.add_order(gift)
+        self._run_deliver(inbox, key)
+        app = self.make_app(inbox, {})
+        _, view = call_wsgi(app, 'GET', '/operator/admission/651', actor='cultivator@danks.store')
+        base_payload = {
+            'event_id': row['event_id'],
+            'revision': row['revision'],
+            'commercial_sha256': view['order_identity']['commercial_sha256'],
+            'decision': 'approve_owner_gift',
+            'policy_id': 'owner-gift-2026',
+            'policy_version': 1,
+            'reason': 'Spoofed browser approval attempt',
+        }
+        # 1. Cultivator token spoofing owner in body['actor'] is rejected 403 spoofed_actor
+        st, err = call_wsgi(
+            app, 'POST', '/operator/admission/651/decision',
+            token=TOKEN_BY_ACTOR['cultivator@danks.store'],
+            body=dict(base_payload, actor='owner@danks.store'),
+        )
+        self.assertEqual(st, '403 Forbidden')
+        self.assertEqual(err['error'], 'spoofed_actor')
+
+        # 2. Cultivator token spoofing owner in X-Operator-Actor header is rejected 403 spoofed_actor
+        st, err = call_wsgi(
+            app, 'POST', '/operator/admission/651/decision',
+            token=TOKEN_BY_ACTOR['cultivator@danks.store'],
+            actor='owner@danks.store',
+            body=base_payload,
+        )
+        self.assertEqual(st, '403 Forbidden')
+        self.assertEqual(err['error'], 'spoofed_actor')
+
+        # 3. Signed proxy identity for cultivator spoofing owner in header/body is rejected 403 spoofed_actor
+        st, err = call_wsgi(
+            app, 'POST', '/operator/admission/651/decision',
+            token=DECISION_TOKEN,
+            verified_actor='cultivator@danks.store',
+            identity_key=IDENTITY_SIGNING_KEY,
+            actor='owner@danks.store',
+            body=base_payload,
+        )
+        self.assertEqual(st, '403 Forbidden')
+        self.assertEqual(err['error'], 'spoofed_actor')
+
+        # 4. Expired or tampered server identity signature is rejected 403 unverified_operator_identity
+        st, err = call_wsgi(
+            app, 'POST', '/operator/admission/651/decision',
+            token=DECISION_TOKEN,
+            verified_actor='owner@danks.store',
+            identity_key=IDENTITY_SIGNING_KEY,
+            identity_timestamp=1700000000,
+            body=base_payload,
+        )
+        self.assertEqual(st, '403 Forbidden')
+        self.assertEqual(err['error'], 'unverified_operator_identity')
+
+        # 5. Browser-supplied role or authorization fields are rejected 400 untrusted_authorization_fields
+        st, err = call_wsgi(
+            app, 'POST', '/operator/admission/651/decision',
+            token=TOKEN_BY_ACTOR['cultivator@danks.store'],
+            body=dict(base_payload, actor_roles=['owner'], actor_authorized=True),
+        )
+        self.assertEqual(st, '400 Bad Request')
+        self.assertEqual(err['error'], 'untrusted_authorization_fields')
+        self.assertEqual(len(inbox.order_decisions(key)), 0)
+
+    def test_above_admission_limit_hold_is_hard_stop_and_safe_error_code(self):
+        from inbox import ADMISSION_LIMIT_REVIEW, ORDER_REVIEW_CODES
+        self.assertIn(ADMISSION_LIMIT_REVIEW, ORDER_REVIEW_CODES)
+        inbox = InMemoryInbox()
+        paid = make_woo_order(652, subtotal='600.00', line_total='600.00', shipping_total='0.00')
+        key, row = inbox.add_order(paid)
+        row['state'] = 'dead'
+        row['last_error'] = ADMISSION_LIMIT_REVIEW
+        app = self.make_app(inbox, {})
+        st, view = call_wsgi(app, 'GET', '/operator/admission/652', actor='owner@danks.store')
+        self.assertEqual(st, '200 OK')
+        self.assertEqual(view['operational_state'], 'administrator_review_required')
+        self.assertEqual(view['blocker']['code'], ADMISSION_LIMIT_REVIEW)
+        self.assertIn('ceiling', view['blocker']['title'].lower())
+        self.assertEqual(view['blocker']['allowed_decisions'], [])
+        self.assertEqual(view['safe_retry_event_id'], row['event_id'])
 
     def test_erp_verify_guided_decision_enforces_hmac_policy_and_zero_balance_invariants(self):
         fake_frappe = SimpleNamespace(

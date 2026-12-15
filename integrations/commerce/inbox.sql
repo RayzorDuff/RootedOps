@@ -73,6 +73,20 @@ BEGIN
   IF v_status NOT IN ('approved', 'escalated') THEN
     RAISE EXCEPTION 'Invalid operator decision status';
   END IF;
+  IF coalesce(p->>'decision', '') NOT IN (
+    'approve_owner_gift', 'approve_promotional_distribution',
+    'approve_shipping_exception', 'escalate_administrator'
+  ) THEN
+    RAISE EXCEPTION 'Invalid operator decision type';
+  END IF;
+  IF NULLIF(p->>'treatment', '') IS NOT NULL
+     AND (p->>'treatment') NOT IN ('owner_distribution', 'promotional_expense', 'shipping_policy_exception') THEN
+    RAISE EXCEPTION 'Invalid operator decision treatment';
+  END IF;
+  IF lower(trim(coalesce(p->>'actor', ''))) IN ('', 'system')
+     OR length(trim(coalesce(p->>'reason', ''))) < 3 THEN
+    RAISE EXCEPTION 'Verified operator actor and reason required';
+  END IF;
   SELECT i.revision, i.received_at, d.state, d.financial_completed_at
     INTO v_target
   FROM public.commerce_inbox i
@@ -83,6 +97,10 @@ BEGIN
 
   IF NOT FOUND OR v_target.revision <> v_rev THEN
     RAISE EXCEPTION 'STALE_ORDER_REVISION: Order revision or receipt no longer matches';
+  END IF;
+
+  IF v_target.financial_completed_at IS NOT NULL THEN
+    RAISE EXCEPTION 'ALREADY_COMPLETED: Order financial admission is already complete';
   END IF;
 
   IF EXISTS (

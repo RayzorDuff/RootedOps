@@ -40,8 +40,15 @@ ROLES = {
     'operator': {
         'required': {'COMMERCE_OPERATOR_INBOX_DSN', 'COMMERCE_OPERATOR_MP_DSN', 'COMMERCE_ORDER_OPERATOR_TOKEN'},
         # Private bridge address reachable by the Appsmith container; default is loopback.
-        # Optional separate mutation token when read and decision credentials are split.
-        'optional': {'COMMERCE_OPERATOR_BIND', 'COMMERCE_ORDER_DECISION_TOKEN'},
+        # Decision mutations require server-verified identity: either actor-bound tokens
+        # (COMMERCE_ORDER_ACTOR_TOKENS_FILE) or proxy-signed identity assertions
+        # (COMMERCE_ORDER_DECISION_TOKEN + COMMERCE_OPERATOR_IDENTITY_KEY).
+        'optional': {
+            'COMMERCE_OPERATOR_BIND',
+            'COMMERCE_ORDER_DECISION_TOKEN',
+            'COMMERCE_OPERATOR_IDENTITY_KEY',
+            'COMMERCE_ORDER_ACTOR_TOKENS_FILE',
+        },
     },
     # Catalog tax reconciliation coordinator: MP catalog worker role + ERP/Woo readback + participant auth.
     'catalog-tax': {
@@ -105,6 +112,8 @@ def project(source, destination, role):
             raise ValueError('Operator token must be high entropy')
         if 'COMMERCE_ORDER_DECISION_TOKEN' in seen and len(seen['COMMERCE_ORDER_DECISION_TOKEN']) < 43:
             raise ValueError('Operator decision token must be high entropy')
+        if 'COMMERCE_OPERATOR_IDENTITY_KEY' in seen and len(seen['COMMERCE_OPERATOR_IDENTITY_KEY']) < 32:
+            raise ValueError('Operator identity signing key must be high entropy')
         seen['COMMERCE_LIVE_INBOX_DSN'] = seen.pop('COMMERCE_OPERATOR_INBOX_DSN')
         seen['COMMERCE_LIVE_MP_DSN'] = seen.pop('COMMERCE_OPERATOR_MP_DSN')
     if role == 'receiver' and len(seen['COMMERCE_LIVE_WEBHOOK_SECRET']) < 32:

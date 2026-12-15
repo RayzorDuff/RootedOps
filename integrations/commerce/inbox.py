@@ -20,14 +20,14 @@ class DecisionConflictError(ValueError):
     """A conflicting operator decision already exists for this exact receipt."""
 
 
+ADMISSION_LIMIT_REVIEW = 'above_automatic_admission_limit'
 ORDER_REVIEW_CODES = TAX_REVIEW_ACTIONS.keys() | DECISION_REVIEW_CODES | {
     'order_status_review', 'order_payload_review', 'gateway_review', 'item_unmapped',
     'item_disabled', 'item_mapping_review', 'customer_mapping_review', 'commercial_review',
     'draft_review', 'revision_conflict', 'inventory_review', 'tax_review', 'channel_tax_review',
     'channel_tax_configuration_review', 'destination_jurisdiction_review', 'promotion_policy_review',
-    'routine_exception_review', 'owner_distribution_review',
+    'routine_exception_review', 'owner_distribution_review', ADMISSION_LIMIT_REVIEW,
 }
-ADMISSION_LIMIT_REVIEW = 'above_automatic_admission_limit'
 FINANCIAL_MAX_ATTEMPTS = 5
 FINANCIAL_REVIEW_CODES = ('routine_financial_review', 'routine_financial_retry_exhausted')
 

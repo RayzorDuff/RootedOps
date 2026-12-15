@@ -710,21 +710,35 @@ function rootedops_mp_fulfillment_event($request) {
         }
     }
 
-    // Durable server-side idempotency: duplicate deliveries and retries after ambiguous responses
-    // never emit a second customer email.
+    // Durable server-side idempotency: duplicate deliveries never emit a second email,
+    // and an interrupted in-flight send ('sending') escalates as ambiguous rather than resending.
     $events = $order->get_meta('_rootedops_mp_fulfillment_events', true);
     if (!is_array($events)) $events = array();
     if (isset($events[$event_key])) {
         $prior = $events[$event_key];
-        return array(
-            'status' => 'duplicate',
-            'prior_status' => $prior['status'] ?? 'recorded',
-            'event_key' => $event_key,
-            'milestone' => $prior['milestone'] ?? $milestone,
-            'email_id' => $prior['email_id'] ?? null,
-            'email_sent' => false,
-            'order_status' => $order->get_status(),
-        );
+        $prior_status = $prior['status'] ?? 'recorded';
+        if ($prior_status === 'sending') {
+            return array(
+                'status' => 'ambiguous',
+                'prior_status' => 'sending',
+                'event_key' => $event_key,
+                'milestone' => $prior['milestone'] ?? $milestone,
+                'email_id' => $prior['email_id'] ?? null,
+                'email_sent' => false,
+                'order_status' => $order->get_status(),
+            );
+        }
+        if ($prior_status !== 'failed') {
+            return array(
+                'status' => 'duplicate',
+                'prior_status' => $prior_status,
+                'event_key' => $event_key,
+                'milestone' => $prior['milestone'] ?? $milestone,
+                'email_id' => $prior['email_id'] ?? null,
+                'email_sent' => false,
+                'order_status' => $order->get_status(),
+            );
+        }
     }
 
     $shipment_id = sanitize_text_field((string) ($p['shipment_id'] ?? ('ORDER-' . $order->get_id())));
@@ -794,8 +808,29 @@ function rootedops_mp_fulfillment_event($request) {
         }
         $email_id = $email_obj->id;
         if ($email_obj->is_enabled()) {
+            // Persist a durable pre-send claim before external mail handoff so a crash
+            // between wp_mail() and final order save is detected as ambiguous rather than resent.
+            $events[$event_key] = array(
+                'status' => 'sending',
+                'milestone' => $milestone,
+                'shipment_id' => $shipment_id,
+                'email_id' => $email_id,
+                'email_disabled' => false,
+                'event_at' => $event_at,
+                'recorded_at' => gmdate('c'),
+                'evidence_sha256' => sanitize_text_field((string) ($p['evidence_sha256'] ?? '')),
+            );
+            $order->update_meta_data('_rootedops_mp_fulfillment_events', $events);
+            $order->save();
+            if (method_exists($order, 'get_last_save_error') && $order->get_last_save_error() !== null) {
+                throw new RuntimeException('Woo fulfillment pre-send claim save failed.');
+            }
             $sent = $email_obj->trigger_rootedops_event($order, $event_data);
             if (!$sent) {
+                $events[$event_key]['status'] = 'failed';
+                $events[$event_key]['recorded_at'] = gmdate('c');
+                $order->update_meta_data('_rootedops_mp_fulfillment_events', $events);
+                $order->save();
                 throw new RuntimeException('WooCommerce mailer failed to send notification. Retry fulfillment event.');
             }
             $email_sent = true;

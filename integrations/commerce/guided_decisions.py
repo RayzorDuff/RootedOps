@@ -62,6 +62,7 @@ HARD_STOP_ERRORS = frozenset({
     'operator_escalated_review',
     'zero_balance_policy_review',
     'draft_review',
+    'above_automatic_admission_limit',
 })
 
 RETRYABLE_ERRORS = frozenset({
@@ -222,6 +223,10 @@ ADMIN_EXPLANATIONS = {
     'erp_staging:tax_class': (
         'ERPNext authoritative item tax classification is missing or mismatched',
         'Update the approved ERPNext item tax classification before retrying.',
+    ),
+    'above_automatic_admission_limit': (
+        'Order total exceeds the approved automatic admission ceiling',
+        'Verify the existing Clover capture and review the order with accounting. Confirm the current ERP admission ceiling or document the disposition of the capture.',
     ),
 }
 

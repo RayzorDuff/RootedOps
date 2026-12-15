@@ -55,8 +55,12 @@ def migrate(expected, owner, reader=None):
         if reader_role:
             db.execute(sql.SQL("""
                 GRANT SELECT (financial_attempts, financial_next_attempt_at)
-                ON public.commerce_delivery TO {}
-            """).format(sql.Identifier(reader_role)))
+                ON public.commerce_delivery TO {role};
+                GRANT SELECT (payload, raw_body)
+                ON public.commerce_inbox TO {role};
+                GRANT SELECT ON public.commerce_operator_decisions TO {role};
+                GRANT EXECUTE ON FUNCTION public.commerce_operator_record_decision(jsonb) TO {role};
+            """).format(role=sql.Identifier(reader_role)))
 
 
 def main():

@@ -439,6 +439,17 @@ def routine_cycle(inbox, mp, config):
     return outcomes
 
 
+def _load_operator_actor_tokens():
+    path_str = os.environ.get('COMMERCE_ORDER_ACTOR_TOKENS_FILE', '').strip()
+    if not path_str:
+        return None
+    from private_config import read_private_json
+    data = read_private_json(Path(path_str), expected_credential_names={'commerce-operator-actors.json'})
+    if not isinstance(data, dict):
+        raise ValueError('Actor tokens file must be a JSON object mapping tokens to verified emails')
+    return data
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=('init', 'serve', 'status', 'queue', 'review', 'ledger', 'admission-status', 'work-once', 'capture', 'shipment', 'zero-balance', 'replay', 'publish', 'cycle', 'operator', 'catalog-observed'))
@@ -517,7 +528,9 @@ def main():
                                                os.environ['COMMERCE_ORDER_OPERATOR_TOKEN'],
                                                admission_status, order_ledger, erp_origin=ERP,
                                                config=config,
-                                               decision_token=os.environ.get('COMMERCE_ORDER_DECISION_TOKEN'))
+                                               decision_token=os.environ.get('COMMERCE_ORDER_DECISION_TOKEN'),
+                                               actor_tokens=_load_operator_actor_tokens(),
+                                               identity_signing_key=os.environ.get('COMMERCE_OPERATOR_IDENTITY_KEY'))
         with make_server('127.0.0.1', args.port or 8102, handler) as server:
             server.serve_forever()
         return
@@ -536,7 +549,9 @@ def main():
                                            os.environ['COMMERCE_ORDER_OPERATOR_TOKEN'],
                                            admission_status, order_ledger, erp_origin=ERP,
                                            config=config,
-                                           decision_token=os.environ.get('COMMERCE_ORDER_DECISION_TOKEN'))
+                                           decision_token=os.environ.get('COMMERCE_ORDER_DECISION_TOKEN'),
+                                           actor_tokens=_load_operator_actor_tokens(),
+                                           identity_signing_key=os.environ.get('COMMERCE_OPERATOR_IDENTITY_KEY'))
         with make_server(operator_bind(os.environ.get('COMMERCE_OPERATOR_BIND')), args.port or 8103, handler) as server:
             server.serve_forever()
         return

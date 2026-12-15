@@ -373,7 +373,7 @@ def activate_component(component: str, run_dir: Path, config_path: Path, confirm
     }
     if component in staged_configs:
         staged = run_dir / staged_configs[component]
-        if config_path.is_symlink() or config_path.resolve() != staged.absolute():
+        if config_path.is_symlink() or staged.is_symlink() or config_path.resolve() != staged.resolve():
             raise ValueError('Review the exact staged service credential before activation')
         cfg = json.loads(config_path.read_text())
         tax = cfg.get('channel_tax_policy', {})
