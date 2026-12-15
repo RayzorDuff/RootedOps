@@ -53,7 +53,11 @@ the fenced components required for ordinary admission on this production host.
    use the dedicated inbox schema owner to apply that existing idempotent SQL
    with a bounded lock timeout. Use the same database as the legacy receiver.
    Verify the operator can read an existing status using its restricted
-   credential and that the receiver and USPS worker are healthy. This check
+   credential and that the receiver and USPS worker are healthy. On December
+   15 the restored-dump rehearsal and production application preserved the
+   existing inbox and delivery records. The operator login needed SELECT on
+   `financial_attempts` and `financial_next_attempt_at`. Authenticated GET
+   then succeeded from the existing MushroomProcess Appsmith network. This check
    uses GET and makes no changes to any order.
 3. Reconcile the reviewed Woo product mappings against ERP Item review state,
    Woo native tax IDs, MP stock pools and, for the dynamic catalog, the exact
@@ -126,6 +130,7 @@ set -euo pipefail
 #    Writers remain fenced because no /run/rootedops/*-authorized markers are created and no timers are enabled.
 sudo python3 /home/dankmushrooms/RootedOps/scripts/deploy_commerce_release_b.py install \
   --dotenv /home/dankmushrooms/RootedOps/.env \
+  --inbox-config "$REVIEWED_RECEIVER_CONFIG" \
   --roles operator receiver checkout-tax catalog-tax catalog-participant worker postage notifications
 sudo systemctl daemon-reload
 
@@ -342,6 +347,16 @@ sudo systemctl stop rootedops-checkout-tax.service rootedops-order-receiver.serv
 ```
 
 Because all authorization markers live in volatile `/run/rootedops/` (tmpfs), no systemd unit contains `WantedBy=`, and `scripts/commerce_restore.py` sets `enabled=false, paused=true, pause_reason='Restored environment fenced'` while stripping live payment/postage/notification keys, a host reboot or backup restore cannot inadvertently charge customers, purchase postage, or send live customer emails.
+
+### Restore an existing order inbox
+
+After the protected inbox dump is restored and before application writers are
+released, run the same fenced `install` path with the receiver or worker role
+and the restored receiver configuration. This applies the checked-in schema
+automatically to the exact dedicated inbox. Supply `--inbox-operator-env`
+with the restricted status projection if the restored database already has
+that status login. The upgrade grants only the two status columns, and the
+restore still requires separate checkout and admission authorization.
 
 ### Interrupted Catalog Policy Recovery
 

@@ -38,7 +38,7 @@ ROLES = {
     },
     # Appsmith-facing status and bounded requeue. No payment or ERP posting credential.
     'operator': {
-        'required': {'COMMERCE_LIVE_INBOX_DSN', 'COMMERCE_LIVE_MP_DSN', 'COMMERCE_ORDER_OPERATOR_TOKEN'},
+        'required': {'COMMERCE_OPERATOR_INBOX_DSN', 'COMMERCE_OPERATOR_MP_DSN', 'COMMERCE_ORDER_OPERATOR_TOKEN'},
         # Private bridge address reachable by the Appsmith container; default is loopback.
         'optional': {'COMMERCE_OPERATOR_BIND'},
     },
@@ -96,8 +96,11 @@ def project(source, destination, role):
     missing = sorted(spec['required'] - set(seen))
     if missing:
         raise ValueError('Missing order worker settings: ' + ', '.join(missing))
-    if role == 'operator' and len(seen['COMMERCE_ORDER_OPERATOR_TOKEN']) < 43:
-        raise ValueError('Operator token must be high entropy')
+    if role == 'operator':
+        if len(seen['COMMERCE_ORDER_OPERATOR_TOKEN']) < 43:
+            raise ValueError('Operator token must be high entropy')
+        seen['COMMERCE_LIVE_INBOX_DSN'] = seen.pop('COMMERCE_OPERATOR_INBOX_DSN')
+        seen['COMMERCE_LIVE_MP_DSN'] = seen.pop('COMMERCE_OPERATOR_MP_DSN')
     if role == 'receiver' and len(seen['COMMERCE_LIVE_WEBHOOK_SECRET']) < 32:
         raise ValueError('Webhook secret must be at least 32 characters')
     seen['COMMERCE_PRODUCTION_ORDER_PILOT'] = '1'

@@ -157,6 +157,36 @@ function rootedops_checkout_tax_required(): bool {
     return defined('ROOTEDOPS_CHECKOUT_TAX_REQUIRED') && ROOTEDOPS_CHECKOUT_TAX_REQUIRED === true;
 }
 
+function rootedops_checkout_tax_post(string $url, array $config, string $body) {
+    $request = [
+        'headers' => ['Authorization' => 'Bearer ' . $config['token'], 'Content-Type' => 'application/json'],
+        'body' => $body, 'timeout' => 7, 'redirection' => 0, 'sslverify' => true, 'limit_response_size' => 65536,
+    ];
+    if (!isset($config['tls_resolve_ipv4'])) {
+        return wp_remote_post($url, $request);
+    }
+
+    $address = $config['tls_resolve_ipv4'];
+    $parts = parse_url($url);
+    if (!is_string($address) || !filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+        || !preg_match('/^(?:10\.|172\.(?:1[6-9]|2[0-9]|3[01])\.|192\.168\.)/', $address)
+        || ($parts['host'] ?? '') !== 'erp.danks.store' || empty($parts['port'])) {
+        throw new RuntimeException('Invalid checkout tax private TLS route');
+    }
+
+    $pin = static function ($handle, $arguments, $request_url) use ($url, $parts, $address) {
+        if ($request_url === $url) {
+            curl_setopt($handle, CURLOPT_RESOLVE, [sprintf('%s:%d:%s', $parts['host'], $parts['port'], $address)]);
+        }
+    };
+    add_action('http_api_curl', $pin, 10, 3);
+    try {
+        return wp_remote_post($url, $request);
+    } finally {
+        remove_action('http_api_curl', $pin, 10);
+    }
+}
+
 function rootedops_verify_before_payment($order, ?string $pay_method = null): void {
     $config = apply_filters('rootedops_checkout_tax_configuration', null);
     $url = is_array($config) ? parse_url($config['url'] ?? '') : false;
@@ -183,11 +213,8 @@ function rootedops_verify_before_payment($order, ?string $pay_method = null): vo
     // decision from an approved independent scope, such as reviewed no nexus.
     rootedops_checkout_jurisdiction($order);
     $nonce = bin2hex(random_bytes(16));
-    $response = wp_remote_post($config['url'], [
-        'headers' => ['Authorization' => 'Bearer ' . $config['token'], 'Content-Type' => 'application/json'],
-        'body' => json_encode(rootedops_checkout_tax_payload($order, $nonce), JSON_THROW_ON_ERROR),
-        'timeout' => 7, 'redirection' => 0, 'sslverify' => true, 'limit_response_size' => 65536,
-    ]);
+    $response = rootedops_checkout_tax_post($config['url'], $config,
+        json_encode(rootedops_checkout_tax_payload($order, $nonce), JSON_THROW_ON_ERROR));
     if (is_wp_error($response) || wp_remote_retrieve_response_code($response) !== 200) {
         throw new RuntimeException('Checkout tax verification unavailable');
     }
@@ -314,10 +341,7 @@ function rootedops_dynamic_tax_request($config, array $request): array {
     $key = hash('sha256', $config['url'] . $config['policy_sha256'] . $body);
     if (!array_key_exists($key, $responses)) {
         $responses[$key] = null;
-        $response = wp_remote_post(substr($config['url'], 0, -7) . '/calculate', [
-            'headers' => ['Authorization' => 'Bearer ' . $config['token'], 'Content-Type' => 'application/json'],
-            'body' => $body, 'timeout' => 7, 'redirection' => 0, 'sslverify' => true, 'limit_response_size' => 65536,
-        ]);
+        $response = rootedops_checkout_tax_post(substr($config['url'], 0, -7) . '/calculate', $config, $body);
         if (!is_wp_error($response) && wp_remote_retrieve_response_code($response) === 200) {
             $decoded = json_decode(wp_remote_retrieve_body($response), true, 32, JSON_THROW_ON_ERROR);
             if (($decoded['policy_sha256'] ?? null) === $config['policy_sha256'] && is_array($decoded['rates'] ?? null)) {

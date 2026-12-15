@@ -21,6 +21,8 @@ SAMPLE_ENV = dict(
     COMMERCE_LIVE_MP_DSN='postgresql://mp:synthetic@127.0.0.1/mp',
     COMMERCE_LIVE_WEBHOOK_SECRET='w' * 40,
     COMMERCE_ORDER_OPERATOR_TOKEN='o' * 50,
+    COMMERCE_OPERATOR_INBOX_DSN='postgresql://read_inbox@127.0.0.1/inbox',
+    COMMERCE_OPERATOR_MP_DSN='postgresql://read_mp@127.0.0.1/mp',
     ERP_AUTHORIZATION='token synthetic:synthetic',
     WOO_AUTHORIZATION='Basic c3ludGhldGljOnN5bnRoZXRpYw==',
     COMMERCE_CAPTURE_EVIDENCE_KEY='c' * 40,

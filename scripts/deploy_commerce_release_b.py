@@ -607,6 +607,8 @@ def main():
     inst.add_argument('--roles', nargs='*', default=[], choices=sorted(ROLES))
     inst.add_argument('--venv', type=Path, help='Verify runtime venv and psycopg before installing')
     inst.add_argument('--dry-run', action='store_true')
+    inst.add_argument('--inbox-config', type=Path, help='Reviewed receiver configuration for inbox schema preparation')
+    inst.add_argument('--inbox-operator-env', type=Path, help='Existing separate read-only operator projection')
 
     mig = sub.add_parser('migrate-config', help='Upgrade legacy commerce-order.json to Release B schema')
     mig.add_argument('source', type=Path)
@@ -655,6 +657,19 @@ def main():
             vc = check_venv_psycopg(args.venv)
             if not vc['ok']:
                 raise RuntimeError(f"Target runtime venv check failed: {vc['detail']}")
+        inbox_roles = {'receiver', 'worker', 'gift-worker'} & set(args.roles)
+        if inbox_roles:
+            if not args.inbox_config or not args.dotenv:
+                parser.error('Inbox roles require the reviewed receiver configuration and private dotenv')
+            command = [
+                str((args.venv or args.runtime_root / '.commerce-venv') / 'bin/python'),
+                '-B', str(args.repo / 'scripts/commerce_inbox_schema.py'),
+                '--dotenv', str(args.dotenv), '--receiver-config', str(args.inbox_config),
+            ]
+            operator_env = args.inbox_operator_env or args.run_dir / 'commerce-order-operator.env'
+            if args.inbox_operator_env or operator_env.is_file():
+                command.extend(['--operator-env', str(operator_env)])
+            subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
         standalone = detect_standalone_operator(args.systemd_dir, args.etc_dir, args.standalone_root)
         units = install_units(args.repo, args.systemd_dir, dry_run=args.dry_run,
                               preserve_operator=plan['preserve_operator'], runtime_root=args.runtime_root,
@@ -662,7 +677,7 @@ def main():
         roles = project_roles(args.dotenv, args.run_dir, args.roles, dry_run=args.dry_run) if args.dotenv else []
         print(json.dumps(dict(installed_units=units, projected_roles=roles,
                               standalone_operator_preserved=standalone['present'],
-                              writers_activated=False), indent=2, sort_keys=True))
+                              inbox_schema_prepared=bool(inbox_roles), writers_activated=False), indent=2, sort_keys=True))
     elif args.command == 'migrate-config':
         print(json.dumps(migrate_legacy_config(args.source, args.destination), indent=2, sort_keys=True))
     elif args.command == 'verify':

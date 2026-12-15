@@ -16,6 +16,8 @@ VALUES = dict(
     COMMERCE_LIVE_MP_DSN='postgresql://mp@127.0.0.1/mp',
     COMMERCE_LIVE_WEBHOOK_SECRET='w' * 40,
     COMMERCE_ORDER_OPERATOR_TOKEN='o' * 50,
+    COMMERCE_OPERATOR_INBOX_DSN='postgresql://read_inbox@127.0.0.1/inbox',
+    COMMERCE_OPERATOR_MP_DSN='postgresql://read_mp@127.0.0.1/mp',
     ERP_AUTHORIZATION='token synthetic:synthetic',
     COMMERCE_CAPTURE_EVIDENCE_KEY='c' * 40,
     COMMERCE_CHANNEL_TAX_EVIDENCE_KEY='t' * 40,
@@ -51,6 +53,8 @@ class OrderWorkerEnvTests(unittest.TestCase):
                                          'COMMERCE_PRODUCTION_ORDER_PILOT'})
         self.assertNotIn('COMMERCE_LIVE_WEBHOOK_SECRET', worker)
         self.assertNotIn('COMMERCE_LIVE_WEBHOOK_SECRET', operator)
+        self.assertEqual(operator['COMMERCE_LIVE_INBOX_DSN'], VALUES['COMMERCE_OPERATOR_INBOX_DSN'])
+        self.assertEqual(operator['COMMERCE_LIVE_MP_DSN'], VALUES['COMMERCE_OPERATOR_MP_DSN'])
         self.assertNotIn('ERP_AUTHORIZATION', operator)
         self.assertNotIn('CLOVER_LIVE_PRIVATE_KEY', operator)
         self.assertNotIn('COMMERCE_ORDER_OPERATOR_TOKEN', worker)
