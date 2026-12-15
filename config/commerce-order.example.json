@@ -28,5 +28,49 @@
   "channel_tax_policy": {
     "enabled": false,
     "policy_id": "REQUIRED_REVIEWED_TAX_POLICY_ID"
+  },
+  "guided_decisions": {
+    "authorities": {
+      "roles": {
+        "owner": [],
+        "accounting": [],
+        "fulfillment_manager": []
+      }
+    },
+    "owner_distribution": {
+      "enabled": false,
+      "version": 1,
+      "policy_id": "REQUIRED_OWNER_GIFT_POLICY_ID",
+      "review_reference": "REQUIRED_REVIEWED_OWNER_GIFT_REFERENCE",
+      "valid_from": "2026-01-01",
+      "valid_through": "2026-12-31",
+      "max_discount": "250.00",
+      "coupon_codes": [],
+      "shipping_methods": [],
+      "required_roles": ["owner", "accounting"]
+    },
+    "promotional_expense": {
+      "enabled": false,
+      "version": 1,
+      "policy_id": "REQUIRED_PROMO_POLICY_ID",
+      "review_reference": "REQUIRED_REVIEWED_PROMO_REFERENCE",
+      "valid_from": "2026-01-01",
+      "valid_through": "2026-12-31",
+      "max_discount": "100.00",
+      "coupon_codes": [],
+      "shipping_methods": [],
+      "required_roles": ["owner", "accounting"]
+    },
+    "shipping_discrepancy": {
+      "enabled": false,
+      "version": 1,
+      "policy_id": "REQUIRED_SHIPPING_EXCEPTION_POLICY_ID",
+      "review_reference": "REQUIRED_REVIEWED_SHIPPING_REFERENCE",
+      "valid_from": "2026-01-01",
+      "valid_through": "2026-12-31",
+      "max_shipping_variance": "25.00",
+      "allowed_shipping_methods": [],
+      "required_roles": ["owner", "accounting", "fulfillment_manager"]
+    }
   }
 }

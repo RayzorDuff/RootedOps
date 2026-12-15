@@ -96,4 +96,37 @@ $draft->calculate_totals();
 if ((float) $draft->get_cart_tax() !== 1.75) {
     WP_CLI::error('Existing Store API payment route repriced native taxes');
 }
-WP_CLI::success('Dynamic native mixed cart, durable classic tax lines and Store API tax display verified');
+
+$pickup_origin = ['country' => 'US', 'state' => 'CO', 'postcode' => '80100',
+    'city' => 'Fixture Pickup', 'address_1' => '22 Pickup Street'];
+update_option('woocommerce_pickup_location_settings', ['enabled' => 'yes', 'cost' => '0', 'tax_status' => 'taxable']);
+update_option('pickup_location_pickup_locations', [[
+    'name' => 'Fixture location', 'enabled' => true, 'details' => '', 'address' => $pickup_origin,
+]]);
+$pickup = new \Automattic\WooCommerce\Blocks\Shipping\PickupLocation();
+$package = ['contents' => WC()->cart->get_cart(), 'destination' => ['country' => 'US', 'state' => 'OR']];
+$rates = $pickup->get_rates_for_package($package);
+$selected = $rates['pickup_location:0'] ?? null;
+if (!$selected || (float) $selected->get_cost() !== 0.0) {
+    WP_CLI::error('The enabled native Woo Blocks pickup location did not offer a free rate');
+}
+$pickup_order = wc_create_order();
+$pickup_order->set_shipping_state('OR');
+WC()->checkout()->create_order_shipping_lines($pickup_order, ['pickup_location:0'], [['rates' => $rates]]);
+$pickup_order->save();
+$payload = rootedops_checkout_tax_payload($pickup_order, str_repeat('a', 32));
+if (($payload['pickup_origin'] ?? []) !== $pickup_origin || $payload['shipping']['state'] !== 'OR') {
+    WP_CLI::error('The checkout payload did not retain the native pickup origin independently of shipping');
+}
+$shipping = array_values($pickup_order->get_shipping_methods())[0];
+$shipping->update_meta_data('_pickup_location_address', array_replace($pickup_origin, ['postcode' => '80999']));
+$shipping->save();
+try {
+    rootedops_checkout_tax_payload($pickup_order, str_repeat('a', 32));
+    WP_CLI::error('A changed pickup origin reached payment verification');
+} catch (RuntimeException $exception) {
+    if ($exception->getMessage() !== 'The Woo order pickup location differs from checkout') {
+        throw $exception;
+    }
+}
+WP_CLI::success('Dynamic native mixed cart, Store API tax display and free Blocks pickup origin verified');

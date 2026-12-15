@@ -8,15 +8,18 @@ ConditionPathExists=/run/rootedops/commerce-postage.env
 
 [Service]
 Type=oneshot
-DynamicUser=yes
+User=dankmushrooms
+Group=dankmushrooms
 EnvironmentFile=/run/rootedops/commerce-postage.env
-WorkingDirectory=/opt/rootedops/integrations/commerce
-Environment=PYTHONPATH=/opt/rootedops/integrations/commerce
-ExecStart=/opt/rootedops/.commerce-venv/bin/python -B /opt/rootedops/integrations/commerce/postage_reconciliation.py --reconcile-all --erp-url https://erp.danks.store --production-database mushroomprocess
+WorkingDirectory=/home/dankmushrooms/RootedOps/integrations/commerce
+Environment=PYTHONPATH=/home/dankmushrooms/RootedOps/integrations/commerce
+ExecStart=/home/dankmushrooms/RootedOps/.commerce-venv/bin/python -B /home/dankmushrooms/RootedOps/integrations/commerce/postage_reconciliation.py --reconcile-all --erp-url https://erp.danks.store --production-database mushroomprocess_bridge
 TimeoutStartSec=180
 NoNewPrivileges=yes
 ProtectSystem=strict
-ProtectHome=yes
+ProtectHome=tmpfs
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/integrations/commerce
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/.commerce-venv
 PrivateTmp=yes
 PrivateDevices=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

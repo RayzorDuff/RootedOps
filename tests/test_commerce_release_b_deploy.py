@@ -21,6 +21,8 @@ SAMPLE_ENV = dict(
     COMMERCE_LIVE_MP_DSN='postgresql://mp:synthetic@127.0.0.1/mp',
     COMMERCE_LIVE_WEBHOOK_SECRET='w' * 40,
     COMMERCE_ORDER_OPERATOR_TOKEN='o' * 50,
+    COMMERCE_OPERATOR_INBOX_DSN='postgresql://read_inbox@127.0.0.1/inbox',
+    COMMERCE_OPERATOR_MP_DSN='postgresql://read_mp@127.0.0.1/mp',
     ERP_AUTHORIZATION='token synthetic:synthetic',
     WOO_AUTHORIZATION='Basic c3ludGhldGljOnN5bnRoZXRpYw==',
     COMMERCE_CAPTURE_EVIDENCE_KEY='c' * 40,
@@ -70,6 +72,24 @@ class ReleaseBDeployTests(unittest.TestCase):
                        SAMPLE_ENV['ERP_AUTHORIZATION'], 'postgresql://'):
             self.assertNotIn(secret, rendered)
 
+    def test_preserve_operator_unit_and_block_unsafe_host_plan(self):
+        self.systemd.mkdir()
+        operator = self.systemd / 'rootedops-order-operator.service'
+        operator.write_text('existing standalone unit\n')
+        deploy.install_units(ROOT, self.systemd, preserve_operator=True)
+        self.assertEqual(operator.read_text(), 'existing standalone unit\n')
+        self.run_dir.mkdir()
+        (self.run_dir / 'usps-production-authorized').write_text('synthetic')
+        plan = deploy.host_install_plan(
+            ROOT, self.systemd, self.run_dir, self.etc_dir,
+            self.root / 'no-standalone', self.dotenv, ['worker'],
+            runtime_root=self.root / 'missing-runtime')
+        self.assertFalse(plan['ok'])
+        self.assertIn('active_authorization_markers', plan['blockers'])
+        self.assertIn('runtime_venv_not_ready', plan['blockers'])
+        self.assertTrue((self.run_dir / 'usps-production-authorized').exists())
+        self.assertNotIn('postgresql://', json.dumps(plan))
+
     def test_legacy_config_migration_preserves_identities_and_fences_writers(self):
         legacy = self.etc_dir / 'legacy.json'
         legacy.write_text(json.dumps(dict(
@@ -110,6 +130,26 @@ class ReleaseBDeployTests(unittest.TestCase):
         report_after = deploy.build_readiness_report(ROOT, self.systemd, self.run_dir, config_path=cfg,
                                                      etc_dir=self.etc_dir, standalone_root=self.root / 'no-standalone')
         self.assertTrue(report_after['writers_fenced'])
+
+    def test_admission_gate_requires_the_staged_ordinary_policy(self):
+        self.run_dir.mkdir()
+        credential = self.run_dir / 'commerce-order.json'
+        config = dict(automation_enabled=True, automatic_capture=True,
+                      channel_tax_policy=dict(enabled=True, policy_id='tax', prepayment_required=False),
+                      routine_order_policy=dict(enabled=True, policy_id='ordinary', tax_policy_id='tax'))
+        credential.write_text(json.dumps(config))
+        credential.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, 'matching enabled ordinary'):
+            deploy.activate_component('admission', self.run_dir, credential, deploy.sha256_file(credential))
+        config['channel_tax_policy']['prepayment_required'] = True
+        credential.write_text(json.dumps(config))
+        other = self.etc_dir / credential.name
+        other.write_bytes(credential.read_bytes())
+        other.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, 'exact staged service credential'):
+            deploy.activate_component('admission', self.run_dir, other, deploy.sha256_file(other))
+        deploy.activate_component('admission', self.run_dir, credential, deploy.sha256_file(credential))
+        self.assertTrue((self.run_dir / 'commerce-order-worker-authorized').is_file())
 
     def test_christmas_gift_batch_policy_renders_distinct_owner_distribution(self):
         base = dict(

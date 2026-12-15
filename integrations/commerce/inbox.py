@@ -8,15 +8,25 @@ from pathlib import Path
 from random import randint
 import uuid
 from customer_signals import ERPRequestError
+from guided_decisions import DECISION_REVIEW_CODES
 from orders import TAX_REVIEW_ACTIONS, OrderReview, authenticate, normalize_order, normalize_woo, woo_source
 
 
-ORDER_REVIEW_CODES = TAX_REVIEW_ACTIONS.keys() | {
+class StaleOrderRevisionError(ValueError):
+    """Submitted decision targets an outdated order revision or receipt."""
+
+
+class DecisionConflictError(ValueError):
+    """A conflicting operator decision already exists for this exact receipt."""
+
+
+ADMISSION_LIMIT_REVIEW = 'above_automatic_admission_limit'
+ORDER_REVIEW_CODES = TAX_REVIEW_ACTIONS.keys() | DECISION_REVIEW_CODES | {
     'order_status_review', 'order_payload_review', 'gateway_review', 'item_unmapped',
     'item_disabled', 'item_mapping_review', 'customer_mapping_review', 'commercial_review',
     'draft_review', 'revision_conflict', 'inventory_review', 'tax_review', 'channel_tax_review',
     'channel_tax_configuration_review', 'destination_jurisdiction_review', 'promotion_policy_review',
-    'routine_exception_review', 'owner_distribution_review',
+    'routine_exception_review', 'owner_distribution_review', ADMISSION_LIMIT_REVIEW,
 }
 FINANCIAL_MAX_ATTEMPTS = 5
 FINANCIAL_REVIEW_CODES = ('routine_financial_review', 'routine_financial_retry_exhausted')
@@ -69,6 +79,14 @@ class Inbox:
             if not inserted:
                 old = db.execute('SELECT payload FROM commerce_inbox WHERE provider=%s AND site_key=%s AND event_id=%s',key).fetchone()
                 if not same_receipt(old[0], event):raise ValueError('Event identity/configuration drift')
+            else:
+                db.execute('''UPDATE commerce_operator_decisions
+                    SET status='superseded', outcome='superseded', outcome_updated_at=now()
+                    WHERE provider=%s AND site_key=%s AND external_order_id=%s
+                      AND (revision, event_id) <> (%s, %s)
+                      AND status='approved' AND outcome IN ('pending', 'processing')''',
+                    (event['provider'], event['site_key'], event['external_order_id'],
+                     event['revision'], event['event_id']))
             db.execute('INSERT INTO commerce_delivery(provider,site_key,event_id) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING',key)
         return {'event_id': event['event_id'], 'duplicate': not bool(inserted)}
 
@@ -154,7 +172,7 @@ class Inbox:
             if not row:raise ValueError('Only a dead letter can be replayed')
 
     def requeue_held_order(self, key, event_id):
-        """Requeue only the latest dead ERP target with an applied MP receipt.
+        """Requeue the latest dead ERP target or a ceiling hold before inventory.
 
         The normal worker still validates authorization and current evidence.
         No target work occurs inside this operation.
@@ -166,14 +184,15 @@ class Inbox:
                 WHERE (d.provider,d.site_key,d.event_id)=(i.provider,i.site_key,i.event_id)
                   AND (i.provider,i.site_key,i.external_order_id,i.event_id)=(%s,%s,%s,%s)
                   AND d.state='dead' AND d.erp_receipt IS NULL
-                  AND d.last_error IS DISTINCT FROM 'routine_exception_review'
-                  AND d.mp_receipt->>'status' IN ('applied','duplicate')
+                  AND (d.last_error IS DISTINCT FROM 'routine_exception_review'
+                       AND d.mp_receipt->>'status' IN ('applied','duplicate')
+                       OR d.last_error=%s AND d.mp_receipt IS NULL)
                   AND NOT EXISTS (
                       SELECT 1 FROM commerce_inbox n
                       WHERE (n.provider,n.site_key,n.external_order_id)=
                             (i.provider,i.site_key,i.external_order_id)
                         AND (n.revision,n.received_at,n.event_id)>(i.revision,i.received_at,i.event_id))
-                RETURNING d.event_id""", (*key, event_id)).fetchone()
+                RETURNING d.event_id""", (*key, event_id, ADMISSION_LIMIT_REVIEW)).fetchone()
         return bool(row)
 
     def status(self):
@@ -332,6 +351,104 @@ class Inbox:
             raise ValueError('No signed receipt for the selected order')
         return woo_source(bytes(row[1]), key[1], row[0])
 
+    def latest_order_context(self, key):
+        with self.connect() as db:
+            row = db.execute("""SELECT event_id,raw_body,payload FROM commerce_inbox
+                WHERE provider=%s AND site_key=%s AND external_order_id=%s
+                ORDER BY revision DESC,received_at DESC,event_id DESC LIMIT 1""", key).fetchone()
+        if not row:
+            return None, None, None
+        raw_order, identity = woo_source(bytes(row[1]), key[1], row[0])
+        return raw_order, identity, row[2]
+
+    def order_decisions(self, key):
+        fields = (
+            'decision_id', 'provider', 'site_key', 'external_order_id', 'revision', 'event_id',
+            'commercial_sha256', 'blocker_code', 'decision', 'treatment', 'policy_id',
+            'policy_version', 'policy_reference', 'actor', 'actor_roles', 'reason',
+            'supporting_reference', 'status', 'outcome', 'outcome_detail',
+            'decided_at', 'outcome_updated_at',
+        )
+        with self.connect() as db:
+            rows = db.execute("""SELECT decision_id::text, provider, site_key, external_order_id,
+                    revision, event_id, commercial_sha256, blocker_code, decision, treatment,
+                    policy_id, policy_version, policy_reference, actor, actor_roles, reason,
+                    supporting_reference, status, outcome, outcome_detail,
+                    to_char(decided_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+                    to_char(outcome_updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+                FROM commerce_operator_decisions
+                WHERE provider=%s AND site_key=%s AND external_order_id=%s
+                ORDER BY decided_at DESC, decision_id DESC LIMIT 20""", key).fetchall()
+        return [dict(zip(fields, row)) for row in rows]
+
+    def approved_decision(self, key, revision, event_id):
+        fields = (
+            'decision_id', 'provider', 'site_key', 'external_order_id', 'revision', 'event_id',
+            'commercial_sha256', 'blocker_code', 'decision', 'treatment', 'policy_id',
+            'policy_version', 'policy_reference', 'actor', 'actor_roles', 'reason',
+            'supporting_reference', 'status', 'outcome', 'outcome_detail',
+            'decided_at', 'outcome_updated_at',
+        )
+        with self.connect() as db:
+            row = db.execute("""SELECT decision_id::text, provider, site_key, external_order_id,
+                    revision, event_id, commercial_sha256, blocker_code, decision, treatment,
+                    policy_id, policy_version, policy_reference, actor, actor_roles, reason,
+                    supporting_reference, status, outcome, outcome_detail,
+                    to_char(decided_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+                    to_char(outcome_updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+                FROM commerce_operator_decisions
+                WHERE provider=%s AND site_key=%s AND external_order_id=%s
+                  AND revision=%s AND event_id=%s AND status='approved'
+                LIMIT 1""", (*key, revision, event_id)).fetchone()
+        return dict(zip(fields, row)) if row else None
+
+    def record_operator_decision(self, key, *, revision, event_id, commercial_sha256,
+                                 blocker_code, decision, treatment, policy_id, policy_version,
+                                 policy_reference, actor, actor_roles, reason,
+                                 supporting_reference, status):
+        """Atomically persist an audited decision and requeue via SECURITY DEFINER RPC."""
+        packet = {
+            'provider': key[0],
+            'site_key': key[1],
+            'external_order_id': key[2],
+            'revision': int(revision),
+            'event_id': event_id,
+            'commercial_sha256': commercial_sha256,
+            'blocker_code': blocker_code,
+            'decision': decision,
+            'treatment': treatment,
+            'policy_id': policy_id,
+            'policy_version': int(policy_version),
+            'policy_reference': policy_reference,
+            'actor': actor,
+            'actor_roles': list(actor_roles),
+            'reason': reason,
+            'supporting_reference': supporting_reference or None,
+            'status': status,
+        }
+        try:
+            with self.connect() as db:
+                row = db.execute(
+                    'SELECT public.commerce_operator_record_decision(%s::jsonb)',
+                    (json.dumps(packet),),
+                ).fetchone()
+        except Exception as exc:
+            message = getattr(getattr(exc, 'diag', None), 'message_primary', None) or str(exc)
+            if 'STALE_ORDER_REVISION:' in message:
+                raise StaleOrderRevisionError(message.split('STALE_ORDER_REVISION:', 1)[1].strip()) from exc
+            if 'DECISION_CONFLICT:' in message:
+                raise DecisionConflictError(message.split('DECISION_CONFLICT:', 1)[1].strip()) from exc
+            raise
+        result = row[0] if isinstance(row[0], dict) else json.loads(row[0])
+        return result['outcome'], result['decision']
+
+    def note_decision_outcome(self, decision_id, *, outcome, detail=None):
+        with self.connect() as db:
+            db.execute("""UPDATE commerce_operator_decisions
+                SET outcome=%s, outcome_detail=%s::jsonb, outcome_updated_at=now()
+                WHERE decision_id=%s::uuid""",
+                (outcome, json.dumps(detail) if detail is not None else None, str(decision_id)))
+
     def completed_woo_payment_source(self, key):
         with self.connect() as db:
             row = db.execute("""SELECT i.payload,d.state,i.raw_body FROM commerce_inbox i
@@ -394,16 +511,62 @@ def deliver_one(inbox, mp_target, erp_target, *, max_attempts=5, retry_seconds=3
                         inbox.finish(claim)
                         return True
                     adverse = order['status'] in ('on-hold', 'cancelled', 'failed', 'refunded') or bool(order.get('refunds'))
+                    guided_config = config.get('guided_config')
+                    operator_decision = config.get('operator_decision')
+                    norm_config = {
+                        k: v for k, v in config.items()
+                        if k not in ('guided_config', 'operator_decision')
+                    }
                     if routine and adverse:
                         if not mp_target.has_admitted_order(identity):
                             raise OrderReview('routine_exception_review')
-                        event = normalize_order(order, identity, **{**config, 'channel_tax_policy': None})
+                        event = normalize_order(order, identity, **{**norm_config, 'channel_tax_policy': None})
                         if claim['mp_receipt'] is None:
                             operational = {**event, 'commercial': {k: v for k, v in event['commercial'].items()
                                                                    if k != 'line_subtotals'}}
                             inbox.record(claim, 'mp', mp_target(operational))
                         raise OrderReview('routine_exception_review')
-                    event = normalize_order(order, identity, **config)
+                    try:
+                        event = normalize_order(order, identity, **norm_config)
+                    except OrderReview as exc:
+                        if routine and exc.code == 'tax_sourcing_method_review' and guided_config:
+                            from guided_decisions import _match_shipping_discrepancy_policy
+                            if _match_shipping_discrepancy_policy(order, exc.code, guided_config):
+                                dec = (operator_decision or {}).get('decision') or {}
+                                if dec.get('treatment') == 'shipping_policy_exception':
+                                    shipping_line = order['shipping_lines'][0]
+                                    approved_method = f"{shipping_line['method_id']}:{shipping_line.get('instance_id', '')}"
+                                    event = normalize_order(
+                                        order, identity,
+                                        shipping_exception_method=approved_method,
+                                        **norm_config,
+                                    )
+                                    event['operator_decision'] = operator_decision
+                                else:
+                                    raise OrderReview('shipping_discrepancy_decision_required') from exc
+                            else:
+                                raise
+                        else:
+                            raise
+                    if routine and event.get('payment_processor') == 'no_payment_required' and guided_config is not None:
+                        from guided_decisions import (
+                            _match_zero_balance_guided_policy,
+                            is_automatic_zero_balance,
+                        )
+                        item_codes = [row['erp_item_code'] for row in event['lines']]
+                        if not is_automatic_zero_balance(order, guided_config, item_codes=item_codes):
+                            dec = (operator_decision or {}).get('decision') or {}
+                            if (dec.get('treatment') in ('owner_distribution', 'promotional_expense')
+                                    and dec.get('commercial_sha256') == event.get('commercial_sha256')
+                                    and int(dec.get('revision', -1)) == int(event['revision'])
+                                    and dec.get('event_id') == event['event_id']):
+                                event['operator_decision'] = operator_decision
+                            elif _match_zero_balance_guided_policy(order, guided_config, 'owner_distribution', item_codes=item_codes):
+                                raise OrderReview('owner_distribution_decision_required')
+                            elif _match_zero_balance_guided_policy(order, guided_config, 'promotional_expense', item_codes=item_codes):
+                                raise OrderReview('promotional_distribution_decision_required')
+                            else:
+                                raise OrderReview('zero_balance_policy_review')
                 except OrderReview:
                     raise
                 except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
@@ -433,7 +596,10 @@ def deliver_one(inbox, mp_target, erp_target, *, max_attempts=5, retry_seconds=3
         if mp is None:
             if production and not validated:
                 erp_target.validate_production(event)
-            operational = {key: value for key, value in event.items() if key not in ('compiled_draft', 'channel_tax_evidence')}
+            operational = {
+                key: value for key, value in event.items()
+                if key not in ('compiled_draft', 'channel_tax_evidence', 'operator_decision')
+            }
             if operational.get('commercial') and 'line_subtotals' in operational['commercial']:
                 operational['commercial'] = {k: v for k, v in operational['commercial'].items()
                                              if k != 'line_subtotals'}
@@ -457,7 +623,8 @@ def deliver_one(inbox, mp_target, erp_target, *, max_attempts=5, retry_seconds=3
     except OrderReview as exc:
         inbox.fail(claim, exc.code, max_attempts=1, retry_seconds=0)
     except ERPRequestError as exc:
-        inbox.fail(claim, f'{target}:{exc.classification}', max_attempts if exc.retryable else 1,
+        code = ADMISSION_LIMIT_REVIEW if exc.classification == 'admission_limit' else f'{target}:{exc.classification}'
+        inbox.fail(claim, code, max_attempts if exc.retryable else 1,
                    retry_seconds if exc.retryable else 0)
     except Exception:
         inbox.fail(claim, 'target_error', max_attempts, retry_seconds)
@@ -612,14 +779,21 @@ class ReviewedERP:
         return self._stage(event)
 
     def _stage(self, event, *, preflight=False):
+        operator_decision = event.get('operator_decision')
         if event.get('order_intake_mode') == 'reviewed_mapping':
             compiled = event['compiled_draft']
             draft = compiled['draft']
-            event = {key: value for key, value in event.items() if key not in ('compiled_draft', 'channel_tax_evidence')}
+            event = {
+                key: value for key, value in event.items()
+                if key not in ('compiled_draft', 'channel_tax_evidence', 'operator_decision')
+            }
             event['tax_quote'] = compiled['quote']
         else:
+            event = {key: value for key, value in event.items() if key != 'operator_decision'}
             draft = self.draft_for(event)
         payload={'event':event,'reviewed_draft':draft}
+        if operator_decision is not None:
+            payload['operator_decision'] = operator_decision
         quote = event.get('tax_quote')
         if quote and quote.get('schema_version') == 2:
             import hmac

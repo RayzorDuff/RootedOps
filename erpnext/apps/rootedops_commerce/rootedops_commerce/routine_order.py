@@ -1,6 +1,7 @@
 """ERP-side boundary for explicitly enabled routine Clover admission."""
 from datetime import datetime
 import hashlib
+import hmac
 import json
 
 import frappe
@@ -8,6 +9,10 @@ import frappe
 from rootedops_commerce import live_order
 from rootedops_commerce.external_receipt import canonical
 from rootedops_commerce.tax_contract import _money
+
+
+class CommerceAdmissionLimitError(ValueError):
+    """The signed Clover checkout exceeds the current routine ERP ceiling."""
 
 
 def require_no_financial_effects(state, order):
@@ -23,8 +28,13 @@ def require_no_financial_effects(state, order):
         raise ValueError('Pre-existing financial effects require explicit reconciliation')
 
 
-def policy_for(site_key):
+def policy_for(site_key, *, shipment_receipt_policy_id=None):
     policy = frappe.conf.get('commerce_routine_order') or {}
+    if shipment_receipt_policy_id and shipment_receipt_policy_id != policy.get('policy_id'):
+        history = frappe.conf.get('commerce_routine_order_history') or {}
+        policy = history.get(shipment_receipt_policy_id) or {}
+        if policy.get('policy_id') != shipment_receipt_policy_id:
+            raise ValueError('Retained routine shipment policy is unavailable')
     if (policy.get('version') != 1 or policy.get('enabled') is not True
             or not policy.get('policy_id') or policy.get('site_key') != site_key
             or policy.get('erp_site') != frappe.local.site):
@@ -34,17 +44,113 @@ def policy_for(site_key):
     return policy
 
 
-def stage_scope(event, values):
+def verify_guided_decision(event, quote, policy, operator_decision, *, day=None, signing_key=None):
+    """Independently verify a signed operator decision against ERPNext policy."""
+    secret = signing_key if signing_key is not None else (frappe.conf.get('commerce_channel_tax_evidence_key') or '')
+    if not isinstance(secret, str) or len(secret) < 32:
+        raise ValueError('ERP operator decision signing key is unavailable')
+    if (not isinstance(operator_decision, dict)
+            or not isinstance(operator_decision.get('decision'), dict)
+            or not isinstance(operator_decision.get('signature'), str)):
+        raise ValueError('Signed guided operator decision envelope required')
+    dec = operator_decision['decision']
+    encoded = json.dumps(dec, sort_keys=True, separators=(',', ':')).encode()
+    expected = hmac.digest(secret.encode(), encoded, 'sha256').hex()
+    if not hmac.compare_digest(expected, operator_decision['signature']):
+        raise ValueError('Invalid guided operator decision signature')
+    actor = str(dec.get('actor') or '').strip().lower()
+    reason = str(dec.get('reason') or '').strip()
+    decision_id = str(dec.get('decision_id') or '').strip()
+    if (dec.get('version') != 1 or not decision_id or not actor or actor == 'system' or not reason
+            or dec.get('provider') != event.get('provider')
+            or dec.get('site_key') != event.get('site_key')
+            or str(dec.get('external_order_id')) != str(event.get('external_order_id'))
+            or int(dec.get('revision', -1)) != int(event['revision'])
+            or dec.get('event_id') != event.get('event_id')):
+        raise ValueError('Guided operator decision does not match this exact order revision')
+    effective_day = day or str(event.get('commercial', {}).get('order_date') or '')
+    guided = policy.get('guided_decisions') or {}
+    treatment = dec.get('treatment')
+
+    if treatment in ('owner_distribution', 'promotional_expense'):
+        section = guided.get(treatment) or {}
+        merchandise = [row for row in quote['lines'] if row['kind'] == 'merchandise']
+        discount = sum(_money(row['subtotal']) - _money(row['line_total']) for row in merchandise)
+        codes = [str(c).strip().lower() for c in (quote.get('promotion_codes') or [])]
+        allowed_coupons = {str(c).strip().lower() for c in (section.get('coupon_codes') or []) if str(c).strip()}
+        if (section.get('enabled') is not True
+                or section.get('version') != int(dec.get('policy_version', 0))
+                or section.get('policy_id') != dec.get('policy_id')
+                or not str(section.get('review_reference') or '').strip()
+                or not (section['valid_from'] <= effective_day <= section['valid_through'])
+                or event.get('payment_processor') != 'no_payment_required'
+                or event.get('processor_payment_id') is not None or quote.get('payment_reference') is not None
+                or event.get('refunds') != []
+                or not event.get('commercial_sha256')
+                or dec.get('commercial_sha256') != event['commercial_sha256']
+                or quote.get('promotion_digest') != event['commercial_sha256']
+                or _money(event['total']) or _money(quote['tax_total']) or quote['components']
+                or any(_money(row['line_total']) or _money(row['tax']) for row in quote['lines'])
+                or not merchandise
+                or not (0 < discount <= _money(section['max_discount']))
+                or (section.get('items') and ({row['item_code'] for row in merchandise} - set(section['items'])))
+                or (not codes or not allowed_coupons or set(codes) - allowed_coupons)
+                or (section.get('shipping_methods') and quote.get('shipping_method') not in section['shipping_methods'])):
+            raise ValueError('Order is outside the reviewed guided zero-balance policy')
+        return {
+            'treatment': treatment,
+            'review_reference': section['review_reference'],
+            'decision_id': decision_id,
+            'policy_id': section['policy_id'],
+            'actor': actor,
+        }
+
+    if treatment == 'shipping_policy_exception':
+        section = guided.get('shipping_discrepancy') or {}
+        shipping_lines = [row for row in quote['lines'] if row['kind'] == 'shipping']
+        shipping_total = _money(event['commercial']['shipping'])
+        if (section.get('enabled') is not True
+                or section.get('version') != int(dec.get('policy_version', 0))
+                or section.get('policy_id') != dec.get('policy_id')
+                or not str(section.get('review_reference') or '').strip()
+                or not (section['valid_from'] <= effective_day <= section['valid_through'])
+                or event.get('refunds') != []
+                or quote.get('shipping_method') not in (section.get('allowed_shipping_methods') or [])
+                or shipping_total > _money(section['max_shipping_variance'])
+                or any(_money(row['tax']) for row in shipping_lines)):
+            raise ValueError('Order is outside the reviewed discretionary shipping policy')
+        return {
+            'treatment': 'shipping_policy_exception',
+            'review_reference': section['review_reference'],
+            'decision_id': decision_id,
+            'policy_id': section['policy_id'],
+            'actor': actor,
+            'shipping_method': quote.get('shipping_method'),
+        }
+
+    raise ValueError('Unsupported guided operator decision treatment')
+
+
+def stage_scope(event, values, *, operator_decision=None):
     policy = policy_for(event['site_key'])
     quote = event['tax_quote']
     day = values['transaction_date']
     zero = event.get('payment_processor') == 'no_payment_required'
     if zero:
-        zero_checkout_review(event, quote, policy)
+        if operator_decision is not None:
+            review = verify_guided_decision(event, quote, policy, operator_decision, day=day)
+            if review['treatment'] not in ('owner_distribution', 'promotional_expense'):
+                raise ValueError('Zero-balance guided decision requires owner or promotional treatment')
+        else:
+            zero_checkout_review(event, quote, policy)
     elif (policy.get('gift_only') is True or event.get('payment_processor') != 'clover' or not event.get('processor_payment_id')
-          or not 0 < _money(event['total']) <= _money(policy['max_order_total'])
+          or _money(event['total']) <= 0
           or datetime.fromisoformat(quote['paid_at_gmt']).date().isoformat() != day):
         raise ValueError('Order lacks routine paid checkout evidence')
+    elif operator_decision is not None:
+        review = verify_guided_decision(event, quote, policy, operator_decision, day=day)
+        if review['treatment'] != 'shipping_policy_exception':
+            raise ValueError('Paid order guided decision only supports reviewed shipping exceptions')
     if (event.get('provider') != 'woocommerce' or event.get('order_intake_mode') != 'reviewed_mapping'
             or event.get('status') not in ('processing', 'completed') or event.get('refunds') != []
             or values['company'] != policy['company'] or values['selling_price_list'] != policy['selling_price_list']
@@ -55,6 +161,8 @@ def stage_scope(event, values):
         raise ValueError('Order is outside routine financial scope')
     if event.get('external_customer_id') is None and values.get('customer') != policy['guest_customer']:
         raise ValueError('Routine guest Customer differs from approved policy')
+    if not zero and _money(event['total']) > _money(policy['max_order_total']):
+        raise CommerceAdmissionLimitError('Clover checkout exceeds the approved automatic admission limit')
     return policy
 
 
@@ -96,15 +204,24 @@ def promotion_review(event, quote, policy):
     return dict(treatment='promotional_expense', review_reference=promo['review_reference'])
 
 
-def checkout_for_state(state, order):
-    identity = hashlib.sha256(canonical(['channel_tax', [state.name, state.revision]])).hexdigest()
-    receipt = frappe.get_doc('Commerce External Receipt', identity)
+def checkout_identity(state):
+    return hashlib.sha256(canonical(['channel_tax', [state.name, state.revision]])).hexdigest()
+
+
+def checkout_for_state(state, order, *, shipment=False):
+    receipt = frappe.get_doc('Commerce External Receipt', checkout_identity(state))
     receipt.check_permission('read')
     prior = json.loads(receipt.result)
-    policy = policy_for(state.site_key)
-    if prior['sales_order'] != order.name or prior.get('routine_policy_id') != policy['policy_id']:
+    policy = policy_for(
+        state.site_key,
+        shipment_receipt_policy_id=prior.get('routine_policy_id') if shipment else None,
+    )
+    quote = prior.get('checkout')
+    if (prior.get('sales_order') != order.name or prior.get('routine_policy_id') != policy['policy_id']
+            or not isinstance(quote, dict) or quote.get('policy_id') != policy['tax_policy_id']
+            or (shipment and order.company != policy['company'])):
         raise ValueError('Checkout evidence does not belong to the ERP order')
-    return prior['checkout']
+    return quote
 
 
 def verify_capture(data, state, order, capture_config):
@@ -130,15 +247,11 @@ def verify_capture(data, state, order, capture_config):
 
 
 def allow_shipment(state, order):
-    policy = frappe.conf.get('commerce_routine_order') or {}
-    if policy.get('enabled') is not True or policy.get('site_key') != state.site_key:
-        return False
-    key = hashlib.sha256(canonical(['channel_tax', [state.name, state.revision]])).hexdigest()
-    if not frappe.db.exists('Commerce External Receipt', key):
+    if (state.status not in ('processing', 'completed')
+            or not frappe.db.exists('Commerce External Receipt', checkout_identity(state))):
         return False
     try:
-        quote = checkout_for_state(state, order)
+        checkout_for_state(state, order, shipment=True)
     except ValueError:
         return False
-    return (state.status in ('processing', 'completed') and order.company == policy['company']
-            and quote['policy_id'] == policy['tax_policy_id'])
+    return True

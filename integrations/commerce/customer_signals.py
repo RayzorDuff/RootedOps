@@ -1,5 +1,6 @@
 """The signed Woo action carries a scoped digest and stable ID, without profile data."""
 import json
+import os
 import re
 import subprocess
 import sys
@@ -55,9 +56,15 @@ def request_erp_customer(url, authorization, method, payload):
     config = ('header = ' + json.dumps('Authorization: ' + authorization) + '\n'
               + 'header = ' + json.dumps('X-Request-ID: ' + correlation) + '\n'
               + 'data-binary = ' + json.dumps(json.dumps(payload)) + '\n')
+    local_origin = []
+    if (os.environ.get('COMMERCE_ERP_LOCAL_TLS') == '1'
+            and parsed.netloc == 'erp.danks.store'):
+        # Preserve the canonical TLS name and certificate verification at the origin.
+        local_origin = ['--resolve', 'erp.danks.store:443:127.0.0.1',
+                        '--noproxy', 'erp.danks.store']
     result = subprocess.run(
         ['curl', '--disable', '--config', '-', '--silent', '--max-time', '60',
-         '--proto', '=https', '--header', 'Content-Type: application/json',
+         '--proto', '=https', *local_origin, '--header', 'Content-Type: application/json',
          '--write-out', '\n%{http_code}', url],
         input=config, text=True, capture_output=True, check=False,
     )
@@ -82,7 +89,8 @@ def request_erp_customer(url, authorization, method, payload):
             exception = None
         if isinstance(exception, dict):
             classifications = {'PermissionError': 'permission', 'CommercePricingError': 'native_pricing',
-                               'CommerceTaxClassError': 'tax_class'}
+                               'CommerceTaxClassError': 'tax_class',
+                               'CommerceAdmissionLimitError': 'admission_limit'}
             classification = classifications.get(str(exception.get('exc_type')), classification)
             if classification != 'http_error':
                 retryable = False

@@ -20,7 +20,9 @@ Provider setup, payment collection/refunds, financial posting, customer notices,
 
 The [commerce specification](../engineering/specifications/commerce.md) gives the maintained contracts, and the [Commerce Release B deployment runbook](commerce-release-b.md) provides the consolidated installation, migration, activation, verification and rollback procedure. Migration tools remain under `integrations/commerce/`; use their current help/source and restricted private input directories. Existing staged-host safeguards are intentional, not values to bypass for a different live host. Production cutover needs a reviewed installation-specific plan, backups, rollback and provider acceptance; no universal "enable commerce" command is supplied.
 
-## Accept new WooCommerce orders with a discount
+## Reviewed legacy admission and accounting recovery
+
+Use the [Release B procedure](commerce-release-b.md) for new routine orders within a reviewed policy. The following commands recover orders on the earlier reviewed pilot path.
 
 Use the installed order worker's private configuration, credentials and environment. In the following commands, run from the RootedOps checkout with the existing worker Python environment and set `CONFIG` to the private worker JSON and `ORDER_ID` to the numeric Woo order ID. The review starts with an order already received through the authenticated webhook.
 
@@ -38,10 +40,10 @@ Apply the companion MushroomProcess migration and restricted worker grant before
 
 Install only after operator approval and after MushroomProcess PR #130 and
 migration 072 are available on the target. Provision its restricted database role
-and keep the carrier capability disabled during setup. Put the reviewed
-MushroomProcess checkout in root-owned `/opt/mushroomprocess` and install
-`psycopg[binary]>=3.2,<4` into its `.shipping-venv` so the dynamic systemd user
-can run the worker. WooCommerce checkout continues to use its existing rate plugin.
+and keep the carrier capability disabled during setup. Use the reviewed MushroomProcess checkout in
+`/home/dankmushrooms/mushroomprocess`. Install `psycopg[binary]>=3.2,<4` into
+its `.shipping-venv` and run the service as `dankmushrooms` with read-only
+binds for the worker and its environment. WooCommerce checkout continues to use its existing rate plugin.
 
 Keep the RootedOps `.env` private and use the carrier settings in `.env.example`.
 Set the private worker DSN in `MP_SHIPPING_DATABASE_URL` using the restricted
@@ -410,7 +412,14 @@ Run the existing production order launcher with `admission-status --order-id <or
 
 From the ERP installation owner account, run `scripts/commerce_tax_coverage.py` with the private site configuration, full approved classification policy and a protected list of Item codes from the currently reviewed catalog. The default mode reports coverage without changing classifications. Resolve conflicts, blocked POS items and unexpected installed entries before approval. For a new Item use a separately approved extension with the exact Item, class, reviewer and review reference. After separate approval apply the exact reviewed digest and repeat coverage after restore and before enabling an expanded catalog. For freight, use the exact Item configured in `commerce_order_shipping_item` and a separate extension with `tax_class: shipping`, `reviewed_by` and `review_reference`. The audit automatically requires this Item and checks the enabled ERP channel policy uses the same identity. Confirm the Item is enabled, non-stock and has no variants. The worker draft policy must use that same Item. Run the same command with `--check` after approved application and after restore. It exits nonzero on gaps or drift. The classification carries no taxability decision.
 
-The existing loopback inbox can expose admission status to an authorized server-side proxy when private order configuration enables `operator_admission_enabled` and the private worker projection supplies a distinct `COMMERCE_ORDER_OPERATOR_TOKEN`. Keep the token in the proxy or server datasource. Do not route the endpoint to public callers or put the credential in browser code. GET on `/operator/admission/<order-id>` returns redacted status. POST with an empty body on `/operator/admission/<order-id>/retry/<receipt-sha256>` can only queue the latest dead receipt with MP applied and ERP unfinished. It runs no target synchronously. Retain normal cycle approval and policy checks. Appsmith integration must enforce operator access and display explicit requeue confirmation.
+The existing loopback or private-bridge operator service exposes admission status, guided business decisions, and bounded retries to an authorized server-side proxy when private order configuration enables `operator_admission_enabled` (or when running the standalone `operator` listener on `172.18.0.1:8103`) and the private projection supplies a distinct `COMMERCE_ORDER_OPERATOR_TOKEN` (plus optional separate `COMMERCE_ORDER_DECISION_TOKEN` for decision mutations). Keep tokens in the server datasource only; never route the endpoint to public callers or put credentials in browser code.
+
+- `GET /operator/admission/<order-id>` returns redacted status including one of five operational states (`processing`, `decision_required`, `ready_for_fulfillment`, `automatic_retry_pending`, `administrator_review_required`), exact order identity and current revision/receipt digest, redacted monetary and coupon amounts, typed blocker explanation, applicable reviewed policy, required evidence, proposed accounting consequences, and allowed decisions. Passing the signed-in operator email in `X-Operator-Actor` lets the server compute `actor_authorized` without exposing the delegated actor list to the browser.
+- `POST /operator/admission/<order-id>/retry/<receipt-sha256>` with an empty body queues only the latest dead receipt with MP applied and ERP unfinished (or final routine finance retry) without running ERP targets synchronously.
+- `POST /operator/admission/<order-id>/decision` records a durable, audited operator decision in `commerce_operator_decisions` (bound to exact order identity, revision, receipt digest, commercial digest, policy identity/version, actor, delegated roles, timestamp, reason, and optional reference) and atomically requeues the receipt for automatic background resumption by the existing admission cycle (`rootedops-order-admission.timer`). Decision mutations NEVER trust browser-provided actor names, emails, or role labels as proof of authorization: callers must authenticate with either an actor-bound server token (`COMMERCE_ORDER_ACTOR_TOKENS_FILE`) or a distinct `COMMERCE_ORDER_DECISION_TOKEN` paired with an HMAC-SHA256 server-signed identity assertion (`X-Operator-Verified-Actor`, `X-Operator-Verified-Timestamp`, `X-Operator-Verified-Signature` using `COMMERCE_OPERATOR_IDENTITY_KEY`). Server-side delegated authorization (`guided_decisions.authorities`) enforces role checks (owner/accounting/fulfillment manager) and rejects unverified or spoofed actors (`403 Forbidden`), browser-supplied role fields (`400 Bad Request`), stale order revisions (`409 Conflict`), and conflicting decisions (`409 Conflict`), while treating identical retries idempotently (`200 OK`). Hard-stop blockers (contradictory payment evidence, unsupported tax, refunds, fees, unmapped/disabled items, insufficient stock, commercial drift, and over-ceiling holds) never offer an approval action.
+- During the background admission cycle, the worker signs the approved decision with `COMMERCE_CHANNEL_TAX_EVIDENCE_KEY` and sends it to ERPNext (`stage_order` and `zero_balance.attach`/`read_routine_zero_balance`), which independently verifies the HMAC signature and ERPNext `commerce_routine_order.guided_decisions` policy before submitting the stock-neutral zero-balance Sales Invoice (never creating a Payment Entry) and confirming the MushroomProcess reservation.
+
+To initialize or upgrade the inbox database schema with `commerce_operator_decisions` and the `SECURITY DEFINER` RPC `public.commerce_operator_record_decision(jsonb)` on the canonical `/home/dankmushrooms/RootedOps` installation without touching existing receipts or granting table-level write privileges on `commerce_delivery`, run `production_order.py init` using `/home/dankmushrooms/RootedOps/.commerce-venv/bin/python` against the dedicated inbox database, then grant only `SELECT` on `public.commerce_operator_decisions`, `SELECT (payload, raw_body)` on `public.commerce_inbox`, and `EXECUTE` on `public.commerce_operator_record_decision(jsonb)` to the reviewed operator inbox role. Existing historical `gift_only` policies and per-order `commerce_live_approve.py` commands remain preserved for backward compatibility.
 
 For a reviewed free order, use `commerce_live_approve.py zero-review` with the exact order ID, current authenticated review digest, accounting treatment and review reference. After separate accounting submission, select the reviewed invoice with `zero-invoice`, the same digest and exact invoice name. These commands record approval only. The existing ERP attachment validates the current event, the submitted order and the stock-neutral invoice before issuing zero-balance evidence.
 
@@ -663,8 +672,8 @@ or merchant payment credentials.
 
 ```sh
 sudo install -m 0644 config/systemd/rootedops-checkout-tax.service /etc/systemd/system/rootedops-checkout-tax.service
-sudo install -m 0600 "$REVIEWED_CHECKOUT_CONFIG" /etc/rootedops/commerce-checkout-tax.json
-sudo python3 /opt/rootedops/scripts/commerce_order_worker_env.py checkout-tax /opt/rootedops/.env /run/rootedops/commerce-checkout-tax.env
+sudo install -m 0600 "$REVIEWED_CHECKOUT_CONFIG" /run/rootedops/commerce-checkout-tax.json
+sudo python3 /home/dankmushrooms/RootedOps/scripts/commerce_order_worker_env.py checkout-tax /home/dankmushrooms/RootedOps/.env /run/rootedops/commerce-checkout-tax.env
 sudo systemctl daemon-reload
 sudo systemd-analyze verify /etc/systemd/system/rootedops-checkout-tax.service
 ```
@@ -679,15 +688,19 @@ recorded, add the GIS variable to the private host dotenv before the existing
 checkout-tax projection step. Only the checkout-tax role receives it.
 
 ```sh
-sudo chmod 0600 /opt/rootedops/.env
-sudoedit /opt/rootedops/.env
-sudo python3 /opt/rootedops/scripts/commerce_order_worker_env.py checkout-tax /opt/rootedops/.env /run/rootedops/commerce-checkout-tax.env
+sudo chmod 0600 /home/dankmushrooms/RootedOps/.env
+sudoedit /home/dankmushrooms/RootedOps/.env
+sudo python3 /home/dankmushrooms/RootedOps/scripts/commerce_order_worker_env.py checkout-tax /home/dankmushrooms/RootedOps/.env /run/rootedops/commerce-checkout-tax.env
 ```
 
 Set `commerce_checkout_tax_evidence_key` in the
 private ERP site configuration. Configure a private HTTPS ingress for
-`/verify` and `/health` backed by `127.0.0.1:8104`. Set bounded body and
-read time limits and omit headers and request bodies from logs.
+`/calculate`, `/verify` and `/health` backed by `127.0.0.1:8104`. Set bounded body and
+read time limits and omit headers and request bodies from logs. For the production
+Woo bridge, use `nginx/production/commerce-checkout-tax.conf`. Use
+`https://erp.danks.store:8444/verify` in the generated Woo configuration
+and set `tls_resolve_ipv4` to the private listener address. The scoped
+request uses normal TLS certificate and hostname verification.
 
 The WordPress `rootedops_checkout_tax_configuration` filter returns the
 private HTTPS verify URL, bearer token, approved `gateways`, `site_key`,
@@ -729,11 +742,16 @@ service or data restoration.
 
 ## Scheduled order admission worker (disabled until activated)
 
-Git-managed units are `config/systemd/rootedops-order-{receiver,admission,operator}` with `commerce-order.example.json`. Three capabilities run as separate `DynamicUser` services. The receiver (`serve`) holds only the inbox DSN and webhook secret. The admission oneshot (`cycle`, timer measured from the previous completion, so runs cannot overlap) holds inbox, MP, ERP, read-only Clover and evidence keys. The operator API (`operator`, loopback 8103) holds only the inbox and MP DSNs and its dedicated token. Keep `operator_admission_enabled` false in the shared config; the receiver must not mount the operator API.
+Git-managed units are `config/systemd/rootedops-order-{receiver,admission,operator}` with `commerce-order.example.json`. Three services run as the production execution user with separate credentials and read-only application binds. The receiver (`serve`) holds only the inbox DSN and webhook secret. The admission oneshot (`cycle`, timer measured from the previous completion, so runs cannot overlap) holds inbox, MP, ERP, read-only Clover and evidence keys. The operator API (`operator`, private port 8103) holds only the inbox and MP DSNs and its dedicated token. Keep `operator_admission_enabled` false in the shared config; the receiver must not mount the operator API.
 
-Install (no activation): copy the units to `/etc/systemd/system`, the repository to `/opt/rootedops` with a venv at `/opt/rootedops/.commerce-venv` (psycopg), and the reviewed config to `/etc/rootedops/commerce-order.json` (root, 0600). Project each role from the private `.env` into tmpfs, for example `python3 scripts/commerce_order_worker_env.py worker /opt/rootedops/.env /run/rootedops/commerce-order-worker.env`. The projector refuses group/world-readable sources, duplicate or placeholder values and unlisted names.
-
-Activate only with operator approval, after the routine financial and tax policy review: `touch /run/rootedops/commerce-order-worker-authorized` then `systemctl start rootedops-order-admission.timer`. `/run` is tmpfs, so a reboot or restore leaves every unit disabled. Stop with `systemctl stop rootedops-order-admission.timer` and remove the authorization file. Receipts and idempotency stay in the inbox and ERP. Before activation, enable and verify commerce timer fencing on the backup host. For a same-host restore, stop the admission timer, remove its authorization marker, and verify the oneshot has drained before replacing any inbox, MP or ERP data. Keep runtime authorization and environment projections out of restored state.
+Stage the unit definitions in `/etc/systemd/system` from the reviewed
+`/home/dankmushrooms/RootedOps` checkout. Generate the worker credential at
+`/run/rootedops/commerce-order.json` from the reviewed policy and project the
+role environment from the canonical `.env`. The installer runs the Git-managed
+additive inbox schema whenever a receiver or admission role is installed.
+Follow the [Release B activation procedure](commerce-release-b.md) for the
+specific admission credential digest and activation marker.
+Receipts and idempotency stay in the inbox and ERP. Before activation, enable and verify commerce timer fencing on the backup host. For a same-host restore, stop the admission timer, remove its authorization marker, and verify the oneshot has drained before replacing any inbox, MP or ERP data. Keep runtime authorization and environment projections out of restored state.
 
 ### Routine financial retry and diagnosis
 
@@ -780,15 +798,13 @@ psql 'service=rootedops-order-inbox-schema' -X -v ON_ERROR_STOP=1 -f integration
 ./erpnext/deploy.sh erp.danks.store commerce
 test "$(git rev-parse HEAD)" = "$APPROVED_ROOTEDOPS_SHA"
 
-git archive "$APPROVED_ROOTEDOPS_SHA" integrations/commerce scripts/commerce_order_worker_env.py |
-  sudo tar -x -C /opt/rootedops
 sudo systemd-analyze verify /etc/systemd/system/rootedops-order-admission.service /etc/systemd/system/rootedops-order-admission.timer
-sudo python3 /opt/rootedops/scripts/commerce_order_worker_env.py worker /opt/rootedops/.env /run/rootedops/commerce-order-worker.env
+sudo python3 /home/dankmushrooms/RootedOps/scripts/commerce_order_worker_env.py worker /home/dankmushrooms/RootedOps/.env /run/rootedops/commerce-order-worker.env
 ```
 
 Match the displayed database with the reviewed inbox database before applying
 the SQL. The schema role owns the inbox table. Verify the runtime roles'
-existing table grants and read back the four `financial_*` columns. Verify
+existing table grants and read back the five `financial_*` columns. Verify
 the ERP method behavior on a synthetic installation before deploying the
 worker. The production deployment script follows `origin/main`, so hold
 concurrent deployments during the reviewed window. Do not run `cycle` as a
@@ -905,7 +921,8 @@ INSERT, UPDATE, DELETE and TRUNCATE before activation.
 -- Inbox database, with -v status_inbox_role=<reviewed-login>
 GRANT SELECT (provider, site_key, event_id, external_order_id, revision, received_at)
   ON public.commerce_inbox TO :"status_inbox_role";
-GRANT SELECT (provider, site_key, event_id, state, last_error, mp_receipt, erp_receipt)
+GRANT SELECT (provider, site_key, event_id, state, last_error, mp_receipt, erp_receipt,
+              financial_attempts, financial_next_attempt_at)
   ON public.commerce_delivery TO :"status_inbox_role";
 
 -- MushroomProcess database, with -v status_mp_role=<reviewed-login>
@@ -920,19 +937,14 @@ GRANT SELECT (provider, site_key, external_order_id)
 ```
 
 From a privileged shell, set `runtime_repo` to the reviewed checkout, `runtime_sha`
-to its approved commit, `orders_config` to the installed inbox config path and
-`operator_venv` to a root-owned venv provisioned with the approved psycopg version.
-Check the existing systemd paths and ownership first. The separate runtime and
-config paths below allow the future worker stack to use its own installation.
+to its approved commit and `orders_config` to the installed inbox config path.
+Use the checkout's existing `.commerce-venv` and verify the effective systemd
+paths and ownership first.
 
 ```bash
 set -euo pipefail
 test "$(git -C "$runtime_repo" rev-parse HEAD)" = "$runtime_sha"
-test -x "$operator_venv/bin/python"
-"$operator_venv/bin/python" -c 'import psycopg'
-install -d -m 0755 /opt/rootedops-order-operator/integrations/commerce
-git -C "$runtime_repo" archive "$runtime_sha" integrations/commerce |
-  tar -x -C /opt/rootedops-order-operator --no-same-owner
+"$runtime_repo/.commerce-venv/bin/python" -c 'import psycopg'
 install -d -m 0700 /etc/rootedops /run/rootedops
 python3 - "$orders_config" <<'PY'
 import json, os, sys, tempfile
@@ -947,16 +959,6 @@ os.replace(stream.name, target)
 PY
 git -C "$runtime_repo" show "$runtime_sha:config/systemd/rootedops-order-operator.service" |
   install -m 0644 /dev/stdin /etc/systemd/system/rootedops-order-operator.service
-install -d -m 0755 /etc/systemd/system/rootedops-order-operator.service.d
-cat > /etc/systemd/system/rootedops-order-operator.service.d/standalone.conf <<EOF_UNIT
-[Service]
-WorkingDirectory=/opt/rootedops-order-operator/integrations/commerce
-Environment=PYTHONPATH=/opt/rootedops-order-operator/integrations/commerce
-LoadCredential=
-LoadCredential=commerce-order.json:/etc/rootedops/commerce-order-operator.json
-ExecStart=
-ExecStart=$operator_venv/bin/python -B /opt/rootedops-order-operator/integrations/commerce/production_order.py operator --config %d/commerce-order.json --port 8103
-EOF_UNIT
 systemd-analyze verify rootedops-order-operator.service
 systemctl daemon-reload
 ```
@@ -975,7 +977,7 @@ ip -brief -4 address show dev "$appsmith_bridge"
 
 Set `appsmith_ip`, `appsmith_gateway` and `appsmith_bridge` from that review.
 Confirm the bridge gateway is a local RFC 1918 address. In the private RootedOps
-`.env` set `COMMERCE_LIVE_INBOX_DSN`, `COMMERCE_LIVE_MP_DSN`,
+`.env` set `COMMERCE_OPERATOR_INBOX_DSN`, `COMMERCE_OPERATOR_MP_DSN`,
 `COMMERCE_ORDER_OPERATOR_TOKEN` and `COMMERCE_OPERATOR_BIND` (the bridge gateway).
 Keep the source file mode 0600. Use a dedicated high-entropy token. Keep shell
 tracing off and use the private secret editor or vault transfer flow.
@@ -1139,6 +1141,9 @@ requires the following reviewed values.
   string to its existing Woo row ID string. A reported exemption or a
   taxable zero-percent row does not require a Woo row. All returned
   jurisdictions still require a reviewed authority entry.
+- To restrict a first cohort, set `approved_jurisdiction_sets` to the exact
+  sorted `level:id` profiles joined with `|`. A destination must match a
+  complete approved profile, even when its individual authorities are known.
 - `rule` carries the v2 date window, `evidence_id`, `shipping_methods`,
   verified `retail_delivery_fee` with `not_due` disposition, authoritative
   `source_references` and reviewed rounding. Add `co_gis: true`
@@ -1344,6 +1349,13 @@ Stop and drain the timer before backing up the private StateDirectory
 `rootedops-catalog-tax`. Preserve its complete SQLite database with MP
 commit receipts, retained policies and ERP review history. Verify them
 together before authorizing a recovered publisher.
+
+On the checkout host, set `COMMERCE_CHECKOUT_CATALOG_RUNTIME` to the
+checkout participant’s generated policy path. The verifier reads the
+current atomic generation and checks it against the enrolled store and
+merchant. A missing or invalid generated file stops checkout proof issuance.
+After a catalog change, verify checkout observes the new digest without
+restarting the service.
 
 #### Candidate participant bindings
 

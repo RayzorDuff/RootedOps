@@ -115,9 +115,25 @@ add_action('woocommerce_store_api_checkout_order_processed', static function ($o
     }
 }, 20);
 
+function rootedops_checkout_pickup_origin(string $method): ?array {
+    if (!str_starts_with($method, 'pickup_location:')) {
+        return null;
+    }
+    $settings = get_option('woocommerce_pickup_location_settings', []);
+    $locations = get_option('pickup_location_pickup_locations', []);
+    $instance = substr($method, strlen('pickup_location:'));
+    $location = $locations[$instance] ?? [];
+    if (($settings['enabled'] ?? '') !== 'yes' || empty($location['enabled'])
+        || !wc_string_to_bool($location['enabled']) || !is_array($location['address'] ?? null)) {
+        throw new RuntimeException('The selected pickup location is unavailable');
+    }
+    return array_intersect_key($location['address'], array_flip([
+        'country', 'state', 'postcode', 'city', 'address_1', 'address_2',
+    ]));
+}
+
 /**
- * Send only the fields the same v3 order webhook will supply to RootedOps.
- * The REST representation also preserves Woo's rounding and item formatting.
+ * Send native Woo monetary fields and the current configured pickup origin.
  */
 function rootedops_checkout_tax_payload($order, string $nonce): array {
     rest_get_server();
@@ -150,11 +166,53 @@ function rootedops_checkout_tax_payload($order, string $nonce): array {
             return $pick($row, $keys);
         }, $native[$kind]);
     }
+    if (count($data['shipping_lines']) === 1) {
+        $shipping = $data['shipping_lines'][0];
+        $origin = rootedops_checkout_pickup_origin($shipping['method_id'] . ':' . $shipping['instance_id']);
+        if ($origin !== null) {
+            $item = $order->get_item($shipping['id']);
+            $selected = $item ? $item->get_meta('_pickup_location_address') : null;
+            if (!is_array($selected) || rootedops_jurisdiction_address($selected) !== rootedops_jurisdiction_address($origin)) {
+                throw new RuntimeException('The Woo order pickup location differs from checkout');
+            }
+            $data['pickup_origin'] = $origin;
+        }
+    }
     return $data;
 }
 
 function rootedops_checkout_tax_required(): bool {
     return defined('ROOTEDOPS_CHECKOUT_TAX_REQUIRED') && ROOTEDOPS_CHECKOUT_TAX_REQUIRED === true;
+}
+
+function rootedops_checkout_tax_post(string $url, array $config, string $body) {
+    $request = [
+        'headers' => ['Authorization' => 'Bearer ' . $config['token'], 'Content-Type' => 'application/json'],
+        'body' => $body, 'timeout' => 7, 'redirection' => 0, 'sslverify' => true, 'limit_response_size' => 65536,
+    ];
+    if (!isset($config['tls_resolve_ipv4'])) {
+        return wp_remote_post($url, $request);
+    }
+
+    $address = $config['tls_resolve_ipv4'];
+    $parts = parse_url($url);
+    if (!is_string($address) || !filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+        || !preg_match('/^(?:10\.|172\.(?:1[6-9]|2[0-9]|3[01])\.|192\.168\.)/', $address)
+        || ($parts['host'] ?? '') !== 'erp.danks.store' || empty($parts['port'])) {
+        throw new RuntimeException('Invalid checkout tax private TLS route');
+    }
+
+    $pin = static function ($handle, $arguments, $request_url) use ($url, $parts, $address) {
+        if ($request_url === $url) {
+            curl_setopt($handle, CURLOPT_RESOLVE, [sprintf('%s:%d:%s', $parts['host'], $parts['port'], $address)]);
+        }
+    };
+    add_action('http_api_curl', $pin, 10, 3);
+    try {
+        return wp_remote_post($url, $request);
+    } finally {
+        remove_action('http_api_curl', $pin, 10);
+    }
 }
 
 function rootedops_verify_before_payment($order, ?string $pay_method = null): void {
@@ -183,11 +241,8 @@ function rootedops_verify_before_payment($order, ?string $pay_method = null): vo
     // decision from an approved independent scope, such as reviewed no nexus.
     rootedops_checkout_jurisdiction($order);
     $nonce = bin2hex(random_bytes(16));
-    $response = wp_remote_post($config['url'], [
-        'headers' => ['Authorization' => 'Bearer ' . $config['token'], 'Content-Type' => 'application/json'],
-        'body' => json_encode(rootedops_checkout_tax_payload($order, $nonce), JSON_THROW_ON_ERROR),
-        'timeout' => 7, 'redirection' => 0, 'sslverify' => true, 'limit_response_size' => 65536,
-    ]);
+    $response = rootedops_checkout_tax_post($config['url'], $config,
+        json_encode(rootedops_checkout_tax_payload($order, $nonce), JSON_THROW_ON_ERROR));
     if (is_wp_error($response) || wp_remote_retrieve_response_code($response) !== 200) {
         throw new RuntimeException('Checkout tax verification unavailable');
     }
@@ -309,15 +364,17 @@ function rootedops_dynamic_tax_request($config, array $request): array {
         || !preg_match('/^[a-f0-9]{64}$/D', $config['policy_sha256'] ?? '')) {
         throw new RuntimeException('Invalid checkout tax service');
     }
+    $origin = rootedops_checkout_pickup_origin($request['method']);
+    if ($origin !== null) {
+        ksort($origin);
+        $request['pickup_origin'] = $origin;
+    }
     ksort($request['address']);
     $body = json_encode($request, JSON_THROW_ON_ERROR);
     $key = hash('sha256', $config['url'] . $config['policy_sha256'] . $body);
     if (!array_key_exists($key, $responses)) {
         $responses[$key] = null;
-        $response = wp_remote_post(substr($config['url'], 0, -7) . '/calculate', [
-            'headers' => ['Authorization' => 'Bearer ' . $config['token'], 'Content-Type' => 'application/json'],
-            'body' => $body, 'timeout' => 7, 'redirection' => 0, 'sslverify' => true, 'limit_response_size' => 65536,
-        ]);
+        $response = rootedops_checkout_tax_post(substr($config['url'], 0, -7) . '/calculate', $config, $body);
         if (!is_wp_error($response) && wp_remote_retrieve_response_code($response) === 200) {
             $decoded = json_decode(wp_remote_retrieve_body($response), true, 32, JSON_THROW_ON_ERROR);
             if (($decoded['policy_sha256'] ?? null) === $config['policy_sha256'] && is_array($decoded['rates'] ?? null)) {

@@ -30,7 +30,7 @@ class NativeInboxTests(unittest.TestCase):
             cls.ecommerce=db.execute("INSERT INTO ecommerce(name,item_id,provider,site_key,external_sku,erp_item_code,sync_enabled,status) VALUES('Inbox synthetic',%s,'woocommerce','synthetic','SYN-1','ERP-SYN-1',true,'Sterilized') RETURNING nocopk",(cls.item,)).fetchone()[0]
     def setUp(self):
         with self.connect() as db:
-            for table in ['mp_commerce_shipped_products','mp_commerce_shipments','commerce_delivery','commerce_inbox','erp_draft_probe','mp_commerce_erp_links','mp_commerce_payment_matches','mp_commerce_events','mp_commerce_reservations','mp_commerce_orders']:
+            for table in ['mp_commerce_shipped_products','mp_commerce_shipments','commerce_operator_decisions','commerce_delivery','commerce_inbox','erp_draft_probe','mp_commerce_erp_links','mp_commerce_payment_matches','mp_commerce_events','mp_commerce_reservations','mp_commerce_orders']:
                 db.execute('DELETE FROM '+table)
             db.execute('UPDATE products SET storage_location_id=%s WHERE item_id=%s',(self.storage,self.item))
             db.execute("UPDATE ecommerce SET external_sku='SYN-1', external_product_id=NULL WHERE nocopk=%s",
@@ -487,5 +487,54 @@ class NativeInboxTests(unittest.TestCase):
         packet = json.loads(target.request.call_args.args[-1]['payload'])
         self.assertEqual(packet['sales_order'], 'SYNTHETIC-SO')
         self.assertEqual(packet['lines'], [{'line_id': '1', 'item_code': 'ERP-SYN-1', 'quantity': 1}])
+
+    def test_operator_decision_concurrency_staleness_and_requeue(self):
+        from inbox import DecisionConflictError, StaleOrderRevisionError
+
+        first = self.receive(status='processing')
+        key = ('woocommerce', 'synthetic', '10')
+        with self.connect() as db:
+            db.execute("UPDATE commerce_delivery SET state='dead', attempts=1, last_error='owner_distribution_decision_required' WHERE event_id=%s",
+                       (first['event_id'],))
+        status_row = self.inbox.order_status(key)[0]
+        args = dict(
+            revision=status_row['revision'],
+            event_id=first['event_id'],
+            commercial_sha256='a' * 64,
+            blocker_code='owner_gift_confirmation_required',
+            decision='approve_owner_gift',
+            treatment='owner_distribution',
+            policy_id='owner-gift-2026',
+            policy_version=1,
+            policy_reference='REV-OWNER-GIFT-2026',
+            actor='owner@danks.store',
+            actor_roles=['owner'],
+            reason='Confirmed personal gift',
+            supporting_reference='MEMO-10',
+            status='approved',
+        )
+        # Concurrent duplicate submissions produce exactly 1 accepted and 3 idempotent duplicates
+        with ThreadPoolExecutor(4) as pool:
+            results = list(pool.map(lambda _: self.inbox.record_operator_decision(key, **args), range(4)))
+        self.assertEqual(sorted(r[0] for r in results), ['accepted', 'duplicate', 'duplicate', 'duplicate'])
+        self.assertEqual(len({r[1]['decision_id'] for r in results}), 1)
+        # Delivery atomically requeued to pending
+        after = self.inbox.order_status(key)[0]
+        self.assertEqual(after['state'], 'pending')
+        self.assertIsNone(after['last_error'])
+        # Conflicting decision on the same receipt fails closed
+        with self.assertRaises(DecisionConflictError):
+            self.inbox.record_operator_decision(key, **dict(args, decision='escalate_administrator', treatment=None, status='escalated'))
+        # Newer revision supersedes pending decision and rejects stale submission
+        second = self.receive(status='processing', date_modified_gmt='2026-10-30T10:05:00')
+        self.assertIsNone(self.inbox.approved_decision(key, status_row['revision'], first['event_id']))
+        self.assertEqual(self.inbox.order_decisions(key)[0]['status'], 'superseded')
+        with self.assertRaises(StaleOrderRevisionError):
+            self.inbox.record_operator_decision(key, **args)
+        # Outcome update persists cleanly
+        new_rev = self.inbox.order_status(key)[-1]['revision']
+        _, saved = self.inbox.record_operator_decision(key, **dict(args, revision=new_rev, event_id=second['event_id']))
+        self.inbox.note_decision_outcome(saved['decision_id'], outcome='completed', detail={'sales_order': 'SO-1', 'sales_invoice': 'SI-1'})
+        self.assertEqual(self.inbox.order_decisions(key)[0]['outcome'], 'completed')
 
 if __name__=='__main__':unittest.main()

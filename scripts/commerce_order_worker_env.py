@@ -23,23 +23,32 @@ ROLES = {
                      'COMMERCE_CAPTURE_EVIDENCE_KEY', 'COMMERCE_CHANNEL_TAX_EVIDENCE_KEY',
                      'CLOVER_LIVE_MERCHANT_ID', 'CLOVER_LIVE_PRIVATE_KEY'},
         'optional': {'CLOVER_LIVE_PLATFORM_TOKEN', 'COMMERCE_JURISDICTION_EVIDENCE_KEY',
-                     'COMMERCE_SHIPMENT_EVIDENCE_KEY', 'COMMERCE_CHECKOUT_TAX_EVIDENCE_KEY'},
+                     'COMMERCE_SHIPMENT_EVIDENCE_KEY', 'COMMERCE_CHECKOUT_TAX_EVIDENCE_KEY',
+                     'COMMERCE_ERP_LOCAL_TLS'},
     },
     'checkout-tax': {
         'required': {'COMMERCE_CHECKOUT_TAX_TOKEN', 'COMMERCE_CHECKOUT_TAX_EVIDENCE_KEY'},
         'optional': {'COMMERCE_JURISDICTION_EVIDENCE_KEY', 'COMMERCE_CHECKOUT_RESOLVER_TOKEN',
-                     'COMMERCE_CO_TTR_API_TOKEN'},
+                     'COMMERCE_CO_TTR_API_TOKEN', 'COMMERCE_CHECKOUT_CATALOG_RUNTIME'},
     },
     'gift-worker': {
         'required': {'COMMERCE_LIVE_INBOX_DSN', 'COMMERCE_LIVE_MP_DSN', 'ERP_AUTHORIZATION',
                      'COMMERCE_CHANNEL_TAX_EVIDENCE_KEY'},
         'optional': set(),
     },
-    # Appsmith-facing status and bounded requeue. No payment or ERP posting credential.
+    # Appsmith-facing status, guided decisions, and bounded requeue. No payment or ERP posting credential.
     'operator': {
-        'required': {'COMMERCE_LIVE_INBOX_DSN', 'COMMERCE_LIVE_MP_DSN', 'COMMERCE_ORDER_OPERATOR_TOKEN'},
+        'required': {'COMMERCE_OPERATOR_INBOX_DSN', 'COMMERCE_OPERATOR_MP_DSN', 'COMMERCE_ORDER_OPERATOR_TOKEN'},
         # Private bridge address reachable by the Appsmith container; default is loopback.
-        'optional': {'COMMERCE_OPERATOR_BIND'},
+        # Decision mutations require server-verified identity: either actor-bound tokens
+        # (COMMERCE_ORDER_ACTOR_TOKENS_FILE) or proxy-signed identity assertions
+        # (COMMERCE_ORDER_DECISION_TOKEN + COMMERCE_OPERATOR_IDENTITY_KEY).
+        'optional': {
+            'COMMERCE_OPERATOR_BIND',
+            'COMMERCE_ORDER_DECISION_TOKEN',
+            'COMMERCE_OPERATOR_IDENTITY_KEY',
+            'COMMERCE_ORDER_ACTOR_TOKENS_FILE',
+        },
     },
     # Catalog tax reconciliation coordinator: MP catalog worker role + ERP/Woo readback + participant auth.
     'catalog-tax': {
@@ -61,12 +70,11 @@ ROLES = {
         'required': {'MP_POSTAGE_DSN', 'ERP_AUTHORIZATION', 'COMMERCE_POSTAGE_EVIDENCE_KEY'},
         'optional': set(),
     },
-    # Customer notification worker: read-only MP/Woo metadata + SMTP credentials.
+    # Customer fulfillment event synchronizer: read-only MP + authenticated WooCommerce REST API.
+    # WooCommerce and its existing WordPress mailer own customer email transport and sender identity.
     'notifications': {
-        'required': {'COMMERCE_LIVE_MP_DSN', 'COMMERCE_NOTIFICATIONS_SMTP_HOST', 'COMMERCE_NOTIFICATIONS_SMTP_PORT',
-                     'COMMERCE_NOTIFICATIONS_FROM'},
-        'optional': {'COMMERCE_NOTIFICATIONS_SMTP_USER', 'COMMERCE_NOTIFICATIONS_SMTP_PASSWORD',
-                     'COMMERCE_NOTIFICATIONS_SMTP_TLS', 'WOO_AUTHORIZATION'},
+        'required': {'COMMERCE_LIVE_MP_DSN', 'WOO_AUTHORIZATION'},
+        'optional': set(),
     },
 }
 FORBIDDEN_VALUES = ('INJECT', 'CHANGE_ME', 'your_')
@@ -89,14 +97,25 @@ def project(source, destination, role):
             if name in seen:
                 raise ValueError('Duplicate order worker setting ' + name)
             value = value.strip()
-            if not value or any(marker in value for marker in FORBIDDEN_VALUES) or '\n' in value:
+            if not value:
+                if name in spec['optional']:
+                    continue
+                raise ValueError('Unset or placeholder order worker setting ' + name)
+            if any(marker in value for marker in FORBIDDEN_VALUES) or '\n' in value:
                 raise ValueError('Unset or placeholder order worker setting ' + name)
             seen[name] = value
     missing = sorted(spec['required'] - set(seen))
     if missing:
         raise ValueError('Missing order worker settings: ' + ', '.join(missing))
-    if role == 'operator' and len(seen['COMMERCE_ORDER_OPERATOR_TOKEN']) < 43:
-        raise ValueError('Operator token must be high entropy')
+    if role == 'operator':
+        if len(seen['COMMERCE_ORDER_OPERATOR_TOKEN']) < 43:
+            raise ValueError('Operator token must be high entropy')
+        if 'COMMERCE_ORDER_DECISION_TOKEN' in seen and len(seen['COMMERCE_ORDER_DECISION_TOKEN']) < 43:
+            raise ValueError('Operator decision token must be high entropy')
+        if 'COMMERCE_OPERATOR_IDENTITY_KEY' in seen and len(seen['COMMERCE_OPERATOR_IDENTITY_KEY']) < 32:
+            raise ValueError('Operator identity signing key must be high entropy')
+        seen['COMMERCE_LIVE_INBOX_DSN'] = seen.pop('COMMERCE_OPERATOR_INBOX_DSN')
+        seen['COMMERCE_LIVE_MP_DSN'] = seen.pop('COMMERCE_OPERATOR_MP_DSN')
     if role == 'receiver' and len(seen['COMMERCE_LIVE_WEBHOOK_SECRET']) < 32:
         raise ValueError('Webhook secret must be at least 32 characters')
     seen['COMMERCE_PRODUCTION_ORDER_PILOT'] = '1'

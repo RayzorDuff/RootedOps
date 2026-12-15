@@ -2,22 +2,71 @@ from pathlib import Path
 import sqlite3
 import sys
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'integrations' / 'commerce'))
 import shipment_notifications as sn  # noqa: E402
 
 
+class FakeWooFulfillmentEndpoint:
+    """In-memory twin of `/wp-json/rootedops/v1/orders/{id}/fulfillment-events`."""
+
+    def __init__(self):
+        self.events = {}  # (order_id, event_key) -> entry
+        self.emails = []  # emitted WooCommerce emails
+        self.deliver_calls = 0
+        self.reconcile_calls = 0
+
+    def deliver(self, order_id, event):
+        self.deliver_calls += 1
+        key = event['event_key']
+        existing = self.events.get((order_id, key))
+        if existing:
+            return dict(
+                status='duplicate',
+                prior_status=existing['status'],
+                event_key=key,
+                email_id=existing['email_id'],
+                email_sent=False,
+            )
+        email_map = {
+            'preparing': 'rootedops_order_preparing',
+            'ready_for_pickup': 'rootedops_shipment_ready',
+            'carrier_handover': 'rootedops_carrier_handover',
+            'delivered': 'rootedops_shipment_delivered',
+        }
+        email_id = email_map.get(event['milestone'])
+        sent = bool(event.get('send_email') and email_id)
+        if sent:
+            self.emails.append((order_id, email_id, event))
+        entry = dict(status='sent' if sent else 'recorded', email_id=email_id, event=event)
+        self.events[(order_id, key)] = entry
+        return dict(
+            status=entry['status'],
+            event_key=key,
+            email_id=email_id,
+            email_sent=sent,
+        )
+
+    def reconcile(self, order_id, event_key):
+        self.reconcile_calls += 1
+        existing = self.events.get((order_id, event_key))
+        if existing:
+            return dict(found=True, status=existing['status'], email_id=existing['email_id'])
+        return dict(found=False)
+
+
 class ShipmentNotificationTests(unittest.TestCase):
     def setUp(self):
         self.db = sqlite3.connect(':memory:')
         self.addCleanup(self.db.close)
-        self.sent = []
-        self.woo_updates = []
+        self.woo = FakeWooFulfillmentEndpoint()
         self.cutoff = '2026-12-14T00:00:00Z'
         self.shipment = dict(
             shipment_id='BOX-1001',
             order_id='9001',
+            order_created_at='2026-12-14T10:00:00Z',
             carrier='USPS',
             service='USPS Ground Advantage',
             tracking_number='9400111899223456789012',
@@ -25,160 +74,360 @@ class ShipmentNotificationTests(unittest.TestCase):
             print_state='confirmed',
             print_confirmed_at='2026-12-14T15:00:00Z',
             handoff_at=None,
-            billing_email='customer@example.invalid',
             partial_shipment=True,
             box_contents=[dict(name="Lion's Mane Grow Kit", quantity=1)],
         )
 
-    def sink(self, message):
-        self.sent.append(message)
-        return f'sink-{len(self.sent)}'
-
-    def woo_sink(self, order_id, payload):
-        self.woo_updates.append((order_id, payload))
+    def test_no_direct_smtp_transport_remains_in_module(self):
+        self.assertFalse(hasattr(sn, 'smtp_sender'))
+        self.assertFalse(hasattr(sn, 'smtplib'))
 
     def test_disabled_by_default_and_blocks_premature_handover(self):
         with self.assertRaisesRegex(sn.NotificationBlocked, 'disabled'):
             sn.dispatch_notification(self.db, self.shipment, 'ready_for_pickup',
-                                     cutoff_iso=self.cutoff, sender=self.sink, enabled=False)
+                                     cutoff_iso=self.cutoff, deliver=self.woo.deliver, enabled=False)
         with self.assertRaisesRegex(sn.NotificationBlocked, 'Missing persisted timestamp'):
             sn.dispatch_notification(self.db, self.shipment, 'carrier_handover',
-                                     cutoff_iso=self.cutoff, sender=self.sink, enabled=True)
-        self.assertEqual(self.sent, [])
+                                     cutoff_iso=self.cutoff, deliver=self.woo.deliver, enabled=True)
+        self.assertEqual(self.woo.emails, [])
 
     def test_two_distinct_milestones_idempotency_and_partial_contents(self):
         r1 = sn.dispatch_notification(self.db, self.shipment, 'ready_for_pickup',
-                                      cutoff_iso=self.cutoff, sender=self.sink, enabled=True)
+                                      cutoff_iso=self.cutoff, deliver=self.woo.deliver,
+                                      reconcile=self.woo.reconcile, enabled=True)
         self.assertEqual(r1['status'], 'sent')
-        self.assertIn('may not update until USPS scans', self.sent[0]['body'])
-        self.assertIn('Part of your order', self.sent[0]['body'])
-        # Duplicate refresh/reprint does not send a second email.
+        self.assertEqual(r1['email_id'], 'rootedops_shipment_ready')
+        self.assertTrue(r1['event']['partial_shipment'])
+        self.assertEqual(
+            r1['event']['tracking_url'],
+            'https://tools.usps.com/go/TrackConfirmAction?tLabels=9400111899223456789012',
+        )
+        # Duplicate refresh/reprint does not call WooCommerce again or send a second email.
         r1_dup = sn.dispatch_notification(self.db, self.shipment, 'ready_for_pickup',
-                                          cutoff_iso=self.cutoff, sender=self.sink, enabled=True)
+                                          cutoff_iso=self.cutoff, deliver=self.woo.deliver,
+                                          reconcile=self.woo.reconcile, enabled=True)
         self.assertEqual(r1_dup['status'], 'duplicate')
-        self.assertEqual(len(self.sent), 1)
-        # Actual carrier handover sends the second distinct milestone.
+        self.assertEqual(len(self.woo.emails), 1)
+        self.assertEqual(self.woo.deliver_calls, 1)
+
+        # Actual carrier handover sends the second distinct WooCommerce milestone.
         handed = dict(self.shipment, handoff_at='2026-12-14T18:30:00Z')
         r2 = sn.dispatch_notification(self.db, handed, 'carrier_handover',
-                                      cutoff_iso=self.cutoff, sender=self.sink, enabled=True)
+                                      cutoff_iso=self.cutoff, deliver=self.woo.deliver,
+                                      reconcile=self.woo.reconcile, enabled=True)
         self.assertEqual(r2['status'], 'sent')
-        self.assertIn('confirmed in USPS', self.sent[1]['body'])
-        self.assertEqual(len(self.sent), 2)
+        self.assertEqual(r2['email_id'], 'rootedops_carrier_handover')
+        self.assertEqual(len(self.woo.emails), 2)
 
-    def test_ambiguous_delivery_and_historical_cutoff_protection(self):
-        def timeout_sink(_msg):
-            raise TimeoutError('smtp timeout')
+    def test_ambiguous_response_reconciliation_when_woo_already_sent_prevents_duplicate(self):
+        # Simulate WooCommerce completing delivery & sending the email, then HTTP response timing out.
+        def timeout_after_woo_processed(order_id, event):
+            self.woo.deliver(order_id, event)
+            raise TimeoutError('read timeout after WooCommerce sent email')
 
-        res = sn.dispatch_notification(self.db, self.shipment, 'ready_for_pickup',
-                                       cutoff_iso=self.cutoff, sender=timeout_sink, enabled=True)
-        self.assertEqual(res['status'], 'ambiguous_review_required')
-        # Subsequent retry must NOT auto-resend while ambiguous.
-        res2 = sn.dispatch_notification(self.db, self.shipment, 'ready_for_pickup',
-                                        cutoff_iso=self.cutoff, sender=self.sink, enabled=True)
-        self.assertEqual(res2['status'], 'ambiguous_review_required')
-        self.assertEqual(self.sent, [])
-        # Historical shipment before cutoff is blocked.
-        old = dict(self.shipment, shipment_id='BOX-OLD', print_confirmed_at='2026-12-10T10:00:00Z')
-        with self.assertRaisesRegex(sn.NotificationBlocked, 'Historical shipment'):
-            sn.dispatch_notification(self.db, old, 'ready_for_pickup',
-                                     cutoff_iso=self.cutoff, sender=self.sink, enabled=True)
+        res1 = sn.dispatch_notification(
+            self.db, self.shipment, 'ready_for_pickup',
+            cutoff_iso=self.cutoff, deliver=timeout_after_woo_processed,
+            reconcile=self.woo.reconcile, enabled=True,
+        )
+        self.assertEqual(res1['status'], 'ambiguous_review_required')
+        self.assertEqual(len(self.woo.emails), 1)
 
-    def test_full_six_milestone_lifecycle_and_partial_completion_guard(self):
-        # 1. Order received reuses native Woo receipt by default (no duplicate email)
+        # Without a reconcile callback, stay fail-closed and never resend blind.
+        res_blind = sn.dispatch_notification(
+            self.db, self.shipment, 'ready_for_pickup',
+            cutoff_iso=self.cutoff, deliver=self.woo.deliver, reconcile=None, enabled=True,
+        )
+        self.assertEqual(res_blind['status'], 'ambiguous_review_required')
+        self.assertEqual(len(self.woo.emails), 1)
+
+        # With reconciliation, RootedOps queries WooCommerce, sees event was already sent, and reconciles cleanly.
+        res2 = sn.dispatch_notification(
+            self.db, self.shipment, 'ready_for_pickup',
+            cutoff_iso=self.cutoff, deliver=self.woo.deliver,
+            reconcile=self.woo.reconcile, enabled=True,
+        )
+        self.assertEqual(res2['status'], 'reconciled_delivered')
+        self.assertEqual(res2['prior_status'], 'sent')
+        self.assertFalse(res2['email_sent'])
+        self.assertEqual(len(self.woo.emails), 1)
+        self.assertEqual(self.woo.reconcile_calls, 1)
+
+        # Subsequent sync sees local durable sent state and returns duplicate without hitting WooCommerce.
+        res3 = sn.dispatch_notification(
+            self.db, self.shipment, 'ready_for_pickup',
+            cutoff_iso=self.cutoff, deliver=self.woo.deliver,
+            reconcile=self.woo.reconcile, enabled=True,
+        )
+        self.assertEqual(res3['status'], 'duplicate')
+        self.assertEqual(len(self.woo.emails), 1)
+
+    def test_ambiguous_response_reconciliation_retries_when_woo_never_received_event(self):
+        def timeout_before_woo(_order_id, _event):
+            raise TimeoutError('connect timeout before reaching WooCommerce')
+
+        res1 = sn.dispatch_notification(
+            self.db, self.shipment, 'ready_for_pickup',
+            cutoff_iso=self.cutoff, deliver=timeout_before_woo,
+            reconcile=self.woo.reconcile, enabled=True,
+        )
+        self.assertEqual(res1['status'], 'ambiguous_review_required')
+        self.assertEqual(len(self.woo.emails), 0)
+
+        # Reconcile confirms WooCommerce never persisted the event, so retry delivers it exactly once.
+        res2 = sn.dispatch_notification(
+            self.db, self.shipment, 'ready_for_pickup',
+            cutoff_iso=self.cutoff, deliver=self.woo.deliver,
+            reconcile=self.woo.reconcile, enabled=True,
+        )
+        self.assertEqual(res2['status'], 'sent')
+        self.assertEqual(len(self.woo.emails), 1)
+
+    def test_full_six_milestone_lifecycle_and_partial_shipments_without_customer_email_pii(self):
+        # Note: RootedOps does not require or transmit billing_email; WooCommerce owns customer identity.
         rec = dict(
-            order_id='9100', billing_email='buyer@example.invalid',
-            order_created_at='2026-12-14T12:00:00Z', payment_mode='paid',
+            order_id='9100',
+            order_created_at='2026-12-14T12:00:00Z',
+            payment_mode='paid',
             order_items=[dict(name='Dried Lions Mane 1 oz', quantity=2)],
-            woo_native_receipt_handled=True,
         )
         r0 = sn.dispatch_notification(self.db, rec, 'order_received', cutoff_iso=self.cutoff,
-                                      sender=self.sink, enabled=True, woo_updater=self.woo_sink)
+                                      deliver=self.woo.deliver, enabled=True)
         self.assertEqual(r0['status'], 'recorded')
-        self.assertEqual(len(self.sent), 0)
+        self.assertFalse(r0['email_sent'])
+        self.assertEqual(len(self.woo.emails), 0)
 
-        # 2. Preparing requires physical inventory assignment, NOT reservation alone
+        # Preparing requires physical inventory assignment, NOT reservation alone.
         with self.assertRaisesRegex(sn.NotificationBlocked, 'Physical inventory unit assignment required'):
-            sn.dispatch_notification(self.db, dict(order_id='9100', billing_email='buyer@example.invalid',
+            sn.dispatch_notification(self.db, dict(order_id='9100', order_created_at='2026-12-14T12:00:00Z',
                                                    first_assigned_at='2026-12-14T13:00:00Z'),
-                                     'preparing', cutoff_iso=self.cutoff, sender=self.sink, enabled=True)
+                                     'preparing', cutoff_iso=self.cutoff, deliver=self.woo.deliver, enabled=True)
 
         prep = dict(
-            order_id='9100', billing_email='buyer@example.invalid',
-            first_assigned_unit_code='PROD-9100-1', first_assigned_at='2026-12-14T13:00:00Z',
-            assigned_contents=[dict(name='Dried Lions Mane 1 oz', quantity=1)],
+            order_id='9100',
+            order_created_at='2026-12-14T12:00:00Z',
+            first_assigned_unit_code='PROD-9100-1',
+            first_assigned_at='2026-12-14T13:00:00Z',
+            assigned_contents=[dict(name='Dried Lions Mane 1 oz', quantity=2)],
         )
         r_prep = sn.dispatch_notification(self.db, prep, 'preparing', cutoff_iso=self.cutoff,
-                                          sender=self.sink, enabled=True, woo_updater=self.woo_sink)
+                                          deliver=self.woo.deliver, enabled=True)
         self.assertEqual(r_prep['status'], 'sent')
-        self.assertIn('physically preparing', self.sent[-1]['body'])
-        # Assigning a second unit to the same order does NOT resend preparing email!
-        prep2 = dict(prep, first_assigned_unit_code='PROD-9100-2')
-        r_prep_dup = sn.dispatch_notification(self.db, prep2, 'preparing', cutoff_iso=self.cutoff,
-                                              sender=self.sink, enabled=True)
-        self.assertEqual(r_prep_dup['status'], 'duplicate')
-        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(r_prep['email_id'], 'rootedops_order_preparing')
+        self.assertNotIn('billing_email', r_prep['event'])
 
-        # 3. Packaged updates Woo fulfillment status without duplicating ready-for-shipment email
+        # Assigning a second unit does NOT resend preparing email.
+        r_prep_dup = sn.dispatch_notification(
+            self.db, dict(prep, first_assigned_unit_code='PROD-9100-2'), 'preparing',
+            cutoff_iso=self.cutoff, deliver=self.woo.deliver, enabled=True,
+        )
+        self.assertEqual(r_prep_dup['status'], 'duplicate')
+        self.assertEqual(len(self.woo.emails), 1)
+
+        # Packaged records metadata without duplicating ready-for-shipment email.
         pkg = dict(
-            shipment_id='BOX-9100-A', order_id='9100', billing_email='buyer@example.invalid',
+            shipment_id='BOX-9100-A', order_id='9100', order_created_at='2026-12-14T12:00:00Z',
             preparation='ready', packaged_at='2026-12-14T14:00:00Z', partial_shipment=True,
             box_contents=[dict(name='Dried Lions Mane 1 oz', quantity=1)],
         )
         r_pkg = sn.dispatch_notification(self.db, pkg, 'packaged', cutoff_iso=self.cutoff,
-                                         sender=self.sink, enabled=True, woo_updater=self.woo_sink)
+                                         deliver=self.woo.deliver, enabled=True)
         self.assertEqual(r_pkg['status'], 'recorded')
-        self.assertEqual(len(self.sent), 1)
-        self.assertNotIn('status', r_pkg['woo_payload'])
+        self.assertEqual(len(self.woo.emails), 1)
 
-        # 4. Ready for shipment requires scheduled pickup or planned drop-off when enforced
+        # Ready for shipment requires scheduled pickup or planned drop-off when enforced.
         ready_no_pickup = dict(
-            self.shipment, shipment_id='BOX-9100-A', order_id='9100', billing_email='buyer@example.invalid',
-            partial_shipment=True,
+            self.shipment, shipment_id='BOX-9100-A', order_id='9100', partial_shipment=True,
+            box_contents=[dict(name='Dried Lions Mane 1 oz', quantity=1)],
         )
         with self.assertRaisesRegex(sn.NotificationBlocked, 'Scheduled carrier pickup'):
             sn.dispatch_notification(self.db, ready_no_pickup, 'ready_for_shipment', cutoff_iso=self.cutoff,
-                                     sender=self.sink, enabled=True, require_pickup_scheduled=True)
+                                     deliver=self.woo.deliver, enabled=True, require_pickup_scheduled=True)
 
         ready_with_pickup = dict(
             ready_no_pickup, pickup_scheduled_date='2026-12-15', pickup_confirmation='WTC9100',
             pickup_recorded_at='2026-12-14T15:30:00Z',
         )
         r_ready = sn.dispatch_notification(self.db, ready_with_pickup, 'ready_for_shipment', cutoff_iso=self.cutoff,
-                                           sender=self.sink, enabled=True, woo_updater=self.woo_sink,
-                                           require_pickup_scheduled=True)
+                                           deliver=self.woo.deliver, enabled=True, require_pickup_scheduled=True)
         self.assertEqual(r_ready['status'], 'sent')
-        self.assertIn('2026-12-15', self.sent[-1]['body'])
-        self.assertIn('has not yet taken custody', self.sent[-1]['body'])
-        self.assertNotIn('status', r_ready['woo_payload'])
+        self.assertEqual(r_ready['event']['pickup_scheduled_date'], '2026-12-15')
 
-        # 5. Shipped (carrier_handover) triggers only on actual handover
+        # Shipped (carrier_handover) triggers only on actual handover.
         shipped = dict(ready_with_pickup, handoff_at='2026-12-15T16:00:00Z')
         r_ship = sn.dispatch_notification(self.db, shipped, 'shipped', cutoff_iso=self.cutoff,
-                                          sender=self.sink, enabled=True, woo_updater=self.woo_sink)
+                                          deliver=self.woo.deliver, enabled=True)
         self.assertEqual(r_ship['status'], 'sent')
-        self.assertNotIn('status', r_ship['woo_payload'])
 
-        # 6. Delivered requires evidence; partial shipment does NOT complete Woo order
+        # Delivered requires evidence; defaults to opt-in (send_delivered_email=False).
         with self.assertRaisesRegex(sn.NotificationBlocked, 'Verified delivery evidence'):
             sn.dispatch_notification(self.db, dict(shipped, delivered_at='2026-12-18T18:00:00Z'),
-                                     'delivered', cutoff_iso=self.cutoff, sender=self.sink, enabled=True)
+                                     'delivered', cutoff_iso=self.cutoff, deliver=self.woo.deliver, enabled=True)
 
-        deliv_partial = dict(shipped, delivered_at='2026-12-18T18:00:00Z',
-                             delivery_evidence='USPS delivered front porch', all_order_units_delivered=False)
-        r_deliv_p = sn.dispatch_notification(self.db, deliv_partial, 'delivered', cutoff_iso=self.cutoff,
-                                             sender=self.sink, enabled=True, woo_updater=self.woo_sink)
-        self.assertEqual(r_deliv_p['status'], 'sent')
-        self.assertNotIn('status', r_deliv_p['woo_payload'])
+        deliv_off = dict(shipped, delivered_at='2026-12-18T18:00:00Z',
+                         delivery_evidence='USPS delivered front porch', send_delivered_email=False)
+        r_deliv_off = sn.dispatch_notification(self.db, deliv_off, 'delivered', cutoff_iso=self.cutoff,
+                                               deliver=self.woo.deliver, enabled=True)
+        self.assertEqual(r_deliv_off['status'], 'recorded')
+        self.assertEqual(len(self.woo.emails), 3)
 
-        # Final non-partial delivery DOES complete Woo order
-        deliv_final = dict(
-            deliv_partial, shipment_id='BOX-9100-B', tracking_number='9400111899223456789099',
-            partial_shipment=False, all_order_units_delivered=True,
+        # Second partial box with delivered email enabled sends WooCommerce delivered email.
+        deliv_on = dict(
+            deliv_off, shipment_id='BOX-9100-B', tracking_number='9400111899223456789099',
+            partial_shipment=False, all_order_units_delivered=True, send_delivered_email=True,
         )
-        r_deliv_f = sn.dispatch_notification(self.db, deliv_final, 'delivered', cutoff_iso=self.cutoff,
-                                             sender=self.sink, enabled=True, woo_updater=self.woo_sink)
-        self.assertEqual(r_deliv_f['status'], 'sent')
-        self.assertEqual(r_deliv_f['woo_payload'].get('status'), 'completed')
+        r_deliv_on = sn.dispatch_notification(self.db, deliv_on, 'delivered', cutoff_iso=self.cutoff,
+                                              deliver=self.woo.deliver, enabled=True)
+        self.assertEqual(r_deliv_on['status'], 'sent')
+        self.assertEqual(r_deliv_on['email_id'], 'rootedops_shipment_delivered')
+        self.assertEqual(len(self.woo.emails), 4)
+
+    def test_historical_order_blocked_even_when_handover_recorded_after_cutoff(self):
+        hist_order = dict(
+            order_id='240',
+            order_created_at='2026-12-13T16:00:00Z',
+            first_assigned_unit_code='PROD-240-1',
+            first_assigned_at='2026-12-13T17:00:00Z',
+            assigned_contents=[dict(name='Synthetic Kit', quantity=1)],
+            boxes=[dict(
+                shipment_id='BOX-240',
+                preparation='ready',
+                packaged_at='2026-12-13T18:00:00Z',
+                postage_mode='production',
+                carrier='USPS',
+                service='USPS Ground Advantage',
+                tracking_number='9400111899223456789240',
+                print_state='confirmed',
+                print_confirmed_at='2026-12-13T18:05:00Z',
+                pickup_scheduled_date='2026-12-14',
+                pickup_recorded_at='2026-12-14T10:00:00Z',
+                handoff_at='2026-12-15T01:00:00Z',  # Recorded AFTER cutoff!
+                delivered_at='2026-12-17T18:00:00Z',
+                delivery_evidence='USPS delivered',
+                box_contents=[dict(name='Synthetic Kit', quantity=1)],
+            )],
+        )
+        with self.assertRaisesRegex(sn.NotificationBlocked, 'Historical order precedes notification cutoff'):
+            sn.sync_order_notifications(
+                self.db, hist_order, cutoff_iso=self.cutoff, deliver=self.woo.deliver,
+                reconcile=self.woo.reconcile, enabled=True, require_order_created_at=True,
+            )
+        with self.assertRaisesRegex(sn.NotificationBlocked, 'Historical order precedes notification cutoff'):
+            sn.dispatch_notification(
+                self.db,
+                dict(self.shipment, order_created_at='2026-12-13T16:00:00Z', handoff_at='2026-12-15T12:00:00Z'),
+                'carrier_handover', cutoff_iso=self.cutoff, deliver=self.woo.deliver, enabled=True,
+            )
+        self.assertEqual(self.woo.emails, [])
+
+    def test_sync_order_notifications_delivered_opt_in_and_origin_validation(self):
+        with self.assertRaisesRegex(ValueError, 'reviewed WooCommerce origin'):
+            sn.woo_event_transport('https://evil.example', 'Basic abc')
+        with self.assertRaisesRegex(ValueError, 'reviewed WooCommerce origin'):
+            sn.woo_event_transport('http://127.0.0.1:8080', 'Basic abc', allow_http_loopback=False)
+        deliver, reconcile = sn.woo_event_transport('https://dankmushrooms.net', 'Basic c3ludGhldGljOnN5bnRoZXRpYw==')
+        self.assertTrue(callable(deliver) and callable(reconcile))
+
+        order_snap = dict(
+            order_id='9200',
+            order_created_at='2026-12-15T10:00:00Z',
+            payment_mode='paid',
+            order_items=[dict(name='Blue Oyster Grain Spawn', quantity=1)],
+            first_assigned_unit_code='PROD-9200-1',
+            first_assigned_at='2026-12-15T11:00:00Z',
+            assigned_contents=[dict(name='Blue Oyster Grain Spawn', quantity=1)],
+            boxes=[dict(
+                shipment_id='BOX-9200',
+                preparation='ready',
+                packaged_at='2026-12-15T11:30:00Z',
+                postage_mode='production',
+                carrier='USPS',
+                service='USPS Ground Advantage',
+                tracking_number='9400111899223456789200',
+                print_state='confirmed',
+                print_confirmed_at='2026-12-15T11:45:00Z',
+                pickup_scheduled_date='2026-12-16',
+                pickup_recorded_at='2026-12-15T12:00:00Z',
+                handoff_at='2026-12-16T15:13:00-07:00',
+                delivered_at='2026-12-18T14:00:00-07:00',
+                delivery_evidence='USPS delivered',
+                partial_shipment=False,
+                all_order_units_delivered=True,
+                box_contents=[dict(name='Blue Oyster Grain Spawn', quantity=1)],
+            )],
+        )
+        results = sn.sync_order_notifications(
+            self.db, order_snap, cutoff_iso=self.cutoff, deliver=self.woo.deliver,
+            reconcile=self.woo.reconcile, enabled=True,
+            require_pickup_scheduled=True, send_delivered_email=False,
+        )
+        statuses = {r['idempotency_key']: r['status'] for r in results}
+        self.assertEqual(statuses['order:9200:order_received'], 'recorded')
+        self.assertEqual(statuses['order:9200:preparing'], 'sent')
+        self.assertEqual(statuses['BOX-9200:packaged'], 'recorded')
+        self.assertEqual(statuses['BOX-9200:ready_for_pickup:9400111899223456789200'], 'sent')
+        self.assertEqual(statuses['BOX-9200:carrier_handover:9400111899223456789200'], 'sent')
+        self.assertEqual(statuses['BOX-9200:delivered:9400111899223456789200'], 'recorded')
+        self.assertEqual(len(self.woo.emails), 3)
+
+        # Re-running sync sends zero additional emails.
+        results2 = sn.sync_order_notifications(
+            self.db, order_snap, cutoff_iso=self.cutoff, deliver=self.woo.deliver,
+            reconcile=self.woo.reconcile, enabled=True,
+            require_pickup_scheduled=True, send_delivered_email=False,
+        )
+        self.assertTrue(all(r['status'] == 'duplicate' for r in results2))
+        self.assertEqual(len(self.woo.emails), 3)
+
+    def test_curl_timeout_exit_28_maps_to_timeout_error_for_ambiguous_handling(self):
+        class FakeCompleted:
+            returncode = 28
+            stdout = ''
+            stderr = 'Operation timed out'
+
+        deliver, _ = sn.woo_event_transport('https://dankmushrooms.net', 'Basic c3ludGhldGljOnN5bnRoZXRpYw==')
+        with patch.object(sn.subprocess, 'run', return_value=FakeCompleted()):
+            res = sn.dispatch_notification(
+                self.db, self.shipment, 'ready_for_pickup',
+                cutoff_iso=self.cutoff, deliver=deliver, enabled=True,
+            )
+        self.assertEqual(res['status'], 'ambiguous_review_required')
+
+    def test_interrupted_in_flight_sending_claim_escalates_ambiguous_never_resends(self):
+        # Simulate crash inside WooCommerce after pre-send 'sending' claim and external mail handoff.
+        ship = dict(self.shipment, handoff_at='2026-12-16T15:13:00-07:00')
+        def timeout_deliver(order_id, event):
+            raise TimeoutError('Connection dropped after WooCommerce started wp_mail')
+
+        res1 = sn.dispatch_notification(
+            self.db, ship, 'carrier_handover',
+            cutoff_iso=self.cutoff, deliver=timeout_deliver,
+            reconcile=lambda oid, key: dict(found=True, status='sending', email_id='rootedops_carrier_handover'),
+            enabled=True,
+        )
+        self.assertEqual(res1['status'], 'ambiguous_review_required')
+
+        # Subsequent retry reconciles against WooCommerce: 'sending' MUST stay ambiguous (no duplicate resend).
+        deliver_called = []
+        res2 = sn.dispatch_notification(
+            self.db, ship, 'carrier_handover',
+            cutoff_iso=self.cutoff, deliver=lambda oid, ev: deliver_called.append(ev) or {'status': 'sent'},
+            reconcile=lambda oid, key: dict(found=True, status='sending', email_id='rootedops_carrier_handover'),
+            enabled=True,
+        )
+        self.assertEqual(res2['status'], 'ambiguous_review_required')
+        self.assertEqual(res2['prior_status'], 'sending')
+        self.assertEqual(deliver_called, [])
+
+        # If WooCommerce explicitly persisted status='failed' (wp_mail returned false), retry is safe.
+        res3 = sn.dispatch_notification(
+            self.db, ship, 'carrier_handover',
+            cutoff_iso=self.cutoff, deliver=self.woo.deliver,
+            reconcile=lambda oid, key: dict(found=True, status='failed', email_id='rootedops_carrier_handover'),
+            enabled=True,
+        )
+        self.assertEqual(res3['status'], 'sent')
+        self.assertEqual(len(self.woo.emails), 1)
 
 
 if __name__ == '__main__':

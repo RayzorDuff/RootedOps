@@ -8,16 +8,20 @@ ConditionPathExists=/run/rootedops/commerce-order-worker.env
 
 [Service]
 Type=oneshot
-DynamicUser=yes
+User=dankmushrooms
+Group=dankmushrooms
 EnvironmentFile=/run/rootedops/commerce-order-worker.env
-LoadCredential=commerce-order.json:/etc/rootedops/commerce-order.json
-WorkingDirectory=/opt/rootedops/integrations/commerce
-Environment=PYTHONPATH=/opt/rootedops/integrations/commerce
-ExecStart=/opt/rootedops/.commerce-venv/bin/python -B /opt/rootedops/integrations/commerce/production_order.py cycle --config %d/commerce-order.json
+LoadCredential=commerce-order.json:/run/rootedops/commerce-order.json
+WorkingDirectory=/home/dankmushrooms/RootedOps/integrations/commerce
+Environment=PYTHONPATH=/home/dankmushrooms/RootedOps/integrations/commerce
+ExecStart=/home/dankmushrooms/RootedOps/.commerce-venv/bin/python -B /home/dankmushrooms/RootedOps/integrations/commerce/production_order.py cycle --config %d/commerce-order.json
 TimeoutStartSec=240
 NoNewPrivileges=yes
 ProtectSystem=strict
-ProtectHome=yes
+ProtectHome=tmpfs
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/integrations/commerce
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/.commerce-venv
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/erpnext/apps/rootedops_commerce
 PrivateTmp=yes
 PrivateDevices=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

@@ -11,7 +11,8 @@ from wsgiref.simple_server import make_server
 from catalog_mapping import SUPPORTED_CATALOG_MODES, load_reviewed_cohort, merge_order_admission_config, validate_legacy_24_rollback
 from clover_sandbox import CloverSandboxEvidence, CloverUnavailable
 from customer_signals import ERPRequestError, request_erp_customer
-from inbox import FINANCIAL_REVIEW_CODES, Inbox, PostgresInventory, ReviewedERP, application, deliver_one
+from guided_decisions import DECISION_REVIEW_CODES, evaluate_admission, sign_decision_attestation
+from inbox import ADMISSION_LIMIT_REVIEW, FINANCIAL_REVIEW_CODES, Inbox, PostgresInventory, ReviewedERP, application, deliver_one
 from payment_reconciliation import reconcile_capture
 from orders import TAX_REVIEW_ACTIONS, normalize_order
 from shipment_reconciliation import reconcile_shipment
@@ -162,9 +163,16 @@ def admission_status(receipts, ledger):
     elif mp_receipt.get('status') == 'awaiting_checkout_completion':
         step = 'await_completed_checkout'
         stage = 'checkout'
+    elif error in DECISION_REVIEW_CODES:
+        step = error
+        stage = 'operator_decision'
     elif error in TAX_REVIEW_ACTIONS or error in ('tax_review', 'channel_tax_review', 'channel_tax_configuration_review', 'destination_jurisdiction_review', 'promotion_policy_review') or error and (error.startswith('erp_preflight:') or error.endswith(':tax_class')):
         step = error
         stage, failed_target = 'erp_preflight', 'erp'
+    elif error == ADMISSION_LIMIT_REVIEW:
+        step = error
+        stage, failed_target = 'financial_review', 'erp'
+        retry = current is latest and current['state'] == 'dead' and current['erp'] is None
     elif not current['mushroomprocess']:
         step = error or 'review_and_admit'
         stage = 'inventory_admission'
@@ -196,8 +204,12 @@ def admission_status(receipts, ledger):
     payment = 'pending'
     if ledger.get('reservation_confirmed') and ledger.get('sales_invoice'):
         payment = 'payment_entry_linked' if ledger.get('payment_entry') else 'financial_evidence_linked'
+    action = TAX_REVIEW_ACTIONS.get(error)
+    if error == ADMISSION_LIMIT_REVIEW:
+        action = ('Verify the existing Clover capture and review the order with accounting. '
+                  'Confirm the current ERP admission ceiling or document the disposition of the capture.')
     return {'event_id': current['event_id'], 'revision': current['revision'], 'delivery': current['state'],
-            **({'review_action': TAX_REVIEW_ACTIONS[error]} if error in TAX_REVIEW_ACTIONS else {}),
+            **({'review_action': action} if action else {}),
             'next_step': step, 'admission_stage': stage, 'failed_target': failed_target,
             'tax_evidence': tax, 'payment_evidence': payment,
             'financial_attempts': current.get('financial_attempts', 0),
@@ -320,15 +332,29 @@ def routine_cycle(inbox, mp, config):
         if proof_required and monotonic() >= deadline:
             break
         key = ('woocommerce', SITE, order_id)
-        raw, _ = inbox.latest_order_source(key)
+        raw, identity = inbox.latest_order_source(key)
         if not admit_order(raw, order_id, cutoff):
             continue
         if gift_only and [row.get('code') for row in (raw.get('coupon_lines') or [])] != [finance['gift_coupon_code']]:
             continue
         ledger = order_ledger(mp, key)
+        approved = None
+        operator_decision = None
+        if hasattr(inbox, 'approved_decision'):
+            approved = inbox.approved_decision(key, identity['revision'], identity['event_id'])
+            if approved and approved.get('treatment'):
+                operator_decision = sign_decision_attestation(
+                    approved, os.environ.get('COMMERCE_CHANNEL_TAX_EVIDENCE_KEY', ''),
+                )
+                if approved.get('outcome') == 'pending' and hasattr(inbox, 'note_decision_outcome'):
+                    inbox.note_decision_outcome(approved['decision_id'], outcome='processing')
         # Ingest later lifecycle receipts even when the reservation already exists.
         config_for_order = pilot_config(config, mp=mp, order_id=order_id)
         config_for_order['channel_tax_policy'] = tax
+        if config.get('guided_decisions'):
+            config_for_order['guided_config'] = config
+        if operator_decision is not None:
+            config_for_order['operator_decision'] = operator_decision
         if proof_required:
             config_for_order['channel_tax_policy_history'] = config.get('channel_tax_policy_history')
         worked = deliver_one(inbox, mp, erp, site=SITE, order_id=order_id,
@@ -350,30 +376,78 @@ def routine_cycle(inbox, mp, config):
         if ledger.get('reservation_confirmed') and ledger.get('sales_invoice'):
             if ledger.get('revision') == event['revision']:
                 inbox.note_confirmed_ledger(key, event['event_id'])
+                if approved and hasattr(inbox, 'note_decision_outcome'):
+                    inbox.note_decision_outcome(
+                        approved['decision_id'], outcome='completed',
+                        detail={
+                            'sales_order': ledger.get('sales_order'),
+                            'sales_invoice': ledger.get('sales_invoice'),
+                            'payment_entry': ledger.get('payment_entry'),
+                            'reservation_confirmed': True,
+                        },
+                    )
             continue
         claim = inbox.claim_routine_finance(key, event['event_id'])
         if claim is None:
             continue
         try:
             if event['payment_processor'] == 'no_payment_required':
-                outcome['capture'] = reconcile_zero_balance(inbox, mp, erp, key, production=True,
-                                                            routine_policy_id=finance['policy_id'])['status']
+                finance_result = reconcile_zero_balance(
+                    inbox, mp, erp, key, production=True,
+                    routine_policy_id=finance['policy_id'],
+                    operator_decision=operator_decision,
+                )
+                outcome['capture'] = finance_result['status']
             elif not gift_only:
                 paid_at = datetime.strptime(event['channel_tax_evidence']['paid_at_gmt'], STAMP)
                 checkout = event['commercial']['order_date']
                 if paid_at.date().isoformat() != checkout:
                     raise ValueError('Posting date requires reconciliation')
-                outcome['capture'] = reconcile_capture(inbox, mp, erp, clover, key, checkout, secret,
-                                                       production=True, routine_policy_id=finance['policy_id'])['status']
+                finance_result = reconcile_capture(
+                    inbox, mp, erp, clover, key, checkout, secret,
+                    production=True, routine_policy_id=finance['policy_id'],
+                )
+                outcome['capture'] = finance_result['status']
         except (ERPRequestError, CloverUnavailable) as error:
             outcome['capture'] = inbox.note_routine_financial_result(
                 key, event['event_id'], claim, retryable=error.retryable)
+            if approved and not error.retryable and hasattr(inbox, 'note_decision_outcome'):
+                inbox.note_decision_outcome(
+                    approved['decision_id'], outcome='failed',
+                    detail={'error': outcome['capture']},
+                )
         except (KeyError, TypeError, ValueError, RuntimeError):
             outcome['capture'] = inbox.note_routine_financial_result(
                 key, event['event_id'], claim, retryable=False)
+            if approved and hasattr(inbox, 'note_decision_outcome'):
+                inbox.note_decision_outcome(
+                    approved['decision_id'], outcome='failed',
+                    detail={'error': outcome['capture']},
+                )
         else:
             inbox.note_routine_financial_result(key, event['event_id'], claim)
+            if approved and hasattr(inbox, 'note_decision_outcome'):
+                inbox.note_decision_outcome(
+                    approved['decision_id'], outcome='completed',
+                    detail={
+                        'sales_order': finance_result.get('sales_order'),
+                        'sales_invoice': finance_result.get('sales_invoice'),
+                        'payment_entry': finance_result.get('payment_entry'),
+                        'reservation_confirmed': True,
+                    },
+                )
     return outcomes
+
+
+def _load_operator_actor_tokens():
+    path_str = os.environ.get('COMMERCE_ORDER_ACTOR_TOKENS_FILE', '').strip()
+    if not path_str:
+        return None
+    from private_config import read_private_json
+    data = read_private_json(Path(path_str), expected_credential_names={'commerce-operator-actors.json'})
+    if not isinstance(data, dict):
+        raise ValueError('Actor tokens file must be a JSON object mapping tokens to verified emails')
+    return data
 
 
 def main():
@@ -452,7 +526,11 @@ def main():
                                        erp_site='erp.danks.store', production=True)
             handler = mount_operator_admission(handler, inbox, reader, SITE,
                                                os.environ['COMMERCE_ORDER_OPERATOR_TOKEN'],
-                                               admission_status, order_ledger, erp_origin=ERP)
+                                               admission_status, order_ledger, erp_origin=ERP,
+                                               config=config,
+                                               decision_token=os.environ.get('COMMERCE_ORDER_DECISION_TOKEN'),
+                                               actor_tokens=_load_operator_actor_tokens(),
+                                               identity_signing_key=os.environ.get('COMMERCE_OPERATOR_IDENTITY_KEY'))
         with make_server('127.0.0.1', args.port or 8102, handler) as server:
             server.serve_forever()
         return
@@ -469,7 +547,11 @@ def main():
                                    erp_site='erp.danks.store', production=True)
         handler = mount_operator_admission(not_found, inbox, reader, SITE,
                                            os.environ['COMMERCE_ORDER_OPERATOR_TOKEN'],
-                                           admission_status, order_ledger, erp_origin=ERP)
+                                           admission_status, order_ledger, erp_origin=ERP,
+                                           config=config,
+                                           decision_token=os.environ.get('COMMERCE_ORDER_DECISION_TOKEN'),
+                                           actor_tokens=_load_operator_actor_tokens(),
+                                           identity_signing_key=os.environ.get('COMMERCE_OPERATOR_IDENTITY_KEY'))
         with make_server(operator_bind(os.environ.get('COMMERCE_OPERATOR_BIND')), args.port or 8103, handler) as server:
             server.serve_forever()
         return
@@ -484,7 +566,15 @@ def main():
                               policy_sha256=policy_digest(config['channel_tax_policy']))))
         return
     if command == 'admission-status':
-        status = admission_status(inbox.order_status(key), order_ledger(mp, key))
+        receipts = inbox.order_status(key)
+        mp_ledger = order_ledger(mp, key)
+        raw_order, _, payload = inbox.latest_order_context(key)
+        decisions = inbox.order_decisions(key)
+        status = evaluate_admission(
+            admission_status(receipts, mp_ledger),
+            receipts=receipts, ledger=mp_ledger, raw_order=raw_order, payload=payload,
+            config=config, decisions=decisions, site=SITE, order_id=order_id,
+        )
         print(json.dumps(status, default=str))
         return
     if command == 'ledger':
