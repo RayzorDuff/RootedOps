@@ -35,6 +35,10 @@ class FakeWooFulfillmentEndpoint:
             'ready_for_pickup': 'rootedops_shipment_ready',
             'carrier_handover': 'rootedops_carrier_handover',
             'delivered': 'rootedops_shipment_delivered',
+            'ready_for_customer_pickup': 'rootedops_customer_pickup_ready',
+            'customer_collected': 'rootedops_customer_collected',
+            'local_delivery_started': 'rootedops_local_delivery_started',
+            'local_delivery_completed': 'rootedops_local_delivery_completed',
         }
         email_id = email_map.get(event['milestone'])
         sent = bool(event.get('send_email') and email_id)
@@ -428,6 +432,110 @@ class ShipmentNotificationTests(unittest.TestCase):
         )
         self.assertEqual(res3['status'], 'sent')
         self.assertEqual(len(self.woo.emails), 1)
+
+    def test_customer_pickup_lifecycle_and_carrier_isolation(self):
+        pickup_order = dict(
+            order_id='910',
+            order_created_at='2026-12-16T09:00:00Z',
+            fulfillment_method='pickup',
+            payment_mode='paid',
+            order_items=[dict(name='Blue Oyster 1 lb', quantity=1)],
+            first_assigned_unit_code='PROD-PKP-1',
+            first_assigned_at='2026-12-16T09:30:00Z',
+            assigned_contents=[dict(name='Blue Oyster 1 lb', quantity=1)],
+            boxes=[dict(
+                shipment_id='PKP-BOX-910',
+                fulfillment_method='pickup',
+                preparation='ready',
+                packaged_at='2026-12-16T10:00:00Z',
+                handoff_at='2026-12-16T13:30:00Z',
+                delivered_at='2026-12-16T13:30:00Z',
+                delivery_evidence='Customer collected at pickup counter',
+                box_contents=[dict(name='Blue Oyster 1 lb', quantity=1)],
+            )],
+        )
+        # Carrier milestones MUST be blocked on pickup boxes
+        with self.assertRaisesRegex(sn.NotificationBlocked, 'commercial shipping'):
+            sn.validate_milestone_evidence(
+                {**pickup_order['boxes'][0], 'order_id': '910', 'order_created_at': '2026-12-16T09:00:00Z'},
+                'carrier_handover',
+                cutoff_iso=self.cutoff,
+            )
+        results = sn.sync_order_notifications(
+            self.db, pickup_order, cutoff_iso=self.cutoff,
+            deliver=self.woo.deliver, reconcile=self.woo.reconcile, enabled=True,
+        )
+        milestones = [r['event']['milestone'] for r in results]
+        self.assertEqual(milestones, ['order_received', 'preparing', 'ready_for_customer_pickup', 'customer_collected'])
+        # Only preparing + ready_for_customer_pickup send emails by default (customer_collected is recorded without duplicating Woo completed email)
+        emailed = [(eid, ev['milestone']) for _, eid, ev in self.woo.emails]
+        self.assertEqual(emailed, [
+            ('rootedops_order_preparing', 'preparing'),
+            ('rootedops_customer_pickup_ready', 'ready_for_customer_pickup'),
+        ])
+        for r in results:
+            ev = r['event']
+            self.assertEqual(ev['fulfillment_method'], 'pickup')
+            self.assertNotIn('carrier', ev)
+            self.assertNotIn('tracking_number', ev)
+            self.assertNotIn('tracking_url', ev)
+
+    def test_local_delivery_lifecycle_and_carrier_isolation(self):
+        local_order = dict(
+            order_id='911',
+            order_created_at='2026-12-16T09:00:00Z',
+            fulfillment_method='local_delivery',
+            payment_mode='paid',
+            order_items=[dict(name='Lions Mane 1 lb', quantity=2)],
+            first_assigned_unit_code='PROD-LOC-1',
+            first_assigned_at='2026-12-16T09:30:00Z',
+            assigned_contents=[dict(name='Lions Mane 1 lb', quantity=2)],
+            boxes=[dict(
+                shipment_id='LOC-BOX-911',
+                fulfillment_method='local_delivery',
+                preparation='ready',
+                packaged_at='2026-12-16T10:00:00Z',
+                handoff_at='2026-12-16T10:30:00Z',
+                delivered_at='2026-12-16T11:15:00Z',
+                delivery_evidence='Left on covered front porch per customer note',
+                box_contents=[dict(name='Lions Mane 1 lb', quantity=2)],
+            )],
+        )
+        # Carrier and pickup milestones MUST be blocked on local delivery boxes
+        for wrong in ('ready_for_pickup', 'carrier_handover', 'ready_for_customer_pickup'):
+            with self.assertRaises(sn.NotificationBlocked):
+                sn.validate_milestone_evidence(
+                    {**local_order['boxes'][0], 'order_id': '911', 'order_created_at': '2026-12-16T09:00:00Z'},
+                    wrong,
+                    cutoff_iso=self.cutoff,
+                )
+        results = sn.sync_order_notifications(
+            self.db, local_order, cutoff_iso=self.cutoff,
+            deliver=self.woo.deliver, reconcile=self.woo.reconcile, enabled=True,
+            send_delivered_email=True,
+        )
+        milestones = [r['event']['milestone'] for r in results]
+        self.assertEqual(milestones, ['order_received', 'preparing', 'packaged', 'local_delivery_started', 'local_delivery_completed'])
+        emailed = [(eid, ev['milestone']) for _, eid, ev in self.woo.emails]
+        self.assertEqual(emailed, [
+            ('rootedops_order_preparing', 'preparing'),
+            ('rootedops_local_delivery_started', 'local_delivery_started'),
+            ('rootedops_local_delivery_completed', 'local_delivery_completed'),
+        ])
+        for r in results:
+            ev = r['event']
+            self.assertEqual(ev['fulfillment_method'], 'local_delivery')
+            self.assertNotIn('carrier', ev)
+            self.assertNotIn('tracking_number', ev)
+            self.assertNotIn('tracking_url', ev)
+
+        # Historical local delivery / pickup orders preceding cutoff remain strictly suppressed
+        hist = dict(local_order, order_id='214', order_created_at='2026-12-10T09:00:00Z')
+        with self.assertRaisesRegex(sn.NotificationBlocked, 'Historical order'):
+            sn.sync_order_notifications(
+                self.db, hist, cutoff_iso=self.cutoff,
+                deliver=self.woo.deliver, reconcile=self.woo.reconcile, enabled=True,
+            )
 
 
 if __name__ == '__main__':

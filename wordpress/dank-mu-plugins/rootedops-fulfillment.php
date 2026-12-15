@@ -240,13 +240,47 @@ function rootedops_mp_register_email_classes($emails) {
                 $order_num = $this->object ? $this->object->get_order_number() : '';
                 $scope = $this->event_scope_text();
                 $ev = $this->rootedops_event;
+                $method = sanitize_text_field((string) ($ev['fulfillment_method'] ?? 'shipping'));
                 $carrier = sanitize_text_field((string) ($ev['carrier'] ?? 'USPS'));
                 $service = sanitize_text_field((string) ($ev['service'] ?? ''));
                 $carrier_desc = $service !== '' ? "{$carrier} ({$service})" : $carrier;
                 if ($this->milestone_key === 'preparing') {
+                    if ($method === 'pickup') {
+                        return array(
+                            sprintf(__('Good news — we have started physically preparing your order (#%s) for customer pickup.', 'rootedops'), $order_num),
+                            __('We will send another update as soon as your order is ready for pickup.', 'rootedops'),
+                        );
+                    }
+                    if ($method === 'local_delivery') {
+                        return array(
+                            sprintf(__('Good news — we have started physically preparing your order (#%s) for local delivery.', 'rootedops'), $order_num),
+                            __('We will send another update once your order departs our facility for local delivery.', 'rootedops'),
+                        );
+                    }
                     return array(
                         sprintf(__('Good news — we have started physically preparing your order (#%s).', 'rootedops'), $order_num),
                         __('We will send another update once your shipment is labeled and scheduled for carrier pickup.', 'rootedops'),
+                    );
+                }
+                if ($this->milestone_key === 'ready_for_customer_pickup') {
+                    return array(
+                        sprintf(__('%1$s (#%2$s) is packed and ready for customer pickup.', 'rootedops'), $scope, $order_num),
+                        __('Please bring your order number when collecting your order.', 'rootedops'),
+                    );
+                }
+                if ($this->milestone_key === 'customer_collected') {
+                    return array(
+                        sprintf(__('%1$s (#%2$s) has been collected by the customer. Thank you for your order!', 'rootedops'), $scope, $order_num),
+                    );
+                }
+                if ($this->milestone_key === 'local_delivery_started') {
+                    return array(
+                        sprintf(__('%1$s (#%2$s) has departed our facility and is out for local delivery.', 'rootedops'), $scope, $order_num),
+                    );
+                }
+                if ($this->milestone_key === 'local_delivery_completed') {
+                    return array(
+                        sprintf(__('%1$s (#%2$s) has been delivered by local delivery.', 'rootedops'), $scope, $order_num),
                     );
                 }
                 if ($this->milestone_key === 'ready_for_pickup') {
@@ -291,9 +325,12 @@ function rootedops_mp_register_email_classes($emails) {
                     echo '<p>' . esc_html($line) . '</p>';
                 }
                 if ($shipment_id !== '' && $this->milestone_key !== 'preparing') {
-                    echo '<p><strong>' . esc_html__('Shipment reference:', 'rootedops') . '</strong> ' . esc_html($shipment_id) . '</p>';
+                    $ref_label = in_array($this->milestone_key, array('ready_for_customer_pickup', 'customer_collected', 'local_delivery_started', 'local_delivery_completed'), true)
+                        ? __('Package reference:', 'rootedops')
+                        : __('Shipment reference:', 'rootedops');
+                    echo '<p><strong>' . esc_html($ref_label) . '</strong> ' . esc_html($shipment_id) . '</p>';
                 }
-                if ($tracking_number !== '') {
+                if ($tracking_number !== '' && !in_array($this->milestone_key, array('ready_for_customer_pickup', 'customer_collected', 'local_delivery_started', 'local_delivery_completed'), true)) {
                     echo '<p><strong>' . esc_html__('Tracking number:', 'rootedops') . '</strong> ' . esc_html($tracking_number);
                     if ($tracking_url !== '' && strpos($tracking_url, 'https://') === 0) {
                         echo '<br><a href="' . esc_url($tracking_url) . '" target="_blank" rel="noopener noreferrer">' . esc_html__('Track your package', 'rootedops') . '</a>';
@@ -303,9 +340,13 @@ function rootedops_mp_register_email_classes($emails) {
                 if (!empty($items)) {
                     $heading = $this->milestone_key === 'preparing'
                         ? __('Items being prepared', 'rootedops')
-                        : ($this->milestone_key === 'delivered'
-                            ? __('Items delivered', 'rootedops')
-                            : __('Items in this package', 'rootedops'));
+                        : ($this->milestone_key === 'ready_for_customer_pickup'
+                            ? __('Items ready for pickup', 'rootedops')
+                            : ($this->milestone_key === 'customer_collected'
+                                ? __('Items collected', 'rootedops')
+                                : (in_array($this->milestone_key, array('delivered', 'local_delivery_completed'), true)
+                                    ? __('Items delivered', 'rootedops')
+                                    : __('Items in this package', 'rootedops'))));
                     echo '<h2>' . esc_html($heading) . '</h2><ul>';
                     foreach ($items as $item) {
                         echo '<li>' . esc_html($item['quantity'] . 'x ' . $item['name']) . '</li>';
@@ -337,9 +378,12 @@ function rootedops_mp_register_email_classes($emails) {
                     $out .= $line . "\n\n";
                 }
                 if ($shipment_id !== '' && $this->milestone_key !== 'preparing') {
-                    $out .= "Shipment reference: {$shipment_id}\n";
+                    $ref_label = in_array($this->milestone_key, array('ready_for_customer_pickup', 'customer_collected', 'local_delivery_started', 'local_delivery_completed'), true)
+                        ? 'Package reference'
+                        : 'Shipment reference';
+                    $out .= "{$ref_label}: {$shipment_id}\n";
                 }
-                if ($tracking_number !== '') {
+                if ($tracking_number !== '' && !in_array($this->milestone_key, array('ready_for_customer_pickup', 'customer_collected', 'local_delivery_started', 'local_delivery_completed'), true)) {
                     $out .= "Tracking number: {$tracking_number}\n";
                     if ($tracking_url !== '' && strpos($tracking_url, 'https://') === 0) {
                         $out .= 'Track package: ' . esc_url_raw($tracking_url) . "\n";
@@ -349,7 +393,12 @@ function rootedops_mp_register_email_classes($emails) {
                 if (!empty($items)) {
                     $heading = $this->milestone_key === 'preparing'
                         ? 'Items being prepared:'
-                        : ($this->milestone_key === 'delivered' ? 'Items delivered:' : 'Items in this package:');
+                        : ($this->milestone_key === 'ready_for_customer_pickup'
+                            ? 'Items ready for pickup:'
+                            : ($this->milestone_key === 'customer_collected'
+                                ? 'Items collected:'
+                                : (in_array($this->milestone_key, array('delivered', 'local_delivery_completed'), true)
+                                    ? 'Items delivered:' : 'Items in this package:')));
                     $out .= $heading . "\n";
                     foreach ($items as $item) {
                         $out .= '- ' . $item['quantity'] . 'x ' . $item['name'] . "\n";
@@ -431,11 +480,83 @@ function rootedops_mp_register_email_classes($emails) {
                 return __('Your shipment has been delivered', 'rootedops');
             }
         }
+
+        class WC_Email_RootedOps_Customer_Pickup_Ready extends WC_Email_RootedOps_Fulfillment {
+            public function __construct() {
+                parent::__construct(
+                    'rootedops_customer_pickup_ready',
+                    __('Ready for customer pickup (MushroomProcess)', 'rootedops'),
+                    __('Sent to customers when a customer-pickup order is packed and ready for collection.', 'rootedops'),
+                    'ready_for_customer_pickup'
+                );
+            }
+            public function get_default_subject() {
+                return __('Your {site_title} order #{order_number} is ready for pickup', 'rootedops');
+            }
+            public function get_default_heading() {
+                return __('Your order is ready for pickup', 'rootedops');
+            }
+        }
+
+        class WC_Email_RootedOps_Customer_Collected extends WC_Email_RootedOps_Fulfillment {
+            public function __construct() {
+                parent::__construct(
+                    'rootedops_customer_collected',
+                    __('Customer pickup collected (MushroomProcess)', 'rootedops'),
+                    __('Optional customer notification when customer pickup collection is confirmed.', 'rootedops'),
+                    'customer_collected'
+                );
+            }
+            public function get_default_subject() {
+                return __('Your {site_title} order #{order_number} has been picked up', 'rootedops');
+            }
+            public function get_default_heading() {
+                return __('Your order has been picked up', 'rootedops');
+            }
+        }
+
+        class WC_Email_RootedOps_Local_Delivery_Started extends WC_Email_RootedOps_Fulfillment {
+            public function __construct() {
+                parent::__construct(
+                    'rootedops_local_delivery_started',
+                    __('Out for local delivery (MushroomProcess)', 'rootedops'),
+                    __('Sent to customers when a direct local delivery departs the facility.', 'rootedops'),
+                    'local_delivery_started'
+                );
+            }
+            public function get_default_subject() {
+                return __('Your {site_title} order #{order_number} is out for local delivery', 'rootedops');
+            }
+            public function get_default_heading() {
+                return __('Your order is out for local delivery', 'rootedops');
+            }
+        }
+
+        class WC_Email_RootedOps_Local_Delivery_Completed extends WC_Email_RootedOps_Fulfillment {
+            public function __construct() {
+                parent::__construct(
+                    'rootedops_local_delivery_completed',
+                    __('Local delivery completed (MushroomProcess)', 'rootedops'),
+                    __('Optional customer notification when direct local delivery is confirmed complete.', 'rootedops'),
+                    'local_delivery_completed'
+                );
+            }
+            public function get_default_subject() {
+                return __('Your {site_title} order #{order_number} has been delivered', 'rootedops');
+            }
+            public function get_default_heading() {
+                return __('Your local delivery is complete', 'rootedops');
+            }
+        }
     }
     $emails['WC_Email_RootedOps_Order_Preparing'] = new WC_Email_RootedOps_Order_Preparing();
     $emails['WC_Email_RootedOps_Shipment_Ready'] = new WC_Email_RootedOps_Shipment_Ready();
     $emails['WC_Email_RootedOps_Carrier_Handover'] = new WC_Email_RootedOps_Carrier_Handover();
     $emails['WC_Email_RootedOps_Shipment_Delivered'] = new WC_Email_RootedOps_Shipment_Delivered();
+    $emails['WC_Email_RootedOps_Customer_Pickup_Ready'] = new WC_Email_RootedOps_Customer_Pickup_Ready();
+    $emails['WC_Email_RootedOps_Customer_Collected'] = new WC_Email_RootedOps_Customer_Collected();
+    $emails['WC_Email_RootedOps_Local_Delivery_Started'] = new WC_Email_RootedOps_Local_Delivery_Started();
+    $emails['WC_Email_RootedOps_Local_Delivery_Completed'] = new WC_Email_RootedOps_Local_Delivery_Completed();
     return $emails;
 }
 add_filter('woocommerce_email_classes', 'rootedops_mp_register_email_classes');
@@ -675,9 +796,17 @@ function rootedops_mp_fulfillment_event($request) {
         'ready_for_pickup' => 'ready_for_shipment',
         'carrier_handover' => 'shipped',
         'delivered' => 'delivered',
+        'ready_for_customer_pickup' => 'ready_for_customer_pickup',
+        'customer_collected' => 'customer_collected',
+        'local_delivery_started' => 'out_for_local_delivery',
+        'local_delivery_completed' => 'local_delivery_completed',
     );
     if (!isset($status_map[$milestone])) {
         throw new InvalidArgumentException('Unsupported fulfillment milestone');
+    }
+    $fulfillment_method = strtolower(trim((string) ($p['fulfillment_method'] ?? 'shipping')));
+    if (!in_array($fulfillment_method, array('shipping', 'local_delivery', 'pickup'), true)) {
+        throw new InvalidArgumentException('Unsupported fulfillment_method');
     }
     $event_at = (string) ($p['event_at'] ?? '');
     $event_ts = $event_at !== '' ? strtotime($event_at) : false;
@@ -759,12 +888,38 @@ function rootedops_mp_fulfillment_event($request) {
             );
         }
     }
-    if (in_array($milestone, array('ready_for_pickup', 'carrier_handover', 'delivered'), true)) {
+    $carrier_milestones = array('ready_for_pickup', 'carrier_handover', 'delivered');
+    $pickup_milestones = array('ready_for_customer_pickup', 'customer_collected');
+    $local_milestones = array('local_delivery_started', 'local_delivery_completed');
+    if (in_array($milestone, $carrier_milestones, true)) {
+        if ($fulfillment_method !== 'shipping') {
+            throw new InvalidArgumentException('Carrier shipping milestone is only valid for commercial shipping');
+        }
         if ($tracking_number === '' || strpos($tracking_url, 'https://') !== 0) {
             throw new InvalidArgumentException('Valid carrier tracking number and HTTPS tracking URL required');
         }
         if (empty($box_contents)) {
             throw new InvalidArgumentException('Explicit per-box shipment contents required');
+        }
+    } elseif (in_array($milestone, $pickup_milestones, true)) {
+        if ($fulfillment_method !== 'pickup') {
+            throw new InvalidArgumentException('Customer pickup milestone is only valid for customer pickup');
+        }
+        if ($tracking_number !== '') {
+            throw new InvalidArgumentException('Customer pickup events must not include carrier tracking numbers');
+        }
+        if (empty($box_contents)) {
+            throw new InvalidArgumentException('Explicit package contents required');
+        }
+    } elseif (in_array($milestone, $local_milestones, true)) {
+        if ($fulfillment_method !== 'local_delivery') {
+            throw new InvalidArgumentException('Local delivery milestone is only valid for local delivery');
+        }
+        if ($tracking_number !== '') {
+            throw new InvalidArgumentException('Local delivery events must not include carrier tracking numbers');
+        }
+        if (empty($box_contents)) {
+            throw new InvalidArgumentException('Explicit package contents required');
         }
     }
 
@@ -773,21 +928,27 @@ function rootedops_mp_fulfillment_event($request) {
         'ready_for_pickup' => 'WC_Email_RootedOps_Shipment_Ready',
         'carrier_handover' => 'WC_Email_RootedOps_Carrier_Handover',
         'delivered' => 'WC_Email_RootedOps_Shipment_Delivered',
+        'ready_for_customer_pickup' => 'WC_Email_RootedOps_Customer_Pickup_Ready',
+        'customer_collected' => 'WC_Email_RootedOps_Customer_Collected',
+        'local_delivery_started' => 'WC_Email_RootedOps_Local_Delivery_Started',
+        'local_delivery_completed' => 'WC_Email_RootedOps_Local_Delivery_Completed',
     );
-    $default_send = in_array($milestone, array('preparing', 'ready_for_pickup', 'carrier_handover'), true);
+    $default_send = in_array($milestone, array('preparing', 'ready_for_pickup', 'carrier_handover', 'ready_for_customer_pickup', 'local_delivery_started'), true);
     $send_email = array_key_exists('send_email', $p) ? (bool) $p['send_email'] : $default_send;
     $email_class = $email_class_map[$milestone] ?? null;
 
+    $is_non_carrier = in_array($milestone, array_merge($pickup_milestones, $local_milestones), true);
     $event_data = array(
         'event_key' => $event_key,
+        'fulfillment_method' => $fulfillment_method,
         'milestone' => $milestone,
         'shipment_id' => $shipment_id,
-        'carrier' => $carrier !== '' ? $carrier : 'USPS',
-        'service' => $service,
-        'tracking_number' => $tracking_number,
-        'tracking_url' => $tracking_url,
-        'pickup_scheduled_date' => sanitize_text_field((string) ($p['pickup_scheduled_date'] ?? '')),
-        'dropoff_planned' => !empty($p['dropoff_planned']),
+        'carrier' => $is_non_carrier ? '' : ($carrier !== '' ? $carrier : 'USPS'),
+        'service' => $is_non_carrier ? '' : $service,
+        'tracking_number' => $is_non_carrier ? '' : $tracking_number,
+        'tracking_url' => $is_non_carrier ? '' : $tracking_url,
+        'pickup_scheduled_date' => $is_non_carrier ? '' : sanitize_text_field((string) ($p['pickup_scheduled_date'] ?? '')),
+        'dropoff_planned' => $is_non_carrier ? false : !empty($p['dropoff_planned']),
         'partial_shipment' => !empty($p['partial_shipment']),
         'box_contents' => $box_contents,
         'event_at' => $event_at,
