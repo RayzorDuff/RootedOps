@@ -1,4 +1,4 @@
-"""Tests for Work Package F/G: Ecwid retirement audit verifier and ERP persistent image script."""
+"""Regression tests for ERPNext persistent image promotion and evidence-driven Ecwid retirement audit."""
 import hashlib
 import json
 from pathlib import Path
@@ -9,65 +9,176 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
-import commerce_ecwid_retirement_audit as audit  # noqa: E402
 
 
 class EcwidRetirementAndPersistentImageTests(unittest.TestCase):
-    def test_persistent_image_promotion_script_syntax_and_tag_validation(self):
-        script = ROOT / 'scripts' / 'erpnext_promote_persistent_image.sh'
-        self.assertEqual(subprocess.run(['bash', '-n', str(script)], check=False).returncode, 0)
-        # Rejects non-candidate tag immediately
-        bad = subprocess.run(['bash', str(script), '--candidate', 'rootedops-erpnext:version-16'],
-                             capture_output=True, text=True, check=False)
+    def test_persistent_image_scripts_syntax_overlay_and_tag_validation(self):
+        for rel in ('scripts/erpnext_image_candidate.sh', 'scripts/erpnext_promote_persistent_image.sh'):
+            script = ROOT / rel
+            res = subprocess.run(['bash', '-n', str(script)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+
+        overlay = (ROOT / 'docker' / 'erpnext-apps-overlay.Dockerfile').read_text()
+        self.assertIn('ARG BASE_IMAGE=rootedops-erpnext:version-16', overlay)
+        self.assertIn('apps/rootedops_commerce', overlay)
+        self.assertIn('apps/rootedops_payroll', overlay)
+        self.assertNotIn('fetch-frappe-app.sh', overlay)
+
+        promote = ROOT / 'scripts' / 'erpnext_promote_persistent_image.sh'
+        bad = subprocess.run(
+            ['bash', str(promote), '--candidate', 'rootedops-erpnext:version-16', '--dry-run'],
+            capture_output=True, text=True,
+        )
         self.assertNotEqual(bad.returncode, 0)
         self.assertIn('review-*', bad.stderr)
 
-    def test_retirement_audit_blocks_until_all_gates_and_checksums_pass(self):
+    def test_preparation_phase_does_not_require_premature_ecwid_writer_shutdown(self):
+        import commerce_ecwid_retirement_audit as audit
+
         with tempfile.TemporaryDirectory() as tmp:
-            t = Path(tmp)
-            env_path = t / '.env'
-            env_path.write_text('MP_SYNC_ECWID_ENABLED=true\n')
-            mp_repo = t / 'mp'
-            (mp_repo / 'n8n' / 'workflows').mkdir(parents=True)
-            (mp_repo / 'n8n' / 'workflows' / 'ecwid.json').write_text(
-                json.dumps({'active': True, 'nodes': [{'url': 'https://app.ecwid.com/api/v3/1'}]})
+            root = Path(tmp)
+            env_file = root / '.env'
+            env_file.write_text('MP_SYNC_ECWID_ENABLED=true\n')
+
+            mp_repo = root / 'mp'
+            wf_dir = mp_repo / 'n8n' / 'workflows'
+            wf_dir.mkdir(parents=True)
+            (wf_dir / 'Ecwid Order Updated.json').write_text(
+                json.dumps({'active': True, 'nodes': [{'url': 'https://app.ecwid.com/api/v3'}]})
             )
-            archive = t / 'archive'
-            archive.mkdir()
-            for fname in audit.REQUIRED_ARCHIVE_FILES:
-                (archive / fname).write_text('[]\n')
-            sums = '\n'.join(
-                f"{hashlib.sha256((archive / f).read_bytes()).hexdigest()}  {f}"
-                for f in audit.REQUIRED_ARCHIVE_FILES
-            ) + '\n'
-            (archive / 'SHA256SUMS').write_text(sums)
 
-            # Initially NOT_READY: writer enabled, workflow active, attestations missing
-            rep1 = audit.evaluate_gates(env_path=env_path, mp_repo=mp_repo, archive_dir=archive)
-            self.assertEqual(rep1['decision'], 'NOT_READY')
-            self.assertIn('ecwid_writer_flag_disabled', rep1['blockers'])
-            self.assertIn('n8n_ecwid_writers_inactive', rep1['blockers'])
-            self.assertIn('clover_continuity_confirmed', rep1['blockers'])
+            clover = root / 'clover.json'
+            clover.write_text(json.dumps({
+                'merchant_id': 'M-123',
+                'confirmed_at': '2026-12-16T00:00:00Z',
+                'written_confirmation_reference': 'CLOVER-TICKET-999',
+                'ecwid_only_cancellation_confirmed': True,
+                'woo_gateway_retained': True,
+                'pos_retained': True,
+                'refunds_and_voids_retained': True,
+                'settlements_unaffected': True,
+            }))
+            feeds = root / 'feeds.json'
+            feeds.write_text(json.dumps({
+                'google_offer_count': 24,
+                'meta_item_count': 24,
+                'validation_errors': [],
+                'legacy_parity_verified': True,
+                'external_console_cutover_verified': True,
+            }))
+            history = root / 'history.json'
+            history.write_text(json.dumps({
+                'reconciled_order_count': 120,
+                'unresolved_items': [],
+                'duplicate_postings': 0,
+                'accounting_signoff_reference': 'ACCT-2026-SIGNOFF',
+            }))
+            customers = root / 'customers.json'
+            customers.write_text(json.dumps({
+                'my_account_accessible': True,
+                'https_password_reset_verified': True,
+                'login_verified': True,
+                'historical_orders_visible': True,
+                'no_cross_customer_disclosure': True,
+                'tested_at': '2026-12-16T00:00:00Z',
+            }))
+            fulfill = root / 'fulfill.json'
+            fulfill.write_text(json.dumps({
+                'accepted_orders': [
+                    {
+                        'order_id': '247',
+                        'physical_assigned': True,
+                        'postage_or_delivery_completed': True,
+                        'tracking_or_handover_verified': True,
+                        'customer_email_verified': True,
+                    },
+                ],
+            }))
+            recovery = root / 'recovery.json'
+            recovery.write_text(json.dumps({
+                'source_revision': 'bb1e7437aaab05c5c4b46763bf72f86c54c776f4',
+                'persistent_erp_image_promoted': True,
+                'zero_mount_imports_verified': True,
+                'isolated_recreate_migrate_verified': True,
+                'native_commerce_tests_passed': True,
+            }))
 
-            # Tampered archive fails checksum gate
-            (archive / 'ecwid-orders.json').write_text('[1]\n')
-            rep_tamper = audit.evaluate_gates(env_path=env_path, mp_repo=mp_repo, archive_dir=archive)
-            self.assertIn('final_ecwid_archive_verified', rep_tamper['blockers'])
-            (archive / 'ecwid-orders.json').write_text('[]\n')
-
-            # Satisfy all gates -> READY
-            env_path.write_text('MP_SYNC_ECWID_ENABLED=false\n')
-            (mp_repo / 'n8n' / 'workflows' / 'ecwid.json').write_text(
-                json.dumps({'active': False, 'nodes': [{'url': 'https://app.ecwid.com/api/v3/1'}]})
+            # Preparation phase is READY even while Ecwid writers remain active!
+            prep = audit.evaluate_gates(
+                phase='preparation',
+                env_path=env_file,
+                mp_repo=mp_repo,
+                feed_parity_report=feeds,
+                history_reconcile_report=history,
+                customer_acceptance_report=customers,
+                clover_confirmation=clover,
+                fulfillment_acceptance_report=fulfill,
+                deployment_recovery_report=recovery,
             )
-            att = {k: {'approved': True, 'reference': f'REF-{k}', 'verified_at': '2026-12-16T00:00:00Z'}
-                   for k, _ in audit.OPERATOR_ATTESTATION_GATES}
-            att_path = t / 'attestations.json'
-            att_path.write_text(json.dumps(att))
-            rep_ok = audit.evaluate_gates(env_path=env_path, mp_repo=mp_repo,
-                                          archive_dir=archive, attestations_path=att_path)
-            self.assertEqual(rep_ok['decision'], 'READY')
-            self.assertEqual(rep_ok['blockers'], [])
+            self.assertTrue(prep['ready'], prep)
+            self.assertEqual(prep['decision'], 'READY')
+            self.assertIn('ecwid_writer_flag_disabled', prep['cutover_pending'])
+            self.assertIn('n8n_ecwid_writers_inactive', prep['cutover_pending'])
+
+            # Cutover phase blocks until writers are disabled, archive checksums match, and 0 open orders exist
+            cutover_blocked = audit.evaluate_gates(
+                phase='cutover',
+                env_path=env_file,
+                mp_repo=mp_repo,
+                feed_parity_report=feeds,
+                history_reconcile_report=history,
+                customer_acceptance_report=customers,
+                clover_confirmation=clover,
+                fulfillment_acceptance_report=fulfill,
+                deployment_recovery_report=recovery,
+            )
+            self.assertFalse(cutover_blocked['ready'])
+            self.assertIn('ecwid_writer_flag_disabled', cutover_blocked['blockers'])
+            self.assertIn('n8n_ecwid_writers_inactive', cutover_blocked['blockers'])
+            self.assertIn('final_ecwid_archive_verified', cutover_blocked['blockers'])
+            self.assertIn('open_ecwid_orders_closed', cutover_blocked['blockers'])
+
+            # Provide valid archive with 1 open Ecwid order -> open_ecwid_orders_closed STILL blocks!
+            arch = root / 'archive'
+            arch.mkdir()
+            def write_archive(orders_payload):
+                sums = []
+                files = {
+                    'ecwid-orders.json': json.dumps(orders_payload).encode(),
+                    'ecwid-products.json': b'[]',
+                    'ecwid-customers.json': b'[]',
+                }
+                for name, raw in files.items():
+                    (arch / name).write_bytes(raw)
+                    sums.append(f'{hashlib.sha256(raw).hexdigest()}  {name}')
+                (arch / 'SHA256SUMS').write_text('\n'.join(sums) + '\n')
+
+            env_file.write_text('MP_SYNC_ECWID_ENABLED=false\n')
+            (wf_dir / 'Ecwid Order Updated.json').write_text(
+                json.dumps({'active': False, 'nodes': [{'url': 'https://app.ecwid.com/api/v3'}]})
+            )
+            write_archive([{'orderNumber': 'EC-101', 'paymentStatus': 'PAID', 'fulfillmentStatus': 'PROCESSING'}])
+            with_open = audit.evaluate_gates(
+                phase='cutover',
+                env_path=env_file, mp_repo=mp_repo, archive_dir=arch,
+                feed_parity_report=feeds, history_reconcile_report=history,
+                customer_acceptance_report=customers, clover_confirmation=clover,
+                fulfillment_acceptance_report=fulfill, deployment_recovery_report=recovery,
+            )
+            self.assertFalse(with_open['ready'])
+            self.assertEqual(with_open['blockers'], ['open_ecwid_orders_closed'])
+
+            # Close the open order -> cutover READY!
+            write_archive([{'orderNumber': 'EC-101', 'paymentStatus': 'PAID', 'fulfillmentStatus': 'DELIVERED'}])
+            cutover_ok = audit.evaluate_gates(
+                phase='cutover',
+                env_path=env_file, mp_repo=mp_repo, archive_dir=arch,
+                feed_parity_report=feeds, history_reconcile_report=history,
+                customer_acceptance_report=customers, clover_confirmation=clover,
+                fulfillment_acceptance_report=fulfill, deployment_recovery_report=recovery,
+            )
+            self.assertTrue(cutover_ok['ready'], cutover_ok)
+            self.assertEqual(cutover_ok['decision'], 'READY')
 
 
 if __name__ == '__main__':

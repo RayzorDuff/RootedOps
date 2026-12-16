@@ -1,64 +1,139 @@
-# Ecwid Retirement Readiness Dossier
+# Ecwid Retirement Readiness Dossier (Work Package G6)
 
-**Status:** **NOT READY** (keep Ecwid active until every retirement gate below is verified and explicitly authorized by the operator).
+**Current Status:** `NOT READY` — Keep Ecwid active until every preparation gate passes and coordinated cutover is explicitly authorized by the operator.
 
----
+## 1. Two-Phase Retirement Model
 
-## 1. Ecwid Dependency Inventory (Active Writers vs Read-Only Historical Support)
+Ecwid writer shutdown is a **coordinated cutover action**, not a prerequisite for retirement preparation.
 
-### Active / Capable Ecwid Writers (must be disabled cleanly at cutover)
-| Component | Location | Current State | Retirement Action |
-|---|---|---|---|
-| n8n container default flag | `RootedOps/docker/docker-compose.yml` (`MP_SYNC_ECWID_ENABLED:-true`) | Enabled by default unless overridden in `.env` | Set `MP_SYNC_ECWID_ENABLED=false` in `.env` and recreate n8n at authorized cutover |
-| Commercial Inventory Sync workflow | `MushroomProcess/n8n/workflows/MushroomProcess - Commercial Inventory Sync - PGSQL.json` | Gated by `MP_SYNC_ECWID_ENABLED` (`PUT https://app.ecwid.com/api/v3/...`) | Disable Ecwid write branches via `MP_SYNC_ECWID_ENABLED=false` |
-| Ecwid Catalog Sync workflow | `MushroomProcess/n8n/workflows/MushroomProcess - Ecwid Catalog Sync - PGSQL.json` | Scheduled `PUT` writer | Deactivate workflow in n8n at cutover |
-| Ecwid Order Updated workflow | `MushroomProcess/n8n/workflows/MushroomProcess - Ecwid Order Updated - PGSQL.json` | Webhook receiver (`ecwid/order_updated`) | Deactivate workflow after final Ecwid order closes |
-| Operator stock publisher CLI | `MushroomProcess/scripts/ecwid_inventory_publish.py` | Manual CLI capable of `PUT` | Do not run after cutover; retain read-only preview |
+- **Preparation phase (`--phase preparation`, default)**: Verifies Clover continuity, Google/Meta feed parity & cutover, customer account acceptance, historical accounting reconciliation, physical fulfillment acceptance, and persistent ERPNext image recovery **while keeping active Ecwid writers running**.
+- **Cutover phase (`--phase cutover`)**: Enforces all preparation gates **plus** `MP_SYNC_ECWID_ENABLED=false`, deactivation of active Ecwid n8n writer workflows, final verified Ecwid archive (`SHA256SUMS`), and zero open Ecwid orders parsed directly from `ecwid-orders.json`.
 
-### Historical Read-Only Support (MUST remain intact after retirement)
-- `RootedOps/wordpress/dank-mu-plugins/rootedops-ecwid-history.php` — prevents historical imported orders from firing webhooks, customer emails, or stock restoration.
-- `RootedOps/wordpress/themes/dank-storefront/functions.php` — legacy product URL redirects to WooCommerce product pages.
-- `RootedOps/integrations/commerce/ecwid_migrate.py`, `ecwid_csv.py`, `history.py`, `cash_reconciliation.py`, `customer_review.py` — read-only historical reconciliation and shared helper utilities.
-- `MushroomProcess` provider-neutral `mp_commerce_orders` / `ecommerce_orders` historical rows (`provider = 'ecwid'`) — never delete historical records.
+## 2. Historical PR Reconciliation (#223–#237)
 
----
+- Already integrated on `RootedOps main`:
+  - Google/Meta commerce feeds (`#155`, originally PR #233): `integrations/commerce/channel_feeds.py`, `scripts/commerce_channel_feeds.py`, `docs/operations/google-meta-commerce-migration.md`, `tests/test_commerce_channel_feeds.py`.
+  - Historical Ecwid import/reconciliation tools (`#131`): `scripts/commerce_history_*.py` (6 scripts).
+  - Merged consolidated stabilization work: PRs `#223`, `#234`, `#236`, `#268`, `#269`, `#270`.
 
-## 2. Retirement Gate Checklist
+## 3. Active Ecwid Writers vs Read-Only Historical Support
 
-Use `python3 scripts/commerce_ecwid_retirement_audit.py --env-file ... --mp-repo ... --archive-dir ... --attestations ...` to produce a deterministic `READY` / `NOT_READY` JSON report.
+### Active writers (keep running during preparation; disable ONLY at coordinated cutover)
+1. `docker/docker-compose.yml`: `MP_SYNC_ECWID_ENABLED` (default `true`; set to `false` at cutover).
+2. MushroomProcess n8n workflows:
+   - `MushroomProcess - Commercial Inventory Sync - PGSQL.json` (Ecwid branch)
+   - `MushroomProcess - Ecwid Catalog Sync - PGSQL.json`
+   - `MushroomProcess - Ecwid Order Updated - PGSQL.json` / `MushroomProcess - Ecwid Order Updated.json`
+3. Manual helper: `MushroomProcess/scripts/ecwid_inventory_publish.py` (do not run after cutover).
 
-1. **Protected Final Ecwid Archive**
-   - Capture final read-only exports (`ecwid-orders.json`, `ecwid-products.json`, `ecwid-customers.json`) in a `0700` private archive directory with verified `SHA256SUMS` (`sha256sum -c SHA256SUMS`).
-2. **Open-Order Disposition**
-   - Verify zero open/unfulfilled/unrefunded Ecwid orders remain.
-3. **Historical Order & Accounting Reconciliation (RootedOps #131)**
-   - Run `scripts/commerce_history_review.py` and `scripts/commerce_history_erp.py` in dry-run mode against protected exports.
-   - Review and record operator accounting decisions for any historical orders, refunds, cash tenders, or Clover settlements already represented via bank journals so zero duplicate financial entries are posted.
-   - Historical import must never replay inventory, gateway charges, postage, or customer emails.
-4. **Google Shopping & Meta Commerce Replacement Feeds (RootedOps #155)**
-   - Replacement feed tooling is implemented in `integrations/commerce/channel_feeds.py` and `scripts/commerce_channel_feeds.py`; follow `docs/operations/google-meta-commerce-migration.md` to generate feeds, run `diff-legacy`, verify Pixel/CAPI `content_id` alignment, and cut over Google Merchant Center & Meta Commerce Manager before disabling Ecwid feeds.
-5. **Customer Account & Communication Readiness (RootedOps #156)**
-   - Verify public My Account page, HTTPS lost-password email & reset link, login, and historical order visibility on `https://dankmushrooms.net` with zero cross-customer disclosure.
-   - Generate the deduplicated purchaser-only announcement cohort and verify support/merchant reply routing before sending any customer announcement.
-6. **Clover Merchant Continuity After Ecwid Cancellation (RootedOps #26)**
-   - Obtain written merchant-specific Clover confirmation before cancelling Ecwid:
-     - Exact Ecwid-only cancellation action does not terminate WooCommerce ecommerce gateway entitlement or `MERCH-ID` (`RSPJX8HT9WWG1`).
-     - Clover POS, refunds/voids, historical transaction access, settlement/funding schedule, and remaining subscription tier/fees remain intact.
-7. **Physical Fulfillment & Operational Acceptance**
-   - Complete physical assignment, USPS quote/label/print/handover/tracking, and Woo-native customer email verification on live acceptance orders (`247`, `248`, `249`).
-   - Confirm recurring stock publication and year-end policy renewal (`scripts/commerce_policy_renewal.py audit`).
-8. **Deployment & Disaster Recovery Qualification (RootedOps #239, #264, #166)**
-   - Promote verified persistent `rootedops-erpnext:version-16` image (`scripts/erpnext_image_candidate.sh --build` + `scripts/erpnext_promote_persistent_image.sh`) so `rootedops_commerce` survives container recreation without runtime `.pth` repair.
-   - Confirm populated Test3 restore remains fenced against all live writers.
+### Read-only historical support (RETAIN permanently after retirement)
+- Provider-neutral records in MushroomProcess `ecommerce` / `ecommerce_orders` (`provider = 'ecwid'`).
+- ERPNext `Commerce Source Archive`, `Commerce Channel Mapping` (`provider = 'ecwid'`), and `Commerce Order State` historical links.
+- Retained `commerce_routine_order_history` entries and private Ecwid archives.
 
----
+## 4. Executable Preparation Procedures & Private Evidence Artifacts
 
-## 3. Cutover & Rollback Procedure
+Store all generated JSON evidence privately under `~/private-backups/ecwid-retirement/` (`chmod 700`). Never commit private exports, customer PII, or merchant IDs to GitHub.
 
-- **Cutover (only after `commerce_ecwid_retirement_audit.py` returns `READY` and operator approves)**:
-  1. Deactivate Ecwid n8n workflows (`Ecwid Order Updated`, `Ecwid Catalog Sync`).
-  2. Set `MP_SYNC_ECWID_ENABLED=false` in `/home/dankmushrooms/RootedOps/.env` and recreate n8n.
-  3. Capture and checksum the final Ecwid archive.
-  4. Execute the confirmed Ecwid-only cancellation action (never a full Clover account closure).
-- **Rollback**:
-  - Prior to Ecwid cancellation: re-set `MP_SYNC_ECWID_ENABLED=true`, recreate n8n, and re-enable the Ecwid workflows. Historical records remain untouched throughout.
+### 4.1 Final Archive Preview & Open-Order Inspection
+```bash
+mkdir -p ~/private-backups/ecwid-retirement/archive-preview && chmod 700 ~/private-backups/ecwid-retirement/archive-preview
+# Export current Ecwid orders, products, and customers using existing private Ecwid read-only credentials,
+# then compute SHA256SUMS and inspect open orders:
+cd ~/private-backups/ecwid-retirement/archive-preview
+sha256sum ecwid-orders.json ecwid-products.json ecwid-customers.json > SHA256SUMS
+~/RootedOps/.commerce-venv/bin/python -c '
+import json, pathlib
+from scripts.commerce_ecwid_retirement_audit import verify_archive_manifest, inspect_open_ecwid_orders
+d = pathlib.Path(".")
+print(json.dumps({"manifest": verify_archive_manifest(d), "open_orders": inspect_open_ecwid_orders(d)}, indent=2))
+'
+```
+
+### 4.2 Historical Accounting Reconciliation Preview & Decision List (#131)
+Run read-only / dry-run reconciliation first; never post historical entries automatically or duplicate transactions already recorded via bank/clearing journals:
+```bash
+cd ~/RootedOps
+~/RootedOps/.commerce-venv/bin/python scripts/commerce_history_audit.py --help
+# Record reconciled summary (must have unresolved_items: [] and duplicate_postings: 0 before cutover)
+# in ~/private-backups/ecwid-retirement/history-reconcile.json
+```
+Operator accounting decision list to resolve before sign-off:
+- Cash tender receipts without matching bank deposits
+- Clover tender IDs already represented in bank/clearing journal entries (do not duplicate)
+- Partial refunds / credit notes and open unpaid balances
+- Ambiguous processor matches requiring manual disposition
+
+### 4.3 Google Shopping & Meta Catalog Feed Generation & Parity Comparison (#155)
+```bash
+cd ~/RootedOps
+~/RootedOps/.commerce-venv/bin/python scripts/commerce_channel_feeds.py --help
+# Follow docs/operations/google-meta-commerce-migration.md to generate Google Merchant Center XML
+# and Meta catalog feeds, compare offer/retailer IDs against legacy Ecwid feeds, and verify
+# exclusion of drafts/disabled items and stale stock.
+# Record result in ~/private-backups/ecwid-retirement/feed-parity.json
+```
+
+### 4.4 Migrated Customer Account & Order History Acceptance (#156)
+Verify using a real migrated customer test account (do NOT send bulk announcements or mass password resets yet):
+- Public `/my-account/` loads over HTTPS.
+- Lost password email delivers a valid HTTPS reset link via the existing WordPress mailer.
+- Password setup and login succeed cleanly.
+- Historical orders appear under the correct customer with zero cross-customer disclosure.
+- Record verified results in `~/private-backups/ecwid-retirement/customer-acceptance.json`.
+
+### 4.5 Written Merchant-Specific Clover Continuity Confirmation (#26)
+Obtain written confirmation from Clover/merchant support BEFORE cancelling Ecwid confirming:
+- Exact Ecwid-only subscription cancellation action
+- Continued WooCommerce Clover ecommerce gateway entitlement
+- Merchant ID and API credential continuity
+- Clover POS continuity
+- Refund, void, and historical transaction access
+- Unchanged settlement, funding, remaining tier, and fees
+Record reference in `~/private-backups/ecwid-retirement/clover-confirmation.json`.
+
+### 4.6 Physical Fulfillment & Persistent Recovery Evidence (#127, #239, #264)
+- Record completed end-to-end fulfillment acceptance for live orders 247–249 (assignment, postage, tracking, humanized Woo customer emails) in `fulfillment-acceptance.json`.
+- Record promoted persistent ERPNext image (`rootedops-erpnext:version-16`) revision and isolated container recreation/migrate/test pass in `deployment-recovery.json`.
+
+## 5. Automated Readiness Audit
+
+```bash
+# Preparation phase (Ecwid writers stay active):
+~/RootedOps/.commerce-venv/bin/python ~/RootedOps/scripts/commerce_ecwid_retirement_audit.py \
+  --phase preparation \
+  --env-file ~/RootedOps/.env \
+  --mp-repo ~/mushroomprocess \
+  --clover-confirmation ~/private-backups/ecwid-retirement/clover-confirmation.json \
+  --feed-parity-report ~/private-backups/ecwid-retirement/feed-parity.json \
+  --history-reconcile-report ~/private-backups/ecwid-retirement/history-reconcile.json \
+  --customer-acceptance-report ~/private-backups/ecwid-retirement/customer-acceptance.json \
+  --fulfillment-acceptance-report ~/private-backups/ecwid-retirement/fulfillment-acceptance.json \
+  --deployment-recovery-report ~/private-backups/ecwid-retirement/deployment-recovery.json
+
+# Cutover phase (ONLY after all preparation gates are READY and operator authorizes shutdown):
+~/RootedOps/.commerce-venv/bin/python ~/RootedOps/scripts/commerce_ecwid_retirement_audit.py \
+  --phase cutover \
+  --env-file ~/RootedOps/.env \
+  --mp-repo ~/mushroomprocess \
+  --archive-dir ~/private-backups/ecwid-retirement/final-archive \
+  --clover-confirmation ~/private-backups/ecwid-retirement/clover-confirmation.json \
+  --feed-parity-report ~/private-backups/ecwid-retirement/feed-parity.json \
+  --history-reconcile-report ~/private-backups/ecwid-retirement/history-reconcile.json \
+  --customer-acceptance-report ~/private-backups/ecwid-retirement/customer-acceptance.json \
+  --fulfillment-acceptance-report ~/private-backups/ecwid-retirement/fulfillment-acceptance.json \
+  --deployment-recovery-report ~/private-backups/ecwid-retirement/deployment-recovery.json
+```
+
+## 6. Coordinated Cutover & Rollback
+
+### Cutover Sequence (Only after `--phase preparation` returns `READY` + explicit operator authorization)
+1. Confirm zero open Ecwid orders and take the final protected Ecwid archive + `SHA256SUMS`.
+2. Deactivate the Ecwid n8n writer workflows and set `MP_SYNC_ECWID_ENABLED=false` in `~/RootedOps/.env`.
+3. Verify `--phase cutover` returns `READY` (exit `0`).
+4. Remove/redirect any remaining Ecwid storefront links to WooCommerce (`https://dankmushrooms.net`).
+5. Execute the confirmed Ecwid-only subscription cancellation (never touching Clover ecommerce/POS entitlements).
+
+### Rollback
+- Re-set `MP_SYNC_ECWID_ENABLED=true` and re-activate the Ecwid n8n workflows if cutover must pause before Ecwid subscription cancellation.
+- Historical provider-neutral records remain preserved read-only regardless of Ecwid cancellation state.

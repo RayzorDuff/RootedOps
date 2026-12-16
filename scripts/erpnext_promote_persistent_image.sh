@@ -5,7 +5,7 @@
 # rootedops_payroll. Does NOT upgrade upstream Frappe/ERPNext base images.
 set -Eeuo pipefail
 
-ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")/.." && pwd)"
 CANDIDATE_TAG=""
 TARGET_TAG=""
 DRY_RUN=0
