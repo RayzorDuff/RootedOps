@@ -86,17 +86,17 @@ Pass `--erp-item-reviews /run/rootedops/erp-item-reviews.json` to `audit`. Any e
 
 1. Run a read-only audit against the currently active configs (never printing ERP secrets):
 
-   ```bash
-   umask 077
-   sudo python3 scripts/commerce_policy_renewal.py audit \
-     --config /etc/rootedops/commerce-order.json \
-     --checkout-config /etc/rootedops/commerce-checkout-tax.json \
-     --erp-site-config /path/to/sites/<erp-site>/site_config.json \
-     --wp-policy-digest "$CURRENT_WP_POLICY_SHA256" \
-     --erp-item-reviews /run/rootedops/erp-item-reviews.json \
-     --warn-days 30 \
-     --fail-on-warn
-   ```
+```bash
+umask 077
+sudo python3 scripts/commerce_policy_renewal.py audit \
+  --config /etc/rootedops/commerce-order.json \
+  --checkout-config /etc/rootedops/commerce-checkout-tax.json \
+  --erp-site-config /path/to/sites/<erp-site>/site_config.json \
+  --wp-policy-digest "$CURRENT_WP_POLICY_SHA256" \
+  --erp-item-reviews /run/rootedops/erp-item-reviews.json \
+  --warn-days 30 \
+  --fail-on-warn
+```
 
    Exit codes:
    - `0`: All active policies, participant digests, and ERP item reviews are valid and outside the warning window.
@@ -177,29 +177,29 @@ Record the `policy_digests.channel_tax_policy_sha256` output (`NEW_POLICY_SHA256
 
 1. Confirm that auditing the staged `2027-01-01` candidates **before** `2027-01-01` fails closed (`exit 2`, `policy_not_yet_effective`):
 
-   ```bash
-   sudo python3 scripts/commerce_policy_renewal.py audit \
-     --config /etc/rootedops/commerce-order.json.2027 \
-     --checkout-config /etc/rootedops/commerce-checkout-tax.json.2027 \
-     --erp-site-config /path/to/sites/<erp-site>/site_config.json.2027 \
-     --wp-policy-digest "$NEW_POLICY_SHA256" \
-     --erp-item-reviews /run/rootedops/erp-item-reviews.json \
-     --as-of 2026-12-15
-   # Expected: exit 2 (status: "failed", not_yet_effective_count > 0)
-   ```
+```bash
+sudo python3 scripts/commerce_policy_renewal.py audit \
+  --config /etc/rootedops/commerce-order.json.2027 \
+  --checkout-config /etc/rootedops/commerce-checkout-tax.json.2027 \
+  --erp-site-config /path/to/sites/<erp-site>/site_config.json.2027 \
+  --wp-policy-digest "$NEW_POLICY_SHA256" \
+  --erp-item-reviews /run/rootedops/erp-item-reviews.json \
+  --as-of 2026-12-15
+# Expected: exit 2 (status: "failed", not_yet_effective_count > 0)
+```
 
 2. Confirm that auditing the exact same candidates **on the prospective activation date** (`2027-01-01`) succeeds cleanly (`exit 0`, `status: "ok"`):
 
-   ```bash
-   sudo python3 scripts/commerce_policy_renewal.py audit \
-     --config /etc/rootedops/commerce-order.json.2027 \
-     --checkout-config /etc/rootedops/commerce-checkout-tax.json.2027 \
-     --erp-site-config /path/to/sites/<erp-site>/site_config.json.2027 \
-     --wp-policy-digest "$NEW_POLICY_SHA256" \
-     --erp-item-reviews /run/rootedops/erp-item-reviews.json \
-     --as-of 2027-01-01
-   # Expected: exit 0 (status: "ok", failure_count: 0)
-   ```
+```bash
+sudo python3 scripts/commerce_policy_renewal.py audit \
+  --config /etc/rootedops/commerce-order.json.2027 \
+  --checkout-config /etc/rootedops/commerce-checkout-tax.json.2027 \
+  --erp-site-config /path/to/sites/<erp-site>/site_config.json.2027 \
+  --wp-policy-digest "$NEW_POLICY_SHA256" \
+  --erp-item-reviews /run/rootedops/erp-item-reviews.json \
+  --as-of 2027-01-01
+# Expected: exit 0 (status: "ok", failure_count: 0)
+```
 
 ### Step 4: Coordinated Prospective Activation
 
@@ -215,14 +215,14 @@ Perform activation strictly on or after the new `valid_from` UTC date (never dep
 6. **Synchronize WordPress checkout policy digest**: Update the protected WordPress `rootedops-jurisdiction.php` configuration to pin `policy_sha256` to `$NEW_POLICY_SHA256` (matching `GET /health`), and verify `/calculate` and `/verify` with a synthetic address probe.
 7. **Run live post-activation audit**:
 
-   ```bash
-   sudo python3 scripts/commerce_policy_renewal.py audit \
-     --config /etc/rootedops/commerce-order.json \
-     --checkout-config /etc/rootedops/commerce-checkout-tax.json \
-     --erp-site-config /path/to/sites/<erp-site>/site_config.json \
-     --wp-policy-digest "$NEW_POLICY_SHA256" \
-     --erp-item-reviews /run/rootedops/erp-item-reviews.json
-   ```
+```bash
+sudo python3 scripts/commerce_policy_renewal.py audit \
+  --config /etc/rootedops/commerce-order.json \
+  --checkout-config /etc/rootedops/commerce-checkout-tax.json \
+  --erp-site-config /path/to/sites/<erp-site>/site_config.json \
+  --wp-policy-digest "$NEW_POLICY_SHA256" \
+  --erp-item-reviews /run/rootedops/erp-item-reviews.json
+```
 
 8. **Resume admission**: Once the live audit exits `0`, re-enable/start `rootedops-order-admission.timer`. Paid orders checked out immediately prior to cutover continue verifying cleanly via `channel_tax_policy_history` and `commerce_channel_tax_policy_history`.
 
