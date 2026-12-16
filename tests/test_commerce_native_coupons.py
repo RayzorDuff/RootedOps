@@ -9,16 +9,23 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(ROOT / 'scripts'))
 sys.path.insert(0, str(ROOT / 'integrations' / 'commerce'))
 sys.path.insert(0, str(ROOT / 'erpnext' / 'apps' / 'rootedops_commerce'))
 
+import commerce_policy_renewal as renewal  # noqa: E402
 from channel_tax import woo_evidence  # noqa: E402
-from checkout_tax import KEY_ENV, META, digest, issue, timestamp  # noqa: E402
+from checkout_tax import KEY_ENV, META, digest, issue, policy_for_paid_order, timestamp  # noqa: E402
 from destination_jurisdiction import address_identity, policy_digest  # noqa: E402
 from draft_mapping import compile_draft  # noqa: E402
 from inbox import deliver_one  # noqa: E402
 from orders import OrderReview, normalize_order, reconcile_clover, woo_source  # noqa: E402
-from rootedops_commerce.tax_contract import validate_channel_evidence, validate_erp_taxes  # noqa: E402
+from rootedops_commerce.tax_contract import (  # noqa: E402
+    channel_policy_for_quote,
+    validate_channel_evidence,
+    validate_erp_taxes,
+)
 from test_commerce_guided_decisions import (  # noqa: E402
     BASE_CONFIG,
     CHANNEL_POLICY as GUIDED_CHANNEL_POLICY,
@@ -560,6 +567,165 @@ class NativeWooCouponTests(unittest.TestCase):
         bad_flag['channel_tax_policy']['native_woo_coupons'] = 'true'
         with self.assertRaisesRegex(OrderReview, 'channel_tax_configuration_review'):
             issue(json.dumps(order).encode(), bad_flag, SECRET, NOW)
+
+    def test_historical_policy_lookup_for_legacy_and_renewed_native_coupon_policies(self):
+        # 1. Paid order signed under legacy allowlist policy still validates via *_history
+        #    after active policy switches to native_woo_coupons=True, and preserves legacy digest.
+        legacy_order, legacy_cfg, _, draft_policy = _scoped_fixture(native=False)
+        legacy_order['coupon_lines'] = [dict(code='legacy-promo', discount='2.00', discount_tax='0.10')]
+        legacy_policy = legacy_cfg['channel_tax_policy']
+        legacy_digest = policy_digest(legacy_policy)
+
+        proof = issue(json.dumps(legacy_order).encode(), legacy_cfg, SECRET, NOW)
+        paid_legacy = dict(
+            copy.deepcopy(legacy_order),
+            status='processing',
+            payment_method='clover_payments',
+            transaction_id='CLV-HIST-LEGACY-1',
+            date_paid_gmt=DAY + 'T12:00:01',
+            meta_data=[dict(key=META, value=json.dumps(proof))],
+        )
+
+        _, active_native_cfg, _, _ = _scoped_fixture(native=True)
+        active_native_policy = active_native_cfg['channel_tax_policy']
+        self.assertNotEqual(policy_digest(active_native_policy), legacy_digest)
+        history = {legacy_digest: copy.deepcopy(legacy_policy)}
+
+        selected_worker = policy_for_paid_order(paid_legacy, active_native_policy, history)
+        self.assertEqual(policy_digest(selected_worker), legacy_digest)
+
+        _, identity = woo_source(json.dumps(paid_legacy).encode(), active_native_policy['site_key'], 'evt-hist-legacy')
+        event = normalize_order(
+            paid_legacy, identity, legacy_cfg['mappings'],
+            {'clover_payments': 'clover', '': 'manual_unpaid'},
+            reviewed_mapping=True, pilot_items={'FOOD'}, clover_capture_pilot=True,
+            channel_tax_policy=active_native_policy, channel_tax_policy_history=history,
+            production=True,
+        )
+        draft, quote = compile_draft(event, draft_policy)
+        self.assertEqual(quote['policy_sha256'], legacy_digest)
+        selected_erp = channel_policy_for_quote(quote, active_native_policy, history)
+        self.assertEqual(policy_digest(selected_erp), legacy_digest)
+        taxes = validate_channel_evidence(
+            quote, event, draft, selected_erp, selected_erp['item_classes'], checkout_key=SECRET,
+        )
+        self.assertTrue(validate_erp_taxes(taxes, draft['taxes']))
+
+        # 2. Paid order signed under a 2026 native_woo_coupons=True policy validates end-to-end
+        #    via the history entry automatically archived by commerce_policy_renewal.build_staged_renewal!
+        native_order, native_cfg, _, draft_policy = _scoped_fixture(native=True)
+        native_policy_2026 = native_cfg['channel_tax_policy']
+        native_digest_2026 = policy_digest(native_policy_2026)
+
+        native_proof = issue(json.dumps(native_order).encode(), native_cfg, SECRET, NOW)
+        paid_native = dict(
+            copy.deepcopy(native_order),
+            status='processing',
+            payment_method='clover_payments',
+            transaction_id='CLV-HIST-NATIVE-1',
+            date_paid_gmt=DAY + 'T12:00:01',
+            meta_data=[dict(key=META, value=json.dumps(native_proof))],
+        )
+
+        renewed_cfg, _ = renewal.build_staged_renewal(
+            native_cfg,
+            new_tax_policy_id='native-coupon-2027-v1',
+            tax_valid_from='2027-01-01',
+            tax_valid_through='2027-12-31',
+            tax_review_reference='REV-TAX-2027',
+            destination_review_reference='REV-DEST-2027',
+            rdf_review_reference='REV-CO-RDF-2027-CLOSE',
+        )
+        renewed_policy = renewed_cfg['channel_tax_policy']
+        renewed_history = renewed_cfg['channel_tax_policy_history']
+        self.assertIn(native_digest_2026, renewed_history)
+
+        _, identity_n = woo_source(json.dumps(paid_native).encode(), renewed_policy['site_key'], 'evt-hist-native')
+        event_n = normalize_order(
+            paid_native, identity_n, renewed_cfg['mappings'],
+            {'clover_payments': 'clover', '': 'manual_unpaid'},
+            reviewed_mapping=True, pilot_items={'FOOD'}, clover_capture_pilot=True,
+            channel_tax_policy=renewed_policy, channel_tax_policy_history=renewed_history,
+            production=True,
+        )
+        draft_n, quote_n = compile_draft(event_n, draft_policy)
+        self.assertEqual(quote_n['policy_sha256'], native_digest_2026)
+        erp_policy_n = channel_policy_for_quote(quote_n, renewed_policy, renewed_history)
+        taxes_n = validate_channel_evidence(
+            quote_n, event_n, draft_n, erp_policy_n, erp_policy_n['item_classes'], checkout_key=SECRET,
+        )
+        self.assertEqual(taxes_n, [dict(account_head='CO State Tax Payable', tax_amount='0.50')])
+
+    def test_combined_coupons_with_unsupported_funding_or_tampered_checkout_proof_fail_closed(self):
+        # 1. Combined fixed + percentage + free shipping rejects whole order if ANY coupon is third-party funded
+        order, config, _, draft_policy = _scoped_fixture(
+            native=True,
+            coupon_funding={'pct20': 'seller', 'shipfree': 'seller', 'bonus1': 'third_party'},
+        )
+        order.update(
+            total='7.35', cart_tax='0.35', shipping_tax='0.00', total_tax='0.35',
+            shipping_total='0.00', discount_total='3.00', discount_tax='0.15',
+            coupon_lines=[
+                dict(code='PCT20', discount='2.00', discount_tax='0.10'),
+                dict(code='BONUS1', discount='1.00', discount_tax='0.05'),
+                dict(code='SHIPFREE', discount='0.00', discount_tax='0.00'),
+            ],
+        )
+        order['line_items'][0].update(subtotal='10.00', total='7.00', total_tax='0.35', taxes=[dict(id=3, total='0.35')])
+        order['shipping_lines'][0].update(method_id='free_shipping', instance_id=1, total='0.00', total_tax='0.00', taxes=[])
+        order['tax_lines'][0].update(tax_total='0.35', shipping_tax_total='0.00')
+
+        with self.assertRaisesRegex(OrderReview, 'promotion_policy_review'):
+            issue(json.dumps(order).encode(), config, SECRET, NOW)
+
+        # 2. Combined coupons with one blocked coupon also fails closed
+        order_blk, cfg_blk, _, _ = _scoped_fixture(native=True, blocked_coupons=['bonus1'])
+        order_blk.update(
+            total='7.35', cart_tax='0.35', shipping_tax='0.00', total_tax='0.35',
+            shipping_total='0.00', discount_total='3.00', discount_tax='0.15',
+            coupon_lines=copy.deepcopy(order['coupon_lines']),
+        )
+        order_blk['line_items'][0].update(subtotal='10.00', total='7.00', total_tax='0.35', taxes=[dict(id=3, total='0.35')])
+        order_blk['shipping_lines'][0].update(method_id='free_shipping', instance_id=1, total='0.00', total_tax='0.00', taxes=[])
+        order_blk['tax_lines'][0].update(tax_total='0.35', shipping_tax_total='0.00')
+        with self.assertRaisesRegex(OrderReview, 'promotion_policy_review'):
+            issue(json.dumps(order_blk).encode(), cfg_blk, SECRET, NOW)
+
+        # 3. Tampering with coupon code in paid webhook after checkout proof was signed fails closed!
+        clean_order, clean_cfg, _, draft_policy = _scoped_fixture(native=True)
+        signed_proof = issue(json.dumps(clean_order).encode(), clean_cfg, SECRET, NOW)
+        tampered_paid = dict(
+            copy.deepcopy(clean_order),
+            status='processing',
+            payment_method='clover_payments',
+            transaction_id='CLV-TAMPER-1',
+            date_paid_gmt=DAY + 'T12:00:01',
+            coupon_lines=[dict(code='SWAPPED20', discount='2.00', discount_tax='0.10')],
+            meta_data=[dict(key=META, value=json.dumps(signed_proof))],
+        )
+        _, identity = woo_source(json.dumps(tampered_paid).encode(), clean_cfg['channel_tax_policy']['site_key'], 'evt-tamper')
+        with self.assertRaisesRegex(OrderReview, 'tax_evidence_unavailable'):
+            normalize_order(
+                tampered_paid, identity, clean_cfg['mappings'],
+                {'clover_payments': 'clover', '': 'manual_unpaid'},
+                reviewed_mapping=True, pilot_items={'FOOD'}, clover_capture_pilot=True,
+                channel_tax_policy=clean_cfg['channel_tax_policy'], production=True,
+            )
+
+        # 4. ERP validate_channel_evidence rejects malformed blocked_coupons / coupon_funding / non-string funding
+        event, draft, quote, _ = self._issue_paid_and_validate(clean_order, clean_cfg, draft_policy)
+        for bad_override in (
+            {'blocked_coupons': 'WINTER20'},
+            {'coupon_funding': ['WINTER20']},
+            {'coupon_funding': {'WINTER20': None}},
+            {'coupon_funding': {'WINTER20': 123}},
+        ):
+            mut_policy = dict(clean_cfg['channel_tax_policy'], **bad_override)
+            with self.subTest(bad_override=bad_override):
+                with self.assertRaises(ValueError):
+                    validate_channel_evidence(
+                        quote, event, draft, mut_policy, mut_policy['item_classes'], checkout_key=SECRET,
+                    )
 
 
 if __name__ == '__main__':
