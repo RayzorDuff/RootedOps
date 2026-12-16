@@ -796,103 +796,105 @@ def _main():
 
                 if status in ('cancelled', 'refunded', 'failed') or snapshot.get('refunds'):
                     continue
-                remote = _woo_rootedops_request(
-                    woo_origin, woo_auth, 'GET',
-                    f'/orders/{quote(str(order_id), safe="")}/fulfillment-events',
-                )
-                woo_lines = {str(row['line_id']): row for row in remote['order_lines']}
-                order_items = named_items(
-                    [(str(row['line_id']), int(row['quantity'])) for row in snapshot.get('lines', [])],
-                    woo_lines,
-                )
-                total_ordered_units = sum(item['quantity'] for item in order_items)
-                box_rows = pg.execute(
-                    """SELECT b.id::text, b.reference, b.preparation, b.postage, b.carrier_environment,
-                              b.carrier, b.service, b.tracking, b.print_state, b.handover_at, b.delivered_at,
-                              b.delivery_note, b.pickup_note, b.created_at,
-                              (SELECT pk.confirmed_date::text FROM public.mp_carrier_pickup_boxes pb
-                               JOIN public.mp_carrier_pickups pk ON pk.id = pb.pickup_id
-                               WHERE pb.box_id = b.id AND pb.active AND pk.status = 'scheduled' LIMIT 1),
-                              (SELECT pk.confirmation FROM public.mp_carrier_pickup_boxes pb
-                               JOIN public.mp_carrier_pickups pk ON pk.id = pb.pickup_id
-                               WHERE pb.box_id = b.id AND pb.active AND pk.status = 'scheduled' LIMIT 1),
-                              (SELECT max(au.created_at) FROM public.mp_shipping_audit au
-                               WHERE au.box_id = b.id AND au.action = 'prepare'),
-                              (SELECT max(au.created_at) FROM public.mp_shipping_audit au
-                               WHERE au.box_id = b.id AND au.action = 'confirm_print'),
-                              (SELECT max(au.created_at) FROM public.mp_shipping_audit au
-                               WHERE au.box_id = b.id AND au.action = 'note'),
-                              (SELECT count(*) FROM public.mp_shipping_box_units u WHERE u.box_id = b.id),
-                              b.method
-                       FROM public.mp_shipping_boxes b
-                       WHERE b.provider = 'woocommerce' AND b.site_key = %s AND b.external_order_id = %s""",
-                    (site, order_id),
-                ).fetchall()
-
-                delivered_units = sum(int(r[19] or 0) for r in box_rows if r[10] is not None)
-                all_delivered = total_ordered_units > 0 and delivered_units >= total_ordered_units
-                boxes = []
-                for row in box_rows:
-                    (bid, ref, prep, postage, cenv, carrier, service, tracking, pstate,
-                     handover_at, delivered_at, dnote, pnote, created_at, pk_date, pk_conf,
-                     prep_at, confirm_at, note_at, unit_count, box_method) = row
-                    unit_rows = pg.execute(
-                        """SELECT a.line_id, count(*)::int
-                           FROM public.mp_shipping_box_units u
-                           JOIN public.mp_commerce_inventory_assignments a
-                             ON (a.provider, a.site_key, a.reference) = (u.provider, u.site_key, u.assignment_reference)
-                           WHERE u.box_id = %s::uuid
-                             AND a.external_order_id = %s
-                           GROUP BY a.line_id ORDER BY a.line_id""",
-                        (bid, order_id),
-                    ).fetchall()
-                    box_items = named_items(unit_rows, woo_lines)
-                    if sum(item['quantity'] for item in box_items) != int(unit_count or 0):
-                        raise NotificationBlocked('Box assignment quantity differs from order lines')
-                    manual_date = re.match(r'^(\d{4}-\d{2}-\d{2}) · ', pnote or '')
-                    dropoff_planned = bool(pnote and re.search(r'drop[- ]?off|post office', pnote, re.IGNORECASE))
-                    scheduled_date = pk_date or (manual_date.group(1) if manual_date else None)
-                    partial = total_ordered_units > 0 and int(unit_count or 0) > 0 and int(unit_count) < total_ordered_units
-                    is_carrier = (box_method or 'shipping') == 'shipping'
-                    boxes.append(dict(
-                        shipment_id=ref,
-                        fulfillment_method=box_method or 'shipping',
-                        preparation=prep,
-                        packaged_at=(prep_at or created_at).isoformat() if (prep_at or created_at) else None,
-                        postage_mode=('production' if cenv == 'production' else ('manual' if cenv == 'manual_actual' else None)) if is_carrier else None,
-                        carrier=(carrier or 'USPS') if is_carrier else '',
-                        service=(service or '') if is_carrier else '',
-                        tracking_number=(tracking or '') if is_carrier else '',
-                        print_state=pstate if is_carrier else 'unqueued',
-                        print_confirmed_at=(confirm_at or created_at).isoformat() if (is_carrier and (confirm_at or created_at)) else None,
-                        pickup_scheduled_date=scheduled_date if is_carrier else None,
-                        pickup_confirmation=(pk_conf or (pnote if manual_date else None)) if is_carrier else None,
-                        dropoff_planned=dropoff_planned if is_carrier else False,
-                        pickup_recorded_at=(note_at or confirm_at or created_at).isoformat() if (is_carrier and (note_at or confirm_at or created_at)) else None,
-                        handoff_at=handover_at.isoformat() if handover_at else None,
-                        delivered_at=delivered_at.isoformat() if delivered_at else None,
-                        delivery_evidence=dnote,
-                        partial_shipment=partial,
-                        all_order_units_delivered=all_delivered,
-                        box_contents=box_items,
-                    ))
-                order_method = boxes[0]['fulfillment_method'] if boxes else str(snapshot.get('delivery_method') or 'shipping')
-                if order_method not in FULFILLMENT_METHODS:
-                    order_method = 'shipping'
-                snap = dict(
-                    order_id=order_id,
-                    order_created_at=order_created_iso,
-                    fulfillment_method=order_method,
-                    payment_mode='zero_balance' if str(snapshot.get('total', '')) in ('0', '0.00') else 'paid',
-                    order_items=order_items,
-                    cancelled=status == 'cancelled',
-                    refunded=bool(snapshot.get('refunds')),
-                    first_assigned_unit_code=first_unit_code,
-                    first_assigned_at=first_assigned_at.isoformat() if first_assigned_at else None,
-                    assigned_contents=order_items,
-                    boxes=boxes,
-                )
                 try:
+                    remote = _woo_rootedops_request(
+                        woo_origin, woo_auth, 'GET',
+                        f'/orders/{quote(str(order_id), safe="")}/fulfillment-events',
+                    )
+                    if not isinstance(remote, dict) or not isinstance(remote.get('order_lines'), list):
+                        raise NotificationBlocked('Malformed Woo fulfillment-events order_lines response')
+                    woo_lines = {str(row['line_id']): row for row in remote['order_lines'] if isinstance(row, dict) and row.get('line_id') is not None}
+                    order_items = named_items(
+                        [(str(row['line_id']), int(row['quantity'])) for row in snapshot.get('lines', [])],
+                        woo_lines,
+                    )
+                    total_ordered_units = sum(item['quantity'] for item in order_items)
+                    box_rows = pg.execute(
+                        """SELECT b.id::text, b.reference, b.preparation, b.postage, b.carrier_environment,
+                                  b.carrier, b.service, b.tracking, b.print_state, b.handover_at, b.delivered_at,
+                                  b.delivery_note, b.pickup_note, b.created_at,
+                                  (SELECT pk.confirmed_date::text FROM public.mp_carrier_pickup_boxes pb
+                                   JOIN public.mp_carrier_pickups pk ON pk.id = pb.pickup_id
+                                   WHERE pb.box_id = b.id AND pb.active AND pk.status = 'scheduled' LIMIT 1),
+                                  (SELECT pk.confirmation FROM public.mp_carrier_pickup_boxes pb
+                                   JOIN public.mp_carrier_pickups pk ON pk.id = pb.pickup_id
+                                   WHERE pb.box_id = b.id AND pb.active AND pk.status = 'scheduled' LIMIT 1),
+                                  (SELECT max(au.created_at) FROM public.mp_shipping_audit au
+                                   WHERE au.box_id = b.id AND au.action = 'prepare'),
+                                  (SELECT max(au.created_at) FROM public.mp_shipping_audit au
+                                   WHERE au.box_id = b.id AND au.action = 'confirm_print'),
+                                  (SELECT max(au.created_at) FROM public.mp_shipping_audit au
+                                   WHERE au.box_id = b.id AND au.action = 'note'),
+                                  (SELECT count(*) FROM public.mp_shipping_box_units u WHERE u.box_id = b.id),
+                                  b.method
+                           FROM public.mp_shipping_boxes b
+                           WHERE b.provider = 'woocommerce' AND b.site_key = %s AND b.external_order_id = %s""",
+                        (site, order_id),
+                    ).fetchall()
+
+                    delivered_units = sum(int(r[19] or 0) for r in box_rows if r[10] is not None)
+                    all_delivered = total_ordered_units > 0 and delivered_units >= total_ordered_units
+                    boxes = []
+                    for row in box_rows:
+                        (bid, ref, prep, postage, cenv, carrier, service, tracking, pstate,
+                         handover_at, delivered_at, dnote, pnote, created_at, pk_date, pk_conf,
+                         prep_at, confirm_at, note_at, unit_count, box_method) = row
+                        unit_rows = pg.execute(
+                            """SELECT a.line_id, count(*)::int
+                               FROM public.mp_shipping_box_units u
+                               JOIN public.mp_commerce_inventory_assignments a
+                                 ON (a.provider, a.site_key, a.reference) = (u.provider, u.site_key, u.assignment_reference)
+                               WHERE u.box_id = %s::uuid
+                                 AND a.external_order_id = %s
+                               GROUP BY a.line_id ORDER BY a.line_id""",
+                            (bid, order_id),
+                        ).fetchall()
+                        box_items = named_items(unit_rows, woo_lines)
+                        if sum(item['quantity'] for item in box_items) != int(unit_count or 0):
+                            raise NotificationBlocked('Box assignment quantity differs from order lines')
+                        manual_date = re.match(r'^(\d{4}-\d{2}-\d{2}) · ', pnote or '')
+                        dropoff_planned = bool(pnote and re.search(r'drop[- ]?off|post office', pnote, re.IGNORECASE))
+                        scheduled_date = pk_date or (manual_date.group(1) if manual_date else None)
+                        partial = total_ordered_units > 0 and int(unit_count or 0) > 0 and int(unit_count) < total_ordered_units
+                        is_carrier = (box_method or 'shipping') == 'shipping'
+                        boxes.append(dict(
+                            shipment_id=ref,
+                            fulfillment_method=box_method or 'shipping',
+                            preparation=prep,
+                            packaged_at=(prep_at or created_at).isoformat() if (prep_at or created_at) else None,
+                            postage_mode=('production' if cenv == 'production' else ('manual' if cenv == 'manual_actual' else None)) if is_carrier else None,
+                            carrier=(carrier or 'USPS') if is_carrier else '',
+                            service=(service or '') if is_carrier else '',
+                            tracking_number=(tracking or '') if is_carrier else '',
+                            print_state=pstate if is_carrier else 'unqueued',
+                            print_confirmed_at=(confirm_at or created_at).isoformat() if (is_carrier and (confirm_at or created_at)) else None,
+                            pickup_scheduled_date=scheduled_date if is_carrier else None,
+                            pickup_confirmation=(pk_conf or (pnote if manual_date else None)) if is_carrier else None,
+                            dropoff_planned=dropoff_planned if is_carrier else False,
+                            pickup_recorded_at=(note_at or confirm_at or created_at).isoformat() if (is_carrier and (note_at or confirm_at or created_at)) else None,
+                            handoff_at=handover_at.isoformat() if handover_at else None,
+                            delivered_at=delivered_at.isoformat() if delivered_at else None,
+                            delivery_evidence=dnote,
+                            partial_shipment=partial,
+                            all_order_units_delivered=all_delivered,
+                            box_contents=box_items,
+                        ))
+                    order_method = boxes[0]['fulfillment_method'] if boxes else str(snapshot.get('delivery_method') or 'shipping')
+                    if order_method not in FULFILLMENT_METHODS:
+                        order_method = 'shipping'
+                    snap = dict(
+                        order_id=order_id,
+                        order_created_at=order_created_iso,
+                        fulfillment_method=order_method,
+                        payment_mode='zero_balance' if str(snapshot.get('total', '')) in ('0', '0.00') else 'paid',
+                        order_items=order_items,
+                        cancelled=status == 'cancelled',
+                        refunded=bool(snapshot.get('refunds')),
+                        first_assigned_unit_code=first_unit_code,
+                        first_assigned_at=first_assigned_at.isoformat() if first_assigned_at else None,
+                        assigned_contents=order_items,
+                        boxes=boxes,
+                    )
                     dispatched.extend(sync_order_notifications(
                         conn, snap, cutoff_iso=cfg['cutoff_iso'], deliver=deliver, reconcile=reconcile,
                         enabled=True,
@@ -900,7 +902,7 @@ def _main():
                         require_order_created_at=True,
                         send_delivered_email=bool(cfg.get('send_delivered_email', False)),
                     ))
-                except NotificationBlocked:
+                except (NotificationBlocked, KeyError, TypeError, ValueError, OSError):
                     continue
         print(json.dumps({'ok': True, 'enabled': True, 'transport': 'woocommerce_native', 'dispatched': dispatched}, default=str))
     finally:

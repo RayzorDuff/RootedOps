@@ -243,6 +243,9 @@ c.pop('commerce_routine_order',None)
 c.pop('commerce_mp_postage',None)
 c.pop('commerce_notifications',None)
 c.pop('commerce_clover_capture_pilot',None)
+h=c.get('commerce_routine_order_history')
+if isinstance(h,dict):
+    c['commerce_routine_order_history']={k:(dict(v,enabled=False,restored_fenced=True) if isinstance(v,dict) else v) for k,v in h.items()}
 p.write_text(json.dumps(c));p.chmod(0o600)
 # Production default-site routing must not survive restore.
 (sites/'currentsite.txt').write_text('erp-test.danks.store\\n')

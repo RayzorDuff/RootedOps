@@ -67,13 +67,29 @@ class OrderWorkerEnvTests(unittest.TestCase):
                           'COMMERCE_CHANNEL_TAX_EVIDENCE_KEY', 'COMMERCE_PRODUCTION_ORDER_PILOT'})
 
     def test_notifications_role_uses_woo_api_only_without_smtp_credentials(self):
-        self.write(extra='WOO_AUTHORIZATION=Basic c3ludGhldGljOnN5bnRoZXRpYw==\n'
+        self.write(extra='WOO_AUTHORIZATION=Basic d2NfY29uc3VtZXI6d2Nfc2VjcmV0\n'
+                         'COMMERCE_WOO_FULFILLMENT_AUTHORIZATION=Basic d3BfYXBwX3VzZXI6d3BfYXBwX3Bhc3M=\n'
                          'DOCUMENSO_SMTP_HOST=smtp.example.invalid\n'
                          'DOCUMENSO_SMTP_PASSWORD=must-not-copy\n')
         projected = self.projected('notifications')
         self.assertEqual(set(projected), {'COMMERCE_LIVE_MP_DSN', 'WOO_AUTHORIZATION',
                                           'COMMERCE_PRODUCTION_ORDER_PILOT'})
+        self.assertEqual(projected['WOO_AUTHORIZATION'], 'Basic d3BfYXBwX3VzZXI6d3BfYXBwX3Bhc3M=')
+        self.assertNotIn('COMMERCE_WOO_FULFILLMENT_AUTHORIZATION', projected)
+        self.assertNotIn('ERP_AUTHORIZATION', projected)
+        self.assertNotIn('CLOVER_LIVE_PRIVATE_KEY', projected)
+        self.assertNotIn('COMMERCE_LIVE_INBOX_DSN', projected)
+        self.assertNotIn('COMMERCE_ORDER_OPERATOR_TOKEN', projected)
         self.assertTrue(all('SMTP' not in k and 'FROM' not in k for k in projected))
+
+    def test_notifications_role_rejects_missing_or_placeholder_fulfillment_auth(self):
+        # WooCommerce wc/v3 consumer key alone must NOT satisfy the WordPress fulfillment endpoint role.
+        self.write(extra='WOO_AUTHORIZATION=Basic d2NfY29uc3VtZXI6d2Nfc2VjcmV0\n')
+        with self.assertRaisesRegex(ValueError, 'Missing order worker settings: COMMERCE_WOO_FULFILLMENT_AUTHORIZATION'):
+            project(self.source, self.root / 'notifications.env', 'notifications')
+        self.write(extra='COMMERCE_WOO_FULFILLMENT_AUTHORIZATION=CHANGE_ME_APP_PASSWORD\n')
+        with self.assertRaisesRegex(ValueError, 'placeholder'):
+            project(self.source, self.root / 'notifications.env', 'notifications')
 
     def test_rejects_unsafe_sources(self):
         self.write(mode=0o640)
