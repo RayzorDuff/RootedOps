@@ -175,10 +175,12 @@ class ProductionFixRegressionTests(unittest.TestCase):
             source_revision=1797389372,
             channel_quote_id='q-249',
         )
+        fake_frappe.whitelist = lambda **_: (lambda f: f)
+        fake_frappe.local.request = None
         fake_erpnext_pe = SimpleNamespace(get_payment_entry=lambda *a, **kw: payment)
         fake_erpnext_so = SimpleNamespace(make_sales_invoice=lambda *a, **kw: invoice)
         fake_modules = {
-            'frappe': SimpleNamespace(whitelist=lambda **_: lambda f: f),
+            'frappe': fake_frappe,
             'erpnext': SimpleNamespace(),
             'erpnext.accounts': SimpleNamespace(),
             'erpnext.accounts.doctype': SimpleNamespace(),
