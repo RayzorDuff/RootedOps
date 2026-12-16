@@ -101,6 +101,12 @@ def reconcile_capture(payload, signature):
         invoice.update_stock = 0
         invoice.posting_date = data['posting_date']
         invoice.set_posting_time = 1
+        # A verified capture is payable immediately on the signed posting day,
+        # even when the ERP local clock is still on the previous calendar day.
+        if routine:
+            invoice.due_date = data['posting_date']
+            for term in invoice.get('payment_schedule') or []:
+                term.due_date = data['posting_date']
         invoice.insert()
         if _money(invoice.grand_total) != amount:
             raise ValueError('Native invoice total differs from verified capture')
