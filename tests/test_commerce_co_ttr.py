@@ -14,8 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'integrations/commerce'))
 
 from checkout_tax import configured_resolver
-from co_ttr import (ClassificationUnavailable, ColoradoGIS, DATASET, ENDPOINT, PRODUCT_LABELS, PROVIDER, TOKEN_ENV,
-                    read_private_token)
+from co_ttr import (ClassificationUnavailable, ColoradoGIS, ColoradoGISError, DATASET, ENDPOINT, PRODUCT_LABELS,
+                    PROVIDER, TOKEN_ENV, read_private_token)
 from destination_jurisdiction import address_identity, attest, jurisdiction_key
 
 DAY = date(2026, 12, 13).isoformat()
@@ -237,3 +237,38 @@ class ColoradoGISTest(unittest.TestCase):
                 c3.determine(ADDRESS, DAY, 1)
             self.assertNotIn(TOKEN, str(exc.exception))
             self.assertEqual(t3.open.call_count, 2)
+
+    def test_sanitized_bounded_diagnostic_reason_codes_without_secret_or_pii_leakage(self):
+        cases = [
+            ('http_401', HTTPError(ENDPOINT, 401, TOKEN, None, None), 'gis_http_401'),
+            ('http_403', HTTPError(ENDPOINT, 403, TOKEN, None, None), 'gis_http_403'),
+            ('http_429', HTTPError(ENDPOINT, 429, TOKEN, None, None), 'gis_http_429'),
+            ('http_502', HTTPError(ENDPOINT, 502, TOKEN, None, None), 'gis_http_5xx'),
+            ('timeout', TimeoutError(TOKEN + ' 17 Synthetic Way'), 'gis_timeout'),
+            ('oversized', BytesIO(b'x' * 65537), 'gis_response_too_large'),
+            ('bad_json', BytesIO(b'{not-json'), 'gis_json_invalid'),
+            ('address_mismatch', BytesIO(json.dumps(dict(sample(), address='99 Wrong St Example, CO 80000')).encode()),
+             'gis_address_mismatch'),
+            ('class_unavail', BytesIO(json.dumps(dict(
+                address='17 Synthetic Way, Unit 2 Example, CO 80000-1234', jurisdictionCode='00-0000',
+                totalSalesTax=0.07, salesTax=[dict(jurisdiction='Colorado', type='state', answer='', value=0.029, taxType='Sales')],
+            )).encode()), 'gis_classification_unavailable'),
+            ('bad_row', BytesIO(json.dumps(dict(sample(), salesTax=[
+                dict(jurisdiction='Colorado', type='unknown', answer='taxable', value=0.029)])).encode()),
+             'gis_invalid_tax_row'),
+            ('total_mismatch', BytesIO(json.dumps(dict(sample(), totalSalesTax=0.99)).encode()), 'gis_total_mismatch'),
+        ]
+        for label, response, expected_reason in cases:
+            with self.subTest(case=label):
+                transport = Mock()
+                if isinstance(response, BaseException):
+                    transport.open.side_effect = response
+                else:
+                    transport.open.return_value = response
+                client = ColoradoGIS(TOKEN, opener=transport, today=lambda: DAY, retry_delay=0.0)
+                with self.assertRaises(ColoradoGISError) as ctx:
+                    client.determine(ADDRESS, DAY, 166)
+                self.assertEqual(ctx.exception.reason, expected_reason)
+                self.assertNotIn(TOKEN, str(ctx.exception))
+                self.assertNotIn('Synthetic Way', str(ctx.exception))
+                self.assertNotIn(TOKEN, ctx.exception.reason)

@@ -120,16 +120,34 @@ def validate_address(address, returned):
         raise ValueError('Colorado GIS did not echo the complete requested address')
 
 
-class ClassificationUnavailable(ValueError):
+class ColoradoGISError(ValueError):
+    """Sanitized Colorado GIS failure carrying a bounded diagnostic reason code."""
+
+    def __init__(self, message, *, reason='gis_invalid_response'):
+        super().__init__(message)
+        self.reason = reason
+
+
+class ClassificationUnavailable(ColoradoGISError):
     """Provider returned geographic rates, not a classification determination."""
+
+    def __init__(self, message):
+        super().__init__(message, reason='gis_classification_unavailable')
 
 
 def parse_response(raw, address, product_id):
-    payload = json.loads(raw, parse_float=Decimal, parse_constant=Decimal,
-                         object_pairs_hook=unique_object)
+    try:
+        payload = json.loads(raw, parse_float=Decimal, parse_constant=Decimal,
+                             object_pairs_hook=unique_object)
+    except ValueError as err:
+        raise ColoradoGISError('Invalid Colorado GIS response', reason='gis_json_invalid') from err
     if not isinstance(payload, dict):
-        raise ValueError('Invalid Colorado GIS response')
-    validate_address(address, payload.get('address'))
+        raise ColoradoGISError('Invalid Colorado GIS response', reason='gis_json_invalid')
+    try:
+        validate_address(address, payload.get('address'))
+    except ValueError as err:
+        raise ColoradoGISError('Colorado GIS did not echo the complete requested address',
+                               reason='gis_address_mismatch') from err
     code = payload.get('jurisdictionCode')
     label = payload.get('productService')
     rows = payload.get('salesTax')
@@ -139,30 +157,41 @@ def parse_response(raw, address, product_id):
     if (not isinstance(code, str) or not re.fullmatch(r'[A-Za-z0-9-]{1,32}', code)
             or not isinstance(label, str) or normalized(label) != normalized(PRODUCT_LABELS[product_id])
             or not isinstance(rows, list) or not 1 <= len(rows) <= 32):
-        raise ValueError('Incomplete Colorado GIS location or classification')
+        raise ColoradoGISError('Incomplete Colorado GIS location or classification',
+                               reason='gis_incomplete_payload')
     taxes = []
     for row in rows:
         if not isinstance(row, dict):
-            raise ValueError('Invalid Colorado GIS tax row')
+            raise ColoradoGISError('Invalid Colorado GIS tax row', reason='gis_invalid_tax_row')
         name, kind, answer = row.get('jurisdiction'), row.get('type'), row.get('answer')
         if (not isinstance(name, str) or not 1 <= len(name) <= 128 or not name.isprintable()
                 or not isinstance(kind, str) or kind.lower() not in LEVELS
                 or answer not in ('taxable', 'exempt')):
-            raise ValueError('Unsupported Colorado GIS jurisdiction or taxability')
+            raise ColoradoGISError('Unsupported Colorado GIS jurisdiction or taxability',
+                                   reason='gis_invalid_tax_row')
         level = LEVELS[kind.lower()]
         if (level == 'state') != (normalized(name) == 'COLORADO'):
-            raise ValueError('Unexpected state jurisdiction in Colorado GIS response')
+            raise ColoradoGISError('Unexpected state jurisdiction in Colorado GIS response',
+                                   reason='gis_invalid_tax_row')
         # TTR supplies a combined location code and display names, without individual row IDs.
         identifier = hashlib.sha256(normalized(name).encode()).hexdigest()[:32]
         tax_type = row.get('taxType')
         if tax_type not in ('Sales', 'Grocery'):
-            raise ValueError('Unsupported Colorado GIS tax type')
+            raise ColoradoGISError('Unsupported Colorado GIS tax type', reason='gis_invalid_tax_row')
+        try:
+            row_rate = rate(row.get('value'))
+        except ValueError as err:
+            raise ColoradoGISError('Invalid Colorado GIS fractional rate',
+                                   reason='gis_invalid_tax_row') from err
         taxes.append(dict(level=level, id=identifier, name=name, answer=answer,
-                          rate=rate(row.get('value')), tax_type=tax_type))
-    jurisdiction_key([dict(level=row['level'], id=row['id']) for row in taxes])
-    total = rate(payload.get('totalSalesTax'))
+                          rate=row_rate, tax_type=tax_type))
+    try:
+        jurisdiction_key([dict(level=row['level'], id=row['id']) for row in taxes])
+        total = rate(payload.get('totalSalesTax'))
+    except ValueError as err:
+        raise ColoradoGISError('Invalid Colorado GIS tax summary', reason='gis_invalid_tax_row') from err
     if sum(row['rate'] for row in taxes if row['answer'] == 'taxable') != total:
-        raise ValueError('Colorado GIS taxable rates do not reconcile')
+        raise ColoradoGISError('Colorado GIS taxable rates do not reconcile', reason='gis_total_mismatch')
     return dict(location_code=code, classification_id=product_id, total_rate=total, taxes=taxes,
                 record_id='sha256:' + hashlib.sha256(raw).hexdigest())
 
@@ -251,7 +280,7 @@ class ColoradoGIS:
                 with self._opener.open(request, timeout=5) as response:
                     raw = response.read(RESPONSE_LIMIT + 1)
                 if len(raw) > RESPONSE_LIMIT:
-                    raise ValueError('Colorado GIS response exceeds limit')
+                    raise ColoradoGISError('Colorado GIS response exceeds limit', reason='gis_response_too_large')
                 return raw
             except HTTPError as err:
                 # TTR emits undocumented HTTP 401 responses under burst concurrency; retry once after bounded pacing.
@@ -265,7 +294,8 @@ class ColoradoGIS:
                 or not re.fullmatch(r'\d{5}(?:-\d{4})?', address['postcode'])
                 or type(product_id) is not int or product_id not in PRODUCT_LABELS
                 or not all(value.isprintable() or value == '' for value in address.values())):
-            raise ValueError('Colorado GIS requires an approved classification and a current Colorado address')
+            raise ColoradoGISError('Colorado GIS requires an approved classification and a current Colorado address',
+                                   reason='gis_request_invalid')
         request = Request(ENDPOINT, json.dumps(dict(address=request_address(address),
                                                    productServiceId=product_id)).encode(),
                           {'Content-Type': 'application/json', 'Accept': 'application/json',
@@ -275,8 +305,24 @@ class ColoradoGIS:
             result = parse_response(raw, address, product_id)
         except ClassificationUnavailable:
             raise
-        except (OSError, HTTPException, ArithmeticError, TypeError, ValueError):
-            raise ValueError('Colorado GIS lookup unavailable or invalid') from None
+        except ColoradoGISError as err:
+            raise ColoradoGISError('Colorado GIS lookup unavailable or invalid', reason=err.reason) from None
+        except HTTPError as err:
+            if err.code in (401, 403, 429):
+                reason = f'gis_http_{err.code}'
+            elif 400 <= err.code < 500:
+                reason = 'gis_http_4xx'
+            elif 500 <= err.code < 600:
+                reason = 'gis_http_5xx'
+            else:
+                reason = 'gis_http_error'
+            raise ColoradoGISError('Colorado GIS lookup unavailable or invalid', reason=reason) from None
+        except TimeoutError:
+            raise ColoradoGISError('Colorado GIS lookup unavailable or invalid', reason='gis_timeout') from None
+        except (OSError, HTTPException):
+            raise ColoradoGISError('Colorado GIS lookup unavailable or invalid', reason='gis_transport_error') from None
+        except (ArithmeticError, TypeError, ValueError):
+            raise ColoradoGISError('Colorado GIS lookup unavailable or invalid', reason='gis_invalid_response') from None
         return dict(result, matched_address_ref=reference, effective_date=day)
 
     def lookup(self, destination, day):

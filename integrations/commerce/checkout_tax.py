@@ -259,10 +259,13 @@ def application(config, token, secret, *, resolver=None, calculator=None, clock=
                 except OrderReview as error:
                     status = '503 Service Unavailable' if error.code in TRANSIENT else '422 Unprocessable Entity'
                     body = {'error': error.code, 'correlation': correlation}
+                    if error.reason:
+                        body['reason'] = error.reason
                 except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError):
                     status, body = '422 Unprocessable Entity', {'error': 'checkout_review', 'correlation': correlation}
                 if 'error' in body:
-                    LOG.warning('checkout_tax result=%s correlation=%s', body['error'], correlation)
+                    LOG.warning('checkout_tax result=%s reason=%s correlation=%s',
+                                body['error'], body.get('reason', 'none'), correlation)
         data = encode(body)
         respond(status, [('Content-Type', 'application/json'), ('Cache-Control', 'no-store'),
                          ('Content-Length', str(len(data)))])
