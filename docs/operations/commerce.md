@@ -336,13 +336,18 @@ explicitly reviewed mapping lifecycle shared consistently by stock publication
 ### Cohort bootstrap, dynamic publication, and rollback
 
 1. Apply MushroomProcess migration `074_inventory_commerce_mapping.sql` then
-   `075_preserve_disabled_order_holds.sql`. Provision `mp_catalog_operator` and `mp_catalog_worker` with
+   `077_preserve_disabled_order_holds.sql`. Provision `mp_catalog_operator` and `mp_catalog_worker` with
    `074_catalog_provision.sql` / `074_catalog_verify_roles.sql`.
 2. Deploy `rootedops_commerce` `0.3.12` and update the stock publisher checkout
    (`~/commerce-migration/woo-public-opening-code` on the Linode host).
-3. Run `bootstrap_existing_cohort` against the exact existing 24-product
+3. Run `scripts/commerce_catalog_bootstrap.py bootstrap-cohort --config "$ORDERS_JSON" --actor "$OPERATOR_EMAIL"`
+   (dry-run by default; pass `--apply` after reviewing the 24-product plan) to
+   invoke `bootstrap_existing_cohort` against the exact existing 24-product
    `orders.json` cohort (`ecommerce_id` 62–85) without altering published stock
-   or storefront content.
+   or storefront content. Use `scripts/commerce_catalog_bootstrap.py new-product --request "$REQUEST_JSON" --connection "$CONNECTION_JSON"`
+   (also `--dry-run` by default, `--apply` to execute) to process claimed
+   `create_new_product` requests via `execute_new_product_request` (ERP-first
+   plus non-sellable Woo draft).
 4. Set `"catalog_mode": "dynamic_reviewed"` and `"min_active_mappings": 24` in
    private `orders.json` only after verifying readback. Legacy 24-product mode
    (`"catalog_mode": "legacy_24"`) remains the default when `catalog_mode` is
@@ -1314,7 +1319,8 @@ account. This candidate does not assign production accounts.
 ### Restricted catalog reconciliation candidate
 
 Keep the catalog timer off on recovered hosts. The reconciliation client
-requires MP migration 081 and a separately enrolled channel. It is not a
+requires MP migrations `081_catalog_tax_commit.sql` and
+`083_catalog_tax_revocation.sql` plus a separately enrolled channel. It is not a
 standalone activation procedure. The current checkout health endpoint
 alone is insufficient. Before installation each participant needs an
 authenticated adapter implementing the following contract on a distinct
@@ -1355,7 +1361,12 @@ checkout participant’s generated policy path. The verifier reads the
 current atomic generation and checks it against the enrolled store and
 merchant. A missing or invalid generated file stops checkout proof issuance.
 After a catalog change, verify checkout observes the new digest without
-restarting the service.
+restarting the service. Similarly, on the operator service
+(`rootedops-order-operator.service`), set `COMMERCE_OPERATOR_CATALOG_RUNTIME`
+to the worker participant's generated runtime JSON (or update the private
+config file atomically) so `guided_decisions.py` reloads `channel_tax_policy`
+per request and observes newly activated item tax classes without restarting
+the listener.
 
 #### Candidate participant bindings
 
@@ -1382,20 +1393,33 @@ also needs the pinned `site_key` and `policy_sha256`. Set
 gate and the private verifier filter already configured. Use the worker's
 dynamic reviewed mode. Never use a production config for synthetic tests.
 
-The probe must output one JSON object within five seconds. Invoke the
-actual runtime using a local, operator-owned wrapper where necessary.
+The probe must output one JSON object within five seconds. Use the
+operator-owned local readback wrapper `scripts/commerce_catalog_probe.py`
+(which never fabricates outputs and never passes Bearer tokens in command
+arguments) or WP-CLI directly:
 
-* ERP uses bench execute `rootedops_commerce.item_tax_review.catalog_observed`
-  for the enrolled site.
+* ERP uses `scripts/commerce_catalog_probe.py erp --site "$ERP_SITE" [--container "$ERP_CONTAINER"]`,
+  which runs `bench --site <site> execute rootedops_commerce.item_tax_review.catalog_observed`
+  and strictly validates `{catalog_job, catalog_active, policy_sha256}`.
 * Woo uses WP-CLI eval-file `scripts/commerce_woo_catalog_observed.php`.
-* Admission uses `production_order.py catalog-observed --config FILE`
-  with the worker's existing private environment.
-* Checkout uses authenticated GET `/health` on the private verifier.
-  Require HTTP success and keep the token out of command arguments.
+* Admission uses `scripts/commerce_catalog_probe.py worker --config "$WORKER_RUNTIME" [--env-file "$WORKER_ENV"]`,
+  which executes `production_order.py catalog-observed --config FILE` against
+  the live MP and inbox DSNs from the private environment.
+* Checkout uses `scripts/commerce_catalog_probe.py checkout --host 127.0.0.1 --port 8104 [--token-file "$CHECKOUT_TOKEN_FILE"]`,
+  which sends an authenticated `GET /health` using `COMMERCE_CHECKOUT_TAX_TOKEN`
+  from the environment or a mode-0600 token file (never argv) and validates
+  HTTP 200, `policy_current: true`, and `{catalog_job, catalog_active, policy_sha256}`.
 
 An unobserved job fences competing stages. On timeout inspect the
 private packet, previous digest, active job and MP receipt before retry.
 A changed cohort during partial activation requires fenced operator
-recovery. A failed observation on a previously ready job returns
-`policy_pending`. This does not revoke a prior MP readiness receipt.
+recovery (`scripts/commerce_catalog_reconcile.py CONFIG --recover JOB [--rollback]`).
+When `--rollback` is authorized, each participant restores its prior policy,
+`catalog_active` (and checkout `mappings`), and `policy_sha256`, revokes MP
+readiness (`reason='interrupted_rollout'` per `083_catalog_tax_revocation.sql`),
+and reconciles the coordinator SQLite `channel.current` digest back to the
+restored prior digest so subsequent cycles proceed cleanly. A failed
+observation on a previously ready job revokes the prior MP readiness receipt
+(`action='revoke'`, `reason='observation_failed'` per
+`083_catalog_tax_revocation.sql`) and returns `policy_pending`.
 Keep activation disabled until the complete private binding is verified.

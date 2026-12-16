@@ -472,6 +472,95 @@ def _proxy_decision_token():
     return os.environ.get('COMMERCE_ORDER_DECISION_TOKEN') or None
 
 
+def _file_stamp(path):
+    st = path.stat()
+    return (st.st_mtime_ns, st.st_ino, st.st_size)
+
+
+def _merge_operator_catalog_runtime(base_config, runtime_config):
+    if not isinstance(runtime_config, dict):
+        raise ValueError('Operator catalog runtime must be a JSON object')
+    merged = dict(base_config)
+    runtime_policy = runtime_config.get('channel_tax_policy')
+    if runtime_policy is not None:
+        if not isinstance(runtime_policy, dict):
+            raise ValueError('Operator catalog runtime channel_tax_policy must be an object')
+        base_site = base_config.get('site_key') or (base_config.get('channel_tax_policy') or {}).get('site_key')
+        if base_site and runtime_policy.get('site_key') and runtime_policy['site_key'] != base_site:
+            raise ValueError('Operator catalog runtime site_key differs from enrolled store')
+        base_merchant = (base_config.get('channel_tax_policy') or {}).get('merchant_id')
+        if base_merchant and runtime_policy.get('merchant_id') and runtime_policy['merchant_id'] != base_merchant:
+            raise ValueError('Operator catalog runtime merchant_id differs from enrolled store')
+        merged['channel_tax_policy'] = runtime_policy
+    if 'channel_tax_policy_history' in runtime_config:
+        merged['channel_tax_policy_history'] = runtime_config['channel_tax_policy_history']
+    if 'catalog_job' in runtime_config:
+        merged['catalog_job'] = runtime_config['catalog_job']
+    if 'catalog_active' in runtime_config:
+        merged['catalog_active'] = runtime_config['catalog_active']
+    if isinstance(runtime_config.get('mappings'), dict):
+        merged['mappings'] = runtime_config['mappings']
+    elif isinstance(runtime_config.get('catalog_active'), dict):
+        merged['mappings'] = {
+            k: {**v, 'enabled': v.get('enabled', True)} if isinstance(v, dict) else v
+            for k, v in runtime_config['catalog_active'].items()
+        }
+    return merged
+
+
+def operator_config_loader(base_config, config_path=None, environment=None):
+    """Return a per-request config loader that reloads channel_tax_policy when files change."""
+    from private_config import read_private_json
+
+    env = os.environ if environment is None else environment
+    cfg_path = Path(config_path) if config_path is not None else None
+    raw_runtime = (env.get('COMMERCE_OPERATOR_CATALOG_RUNTIME') or '').strip()
+    runtime_path = Path(raw_runtime) if raw_runtime else None
+    if runtime_path is not None and not runtime_path.is_absolute():
+        raise ValueError('COMMERCE_OPERATOR_CATALOG_RUNTIME must use an absolute path')
+
+    state = {
+        'base': dict(base_config),
+        'cfg_stamp': _file_stamp(cfg_path) if cfg_path is not None and cfg_path.exists() else None,
+        'runtime': None,
+        'runtime_stamp': None,
+        'effective': None,
+    }
+
+    if runtime_path is not None:
+        state['runtime'] = read_private_json(runtime_path)
+        state['runtime_stamp'] = _file_stamp(runtime_path)
+        state['effective'] = _merge_operator_catalog_runtime(state['base'], state['runtime'])
+    else:
+        state['effective'] = _merge_operator_catalog_runtime(state['base'], state['base']) if 'catalog_active' in state['base'] else state['base']
+
+    def load():
+        changed = False
+        if cfg_path is not None:
+            stamp = _file_stamp(cfg_path)
+            if stamp != state['cfg_stamp']:
+                state['base'] = read_private_json(cfg_path, expected_credential_names={'commerce-order.json'})
+                state['cfg_stamp'] = stamp
+                changed = True
+        if runtime_path is not None:
+            stamp = _file_stamp(runtime_path)
+            if stamp != state['runtime_stamp']:
+                state['runtime'] = read_private_json(runtime_path)
+                state['runtime_stamp'] = stamp
+                changed = True
+            if changed:
+                state['effective'] = _merge_operator_catalog_runtime(state['base'], state['runtime'])
+        elif changed:
+            state['effective'] = (
+                _merge_operator_catalog_runtime(state['base'], state['base'])
+                if 'catalog_active' in state['base']
+                else state['base']
+            )
+        return state['effective']
+
+    return load
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=('init', 'serve', 'status', 'queue', 'review', 'ledger', 'admission-status', 'work-once', 'capture', 'shipment', 'zero-balance', 'replay', 'publish', 'cycle', 'operator', 'catalog-observed'))
@@ -549,7 +638,7 @@ def main():
             handler = mount_operator_admission(handler, inbox, reader, SITE,
                                                os.environ['COMMERCE_ORDER_OPERATOR_TOKEN'],
                                                admission_status, order_ledger, erp_origin=ERP,
-                                               config=config,
+                                               config=operator_config_loader(config, args.config, os.environ),
                                                decision_token=_proxy_decision_token(),
                                                actor_tokens=_load_operator_actor_tokens(),
                                                identity_signing_key=os.environ.get('COMMERCE_OPERATOR_IDENTITY_KEY'))
@@ -570,7 +659,7 @@ def main():
         handler = mount_operator_admission(not_found, inbox, reader, SITE,
                                            os.environ['COMMERCE_ORDER_OPERATOR_TOKEN'],
                                            admission_status, order_ledger, erp_origin=ERP,
-                                           config=config,
+                                           config=operator_config_loader(config, args.config, os.environ),
                                            decision_token=_proxy_decision_token(),
                                            actor_tokens=_load_operator_actor_tokens(),
                                            identity_signing_key=os.environ.get('COMMERCE_OPERATOR_IDENTITY_KEY'))

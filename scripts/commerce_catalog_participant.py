@@ -72,12 +72,22 @@ class Participant:
                 require(private_json(pending)['job'] == job)
             if action == 'stage' and not path.exists():
                 current_digest = policy_digest(current[self.key])
-                # Reject stale policy base and historical digest replay/downgrade.
+                # Reject stale policy base; live authoritative validation permits legitimate disable->re-enable.
                 require(body.get('previous') == current_digest)
-                require(body.get('digest') not in history or body.get('digest') == current_digest)
+                if body.get('digest') in history:
+                    require(history[body['digest']] == body.get('policy'))
                 self.validate(body, current[self.key], action)
+                prior = {
+                    'has_catalog_job': 'catalog_job' in current,
+                    'catalog_job': current.get('catalog_job'),
+                    'has_catalog_active': 'catalog_active' in current,
+                    'catalog_active': current.get('catalog_active'),
+                }
+                if self.party == 'checkout':
+                    prior['has_mappings'] = 'mappings' in current
+                    prior['mappings'] = current.get('mappings')
                 publish(pending, dict(job=job))
-                publish(path, dict(packet=body, before=policy_digest(current)))
+                publish(path, dict(packet=body, before=policy_digest(current), prior=prior))
             record = private_json(path)
             packet = record['packet']
             previous = packet['previous']
@@ -94,7 +104,8 @@ class Participant:
             if not active:
                 require(record['before'] == policy_digest(current))
                 require(previous == policy_digest(current[self.key]))
-                require(packet['digest'] not in history or packet['digest'] == previous)
+                if packet['digest'] in history:
+                    require(history[packet['digest']] == packet['policy'])
             base = history[previous] if active else current[self.key]
             changes = self.validate(packet, base, action)
             if action == 'project':
@@ -149,21 +160,37 @@ class Participant:
         rollback = body.get('rollback', False) is True
         if pending.exists():
             require(private_json(pending)['job'] == job)
+        record_path = self.state / (job + '.json')
         is_active = current.get('catalog_job') == job
         if not is_active:
             pending.unlink(missing_ok=True)
-            (self.state / (job + '.json')).unlink(missing_ok=True)
+            record_path.unlink(missing_ok=True)
             return dict(recovered=job, active_digest=policy_digest(current[self.key]), rolled_back=False)
         require(rollback and previous in history)
         prior_policy = history[previous]
         require(policy_digest(prior_policy) == previous)
+        prior = private_json(record_path).get('prior') if record_path.exists() else None
         restored = dict(current)
         restored[self.key] = prior_policy
-        restored.pop('catalog_job', None)
+        if isinstance(prior, dict):
+            for field in ('catalog_job', 'catalog_active'):
+                if prior.get('has_' + field):
+                    restored[field] = prior[field]
+                else:
+                    restored.pop(field, None)
+            if self.party == 'checkout':
+                if prior.get('has_mappings'):
+                    restored['mappings'] = prior['mappings']
+                else:
+                    restored.pop('mappings', None)
+        else:
+            restored.pop('catalog_job', None)
+            restored.pop('catalog_active', None)
         if self.party == 'woo':
             restored['policy_sha256'] = previous
         publish(self.runtime, restored)
         pending.unlink(missing_ok=True)
+        record_path.unlink(missing_ok=True)
         return dict(recovered=job, active_digest=previous, rolled_back=True)
 
 
