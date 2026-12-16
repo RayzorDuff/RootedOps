@@ -89,10 +89,10 @@ def rehearse_credit(review, approved):
         return prior
     if frappe.db.exists('Sales Invoice', {'return_against': invoice.name}):
         raise ValueError('Existing return requires review')
+    from rootedops_commerce.routine_order import align_invoice_dates
     credit = make_return_doc('Sales Invoice', invoice.name)
     credit.update_stock = 0
-    credit.posting_date = day.isoformat()
-    credit.set_posting_time = 1
+    align_invoice_dates(credit, day.isoformat(), immediate_payment=False)
     credit.ignore_pricing_rule = 1
     credit.remarks = 'Historical credit ' + review['source_key'] + ' ' + review['refund_id']
     quantities = review['quantities']

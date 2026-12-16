@@ -29,12 +29,62 @@ class TestRoutineOrder(IntegrationTestCase):
               patch.object(frappe, 'logger') as logger):
             response = operation('private-payload')
         self.assertEqual(response.status_code, 500)
-        self.assertEqual(response.get_json(), dict(operation='operation', exc_type='RuntimeError',
-                                                   correlation='a' * 32, status=500))
+        self.assertEqual(
+            response.get_json(),
+            dict(
+                operation='operation',
+                exc_type='RuntimeError',
+                correlation='a' * 32,
+                status=500,
+                retryable=True,
+                error_category='transient',
+            ),
+        )
         rollback.assert_called_once()
         clear_messages.assert_called_once()
         self.assertNotIn('instance-secret', str(logger.mock_calls))
         self.assertNotIn('private-payload', str(logger.mock_calls))
+
+    def test_align_invoice_dates_distinguishes_immediate_vs_credit_terms_and_historical_schedules(self):
+        from rootedops_commerce.routine_order import align_invoice_dates
+
+        # 1. Verified immediately paid routine Clover order aligns due_date and schedule to posting_date
+        routine_inv = frappe.get_doc({
+            'doctype': 'Sales Invoice',
+            'posting_date': '2026-12-15',
+            'due_date': '2027-01-15',
+            'payment_schedule': [{'due_date': '2026-12-15'}, {'due_date': '2027-01-15'}],
+        })
+        align_invoice_dates(routine_inv, '2026-12-16', immediate_payment=True)
+        self.assertEqual(routine_inv.posting_date, '2026-12-16')
+        self.assertEqual(routine_inv.due_date, '2026-12-16')
+        self.assertEqual(routine_inv.set_posting_time, 1)
+        self.assertEqual([t.due_date for t in routine_inv.payment_schedule], ['2026-12-16', '2026-12-16'])
+
+        # 2. Non-routine / credit-terms / historical invoice preserves future due_date and schedules >= posting_date
+        terms_inv = frappe.get_doc({
+            'doctype': 'Sales Invoice',
+            'posting_date': '2026-12-15',
+            'due_date': '2027-01-15',
+            'payment_schedule': [{'due_date': '2026-12-31'}, {'due_date': '2027-01-15'}],
+        })
+        align_invoice_dates(terms_inv, '2026-12-16', immediate_payment=False)
+        self.assertEqual(terms_inv.posting_date, '2026-12-16')
+        self.assertEqual(terms_inv.due_date, '2027-01-15')
+        self.assertEqual([t.due_date for t in terms_inv.payment_schedule], ['2026-12-31', '2027-01-15'])
+
+        # 3. Non-routine / cash / zero-balance / credit-note with local-clock due_date < posting_date
+        # clamps ONLY the earlier date up to posting_date while preserving later installments
+        boundary_inv = frappe.get_doc({
+            'doctype': 'Sales Invoice',
+            'posting_date': '2026-12-15',
+            'due_date': '2026-12-15',
+            'payment_schedule': [{'due_date': '2026-12-15'}, {'due_date': '2026-12-30'}],
+        })
+        align_invoice_dates(boundary_inv, '2026-12-16', immediate_payment=False)
+        self.assertEqual(boundary_inv.posting_date, '2026-12-16')
+        self.assertEqual(boundary_inv.due_date, '2026-12-16')
+        self.assertEqual([t.due_date for t in boundary_inv.payment_schedule], ['2026-12-16', '2026-12-30'])
 
     def test_paid_and_promotional_checkout(self):
         def make(doctype, **fields):

@@ -148,10 +148,10 @@ def reconcile_receipt(payload, signature):
         order.submit()
     from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
     from erpnext.selling.doctype.sales_order.sales_order import make_sales_invoice
+    from rootedops_commerce.routine_order import align_invoice_dates
     invoice = make_sales_invoice(order.name)
     invoice.update_stock = 0
-    invoice.posting_date = approval['posting_date']
-    invoice.set_posting_time = 1
+    align_invoice_dates(invoice, approval['posting_date'], immediate_payment=False)
     invoice.insert()
     if _money(invoice.grand_total) != _money(data['amount']):
         raise ValueError('Native cash invoice total differs from receipt')
