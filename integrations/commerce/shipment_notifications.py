@@ -753,8 +753,8 @@ def _main():
         with psycopg.connect(os.environ['COMMERCE_LIVE_MP_DSN']) as pg:
             site = cfg.get('site_key', 'danks.store')
             orders = pg.execute(
-                """SELECT o.external_order_id, o.status, o.snapshot, o.created_at,
-                          min(a.created_at) AS first_assigned_at,
+                """SELECT o.external_order_id, o.status, o.snapshot,
+                          min(a.assigned_at) AS first_assigned_at,
                           min(a.product_code) AS first_unit_code,
                           count(a.reference) AS total_assigned_units
                    FROM public.mp_commerce_orders o
@@ -762,15 +762,21 @@ def _main():
                      ON (a.provider, a.site_key, a.external_order_id) = (o.provider, o.site_key, o.external_order_id)
                    WHERE o.provider = 'woocommerce' AND o.site_key = %s
                      AND o.reservation_confirmed
-                   GROUP BY o.external_order_id, o.status, o.snapshot, o.created_at
+                   GROUP BY o.external_order_id, o.status, o.snapshot
                    ORDER BY o.external_order_id::bigint DESC LIMIT 100""",
                 (site,),
             ).fetchall()
-            for order_id, status, snapshot, order_created_at, first_assigned_at, first_unit_code, _total_assigned in orders:
-                order_created_iso = (
-                    snapshot.get('source_created_gmt')
-                    or (order_created_at.isoformat() if order_created_at else None)
-                )
+            for order_id, status, snapshot, first_assigned_at, first_unit_code, _total_assigned in orders:
+                order_created_iso = snapshot.get('source_created_gmt')
+                if order_created_iso:
+                    try:
+                        created = datetime.fromisoformat(order_created_iso.replace('Z', '+00:00'))
+                        if created.tzinfo is None:
+                            from datetime import timezone
+                            created = created.replace(tzinfo=timezone.utc)
+                        order_created_iso = created.isoformat()
+                    except (ValueError, AttributeError, TypeError):
+                        continue
                 try:
                     _check_order_cutoff({'order_created_at': order_created_iso}, cfg['cutoff_iso'], required=True)
                 except NotificationBlocked:
