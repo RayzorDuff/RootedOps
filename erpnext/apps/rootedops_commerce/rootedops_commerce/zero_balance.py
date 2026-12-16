@@ -102,10 +102,10 @@ def attach(payload):
             if order.docstatus == 0:
                 order.submit()
             from erpnext.selling.doctype.sales_order.sales_order import make_sales_invoice
+            from rootedops_commerce.routine_order import align_invoice_dates
             invoice = make_sales_invoice(order.name)
             invoice.update_stock = 0
-            invoice.posting_date = order.transaction_date
-            invoice.set_posting_time = 1
+            align_invoice_dates(invoice, order.transaction_date)
             invoice.insert()
             invoice.submit()
             invoice_name = invoice.name

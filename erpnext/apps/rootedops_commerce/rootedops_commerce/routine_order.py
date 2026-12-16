@@ -1,8 +1,9 @@
 """ERP-side boundary for explicitly enabled routine Clover admission."""
-from datetime import datetime
+from datetime import date, datetime
 import hashlib
 import hmac
 import json
+import re
 
 import frappe
 
@@ -10,9 +11,38 @@ from rootedops_commerce import live_order
 from rootedops_commerce.external_receipt import canonical
 from rootedops_commerce.tax_contract import _money
 
+ISO_DAY = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+
 
 class CommerceAdmissionLimitError(ValueError):
     """The signed Clover checkout exceeds the current routine ERP ceiling."""
+
+
+def align_invoice_dates(invoice, posting_date):
+    """Align posting_date, due_date, and payment_schedule due dates to the verified posting day.
+
+    Prevents ERPNext HTTP 417 'Due Date cannot be before Posting Date' when the authenticated
+    UTC posting day is ahead of the ERP server's local calendar date.
+    """
+    day = str(posting_date)
+    invoice.posting_date = day
+    invoice.set_posting_time = 1
+    invoice.due_date = day
+    for term in invoice.get('payment_schedule') or []:
+        term.due_date = day
+    return invoice
+
+
+def _valid_window(policy):
+    start = policy.get('valid_from')
+    end = policy.get('valid_through')
+    if not (isinstance(start, str) and isinstance(end, str)
+            and ISO_DAY.match(start) and ISO_DAY.match(end)):
+        return False
+    try:
+        return date.fromisoformat(start) <= date.fromisoformat(end)
+    except ValueError:
+        return False
 
 
 def require_no_financial_effects(state, order):
@@ -29,16 +59,23 @@ def require_no_financial_effects(state, order):
 
 
 def policy_for(site_key, *, shipment_receipt_policy_id=None):
-    policy = frappe.conf.get('commerce_routine_order') or {}
+    raw_policy = frappe.conf.get('commerce_routine_order')
+    if raw_policy is None and frappe.conf.get('commerce_routine_order_policy') is not None:
+        raise ValueError("Misnamed ERPNext site_config key 'commerce_routine_order_policy'; configure 'commerce_routine_order'")
+    policy = raw_policy if isinstance(raw_policy, dict) else {}
     if shipment_receipt_policy_id and shipment_receipt_policy_id != policy.get('policy_id'):
-        history = frappe.conf.get('commerce_routine_order_history') or {}
-        policy = history.get(shipment_receipt_policy_id) or {}
+        raw_history = frappe.conf.get('commerce_routine_order_history')
+        history = raw_history if isinstance(raw_history, dict) else {}
+        hist_entry = history.get(shipment_receipt_policy_id)
+        policy = hist_entry if isinstance(hist_entry, dict) else {}
         if policy.get('policy_id') != shipment_receipt_policy_id:
             raise ValueError('Retained routine shipment policy is unavailable')
     if (policy.get('version') != 1 or policy.get('enabled') is not True
             or not policy.get('policy_id') or policy.get('site_key') != site_key
             or policy.get('erp_site') != frappe.local.site):
         raise ValueError('Reviewed routine financial policy is required')
+    if not _valid_window(policy):
+        raise ValueError('Routine financial policy requires valid ISO valid_from and valid_through dates')
     if frappe.local.site == live_order.ERP_SITE and site_key != live_order.WOO_SITE:
         raise ValueError('Routine Woo site differs from the production tenant')
     return policy

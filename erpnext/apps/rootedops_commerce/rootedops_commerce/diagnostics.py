@@ -33,8 +33,19 @@ def commerce_rpc(function):
             request_id = uuid4().hex
         frappe.db.rollback()
         frappe.clear_messages()
-        diagnostic = dict(operation=function.__name__, exc_type=error_type,
-                          correlation=request_id, status=status)
+        diagnostic = dict(
+            operation=function.__name__,
+            exc_type=error_type,
+            correlation=request_id,
+            status=status,
+            retryable=(status >= 500 or status in (408, 429)),
+            error_category=(
+                'admission_limit' if error_type == 'CommerceAdmissionLimitError'
+                else 'permission' if status in (401, 403)
+                else 'validation' if 400 <= status < 500
+                else 'transient'
+            ),
+        )
         frappe.logger('rootedops_commerce').warning('%s', json.dumps(dict(diagnostic, frames=frames[-8:])))
         from werkzeug.wrappers import Response
         return Response(json.dumps(diagnostic), status=status, mimetype='application/json',

@@ -60,6 +60,7 @@ def migrate(expected, owner, reader=None):
                 ON public.commerce_inbox TO {role};
                 GRANT SELECT ON public.commerce_operator_decisions TO {role};
                 GRANT EXECUTE ON FUNCTION public.commerce_operator_record_decision(jsonb) TO {role};
+                GRANT EXECUTE ON FUNCTION public.commerce_operator_requeue_delivery(text, text, text, text, text) TO {role};
             """).format(role=sql.Identifier(reader_role)))
 
 

@@ -97,16 +97,12 @@ def reconcile_capture(payload, signature):
         from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
         from erpnext.selling.doctype.sales_order.sales_order import make_sales_invoice
 
+        from rootedops_commerce.routine_order import align_invoice_dates
         invoice = make_sales_invoice(order.name)
         invoice.update_stock = 0
-        invoice.posting_date = data['posting_date']
-        invoice.set_posting_time = 1
         # A verified capture is payable immediately on the signed posting day,
         # even when the ERP local clock is still on the previous calendar day.
-        if routine:
-            invoice.due_date = data['posting_date']
-            for term in invoice.get('payment_schedule') or []:
-                term.due_date = data['posting_date']
+        align_invoice_dates(invoice, data['posting_date'])
         invoice.insert()
         if _money(invoice.grand_total) != amount:
             raise ValueError('Native invoice total differs from verified capture')

@@ -221,4 +221,62 @@ END $$;
 
 REVOKE ALL ON TABLE public.commerce_operator_decisions FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.commerce_operator_record_decision(jsonb) FROM PUBLIC;
+
+-- Narrow SECURITY DEFINER RPC so the restricted operator role (commerce_status_reader)
+-- can perform bounded retry/requeue on the latest eligible receipt without holding any
+-- direct INSERT/UPDATE/DELETE privileges on public.commerce_delivery.
+CREATE OR REPLACE FUNCTION public.commerce_operator_requeue_delivery(
+  p_provider text,
+  p_site_key text,
+  p_external_order_id text,
+  p_event_id text,
+  p_mode text
+) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  v_updated text;
+BEGIN
+  IF p_mode = 'held_order' THEN
+    UPDATE public.commerce_delivery d
+    SET state = 'pending', attempts = 0, next_attempt_at = now(), last_error = NULL
+    FROM public.commerce_inbox i
+    WHERE (d.provider, d.site_key, d.event_id) = (i.provider, i.site_key, i.event_id)
+      AND (i.provider, i.site_key, i.external_order_id, i.event_id) = (p_provider, p_site_key, p_external_order_id, p_event_id)
+      AND d.state = 'dead' AND d.erp_receipt IS NULL
+      AND ((d.last_error IS DISTINCT FROM 'routine_exception_review'
+            AND d.mp_receipt->>'status' IN ('applied', 'duplicate'))
+           OR (d.last_error = 'admission_limit_review' AND d.mp_receipt IS NULL))
+      AND NOT EXISTS (
+          SELECT 1 FROM public.commerce_inbox n
+          WHERE (n.provider, n.site_key, n.external_order_id) = (i.provider, i.site_key, i.external_order_id)
+            AND (n.revision, n.received_at, n.event_id) > (i.revision, i.received_at, i.event_id))
+    RETURNING d.event_id INTO v_updated;
+    RETURN v_updated IS NOT NULL;
+  ELSIF p_mode = 'routine_finance' THEN
+    UPDATE public.commerce_delivery d
+    SET financial_attempts = 0,
+        last_error = NULL,
+        financial_next_attempt_at = NULL,
+        financial_lease_until = NULL,
+        financial_lease_token = NULL
+    FROM public.commerce_inbox i
+    WHERE (d.provider, d.site_key, d.event_id) = (i.provider, i.site_key, i.event_id)
+      AND (i.provider, i.site_key, i.external_order_id, i.event_id) = (p_provider, p_site_key, p_external_order_id, p_event_id)
+      AND d.state = 'done'
+      AND d.last_error IN ('routine_financial_retry_exhausted', 'routine_financial_review')
+      AND d.financial_lease_token IS NULL
+      AND d.financial_completed_at IS NULL
+      AND i.payload ? 'channel_tax_evidence'
+      AND NOT EXISTS (
+          SELECT 1 FROM public.commerce_inbox n
+          WHERE (n.provider, n.site_key, n.external_order_id) = (i.provider, i.site_key, i.external_order_id)
+            AND (n.revision, n.received_at, n.event_id) > (i.revision, i.received_at, i.event_id))
+    RETURNING d.event_id INTO v_updated;
+    RETURN v_updated IS NOT NULL;
+  ELSE
+    RAISE EXCEPTION 'INVALID_REQUEUE_MODE: Unsupported requeue mode';
+  END IF;
+END $$;
+
+REVOKE ALL ON FUNCTION public.commerce_operator_requeue_delivery(text, text, text, text, text) FROM PUBLIC;
 COMMIT;

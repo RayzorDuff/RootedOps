@@ -182,7 +182,8 @@ else
         SELECT
           (to_regclass('\''public.commerce_delivery'\'') IS NOT NULL)
           AND (NOT has_table_privilege('\''commerce_status_reader'\'', '\''public.commerce_delivery'\'', '\''INSERT, UPDATE, DELETE, TRUNCATE'\''))
-          AND has_function_privilege('\''commerce_status_reader'\'', '\''public.commerce_operator_record_decision(jsonb)'\'', '\''EXECUTE'\'');
+          AND has_function_privilege('\''commerce_status_reader'\'', '\''public.commerce_operator_record_decision(jsonb)'\'', '\''EXECUTE'\'')
+          AND has_function_privilege('\''commerce_status_reader'\'', '\''public.commerce_operator_requeue_delivery(text,text,text,text,text)'\'', '\''EXECUTE'\'');
       "
     ' _ "$INBOX_DB" </dev/null)"
     if [[ "$grant_check" != "t" ]]; then

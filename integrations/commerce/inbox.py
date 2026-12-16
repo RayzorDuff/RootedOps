@@ -174,26 +174,15 @@ class Inbox:
     def requeue_held_order(self, key, event_id):
         """Requeue the latest dead ERP target or a ceiling hold before inventory.
 
-        The normal worker still validates authorization and current evidence.
-        No target work occurs inside this operation.
+        Uses the narrow SECURITY DEFINER RPC so restricted operator readers
+        never need direct write privileges on public.commerce_delivery.
         """
         with self.connect() as db:
-            row = db.execute("""UPDATE commerce_delivery d
-                SET state='pending',attempts=0,next_attempt_at=now(),last_error=NULL
-                FROM commerce_inbox i
-                WHERE (d.provider,d.site_key,d.event_id)=(i.provider,i.site_key,i.event_id)
-                  AND (i.provider,i.site_key,i.external_order_id,i.event_id)=(%s,%s,%s,%s)
-                  AND d.state='dead' AND d.erp_receipt IS NULL
-                  AND (d.last_error IS DISTINCT FROM 'routine_exception_review'
-                       AND d.mp_receipt->>'status' IN ('applied','duplicate')
-                       OR d.last_error=%s AND d.mp_receipt IS NULL)
-                  AND NOT EXISTS (
-                      SELECT 1 FROM commerce_inbox n
-                      WHERE (n.provider,n.site_key,n.external_order_id)=
-                            (i.provider,i.site_key,i.external_order_id)
-                        AND (n.revision,n.received_at,n.event_id)>(i.revision,i.received_at,i.event_id))
-                RETURNING d.event_id""", (*key, event_id, ADMISSION_LIMIT_REVIEW)).fetchone()
-        return bool(row)
+            row = db.execute(
+                "SELECT public.commerce_operator_requeue_delivery(%s, %s, %s, %s, 'held_order')",
+                (*key, event_id),
+            ).fetchone()
+        return bool(row and row[0])
 
     def status(self):
         with self.connect() as db:
@@ -326,21 +315,11 @@ class Inbox:
     def requeue_routine_finance(self, key, event_id):
         """Reset a final retry state for the latest fully delivered snapshot."""
         with self.connect() as db:
-            row = db.execute("""UPDATE commerce_delivery d SET financial_attempts=0,
-                        last_error=NULL, financial_next_attempt_at=NULL, financial_lease_until=NULL,
-                        financial_lease_token=NULL
-                FROM commerce_inbox i
-                WHERE (d.provider,d.site_key,d.event_id)=(i.provider,i.site_key,i.event_id)
-                  AND (i.provider,i.site_key,i.external_order_id,i.event_id)=(%s,%s,%s,%s)
-                  AND d.state='done' AND d.last_error IN (%s,%s) AND d.financial_lease_token IS NULL
-                  AND d.financial_completed_at IS NULL
-                  AND i.payload ? 'channel_tax_evidence'
-                  AND NOT EXISTS (
-                      SELECT 1 FROM commerce_inbox n
-                      WHERE (n.provider,n.site_key,n.external_order_id)=(i.provider,i.site_key,i.external_order_id)
-                        AND (n.revision,n.received_at,n.event_id)>(i.revision,i.received_at,i.event_id))
-                RETURNING d.event_id""", (*key, event_id, *FINANCIAL_REVIEW_CODES)).fetchone()
-        return bool(row)
+            row = db.execute(
+                "SELECT public.commerce_operator_requeue_delivery(%s, %s, %s, %s, 'routine_finance')",
+                (*key, event_id),
+            ).fetchone()
+        return bool(row and row[0])
 
     def latest_order_source(self, key):
         with self.connect() as db:
