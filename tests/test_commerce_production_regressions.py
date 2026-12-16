@@ -116,6 +116,7 @@ class ProductionFixRegressionTests(unittest.TestCase):
             sales_invoice=None,
             payment_entry=None,
             status='processing',
+            revision=1797389372,
             check_permission=lambda *a: None,
         )
         clearing = SimpleNamespace(
@@ -196,9 +197,9 @@ class ProductionFixRegressionTests(unittest.TestCase):
             sig = hmac.digest(key.encode(), clover_payment.canonical(data), 'sha256').hex()
             with patch.object(clover_payment, 'frappe', fake_frappe), \
                     patch.object(clover_payment, '_authorized', return_value=None), \
-                    patch.object(routine_order, 'frappe', fake_frappe), \
-                    patch.object(routine_order, 'verify_capture', return_value=None), \
-                    patch.object(routine_order, 'require_no_financial_effects', return_value=None), \
+                    patch('rootedops_commerce.routine_order.frappe', fake_frappe), \
+                    patch('rootedops_commerce.routine_order.verify_capture', return_value=None), \
+                    patch('rootedops_commerce.routine_order.require_no_financial_effects', return_value=None), \
                     patch.object(clover_payment, 'lock_receipt', return_value=SimpleNamespace(result=None)), \
                     patch.object(clover_payment, 'finish', side_effect=lambda r, res: res), \
                     patch.object(clover_payment, '_attach_financial_documents', side_effect=lambda d: dict(sales_order=order.name, sales_invoice=d['sales_invoice'], payment_entry=d['payment_entry'])), \
