@@ -31,10 +31,10 @@ try {
     rootedops_mp_guard_completion($order);
     throw new RuntimeException('Label completion was accepted before MP dispatch');
 } catch (Throwable $error) {
-    mp_expect(str_contains($error->getMessage(), 'Complete dispatch in MushroomProcess'), 'Premature completion guard failed');
+    mp_expect(str_contains($error->getMessage(), 'Verify delivery or collection in MushroomProcess'), 'Premature completion guard failed');
 }
 try { $order->save(); } catch (Throwable $error) {
-    mp_expect(str_contains($error->getMessage(), 'Complete dispatch in MushroomProcess'), 'Unexpected save failure');
+    mp_expect(str_contains($error->getMessage(), 'Verify delivery or collection in MushroomProcess'), 'Unexpected save failure');
 }
 $order = wc_get_order($order->get_id());
 mp_expect($order->has_status('processing'), 'Completion guard did not protect the saved order');
@@ -58,6 +58,31 @@ rootedops_mp_shipment(mp_request($packet, $order->get_id()));
 mp_expect(wc_get_order($order->get_id())->get_status() === 'processing', 'Partial order completed');
 rootedops_mp_shipment(mp_request($packet, $order->get_id()));
 $packet['reference'] = 'synthetic-package-2';
+rootedops_mp_shipment(mp_request($packet, $order->get_id()));
+rootedops_mp_shipment(mp_request($packet, $order->get_id()));
+$order = wc_get_order($order->get_id());
+mp_expect($order->has_status('processing'), 'Dispatch or retry completed an undelivered order');
+$order->set_transaction_id('synthetic-fixture-only');
+$order->set_date_paid(time());
+$order->save();
+$when = gmdate('c');
+$completion = [
+    'order_id'=>$order->get_id(), 'event_key'=>'order:'.$order->get_id().':order_completed',
+    'milestone'=>'order_completed', 'event_at'=>$when, 'fulfillment_method'=>'pickup',
+    'all_order_units_delivered'=>true, 'payment_digest'=>rootedops_mp_payment_digest($order),
+    'evidence_sha256'=>hash('sha256', 'fixture'), 'completed_shipments'=>[],
+];
+foreach (['synthetic-package-1','synthetic-package-2'] as $ref) {
+    rootedops_mp_fulfillment_event(mp_request([
+        'event_key'=>$ref.':customer_collected', 'milestone'=>'customer_collected',
+        'event_at'=>$when, 'fulfillment_method'=>'pickup', 'shipment_id'=>$ref,
+        'box_contents'=>[['name'=>'Disposable MP publication','quantity'=>1]], 'send_email'=>false,
+    ], $order->get_id()));
+    $completion['completed_shipments'][] = [
+        'reference'=>'box:'.$ref, 'shipment_id'=>$ref, 'fulfillment_method'=>'pickup',
+        'completed_at'=>$when, 'lines'=>$packet['lines'],
+    ];
+}
 $failed_completion = false;
 $completion_count = 0;
 add_action('woocommerce_before_order_object_save', function ($candidate) use ($order, &$failed_completion) {
@@ -70,16 +95,16 @@ add_action('woocommerce_order_status_completed', function ($id) use ($order, &$c
     if ($id === $order->get_id()) $completion_count++;
 });
 try {
-    rootedops_mp_shipment(mp_request($packet, $order->get_id()));
+    rootedops_mp_fulfillment_event(mp_request($completion, $order->get_id()));
     throw new RuntimeException('Failed Woo completion was acknowledged');
 } catch (Throwable $error) {
-    mp_expect(str_contains($error->getMessage(), 'Woo completion failed'), 'Completion failure not returned for retry');
+    mp_expect($failed_completion && str_contains($error->getMessage(), 'Woo completion failed'), 'Completion failure not returned for retry');
 }
 mp_expect(wc_get_order($order->get_id())->has_status('processing'), 'Failed completion changed the persisted status');
-rootedops_mp_shipment(mp_request($packet, $order->get_id()));
+rootedops_mp_fulfillment_event(mp_request($completion, $order->get_id()));
 mp_expect(wc_get_order($order->get_id())->get_status() === 'completed', 'Full order not completed');
 mp_expect(wc_get_product($id)->get_stock_quantity() === 7, 'Dispatch deducted Woo stock again');
-rootedops_mp_shipment(mp_request($packet, $order->get_id()));
+rootedops_mp_fulfillment_event(mp_request($completion, $order->get_id()));
 mp_expect($completion_count === 1, 'Completion replay emitted another notification event');
 $packet['tracking']['tracking_number'] = 'SYNTHETIC-REPLACEMENT';
 rootedops_mp_shipment(mp_request($packet, $order->get_id()));

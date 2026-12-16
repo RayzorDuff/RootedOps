@@ -98,7 +98,7 @@ function rootedops_mp_complete_physical($order, $p, $events) {
     $order->update_meta_data('_rootedops_mp_fulfillment_events', $events);
     $order->update_meta_data('_rootedops_fulfillment_status', 'completed');
     if (!$order->update_status('completed', 'All MushroomProcess units delivered or collected.'))
-        throw new RuntimeException('Verify Woo status and receipt before retrying');
+        throw new RuntimeException('Woo completion failed. Verify status and receipt before retrying');
     $saved = new WC_Order($id);
     if (!$saved->has_status('completed') || !isset($saved->get_meta('_rootedops_mp_fulfillment_events', true)[$key]))
         throw new RuntimeException('Woo completion requires reconciliation');
