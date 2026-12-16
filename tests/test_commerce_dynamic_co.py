@@ -2,17 +2,20 @@
 from copy import deepcopy
 from decimal import Decimal
 import hashlib
+from io import BytesIO
 import json
 import os
 import unittest
 from unittest.mock import patch
 
-from test_commerce_checkout_tax import DAY, NOW, SECRET, fixtures
+from test_commerce_checkout_tax import DAY, NOW, SECRET, TOKEN, fixtures
 from checkout_co_gis import cart_rates, determine
-from checkout_tax import KEY_ENV, META, digest, issue, policy_for_paid_order
+from checkout_tax import KEY_ENV, META, application, digest, issue, policy_for_paid_order
+from co_ttr import ColoradoGISError
 from destination_jurisdiction import address_identity
 from draft_mapping import compile_draft
 from orders import OrderReview, normalize_order, woo_source
+from rootedops_commerce.co_gis_policy import dynamic_evidence_id, effective_rule
 from rootedops_commerce.tax_contract import channel_policy_for_quote, validate_channel_evidence
 
 CITIES = {
@@ -234,3 +237,235 @@ class ColoradoDynamicTest(unittest.TestCase):
         self.policy['co_gis']['authorities'][identity]['tax_types']['Grocery']['rate_ids'].clear()
         with self.assertRaisesRegex(OrderReview, 'colorado_gis_review'):
             cart_rates(request, self.config, DAY, self.lookup)
+
+    def test_production_policy_without_rule_evidence_id_native_pickup_order_250_shape(self):
+        # Production co_gis.rule omits evidence_id; pickup_location:0 sources to approved Johnstown origin
+        self.policy['co_gis']['rule'].pop('evidence_id', None)
+        self.policy['co_gis']['rule']['shipping_methods'] = ['flat_rate:17', 'pickup_location:0']
+        origin = destination('Johnstown')
+        self.policy['pickup'] = {'pickup_location:0': {'origin': origin, 'co_gis': True}}
+        customer_dest = dict(country='US', state='TX', postcode='78701', city='Austin',
+                             address_1='100 Customer Way', address_2='')
+        self.order.update(
+            id=250,
+            shipping=customer_dest,
+            billing=dict(customer_dest),
+            pickup_origin=origin,
+            coupon_lines=[],
+            discount_total='0.00',
+            discount_tax='0.00',
+            shipping_total='0.00',
+            shipping_tax='0.00',
+            cart_tax='0.35',
+            total_tax='0.35',
+            total='10.30',
+        )
+        self.order['line_items'] = [dict(
+            id=1, product_id=4, variation_id=0, sku='SYNTHETIC', quantity=1,
+            subtotal='9.95', total='9.95', total_tax='0.35', taxes=[],
+        )]
+        self.order['shipping_lines'] = [dict(
+            id=2, method_id='pickup_location', instance_id=0,
+            total='0.00', total_tax='0.00', taxes=[],
+        )]
+        rows = cart_rates(dict(address=customer_dest, method='pickup_location:0',
+                               pickup_origin=origin, products=[4]),
+                          self.config, DAY, self.lookup)
+        self.assertEqual(len(rows['4']), 1)
+        rate_id, rate_row = next(iter(rows['4'].items()))
+        self.assertEqual(Decimal(rate_row['rate_percent']), Decimal('3.5'))
+        self.order['line_items'][0]['taxes'] = [dict(id=int(rate_id), total='0.35')]
+        self.order['tax_lines'] = [dict(
+            rate_id=int(rate_id), rate_percent=rate_row['rate_percent'],
+            label=rate_row['native_label'], compound=False,
+            tax_total='0.35', shipping_tax_total='0.00',
+        )]
+        self.calls.clear()
+        proof = self.issue()
+        self.assertEqual(self.calls, [623])
+        expected_id = dynamic_evidence_id(proof['co_gis'])
+        self.assertTrue(expected_id.startswith('co-ttr:'))
+        self.assertEqual(len(expected_id), len('co-ttr:') + 64)
+        self.assertEqual(expected_id, dynamic_evidence_id(proof['co_gis']))
+
+        count = len(self.calls)
+        event = self.event(self.order, proof)
+        self.assertEqual(len(self.calls), count)
+        draft, quote = compile_draft(event, self.draft)
+        self.assertEqual(quote['channel'], 'pickup')
+        self.assertEqual(quote['address_ref'], address_identity(origin)[1])
+        self.assertEqual(quote['jurisdiction_evidence'], expected_id)
+        taxes = validate_channel_evidence(quote, event, draft, self.policy, self.policy['item_classes'],
+                                          checkout_key=SECRET)
+        self.assertEqual(taxes, [dict(account_head='Johnstown Sales Liability', tax_amount='0.35')])
+
+        # Conflicting or missing pickup_origin must still fail closed
+        for bad_origin in (None, dict(origin, address_1='999 Unapproved St')):
+            self.order['pickup_origin'] = bad_origin
+            with self.assertRaisesRegex(OrderReview, 'tax_sourcing_method_review'):
+                self.issue()
+
+    def test_production_policy_without_rule_evidence_id_local_delivery_and_interstate_regression(self):
+        saved_rule = deepcopy(self.policy['co_gis']['rule'])
+        self.policy['co_gis']['rule'].pop('evidence_id', None)
+        self.policy['co_gis']['rule']['shipping_methods'] = ['flat_rate:17', 'free_shipping:3']
+        self.policy['no_collection'] = {'MS': {
+            **saved_rule, 'rates': {}, 'classes': {}, 'determination': 'reviewed_no_obligation',
+            'review_reference': 'synthetic-interstate-review', 'covers_local_obligations': True,
+            'shipping_methods': ['flat_rate:17', 'free_shipping:3'],
+        }}
+
+        # 1. Colorado local delivery (free_shipping:3) to Johnstown with grocery (623) + kit (1)
+        self.order.update(
+            shipping=destination('Johnstown'),
+            coupon_lines=[],
+            discount_total='0.00',
+            discount_tax='0.00',
+            shipping_total='0.00',
+            shipping_tax='0.00',
+            cart_tax='0.99',
+            total_tax='0.99',
+            total='20.94',
+        )
+        self.order['shipping_lines'] = [dict(
+            id=2, method_id='free_shipping', instance_id=3,
+            total='0.00', total_tax='0.00', taxes=[],
+        )]
+        self.order['line_items'] = [
+            dict(id=1, product_id=4, variation_id=0, sku='SYNTHETIC', quantity=1,
+                 subtotal='9.95', total='9.95', total_tax='0.35', taxes=[]),
+            dict(id=3, product_id=5, variation_id=0, sku='KIT', quantity=1,
+                 subtotal='10.00', total='10.00', total_tax='0.64', taxes=[]),
+        ]
+        rows = cart_rates(dict(address=self.order['shipping'], method='free_shipping:3', products=[4, 5]),
+                          self.config, DAY, self.lookup)
+        self.order['tax_lines'] = []
+        kit_amounts = []
+        for rate_id, rate_row in rows['5'].items():
+            pct = Decimal(rate_row['rate_percent'])
+            kit_amounts.append('0.29' if pct == Decimal('2.9') else '0.35')
+        for line, amounts in zip(self.order['line_items'], (['0.35'], kit_amounts)):
+            rates = rows[str(line['product_id'])]
+            line['taxes'] = [dict(id=int(k), total=v) for k, v in zip(rates, amounts)]
+            self.order['tax_lines'].extend(
+                dict(rate_id=int(k), rate_percent=row['rate_percent'], label=row['native_label'],
+                     compound=False, tax_total=v, shipping_tax_total='0.00')
+                for (k, row), v in zip(rates.items(), amounts)
+            )
+        # Consolidate duplicate rate_ids in tax_lines the way Woo does
+        merged_tax_lines = {}
+        for tl in self.order['tax_lines']:
+            rid = tl['rate_id']
+            if rid in merged_tax_lines:
+                merged_tax_lines[rid]['tax_total'] = str(Decimal(merged_tax_lines[rid]['tax_total']) + Decimal(tl['tax_total']))
+            else:
+                merged_tax_lines[rid] = dict(tl)
+        self.order['tax_lines'] = list(merged_tax_lines.values())
+
+        self.calls.clear()
+        proof = self.issue()
+        self.assertCountEqual(self.calls, [1, 623])
+        expected_id = dynamic_evidence_id(proof['co_gis'])
+        count = len(self.calls)
+        event = self.event(self.order, proof)
+        self.assertEqual(len(self.calls), count)
+        draft, quote = compile_draft(event, self.draft)
+        self.assertEqual(quote['jurisdiction_evidence'], expected_id)
+        taxes = validate_channel_evidence(quote, event, draft, self.policy, self.policy['item_classes'],
+                                          checkout_key=SECRET)
+        self.assertEqual({r['account_head']: r['tax_amount'] for r in taxes}, {
+            'Colorado Sales Liability': '0.29', 'Johnstown Sales Liability': '0.70'})
+
+        # 2. Interstate no_collection regression (MS) still succeeds with zero GIS calls
+        self.calls.clear()
+        interstate = deepcopy(self.order)
+        interstate.update(
+            id=247,
+            shipping=dict(country='US', state='MS', postcode='39201', city='Jackson',
+                          address_1='10 Fixture St', address_2=''),
+            cart_tax='0.00', total_tax='0.00', total='19.90', tax_lines=[],
+            line_items=[dict(id=1, product_id=4, variation_id=0, sku='SYNTHETIC', quantity=2,
+                             subtotal='19.90', total='19.90', total_tax='0.00', taxes=[])],
+        )
+        ms_proof = issue(json.dumps(interstate).encode(), self.config, SECRET, NOW, calculator=self.lookup)
+        self.assertEqual(self.calls, [])
+        ms_event = self.event(interstate, ms_proof)
+        ms_draft, ms_quote = compile_draft(ms_event, self.draft)
+        self.assertEqual(ms_quote['collection_status'], 'no_collection')
+        self.assertEqual(validate_channel_evidence(ms_quote, ms_event, ms_draft, self.policy,
+                                                   self.policy['item_classes'], checkout_key=SECRET), [])
+
+    def test_dynamic_evidence_id_tamper_explicit_compat_and_sanitized_http_diagnostics(self):
+        # 1. Explicit evidence_id preserved for legacy/existing signed proofs
+        self.prepared('Greeley')
+        self.policy['co_gis']['rule']['evidence_id'] = 'legacy-explicit-review'
+        legacy_proof = self.issue()
+        legacy_event = self.event(self.order, legacy_proof)
+        legacy_draft, legacy_quote = compile_draft(legacy_event, self.draft)
+        self.assertEqual(legacy_quote['jurisdiction_evidence'], 'legacy-explicit-review')
+        self.assertTrue(validate_channel_evidence(legacy_quote, legacy_event, legacy_draft, self.policy,
+                                                  self.policy['item_classes'], checkout_key=SECRET))
+
+        # 2. Derived evidence_id rejects tampering on jurisdiction_evidence or co_gis determinations
+        self.policy['co_gis']['rule'].pop('evidence_id')
+        proof = self.issue()
+        event = self.event(self.order, proof)
+        draft, quote = compile_draft(event, self.draft)
+        self.assertTrue(validate_channel_evidence(quote, event, draft, self.policy,
+                                                  self.policy['item_classes'], checkout_key=SECRET))
+
+        tampered_id = deepcopy(quote)
+        tampered_id['jurisdiction_evidence'] = 'co-ttr:' + '0' * 64
+        tampered_id['quote_id'] = digest({k: v for k, v in tampered_id.items() if k != 'quote_id'})
+        with self.assertRaises(ValueError):
+            validate_channel_evidence(tampered_id, event, draft, self.policy,
+                                      self.policy['item_classes'], checkout_key=SECRET)
+
+        tampered_gis = deepcopy(quote)
+        tampered_gis['co_gis']['determinations']['623']['location_code'] = '99-9999'
+        tampered_gis['quote_id'] = digest({k: v for k, v in tampered_gis.items() if k != 'quote_id'})
+        with self.assertRaises(ValueError):
+            validate_channel_evidence(tampered_gis, event, draft, self.policy,
+                                      self.policy['item_classes'], checkout_key=SECRET)
+
+        # 3. Invalid blank or non-string explicit rule evidence_id fails closed with bounded reason
+        address, reference = address_identity(destination('Johnstown'))
+        for bad_id in ('', '   ', 123):
+            self.policy['co_gis']['rule']['evidence_id'] = bad_id
+            with self.assertRaises(OrderReview) as ctx:
+                determine(self.policy, address, reference, DAY, 'flat_rate:17', ['FOOD'], False, self.lookup)
+            self.assertEqual(ctx.exception.code, 'colorado_gis_review')
+            self.assertEqual(ctx.exception.reason, 'gis_invalid_evidence_id')
+            with self.assertRaises(ValueError):
+                effective_rule(self.policy, proof['co_gis'], reference, DAY, 'flat_rate:17', ['FOOD'], False)
+        self.policy['co_gis']['rule'].pop('evidence_id')
+
+        # 4. WSGI /verify surfaces sanitized bounded reason without leaking secrets or address PII
+        def failing_gis(addr, day, kind):
+            raise ColoradoGISError('Colorado GIS lookup unavailable or invalid', reason='gis_http_401')
+
+        app = application(self.config, TOKEN, SECRET, clock=lambda: NOW, calculator=failing_gis)
+        raw = json.dumps(self.order).encode()
+        status = []
+        with self.assertLogs('rootedops.checkout_tax', level='WARNING') as captured:
+            response = app(dict(REQUEST_METHOD='POST', PATH_INFO='/verify', CONTENT_LENGTH=str(len(raw)),
+                                HTTP_AUTHORIZATION='Bearer ' + TOKEN, **{'wsgi.input': BytesIO(raw)}),
+                           lambda code, _: status.append(code))
+        body = json.loads(b''.join(response))
+        self.assertEqual(status[0], '503 Service Unavailable')
+        self.assertEqual(body['error'], 'colorado_gis_review')
+        self.assertEqual(body['reason'], 'gis_http_401')
+        self.assertNotIn('Fixture St', json.dumps(body))
+        self.assertNotIn('Fixture St', '\n'.join(captured.output))
+        self.assertIn('reason=gis_http_401', '\n'.join(captured.output))
+
+        # 5. Channel diagnostic helper never leaks arbitrary keys, and static missing evidence_id reports bounded reason
+        from channel_tax import _channel_diagnostic_reason
+        self.assertEqual(_channel_diagnostic_reason(KeyError('evidence_id')), 'missing_evidence_id')
+        self.assertEqual(_channel_diagnostic_reason(KeyError('private_customer_street_123')), 'missing_required_field')
+        static_order, static_cfg, static_rule, _ = fixtures()
+        static_rule.pop('evidence_id')
+        with self.assertRaises(OrderReview) as static_ctx:
+            issue(json.dumps(static_order).encode(), static_cfg, SECRET, NOW)
+        self.assertEqual(static_ctx.exception.code, 'channel_tax_configuration_review')
+        self.assertEqual(static_ctx.exception.reason, 'missing_evidence_id')

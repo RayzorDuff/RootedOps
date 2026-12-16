@@ -9,6 +9,7 @@ from decimal import Decimal
 import hashlib
 import hmac
 import json
+import re
 from reviewed_catalog import money
 
 
@@ -43,12 +44,16 @@ TAX_REVIEW_ACTIONS = {
 }
 
 
+REVIEW_REASON_RE = re.compile(r'^[a-z0-9_:-]{1,64}$')
+
+
 class OrderReview(ValueError):
     """A signed order needs a reviewed mapping or commercial decision."""
 
-    def __init__(self, code):
+    def __init__(self, code, *, reason=None):
         super().__init__(code)
         self.code = code
+        self.reason = reason if isinstance(reason, str) and REVIEW_REASON_RE.fullmatch(reason) else None
 
 
 def exclude_history(order):
