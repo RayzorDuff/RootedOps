@@ -1,5 +1,7 @@
 {
   "enabled": false,
+  "complete_orders": false,
+  "completion_start_iso": null,
   "site_key": "danks.store",
   "woo_origin": "https://dankmushrooms.net",
   "cutoff_iso": "2026-12-15T00:00:00Z",

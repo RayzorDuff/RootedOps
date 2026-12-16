@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Require delivery or collection receipts for Woo completion, resolve preparation wording from assignments and provide opt-in completion with single-order recovery.
+
 - Verify native Blocks pickup against the reviewed origin before payment, reload generated checkout catalog generations, and expose an actionable ERP financial review for checkouts above the approved automatic admission ceiling.
 - Run Release B commerce services from their production Git checkouts under the dedicated service account. Document staged ordinary admission and verified local ERP HTTPS transport.
 - Add guided operator admission decisions and automatic exception resumption for recognized recurring business exceptions (owner gifts, approved promotional distributions, and reviewed discretionary shipping exceptions): extend `inbox.sql` and `Inbox` with durable, concurrency-safe `commerce_operator_decisions` persistence and automatic stale-decision superseding; extend `operator_admission.py` with typed actionable blockers, redacted monetary summaries, five operational states, server-side delegated actor authorization (`POST /operator/admission/<order-id>/decision`), and optional separate `COMMERCE_ORDER_DECISION_TOKEN`; and integrate HMAC-signed guided decision verification in `production_order.py` and ERPNext `rootedops_commerce` while preserving historical `gift_only` workflows, zero fabricated Payment Entries, and hard-stop guards against payment/tax/refund/inventory overrides.
