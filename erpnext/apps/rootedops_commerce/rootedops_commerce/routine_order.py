@@ -18,18 +18,49 @@ class CommerceAdmissionLimitError(ValueError):
     """The signed Clover checkout exceeds the current routine ERP ceiling."""
 
 
-def align_invoice_dates(invoice, posting_date):
-    """Align posting_date, due_date, and payment_schedule due dates to the verified posting day.
+def _parse_iso_day(value):
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    text = str(value).strip()[:10]
+    if ISO_DAY.match(text):
+        try:
+            return date.fromisoformat(text)
+        except ValueError:
+            return None
+    return None
 
-    Prevents ERPNext HTTP 417 'Due Date cannot be before Posting Date' when the authenticated
-    UTC posting day is ahead of the ERP server's local calendar date.
+
+def align_invoice_dates(invoice, posting_date, *, immediate_payment=False):
+    """Set posting_date and prevent ERPNext 'Due Date cannot be before Posting Date'.
+
+    - When immediate_payment=True (verified immediately paid routine Clover orders),
+      due_date and payment_schedule dates are aligned directly to posting_date.
+    - When immediate_payment=False (non-routine Clover, cash, zero-balance, and
+      historical credit-note paths), legitimate credit terms and historical payment
+      schedules on or after posting_date are preserved; only dates strictly earlier
+      than posting_date (e.g., local-clock defaults behind UTC posting_date) are clamped.
     """
     day = str(posting_date)
+    posting_day = _parse_iso_day(day)
     invoice.posting_date = day
     invoice.set_posting_time = 1
-    invoice.due_date = day
+    if immediate_payment:
+        invoice.due_date = day
+        for term in invoice.get('payment_schedule') or []:
+            term.due_date = day
+        return invoice
+
+    due_day = _parse_iso_day(getattr(invoice, 'due_date', None))
+    if posting_day is not None and due_day is not None and due_day < posting_day:
+        invoice.due_date = day
     for term in invoice.get('payment_schedule') or []:
-        term.due_date = day
+        term_day = _parse_iso_day(getattr(term, 'due_date', None))
+        if posting_day is not None and term_day is not None and term_day < posting_day:
+            term.due_date = day
     return invoice
 
 

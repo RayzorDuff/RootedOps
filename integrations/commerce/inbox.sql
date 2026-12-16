@@ -243,6 +243,8 @@ BEGIN
     WHERE (d.provider, d.site_key, d.event_id) = (i.provider, i.site_key, i.event_id)
       AND (i.provider, i.site_key, i.external_order_id, i.event_id) = (p_provider, p_site_key, p_external_order_id, p_event_id)
       AND d.state = 'dead' AND d.erp_receipt IS NULL
+      AND d.lease_token IS NULL
+      AND (d.lease_until IS NULL OR d.lease_until <= now())
       AND ((d.last_error IS DISTINCT FROM 'routine_exception_review'
             AND d.mp_receipt->>'status' IN ('applied', 'duplicate'))
            OR (d.last_error = 'admission_limit_review' AND d.mp_receipt IS NULL))
@@ -265,6 +267,7 @@ BEGIN
       AND d.state = 'done'
       AND d.last_error IN ('routine_financial_retry_exhausted', 'routine_financial_review')
       AND d.financial_lease_token IS NULL
+      AND (d.financial_lease_until IS NULL OR d.financial_lease_until <= now())
       AND d.financial_completed_at IS NULL
       AND i.payload ? 'channel_tax_evidence'
       AND NOT EXISTS (

@@ -151,7 +151,7 @@ def reconcile_receipt(payload, signature):
     from rootedops_commerce.routine_order import align_invoice_dates
     invoice = make_sales_invoice(order.name)
     invoice.update_stock = 0
-    align_invoice_dates(invoice, approval['posting_date'])
+    align_invoice_dates(invoice, approval['posting_date'], immediate_payment=False)
     invoice.insert()
     if _money(invoice.grand_total) != _money(data['amount']):
         raise ValueError('Native cash invoice total differs from receipt')

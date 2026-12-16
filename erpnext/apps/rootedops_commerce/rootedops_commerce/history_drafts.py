@@ -92,7 +92,7 @@ def rehearse_credit(review, approved):
     from rootedops_commerce.routine_order import align_invoice_dates
     credit = make_return_doc('Sales Invoice', invoice.name)
     credit.update_stock = 0
-    align_invoice_dates(credit, day.isoformat())
+    align_invoice_dates(credit, day.isoformat(), immediate_payment=False)
     credit.ignore_pricing_rule = 1
     credit.remarks = 'Historical credit ' + review['source_key'] + ' ' + review['refund_id']
     quantities = review['quantities']

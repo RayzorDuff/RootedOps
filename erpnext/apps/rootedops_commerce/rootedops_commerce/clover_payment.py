@@ -100,9 +100,10 @@ def reconcile_capture(payload, signature):
         from rootedops_commerce.routine_order import align_invoice_dates
         invoice = make_sales_invoice(order.name)
         invoice.update_stock = 0
-        # A verified capture is payable immediately on the signed posting day,
-        # even when the ERP local clock is still on the previous calendar day.
-        align_invoice_dates(invoice, data['posting_date'])
+        # Verified routine captures are payable immediately on the signed posting day;
+        # non-routine paths preserve legitimate future due dates / payment schedules
+        # while still clamping local-clock defaults earlier than posting_date.
+        align_invoice_dates(invoice, data['posting_date'], immediate_payment=bool(routine))
         invoice.insert()
         if _money(invoice.grand_total) != amount:
             raise ValueError('Native invoice total differs from verified capture')
