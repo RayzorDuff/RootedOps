@@ -31,6 +31,38 @@ def zero_consideration(order):
             and not any(cents(row['total']) for row in order['line_items']))
 
 
+def _normalize_coupon_code(code):
+    if not isinstance(code, str):
+        return None
+    normalized = code.strip().lower()
+    if not normalized or len(normalized) > 256:
+        return None
+    return normalized
+
+
+def _native_coupon_rules(policy):
+    blocked_raw = policy.get('blocked_coupons', [])
+    funding_raw = policy.get('coupon_funding', {})
+    if not isinstance(blocked_raw, list) or not isinstance(funding_raw, dict):
+        raise OrderReview('channel_tax_configuration_review')
+    blocked = set()
+    for code in blocked_raw:
+        norm = _normalize_coupon_code(code)
+        if norm is None:
+            raise OrderReview('channel_tax_configuration_review')
+        blocked.add(norm)
+    funding = {}
+    for code, source in funding_raw.items():
+        norm = _normalize_coupon_code(code)
+        if norm is None:
+            raise OrderReview('channel_tax_configuration_review')
+        if norm in funding and funding[norm] != source:
+            funding[norm] = '__conflict__'
+        else:
+            funding[norm] = source
+    return blocked, funding
+
+
 def woo_evidence(order, event, policy, *, issuing=False, dynamic=None, shipping_exception_method=None):
     """Use signed checkout amounts and match rate IDs, never derive a tax charge."""
     try:
@@ -245,7 +277,32 @@ def _woo_evidence(order, event, policy, *, issuing, dynamic, shipping_exception_
             or sum(Decimal(row['merchandise_tax']) for row in components) != cents(order['cart_tax'])
             or sum(Decimal(row['shipping_tax']) for row in components) != cents(order['shipping_tax'])):
         raise OrderReview('tax_checkout_mismatch_review')
-    if scoped or cents(order['discount_total']):
+    native_coupons = policy.get('native_woo_coupons', False)
+    if type(native_coupons) is not bool:
+        raise OrderReview('channel_tax_configuration_review')
+    if native_coupons:
+        blocked, funding = _native_coupon_rules(policy)
+        coupons = order['coupon_lines']
+        if not isinstance(coupons, list):
+            raise OrderReview('promotion_policy_review')
+        discount_total = cents(order['discount_total'])
+        discount_tax = cents(order['discount_tax'])
+        if discount_total and not coupons:
+            raise OrderReview('promotion_policy_review')
+        seen_codes = set()
+        for row in coupons:
+            if not isinstance(row, dict):
+                raise OrderReview('promotion_policy_review')
+            code = _normalize_coupon_code(row.get('code'))
+            if code is None or code in seen_codes or code in blocked:
+                raise OrderReview('promotion_policy_review')
+            if code in funding and funding[code] != 'seller':
+                raise OrderReview('promotion_policy_review')
+            seen_codes.add(code)
+        if (sum(cents(row['discount']) for row in coupons) != discount_total
+                or sum(cents(row['discount_tax']) for row in coupons) != discount_tax):
+            raise OrderReview('promotion_policy_review')
+    elif scoped or cents(order['discount_total']):
         coupons = order['coupon_lines']
         if ((cents(order['discount_total']) and not coupons)
                 or any(row['code'] not in policy['approved_coupons'] for row in coupons)

@@ -189,6 +189,48 @@ def channel_policy_for_quote(quote, current, retained):
     return policy
 
 
+def _normalize_coupon_code(code):
+    if not isinstance(code, str):
+        return None
+    normalized = code.strip().lower()
+    if not normalized or len(normalized) > 256:
+        return None
+    return normalized
+
+
+def _validate_native_coupons(codes, policy):
+    if not isinstance(codes, list):
+        return False
+    blocked_raw = policy.get('blocked_coupons', [])
+    funding_raw = policy.get('coupon_funding', {})
+    if not isinstance(blocked_raw, list) or not isinstance(funding_raw, dict):
+        return False
+    blocked = set()
+    for item in blocked_raw:
+        norm = _normalize_coupon_code(item)
+        if norm is None:
+            return False
+        blocked.add(norm)
+    funding = {}
+    for item, source in funding_raw.items():
+        norm = _normalize_coupon_code(item)
+        if norm is None:
+            return False
+        if norm in funding and funding[norm] != source:
+            funding[norm] = '__conflict__'
+        else:
+            funding[norm] = source
+    seen = set()
+    for raw_code in codes:
+        norm = _normalize_coupon_code(raw_code)
+        if norm is None or norm in seen or norm in blocked:
+            return False
+        if norm in funding and funding[norm] != 'seller':
+            return False
+        seen.add(norm)
+    return True
+
+
 def validate_channel_evidence(quote, event, values, policy, classes, *, checkout_key=None, shipping_exception_method=None):
     """Validate checkout proof, independent approved rules and native liabilities."""
     from datetime import datetime, timezone
@@ -202,6 +244,9 @@ def validate_channel_evidence(quote, event, values, policy, classes, *, checkout
 
     day = values['transaction_date']
     policy_digest = hashlib.sha256(json.dumps(policy, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    native_coupons = policy.get('native_woo_coupons', False)
+    if type(native_coupons) is not bool:
+        raise ValueError('Channel tax evidence is outside the current ERP policy')
     if (quote.get('policy_sha256') != policy_digest or policy.get('version') not in (1, 2) or policy.get('enabled') is not True
             or quote.get('provider') != 'woocommerce' or quote.get('site_key') != event['site_key']
             or quote.get('source_order') != event['external_order_id']
@@ -242,9 +287,13 @@ def validate_channel_evidence(quote, event, values, policy, classes, *, checkout
                 or not proof['issued_at'] <= paid <= proof['expires_at']
                 or not 0 <= proof['expires_at'] - proof['issued_at'] <= 300
                 or datetime.fromtimestamp(proof['issued_at'], timezone.utc).date().isoformat() != day
-                or any(policy.get('coupon_funding', {}).get(code) != 'seller'
-                       for code in quote['promotion_codes'])):
+                or (not _validate_native_coupons(quote.get('promotion_codes'), policy)
+                    if native_coupons
+                    else any(policy.get('coupon_funding', {}).get(code) != 'seller'
+                             for code in quote['promotion_codes']))):
             raise ValueError('ERP pre-payment proof differs from checkout determination')
+    elif native_coupons and not _validate_native_coupons(quote.get('promotion_codes'), policy):
+        raise ValueError('Channel tax coupon evidence is outside the current ERP policy')
     dynamic = quote.get('co_gis')
     if dynamic is not None:
         from .co_gis_policy import effective_rule
