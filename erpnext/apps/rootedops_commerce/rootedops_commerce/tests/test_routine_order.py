@@ -29,8 +29,17 @@ class TestRoutineOrder(IntegrationTestCase):
               patch.object(frappe, 'logger') as logger):
             response = operation('private-payload')
         self.assertEqual(response.status_code, 500)
-        self.assertEqual(response.get_json(), dict(operation='operation', exc_type='RuntimeError',
-                                                   correlation='a' * 32, status=500))
+        self.assertEqual(
+            response.get_json(),
+            dict(
+                operation='operation',
+                exc_type='RuntimeError',
+                correlation='a' * 32,
+                status=500,
+                retryable=True,
+                error_category='transient',
+            ),
+        )
         rollback.assert_called_once()
         clear_messages.assert_called_once()
         self.assertNotIn('instance-secret', str(logger.mock_calls))
