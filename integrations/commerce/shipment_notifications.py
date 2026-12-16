@@ -711,6 +711,18 @@ def sync_order_notifications(db: sqlite3.Connection, order_snapshot: dict, *,
     return results
 
 
+def named_items(line_quantities, woo_lines):
+    """Resolve exact order-line identity; never guess names from inventory codes."""
+    items = []
+    for line_id, quantity in line_quantities:
+        row = woo_lines.get(str(line_id))
+        if (not row or not str(row.get('name') or '').strip()
+                or not 0 < quantity <= int(row['quantity'])):
+            raise NotificationBlocked('Missing or inconsistent Woo order line for notification')
+        items.append(dict(name=row['name'], quantity=quantity))
+    return items
+
+
 def _main():
     import argparse
     import os
@@ -782,7 +794,18 @@ def _main():
                 except NotificationBlocked:
                     continue
 
-                total_ordered_units = sum(int(l.get('quantity', 1)) for l in (snapshot.get('lines') or []))
+                if status in ('cancelled', 'refunded', 'failed') or snapshot.get('refunds'):
+                    continue
+                remote = _woo_rootedops_request(
+                    woo_origin, woo_auth, 'GET',
+                    f'/orders/{quote(str(order_id), safe="")}/fulfillment-events',
+                )
+                woo_lines = {str(row['line_id']): row for row in remote['order_lines']}
+                order_items = named_items(
+                    [(str(row['line_id']), int(row['quantity'])) for row in snapshot.get('lines', [])],
+                    woo_lines,
+                )
+                total_ordered_units = sum(item['quantity'] for item in order_items)
                 box_rows = pg.execute(
                     """SELECT b.id::text, b.reference, b.preparation, b.postage, b.carrier_environment,
                               b.carrier, b.service, b.tracking, b.print_state, b.handover_at, b.delivered_at,
@@ -814,20 +837,18 @@ def _main():
                      handover_at, delivered_at, dnote, pnote, created_at, pk_date, pk_conf,
                      prep_at, confirm_at, note_at, unit_count, box_method) = row
                     unit_rows = pg.execute(
-                        """SELECT coalesce(nullif(public.mp_shipping_unit_display(a)->>'item_name', ''), a.product_code, 'Item') AS nm,
-                                  count(*)::int AS qty
+                        """SELECT a.line_id, count(*)::int
                            FROM public.mp_shipping_box_units u
                            JOIN public.mp_commerce_inventory_assignments a
                              ON (a.provider, a.site_key, a.reference) = (u.provider, u.site_key, u.assignment_reference)
                            WHERE u.box_id = %s::uuid
-                           GROUP BY 1 ORDER BY 1""",
-                        (bid,),
+                             AND a.external_order_id = %s
+                           GROUP BY a.line_id ORDER BY a.line_id""",
+                        (bid, order_id),
                     ).fetchall()
-                    box_items = [dict(name=nm, quantity=qty) for nm, qty in unit_rows] or [
-                        dict(name=l.get('name') or l.get('erp_item_code') or 'Item',
-                             quantity=int(l.get('quantity', 1)))
-                        for l in snapshot.get('lines', [])
-                    ]
+                    box_items = named_items(unit_rows, woo_lines)
+                    if sum(item['quantity'] for item in box_items) != int(unit_count or 0):
+                        raise NotificationBlocked('Box assignment quantity differs from order lines')
                     manual_date = re.match(r'^(\d{4}-\d{2}-\d{2}) · ', pnote or '')
                     dropoff_planned = bool(pnote and re.search(r'drop[- ]?off|post office', pnote, re.IGNORECASE))
                     scheduled_date = pk_date or (manual_date.group(1) if manual_date else None)
@@ -855,11 +876,6 @@ def _main():
                         all_order_units_delivered=all_delivered,
                         box_contents=box_items,
                     ))
-                order_items = [
-                    dict(name=l.get('name') or l.get('erp_item_code') or 'Item',
-                         quantity=int(l.get('quantity', 1)))
-                    for l in snapshot.get('lines', [])
-                ]
                 order_method = boxes[0]['fulfillment_method'] if boxes else str(snapshot.get('delivery_method') or 'shipping')
                 if order_method not in FULFILLMENT_METHODS:
                     order_method = 'shipping'
