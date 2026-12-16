@@ -134,3 +134,65 @@ class ParticipantTests(unittest.TestCase):
                                        bind='0.0.0.0', probe=['/test/probe'],
                                        source=dict(site_key='danks.store'),
                                        authorization='Bearer ' + 'x' * 45))
+
+    def test_rollback_restores_catalog_active_mappings_and_allows_subsequent_cycle(self):
+        fixture = Fixture()
+        fixture.rows[0]['lifecycle_state'] = 'active'
+        fixture.woo['17']['tax_status'] = 'taxable'
+        packet, *_ = prepare(fixture.base, fixture.snapshot(), DAY)
+        previous = policy_digest(fixture.base)
+        job = policy_digest(packet)
+        packet.update(previous=previous, job=job)
+        prior_active = {'999': {'sku': 'PRIOR-SKU', 'erp_item_code': 'ERP-PRIOR', 'ecommerce_id': 62}}
+        prior_job = 'a' * 64
+        for party in peer.PARTIES:
+            with self.subTest(party=party), tempfile.TemporaryDirectory() as directory, \
+                    patch.object(peer, 'collect', side_effect=lambda *_: fixture.snapshot()), \
+                    patch.object(peer.subprocess, 'run') as probe, \
+                    patch.object(peer, 'datetime') as clock:
+                probe.return_value.stdout = json.dumps(dict(catalog_job=job, catalog_active=packet['active'],
+                                                           policy_sha256=packet['digest']))
+                clock.now.return_value.date.return_value.isoformat.return_value = DAY
+                path = Path(directory) / 'runtime'
+                key = 'commerce_channel_tax_policy' if party == 'erp' else 'channel_tax_policy'
+                initial = {
+                    key: fixture.base,
+                    'site_key': fixture.base['site_key'],
+                    'policy_sha256': previous,
+                    'catalog_job': prior_job,
+                    'catalog_active': prior_active,
+                }
+                if party == 'checkout':
+                    initial['mappings'] = prior_active
+                peer.publish(path, initial)
+                adapter = peer.Participant(dict(party=party, runtime=path, state=directory,
+                                                probe=['/test/probe'],
+                                                source=dict(site_key=fixture.base['site_key'])))
+                adapter.execute('stage', packet)
+                adapter.execute('activate', dict(job=job, previous=previous))
+                live_after_activate = peer.private_json(path)
+                self.assertEqual(live_after_activate['catalog_active'], packet['active'])
+                if party == 'checkout':
+                    self.assertEqual(live_after_activate['mappings'], packet['active'])
+
+                rb = adapter.execute('recover', dict(job=job, previous=previous, rollback=True))
+                self.assertEqual(rb, dict(recovered=job, active_digest=previous, rolled_back=True))
+                restored = peer.private_json(path)
+                self.assertEqual(policy_digest(restored[key]), previous)
+                self.assertEqual(restored['catalog_job'], prior_job)
+                self.assertEqual(restored['catalog_active'], prior_active)
+                if party == 'checkout':
+                    self.assertEqual(restored['mappings'], prior_active)
+                if party == 'woo':
+                    self.assertEqual(restored['policy_sha256'], previous)
+                self.assertFalse((Path(directory) / 'pending.json').exists())
+                self.assertFalse((Path(directory) / (job + '.json')).exists())
+
+                # Subsequent clean cycle after rollback succeeds without wedging.
+                self.assertEqual(adapter.execute('stage', packet),
+                                 dict(staged=job, compatible=True, retained=previous))
+                self.assertEqual(adapter.execute('activate', dict(job=job, previous=previous)),
+                                 dict(active=job))
+                self.assertEqual(adapter.execute('observed', dict(job=job)),
+                                 dict(job=job, party=party, digest=packet['digest'],
+                                      active_sha256=policy_digest(packet['active'])))

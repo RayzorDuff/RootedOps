@@ -530,6 +530,8 @@ class CatalogMappingUnitTests(unittest.TestCase):
         sent_ids = [p["woo_id"] for p in sent["payload"]["products"]]
         self.assertEqual(sent_ids, [1062, 1064])
         self.assertEqual(sent["payload"]["products"][1]["available"], 0)
+        self.assertIs(sent["payload"]["products"][1].get("disable_pending"), True)
+        self.assertNotIn("disable_pending", sent["payload"]["products"][0])
         # Verify record_sync_readback sent with actual Woo quantities and actor/provider/site_key
         rb_calls = [
             json.loads(call.args[1][0])
@@ -649,6 +651,121 @@ class CatalogMappingUnitTests(unittest.TestCase):
             "disabled_ecommerce_ids": [86],
         })
         self.assertEqual(cm.validate_legacy_24_rollback(drained_safe_mp, legacy_cfg)["state"], "legacy_24_equivalent")
+
+    def test_mp_publication_disable_pending_non_publish_draft_readback_and_bootstrap_cli(self):
+        import io
+        import os
+        import mp_publication as pub
+
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import commerce_catalog_bootstrap as boot
+
+        cohort = {
+            "cohort_revision": "rev-pub-draft",
+            "active_mappings": [
+                {"revision": 1, "ecommerce_id": 62, "woo_id": 1062, "sku": "SKU-62", "source_key": "src:62"},
+            ],
+            "paused_mappings": [],
+            "disable_pending_mappings": [
+                {"revision": 2, "ecommerce_id": 86, "woo_id": 1086, "sku": "SKU-86", "source_key": "src:86"},
+            ],
+            "order_mappings": [],
+            "disabled_ecommerce_ids": [86],
+        }
+        mp = self._fake_mp(cohort)
+        config = self._legacy_config(catalog_mode="dynamic_reviewed")
+        sent = {}
+
+        def fake_woo(origin, auth, method, path, payload=None):
+            sent["payload"] = payload
+            return {
+                "status": "published",
+                "count": 2,
+                "revision": 91,
+                "products": [
+                    {"woo_id": 1062, "sku": "SKU-62", "quantity": 4, "woo_status": "publish"},
+                    {"woo_id": 1086, "sku": "SKU-86", "quantity": 0, "woo_status": "draft"},
+                ],
+            }
+
+        snapshot = {"revision": 91, "products": [{"woo_id": 1062, "available": 4, "represented": {}}]}
+        with patch.dict(os.environ, {"WOO_MP_AUTHORIZATION": "Bearer test"}), \
+                patch.object(pub, "deliver_dispatches", return_value=[]), \
+                patch.object(pub, "inventory_snapshot", return_value=snapshot):
+            res = pub.publish(mp, object(), config, request=fake_woo)
+        self.assertEqual(res["inventory"]["status"], "published")
+        dis_row = next(p for p in sent["payload"]["products"] if p["woo_id"] == 1086)
+        self.assertEqual(dis_row["available"], 0)
+        self.assertIs(dis_row["disable_pending"], True)
+        rb_calls = [
+            json.loads(call.args[1][0])
+            for call in mp._db.execute.call_args_list
+            if len(call.args) > 1 and "record_sync_readback" in str(call.args[1])
+        ]
+        self.assertEqual(len(rb_calls), 1)
+        self.assertEqual(rb_calls[0]["results"][1]["woo_status"], "draft")
+        self.assertEqual(rb_calls[0]["results"][1]["woo_stock"], 0)
+
+        # CLI bootstrap-cohort defaults to --dry-run (no MP writes) and requires --apply to mutate.
+        with TemporaryDirectory() as directory:
+            cfg_path = Path(directory) / "orders.json"
+            cfg_path.write_text(json.dumps(self._legacy_config(catalog_mode="legacy_24")))
+            cfg_path.chmod(0o600)
+
+            out = io.StringIO()
+            with patch("sys.stdout", out):
+                rc = boot.main(["bootstrap-cohort", "--config", str(cfg_path), "--actor", "op@danks.store"])
+            self.assertEqual(rc, 0)
+            dry = json.loads(out.getvalue())
+            self.assertEqual(dry["mode"], "dry_run")
+            self.assertEqual(dry["count"], 24)
+            self.assertEqual(dry["ecommerce_ids"][0], 62)
+            self.assertEqual(dry["ecommerce_ids"][-1], 85)
+
+            # --apply calls bootstrap_existing_cohort
+            boot_db = MagicMock()
+            boot_db.execute.return_value.fetchone.return_value = ({"ok": True, "bootstrapped": 24},)
+            boot_cm = MagicMock()
+            boot_cm.__enter__.return_value = boot_db
+            boot_mp = SimpleNamespace(connect=lambda: boot_cm)
+            applied = boot.run_bootstrap_cohort(
+                self._legacy_config(catalog_mode="legacy_24"),
+                actor="op@danks.store",
+                apply=True,
+                mp=boot_mp,
+            )
+            self.assertEqual(applied["mode"], "applied")
+            self.assertEqual(applied["result"]["bootstrapped"], 24)
+
+            # CLI new-product defaults to --dry-run without mutating ERP/Woo/MP.
+            req_path = Path(directory) / "req.json"
+            req_payload = {
+                "request_id": "00000000-0000-0000-0000-000000000086",
+                "idempotency_key": "k-86",
+                "ecommerce_id": 86,
+                "provider": "woocommerce",
+                "site_key": "danks.store",
+                "payload": {
+                    "public_title": "Blue Oyster Block",
+                    "sku": "SKU-86",
+                    "erp_item_code": "ERP-86",
+                    "uom": "Nos",
+                    "category": "Grow Kits",
+                    "price": "24.50",
+                    "currency": "USD",
+                    "product_type": "simple",
+                },
+            }
+            req_path.write_text(json.dumps(req_payload))
+            req_path.chmod(0o600)
+            out_np = io.StringIO()
+            with patch("sys.stdout", out_np):
+                rc_np = boot.main(["new-product", "--request", str(req_path)])
+            self.assertEqual(rc_np, 0)
+            dry_np = json.loads(out_np.getvalue())
+            self.assertEqual(dry_np["mode"], "dry_run")
+            self.assertEqual(dry_np["request"]["sku"], "SKU-86")
+            self.assertEqual(dry_np["request"]["price"], "24.50")
 
 
 if __name__ == "__main__":

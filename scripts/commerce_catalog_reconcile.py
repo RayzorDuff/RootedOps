@@ -50,12 +50,14 @@ def prepare(base, snapshot, day):
     # Construct the only authorized delta independently, preserving every other term.
     allowed = deepcopy(base)
     gis = allowed['co_gis']
+    gis['item_classifications'] = {}
+    gis['item_reviews'] = {}
     for key in selected:
         review = projected[key]['review']
         code = review['item']
         require(allowed['item_classes'].get(code) in (None, 'grocery_food', 'cultivation_supply', 'other_reviewed'))
         allowed['item_classes'][code] = review['commercial_class']
-        gis.setdefault('item_reviews', {})[code] = review['name']
+        gis['item_reviews'][code] = review['name']
         gis['item_classifications'][code] = review['gis_classification']
     require(plan['policy'] == allowed)
     active = {target(row): plan['mappings'][target(row)] for row in rows if row['lifecycle_state'] == 'active'}
@@ -117,6 +119,14 @@ def status(api, row, result):
                     erp_item_code=row['erp_item_code'], result=result))
 
 
+def _has_uncertain_commit(db, job):
+    return db.execute(
+        "SELECT 1 FROM events WHERE job=? AND state='committing' "
+        "AND rowid > COALESCE((SELECT MAX(rowid) FROM events WHERE job=? AND state='recovered'), 0)",
+        (job, job),
+    ).fetchone() is not None
+
+
 def cycle(api, db, now):
     day = datetime.fromtimestamp(now, timezone.utc).date().isoformat()
     previous, raw = db.execute('SELECT digest,policy FROM policies JOIN channel ON current=digest').fetchone()
@@ -141,8 +151,15 @@ def cycle(api, db, now):
     packet['previous'] = previous
     with db:
         db.execute("INSERT OR IGNORE INTO jobs VALUES(?,?,0,0,'pending')", (job, json.dumps(packet)))
-    attempts, due, state = db.execute('SELECT attempts,due,state FROM jobs WHERE job=?', (job,)).fetchone()
-    uncertain = db.execute("SELECT 1 FROM events WHERE job=? AND state='committing'", (job,)).fetchone()
+    stored_raw, attempts, due, state = db.execute(
+        'SELECT packet,attempts,due,state FROM jobs WHERE job=?', (job,)
+    ).fetchone()
+    if state not in ('ready', 'recovered') and digest == previous:
+        stored_previous = json.loads(stored_raw).get('previous')
+        if stored_previous:
+            previous = stored_previous
+            packet['previous'] = previous
+    uncertain = _has_uncertain_commit(db, job)
 
     def observe():
         observed = {}
@@ -163,7 +180,7 @@ def cycle(api, db, now):
                 pass
             with db:
                 db.execute('INSERT INTO events VALUES(?,?,?)', (job, now, 'revoked'))
-                db.execute("UPDATE jobs SET state='policy_pending' WHERE job=?", (job,))
+                db.execute("UPDATE jobs SET state='policy_pending', attempts=0, due=0 WHERE job=?", (job,))
             return 'policy_pending'
         return 'ready'
     if state == 'ready' or attempts >= LIMIT or due > now:
@@ -222,7 +239,7 @@ def cycle(api, db, now):
         with db:
             event(issue)
         # An uncertain commit may already have succeeded. Do not overwrite its receipt.
-        if db.execute("SELECT 1 FROM events WHERE job=? AND state='committing'", (job,)).fetchone() is None:
+        if not _has_uncertain_commit(db, job):
             pending(issue)
         return issue
 
@@ -237,16 +254,24 @@ def recover(api, db, job, now, *, rollback=False):
     # Refuse to roll back a job that is already the committed channel policy unless explicitly requested.
     if row[1] == 'ready' and current_digest == packet['digest'] and not rollback:
         raise Blocked()
+    if rollback:
+        require(current_digest in (previous, packet['digest']))
+        require(db.execute('SELECT 1 FROM policies WHERE digest=?', (previous,)).fetchone() is not None)
     results = {}
     for party in PARTIES:
-        results[party] = api.peer(party, 'recover', dict(job=job, previous=previous, rollback=rollback))
+        res = api.peer(party, 'recover', dict(job=job, previous=previous, rollback=rollback))
+        if rollback:
+            require(isinstance(res, dict) and res.get('active_digest') == previous)
+        results[party] = res
     if rollback:
         api.mp(dict(action='revoke', provider='woocommerce', site_key=packet['site_key'],
                     job=job, digest=packet['digest'], reason='interrupted_rollout'))
     with db:
+        if rollback:
+            db.execute('UPDATE channel SET current=? WHERE id=1', (previous,))
         db.execute('INSERT INTO events VALUES(?,?,?)', (job, now, 'recovered'))
         db.execute("UPDATE jobs SET state='recovered', attempts=0, due=0 WHERE job=?", (job,))
-    return dict(recovered=job, parties=results)
+    return dict(recovered=job, parties=results, current_digest=previous if rollback else current_digest)
 
 
 def main():
