@@ -768,7 +768,13 @@ function rootedops_mp_fulfillment_events_status($request) {
     $order = rootedops_mp_order((int) $request['id']);
     $events = $order->get_meta('_rootedops_mp_fulfillment_events', true);
     if (!is_array($events)) $events = array();
+    $order_lines = array();
+    foreach ($order->get_items('line_item') as $id => $item) {
+        $order_lines[] = array('line_id' => (string) $id,
+            'name' => $item->get_name(), 'quantity' => (int) $item->get_quantity());
+    }
     return array(
+        'order_lines' => $order_lines,
         'order_id' => $order->get_id(),
         'order_status' => $order->get_status(),
         'fulfillment_status' => (string) $order->get_meta('_rootedops_fulfillment_status', true),
