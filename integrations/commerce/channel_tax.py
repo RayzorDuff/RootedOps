@@ -63,6 +63,29 @@ def _native_coupon_rules(policy):
     return blocked, funding
 
 
+SAFE_SCHEMA_KEYS = frozenset({
+    'evidence_id', 'valid_from', 'valid_through', 'shipping_methods', 'rounding',
+    'retail_delivery_fee', 'source_references', 'rates', 'classes', 'dynamic_classes',
+    'item_classes', 'co_gis', 'pickup', 'origin', 'merchant_id', 'policy_id', 'site_key',
+})
+
+
+def _channel_diagnostic_reason(exc):
+    reason = getattr(exc, 'reason', None)
+    if isinstance(reason, str) and reason:
+        return reason
+    if isinstance(exc, KeyError):
+        key = exc.args[0] if exc.args else None
+        if isinstance(key, str) and key in SAFE_SCHEMA_KEYS:
+            return f'missing_{key}'
+        return 'missing_required_field'
+    if isinstance(exc, ArithmeticError):
+        return 'invalid_decimal_amount'
+    if isinstance(exc, (TypeError, AttributeError)):
+        return 'invalid_payload_shape'
+    return 'channel_validation_error'
+
+
 def woo_evidence(order, event, policy, *, issuing=False, dynamic=None, shipping_exception_method=None):
     """Use signed checkout amounts and match rate IDs, never derive a tax charge."""
     try:
@@ -73,7 +96,7 @@ def woo_evidence(order, event, policy, *, issuing=False, dynamic=None, shipping_
     except OrderReview:
         raise
     except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError) as exc:
-        raise OrderReview('channel_tax_review') from exc
+        raise OrderReview('channel_tax_review', reason=_channel_diagnostic_reason(exc)) from exc
 
 
 def _woo_evidence(order, event, policy, *, issuing, dynamic, shipping_exception_method=None):
@@ -312,13 +335,16 @@ def _woo_evidence(order, event, policy, *, issuing, dynamic, shipping_exception_
                 or sum(cents(row['discount']) for row in coupons) != cents(order['discount_total'])
                 or sum(cents(row['discount_tax']) for row in coupons) != cents(order['discount_tax'])):
             raise OrderReview('promotion_policy_review')
+    evidence_id = rule.get('evidence_id')
+    if not isinstance(evidence_id, str) or not evidence_id.strip():
+        raise OrderReview('channel_tax_configuration_review', reason='missing_evidence_id')
     packet = dict(schema_version=2, provider='woocommerce', site_key=event['site_key'],
                   source_order=event['external_order_id'], revision=event['revision'],
                   source_event=event['event_id'], policy_id=policy['policy_id'],
                   policy_sha256=policy_digest(policy),
                   currency=event['currency'], channel='pickup' if pickup else 'shipping',
                   location_ref=event['commercial']['destination'],
-                  address_ref=address_ref, jurisdiction_evidence=rule['evidence_id'],
+                  address_ref=address_ref, jurisdiction_evidence=evidence_id,
                   responsibility=NO_COLLECTION if no_collection else MERCHANT_TAX,
                   lines=lines, components=components, tax_total=str(cents(order['total_tax'])),
                   calculated_total=event['total'], payment_reference=event['processor_payment_id'],

@@ -10,6 +10,7 @@ from frappe.tests import IntegrationTestCase
 from frappe.utils import today
 
 from rootedops_commerce.clover_payment import read_routine_capture, reconcile_capture
+from rootedops_commerce.co_gis_policy import dynamic_evidence_id
 from rootedops_commerce.diagnostics import commerce_rpc
 from rootedops_commerce.external_receipt import canonical
 from rootedops_commerce.order_service import stage_order
@@ -347,3 +348,201 @@ class TestRoutineOrder(IntegrationTestCase):
                             is_cancelled=0), fields=['debit', 'credit'])
                         self.assertEqual(sum(float(row.credit) - float(row.debit) for row in entries),
                                          float(tax_amount))
+
+    def test_dynamic_co_gis_pickup_and_local_delivery_without_rule_evidence_id(self):
+        """Production co_gis.rule omits evidence_id; pickup & local delivery must stage and post GL cleanly."""
+        def make(doctype, **fields):
+            return frappe.get_doc(dict(doctype=doctype, **fields)).insert()
+
+        day = today()
+        year = date.fromisoformat(day).year
+        if not frappe.db.exists('Fiscal Year', {'year_start_date': ('<=', day),
+                                                'year_end_date': ('>=', day), 'disabled': 0}):
+            make('Fiscal Year', year=f'Synthetic CO {year}', year_start_date=f'{year}-01-01',
+                 year_end_date=f'{year}-12-31')
+        if not frappe.db.exists('Warehouse Type', 'Transit'):
+            fields = {'name': 'Transit'}
+            autoname = frappe.get_meta('Warehouse Type').autoname or ''
+            if autoname.startswith('field:'):
+                fields[autoname.split(':', 1)[1]] = 'Transit'
+            make('Warehouse Type', **fields)
+        if not frappe.db.exists('Party Type', 'Customer'):
+            make('Party Type', party_type='Customer', account_type='Receivable')
+        if not frappe.db.exists('Item Group', 'All Item Groups'):
+            make('Item Group', item_group_name='All Item Groups', is_group=1)
+        if not frappe.db.exists('UOM', 'Nos'):
+            make('UOM', uom_name='Nos', must_be_whole_number=1)
+
+        run_id = frappe.generate_hash(length=5)
+        company = make('Company', company_name='Synthetic CO Company ' + run_id, abbr=run_id.upper(),
+                       default_currency='USD', country='United States', chart_of_accounts='Standard')
+        customer = make('Customer', customer_name='Synthetic CO Guest ' + run_id, customer_type='Individual')
+        price = make('Price List', price_list_name='Synthetic CO USD ' + run_id, currency='USD', selling=1, enabled=1)
+        item = make('Item', item_code='SYN-CO-FOOD-' + run_id, item_name='Synthetic CO Grocery',
+                    item_group='All Item Groups', stock_uom='Nos', is_stock_item=0)
+        freight = make('Item', item_code='SYN-CO-FREIGHT-' + run_id, item_name='Synthetic CO Freight',
+                       item_group='All Item Groups', stock_uom='Nos', is_stock_item=0)
+        parent_asset = frappe.db.get_value('Account', {'company': company.name, 'root_type': 'Asset', 'is_group': 1})
+        clearing = make('Account', account_name='Synthetic CO Clearing', parent_account=parent_asset,
+                        company=company.name, account_type='Bank', account_currency='USD')
+        liabilities = frappe.db.get_value('Account', {'company': company.name, 'root_type': 'Liability', 'is_group': 1})
+        tax_account = make('Account', account_name='Synthetic Johnstown Tax', parent_account=liabilities,
+                           company=company.name, account_type='Tax', account_currency='USD')
+
+        start, stop = f'{year}-01-01', f'{year}-12-31'
+        dates = dict(valid_from=start, valid_through=stop)
+        site_key = f'synthetic-co-{run_id}.invalid'
+        state_id, county_id, city_id = 'a' * 32, 'b' * 32, 'c' * 32
+        pickup_origin = dict(country='US', state='CO', postcode='80534', city='Johnstown',
+                             address_1='10 Fixture Origin', address_2='')
+        origin_ref = hashlib.sha256(json.dumps([
+            pickup_origin[k].strip().upper()
+            for k in ('country', 'state', 'postcode', 'city', 'address_1', 'address_2')
+        ]).encode()).hexdigest()
+        delivery_ref = 'e' * 64
+
+        policy = dict(**dates, enabled=True, version=1, policy_id='routine-co-274-v1',
+                      erp_site=frappe.local.site, site_key=site_key, company=company.name,
+                      selling_price_list=price.name, guest_customer=customer.name, max_order_total='500.00',
+                      merchant_id='SYNTHETIC-CO', clearing_account=clearing.name, tax_policy_id='tax-co-274-v1',
+                      posting_date_basis='same_utc_checkout_and_paid_day')
+
+        # Intentionally omit evidence_id from co_gis.rule to match production configuration (issue #274)
+        co_gis_rule = dict(**dates, rates={}, classes={}, rounding='line',
+                           shipping_methods=['pickup_location:0', 'free_shipping:3'],
+                           source_references=['synthetic-co-gis'],
+                           freight_review_reference='synthetic-freight-review',
+                           retail_delivery_fee=dict(disposition='not_due', review_reference='synthetic-rdf-2026'))
+        tax = dict(**dates, enabled=True, version=2, policy_id='tax-co-274-v1', shipping_item=freight.name,
+                   merchant_id='synthetic-seller', prepayment_required=True,
+                   destinations={},
+                   item_classes={item.name: 'grocery_food', freight.name: 'shipping'},
+                   pickup={'pickup_location:0': dict(co_gis=True, origin=pickup_origin)},
+                   co_gis=dict(
+                       rule=co_gis_rule,
+                       item_classifications={item.name: 623},
+                       authorities={
+                           'state:' + state_id: dict(name='Colorado', tax_types={}),
+                           'county:' + county_id: dict(name='Weld', tax_types={}),
+                           'municipal:' + city_id: dict(name='Johnstown', tax_types={
+                               'Sales': dict(account_head=tax_account.name, rate_ids={'0.035': '21'})}),
+                       }))
+        secret = 'synthetic-co-secret-for-tests-only'
+        checkout_secret = 'synthetic-co-prepayment-secret-for-tests'
+        cfg = dict(commerce_order_integration_enabled=True, commerce_routine_order=policy,
+                   commerce_order_shipping_item=freight.name,
+                   commerce_channel_tax_policy=tax,
+                   commerce_tax_item_class_map={item.name: 'grocery_food', freight.name: 'shipping'},
+                   commerce_channel_tax_evidence_key=secret,
+                   commerce_checkout_tax_evidence_key=checkout_secret,
+                   commerce_clover_capture_pilot=dict(enabled=True, evidence_hmac=secret,
+                       merchant_id=policy['merchant_id'], company=company.name, clearing_account=clearing.name))
+
+        def sign(data):
+            return hmac.digest(secret.encode(), canonical(data), 'sha256').hex()
+
+        with patch.dict(frappe.conf, cfg):
+            for number, channel, method, addr_ref in (
+                ('9950', 'pickup', 'pickup_location:0', origin_ref),
+                ('9951', 'shipping', 'free_shipping:3', delivery_ref),
+            ):
+                payment = 'synthetic-co-charge-' + run_id + '-' + number
+                co_gis_evidence = dict(
+                    version=1, provider='co-ttr', dataset='co-ttr-current-v1',
+                    address_ref=addr_ref, day=day,
+                    determinations={'623': dict(
+                        location_code='03-0075', classification_id=623, total_rate='0.035',
+                        record_id='sha256:' + 'f' * 64,
+                        taxes=[
+                            dict(level='state', id=state_id, name='Colorado', answer='exempt',
+                                 tax_type='Sales', rate='0.029'),
+                            dict(level='county', id=county_id, name='Weld', answer='taxable',
+                                 tax_type='Sales', rate='0'),
+                            dict(level='municipal', id=city_id, name='Johnstown', answer='taxable',
+                                 tax_type='Sales', rate='0.035'),
+                        ])})
+                derived_id = dynamic_evidence_id(co_gis_evidence)
+                event = dict(provider='woocommerce', site_key=site_key, external_order_id=number, revision=1,
+                             event_id=hashlib.sha256((run_id + number).encode()).hexdigest(),
+                             order_intake_mode='reviewed_mapping', payment_processor='clover',
+                             currency='USD', total='10.30', external_customer_id=None, refunds=[],
+                             status='processing', processor_payment_id=payment,
+                             source_created_gmt=day + 'T10:00:00',
+                             commercial=dict(line_totals={'1': '9.95'}, line_subtotals={'1': '9.95'},
+                                             shipping='0.00', tax='0.35', destination='synthetic-co-dest'),
+                             lines=[dict(line_id='1', erp_item_code=item.name, quantity=1)])
+                quote = dict(schema_version=2, provider='woocommerce', site_key=site_key, source_order=number,
+                             revision=1, source_event=event['event_id'], policy_id=tax['policy_id'], currency='USD',
+                             channel=channel, shipping_method=method, location_ref='synthetic-co-dest',
+                             address_ref=addr_ref,
+                             policy_sha256=hashlib.sha256(canonical(tax)).hexdigest(),
+                             jurisdiction_evidence=derived_id,
+                             merchant_id='synthetic-seller', rounding='line', fee_disposition='not_due',
+                             co_gis=co_gis_evidence,
+                             responsibility=dict(calculator='channel', collector='merchant', holder='merchant',
+                                                 remitter='merchant', settlement_recipient='merchant',
+                                                 tax_in_settlement=True),
+                             tax_total='0.35', calculated_total='10.30', payment_reference=payment,
+                             paid_at_gmt=day + 'T11:00:00', promotion_digest=None, promotion_codes=[],
+                             components=[dict(level='municipal', authority='Johnstown', jurisdiction_id=city_id,
+                                              account_head=tax_account.name, rate_id='21',
+                                              merchandise_tax='0.35', shipping_tax='0.00', tax_amount='0.35')],
+                             lines=[
+                                 dict(kind='merchandise', line_id='1', item_code=item.name, tax_class='grocery_food',
+                                      quantity=1, subtotal='9.95', line_total='9.95', tax='0.35',
+                                      rate_allocations={'21': '0.35'}, zero_reason='rounded_zero',
+                                      tax_outcome='positive_tax'),
+                                 dict(kind='shipping', line_id='2', item_code=freight.name, tax_class='shipping',
+                                      quantity=1, subtotal='0.00', line_total='0.00', tax='0.00',
+                                      rate_allocations={}, zero_reason='zero_net_amount',
+                                      tax_outcome='zero_taxable_base'),
+                             ])
+                excluded = {'revision', 'source_event', 'payment_reference', 'paid_at_gmt', 'promotion_digest'}
+                basis = {key: value for key, value in quote.items() if key not in excluded}
+                paid = int(datetime.fromisoformat(quote['paid_at_gmt']).replace(tzinfo=timezone.utc).timestamp())
+                prepayment = dict(version=1, site_key=site_key, merchant_id='synthetic-seller',
+                                  order_id=int(number), policy_sha256=quote['policy_sha256'],
+                                  snapshot_sha256='b' * 64, issued_at=paid - 1, expires_at=paid + 30,
+                                  determination_sha256=hashlib.sha256(canonical(basis)).hexdigest())
+                quote['prepayment'] = dict(
+                    proof=prepayment,
+                    signature=hmac.digest(checkout_secret.encode(), canonical(prepayment), 'sha256').hex())
+                quote['quote_id'] = hashlib.sha256(canonical(quote)).hexdigest()
+                draft = dict(company=company.name, customer=customer.name, selling_price_list=price.name,
+                             currency='USD', conversion_rate=1, transaction_date=day, delivery_date=day,
+                             ignore_pricing_rule=1, docstatus=0,
+                             items=[dict(item_code=item.name, qty=1, rate='9.95')],
+                             taxes=[dict(charge_type='Actual', account_head=tax_account.name,
+                                         description='Johnstown municipal tax', tax_amount='0.35')])
+                packet = dict(event=dict(event, tax_quote=quote), reviewed_draft=draft,
+                              channel_tax_signature=sign(quote), routine=True)
+
+                # Tampered jurisdiction_evidence must fail closed at ERP staging
+                bad_quote = dict(quote, jurisdiction_evidence='co-ttr:' + '0' * 64)
+                bad_quote['quote_id'] = hashlib.sha256(canonical(bad_quote)).hexdigest()
+                bad_packet = dict(event=dict(event, tax_quote=bad_quote), reviewed_draft=draft,
+                                  channel_tax_signature=sign(bad_quote), routine=True)
+                with self.assertRaises(ValueError):
+                    stage_order(bad_packet)
+
+                staged = stage_order(packet)
+                self.assertEqual(frappe.db.get_value('Sales Order', staged['sales_order'], 'docstatus'), 0)
+
+                cap_proof = dict(provider='woocommerce', site_key=site_key, external_order_id=number,
+                                 routine_policy_id=policy['policy_id'], source_revision=1,
+                                 channel_quote_id=quote['quote_id'], merchant_id=policy['merchant_id'],
+                                 payment_id=payment, posting_date=day, processor='clover',
+                                 provider_environment='sandbox', verification='verified_adapter', state='captured',
+                                 processor_reference_type='clover_ecommerce_charge', refunded_amount='0.00',
+                                 captured_amount='10.30', currency='USD')
+                reconciled = reconcile_capture(json.dumps(cap_proof), sign(cap_proof))
+                self.assertEqual(reconciled, reconcile_capture(json.dumps(cap_proof), sign(cap_proof)))
+                self.assertEqual(reconciled, read_routine_capture(json.dumps(cap_proof), sign(cap_proof)))
+                invoice = frappe.get_doc('Sales Invoice', reconciled['sales_invoice'])
+                self.assertEqual(float(invoice.grand_total), 10.30)
+                self.assertEqual([(row.account_head, float(row.tax_amount)) for row in invoice.taxes],
+                                 [(tax_account.name, 0.35)])
+                entries = frappe.get_all('GL Entry', filters=dict(
+                    voucher_type='Sales Invoice', voucher_no=invoice.name, account=tax_account.name,
+                    is_cancelled=0), fields=['debit', 'credit'])
+                self.assertEqual(sum(float(row.credit) - float(row.debit) for row in entries), 0.35)

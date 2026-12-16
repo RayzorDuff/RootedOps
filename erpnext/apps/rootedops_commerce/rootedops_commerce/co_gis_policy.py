@@ -1,6 +1,7 @@
 """Replay recorded Colorado GIS determinations against reviewed accounting policy."""
 from decimal import Decimal
 import hashlib
+import json
 import re
 
 CLASSIFICATIONS = {1: ('cultivation_supply', 'other_reviewed'), 623: ('grocery_food',),
@@ -95,11 +96,51 @@ def effective_rule(policy, evidence, address_ref, day, method, item_codes, paid_
                                      for row in common[1])):
             raise ValueError('Positive freight needs reviewed coverage for all jurisdictions')
         shipping = dict(rate_ids=[], zero_reason='optional_separately_stated_freight')
-    rule = dict(config['rule'], rates=rates, classes={}, dynamic_classes={item: classes[code] for item, code in by_item.items()})
+    explicit_evidence = config['rule'].get('evidence_id')
+    if explicit_evidence is not None:
+        if not isinstance(explicit_evidence, str) or not explicit_evidence.strip():
+            raise ValueError('Invalid Colorado GIS rule evidence_id')
+        evidence_id = explicit_evidence
+    else:
+        evidence_id = dynamic_evidence_id(evidence)
+    rule = dict(config['rule'], evidence_id=evidence_id, rates=rates, classes={},
+                dynamic_classes={item: classes[code] for item, code in by_item.items()})
     if shipping is not None:
         rule['classes']['shipping'] = shipping
         rule['freight_review_reference'] = config['optional_freight']['pickup_offer_reference']
     return rule
+
+
+def dynamic_evidence_id(evidence):
+    """Derive a deterministic, tamper-evident identity from validated Colorado GIS evidence."""
+    determinations = evidence['determinations']
+    records = []
+    for code in sorted(determinations):
+        det = determinations[code]
+        taxes = sorted(
+            (row['level'], row['id'], row['name'], row['tax_type'], row['answer'], row['rate'])
+            for row in det['taxes']
+        )
+        records.append(dict(
+            classification_id=str(det['classification_id']),
+            location_code=det['location_code'],
+            record_id=det['record_id'],
+            total_rate=det['total_rate'],
+            taxes=taxes,
+        ))
+    canonical = json.dumps(
+        dict(
+            version=evidence['version'],
+            provider=evidence['provider'],
+            dataset=evidence['dataset'],
+            address_ref=evidence['address_ref'],
+            day=evidence['day'],
+            determinations=records,
+        ),
+        sort_keys=True,
+        separators=(',', ':'),
+    ).encode()
+    return f"{evidence['provider']}:{hashlib.sha256(canonical).hexdigest()}"
 
 
 def native_label(jurisdiction, authority, tax_type, rate):

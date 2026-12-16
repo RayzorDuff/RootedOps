@@ -42,6 +42,30 @@ def item_determinations(policy, address, reference, day, item_codes, provider, *
                 day=day, determinations=determinations)
 
 
+def _gis_diagnostic_reason(error):
+    reason = getattr(error, 'reason', None)
+    if isinstance(reason, str) and reason:
+        return reason
+    if isinstance(error, KeyError):
+        return 'gis_policy_mapping_missing'
+    msg = str(error)
+    if 'calculator unavailable' in msg:
+        return 'gis_provider_unavailable'
+    if 'unrelated determination' in msg:
+        return 'gis_determination_mismatch'
+    if 'jurisdiction set' in msg:
+        return 'gis_unapproved_jurisdiction_set'
+    if 'freight' in msg.lower():
+        return 'gis_freight_unreviewed'
+    if 'rate ID' in msg:
+        return 'gis_rate_id_unreviewed'
+    if 'liability' in msg:
+        return 'gis_liability_unreviewed'
+    if 'evidence_id' in msg:
+        return 'gis_invalid_evidence_id'
+    return 'gis_policy_rule_rejected'
+
+
 def determine(policy, address, reference, day, method, item_codes, paid_freight, provider):
     try:
         needs_geography = paid_freight or policy['co_gis'].get('approved_jurisdiction_sets') is not None
@@ -49,7 +73,7 @@ def determine(policy, address, reference, day, method, item_codes, paid_freight,
                                        geography_required=needs_geography)
         return evidence, effective_rule(policy, evidence, reference, day, method, item_codes, paid_freight)
     except (ArithmeticError, KeyError, TypeError, ValueError) as error:
-        raise OrderReview('colorado_gis_review') from error
+        raise OrderReview('colorado_gis_review', reason=_gis_diagnostic_reason(error)) from error
 
 
 def cart_rates(data, config, day, provider):

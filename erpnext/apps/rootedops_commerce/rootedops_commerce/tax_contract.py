@@ -356,7 +356,9 @@ def validate_channel_evidence(quote, event, values, policy, classes, *, checkout
     party = 'none' if no_collection else 'merchant'
     responsibility = dict(calculator='channel', collector=party, holder=party,
                           remitter=party, settlement_recipient='merchant', tax_in_settlement=not no_collection)
-    if (quote.get('jurisdiction_evidence') != rule['evidence_id']
+    evidence_id = rule.get('evidence_id')
+    if (not isinstance(evidence_id, str) or not evidence_id.strip()
+            or quote.get('jurisdiction_evidence') != evidence_id
             or not rule['valid_from'] <= day <= rule['valid_through']
             or quote.get('responsibility') != responsibility):
         raise ValueError('Unapproved jurisdiction or tax responsibility')
