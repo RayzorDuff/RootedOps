@@ -213,11 +213,88 @@ class ProductionFixRegressionTests(unittest.TestCase):
         self.assertEqual(result['sales_invoice'], 'ACC-SINV-2026-TEST')
         self.assertEqual(result['payment_entry'], 'ACC-PAY-2026-TEST')
 
-    def test_restore_scripts_strip_routine_order_history_and_notifications(self):
+    def test_restore_scripts_retain_fenced_history_and_strip_active_writers(self):
         for rel in ('scripts/commerce_restore.py', 'scripts/full_restore.py'):
             src = (ROOT / rel).read_text()
             self.assertIn('commerce_routine_order_history', src, rel)
+            self.assertIn('restored_fenced=True', src, rel)
+            self.assertNotIn("pop('commerce_routine_order_history'", src, rel)
+            self.assertNotIn("'commerce_routine_order_history','commerce_mp_postage'", src, rel)
             self.assertIn('commerce_notifications', src, rel)
+
+        # Prove that retaining commerce_routine_order_history with enabled=False preserves
+        # provenance while still refusing live financial posting via routine_order.policy_for().
+        restored_history = {
+            'gift-2026-v1': {
+                'version': 1,
+                'policy_id': 'gift-2026-v1',
+                'site_key': 'danks.store',
+                'erp_site': 'erp-test.danks.store',
+                'enabled': False,
+                'restored_fenced': True,
+                'valid_from': '2026-12-01',
+                'valid_through': '2026-12-31',
+                'review_reference': 'gift-review-2026',
+            }
+        }
+        fake_frappe = SimpleNamespace(
+            conf={'commerce_routine_order_history': restored_history},
+            local=SimpleNamespace(site='erp-test.danks.store'),
+        )
+        with patch.dict(sys.modules, {'frappe': fake_frappe}):
+            from rootedops_commerce import routine_order
+            with patch.object(routine_order, 'frappe', fake_frappe):
+                with self.assertRaisesRegex(ValueError, 'Reviewed routine financial policy is required'):
+                    routine_order.policy_for('danks.store', shipment_receipt_policy_id='gift-2026-v1')
+        self.assertEqual(restored_history['gift-2026-v1']['review_reference'], 'gift-review-2026')
+
+    def test_notification_deduplication_survives_repeated_runs_without_resending(self):
+        import sqlite3
+        import tempfile
+        from integrations.commerce import shipment_notifications
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / 'notifications.sqlite3'
+            delivered = []
+
+            def deliver(order_id, event):
+                delivered.append((order_id, event))
+                return {'status': 'sent', 'email_id': 'rootedops_preparing', 'email_sent': True}
+
+            shipment = {
+                'shipment_id': 'ship-1',
+                'order_id': '249',
+                'site_key': 'danks.store',
+                'fulfillment_method': 'shipping',
+                'first_assigned_unit_code': 'UNIT-249-1',
+                'first_assigned_at': '2026-12-16T01:00:00Z',
+                'order_created_at': '2026-12-15T20:00:00Z',
+                'assigned_contents': [{'name': 'Freeze-Dried Lions Mane', 'quantity': 2}],
+            }
+            with sqlite3.connect(db_path) as conn:
+                first = shipment_notifications.dispatch_notification(
+                    conn, shipment, 'preparing',
+                    cutoff_iso='2026-11-26T07:00:00Z', deliver=deliver, enabled=True,
+                )
+            # Re-open SQLite DB (simulating an ordinary upgrade/service restart)
+            with sqlite3.connect(db_path) as conn:
+                second = shipment_notifications.dispatch_notification(
+                    conn, shipment, 'preparing',
+                    cutoff_iso='2026-11-26T07:00:00Z', deliver=deliver, enabled=True,
+                )
+                count = conn.execute('SELECT COUNT(*) FROM shipment_notifications').fetchone()[0]
+            self.assertEqual(len(delivered), 1)
+            self.assertEqual(first['status'], 'sent')
+            self.assertEqual(second['status'], 'duplicate')
+            self.assertEqual(count, 1)
+            # Restored / disabled notification worker fails closed without clearing ledger
+            with sqlite3.connect(db_path) as conn:
+                with self.assertRaises(shipment_notifications.NotificationBlocked):
+                    shipment_notifications.dispatch_notification(
+                        conn, shipment, 'preparing',
+                        cutoff_iso='2026-11-26T07:00:00Z', deliver=deliver, enabled=False,
+                    )
+                self.assertEqual(conn.execute('SELECT COUNT(*) FROM shipment_notifications').fetchone()[0], 1)
 
 
 if __name__ == '__main__':
