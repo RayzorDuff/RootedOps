@@ -360,6 +360,12 @@ class TestRoutineOrder(IntegrationTestCase):
                                                 'year_end_date': ('>=', day), 'disabled': 0}):
             make('Fiscal Year', year=f'Synthetic CO {year}', year_start_date=f'{year}-01-01',
                  year_end_date=f'{year}-12-31')
+        if not frappe.db.exists('Warehouse Type', 'Transit'):
+            fields = {'name': 'Transit'}
+            autoname = frappe.get_meta('Warehouse Type').autoname or ''
+            if autoname.startswith('field:'):
+                fields[autoname.split(':', 1)[1]] = 'Transit'
+            make('Warehouse Type', **fields)
         if not frappe.db.exists('Party Type', 'Customer'):
             make('Party Type', party_type='Customer', account_type='Receivable')
         if not frappe.db.exists('Item Group', 'All Item Groups'):
