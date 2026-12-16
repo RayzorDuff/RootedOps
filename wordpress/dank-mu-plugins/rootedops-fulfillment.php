@@ -91,6 +91,47 @@ function rootedops_mp_tracking_url($carrier, $tracking_number) {
     return '';
 }
 
+function rootedops_mp_humanize_service($carrier, $service) {
+    $c = strtoupper(trim(sanitize_text_field((string) $carrier)));
+    $s = strtoupper(trim(sanitize_text_field((string) $service)));
+    $map = array(
+        'USPS_GROUND_ADVANTAGE' => 'USPS Ground Advantage',
+        'PRIORITY_MAIL' => 'USPS Priority Mail',
+        'PRIORITY_MAIL_EXPRESS' => 'USPS Priority Mail Express',
+        'FIRST_CLASS_PACKAGE' => 'USPS First-Class Package',
+        'FIRST_CLASS_MAIL' => 'USPS First-Class Mail',
+        'MEDIA_MAIL' => 'USPS Media Mail',
+        'PARCEL_SELECT' => 'USPS Parcel Select',
+    );
+    if ($s !== '' && isset($map[$s])) {
+        return $map[$s];
+    }
+    if ($s === '' || $s === 'MANUAL') {
+        return $c !== '' ? $c : 'Standard shipping';
+    }
+    $pretty = ucwords(strtolower(str_replace(array('_', '-'), ' ', $s)));
+    if ($c !== '' && stripos($pretty, $c) === 0) {
+        return $pretty;
+    }
+    return $c !== '' ? "{$c} {$pretty}" : $pretty;
+}
+
+function rootedops_mp_format_customer_date($iso) {
+    $raw = trim(sanitize_text_field((string) $iso));
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $raw)) {
+        return $raw;
+    }
+    $ts = strtotime($raw . ' 12:00:00 UTC');
+    if ($ts === false) {
+        return $raw;
+    }
+    if (function_exists('date_i18n')) {
+        $fmt = function_exists('get_option') ? (string) get_option('date_format', 'F j, Y') : 'F j, Y';
+        return date_i18n($fmt !== '' ? $fmt : 'F j, Y', $ts);
+    }
+    return gmdate('F j, Y', $ts);
+}
+
 function rootedops_mp_tracking_details($order) {
     $shipments = $order->get_meta('_rootedops_mp_shipments', true) ?: array();
     $shipments = array_filter($shipments, function ($row) {
@@ -101,10 +142,11 @@ function rootedops_mp_tracking_details($order) {
     foreach ($shipments as $row) {
         $t = $row['tracking'];
         if (empty($t['tracking_number'])) continue;
-        $label = trim(($t['carrier'] ?? '') . ' ' . ($t['service'] ?? '') . ' ' . $t['tracking_number']);
+        $svc = rootedops_mp_humanize_service($t['carrier'] ?? 'USPS', $t['service'] ?? '');
+        $label = trim($svc . ' — ' . $t['tracking_number']);
         $url = !empty($t['tracking_url']) ? $t['tracking_url'] : rootedops_mp_tracking_url($t['carrier'] ?? 'USPS', $t['tracking_number']);
         if ($url !== '' && strpos($url, 'https://') === 0) {
-            echo '<li>' . esc_html($label) . ' — <a href="' . esc_url($url) . '" target="_blank" rel="noopener noreferrer">' . esc_html__('Track package', 'rootedops') . '</a></li>';
+            echo '<li>' . esc_html($label) . ' — <a href="' . esc_url($url) . '" target="_blank" rel="noopener noreferrer">' . esc_html__('Track your package', 'rootedops') . '</a></li>';
         } else {
             echo '<li>' . esc_html($label) . '</li>';
         }
@@ -118,7 +160,8 @@ add_action('woocommerce_email_after_order_table', function ($order, $sent_to_adm
         foreach (($order->get_meta('_rootedops_mp_shipments', true) ?: array()) as $row) {
             $t = $row['tracking'];
             if (empty($t['tracking_number']) || ($t['label_status'] ?? '') === 'voided') continue;
-            $line = sanitize_text_field(trim(($t['carrier'] ?? '') . ' ' . ($t['service'] ?? '') . ' ' . ($t['tracking_number'] ?? '')));
+            $svc = rootedops_mp_humanize_service($t['carrier'] ?? 'USPS', $t['service'] ?? '');
+            $line = sanitize_text_field(trim($svc . ' — ' . ($t['tracking_number'] ?? '')));
             $url = !empty($t['tracking_url']) ? $t['tracking_url'] : rootedops_mp_tracking_url($t['carrier'] ?? 'USPS', $t['tracking_number']);
             echo $line . ($url !== '' ? ' (' . esc_url_raw($url) . ')' : '') . "\n";
         }
@@ -243,23 +286,23 @@ function rootedops_mp_register_email_classes($emails) {
                 $method = sanitize_text_field((string) ($ev['fulfillment_method'] ?? 'shipping'));
                 $carrier = sanitize_text_field((string) ($ev['carrier'] ?? 'USPS'));
                 $service = sanitize_text_field((string) ($ev['service'] ?? ''));
-                $carrier_desc = $service !== '' ? "{$carrier} ({$service})" : $carrier;
+                $carrier_desc = rootedops_mp_humanize_service($carrier, $service);
                 if ($this->milestone_key === 'preparing') {
                     if ($method === 'pickup') {
                         return array(
-                            sprintf(__('Good news — we have started physically preparing your order (#%s) for customer pickup.', 'rootedops'), $order_num),
-                            __('We will send another update as soon as your order is ready for pickup.', 'rootedops'),
+                            sprintf(__('Good news — we have started preparing your order (#%s) for customer pickup.', 'rootedops'), $order_num),
+                            __('We will send another update as soon as your order is ready to pick up.', 'rootedops'),
                         );
                     }
                     if ($method === 'local_delivery') {
                         return array(
-                            sprintf(__('Good news — we have started physically preparing your order (#%s) for local delivery.', 'rootedops'), $order_num),
-                            __('We will send another update once your order departs our facility for local delivery.', 'rootedops'),
+                            sprintf(__('Good news — we have started preparing your order (#%s) for local delivery.', 'rootedops'), $order_num),
+                            __('We will send another update once your order is out for local delivery.', 'rootedops'),
                         );
                     }
                     return array(
-                        sprintf(__('Good news — we have started physically preparing your order (#%s).', 'rootedops'), $order_num),
-                        __('We will send another update once your shipment is labeled and scheduled for carrier pickup.', 'rootedops'),
+                        sprintf(__('Good news — we have started preparing your order (#%s).', 'rootedops'), $order_num),
+                        __('We will send another update once your shipment is packed and ready to ship.', 'rootedops'),
                     );
                 }
                 if ($this->milestone_key === 'ready_for_customer_pickup') {
@@ -270,12 +313,12 @@ function rootedops_mp_register_email_classes($emails) {
                 }
                 if ($this->milestone_key === 'customer_collected') {
                     return array(
-                        sprintf(__('%1$s (#%2$s) has been collected by the customer. Thank you for your order!', 'rootedops'), $scope, $order_num),
+                        sprintf(__('%1$s (#%2$s) has been picked up. Thank you for your order!', 'rootedops'), $scope, $order_num),
                     );
                 }
                 if ($this->milestone_key === 'local_delivery_started') {
                     return array(
-                        sprintf(__('%1$s (#%2$s) has departed our facility and is out for local delivery.', 'rootedops'), $scope, $order_num),
+                        sprintf(__('%1$s (#%2$s) has left our facility and is out for local delivery.', 'rootedops'), $scope, $order_num),
                     );
                 }
                 if ($this->milestone_key === 'local_delivery_completed') {
@@ -285,22 +328,29 @@ function rootedops_mp_register_email_classes($emails) {
                 }
                 if ($this->milestone_key === 'ready_for_pickup') {
                     $lines = array(
-                        sprintf(__('%1$s (#%2$s) is packed with a confirmed shipping label and ready for %3$s pickup or drop-off.', 'rootedops'), $scope, $order_num, $carrier_desc),
+                        sprintf(__('%1$s (#%2$s) is packed and labeled for %3$s.', 'rootedops'), $scope, $order_num, $carrier_desc),
                     );
-                    if (!empty($ev['pickup_scheduled_date'])) {
-                        $lines[] = sprintf(__('Scheduled %1$s pickup date: %2$s', 'rootedops'), $carrier, sanitize_text_field((string) $ev['pickup_scheduled_date']));
-                    } elseif (!empty($ev['dropoff_planned'])) {
-                        $lines[] = sprintf(__('Dispatch method: Planned %s drop-off', 'rootedops'), $carrier);
+                    $formatted_date = !empty($ev['pickup_scheduled_date'])
+                        ? rootedops_mp_format_customer_date($ev['pickup_scheduled_date'])
+                        : '';
+                    if (!empty($ev['dropoff_planned'])) {
+                        if ($formatted_date !== '') {
+                            $lines[] = sprintf(__('Planned %1$s drop-off date: %2$s', 'rootedops'), $carrier, $formatted_date);
+                        } else {
+                            $lines[] = sprintf(__('Dispatch method: Planned %s drop-off', 'rootedops'), $carrier);
+                        }
+                    } elseif ($formatted_date !== '') {
+                        $lines[] = sprintf(__('Scheduled %1$s pickup date: %2$s', 'rootedops'), $carrier, $formatted_date);
                     }
                     $lines[] = sprintf(
-                        __('Note: %1$s has not yet taken custody of this package, and carrier tracking may not update until %1$s scans the package into custody.', 'rootedops'),
+                        __('Note: %1$s has not yet taken custody of this package, so tracking may not update until %1$s scans it into transit.', 'rootedops'),
                         $carrier
                     );
                     return $lines;
                 }
                 if ($this->milestone_key === 'carrier_handover') {
                     return array(
-                        sprintf(__('%1$s (#%2$s) has been confirmed in %3$s custody.', 'rootedops'), $scope, $order_num, $carrier_desc),
+                        sprintf(__('%1$s (#%2$s) has been handed off to %3$s and is on its way.', 'rootedops'), $scope, $order_num, $carrier_desc),
                     );
                 }
                 return array(
@@ -316,19 +366,12 @@ function rootedops_mp_register_email_classes($emails) {
                 if ($tracking_url === '' && $tracking_number !== '') {
                     $tracking_url = rootedops_mp_tracking_url($ev['carrier'] ?? 'USPS', $tracking_number);
                 }
-                $shipment_id = sanitize_text_field((string) ($ev['shipment_id'] ?? ''));
                 $items = $this->event_contents_items();
                 ob_start();
                 do_action('woocommerce_email_header', $this->get_heading(), $this);
                 echo '<p>' . esc_html($first_name !== '' ? sprintf(__('Hi %s,', 'woocommerce'), $first_name) : __('Hi there,', 'woocommerce')) . '</p>';
                 foreach ($this->render_intro_lines() as $line) {
                     echo '<p>' . esc_html($line) . '</p>';
-                }
-                if ($shipment_id !== '' && $this->milestone_key !== 'preparing') {
-                    $ref_label = in_array($this->milestone_key, array('ready_for_customer_pickup', 'customer_collected', 'local_delivery_started', 'local_delivery_completed'), true)
-                        ? __('Package reference:', 'rootedops')
-                        : __('Shipment reference:', 'rootedops');
-                    echo '<p><strong>' . esc_html($ref_label) . '</strong> ' . esc_html($shipment_id) . '</p>';
                 }
                 if ($tracking_number !== '' && !in_array($this->milestone_key, array('ready_for_customer_pickup', 'customer_collected', 'local_delivery_started', 'local_delivery_completed'), true)) {
                     echo '<p><strong>' . esc_html__('Tracking number:', 'rootedops') . '</strong> ' . esc_html($tracking_number);
@@ -368,7 +411,6 @@ function rootedops_mp_register_email_classes($emails) {
                 if ($tracking_url === '' && $tracking_number !== '') {
                     $tracking_url = rootedops_mp_tracking_url($ev['carrier'] ?? 'USPS', $tracking_number);
                 }
-                $shipment_id = sanitize_text_field((string) ($ev['shipment_id'] ?? ''));
                 $items = $this->event_contents_items();
                 $out = "=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=\n";
                 $out .= wp_strip_all_tags($this->get_heading()) . "\n";
@@ -377,16 +419,10 @@ function rootedops_mp_register_email_classes($emails) {
                 foreach ($this->render_intro_lines() as $line) {
                     $out .= $line . "\n\n";
                 }
-                if ($shipment_id !== '' && $this->milestone_key !== 'preparing') {
-                    $ref_label = in_array($this->milestone_key, array('ready_for_customer_pickup', 'customer_collected', 'local_delivery_started', 'local_delivery_completed'), true)
-                        ? 'Package reference'
-                        : 'Shipment reference';
-                    $out .= "{$ref_label}: {$shipment_id}\n";
-                }
                 if ($tracking_number !== '' && !in_array($this->milestone_key, array('ready_for_customer_pickup', 'customer_collected', 'local_delivery_started', 'local_delivery_completed'), true)) {
                     $out .= "Tracking number: {$tracking_number}\n";
                     if ($tracking_url !== '' && strpos($tracking_url, 'https://') === 0) {
-                        $out .= 'Track package: ' . esc_url_raw($tracking_url) . "\n";
+                        $out .= 'Track your package: ' . esc_url_raw($tracking_url) . "\n";
                     }
                     $out .= "\n";
                 }
@@ -443,7 +479,7 @@ function rootedops_mp_register_email_classes($emails) {
                 return __('Your {site_title} order #{order_number} is ready for shipment', 'rootedops');
             }
             public function get_default_heading() {
-                return __('Your shipment is ready for carrier pickup', 'rootedops');
+                return __('Your shipment is packed and ready to ship', 'rootedops');
             }
         }
 
@@ -621,6 +657,7 @@ function rootedops_mp_shipment($request) {
     }
     foreach ($p['lines'] as $line) {
         $id = (string) ($line['line_id'] ?? '');
+        if (!preg_match('/^[1-9][0-9]*$/D', $id)) throw new InvalidArgumentException('Invalid shipment line identity');
         $item = $order->get_item((int) $id);
         $qty = $line['quantity'] ?? 0;
         if (!$item || !($item instanceof WC_Order_Item_Product) || !is_int($qty) || $qty <= 0
