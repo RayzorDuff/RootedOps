@@ -74,7 +74,7 @@ ROLES = {
     # Customer fulfillment event synchronizer: read-only MP + authenticated WooCommerce REST API.
     # WooCommerce and its existing WordPress mailer own customer email transport and sender identity.
     'notifications': {
-        'required': {'COMMERCE_LIVE_MP_DSN', 'WOO_AUTHORIZATION'},
+        'required': {'COMMERCE_LIVE_MP_DSN', 'COMMERCE_WOO_FULFILLMENT_AUTHORIZATION'},
         'optional': set(),
     },
 }
@@ -117,6 +117,8 @@ def project(source, destination, role):
             raise ValueError('Operator identity signing key must be high entropy')
         seen['COMMERCE_LIVE_INBOX_DSN'] = seen.pop('COMMERCE_OPERATOR_INBOX_DSN')
         seen['COMMERCE_LIVE_MP_DSN'] = seen.pop('COMMERCE_OPERATOR_MP_DSN')
+    if role == 'notifications':
+        seen['WOO_AUTHORIZATION'] = seen.pop('COMMERCE_WOO_FULFILLMENT_AUTHORIZATION')
     if role == 'receiver' and len(seen['COMMERCE_LIVE_WEBHOOK_SECRET']) < 32:
         raise ValueError('Webhook secret must be at least 32 characters')
     seen['COMMERCE_PRODUCTION_ORDER_PILOT'] = '1'
