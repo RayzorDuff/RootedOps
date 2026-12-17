@@ -30,26 +30,116 @@ add_action('woocommerce_product_before_set_stock', 'rootedops_mp_lock', -1000);
 add_action('woocommerce_variation_before_set_stock', 'rootedops_mp_lock', -1000);
 
 function rootedops_mp_completion_proof($order) {
-    $counts = array();
-    foreach (($order->get_meta('_rootedops_mp_shipments', true) ?: array()) as $row) {
-        foreach ($row['lines'] as $line) {
-            $id = (string) $line['line_id'];
-            $counts[$id] = ($counts[$id] ?? 0) + $line['quantity'];
-        }
-    }
-    foreach ($order->get_items() as $id => $item) {
-        if (($counts[(string) $id] ?? 0) !== (int) $item->get_quantity()) {
-            return false;
-        }
-    }
-    return true;
+    $proof = $order->get_meta('_rootedops_physical_completion', true);
+    if (!is_array($proof) || empty($proof['lines'])) return false;
+    $expected = array();
+    foreach ($order->get_items() as $line_id => $item) $expected[$line_id] = (int) $item->get_quantity();
+    ksort($expected);
+    return $expected === $proof['lines'];
 }
+
+function rootedops_mp_completion_state($order, $events) {
+    $key = 'order:' . $order->get_id() . ':order_completed';
+    $proof = $order->get_meta('_rootedops_physical_completion', true);
+    if (!$order->has_status('completed')) {
+        return array_key_exists($key, $events) || $proof ? 'partial_completion' : 'pending';
+    }
+    $receipt = $events[$key] ?? array();
+    return rootedops_mp_completion_proof($order)
+        && ($receipt['milestone'] ?? '') === 'order_completed'
+        && ($receipt['status'] ?? '') === 'recorded'
+        && preg_match('/^[a-f0-9]{64}$/D', $receipt['evidence_sha256'] ?? '')
+        && ($proof['evidence_sha256'] ?? '') === $receipt['evidence_sha256']
+        && is_bool($proof['terminal_email_sent'] ?? null) && !empty($proof['boxes'])
+        ? 'verified' : 'missing_or_invalid_completion';
+}
+
+// Persist the decision for deferred Woo email hooks as well as synchronous sends.
+add_filter('woocommerce_email_enabled_customer_completed_order', function ($enabled, $order) {
+    if (!$order || !is_object($order)) return $enabled;
+    $proof = $order->get_meta('_rootedops_physical_completion', true);
+    return $enabled && empty($proof['terminal_email_sent']);
+}, 10, 2);
+
+function rootedops_mp_complete_physical($order, $p, $events) {
+    $id = $order->get_id();
+    $key = "order:$id:order_completed";
+    $zero = (float) $order->get_total() === 0.0;
+    if (!$order->has_status('processing') || $order->get_total_refunded() > 0 || $order->get_refunds()
+        || ($p['event_key'] ?? '') !== $key || (string) ($p['order_id'] ?? '') !== (string) $id
+        || ($p['all_order_units_delivered'] ?? false) !== true || empty($p['completed_shipments'])
+        || !is_array($p['completed_shipments']) || !preg_match('/^[a-f0-9]{64}$/D', $p['evidence_sha256'] ?? '')
+        || !hash_equals(rootedops_mp_payment_digest($order), $p['payment_digest'] ?? '')
+        || (!$zero && (!$order->is_paid() || !$order->get_date_paid() || !$order->get_transaction_id()))
+        || ($zero && $order->get_transaction_id())
+        || $order->get_meta('_rootedops_disputed', true) || $order->get_meta('_rootedops_chargeback', true)
+        || !apply_filters('rootedops_mp_allow_completion', false, $order)) {
+        throw new InvalidArgumentException('Order requires financial or fulfillment review');
+    }
+    $terminal = array('pickup'=>'customer_collected', 'local_delivery'=>'local_delivery_completed', 'shipping'=>'delivered');
+    $counts = $seen = array();
+    $sent = false;
+    foreach ($p['completed_shipments'] as $box) {
+        $ref = $box['shipment_id'] ?? '';
+        $method = $box['fulfillment_method'] ?? '';
+        $stage = $terminal[$method] ?? '';
+        $receipt_key = "$ref:$stage";
+        if ($method === 'shipping') $receipt_key .= ':' . ($box['tracking']['tracking_number'] ?? '');
+        $receipt = $events[$receipt_key] ?? array();
+        $when = strtotime($box['completed_at'] ?? '');
+        if (!$stage || !$ref || isset($seen[$ref]) || ($box['reference'] ?? '') !== "box:$ref"
+            || empty($box['lines']) || !is_array($box['lines']) || !$when || $when > time()
+            || $when < $order->get_date_created()->getTimestamp()
+            || ($receipt['milestone'] ?? '') !== $stage || ($receipt['shipment_id'] ?? '') !== $ref
+            || strtotime($receipt['event_at'] ?? '') !== $when
+            || !in_array($receipt['status'] ?? '', array('sent','recorded'), true)) {
+            throw new InvalidArgumentException('Terminal package receipt required');
+        }
+        $seen[$ref] = true;
+        $sent = $sent || $receipt['status'] === 'sent';
+        foreach ($box['lines'] as $line) {
+            $line_id = $line['line_id'] ?? '';
+            $qty = $line['quantity'] ?? null;
+            if (!preg_match('/^[1-9][0-9]*$/D', $line_id) || !is_int($qty) || $qty < 1)
+                throw new InvalidArgumentException('Invalid completion quantity');
+            $counts[$line_id] = ($counts[$line_id] ?? 0) + $qty;
+        }
+    }
+    ksort($counts);
+    $expected = array();
+    foreach ($order->get_items() as $line_id => $item) $expected[$line_id] = (int) $item->get_quantity();
+    ksort($expected);
+    if ($counts !== $expected) throw new InvalidArgumentException('Incomplete line coverage');
+    $order->update_meta_data('_rootedops_physical_completion', array(
+        'evidence_sha256'=>$p['evidence_sha256'], 'lines'=>$counts, 'boxes'=>array_keys($seen), 'terminal_email_sent'=>$sent));
+    if (!rootedops_mp_completion_proof($order)) throw new InvalidArgumentException('Incomplete order');
+    $events[$key] = array('status'=>'recorded', 'milestone'=>'order_completed',
+        'event_at'=>$p['event_at'], 'recorded_at'=>gmdate('c'), 'evidence_sha256'=>$p['evidence_sha256']);
+    $order->update_meta_data('_rootedops_mp_fulfillment_events', $events);
+    $order->update_meta_data('_rootedops_fulfillment_status', 'completed');
+    if (!$order->update_status('completed', 'All MushroomProcess units delivered or collected.'))
+        throw new RuntimeException('Woo completion failed. Verify status and receipt before retrying');
+    $saved = new WC_Order($id);
+    if (rootedops_mp_completion_state($saved, (array) $saved->get_meta('_rootedops_mp_fulfillment_events', true)) !== 'verified')
+        throw new RuntimeException('Woo completion requires reconciliation');
+    return array('status'=>'recorded', 'event_key'=>$key, 'order_status'=>'completed',
+        'order_completed'=>true, 'woo_completed_email_suppressed'=>$sent);
+}
+
+function rootedops_mp_payment_digest($order) {
+    return hash('sha256', $order->get_transaction_id() . '|' . $order->get_currency() . '|' .
+        number_format((float) $order->get_total(), 2, '.', ''));
+}
+
 function rootedops_mp_guard_completion($order) {
     if (!rootedops_mp_enabled() || !defined('ROOTEDOPS_MP_WOO_CUTOFF')
         || !$order->get_date_created() || $order->get_date_created()->getTimestamp() < ROOTEDOPS_MP_WOO_CUTOFF
         || ($order->get_changes()['status'] ?? '') !== 'completed') return;
-    if (!rootedops_mp_completion_proof($order)) {
-        throw new Error('Complete dispatch in MushroomProcess before completing this Woo order.');
+    $before = new WC_Order($order->get_id());
+    if (!$before->has_status('processing')
+        || rootedops_mp_completion_state($before, (array) $before->get_meta('_rootedops_mp_fulfillment_events', true)) !== 'pending'
+        || rootedops_mp_completion_state($order, (array) $order->get_meta('_rootedops_mp_fulfillment_events', true)) !== 'verified') {
+        throw new Error('Verify delivery or collection in MushroomProcess before completing this Woo order.');
     }
 }
 add_action('woocommerce_before_order_object_save', 'rootedops_mp_guard_completion', -900);
@@ -57,8 +147,8 @@ add_action('woocommerce_order_status_completed', function ($id) {
     if (!rootedops_mp_enabled() || !defined('ROOTEDOPS_MP_WOO_CUTOFF')) return;
     $saved = new WC_Order($id);
     if (!$saved->get_date_created() || $saved->get_date_created()->getTimestamp() < ROOTEDOPS_MP_WOO_CUTOFF) return;
-    if (!$saved->has_status('completed') || !rootedops_mp_completion_proof($saved)) {
-        throw new Error('Woo completion failed. Retry the same movement.');
+    if (rootedops_mp_completion_state($saved, (array) $saved->get_meta('_rootedops_mp_fulfillment_events', true)) !== 'verified') {
+        throw new Error('Woo completion failed. Inspect saved status and receipt.');
     }
 }, -1000);
 
@@ -288,6 +378,9 @@ function rootedops_mp_register_email_classes($emails) {
                 $service = sanitize_text_field((string) ($ev['service'] ?? ''));
                 $carrier_desc = rootedops_mp_humanize_service($carrier, $service);
                 if ($this->milestone_key === 'preparing') {
+                    if ($method === 'mixed') {
+                        return array(__('We are preparing your order. We will send updates for each package.', 'rootedops'));
+                    }
                     if ($method === 'pickup') {
                         return array(
                             sprintf(__('Good news — we have started preparing your order (#%s) for customer pickup.', 'rootedops'), $order_num),
@@ -641,11 +734,6 @@ function rootedops_mp_shipment($request) {
             $order->update_meta_data('_rootedops_mp_shipments', $stored);
             rootedops_mp_save_order($order);
         }
-        if ($stored[$reference]['complete'] && $order->has_status('processing')) {
-            if (!$order->update_status('completed', 'Dispatch confirmed by MushroomProcess')) {
-                throw new RuntimeException('Woo completion failed. Retry the same movement.');
-            }
-        }
         return array('status' => 'duplicate', 'order_status' => $order->get_status());
     }
     if (!in_array($order->get_status(), array('processing', 'completed'), true)
@@ -671,12 +759,8 @@ function rootedops_mp_shipment($request) {
     $tracking = $p['tracking'] ?? array();
     $stored[$reference] = array('digest' => $digest, 'lines' => $p['lines'], 'tracking' => $tracking, 'complete' => $complete);
     $order->update_meta_data('_rootedops_mp_shipments', $stored);
-    // Save durable movement proof before completion. Retry can finish completion below.
+    // Dispatch alone does not establish physical delivery.
     rootedops_mp_save_order($order);
-    if ($complete && !$order->has_status('completed')
-        && !$order->update_status('completed', 'Dispatch confirmed by MushroomProcess')) {
-        throw new RuntimeException('Woo completion failed. Retry the same movement.');
-    }
     return array('status' => 'recorded', 'order_status' => $order->get_status());
 }
 
@@ -812,9 +896,11 @@ function rootedops_mp_fulfillment_events_status($request) {
     }
     return array(
         'order_lines' => $order_lines,
+        'payment_digest' => rootedops_mp_payment_digest($order),
         'order_id' => $order->get_id(),
         'order_status' => $order->get_status(),
         'fulfillment_status' => (string) $order->get_meta('_rootedops_fulfillment_status', true),
+        'completion_state' => rootedops_mp_completion_state($order, $events),
         'events' => $events,
     );
 }
@@ -833,6 +919,7 @@ function rootedops_mp_fulfillment_event($request) {
     $raw_milestone = (string) ($p['milestone'] ?? '');
     $milestone = $aliases[$raw_milestone] ?? $raw_milestone;
     $status_map = array(
+        'order_completed' => 'completed',
         'order_received' => 'received',
         'preparing' => 'preparing',
         'packaged' => 'packaged',
@@ -848,7 +935,8 @@ function rootedops_mp_fulfillment_event($request) {
         throw new InvalidArgumentException('Unsupported fulfillment milestone');
     }
     $fulfillment_method = strtolower(trim((string) ($p['fulfillment_method'] ?? 'shipping')));
-    if (!in_array($fulfillment_method, array('shipping', 'local_delivery', 'pickup'), true)) {
+    if (!in_array($fulfillment_method, array('shipping', 'local_delivery', 'pickup'), true)
+        && !($fulfillment_method === 'mixed' && in_array($milestone, array('order_received','preparing','order_completed'), true))) {
         throw new InvalidArgumentException('Unsupported fulfillment_method');
     }
     $event_at = (string) ($p['event_at'] ?? '');
@@ -886,6 +974,14 @@ function rootedops_mp_fulfillment_event($request) {
     // and an interrupted in-flight send ('sending') escalates as ambiguous rather than resending.
     $events = $order->get_meta('_rootedops_mp_fulfillment_events', true);
     if (!is_array($events)) $events = array();
+    $completion_key = 'order:' . $order->get_id() . ':order_completed';
+    if ($milestone === 'order_completed' || $event_key === $completion_key) {
+        $state = rootedops_mp_completion_state($order, $events);
+        if ($milestone !== 'order_completed' || $event_key !== $completion_key
+            || !in_array($state, array('pending', 'verified'), true)
+            || ($state === 'verified' && $events[$event_key]['evidence_sha256'] !== ($p['evidence_sha256'] ?? '')))
+            throw new InvalidArgumentException('Completion conflict. Reconcile status, proof and receipt.');
+    }
     if (isset($events[$event_key])) {
         $prior = $events[$event_key];
         $prior_status = $prior['status'] ?? 'recorded';
@@ -913,6 +1009,7 @@ function rootedops_mp_fulfillment_event($request) {
         }
     }
 
+    if ($milestone === 'order_completed') return rootedops_mp_complete_physical($order, $p, $events);
     $shipment_id = sanitize_text_field((string) ($p['shipment_id'] ?? ('ORDER-' . $order->get_id())));
     $carrier = strtoupper(trim((string) ($p['carrier'] ?? '')));
     $service = sanitize_text_field((string) ($p['service'] ?? ''));
