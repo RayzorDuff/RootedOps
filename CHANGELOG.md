@@ -4,7 +4,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
-- Require delivery or collection receipts for Woo completion, resolve preparation wording from assignments and provide opt-in completion with single-order recovery.
+- Require delivery or collection receipts for Woo completion, resolve preparation wording from assignments and provide opt-in completion with single-order recovery. Reconciliation checks the Woo receipt digest against the original local claim.
 
 - Verify native Blocks pickup against the reviewed origin before payment, reload generated checkout catalog generations, and expose an actionable ERP financial review for checkouts above the approved automatic admission ceiling.
 - Run Release B commerce services from their production Git checkouts under the dedicated service account. Document staged ordinary admission and verified local ERP HTTPS transport.

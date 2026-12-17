@@ -27,7 +27,9 @@ through the service Python interpreter. The preview uses an in-memory ledger.
 Review payment, disputes, quantities, delivery times and prior email receipts. Only
 after explicit per-order approval append `--apply --ledger PATH_TO_SERVICE_LEDGER`.
 A review result, missing receipt or ambiguous response requires independent Woo
-readback before any retry. Never clear the ledger. Confirm one completed status,
+readback before any retry. A duplicate or reconciled completion requires the Woo
+receipt's `evidence_sha256` to match the persisted local claim. Investigate
+`completion_conflict` without replaying Woo hooks. Never clear the ledger. Confirm one completed status,
 one order receipt, unchanged stock and financial references, and no duplicate mail.
 
 Completion is denied until a separately reviewed order-specific filter on

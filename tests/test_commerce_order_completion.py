@@ -6,7 +6,7 @@ import sqlite3
 import subprocess
 import sys
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'integrations/commerce'))
@@ -102,6 +102,55 @@ class Completion(unittest.TestCase):
         self.assertEqual(check(True), 'local_claim_repaired')
         self.assertEqual(check(True), 'already_completed')
         deliver.assert_called_once()
+
+    def test_completion_between_snapshot_and_reconciliation(self):
+        initial = dict(order_status='processing', completion_state='pending', events={})
+        for ref, stage in [('A', 'customer_collected'), ('B', 'local_delivery_completed')]:
+            initial['events'][ref + ':' + stage] = dict(
+                milestone=stage, status='recorded', shipment_id=ref, event_at=WHEN)
+        key = payload()['event_key']
+        _, reconcile = sn.woo_event_transport('https://dankmushrooms.net', 'Basic synthetic')
+        for state, success in [('recorded', 'duplicate'), ('ambiguous', 'reconciled_delivered'),
+                               ('sending', 'reconciled_delivered')]:
+            for local, remote in [(DIGEST, DIGEST), (DIGEST, payload()['evidence_sha256']),
+                                  (DIGEST, None), ('', ''), ('', DIGEST)]:
+                with self.subTest(state=state, local=local, remote=remote):
+                    db = sqlite3.connect(':memory:')
+                    self.addCleanup(db.close)
+                    sn.init_ledger(db)
+                    db.execute("""INSERT INTO shipment_notifications VALUES
+                        (?, '99', '99', 'order_completed', '', ?, ?, NULL, ?)""",
+                        (key, local, state, WHEN))
+                    receipt = dict(status='recorded', milestone='order_completed')
+                    if remote is not None:
+                        receipt['evidence_sha256'] = remote
+                    latest = dict(order_status='completed', completion_state='verified', events={key: receipt})
+                    deliver = Mock()
+                    with patch.object(sn, '_woo_rootedops_request', return_value=latest) as request:
+                        result = sn.reconcile_order_completions(db, [(sample(), initial)], cutoff_iso=CUTOFF,
+                            deliver=deliver, reconcile=reconcile, apply=True)[0]
+                    request.assert_called_once()
+                    self.assertEqual(request.call_args.args[2], 'GET')
+                    deliver.assert_not_called()
+                    match = local == remote == DIGEST
+                    self.assertEqual(result['result'], success if match else 'completion_conflict')
+                    self.assertEqual(db.execute('SELECT state,evidence_sha256 FROM shipment_notifications').fetchone(),
+                                     ('recorded' if match else state, local))
+
+    def test_duplicate_completion_response_requires_readback(self):
+        completion = sn.build_order_completion_evidence(sample(), cutoff_iso=CUTOFF)
+        for digest in (None, DIGEST, payload()['evidence_sha256']):
+            with self.subTest(digest=digest):
+                db = sqlite3.connect(':memory:')
+                self.addCleanup(db.close)
+                deliver = Mock(return_value=dict(status='duplicate', order_status='completed'))
+                reconcile = Mock(return_value=dict(found=True, status='recorded', evidence_sha256=digest))
+                result = sn.dispatch_notification(db, completion, 'order_completed', cutoff_iso=CUTOFF,
+                                                  deliver=deliver, reconcile=reconcile, enabled=True)
+                deliver.assert_called_once()
+                reconcile.assert_called_once()
+                expected = 'duplicate' if digest == payload()['evidence_sha256'] else 'completion_conflict'
+                self.assertEqual(result['status'], expected)
 
     def test_dry_run_and_recovery(self):
         db = sqlite3.connect(':memory:')

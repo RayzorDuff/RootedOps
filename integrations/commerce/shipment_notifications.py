@@ -788,6 +788,9 @@ def woo_event_transport(origin: str, authorization: str, *, allow_http_loopback:
             if event_key.endswith(':order_completed') and data.get('order_status') != 'completed':
                 return dict(found=True, status='sending')
             entry = events[event_key]
+            if event_key.endswith(':order_completed'):
+                return dict(found=True, status=entry.get('status'),
+                            evidence_sha256=entry.get('evidence_sha256'))
             return dict(found=True, status=entry.get('status') or 'recorded', email_id=entry.get('email_id'))
         return dict(found=False)
 
@@ -808,6 +811,17 @@ def init_ledger(db: sqlite3.Connection) -> None:
             updated_at TEXT NOT NULL
         )
     """)
+
+
+def _matches_completion(db, key, checked):
+    """Compare the Woo readback with the original claim, even if the snapshot changed."""
+    digest = checked.get('evidence_sha256')
+    if (not checked.get('found') or checked.get('status') != 'recorded'
+            or not isinstance(digest, str) or not re.fullmatch('[0-9a-f]{64}', digest)):
+        return False
+    return db.execute("""SELECT 1 FROM shipment_notifications
+        WHERE idempotency_key=? AND evidence_sha256=? AND state != 'sent'""",
+        (key, digest)).fetchone() is not None
 
 
 def dispatch_notification(db: sqlite3.Connection, shipment: dict, milestone: str, *,
@@ -834,7 +848,7 @@ def dispatch_notification(db: sqlite3.Connection, shipment: dict, milestone: str
         if state in ('sent', 'recorded'):
             if milestone == 'order_completed':
                 checked = reconcile(evidence['order_id'], key) if reconcile else {}
-                if not checked.get('found') or checked.get('status') != 'recorded':
+                if not _matches_completion(db, key, checked):
                     return dict(status='completion_conflict', order_id=evidence['order_id'])
             return dict(status='duplicate', idempotency_key=key, event_key=key, provider_message_id=msg_id)
         if state in ('sending', 'ambiguous'):
@@ -862,6 +876,8 @@ def dispatch_notification(db: sqlite3.Connection, shipment: dict, milestone: str
                         provider_message_id=msg_id,
                         email_sent=False,
                     )
+                if milestone == 'order_completed' and not _matches_completion(db, key, checked):
+                    return dict(status='completion_conflict', order_id=evidence['order_id'])
                 if remote_status != 'failed':
                     prior_state = remote_status if remote_status in ('sent', 'recorded') else 'recorded'
                     receipt_id = f"woo:{checked.get('email_id') or 'event'}:{key}"
@@ -919,6 +935,10 @@ def dispatch_notification(db: sqlite3.Connection, shipment: dict, milestone: str
             email_sent=False,
         )
     if woo_status == 'duplicate':
+        if milestone == 'order_completed':
+            checked = reconcile(evidence['order_id'], key) if reconcile else {}
+            if not _matches_completion(db, key, checked):
+                return dict(status='completion_conflict', order_id=evidence['order_id'])
         prior = response.get('prior_status')
         final_state = prior if prior in ('sent', 'recorded') else 'recorded'
     elif woo_status in ('sent', 'recorded'):
