@@ -12,6 +12,7 @@ Separates:
   Ecwid writers, final verified Ecwid archive, and zero open Ecwid orders.
 """
 import argparse
+from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -20,6 +21,7 @@ import sys
 
 REQUIRED_ARCHIVE_FILES = (
     'ecwid-orders.json',
+    'runtime-workflows.json',
     'ecwid-products.json',
     'ecwid-customers.json',
 )
@@ -98,50 +100,72 @@ def verify_archive_manifest(archive_dir: Path) -> dict:
     return dict(ok=True, verified_files=verified)
 
 
+def complete_capture(data):
+    if not isinstance(data, dict) or data.get('complete') is not True:
+        return False
+    if not all(isinstance(data.get(k), str) and data[k].strip()
+               for k in ('destination', 'provenance', 'captured_at')):
+        return False
+    try:
+        stamp = datetime.fromisoformat(data['captured_at'].replace('Z', '+00:00'))
+    except ValueError:
+        return False
+    items = data.get('items')
+    return (stamp.tzinfo is not None and stamp <= datetime.now(timezone.utc)
+            and isinstance(items, list) and type(data.get('total')) is int
+            and data['total'] == len(items))
+
+
 def inspect_open_ecwid_orders(archive_dir: Path) -> dict:
-    if not archive_dir or not (archive_dir / 'ecwid-orders.json').is_file():
-        return dict(ok=False, reason='ecwid_orders_archive_missing', open_orders=[])
     data = _load_json(archive_dir / 'ecwid-orders.json')
-    if not isinstance(data, (list, dict)) or (isinstance(data, dict) and data.get('_parse_error')):
-        return dict(ok=False, reason='invalid_ecwid_orders_json', open_orders=[])
-    orders = data.get('items', []) if isinstance(data, dict) else data
-    if not isinstance(orders, list):
-        return dict(ok=False, reason='invalid_ecwid_orders_list', open_orders=[])
-    open_orders = []
-    for order in orders:
+    invalid = dict(ok=False, reason='invalid_order_capture')
+    if not complete_capture(data) or not isinstance(data.get('pages'), list) or not data['pages']:
+        return invalid
+    offset = 0
+    for page in data['pages']:
+        if (not isinstance(page, dict) or type(page.get('offset')) is not int
+                or page['offset'] != offset or type(page.get('count')) is not int
+                or page['count'] < int(data['total'] > 0) or page.get('total') != data['total']):
+            return invalid
+        offset += page['count']
+    if offset != data['total'] or data.get('next', 'unknown') is not None:
+        return invalid
+    seen = set()
+    pending = 0
+    for order in data['items']:
         if not isinstance(order, dict):
-            continue
-        f_status = str(order.get('fulfillmentStatus') or order.get('fulfillment_status') or '').upper()
-        p_status = str(order.get('paymentStatus') or order.get('payment_status') or '').upper()
-        if p_status in ('CANCELLED', 'REFUNDED'):
-            continue
-        if f_status in OPEN_ECWID_FULFILLMENT_STATUSES or p_status == 'AWAITING_PAYMENT':
-            open_orders.append(str(order.get('orderNumber') or order.get('id') or 'unknown'))
-    return dict(ok=len(open_orders) == 0, total_orders=len(orders), open_orders=open_orders)
+            return invalid
+        ref = order.get('id', order.get('orderNumber'))
+        if type(ref) not in (str, int) or not str(ref).strip() or str(ref) in seen:
+            return invalid
+        seen.add(str(ref))
+        pair = (order.get('paymentStatus'), order.get('fulfillmentStatus'))
+        if pair not in (('PAID', 'DELIVERED'), ('REFUNDED', 'DELIVERED'),
+                        ('REFUNDED', 'RETURNED'), ('CANCELLED', 'WILL_NOT_DELIVER')):
+            pending += 1
+    return dict(ok=pending == 0, total_orders=len(seen), unresolved=pending)
 
 
-def inspect_n8n_ecwid_workflows(mp_repo: Path) -> dict:
-    if not mp_repo or not (mp_repo / 'n8n' / 'workflows').is_dir():
-        return dict(ok=False, reason='mp_workflows_unavailable', active_ecwid_workflows=[], read_only_ecwid_workflows=[])
-    active = []
-    inactive = []
-    inspected = []
-    for wf in sorted((mp_repo / 'n8n' / 'workflows').glob('*.json')):
-        text = wf.read_text()
-        if 'app.ecwid.com' not in text and 'ecwid/order_updated' not in text:
-            continue
-        data = json.loads(text)
-        inspected.append(wf.name)
-        if data.get('active') is True:
-            active.append(wf.name)
-        else:
-            inactive.append(wf.name)
-    return dict(
-        ok=len(active) == 0,
-        inspected=inspected,
-        active_ecwid_workflows=active,
-        inactive_ecwid_workflows=inactive,
-    )
+def inspect_n8n_ecwid_workflows(archive_dir: Path) -> dict:
+    data = _load_json(archive_dir / 'runtime-workflows.json')
+    invalid = dict(ok=False, reason='incomplete_runtime_inventory')
+    if not complete_capture(data) or data.get('source') != 'n8n-runtime':
+        return invalid
+    seen = set()
+    writers = active = 0
+    for row in data['items']:
+        if not isinstance(row, dict) or type(row.get('active')) is not bool:
+            return invalid
+        key = (row.get('instance'), row.get('id'))
+        if not all(isinstance(v, str) and v.strip() for v in key) or key in seen:
+            return invalid
+        seen.add(key)
+        if row.get('role') == 'ecwid_writer':
+            writers += 1
+            active += int(row['active'])
+        elif row.get('role') not in ('historical_reader', 'shared_clover', 'shared_reporting'):
+            return invalid
+    return dict(ok=writers > 0 and not active, copies=len(seen), writers=writers, active_writers=active)
 
 
 def verify_feed_parity_report(path: Path) -> dict:
@@ -313,7 +337,7 @@ def evaluate_gates(
         dict(ok=(ecwid_flag is not None and ecwid_flag.lower() == 'false'), value=ecwid_flag or '<unset>'),
         'MP_SYNC_ECWID_ENABLED=false set in central .env at cutover (keep active during preparation)',
     )
-    wf = inspect_n8n_ecwid_workflows(mp_repo) if mp_repo else dict(ok=False, reason='not_checked')
+    wf = inspect_n8n_ecwid_workflows(archive_dir) if archive_dir else dict(ok=False, reason='not_checked')
     add_gate(
         'n8n_ecwid_writers_inactive', 'cutover',
         wf,

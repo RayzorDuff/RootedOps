@@ -143,8 +143,15 @@ class EcwidRetirementAndPersistentImageTests(unittest.TestCase):
             arch.mkdir()
             def write_archive(orders_payload):
                 sums = []
+                meta = dict(complete=True, destination='private', provenance='fixture',
+                            captured_at='2025-01-01T00:00:00Z')
+                count = len(orders_payload)
                 files = {
-                    'ecwid-orders.json': json.dumps(orders_payload).encode(),
+                    'runtime-workflows.json': json.dumps(dict(meta, source='n8n-runtime', total=2,
+                        items=[dict(instance='test', id=i, active=False, role='ecwid_writer')
+                               for i in ('a', 'b')])).encode(),
+                    'ecwid-orders.json': json.dumps(dict(meta, total=count, next=None, items=orders_payload,
+                        pages=[dict(offset=0, count=count, total=count)])).encode(),
                     'ecwid-products.json': b'[]',
                     'ecwid-customers.json': b'[]',
                 }
@@ -179,6 +186,17 @@ class EcwidRetirementAndPersistentImageTests(unittest.TestCase):
             )
             self.assertTrue(cutover_ok['ready'], cutover_ok)
             self.assertEqual(cutover_ok['decision'], 'READY')
+            runtime = arch / 'runtime-workflows.json'
+            capture = json.loads(runtime.read_text())
+            capture['items'][1]['active'] = True
+            runtime.write_text(json.dumps(capture))
+            self.assertFalse(audit.inspect_n8n_ecwid_workflows(arch)['ok'])
+            for records in [[None], [{}], [dict(id=1, paymentStatus='PAID', fulfillmentStatus='UNKNOWN')]]:
+                write_archive(records)
+                self.assertFalse(audit.inspect_open_ecwid_orders(arch)['ok'])
+            for raw in ['{}', '[]', '{"items": []}']:
+                (arch / 'ecwid-orders.json').write_text(raw)
+                self.assertFalse(audit.inspect_open_ecwid_orders(arch)['ok'])
 
 
 if __name__ == '__main__':

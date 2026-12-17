@@ -29,19 +29,26 @@ tag="${tag:-rootedops-erpnext:review-${revision:0:12}}"
   { echo "Refusing non-candidate image tag: $tag" >&2; exit 2; }
 if "$build"; then
   if [[ -n "$from_existing" ]]; then
-    sudo docker image inspect "$from_existing" >/dev/null 2>&1 ||
+    sudo -n docker image inspect "$from_existing" >/dev/null 2>&1 ||
       { echo "Base image not found locally: $from_existing" >&2; exit 1; }
     echo "Building overlay candidate $tag from $revision on top of $from_existing (no ERPNext/Frappe upgrade)."
+    base_id=$(sudo -n docker image inspect "$from_existing" --format '{{.Id}}')
+    [[ "$base_id" == "${APPROVED_BASE_ID:?supply reviewed base image ID}" ]] || exit 1
+    context=$(mktemp -d)
+    trap 'rm -rf -- "$context"' EXIT
+    cp "${FLIT_WHEEL:?supply reviewed flit_core 3.12.0 wheel}" "$context/flit_core-3.12.0-py3-none-any.whl"
     git archive "$revision" docker/erpnext-apps-overlay.Dockerfile \
       erpnext/apps/rootedops_commerce erpnext/apps/rootedops_payroll | \
-      sudo docker build --pull=false \
-      -f docker/erpnext-apps-overlay.Dockerfile \
+      tar -xf - -C "$context"
+    sudo -n docker build --network none --pull=false \
+      -f "$context/docker/erpnext-apps-overlay.Dockerfile" \
       --build-arg "BASE_IMAGE=${from_existing}" \
       --label "org.opencontainers.image.revision=$revision" \
-      --label "org.rootedops.base_image=$from_existing" \
-      --tag "$tag" -
+      --label "org.rootedops.base_image=$base_id" \
+      --tag "$tag" "$context"
+    [[ "$(sudo -n docker image inspect "$from_existing" --format '{{.Id}}')" == "$base_id" ]] || exit 1
   else
-    compose=(sudo docker compose --env-file ./.env -f docker/docker-compose.yml)
+    compose=(sudo -n docker compose --env-file ./.env -f docker/docker-compose.yml)
     mapfile -t args < <("${compose[@]}" config --format json |
       python3 -c '
 import json,sys
@@ -57,7 +64,7 @@ for key in ("ERPNEXT_IMAGE_TAG","ERPNEXT_HRMS_BRANCH","ERPNEXT_ESS_BRANCH"):
     echo "Building candidate $tag from $revision; live Compose tag remains untouched."
     git archive "$revision" docker/erpnext-custom.Dockerfile docker/fetch-frappe-app.sh \
       erpnext/apps/rootedops_commerce erpnext/apps/rootedops_payroll | \
-      sudo docker build --pull=false \
+      sudo -n docker build --pull=false \
       -f docker/erpnext-custom.Dockerfile \
       --build-arg "ERPNEXT_IMAGE_TAG=${args[0]}" \
       --build-arg "ERPNEXT_HRMS_BRANCH=${args[1]}" \
@@ -66,13 +73,13 @@ for key in ("ERPNEXT_IMAGE_TAG","ERPNEXT_HRMS_BRANCH","ERPNEXT_ESS_BRANCH"):
       --tag "$tag" -
   fi
 fi
-image_id=$(sudo docker image inspect "$tag" --format '{{.Id}}') ||
+image_id=$(sudo -n docker image inspect "$tag" --format '{{.Id}}') ||
   { echo "Candidate image missing; rerun with --build" >&2; exit 1; }
-image_revision=$(sudo docker image inspect "$image_id" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')
+image_revision=$(sudo -n docker image inspect "$image_id" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')
 [[ "$image_revision" == "$revision" ]] ||
   { echo "Candidate image source revision differs from HEAD; rebuild the candidate" >&2; exit 1; }
 echo "Verifying $tag with no mounted volumes and no network"
-sudo docker run --rm --network none \
+sudo -n docker run --rm --network none \
   --entrypoint /home/frappe/frappe-bench/env/bin/python "$image_id" -c '
 from pathlib import Path
 import importlib
@@ -92,4 +99,4 @@ importlib.import_module("rootedops_payroll.hooks")
 '
 echo "Candidate imports passed; no production container or volume changes."
 printf 'Source revision: %s\nImage ID: %s\n' "$revision" "$image_id"
-sudo docker image inspect "$image_id" --format 'Registry digests: {{json .RepoDigests}}'
+sudo -n docker image inspect "$image_id" --format 'Registry digests: {{json .RepoDigests}}'

@@ -137,3 +137,25 @@ Record reference in `~/private-backups/ecwid-retirement/clover-confirmation.json
 ### Rollback
 - Re-set `MP_SYNC_ECWID_ENABLED=true` and re-activate the Ecwid n8n workflows if cutover must pause before Ecwid subscription cancellation.
 - Historical provider-neutral records remain preserved read-only regardless of Ecwid cancellation state.
+
+### Required cutover captures
+
+Include runtime-workflows.json and ecwid-orders.json in SHA256SUMS.
+Both require destination, provenance, timezone-aware captured_at, complete true,
+total and an items array. Use a fresh independently reviewed capture from each
+live instance. Reconcile the total to the source inventory. A repository export
+cannot clear the runtime gate. Set source to n8n-runtime and include each copy
+by string instance and id, boolean active and role ecwid_writer, historical_reader,
+shared_clover or shared_reporting. Treat mixed writers as writers until separated.
+Orders need contiguous pages with offset, count and total, explicit final next
+null, unique order IDs and both canonical statuses. Review all unresolved cases.
+READY requires human review and conveys no cancellation authority.
+
+### Persistent overlay
+
+Supply APPROVED_BASE_ID from a reviewed image inspect and FLIT_WHEEL pointing
+to flit_core-3.12.0-py3-none-any.whl. The Dockerfile checks the wheel SHA256
+and installs offline. Use the overlay from the approved clean revision. Verify
+the dry-run image IDs and source, test restore and preserve rollback before
+supplying APPROVED_CANDIDATE_ID and APPROVED_BASE_ID. Service recreation also
+requires separate approval and APPROVED_RECREATE_ID matching the candidate.

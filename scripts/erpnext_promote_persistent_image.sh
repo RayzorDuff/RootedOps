@@ -40,7 +40,7 @@ done
   exit 2
 }
 
-DOCKER=(sudo docker)
+DOCKER=(sudo -n docker)
 if [[ "${ERPNEXT_DOCKER_DIRECT:-0}" == "1" ]]; then
   DOCKER=(docker)
 fi
@@ -85,6 +85,9 @@ stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 rollback_tag="rootedops-erpnext:rollback-before-promote-${stamp}"
 existing_id="$("${DOCKER[@]}" image inspect "$TARGET_TAG" --format '{{.Id}}' 2>/dev/null || true)"
 
+source_revision=$("${DOCKER[@]}" image inspect "$candidate_id" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')
+base_id=$("${DOCKER[@]}" image inspect "$candidate_id" --format '{{index .Config.Labels "org.rootedops.base_image"}}')
+echo "  SOURCE: $source_revision BASE: $base_id"
 echo "==> [2/4] Promotion plan"
 echo "  CANDIDATE: $CANDIDATE_TAG ($candidate_id)"
 echo "  TARGET:    $TARGET_TAG (${existing_id:-<absent>})"
@@ -95,6 +98,14 @@ if (( DRY_RUN )); then
   exit 0
 fi
 
+[[ "$candidate_id" == "${APPROVED_CANDIDATE_ID:?review dry run first}" &&
+   "$base_id" == "${APPROVED_BASE_ID:?supply rollback image ID}" &&
+   "$source_revision" == "$(git -C "$ROOT" rev-parse HEAD)" &&
+   "$existing_id" == "$base_id" && "$existing_id" != "$candidate_id" ]] ||
+  { echo "Approval, source or rollback mismatch" >&2; exit 1; }
+if (( RECREATE )) && [[ "${APPROVED_RECREATE_ID:-}" != "$candidate_id" ]]; then
+  echo "Separate service recreation approval required" >&2; exit 1
+fi
 echo "==> [3/4] Preserving rollback tag and promoting persistent tag"
 if [[ -n "$existing_id" && "$existing_id" != "$candidate_id" ]]; then
   "${DOCKER[@]}" tag "$existing_id" "$rollback_tag"
