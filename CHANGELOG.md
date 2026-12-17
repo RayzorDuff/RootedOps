@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Resolve the configured restricted postage accounting login from the private dotenv and pass it to the deployment grant SQL; reject administrative or owning grantees before applying grants.
+
 - Require delivery or collection receipts for Woo completion, resolve preparation wording from assignments and provide opt-in completion with single-order recovery. Reconciliation checks the Woo receipt digest against the original local claim.
 
 - Verify native Blocks pickup against the reviewed origin before payment, reload generated checkout catalog generations, and expose an actionable ERP financial review for checkouts above the approved automatic admission ceiling.
