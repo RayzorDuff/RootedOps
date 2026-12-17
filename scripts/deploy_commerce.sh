@@ -106,6 +106,17 @@ if [[ ! -f "$ENV_FILE" ]]; then
   exit 1
 fi
 
+# Fail before backup/DDL if a requested postage grant has no reviewed role.
+POSTAGE_ROLE=""
+if (( APPLY_POSTAGE_GRANTS )); then
+  POSTAGE_ROLE="$("${SUDO[@]}" "$PYTHON_BIN" "$ROOT/scripts/commerce_postage_role.py" \
+    --dotenv "$ENV_FILE" --database "$MP_DB")"
+  if [[ ! "$POSTAGE_ROLE" =~ ^[a-z_][a-z0-9_]{0,62}$ ]]; then
+    echo "POSTAGE GRANTS FAILED: invalid dedicated role" >&2
+    exit 1
+  fi
+fi
+
 REV="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
 echo "==> [1/6] Commerce upgrade preflight (root=$ROOT rev=$REV user=$RUNTIME_USER)"
 for forbidden in /opt/rootedops /opt/rootedops-order-operator /opt/mushroomprocess; do
@@ -197,14 +208,14 @@ fi
 if (( APPLY_POSTAGE_GRANTS )); then
   echo "==> [4/6] Applying idempotent postage accounting grants to $MP_CONTAINER/$MP_DB"
   if (( DRY_RUN )); then
-    echo "  DRY_RUN: would apply $ROOT/config/commerce-postage-grants.sql"
+    echo "  DRY_RUN: would apply $ROOT/config/commerce-postage-grants.sql for role $POSTAGE_ROLE"
   else
     if ! "${DOCKER[@]}" inspect --format '{{.State.Running}}' "$MP_CONTAINER" 2>/dev/null | grep -qx true; then
       echo "POSTAGE GRANTS FAILED: MP container not running: $MP_CONTAINER" >&2
       exit 1
     fi
     "${DOCKER[@]}" exec -i "$MP_CONTAINER" sh -c \
-      'psql -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-postgres}" -d "$1"' _ "$MP_DB" \
+      'psql -X -v ON_ERROR_STOP=1 -v "accounting_role=$2" -U "${POSTGRES_USER:-postgres}" -d "$1"' _ "$MP_DB" "$POSTAGE_ROLE" \
       < "$ROOT/config/commerce-postage-grants.sql"
     echo "  POSTAGE_GRANTS_OK"
   fi
