@@ -467,11 +467,34 @@ bash /home/dankmushrooms/RootedOps/erpnext/deploy.sh erp.danks.store commerce
 # 4. Upgrade WordPress MU plugins, refresh stale bind mounts if needed, and verify health
 bash /home/dankmushrooms/RootedOps/scripts/deploy_wordpress.sh
 
-# 5. Upgrade Commerce inbox schema, systemd units, runtime projections, and restart active services
-bash /home/dankmushrooms/RootedOps/scripts/deploy_commerce.sh \
-  --backup-dir "/home/dankmushrooms/private-backups/upgrade-$(date -u +%Y%m%dT%H%M%SZ)" \
-  --apply-postage-grants
+# 5. Run from the RootedOps checkout as the deployment user.
+cd /home/dankmushrooms/RootedOps
+backup="$HOME/private-backups/upgrade-$(date -u +%Y%m%dT%H%M%SZ)"
+bash scripts/deploy_commerce.sh --backup-dir "$backup" --dry-run
+bash scripts/deploy_commerce.sh --backup-dir "$backup"
 ```
+
+Use a fresh backup directory for every apply. The dry run checks the installed
+units, active services, marker and policy pairs, private role projections and
+inbox database identities. It does not take a backup or exercise writes.
+The apply acquires the backup lock, stops only active admission and USPS
+timers, waits up to 300 seconds for their workers, then verifies a private
+dump before schema changes. On timeout inspect the worker and retry after it
+finishes. Never stop a running carrier or accounting worker to clear the gate.
+The exit handler restores the original schedules even on failure. A failure
+after installation requires inspection of the installed files and database
+before retrying. There is no automatic schema rollback. Keep notification
+schedules paused and preserve the standalone operator drop-in.
+
+For a reviewed grant update append `--apply-postage-grants` to **both**
+commands. The existing `mp_shipping_accounting` login must authenticate to
+`mushroomprocess_bridge`. Investigate excess privileges separately. The
+deployment does not provision roles or change passwords. Keep the canonical
+private `.env` shell-compatible, for example
+`MP_POSTAGE_DSN="dbname=mushroomprocess_bridge user=mp_shipping_accounting password='example only'"`.
+Escape double quotes, dollar signs, backticks and backslashes for the outer
+double-quoted shell value after applying libpq escaping. Backup and recovery
+retain the original file. Python reads one quoting layer without shell expansion.
 
 Manual authenticated UI steps remain separate and explicit:
 

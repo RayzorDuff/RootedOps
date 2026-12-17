@@ -28,6 +28,7 @@ APPLY_POSTAGE_GRANTS=0
 SKIP_INBOX_SCHEMA=0
 SKIP_SYSTEMD=0
 DRY_RUN=0
+DRAIN_SECONDS=300
 
 usage() {
   cat <<'EOF' >&2
@@ -51,7 +52,8 @@ Options:
   --apply-postage-grants      Also apply idempotent config/commerce-postage-grants.sql to MP DB
   --skip-inbox-schema         Skip additive commerce_inbox_schema.py step
   --skip-systemd              Skip systemd unit install/reload/restart and acceptance steps
-  --dry-run                   Preview steps without mutating database or systemd
+  --drain-seconds N           Maximum shared wait for scheduled workers (default: 300)
+  --dry-run                   Run read-only host, database and authorization checks
 EOF
   exit 2
 }
@@ -82,6 +84,7 @@ while [[ $# -gt 0 ]]; do
     --apply-postage-grants) APPLY_POSTAGE_GRANTS=1; shift ;;
     --skip-inbox-schema) SKIP_INBOX_SCHEMA=1; shift ;;
     --skip-systemd) SKIP_SYSTEMD=1; shift ;;
+    --drain-seconds) DRAIN_SECONDS="$2"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage ;;
     *) echo "Unknown option: $1" >&2; usage ;;
@@ -94,7 +97,7 @@ if [[ "${COMMERCE_DOCKER_DIRECT:-0}" == "1" ]]; then
   DOCKER=(docker)
 fi
 if [[ "${COMMERCE_NO_SUDO:-0}" == "1" ]]; then
-  SUDO=()
+  SUDO=(env)
 fi
 
 if [[ ! -x "$PYTHON_BIN" ]]; then
@@ -109,9 +112,9 @@ fi
 # Fail before backup/DDL if a requested postage grant has no reviewed role.
 POSTAGE_ROLE=""
 if (( APPLY_POSTAGE_GRANTS )); then
-  POSTAGE_ROLE="$("${SUDO[@]}" "$PYTHON_BIN" "$ROOT/scripts/commerce_postage_role.py" \
+  POSTAGE_ROLE="$("${SUDO[@]}" "$PYTHON_BIN" -B "$ROOT/scripts/commerce_postage_role.py" \
     --dotenv "$ENV_FILE" --database "$MP_DB")"
-  if [[ ! "$POSTAGE_ROLE" =~ ^[a-z_][a-z0-9_]{0,62}$ ]]; then
+  if [[ "$POSTAGE_ROLE" != mp_shipping_accounting ]]; then
     echo "POSTAGE GRANTS FAILED: invalid dedicated role" >&2
     exit 1
   fi
@@ -125,17 +128,109 @@ for forbidden in /opt/rootedops /opt/rootedops-order-operator /opt/mushroomproce
   fi
 done
 
+[[ "$DRAIN_SECONDS" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid drain timeout" >&2; exit 1; }
 if [[ -n "$BACKUP_DIR" ]]; then
-  echo "==> [2/6] Creating and verifying private pre-upgrade backup in $BACKUP_DIR"
-  if (( DRY_RUN )); then
-    echo "  DRY_RUN: would dump $INBOX_CONTAINER/$INBOX_DB (verified via pg_restore --list), copy dotenv & operator config, and verify SHA256SUMS"
-  else
+  [[ ! -e "$BACKUP_DIR" && ! -L "$BACKUP_DIR" ]] || { echo "BACKUP FAILED: use a fresh directory" >&2; exit 1; }
+  "${DOCKER[@]}" inspect --format '{{.State.Running}}' "$INBOX_CONTAINER" | grep -qx true
+fi
+
+if (( ! SKIP_SYSTEMD )) && [[ "$SYSTEMD_DIR" == /etc/systemd/system ]]; then
+  # Serialize deployments with the existing backup-stack host lock.
+  lock_dir="${LOCAL_STAGING_PARENT:-/var/tmp/rootedops-backups}"
+  if (( ! DRY_RUN )); then
+    mkdir -p "$lock_dir"
+    exec 9>>"$lock_dir/.rootedops-backup.lock"
+  elif [[ -f "$lock_dir/.rootedops-backup.lock" ]]; then
+    exec 9<"$lock_dir/.rootedops-backup.lock"
+  fi
+  if [[ -f "$lock_dir/.rootedops-backup.lock" ]]; then
+    flock -n 9 || { echo "Backup or deployment in progress" >&2; exit 1; }
+  fi
+fi
+host=("${SUDO[@]}" "$PYTHON_BIN" -B "$ROOT/scripts/deploy_commerce_release_b.py"
+      --repo "$ROOT" --runtime-root "$ROOT" --runtime-user "$RUNTIME_USER"
+      --systemd-dir "$SYSTEMD_DIR" --run-dir "$RUN_DIR" --etc-dir "$ETC_DIR")
+install_cmd=("${host[@]}" install --dotenv "$ENV_FILE" --in-place-upgrade --roles "${ROLES[@]}")
+if (( ! SKIP_SYSTEMD )); then
+  if ! plan=$("${install_cmd[@]}" --dry-run); then
+    echo "$plan" >&2
+    exit 1
+  fi
+  echo "$plan"
+  active=$("$PYTHON_BIN" -B -c 'import json,sys; print("\n".join(json.load(sys.stdin)["active_services"]))' <<<"$plan")
+  "${SUDO[@]}" test -f "$RECEIVER_CONFIG"
+fi
+if (( ! SKIP_INBOX_SCHEMA )); then
+  schema_cmd=("${SUDO[@]}" "$PYTHON_BIN" -B "$ROOT/scripts/commerce_inbox_schema.py"
+              --dotenv "$ENV_FILE" --receiver-config "$RECEIVER_CONFIG" --database "$INBOX_DB"
+              --operator-env "$OPERATOR_ENV")
+  "${DOCKER[@]}" inspect --format '{{.State.Running}}' "$INBOX_CONTAINER" | grep -qx true
+  "${schema_cmd[@]}" --check-only
+fi
+
+postage_grants() {
+  "${DOCKER[@]}" exec -i "$MP_CONTAINER" sh -c '
+    psql -X -v ON_ERROR_STOP=1 -v "accounting_role=$2" ${3:+-v check_only=1} -U "${POSTGRES_USER:-postgres}" -d "$1"
+  ' _ "$MP_DB" "$POSTAGE_ROLE" ${1:+"$1"} < "$ROOT/config/commerce-postage-grants.sql"
+}
+if (( APPLY_POSTAGE_GRANTS )); then
+  postage_grants check
+fi
+if (( DRY_RUN )); then
+  echo "DEPLOY_COMMERCE_PREFLIGHT_OK"
+  exit 0
+fi
+
+paused=()
+resume_timers() {
+  local timer failed=0
+  for timer in ${paused[@]+"${paused[@]}"}; do
+    "${SUDO[@]}" systemctl start "$timer" && systemctl is-active --quiet "$timer" || failed=1
+  done
+  return "$failed"
+}
+cleanup() {
+  local rc=$?
+  trap - EXIT
+  resume_timers || rc=1
+  exit "$rc"
+}
+if (( ! SKIP_SYSTEMD )) && [[ "$SYSTEMD_DIR" == /etc/systemd/system ]]; then
+  trap cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  workers=(rootedops-order-admission dank-usps-label@production dank-usps-tracking@production)
+  for base in "${workers[@]}"; do
+    if grep -Fxq "$base.timer" <<<"$active"; then
+      paused+=("$base.timer")
+      "${SUDO[@]}" systemctl stop "$base.timer"
+    fi
+  done
+  deadline=$((SECONDS + DRAIN_SECONDS))
+  for base in "${workers[@]}"; do
+    while :; do
+      state=$(systemctl show "$base.service" -p ActiveState --value)
+      case "$state" in
+        inactive) break ;;
+        active|activating|deactivating)
+          (( SECONDS < deadline )) || { echo "Worker drain timeout: $base" >&2; exit 1; }
+          sleep 1 ;;
+        *) echo "Worker failed or unknown: $base" >&2; exit 1 ;;
+      esac
+    done
+    [[ $(systemctl show "$base.service" -p Result --value) == success ]] || exit 1
+  done
+  echo "SCHEDULED_WORKERS_DRAINED"
+fi
+if [[ -n "$BACKUP_DIR" ]]; then
+  echo "==> [2/6] Creating verified private backup"
     if ! "${DOCKER[@]}" inspect --format '{{.State.Running}}' "$INBOX_CONTAINER" 2>/dev/null | grep -qx true; then
       echo "BACKUP FAILED: inbox PostgreSQL container is not running: $INBOX_CONTAINER" >&2
       exit 1
     fi
     umask 077
-    mkdir -p "$BACKUP_DIR"
+    mkdir -p "$(dirname "$BACKUP_DIR")"
+    mkdir -m 0700 "$BACKUP_DIR"
     chmod 0700 "$BACKUP_DIR"
     dump_path="$BACKUP_DIR/${INBOX_DB}.dump"
     "${DOCKER[@]}" exec "$INBOX_CONTAINER" sh -c 'pg_dump -Fc -U "${POSTGRES_USER:-postgres}" -d "$1"' _ "$INBOX_DB" </dev/null > "$dump_path"
@@ -158,32 +253,10 @@ if [[ -n "$BACKUP_DIR" ]]; then
       sha256sum -c SHA256SUMS >/dev/null
     )
     echo "  BACKUP_CHECKSUMS_OK: $BACKUP_DIR/SHA256SUMS"
-  fi
-else
-  echo "==> [2/6] Backup skipped (pass --backup-dir PATH to capture verified pre-upgrade dumps)"
 fi
-
-if (( SKIP_INBOX_SCHEMA )); then
-  echo "==> [3/6] Additive commerce inbox schema skipped (--skip-inbox-schema)"
-else
-  echo "==> [3/6] Applying additive commerce inbox schema and verifying restricted grants"
-  if ! "${SUDO[@]}" test -f "$RECEIVER_CONFIG"; then
-    echo "Receiver/operator config not found: $RECEIVER_CONFIG" >&2
-    exit 1
-  fi
-  schema_cmd=(
-    "$PYTHON_BIN" "$ROOT/scripts/commerce_inbox_schema.py"
-    --dotenv "$ENV_FILE"
-    --receiver-config "$RECEIVER_CONFIG"
-  )
-  if [[ -n "$OPERATOR_ENV" ]] && "${SUDO[@]}" test -f "$OPERATOR_ENV"; then
-    schema_cmd+=(--operator-env "$OPERATOR_ENV")
-  fi
-  if (( DRY_RUN )); then
-    echo "  DRY_RUN: would run ${schema_cmd[*]}"
-    echo "  DRY_RUN: would verify commerce_status_reader has zero write grants on public.commerce_delivery and EXECUTE on commerce_operator_record_decision(jsonb)"
-  else
-    "${SUDO[@]}" "${schema_cmd[@]}"
+if (( ! SKIP_INBOX_SCHEMA )); then
+  echo "==> [3/6] Preparing inbox"
+  "${schema_cmd[@]}"
     if ! "${DOCKER[@]}" inspect --format '{{.State.Running}}' "$INBOX_CONTAINER" 2>/dev/null | grep -qx true; then
       echo "GRANT VERIFICATION FAILED: inbox container not running: $INBOX_CONTAINER" >&2
       exit 1
@@ -202,85 +275,39 @@ else
       exit 1
     fi
     echo "  INBOX_SCHEMA_AND_GRANTS_OK: public.commerce_delivery write_restricted=true decision_rpc_execute=true"
-  fi
 fi
-
 if (( APPLY_POSTAGE_GRANTS )); then
-  echo "==> [4/6] Applying idempotent postage accounting grants to $MP_CONTAINER/$MP_DB"
-  if (( DRY_RUN )); then
-    echo "  DRY_RUN: would apply $ROOT/config/commerce-postage-grants.sql for role $POSTAGE_ROLE"
-  else
-    if ! "${DOCKER[@]}" inspect --format '{{.State.Running}}' "$MP_CONTAINER" 2>/dev/null | grep -qx true; then
-      echo "POSTAGE GRANTS FAILED: MP container not running: $MP_CONTAINER" >&2
-      exit 1
-    fi
-    "${DOCKER[@]}" exec -i "$MP_CONTAINER" sh -c \
-      'psql -X -v ON_ERROR_STOP=1 -v "accounting_role=$2" -U "${POSTGRES_USER:-postgres}" -d "$1"' _ "$MP_DB" "$POSTAGE_ROLE" \
-      < "$ROOT/config/commerce-postage-grants.sql"
-    echo "  POSTAGE_GRANTS_OK"
-  fi
-else
-  echo "==> [4/6] Postage accounting grants skipped (pass --apply-postage-grants when updating MP postage role)"
+  echo "==> [4/6] Applying postage grants"
+  postage_grants
+  echo "POSTAGE_GRANTS_OK"
 fi
-
-if (( SKIP_SYSTEMD )); then
-  echo "==> [5/6] Systemd installation skipped (--skip-systemd)"
-  echo "==> [6/6] Systemd acceptance verification skipped (--skip-systemd)"
-else
-  echo "==> [5/6] Staging canonical systemd units and refreshing role-scoped runtime projections"
-  ACTIVE_BEFORE=()
-  if [[ "$SYSTEMD_DIR" == "/etc/systemd/system" ]]; then
-    for unit in rootedops-order-operator.service rootedops-order-receiver.service rootedops-checkout-tax.service; do
-      if systemctl is-active --quiet "$unit" 2>/dev/null; then
-        ACTIVE_BEFORE+=("$unit")
+if (( ! SKIP_SYSTEMD )); then
+  echo "==> [5/6] Installing commerce units and projections"
+  "${install_cmd[@]}"
+  if [[ "$SYSTEMD_DIR" == /etc/systemd/system ]]; then
+    "${SUDO[@]}" systemctl daemon-reload
+    for unit in rootedops-order-operator.service rootedops-checkout-tax.service; do
+      if grep -Fxq "$unit" <<<"$active"; then
+        "${SUDO[@]}" systemctl try-restart "$unit"
+        systemctl is-active --quiet "$unit"
       fi
     done
   fi
-  install_cmd=(
-    "$PYTHON_BIN" "$ROOT/scripts/deploy_commerce_release_b.py"
-    --repo "$ROOT"
-    --runtime-root "$ROOT"
-    --runtime-user "$RUNTIME_USER"
-    --systemd-dir "$SYSTEMD_DIR"
-    --run-dir "$RUN_DIR"
-    --etc-dir "$ETC_DIR"
-    install
-    --dotenv "$ENV_FILE"
-    --in-place-upgrade
-    --roles "${ROLES[@]}"
-  )
-  if (( DRY_RUN )); then
-    echo "  DRY_RUN: would run ${install_cmd[*]}"
-    echo "  DRY_RUN: already-active services to restart after reload: ${ACTIVE_BEFORE[*]:-<none>}"
-  else
-    "${SUDO[@]}" "${install_cmd[@]}"
-    if [[ "$SYSTEMD_DIR" == "/etc/systemd/system" ]]; then
-      "${SUDO[@]}" systemctl daemon-reload
-      for unit in "${ACTIVE_BEFORE[@]}"; do
-        echo "  Restarting previously active service: $unit"
-        "${SUDO[@]}" systemctl restart "$unit"
-        systemctl is-active --quiet "$unit"
-      done
-    fi
-  fi
-
-  echo "==> [6/6] Running fail-closed deployment acceptance verification"
-  accept_cmd=(
-    "$PYTHON_BIN" "$ROOT/scripts/deploy_commerce_release_b.py"
-    --repo "$ROOT"
-    --runtime-root "$ROOT"
-    --runtime-user "$RUNTIME_USER"
-    --systemd-dir "$SYSTEMD_DIR"
-    --run-dir "$RUN_DIR"
-    --etc-dir "$ETC_DIR"
-    accept
-    --config "$RECEIVER_CONFIG"
-  )
-  if (( DRY_RUN )); then
-    echo "  DRY_RUN: would run ${accept_cmd[*]}"
-  else
-    "${SUDO[@]}" "${accept_cmd[@]}"
+  echo "==> [6/6] Checking installation before restoring schedules"
+  "${host[@]}" accept --config "$RECEIVER_CONFIG"
+  resume_timers
+  paused=()
+  if [[ "$SYSTEMD_DIR" == /etc/systemd/system ]]; then
+    after=$("${install_cmd[@]}" --dry-run)
+    "$PYTHON_BIN" -B -c '
+import json,sys
+before, after = map(json.loads, sys.argv[1:])
+def state(plan):
+    return {u for u in plan["active_services"] if u.endswith(".timer") or u in
+            ("rootedops-order-operator.service", "rootedops-checkout-tax.service")}
+if state(before) != state(after) or before["authorization_markers"] != after["authorization_markers"]:
+    sys.exit("Deployment changed service or authorization state")
+' "$plan" "$after"
   fi
 fi
-
 echo "DEPLOY_COMMERCE_OK: root=$ROOT rev=${REV:0:12}"

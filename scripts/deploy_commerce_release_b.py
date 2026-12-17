@@ -140,7 +140,7 @@ def install_units(repo: Path, systemd_dir: Path, *, dry_run: bool = False,
         if 'WantedBy=' in text:
             raise ValueError(f'Unit {name} must not define WantedBy= (writers must remain inactive on install)')
         dst = systemd_dir / name
-        if not dry_run:
+        if not dry_run and (not dst.is_file() or dst.is_symlink() or dst.read_text() != text):
             systemd_dir.mkdir(parents=True, exist_ok=True)
             atomic_write_private(dst, text, mode=0o644)
         installed.append(dict(unit=name, sha256=hashlib.sha256(text.encode()).hexdigest()))
@@ -220,7 +220,7 @@ def check_venv_psycopg(venv_dir: Path) -> dict:
 
 def _safe_stat_file(path: Path):
     try:
-        st = path.stat()
+        st = path.lstat()
         return stat.S_ISREG(st.st_mode), (stat.S_IMODE(st.st_mode) & 0o077) == 0
     except OSError:
         return False, False
@@ -292,7 +292,7 @@ def detect_interrupted_activation(run_dir: Path) -> dict:
     }
     missing_env_for_active = [
         env_name for marker, env_name in marker_env_map.items()
-        if (run_dir / marker).exists() and not (run_dir / env_name).is_file()
+        if (run_dir / marker).exists() and _safe_stat_file(run_dir / env_name) != (True, True)
     ]
     return dict(
         interrupted=bool(partial_components or missing_env_for_active),
@@ -320,6 +320,17 @@ def build_readiness_report(repo: Path, systemd_dir: Path, run_dir: Path,
     active_markers = [m for m in all_markers if (run_dir / m).exists()]
     interruption = detect_interrupted_activation(run_dir)
     standalone = detect_standalone_operator(systemd_dir, etc_dir, standalone_root)
+    # A standalone drop-in may override a historical base unit. Require the
+    # reviewed checkout command and credential binding, never a blanket exemption.
+    op = 'rootedops-order-operator.service'
+    if ('standalone.conf' in standalone['dropins'] and standalone['config_private']
+            and units[op]['installed'] and not units[op]['matches_repo']):
+        override = (systemd_dir / (op + '.d') / 'standalone.conf').read_text().splitlines()
+        expected = render_unit(repo / 'config/systemd' / op, runtime_root, runtime_user)
+        units[op]['supported_standalone'] = all(
+            [line for line in override if line.startswith(key) and line != key] ==
+            [line for line in expected.splitlines() if line.startswith(key)]
+            for key in ('WorkingDirectory=', 'ExecStart=', 'LoadCredential='))
     config_summary = dict(present=False)
     if config_path and config_path.is_file():
         cfg_mode = stat.S_IMODE(config_path.stat().st_mode)
@@ -345,7 +356,7 @@ def build_readiness_report(repo: Path, systemd_dir: Path, run_dir: Path,
         mushroomprocess_revision=git_revision(mp_repo) if mp_repo and mp_repo.exists() else None,
         erp_app_present=erp_app.is_dir(),
         units=units,
-        all_units_match=all(u['matches_repo'] for u in units.values()),
+        all_units_match=all(u['matches_repo'] or u.get('supported_standalone', False) for u in units.values()),
         active_authorization_markers=active_markers,
         writers_fenced=(len(active_markers) == 0),
         interrupted_activation=interruption['interrupted'],
@@ -516,7 +527,7 @@ def operational_acceptance(repo: Path, systemd_dir: Path, run_dir: Path, *,
     fence_script = repo / 'backup' / 'commerce-timer-fence.sh'
     fence_syntax = subprocess.run(['bash', '-n', str(fence_script)],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
-    cfg_ok = (not report['config']['present']) or report['config'].get('private_permissions', False)
+    cfg_ok = config_path is None or report['config'].get('private_permissions', False)
     return dict(
         phase='accept',
         ok=bool(report['all_units_match'] and report['erp_app_present']
@@ -524,6 +535,69 @@ def operational_acceptance(repo: Path, systemd_dir: Path, run_dir: Path, *,
         backup_timer_fence_valid=fence_syntax,
         readiness=report,
     )
+
+
+# An authorization is never permission to start an inactive unit.
+SCHEDULED = {
+    'rootedops-order-admission': 'commerce-order-worker-authorized',
+    'dank-usps-label@production': 'usps-production-authorized',
+    'dank-usps-tracking@production': 'usps-tracking-production-authorized',
+}
+DAEMONS = {
+    'rootedops-order-operator.service': 'commerce-order-operator-authorized',
+    'rootedops-checkout-tax.service': 'commerce-checkout-tax-authorized',
+}
+
+
+def upgrade_authorizations(run_dir, etc_dir, markers, blockers):
+    policies = {
+        'commerce-order-worker-authorized': ('admission', run_dir / 'commerce-order.json', 'worker'),
+        'commerce-checkout-tax-authorized': ('checkout-tax', run_dir / 'commerce-checkout-tax.json', 'checkout-tax'),
+        'commerce-notifications-authorized': ('notifications', etc_dir / 'commerce-notifications.json', 'notifications'),
+    }
+    roles = set()
+    for marker in markers:
+        path = run_dir / marker
+        if _safe_stat_file(path) != (True, True):
+            blockers.append('unsafe_authorization:' + marker)
+            continue
+        if marker in policies:
+            component, policy, role = policies[marker]
+            if (_safe_stat_file(policy) != (True, True)
+                    or path.read_bytes().strip() != f'{component}:{sha256_file(policy)}'.encode()):
+                blockers.append('active_authorization_markers')
+            roles.add(role)
+        elif marker == DAEMONS['rootedops-order-operator.service']:
+            roles.add('operator')
+        elif marker in SCHEDULED.values():
+            if _safe_stat_file(run_dir / 'mp-shipping.env') != (True, True):
+                blockers.append('missing_private_shipping_projection')
+        else:
+            blockers.append('active_authorization_markers')
+    if detect_interrupted_activation(run_dir)['interrupted']:
+        blockers.append('interrupted_activation')
+    return roles
+
+
+def service_inventory(blockers):
+    names = {n for n in SYSTEMD_UNITS if '@.' not in n} | set(COMPONENT_UNITS['catalog-participants'])
+    names.update(base + suffix for base in SCHEDULED for suffix in ('.timer', '.service'))
+    active = []
+    for name in sorted(names):
+        result = subprocess.run(['systemctl', 'show', '-p', 'LoadState', '-p', 'ActiveState',
+                                 '-p', 'Result', name], capture_output=True, text=True)
+        props = dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
+        load, state = props.get('LoadState'), props.get('ActiveState')
+        if (result.returncode or load not in ('loaded', 'not-found') or
+                state not in ('inactive', 'active', 'activating', 'deactivating')):
+            blockers.append('service_inventory_failed:' + name)
+        elif state != 'inactive':
+            if load != 'loaded' or (state != 'active' and name.removesuffix('.service') not in SCHEDULED):
+                blockers.append('unstable_service:' + name)
+            active.append(name)
+        elif load == 'loaded' and props.get('Result') != 'success':
+            blockers.append('unsuccessful_unit:' + name)
+    return active
 
 
 def host_install_plan(repo: Path, systemd_dir: Path, run_dir: Path, etc_dir: Path,
@@ -541,7 +615,17 @@ def host_install_plan(repo: Path, systemd_dir: Path, run_dir: Path, etc_dir: Pat
         blockers.append('standalone_operator_incomplete')
     if preserve and not (systemd_dir / 'rootedops-order-operator.service').is_file():
         blockers.append('standalone_operator_unit_missing')
-    role_check = validate_dotenv_for_roles(dotenv, roles) if dotenv else dict(ok=False, failed_roles=roles)
+    markers = sorted(p.name for p in run_dir.glob('*authorized'))
+    required = set(roles)
+    if in_place_upgrade:
+        if 'commerce-order-operator-authorized' in markers and not preserve:
+            blockers.append('missing_operator_configuration')
+        required.update(upgrade_authorizations(run_dir, etc_dir, markers, blockers))
+        if 'gift-worker' in required and 'worker' in required:
+            blockers.append('conflicting_worker_projection')
+    elif set(markers) - ({'commerce-order-operator-authorized'} if preserve else set()):
+        blockers.append('active_authorization_markers')
+    role_check = validate_dotenv_for_roles(dotenv, sorted(required)) if dotenv else dict(ok=False, failed_roles=roles)
     if not role_check['ok']:
         blockers.append('role_environment_requirements')
     runtime = check_venv_psycopg(runtime_root / '.commerce-venv')
@@ -550,33 +634,18 @@ def host_install_plan(repo: Path, systemd_dir: Path, run_dir: Path, etc_dir: Pat
     for name in ('integrations/commerce/production_order.py', 'scripts/commerce_catalog_participant.py'):
         if not (runtime_root / name).is_file():
             blockers.append('runtime_source_missing:' + name)
-    markers = sorted(p.name for p in run_dir.glob('*authorized') if p.is_file())
-    allowed_existing_markers = {'commerce-order-operator-authorized'} if preserve else set()
-    if in_place_upgrade:
-        allowed_existing_markers |= {'usps-production-authorized', 'commerce-order-operator-authorized'}
-    other_markers = [m for m in markers if m not in allowed_existing_markers]
-    if other_markers:
-        blockers.append('active_authorization_markers')
     active = []
-    # Host-only checks: do not use process arguments or environment (may contain secrets).
     if systemd_dir == Path('/etc/systemd/system'):
-        names = list(SYSTEMD_UNITS) + ['dank-usps-label@production.timer',
-                                        'dank-usps-label@production.service']
-        names += list(COMPONENT_UNITS['catalog-participants'])
-        for name in sorted(set(names)):
-            res = subprocess.run(['systemctl', 'is-active', name],
-                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-            if res.stdout.strip() in ('active', 'activating', 'deactivating', 'reloading'):
-                active.append(name)
-        allowed_active = {'rootedops-order-operator.service'} if preserve else set()
+        active = service_inventory(blockers)
+        allowed = dict(DAEMONS) if in_place_upgrade else {}
+        if preserve:
+            allowed['rootedops-order-operator.service'] = 'commerce-order-operator-authorized'
         if in_place_upgrade:
-            allowed_active |= {
-                'rootedops-order-operator.service',
-                'dank-usps-label@production.timer',
-                'dank-usps-label@production.service',
-            }
-        if any(n not in allowed_active for n in active):
-            blockers.append('active_services_require_reviewed_drain')
+            for base, marker in SCHEDULED.items():
+                allowed[base + '.timer'] = allowed[base + '.service'] = marker
+        for name in active:
+            if allowed.get(name) not in markers:
+                blockers.append('unapproved_active_service:' + name)
         if not in_place_upgrade:
             sockets = subprocess.run(['ss', '-H', '-ltn', 'sport = :8102'],
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
@@ -613,6 +682,7 @@ def main():
     pre.add_argument('--appsmith-manifest', type=Path)
 
     plan = sub.add_parser('plan', help='Inspect host installation prerequisites without changes')
+    plan.add_argument('--in-place-upgrade', action='store_true')
     plan.add_argument('--dotenv', type=Path, required=True)
     plan.add_argument('--roles', nargs='*', default=[], choices=sorted(ROLES))
 
@@ -659,7 +729,7 @@ def main():
     elif args.command == 'plan':
         result = host_install_plan(args.repo, args.systemd_dir, args.run_dir,
                                    args.etc_dir, args.standalone_root, args.dotenv, args.roles,
-                                   runtime_root=args.runtime_root)
+                                   runtime_root=args.runtime_root, in_place_upgrade=args.in_place_upgrade)
         print(json.dumps(result, indent=2, sort_keys=True))
         sys.exit(0 if result['ok'] else 1)
     elif args.command == 'install':
@@ -667,6 +737,12 @@ def main():
                                  args.etc_dir, args.standalone_root, args.dotenv, args.roles,
                                  runtime_root=args.runtime_root,
                                  in_place_upgrade=args.in_place_upgrade)
+        install_units(args.repo, args.systemd_dir, dry_run=True, preserve_operator=plan['preserve_operator'],
+                      runtime_root=args.runtime_root, runtime_user=args.runtime_user)
+        if args.in_place_upgrade and not args.dry_run and any(
+                name not in DAEMONS for name in plan['active_services']):
+            plan['blockers'].append('drain_scheduled_workers_before_install')
+            plan['ok'] = False
         if args.dry_run or not plan['ok']:
             print(json.dumps(plan, indent=2, sort_keys=True))
             sys.exit(0 if plan['ok'] else 1)
@@ -675,7 +751,7 @@ def main():
             if not vc['ok']:
                 raise RuntimeError(f"Target runtime venv check failed: {vc['detail']}")
         inbox_roles = {'receiver', 'worker', 'gift-worker'} & set(args.roles)
-        if inbox_roles:
+        if inbox_roles and not args.in_place_upgrade:
             if not args.inbox_config or not args.dotenv:
                 parser.error('Inbox roles require the reviewed receiver configuration and private dotenv')
             command = [
@@ -694,7 +770,7 @@ def main():
         roles = project_roles(args.dotenv, args.run_dir, args.roles, dry_run=args.dry_run) if args.dotenv else []
         print(json.dumps(dict(installed_units=units, projected_roles=roles,
                               standalone_operator_preserved=standalone['present'],
-                              inbox_schema_prepared=bool(inbox_roles), writers_activated=False), indent=2, sort_keys=True))
+                              inbox_schema_prepared=bool(inbox_roles and not args.in_place_upgrade), writers_activated=False), indent=2, sort_keys=True))
     elif args.command == 'migrate-config':
         print(json.dumps(migrate_legacy_config(args.source, args.destination), indent=2, sort_keys=True))
     elif args.command == 'verify':
