@@ -810,3 +810,24 @@ class CommercePolicyRenewalTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+class CandidateIsolation(unittest.TestCase):
+    def test_existing_destination_and_alias(self):
+        with tempfile.TemporaryDirectory() as directory:
+            live = Path(directory) / 'live'
+            alias = live.with_name('candidate')
+            renewal._atomic_write_private(live, 'original')
+            alias.symlink_to(live)
+            for dest in (live, alias):
+                with self.assertRaises(FileExistsError):
+                    renewal._atomic_write_private(dest, 'replacement')
+            self.assertEqual(live.read_text(), 'original')
+
+    def test_inclusive_expiry_and_rollback(self):
+        from datetime import date
+        old = ('2026-01-01', '2026-12-31')
+        new = ('2027-01-01', '2027-12-31')
+        for day, expected in [(date(2026, 12, 31), [True, False]),
+                              (date(2027, 1, 1), [False, True])]:
+            self.assertEqual([renewal._evaluate_window(*window, day, 30)[4]
+                              for window in (old, new)], expected)

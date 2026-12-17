@@ -88,7 +88,7 @@ def _atomic_write_private(path: Path, content: str, mode: int = 0o600) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         os.chmod(tmp, mode)
-        os.replace(tmp, path)
+        os.link(tmp, path)  # Atomic create-only publication, including against symlinks.
     finally:
         Path(tmp).unlink(missing_ok=True)
 
