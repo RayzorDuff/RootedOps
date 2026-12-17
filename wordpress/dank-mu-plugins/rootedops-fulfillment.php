@@ -33,7 +33,7 @@ function rootedops_mp_completion_proof($order) {
     $proof = $order->get_meta('_rootedops_physical_completion', true);
     if (!is_array($proof) || empty($proof['lines'])) return false;
     $expected = array();
-    foreach ($order->get_items() as $id => $item) $expected[$id] = (int) $item->get_quantity();
+    foreach ($order->get_items() as $line_id => $item) $expected[$line_id] = (int) $item->get_quantity();
     ksort($expected);
     return $expected === $proof['lines'];
 }
@@ -107,7 +107,7 @@ function rootedops_mp_complete_physical($order, $p, $events) {
     }
     ksort($counts);
     $expected = array();
-    foreach ($order->get_items() as $id => $item) $expected[$id] = (int) $item->get_quantity();
+    foreach ($order->get_items() as $line_id => $item) $expected[$line_id] = (int) $item->get_quantity();
     ksort($expected);
     if ($counts !== $expected) throw new InvalidArgumentException('Incomplete line coverage');
     $order->update_meta_data('_rootedops_physical_completion', array(
@@ -135,7 +135,10 @@ function rootedops_mp_guard_completion($order) {
     if (!rootedops_mp_enabled() || !defined('ROOTEDOPS_MP_WOO_CUTOFF')
         || !$order->get_date_created() || $order->get_date_created()->getTimestamp() < ROOTEDOPS_MP_WOO_CUTOFF
         || ($order->get_changes()['status'] ?? '') !== 'completed') return;
-    if (!rootedops_mp_completion_proof($order)) {
+    $before = new WC_Order($order->get_id());
+    if (!$before->has_status('processing')
+        || rootedops_mp_completion_state($before, (array) $before->get_meta('_rootedops_mp_fulfillment_events', true)) !== 'pending'
+        || rootedops_mp_completion_state($order, (array) $order->get_meta('_rootedops_mp_fulfillment_events', true)) !== 'verified') {
         throw new Error('Verify delivery or collection in MushroomProcess before completing this Woo order.');
     }
 }
@@ -144,8 +147,8 @@ add_action('woocommerce_order_status_completed', function ($id) {
     if (!rootedops_mp_enabled() || !defined('ROOTEDOPS_MP_WOO_CUTOFF')) return;
     $saved = new WC_Order($id);
     if (!$saved->get_date_created() || $saved->get_date_created()->getTimestamp() < ROOTEDOPS_MP_WOO_CUTOFF) return;
-    if (!$saved->has_status('completed') || !rootedops_mp_completion_proof($saved)) {
-        throw new Error('Woo completion failed. Retry the same movement.');
+    if (rootedops_mp_completion_state($saved, (array) $saved->get_meta('_rootedops_mp_fulfillment_events', true)) !== 'verified') {
+        throw new Error('Woo completion failed. Inspect saved status and receipt.');
     }
 }, -1000);
 

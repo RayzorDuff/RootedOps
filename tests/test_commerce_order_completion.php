@@ -8,6 +8,9 @@ class Request extends ArrayObject {
     function get_json_params() { return $this['data']; }
 }
 class WC_Order {
+    function __construct($id = 99) {
+        if ((int) $id !== 99) throw new RuntimeException('Wrong order readback');
+    }
     static $meta = [], $status = 'processing', $updates = 0;
     function get_type() { return 'shop_order'; }
     function get_id() { return 99; }
@@ -29,7 +32,7 @@ class WC_Order {
 }
 /* plugin */
 $p = json_decode('PAYLOAD_JSON', true);
-foreach (['recorded','sent'] as $state) {
+foreach (['recorded','sent','mixed'] as $state) {
     WC_Order::$status = 'processing';
     WC_Order::$updates = 0;
     WC_Order::$meta = [];
@@ -37,7 +40,7 @@ foreach (['recorded','sent'] as $state) {
     try { rootedops_mp_fulfillment_event($request); exit(2); } catch (InvalidArgumentException $e) {}
     foreach (['A'=>'customer_collected','B'=>'local_delivery_completed'] as $ref=>$stage) {
         WC_Order::$meta['_rootedops_mp_fulfillment_events']["$ref:$stage"] = [
-            'status'=>$state, 'shipment_id'=>$ref, 'milestone'=>$stage, 'event_at'=>$p['event_at']];
+            'status'=>$state === 'mixed' ? ($ref === 'A' ? 'sent' : 'recorded') : $state, 'shipment_id'=>$ref, 'milestone'=>$stage, 'event_at'=>$p['event_at']];
     }
     $bad = $p;
     $bad['completed_shipments'][0]['lines'][0]['quantity'] = 2;
