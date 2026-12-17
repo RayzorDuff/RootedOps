@@ -81,6 +81,28 @@ class Completion(unittest.TestCase):
                 dict(payment_digest=DIGEST))
             self.assertEqual(digest, DIGEST if rows == [(True,)] else None)
 
+    def test_lost_completion_response(self):
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        deliver = Mock(side_effect=TimeoutError)
+        completion = sn.build_order_completion_evidence(sample(), cutoff_iso=CUTOFF)
+        result = sn.dispatch_notification(db, completion, 'order_completed', cutoff_iso=CUTOFF,
+                                          deliver=deliver, enabled=True)
+        self.assertEqual(result['status'], 'ambiguous_review_required')
+        key, digest = db.execute('SELECT idempotency_key,evidence_sha256 FROM shipment_notifications').fetchone()
+        remote = dict(order_status='completed', completion_state='verified', events={})
+        def check(apply):
+            return sn.reconcile_order_completions(db, [(sample(), remote)], cutoff_iso=CUTOFF,
+                deliver=deliver, reconcile=None, apply=apply)[0]['action']
+        self.assertEqual(check(True), 'missing_or_invalid_completion')
+        remote['events'][key] = dict(status='recorded', milestone='order_completed', evidence_sha256='0'*64)
+        self.assertEqual(check(True), 'completion_conflict')
+        remote['events'][key]['evidence_sha256'] = digest
+        self.assertEqual(check(False), 'repair_local_claim')
+        self.assertEqual(check(True), 'local_claim_repaired')
+        self.assertEqual(check(True), 'already_completed')
+        deliver.assert_called_once()
+
     def test_dry_run_and_recovery(self):
         db = sqlite3.connect(':memory:')
         deliver = Mock(return_value=dict(status='recorded', order_status='completed'))

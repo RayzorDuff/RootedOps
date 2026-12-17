@@ -1163,7 +1163,8 @@ def _load_order_snapshots(pg, cfg: dict, woo_origin: str, woo_auth: str, *, orde
                            WHERE au.box_id = b.id AND au.action = 'note'),
                           (SELECT count(*) FROM public.mp_shipping_box_units u WHERE u.box_id = b.id),
                           b.method,
-                          coalesce(btrim(b.carrier_reference),'') <> '' AND b.postage_amount > 0
+                          coalesce(btrim(b.carrier_reference),'') <> '' AND b.postage_amount >= 0
+                          AND (b.postage='manual' OR (b.carrier_receipt IS NOT NULL AND b.last_error IS NULL))
                    FROM public.mp_shipping_boxes b
                    WHERE b.provider = 'woocommerce' AND b.site_key = %s AND b.external_order_id = %s
                    ORDER BY b.created_at, b.id""",
@@ -1207,7 +1208,7 @@ def _load_order_snapshots(pg, cfg: dict, woo_origin: str, woo_auth: str, *, orde
                     fulfillment_method=box_method or 'shipping',
                     preparation=prep,
                     packaged_at=(prep_at or created_at).isoformat() if (prep_at or created_at) else None,
-                    postage_mode=postage_mode(postage, cenv) if is_carrier else None,
+                    postage_mode=postage_mode(postage, cenv) if is_carrier and purchase_verified else None,
                     manual_receipt=purchase_verified is True,
                     carrier=(carrier or 'USPS') if is_carrier else '',
                     service=(service or '') if is_carrier else '',
@@ -1276,6 +1277,7 @@ def completion_payment(pg, site, order_id, snapshot, remote):
         if not txn or snapshot.get('payment_processor') != 'clover':
             return mode, None
         rows = pg.execute("""SELECT payment_id=%s AND processor='clover'
+            AND evidence->>'provider_environment'='production'
             AND evidence->>'state'='captured' AND evidence->>'currency'='USD'
             AND evidence->>'captured_amount'=%s AND evidence->>'refunded_amount'='0.00'
             AND coalesce(evidence->>'disputed','false')='false'
@@ -1286,6 +1288,32 @@ def completion_payment(pg, site, order_id, snapshot, remote):
     return mode, digest if rows == [(True,)] else None
 
 
+def saved_completion(db, order_id, remote, apply):
+    """Resolve lost replies without replaying Woo hooks or creating missing history."""
+    key = f'order:{order_id}:order_completed'
+    events = remote.get('events')
+    receipt = events.get(key) if isinstance(events, dict) else None
+    if (remote.get('completion_state') != 'verified' or not isinstance(receipt, dict)
+            or receipt.get('status') != 'recorded' or receipt.get('milestone') != 'order_completed'
+            or not re.fullmatch('[0-9a-f]{64}', str(receipt.get('evidence_sha256')))):
+        return 'missing_or_invalid_completion'
+    row = db.execute('SELECT state,evidence_sha256 FROM shipment_notifications WHERE idempotency_key=?',
+                     (key,)).fetchone()
+    if not row:
+        return 'verified_without_local_claim'
+    if row[1] != receipt['evidence_sha256'] or row[0] == 'sent':
+        return 'completion_conflict'
+    if row[0] == 'recorded':
+        return 'already_completed'
+    if not apply:
+        return 'repair_local_claim'
+    with db:
+        result = db.execute("""UPDATE shipment_notifications SET state='recorded',updated_at=?
+            WHERE idempotency_key=? AND state=? AND evidence_sha256=?""",
+            (datetime.now(timezone.utc).isoformat(), key, row[0], row[1]))
+    return 'local_claim_repaired' if result.rowcount == 1 else 'completion_conflict'
+
+
 def reconcile_order_completions(db, loaded_orders, *, cutoff_iso, deliver, reconcile, apply=False):
     """Never replay package notifications. Require existing terminal receipts."""
     plan = []
@@ -1294,8 +1322,7 @@ def reconcile_order_completions(db, loaded_orders, *, cutoff_iso, deliver, recon
         entry = dict(order_id=snap['order_id'], action='review')
         plan.append(entry)
         if remote.get('order_status') == 'completed':
-            entry['action'] = ('already_completed' if remote.get('completion_state') == 'verified'
-                               else 'missing_or_invalid_completion')
+            entry['action'] = saved_completion(db, snap['order_id'], remote, apply)
             continue
         if remote.get('completion_state') == 'partial_completion':
             entry['action'] = 'partial_completion'
@@ -1382,9 +1409,16 @@ def _main():
         woo_auth = os.environ['WOO_AUTHORIZATION']
         deliver, reconcile = woo_event_transport(woo_origin, woo_auth)
         import psycopg
-        conn = sqlite3.connect(str(args.ledger)) if args.apply else sqlite3.connect(':memory:')
+        if args.ledger:
+            mode = 'rw' if args.apply else 'ro'
+            conn = sqlite3.connect(args.ledger.resolve().as_uri() + '?mode=' + mode, uri=True)
+        else:
+            conn = sqlite3.connect(':memory:')
         try:
-            init_ledger(conn)
+            if not args.ledger:
+                init_ledger(conn)
+            else:
+                conn.execute('SELECT idempotency_key,state,evidence_sha256 FROM shipment_notifications LIMIT 0')
             with psycopg.connect(os.environ['COMMERCE_LIVE_MP_DSN']) as pg:
                 pg.read_only = True
                 loaded = _load_order_snapshots(pg, cfg, woo_origin, woo_auth, order_ids=args.order_ids)
@@ -1420,6 +1454,15 @@ def _main():
             loaded = _load_order_snapshots(pg, cfg, woo_origin, woo_auth)
             for snap, _remote in loaded:
                 try:
+                    if complete_orders and datetime.fromisoformat(snap['order_created_at']) >= activation:
+                        if _remote.get('order_status') == 'completed':
+                            review = saved_completion(conn, snap['order_id'], _remote, True)
+                            if review != 'already_completed':
+                                dispatched.append(dict(order_id=snap['order_id'], review=review))
+                            continue
+                        if _remote.get('completion_state') != 'pending':
+                            dispatched.append(dict(order_id=snap['order_id'], review='verify_woo_status_and_receipts'))
+                            continue
                     dispatched.extend(sync_order_notifications(
                         conn, snap, cutoff_iso=cfg['cutoff_iso'], deliver=deliver, reconcile=reconcile,
                         enabled=True,

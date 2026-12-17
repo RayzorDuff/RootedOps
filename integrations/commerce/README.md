@@ -34,7 +34,7 @@ Completion is denied until a separately reviewed order-specific filter on
 `rootedops_mp_allow_completion` returns true using current independent dispute
 clearance. Missing or stale clearance must veto. Never install an unconditional
 allow filter. The trusted worker attests MP line allocation and payment checks.
-Manual actual postage requires the recorded purchase reference and positive
+Manual actual postage requires the recorded purchase reference and nonnegative
 amount. Native purchased labels also require print confirmation.
 Any sent terminal package suppresses native completion mail across the order,
 including deferred sends and manual resend through the same Woo filter.
