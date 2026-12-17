@@ -51,8 +51,26 @@ class Completion(unittest.TestCase):
         box.update(fulfillment_method='shipping', carrier='USPS', postage_mode='production',
                    tracking_number='9400000000000000000000', print_state='confirmed', handoff_at=WHEN)
         self.assertTrue(sn.build_order_completion_evidence(order, cutoff_iso=CUTOFF))
+        box.update(print_state='unqueued')
+        self.assertIsNone(sn.build_order_completion_evidence(order, cutoff_iso=CUTOFF))
+        for state, env in [('cancelled','production'), ('refunded','production'),
+                           ('manual','tem'), ('purchased','manual_actual')]:
+            self.assertIsNone(sn.postage_mode(state, env))
+        box.update(postage_mode=sn.postage_mode('manual', 'manual_actual'))
+        self.assertIsNone(sn.build_order_completion_evidence(order, cutoff_iso=CUTOFF))
+        box.update(manual_receipt=True)
+        self.assertTrue(sn.build_order_completion_evidence(order, cutoff_iso=CUTOFF))
         box.pop('delivered_at')
         self.assertIsNone(sn.build_order_completion_evidence(order, cutoff_iso=CUTOFF))
+
+    def test_zero_balance_requires_verified_receipt(self):
+        pg = Mock()
+        digest = hashlib.sha256(b'|USD|0.00').hexdigest()
+        for rows in [[], [(False,)], [(True,)]]:
+            pg.execute.return_value.fetchall.return_value = rows
+            self.assertEqual(sn.completion_payment(pg, 'test', '99',
+                dict(total='0.00', currency='USD', payment_processor='no_payment_required'),
+                dict(payment_digest=digest)), ('zero_balance', digest if rows == [(True,)] else None))
 
     def test_payment_match(self):
         pg = Mock()

@@ -29,3 +29,16 @@ after explicit per-order approval append `--apply --ledger PATH_TO_SERVICE_LEDGE
 A review result, missing receipt or ambiguous response requires independent Woo
 readback before any retry. Never clear the ledger. Confirm one completed status,
 one order receipt, unchanged stock and financial references, and no duplicate mail.
+
+Completion is denied until a separately reviewed order-specific filter on
+`rootedops_mp_allow_completion` returns true using current independent dispute
+clearance. Missing or stale clearance must veto. Never install an unconditional
+allow filter. The trusted worker attests MP line allocation and payment checks.
+Manual actual postage requires the recorded purchase reference and positive
+amount. Native purchased labels also require print confirmation.
+Any sent terminal package suppresses native completion mail across the order,
+including deferred sends and manual resend through the same Woo filter.
+Review mixed receipts before activation. Recorded status does not prove mail
+delivery. Quarantine partial_completion and missing_or_invalid_completion.
+Compare persisted Woo status, receipts, hooks, stock and ledger before any
+separately approved repair. Never delete history or replay package events.

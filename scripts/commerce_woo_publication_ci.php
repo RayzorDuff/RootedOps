@@ -66,6 +66,7 @@ $order->set_transaction_id('synthetic-fixture-only');
 $order->set_date_paid(time());
 $order->save();
 $when = gmdate('c');
+add_filter('rootedops_mp_allow_completion', '__return_true');
 $completion = [
     'order_id'=>$order->get_id(), 'event_key'=>'order:'.$order->get_id().':order_completed',
     'milestone'=>'order_completed', 'event_at'=>$when, 'fulfillment_method'=>'pickup',

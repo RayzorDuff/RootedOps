@@ -2,7 +2,7 @@
 define('ABSPATH', '/unused/');
 function add_action() {}
 function add_filter($name, $fn) { $GLOBALS['filters'][$name] = $fn; }
-function apply_filters($name, $value) { return $value; }
+function apply_filters($name, $value) { return true; }
 function wc_get_order($id) { return new WC_Order($id); }
 class Request extends ArrayObject {
     function get_json_params() { return $this['data']; }
@@ -44,6 +44,13 @@ foreach (['recorded','sent'] as $state) {
     try { rootedops_mp_fulfillment_event(new Request(['id'=>99, 'data'=>$bad])); exit(3); }
     catch (InvalidArgumentException $e) {}
     $first = rootedops_mp_fulfillment_event($request);
+    $history = WC_Order::$meta;
+    WC_Order::$status = 'processing';
+    try { rootedops_mp_fulfillment_event($request); exit(5); } catch (InvalidArgumentException $e) {}
+    WC_Order::$status = 'completed';
+    unset(WC_Order::$meta['_rootedops_mp_fulfillment_events'][$p['event_key']]);
+    try { rootedops_mp_fulfillment_event($request); exit(6); } catch (InvalidArgumentException $e) {}
+    WC_Order::$meta = $history;
     $again = rootedops_mp_fulfillment_event($request);
     $enabled = $filters['woocommerce_email_enabled_customer_completed_order'](true, new WC_Order());
     if ($first['order_status'] !== 'completed' || $again['status'] !== 'duplicate'
