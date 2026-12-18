@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Document native Omnigent worker authentication, repository-specific SSH grants, free OpenRouter provider setup and fresh-host credential recovery boundaries.
+
 - Add a read-only native AI worker identity and quota inventory diagnostic with private runtime observations and explicit unknown quota handling.
 
 - Require fresh per-order Clover and acquirer clearance for reviewed Woo completion. Add read-only comparison of MushroomProcess shipment coverage and ERPNext Sales Order status.
