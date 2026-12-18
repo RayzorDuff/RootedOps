@@ -36,6 +36,9 @@ MAX_SCAN_ENTRIES = 50000
 MAX_SAMPLE_PATHS = 20
 REGISTRY_RELPATH = ".config/rootedops/workspace-registry.json"
 DEFAULT_MANAGED_ROOT = "omnigent-workspaces"
+MANAGED_CONTAINER_DIRS = ("repos", "worktrees")
+REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 ACTIVE_SESSION_STATES = frozenset({
     "active",
@@ -167,6 +170,8 @@ def normalize_repository_id(raw: str | None) -> str | None:
         host = parts.hostname or ""
         path = parts.path.lstrip("/").removesuffix(".git")
         return f"{host}/{path}" if host else path
+    if sanitized.startswith("/"):
+        return f"file://{os.path.normpath(sanitized).removesuffix('.git')}"
     return sanitized.removesuffix(".git")
 
 
@@ -433,6 +438,14 @@ def check_target_safety(raw_path: str, expected_uid: int, allowed_roots: list[st
         if paths_overlap(norm, p_norm) or paths_overlap(real, p_real):
             reasons.append("protected_path")
             break
+    # Protect managed container directories themselves (repos/, worktrees/).
+    for root in allowed_roots:
+        r_norm = os.path.normpath(root)
+        for cname in MANAGED_CONTAINER_DIRS:
+            cpath = os.path.join(r_norm, cname)
+            if norm == cpath:
+                reasons.append("protected_path")
+                break
     matched_root = None
     for root in allowed_roots:
         r_norm = os.path.normpath(root)
@@ -723,7 +736,7 @@ def inspect_git_workspace(path: str, env: dict[str, str], policy: dict[str, Any]
         result["kind"] = "invalid_git"
         result["ambiguous_states"].append("symlink_git_dir")
         return result
-    if stat.S_ISFILE(git_lstat.st_mode):
+    if stat.S_ISREG(git_lstat.st_mode):
         result["kind"] = "linked_worktree"
     elif stat.S_ISDIR(git_lstat.st_mode):
         result["kind"] = "standalone_clone"
@@ -1166,15 +1179,26 @@ def discover_candidate_paths(home: str, policy: dict[str, Any], registry: dict[s
         if isinstance(p, str) and p:
             add(p, True)
 
-    # Scan managed roots (direct children)
+    # Scan managed roots (direct children, plus structured repos/ and worktrees/ containers)
     for root in managed_roots:
         if not os.path.isdir(root) or os.path.islink(root):
             continue
         try:
             for name in sorted(os.listdir(root)):
                 full = os.path.join(root, name)
-                if os.path.islink(full) or os.path.isdir(full):
-                    add(full, True)
+                if not (os.path.islink(full) or os.path.isdir(full)):
+                    continue
+                if name in MANAGED_CONTAINER_DIRS and os.path.isdir(full) and not os.path.islink(full) \
+                        and not os.path.lexists(os.path.join(full, ".git")):
+                    try:
+                        for sub_name in sorted(os.listdir(full)):
+                            sub_full = os.path.join(full, sub_name)
+                            if os.path.islink(sub_full) or os.path.isdir(sub_full):
+                                add(sub_full, True)
+                    except OSError:
+                        pass
+                    continue
+                add(full, True)
         except OSError:
             continue
 
@@ -1269,7 +1293,7 @@ def evaluate_workspace(path: str, *, account: str, home: str, expected_uid: int,
         + [os.path.normpath(r) for r in registry.get("managed_roots", [])]
     ))
     real_path, safety_reasons = check_target_safety(
-        norm_path,
+        path,
         expected_uid,
         allowed_roots,
         policy["protected_paths"],
@@ -2007,6 +2031,295 @@ def apply_plan(plan: dict[str, Any], *, account: str, home: str, expected_uid: i
     return receipt
 
 
+def _validate_git_ref_name(value: str, label: str) -> str:
+    if not value or "\0" in value or value.startswith("-") or value.startswith("/") or value.endswith("/"):
+        raise CleanupError(f"Unsafe {label}: {value!r}")
+    if ".." in value or "@{" in value or "//" in value or "\\" in value or any(ch.isspace() for ch in value):
+        raise CleanupError(f"Unsafe {label}: {value!r}")
+    for seg in value.split("/"):
+        if not seg or seg.startswith(".") or seg.endswith(".lock"):
+            raise CleanupError(f"Unsafe {label}: {value!r}")
+    return value
+
+
+def _repo_dir_slug(repo_id: str) -> str:
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "__", repo_id.strip("/"))
+    slug = slug.strip("._-")
+    if not slug or ".." in slug:
+        raise CleanupError(f"Cannot derive safe directory name from repository: {repo_id}")
+    return slug[:120]
+
+
+def _worktree_dir_slug(task_id: str | None, branch: str | None) -> str:
+    raw = task_id or branch or "task"
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", raw).strip("._-")
+    if not slug or ".." in slug:
+        raise CleanupError(f"Cannot derive safe worktree directory name from: {raw}")
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:8]
+    return f"{slug[:48]}-{digest}"
+
+
+def _resolve_clone_source(repository: str | None, clone_url: str | None) -> tuple[str, str]:
+    repo = repository.strip() if isinstance(repository, str) and repository.strip() else None
+    url = clone_url.strip() if isinstance(clone_url, str) and clone_url.strip() else None
+
+    if url:
+        norm_from_url = normalize_repository_id(url)
+        if not norm_from_url:
+            raise CleanupError(f"Invalid clone URL: {url}")
+        if repo:
+            norm_repo = normalize_repository_id(repo) if (":" in repo or "://" in repo) else repo.removesuffix(".git")
+            if norm_repo and norm_from_url.lower() != norm_repo.lower() and not norm_from_url.lower().endswith("/" + norm_repo.lower()):
+                raise CleanupError(f"Clone URL repository mismatch: {norm_from_url} != {norm_repo}")
+            repo_id = norm_from_url
+        else:
+            repo_id = norm_from_url
+        return repo_id, url
+
+    if not repo:
+        raise CleanupError("Provisioning requires --repository or --workspace-request")
+    if REPO_SLUG_RE.fullmatch(repo):
+        return f"github.com/{repo.removesuffix('.git')}", f"git@github.com:{repo.removesuffix('.git')}.git"
+    raise CleanupError(f"Repository must be owner/repo or paired with --clone-url: {repo}")
+
+
+def provision_workspace(*, account: str, home: str, expected_uid: int,
+                        policy: dict[str, Any], registry_path: Path,
+                        repository: str | None = None,
+                        clone_url: str | None = None,
+                        base_ref: str = "main",
+                        branch: str | None = None,
+                        task_id: str | None = None,
+                        project_id: str | None = None,
+                        create_worktree: bool = False,
+                        fetch: bool = False,
+                        dry_run: bool = False,
+                        workspace_request: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Idempotently provision a managed base clone and optional isolated task worktree.
+
+    Retains one logical Omnigent project across workers while keeping each
+    worker's base repository clone registered as protected role='base_repo'.
+    Never overwrites, resets, or removes existing checkouts. Coordinates with
+    #216 by emitting workspace metadata without granting unattended execution.
+    """
+    if workspace_request:
+        req_account = workspace_request.get("owner_linux_account")
+        if req_account and req_account != account:
+            raise CleanupError(
+                f"Workspace request targets account {req_account}, refusing provisioning as {account}"
+            )
+        repository = repository or workspace_request.get("repository")
+        base_ref = workspace_request.get("base_ref") or base_ref
+        branch = branch or workspace_request.get("branch")
+        if not task_id and isinstance(branch, str) and branch.startswith("omnigent/"):
+            task_id = branch[len("omnigent/"):]
+        project_id = project_id or workspace_request.get("project_id")
+
+    repo_id, source_url = _resolve_clone_source(repository, clone_url)
+    base_ref = _validate_git_ref_name(base_ref or "main", "base_ref")
+    if branch is not None:
+        branch = _validate_git_ref_name(branch, "branch")
+    if task_id is not None and not SAFE_NAME_RE.fullmatch(task_id):
+        if any(c in task_id for c in ("/", "\\", "\0")) or ".." in task_id:
+            raise CleanupError(f"Unsafe task_id: {task_id!r}")
+
+    registry = load_registry(registry_path, account, home, expected_uid)
+    managed_root = os.path.normpath(registry["managed_roots"][0] if registry["managed_roots"] else policy["managed_roots"][0])
+    if has_raw_traversal(managed_root) or os.path.islink(managed_root):
+        raise CleanupError(f"Unsafe managed root: {managed_root}")
+    for p in policy["protected_paths"]:
+        if paths_overlap(managed_root, os.path.normpath(p)):
+            raise CleanupError(f"Managed root overlaps protected path: {managed_root}")
+
+    logical_project_id = project_id or f"proj-{hashlib.sha256(repo_id.lower().encode('utf-8')).hexdigest()[:12]}"
+
+    # Reuse an already-registered base_repo for this exact repository if present.
+    existing_base = None
+    for meta in registry.get("workspaces", {}).values():
+        if not isinstance(meta, dict):
+            continue
+        if meta.get("role") == "base_repo" and isinstance(meta.get("repository"), str):
+            if meta["repository"].lower() == repo_id.lower():
+                candidate = meta.get("realpath") or meta.get("path")
+                if isinstance(candidate, str) and os.path.isdir(candidate) and not os.path.islink(candidate):
+                    existing_base = os.path.normpath(candidate)
+                    break
+
+    repos_dir = os.path.join(managed_root, "repos")
+    worktrees_dir = os.path.join(managed_root, "worktrees")
+    base_path = existing_base or os.path.join(repos_dir, _repo_dir_slug(repo_id))
+    env = git_env(account, home)
+    timeout = int(policy["git_timeout_seconds"])
+
+    base_status = "planned_clone"
+    registry_dirty = False
+    if os.path.lexists(base_path):
+        linfo = os.lstat(base_path)
+        if stat.S_ISLNK(linfo.st_mode) or not stat.S_ISDIR(linfo.st_mode):
+            raise CleanupError(f"Base repository path is a symlink or non-directory: {base_path}")
+        if linfo.st_uid != expected_uid:
+            raise CleanupError(f"Base repository ownership mismatch: {base_path}")
+        origin_url = _git_text(base_path, ["remote", "get-url", "origin"], env, timeout=timeout)
+        origin_id = normalize_repository_id(origin_url)
+        if not origin_id or origin_id.lower() != repo_id.lower():
+            raise CleanupError(
+                f"Existing base checkout remote mismatch at {base_path}: {origin_id} != {repo_id}"
+            )
+        base_status = "already_exists"
+        if fetch and not dry_run:
+            code, _, err = run_git(base_path, ["fetch", "--prune", "origin"], env, timeout=int(policy["remote_timeout_seconds"]))
+            if code != 0:
+                raise CleanupError(
+                    "git fetch origin failed: " + err.decode("utf-8", errors="replace").strip()[:300]
+                )
+            base_status = "existing_fetched"
+    elif not dry_run:
+        safe_private_dir(Path(managed_root), expected_uid, create=True)
+        safe_private_dir(Path(repos_dir), expected_uid, create=True)
+        code, _, err = run_git(
+            repos_dir,
+            ["clone", "--origin", "origin", source_url, base_path],
+            env,
+            timeout=max(timeout, int(policy["remote_timeout_seconds"]) * 3),
+        )
+        if code != 0:
+            raise CleanupError(
+                "git clone failed: " + err.decode("utf-8", errors="replace").strip()[:300]
+            )
+        base_status = "cloned"
+
+    base_real = os.path.realpath(base_path) if os.path.exists(base_path) else base_path
+    base_ws_id = stable_workspace_id(account, base_real)
+    base_rev = None
+    if os.path.exists(base_path):
+        base_rev = _git_text(base_path, ["rev-parse", "--verify", f"refs/remotes/origin/{base_ref}"], env, timeout=timeout) \
+            or _git_text(base_path, ["rev-parse", "--verify", base_ref], env, timeout=timeout) \
+            or _git_text(base_path, ["rev-parse", "--verify", "HEAD"], env, timeout=timeout)
+        if base_ws_id not in registry["workspaces"]:
+            registry["workspaces"][base_ws_id] = {
+                "workspace_id": base_ws_id,
+                "path": base_path,
+                "realpath": base_real,
+                "role": "base_repo",
+                "kind": "standalone_clone",
+                "repository": repo_id,
+                "project_id": logical_project_id,
+                "protected": True,
+                "adopted_at": utc_now(),
+                "adopted_by": account,
+                "note": "Managed base repository clone (protected from cleanup)",
+            }
+            registry_dirty = True
+
+    worktree_path = None
+    worktree_ws_id = None
+    worktree_status = "not_requested"
+    head_rev = base_rev
+
+    if create_worktree:
+        if not branch:
+            raise CleanupError("--create-worktree requires --branch (or branch in --workspace-request)")
+        worktree_path = os.path.join(worktrees_dir, _worktree_dir_slug(task_id, branch))
+        if os.path.lexists(worktree_path):
+            wlinfo = os.lstat(worktree_path)
+            if stat.S_ISLNK(wlinfo.st_mode) or not stat.S_ISDIR(wlinfo.st_mode):
+                raise CleanupError(f"Worktree path is a symlink or non-directory: {worktree_path}")
+            if wlinfo.st_uid != expected_uid:
+                raise CleanupError(f"Worktree ownership mismatch: {worktree_path}")
+            wt_branch = _git_text(worktree_path, ["symbolic-ref", "--quiet", "--short", "HEAD"], env, timeout=timeout)
+            wt_origin = normalize_repository_id(_git_text(worktree_path, ["remote", "get-url", "origin"], env, timeout=timeout))
+            if not wt_origin or wt_origin.lower() != repo_id.lower() or wt_branch != branch:
+                raise CleanupError(
+                    f"Existing worktree mismatch at {worktree_path}: repo={wt_origin} branch={wt_branch}"
+                )
+            head_rev = _git_text(worktree_path, ["rev-parse", "--verify", "HEAD"], env, timeout=timeout)
+            worktree_status = "already_exists"
+        elif dry_run:
+            worktree_status = "planned_worktree"
+        else:
+            safe_private_dir(Path(managed_root), expected_uid, create=True)
+            safe_private_dir(Path(worktrees_dir), expected_uid, create=True)
+            start_ref = base_rev or base_ref
+            # Do not overwrite an existing branch; attach if already present locally, else create.
+            branch_exists = run_git(
+                base_path, ["show-ref", "--verify", "--quiet", f"refs/heads/{branch}"], env, timeout=timeout
+            )[0] == 0
+            if branch_exists:
+                wt_args = ["worktree", "add", worktree_path, branch]
+            else:
+                wt_args = ["worktree", "add", "-b", branch, worktree_path, start_ref]
+            code, _, err = run_git(base_path, wt_args, env, timeout=timeout)
+            if code != 0:
+                raise CleanupError(
+                    "git worktree add failed: " + err.decode("utf-8", errors="replace").strip()[:300]
+                )
+            head_rev = _git_text(worktree_path, ["rev-parse", "--verify", "HEAD"], env, timeout=timeout)
+            worktree_status = "created"
+
+        wt_real = os.path.realpath(worktree_path) if os.path.exists(worktree_path) else worktree_path
+        worktree_ws_id = stable_workspace_id(account, wt_real)
+        if not dry_run and os.path.exists(worktree_path) and worktree_ws_id not in registry["workspaces"]:
+            registry["workspaces"][worktree_ws_id] = {
+                "workspace_id": worktree_ws_id,
+                "path": worktree_path,
+                "realpath": wt_real,
+                "role": "worktree",
+                "kind": "linked_worktree",
+                "repository": repo_id,
+                "project_id": logical_project_id,
+                "task_id": task_id,
+                "branch": branch,
+                "base_ref": base_ref,
+                "base_rev": base_rev,
+                "main_repo_path": base_real,
+                "adopted_at": utc_now(),
+                "adopted_by": account,
+                "note": "Managed isolated task worktree",
+            }
+            registry_dirty = True
+
+    if registry_dirty and not dry_run:
+        registry["updated_at"] = utc_now()
+        atomic_private_write(registry_path, registry, expected_uid)
+
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "action": "provision",
+        "dry_run": dry_run,
+        "linux_account": account,
+        "project_id": logical_project_id,
+        "task_id": task_id,
+        "repository": repo_id,
+        "remote_url": sanitize_remote_url(source_url),
+        "base_ref": base_ref,
+        "base_rev": base_rev,
+        "head_rev": head_rev,
+        "branch": branch,
+        "base_workspace_id": base_ws_id,
+        "base_repo_path": base_real,
+        "base_repo_status": base_status,
+        "base_repo_protected": True,
+        "worktree_workspace_id": worktree_ws_id,
+        "worktree_path": os.path.realpath(worktree_path) if worktree_path and os.path.exists(worktree_path) else worktree_path,
+        "worktree_status": worktree_status,
+        # Omnigent POST /v1/sessions fills session.workspace with the base clone
+        # for omnigent-git-worktree isolation, or the worktree when pre-created.
+        "session_workspace": (
+            os.path.realpath(worktree_path) if create_worktree and worktree_path and os.path.exists(worktree_path)
+            else base_real
+        ),
+        "permission_contract": {
+            "mode": "supervised_approval",
+            "unattended_execution_authorized": False,
+            "effective_harness_mode_verified": False,
+            "note": (
+                "Workspace provisioning does not alter native harness permission modes "
+                "or authorize unattended execution; coordinate with #216."
+            ),
+        },
+    }
+
+
 def format_bytes(num: int) -> str:
     value = float(num)
     for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
@@ -2180,6 +2493,28 @@ def build_parser() -> argparse.ArgumentParser:
     adopt_p.add_argument("--registry")
     adopt_p.add_argument("--sessions-file")
 
+    prov_p = sub.add_parser(
+        "provision",
+        help="idempotently provision a managed base clone and optional isolated task worktree",
+    )
+    prov_p.add_argument("--workspace-request", dest="workspace_request_path",
+                        help="JSON file containing a #216 workspace_request or recommendation")
+    prov_p.add_argument("--repository", help="repository identifier (e.g. RayzorDuff/RootedOps)")
+    prov_p.add_argument("--clone-url", help="explicit clone URL (defaults to SSH GitHub URL)")
+    prov_p.add_argument("--base-ref", default="main", help="base branch or ref (default: main)")
+    prov_p.add_argument("--branch", help="task branch name for an isolated worktree")
+    prov_p.add_argument("--task-id", help="logical task identifier")
+    prov_p.add_argument("--project-id", help="logical Omnigent project identifier shared across workers")
+    prov_p.add_argument("--create-worktree", action="store_true",
+                        help="create/verify an isolated task worktree in addition to the base clone")
+    prov_p.add_argument("--fetch", action="store_true",
+                        help="fetch origin refs when reusing an existing base clone")
+    prov_p.add_argument("--dry-run", action="store_true",
+                        help="plan provisioning without cloning, fetching, or writing registry")
+    prov_p.add_argument("--policy")
+    prov_p.add_argument("--registry")
+    prov_p.add_argument("--format", choices=("json", "text"), default="json")
+
     plan_p = sub.add_parser("plan", help="generate a reviewed non-destructive cleanup plan")
     add_common_scan_args(plan_p)
 
@@ -2330,6 +2665,43 @@ def main() -> int:
                 note=args.note, sessions_file=args.sessions_file,
             )
             print(json.dumps(result, indent=2))
+            return 0
+
+        if command == "provision":
+            policy = load_policy(args.policy, current_account, home)
+            reg_path = Path(args.registry) if args.registry else default_registry_path(home)
+            ws_req = None
+            if args.workspace_request_path:
+                req_path = Path(args.workspace_request_path)
+                if req_path.is_symlink():
+                    raise CleanupError("Refusing symlinked workspace request file")
+                raw_req = json.loads(req_path.read_text(encoding="utf-8"))
+                if not isinstance(raw_req, dict):
+                    raise CleanupError("Workspace request must be a JSON object")
+                if isinstance(raw_req.get("recommendation"), dict) and isinstance(
+                    raw_req["recommendation"].get("workspace_request"), dict
+                ):
+                    ws_req = raw_req["recommendation"]["workspace_request"]
+                else:
+                    ws_req = raw_req
+            result = provision_workspace(
+                account=current_account,
+                home=home,
+                expected_uid=uid,
+                policy=policy,
+                registry_path=reg_path,
+                repository=args.repository,
+                clone_url=args.clone_url,
+                base_ref=args.base_ref,
+                branch=args.branch,
+                task_id=args.task_id,
+                project_id=args.project_id,
+                create_worktree=args.create_worktree,
+                fetch=args.fetch,
+                dry_run=args.dry_run,
+                workspace_request=ws_req,
+            )
+            _emit_output(result, args.format, None, uid)
             return 0
 
         if command == "plan":

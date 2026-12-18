@@ -190,6 +190,72 @@ Use the UI's native OpenCode harness on that host, explicitly select a currently
 
 Next qualify independently authorized free API/model paths from the existing Mac AI registry (#194, #195); check actual deployed harness support, current zero-cost model pricing, provider data policy, quota and credential scope before installing or enabling. Use separate scoped credentials under the intended native worker, not copied operator/Mac credentials; no paid fallback. Prefer a supported pinned native harness or an upstream-compatible restricted runner mechanism. Dell connectivity remains #196; its context-limit handling remains #192, separate from provider allowance. No need to wait for the Dell before the existing Starter workers are qualified.
 
+## Workspace inventory, provisioning, and guarded cleanup
+
+`scripts/ai_workspace_cleanup.py` provides deterministic, provider-independent workspace lifecycle management without LLM inference. Default operation is strictly read-only, unattended deletion is disabled (`auto_delete_enabled: false`), and age alone never authorizes deletion (`allow_age_only_deletion: false`).
+
+### Per-account read-only inventory
+
+From the RootedOps checkout, a trusted non-root operator with existing sudo authorization to the dedicated native worker accounts can run:
+
+```bash
+sudo -v
+python3 scripts/ai_workspace_cleanup.py inventory --format text
+# Narrow to one account or emit JSON:
+python3 scripts/ai_workspace_cleanup.py inventory --account ai-rooted --format json
+```
+
+As with `scripts/ai_worker_inventory.py`, the operator streams the reviewed Python source over noninteractive sudo so worker accounts do not need sudo privileges or read access to the production checkout. Run inside a single worker account without sudo using `--self`:
+
+```bash
+python3 scripts/ai_workspace_cleanup.py inventory --self --format text
+```
+
+Inventory reports managed workspace roots, legacy checkouts discovered read-only (including worker-owned Git directories under `/tmp`), Git kind (linked worktree or standalone clone), repository, branch, current and base revisions, active or interrupted Omnigent sessions and process references, dirty/untracked/unique ignored artifacts, stash count, remote publication status, size, age, retention state, and explicit reasons explaining every classification. Conversation history, authentication stores, and configuration under `~/.omnigent`, `~/.config`, `~/.ssh`, `~/.codex`, `~/.claude`, and `~/.gemini` are never read for content or marked eligible for deletion.
+
+### Idempotent repository provisioning
+
+Retain one logical Omnigent project across workers with per-worker managed base clones under `~/omnigent-workspaces/repos/` and optional isolated task worktrees under `~/omnigent-workspaces/worktrees/`. `provision` accepts either explicit flags or a routing `workspace_request` JSON file:
+
+```bash
+# Preview provisioning without cloning or updating the registry:
+python3 scripts/ai_workspace_cleanup.py provision \
+  --repository RayzorDuff/RootedOps --base-ref main --dry-run
+# Provision (or reuse) a managed base clone registered as protected role=base_repo:
+python3 scripts/ai_workspace_cleanup.py provision \
+  --repository RayzorDuff/RootedOps --base-ref main --fetch
+```
+
+Re-running `provision` reuses an existing registered `base_repo` clone for the same normalized repository identity, validates ownership, symlink safety, and exact `origin` remote match, and never resets or overwrites existing checkouts. Base clones remain registered with `role: "base_repo"` and are protected from cleanup. Pass `--create-worktree --branch <name> --task-id <id>` when a pre-created isolated task worktree is required; otherwise `session_workspace` points to the base clone so Omnigent creates its own worktree. Every provisioning result includes `permission_contract` with `mode: "supervised_approval"` and `unattended_execution_authorized: false`; provisioning never upgrades effective native harness permission modes or enables unattended execution.
+
+### Legacy adoption, planning, and guarded cleanup
+
+Legacy checkouts outside managed roots report `legacy_candidate_requires_adoption` even when clean, published, and past retention. Register only reviewed directories explicitly in `~/.config/rootedops/workspace-registry.json` (mode `0600`):
+
+```bash
+python3 scripts/ai_workspace_cleanup.py adopt \
+  --path /home/ai-edanks/RootedOps-project --role base_repo --note "Project base checkout"
+```
+
+Cleanup separates inventory, planning, and guarded execution:
+
+```bash
+# Inspect default policy (fail-closed):
+python3 scripts/ai_workspace_cleanup.py policy --show-default
+# Generate a reviewed cleanup plan:
+python3 scripts/ai_workspace_cleanup.py plan --output ~/.config/rootedops/cleanup-plan.json
+# Dry-run revalidation (default; removes nothing):
+python3 scripts/ai_workspace_cleanup.py apply --plan ~/.config/rootedops/cleanup-plan.json
+# Execute only after operator review, supplying the exact plan_id:
+python3 scripts/ai_workspace_cleanup.py apply \
+  --plan ~/.config/rootedops/cleanup-plan.json \
+  --execute \
+  --approve-plan-id plan-0000000000000000 \
+  --receipt ~/.config/rootedops/cleanup-receipt.json
+```
+
+Before removing each candidate, `apply --execute` revalidates account ownership, symlink/traversal safety, device and inode identity, active processes, session state, Git cleanliness, unique ignored artifacts, stashes, remote branch verification, and the full snapshot digest. Linked worktrees are removed with native `git worktree remove` without `--force`; standalone clones use symlink-safe, device-bounded removal. Receipts are written atomically with mode `0600` before and after each entry so interrupted runs resume idempotently and already-removed workspaces report `already_absent`.
+
 ## Backup, TestN restore, and validation boundary
 
 When the `omnigent` group is installed, `scripts/recovery_bundle.py` and `backup/backup-stack.sh` capture `db/omnigent-postgres.sql.gz` and `volumes/omnigent_data.tgz` in both global and grouped (`chat` snapshot group) nightly backups.
