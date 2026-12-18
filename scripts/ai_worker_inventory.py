@@ -276,6 +276,8 @@ def collect(account, provider, env, home):
                               organization=data.get("orgName"), login_expires_at=utc_reset(data.get("loginExpiresAt")))
                 record["quota_domain"] = domain(provider, data.get("orgId"), data.get("email"))
                 record["status"] = "quota_unknown"
+                record["quota_reason"] = ("team_allowance_query_not_supported"
+                                          if record["plan"] == "team" else "allowance_query_not_supported")
             else:
                 record["status"] = "unsupported_or_unauthenticated"
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, TimeoutError, TypeError, AttributeError):
@@ -293,40 +295,63 @@ def local(account):
     return [collect(account, p, env, info.pw_dir) for p in PROFILES[account]]
 
 
+def routing_snapshot(records):
+    """Keep scheduler fields only; never send runtime email or organization names."""
+    keys = ("resource_id", "linux_account", "provider", "observed_at", "authenticated",
+            "plan", "quota_domain", "quota_state", "quota_groups", "model_ids",
+            "qualification", "status", "source", "version", "quota_reason", "login_expires_at")
+    return {"schema_version": 1, "observed_at": utc_now(),
+            "resources": [{k: row[k] for k in keys if k in row} for row in records]}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--account", action="append", choices=PROFILES)
+    ap.add_argument("--self", action="store_true",
+                    help="query only the current dedicated worker, without sudo")
+    ap.add_argument("--routing", action="store_true",
+                    help="omit email and organization from versioned JSON; still private")
     ap.add_argument("--local-worker", choices=PROFILES, help=argparse.SUPPRESS)
     args = ap.parse_args()
-    if args.local_worker:
+    if args.self:
+        if args.account or args.local_worker:
+            ap.error("--self cannot be combined with account selection")
+        account = pwd.getpwuid(os.geteuid()).pw_name
+        if account not in PROFILES:
+            ap.error("--self requires a configured dedicated worker identity")
+        records = local(account)
+    elif args.local_worker:
         print(json.dumps(local(args.local_worker)))
         return 0
-    if os.geteuid() == 0:
+    elif os.geteuid() == 0:
         ap.error("run as a trusted non-root operator with existing sudo authorization")
-    records = []
-    source = Path(__file__).read_bytes()
-    for account in args.account or PROFILES:
-        try:
-            # Stream reviewed source to the target account: no permission to access
-            # the production checkout is required. Never grant sudo to workers.
-            result = subprocess.run(
-                ["sudo", "-n", "-H", "-u", account, "--", "/usr/bin/python3", "-",
-                 "--local-worker", account], input=source, stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL, timeout=360,
-            )
-            if result.returncode or len(result.stdout) > MAX_RESPONSE:
-                raise RuntimeError("worker probe failed")
-            rows = json.loads(result.stdout)
-            expected = [(account, p) for p in PROFILES[account]]
-            if [(r.get("linux_account"), r.get("provider")) for r in rows] != expected:
-                raise RuntimeError("worker identity mismatch")
-            records.extend(rows)
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, TypeError, AttributeError, KeyError):
-            for provider in PROFILES[account]:
-                row = base_record(account, provider)
-                row["status"] = "worker_probe_failed"
-                records.append(row)
-    print(json.dumps({"schema_version": 1, "observed_at": utc_now(), "resources": records}, indent=2))
+    else:
+        records = []
+        source = Path(__file__).read_bytes()
+        for account in args.account or PROFILES:
+            try:
+                # Stream reviewed source to the target account: no permission to access
+                # the production checkout is required. Never grant sudo to workers.
+                result = subprocess.run(
+                    ["sudo", "-n", "-H", "-u", account, "--", "/usr/bin/python3", "-",
+                     "--local-worker", account], input=source, stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL, timeout=360,
+                )
+                if result.returncode or len(result.stdout) > MAX_RESPONSE:
+                    raise RuntimeError("worker probe failed")
+                rows = json.loads(result.stdout)
+                expected = [(account, p) for p in PROFILES[account]]
+                if [(r.get("linux_account"), r.get("provider")) for r in rows] != expected:
+                    raise RuntimeError("worker identity mismatch")
+                records.extend(rows)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, TypeError, AttributeError, KeyError):
+                for provider in PROFILES[account]:
+                    row = base_record(account, provider)
+                    row["status"] = "worker_probe_failed"
+                    records.append(row)
+    snapshot = routing_snapshot(records) if args.routing else {
+        "schema_version": 1, "observed_at": utc_now(), "resources": records}
+    print(json.dumps(snapshot, indent=2))
     return 1 if any(r["status"] in ("probe_failed", "worker_probe_failed", "identity_mismatch", "auth_unverified") for r in records) else 0
 
 
