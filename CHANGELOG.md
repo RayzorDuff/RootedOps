@@ -6,6 +6,10 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 - Add a read-only native AI worker identity and quota inventory diagnostic with private runtime observations and explicit unknown quota handling.
 
+- Add dry-run Omnigent worker recommendation: operator-attested inventory ingestion, shared quota pools, explainable eligibility and rejection reasons, provider entitlement, repository and privacy boundaries, configurable premium reserve, provisional ratings, approved bounded probes for unknown allowance, structured context-limit versus allowance failure classification and an Omnigent session/workspace routing contract, without dispatch. Sponsorship is retained as metadata; sponsor-based routing is deferred.
+
+- Support an optional operator-issued key for private quota-domain identifiers in the native worker inventory, with labelled schemes so shared pools stay correlated during migration.
+
 - Require fresh per-order Clover and acquirer clearance for reviewed Woo completion. Add read-only comparison of MushroomProcess shipment coverage and ERPNext Sales Order status.
 
 - Validate quoted commerce database settings and authorized service state before upgrades. Drain admission and USPS workers and preserve paused schedules.

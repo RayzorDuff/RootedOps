@@ -167,6 +167,57 @@ For #216, bind each observation to an authenticated, known Omnigent host/account
 
 Claude Team allowance: official [Team plan documentation](https://support.claude.com/en/articles/9266767-what-is-the-team-plan) describes member-specific session and weekly windows; the [status-line interface](https://code.claude.com/docs/en/statusline#rate-limit-usage) documents subscription quota fields for Pro, Max and Ultra, not Team, and only after a model response. The inventory therefore returns `quota_unknown` with reason `team_allowance_query_not_supported`. Do not infer remaining fraction from authentication, seat price, token usage or the Messages API's rate limits. The launcher should capture documented native rate-limit failures (see [StopFailure](https://code.claude.com/docs/en/hooks#stopfailure)) during genuinely requested work; a failure can establish a cooldown, not a remaining percentage. Qualify any future officially supported Team preflight query before adding it. No additional Claude login or paid credits are needed for this increment.
 
+### Dry-run worker recommendation
+
+`scripts/ai_worker_routing.py` recommends a worker for a task from bound inventory observations and the reviewed [worker routing policy](../ai/worker-routing-policy.json). It never launches a session, provisions a workspace or calls the Omnigent server; every result reports `"dispatch": {"authorized": false}`. Rationale and contract: [Omnigent worker routing decision](../engineering/decisions/omnigent-worker-routing.md).
+
+Collect one bound observation per runner. `observe` runs the reviewed probe as the worker itself (no sudo) and binds the result to that runner's Omnigent host identity and the probe source digest. Transfer only `scripts/ai_worker_routing.py` and `scripts/ai_worker_inventory.py` from the approved revision into a worker-owned directory (verify both SHA-256 values, as for the host installer). Run it with the Omnigent runtime Python, which provides YAML parsing. Keep outputs private (mode 0600, outside Git):
+
+```bash
+# Within each approved native account's login shell:
+umask 077
+"$HOME/.local/opt/omnigent-v0.24.0/bin/python" "$HOME/rootedops-routing/ai_worker_routing.py" observe \
+  > "$HOME/rootedops-routing/observation.json"
+```
+
+Retrieve each observation yourself over your own authenticated connection to that account (noninteractive sudo or SSH as the account). Do not accept a file a worker pushed or an arbitrary task's output. Do not grant workers access to the production checkout. The host ID and probe digest inside an observation are self-reported consistency checks; they are not proof of origin. Declare the account you retrieved each file from with `--attested-observation ACCOUNT=FILE`. An observation passed with `--observation` is treated as self-reported and cannot make a worker eligible.
+
+Pin each runner's Omnigent host ID in a private mode-0600 JSON file (`{"ai-rooted": "<32-hex host_id>"}`), then validate and recommend:
+
+```bash
+HOSTS="$HOME/.config/rootedops/omnigent-hosts.json"
+python3 scripts/ai_worker_routing.py ingest --hosts-file "$HOSTS" \
+  --attested-observation "ai-edanks=$OBS_DIR/ai-edanks.json" \
+  --attested-observation "ai-dank=$OBS_DIR/ai-dank.json" \
+  --attested-observation "ai-rooted=$OBS_DIR/ai-rooted.json"
+python3 scripts/ai_worker_routing.py recommend --hosts-file "$HOSTS" \
+  --attested-observation "ai-rooted=$OBS_DIR/ai-rooted.json" --request task.json
+```
+
+A request names `task_id`, `beneficiary` (the organization the work serves), `capabilities`, `complexity` (`trivial`, `routine`, `complex`, `critical`), `urgency` (`low`, `normal`, `high`), `supervision`, `expected_minutes`, `context_tokens`, `data_classification` (`public`, `internal` (default) or `confidential`) and optionally `repository`, `base_ref`, `preferred_sponsor` and `allow_bounded_probe`. Pass a JSON list to evaluate a batch: each selection reserves its estimated allowance from the shared pool before the next task is evaluated. Supply `--failures` with events from `classify-failure` (structured native codes only), `--local-health` for local inference capacity and, if needed, `--premium-reserve` to override the policy's premium reserve for this run.
+
+Read the result as follows:
+
+- `recommendation.omnigent_session` drafts the fields of the existing Omnigent `POST /v1/sessions` request (`host_id`, `harness_override`, `model_override`, `git`, `labels`). `workspace` stays null until #212 provisioning supplies the host-local repository path. Omnigent creates the worktree from `git`.
+- `rejected` lists every reason for every excluded worker, for example `allowance_unknown`, `observation_provenance_insufficient`, `observation_stale`, `unqualified`, `repository_not_authorized`, `data_classification_not_permitted`, `beneficiary_not_entitled`, `quota_domain_scheme_mixed`, `premium_reserve_protected` or `context_limit_observed`.
+- `recommendation.provisional_inputs` names the policy ratings (context window, strength, speed, consumption estimate) the choice relied on that have not yet been empirically validated. Treat them as estimates.
+- `sponsorship` reports the sponsor associated with the beneficiary. Sponsorship is metadata only: it does not filter eligibility and carries zero weight until the sponsorship routing policy is accepted.
+- `no_eligible_worker` is a normal outcome. Do not respond by loosening the policy, rotating identities or enabling paid fallback.
+
+Unknown allowance (including Claude Team until #281) is never treated as unlimited. Where no allowance telemetry exists, the only exception is a bounded supervised probe that the operator has approved in the policy (`bounded_probe`) and the request explicitly requests. Its result is `recommended_bounded_probe`, its allowance is still reported as unknown, and it must stay within the approved minutes and context. A context-limit failure narrows the model's usable context and does not mark the subscription exhausted; a subscription-exhaustion failure blocks every worker on that quota pool until a newer probe shows allowance. Update `accepted_probe_sha256` in the policy whenever the reviewed probe changes, and back native acceptance claims with the capability registry.
+
+#### Private quota-domain key
+
+The quota-domain identifier links observations of the same allowance across hosts. Without a key it is an unkeyed digest of an account identifier, which a guesser can test. To replace it with a keyed identifier, coordinate the change across every worker account at once:
+
+1. Generate one key privately, for example `openssl rand -hex 32`. Do not commit it or place it in a task workspace.
+2. As each worker account, install the same key at `~/.config/rootedops/quota-domain.key`, owned by that account with mode 0600. Do not symlink it.
+3. Run the inventory once on any worker to read its `quota_domain_scheme` (`hmac-sha256:<key id>`). Add that value to `accepted_quota_domain_schemes` in the policy, keeping `sha256-unkeyed` for now.
+4. Re-probe every host. Until all observations of a provider use the same scheme, its workers report `quota_domain_scheme_mixed`; this is expected and prevents counting one allowance twice.
+5. After every host reports the keyed scheme, remove `sha256-unkeyed` and the earlier probe digest from the policy.
+
+A key file with unsafe ownership or permissions disables the identifier instead of falling back to the unkeyed form. Keep the key with the operator's private worker configuration backups.
+
 ### Production free-worker acceptance (before additional provider installs)
 
 Use the already authenticated native Antigravity Starter profiles as the initial free execution candidates, subject to entitlement and repository policy. In the authenticated UI explicitly select the appropriate dedicated production host and native Antigravity harness, then verify actual account and a fresh quota observation. Use a synthetic isolated workspace first; demonstrate read, scoped edit and test with approvals, denial of unauthorized access, session reconnection and retained result. Do not run against a production checkout or automatically substitute a different identity after an allowance limit. This is supervised acceptance, not unattended dispatch authorization.

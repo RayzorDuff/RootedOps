@@ -5,12 +5,14 @@ import argparse
 import asyncio
 import datetime as dt
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
 import pwd
 import re
 import signal
+import stat
 import subprocess
 import sys
 
@@ -20,6 +22,11 @@ PROFILES = {
     "ai-rooted": ("codex", "antigravity", "claude"),
 }
 TIMEOUT = 35
+# Optional operator-issued key for private quota-domain identifiers. The same
+# key is installed in every worker account so shared pools still correlate.
+QUOTA_DOMAIN_KEY = ".config/rootedops/quota-domain.key"
+UNKEYED_SCHEME = "sha256-unkeyed"
+INVALID_KEY_SCHEME = "invalid_key"
 MAX_RESPONSE = 1024 * 1024
 
 
@@ -46,10 +53,41 @@ def fraction(value):
     return None
 
 
-def domain(provider, *parts):
+def domain(provider, *parts, key=None):
     if not all(isinstance(p, str) and p for p in parts):
         return None
-    return hashlib.sha256(json.dumps([provider, *parts]).encode()).hexdigest()
+    payload = json.dumps([provider, *parts]).encode()
+    if key is not None:
+        return hmac.new(key, payload, hashlib.sha256).hexdigest()
+    return hashlib.sha256(payload).hexdigest()
+
+
+def quota_domain_key(account, home):
+    """Return (key, scheme). No key file: legacy unkeyed digest.
+
+    The key must be a private regular file owned by the worker (not a link,
+    no group/other access, 32-1024 bytes). A present but unacceptable key
+    disables quota domains rather than silently falling back to unkeyed.
+    """
+    path = Path(home) / QUOTA_DOMAIN_KEY
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None, UNKEYED_SCHEME
+    except OSError:
+        return None, INVALID_KEY_SCHEME
+    try:
+        owner = pwd.getpwnam(account).pw_uid
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != owner or info.st_mode & 0o077 \
+                or not 32 <= info.st_size <= 1024:
+            return None, INVALID_KEY_SCHEME
+        key = path.read_bytes().strip()
+    except (KeyError, OSError):
+        return None, INVALID_KEY_SCHEME
+    if len(key) < 32:
+        return None, INVALID_KEY_SCHEME
+    key_id = hmac.new(key, b"rootedops-quota-domain-key-id", hashlib.sha256).hexdigest()[:16]
+    return key, "hmac-sha256:" + key_id
 
 
 def group_state(windows):
@@ -222,6 +260,12 @@ def base_record(account, provider):
 
 def collect(account, provider, env, home):
     record = base_record(account, provider)
+    key, record["quota_domain_scheme"] = quota_domain_key(account, home)
+
+    def qdomain(*parts):
+        if record["quota_domain_scheme"] == INVALID_KEY_SCHEME:
+            return None
+        return domain(provider, *parts, key=key)
     try:
         if provider == "codex":
             record["source"] = "codex_app_server"
@@ -239,7 +283,7 @@ def collect(account, provider, env, home):
             if account_id and limit_id and account_id != limit_id:
                 record["status"] = "identity_mismatch"
                 return record
-            record["quota_domain"] = domain(provider, account_id or limit_id)
+            record["quota_domain"] = qdomain(account_id or limit_id)
             if limits is not None:
                 record["quota_state"], record["quota_groups"] = codex_usage(limits)
             record["status"] = "ok" if record["quota_state"] != "unknown" else "quota_unknown"
@@ -253,7 +297,7 @@ def collect(account, provider, env, home):
                 record["status"] = "auth_unverified"
                 return record
             record.update(authenticated=True, email=match.group(1))
-            record["quota_domain"] = domain(provider, record["email"].casefold())
+            record["quota_domain"] = qdomain(record["email"].casefold())
             payload = json.loads(checked([exe, "usage", "--json"], env, home))
             record["quota_state"], record["quota_groups"] = agy_usage(payload)
             try:
@@ -274,7 +318,7 @@ def collect(account, provider, env, home):
             if record["authenticated"] and data.get("authMethod") == "claude.ai":
                 record.update(email=data.get("email"), plan=data.get("subscriptionType"),
                               organization=data.get("orgName"), login_expires_at=utc_reset(data.get("loginExpiresAt")))
-                record["quota_domain"] = domain(provider, data.get("orgId"), data.get("email"))
+                record["quota_domain"] = qdomain(data.get("orgId"), data.get("email"))
                 record["status"] = "quota_unknown"
                 record["quota_reason"] = ("team_allowance_query_not_supported"
                                           if record["plan"] == "team" else "allowance_query_not_supported")
@@ -298,7 +342,7 @@ def local(account):
 def routing_snapshot(records):
     """Keep scheduler fields only; never send runtime email or organization names."""
     keys = ("resource_id", "linux_account", "provider", "observed_at", "authenticated",
-            "plan", "quota_domain", "quota_state", "quota_groups", "model_ids",
+            "plan", "quota_domain", "quota_domain_scheme", "quota_state", "quota_groups", "model_ids",
             "qualification", "status", "source", "version", "quota_reason", "login_expires_at")
     return {"schema_version": 1, "observed_at": utc_now(),
             "resources": [{k: row[k] for k in keys if k in row} for row in records]}
