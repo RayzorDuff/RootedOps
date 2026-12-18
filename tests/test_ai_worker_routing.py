@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+import unittest.mock
 
 import yaml
 
@@ -390,10 +391,13 @@ class FailureTests(unittest.TestCase):
         self.assertIn("allowance_exhausted", codes(result, "rooted/codex"))
         self.assertNotIn("context_limit_observed", codes(result, "rooted/codex"))
         # A passed reset hint is not proof; a newer probe is.
-        fresh = healthy_fleet(**{"ai-rooted__codex": {"observed_at": (NOW + dt.timedelta(seconds=30)).isoformat()}})
-        later = run(task(), fresh, failures=[self.failure("usage_limit_reached",
-                                                          occurred_at=at(1))])[0]
+        fresh = healthy_fleet(**{"ai-rooted__codex": {"observed_at": at(0)}})
+        later = run(task(), fresh, failures=[self.failure("usage_limit_reached", occurred_at=at(5))])[0]
         self.assertEqual(later["recommendation"]["worker_id"], "rooted/codex")
+        # A probe stated within clock skew of the failure does not clear it.
+        skewed = healthy_fleet(**{"ai-rooted__codex": {"observed_at": (NOW + dt.timedelta(seconds=100)).isoformat()}})
+        blocked = run(task(), skewed, failures=[self.failure("usage_limit_reached")])[0]
+        self.assertIn("allowance_exhausted", codes(blocked, "rooted/codex"))
 
     def test_exhaustion_applies_to_every_worker_on_the_shared_pool(self):
         event = routing.classify_failure({"worker_id": "dank/agy", "code": "rate_limit",
@@ -465,7 +469,7 @@ class ShippedPolicyTests(unittest.TestCase):
             self.assertIsNotNone(entry, worker["worker_id"])
             self.assertEqual(entry["qualification"], ACCEPTED, worker["worker_id"])
             for cap in accepted:
-                self.assertIn(cap, entry["capabilities"] + ["text"], worker["worker_id"])
+                self.assertIn(cap, entry["capabilities"], worker["worker_id"])
 
     def test_registry_references_exist(self):
         for worker in self.policy["workers"]:
@@ -485,18 +489,193 @@ class ShippedPolicyTests(unittest.TestCase):
 
     def test_cli_recommend_dry_run(self):
         import contextlib
+        import hashlib
         import io
+        digest = hashlib.sha256((ROOT / "scripts/ai_worker_inventory.py").read_bytes()).hexdigest()
+        rows = [resource("ai-dank", "antigravity", domain=DOMAIN_GOOGLE, groups=[group("Gemini Models", 0.9)],
+                         models=["gemini-4-hydrogen-high"]),
+                resource("ai-dank", "codex", domain=DOMAIN_DANK_CODEX, groups=[group("codex", 0.9)])]
+        env = envelope("ai-dank", "ai-dank", rows, probe=digest)
         with tempfile.TemporaryDirectory() as tmp:
-            Path(tmp, "req.json").write_text(json.dumps(task()))
+            paths = {name: Path(tmp, name + ".json") for name in ("req", "obs", "hosts")}
+            paths["req"].write_text(json.dumps([task(beneficiary="dank-mushrooms"),
+                                                task(task_id="t2", beneficiary="rooted-psyche")]))
+            paths["obs"].write_text(json.dumps(env))
+            paths["hosts"].write_text(json.dumps({"ai-dank": "d" * 32}))
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                code = routing.main(["recommend", "--request", str(Path(tmp, "req.json")),
+                code = routing.main(["recommend", "--request", str(paths["req"]), "--observation",
+                                     str(paths["obs"]), "--hosts-file", str(paths["hosts"]),
                                      "--now", NOW.isoformat()])
         self.assertEqual(code, 0)
-        result = json.loads(out.getvalue())["recommendations"][0]
-        self.assertEqual(result["decision"], "no_eligible_worker")
-        self.assertFalse(result["dispatch"]["authorized"])
+        payload = json.loads(out.getvalue())
+        self.assertEqual(payload["ingestion"], {"rejected": [], "warnings": []})
+        dank, rooted = payload["recommendations"]
+        self.assertEqual(dank["recommendation"]["worker_id"], "ai-dank/antigravity-native/gemini-4-hydrogen-high")
+        self.assertEqual(dank["recommendation"]["omnigent_session"]["host_id"], "d" * 32)
+        self.assertFalse(dank["dispatch"]["authorized"])
+        self.assertEqual(rooted["decision"], "no_eligible_worker")
+        self.assertIn("ineligible_beneficiary", codes(rooted, "ai-dank/antigravity-native/gemini-4-hydrogen-high"))
 
+    def test_malformed_pin_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "hosts.json").write_text(json.dumps({"ai-dank": ""}))
+            with self.assertRaises(routing.RoutingError):
+                routing.load_policy(hosts_override=Path(tmp, "hosts.json"))
+
+
+class ReviewRegressionTests(unittest.TestCase):
+    def test_empty_capabilities_rejected(self):
+        with self.assertRaises(routing.RoutingError):
+            run(task(capabilities=[]))
+
+    def test_invalid_fractions_are_unknown(self):
+        for bad in (float("nan"), "0.9", 5.0, True, -0.1):
+            fleet = healthy_fleet(**{"ai-rooted__codex": {"quota_groups": [group("codex", 0.9, bad)]}})
+            with self.subTest(bad=bad):
+                result = run(task(), fleet)[0]
+                self.assertIn("allowance_unknown", codes(result, "rooted/codex"))
+                json.dumps(result, allow_nan=False)
+
+    def test_malformed_groups_rejected_not_crashed(self):
+        for groups in ([{"id": "codex", "windows": None}], [{"id": "codex", "windows": ["x"]}], ["junk"]):
+            fleet = healthy_fleet(**{"ai-rooted__codex": {"quota_groups": groups}})
+            with self.subTest(groups=groups):
+                found = codes(run(task(), fleet)[0], "rooted/codex")
+                self.assertTrue({"allowance_unknown", "quota_group_unobserved"} & set(found))
+
+    def test_codex_unknown_ordinary_usage_rejected(self):
+        fleet = healthy_fleet(**{"ai-rooted__codex": {"quota_state": "unknown"}})
+        self.assertIn("allowance_unknown", codes(run(task(), fleet)[0], "rooted/codex"))
+
+    def test_newest_reading_of_shared_pool_governs(self):
+        fleet = healthy_fleet(**{"ai-rooted__antigravity": {"quota_groups": [group("Gemini Models", 0.06)]},
+                                 "ai-dank__antigravity": {"quota_groups": [group("Gemini Models", 0.9)],
+                                                          "observed_at": at(10)}})
+        result = run(task(beneficiary="rootedops-shared-rooted-psyche"), fleet)[0]
+        self.assertIn("allowance_insufficient_for_duration", codes(result, "dank/agy"))
+        self.assertIn("allowance_insufficient_for_duration", codes(result, "rooted/agy"))
+
+    def test_probe_from_another_host_clears_pool_failure(self):
+        fleet = healthy_fleet(**{"ai-dank__antigravity": {"observed_at": at(10)},
+                                 "ai-rooted__antigravity": {"observed_at": at(0)}})
+        event = routing.classify_failure({"worker_id": "dank/agy", "code": "usage_limit_reached",
+                                          "occurred_at": at(5)}, now=NOW)
+        result = run(task(beneficiary="rootedops-shared-rooted-psyche"), fleet, failures=[event])[0]
+        self.assertIsNone(codes(result, "rooted/agy"))
+
+    def test_auth_failure_blocks_until_reprobe(self):
+        event = routing.classify_failure({"worker_id": "rooted/codex", "code": "authentication_failed",
+                                          "occurred_at": NOW.isoformat()}, now=NOW)
+        self.assertIn("auth_failed_since_probe", codes(run(task(), failures=[event])[0], "rooted/codex"))
+        old = dict(event, occurred_at=at(30))
+        self.assertEqual(run(task(), failures=[old])[0]["recommendation"]["worker_id"], "rooted/codex")
+
+    def test_identity_in_binding_or_values_refused(self):
+        env = copy.deepcopy(healthy_fleet()[0])
+        env["binding"]["Email"] = "x"
+        env2 = copy.deepcopy(healthy_fleet()[0])
+        env2["snapshot"]["resources"][0]["resource_id"] = "someone@example.org"
+        env3 = copy.deepcopy(healthy_fleet()[0])
+        env3["snapshot"]["resources"][0]["accountId"] = "opaque"
+        for item in (env, env2, env3):
+            state = routing.ingest([item], policy(), now=NOW, profiles=PROFILES)
+            self.assertEqual(state["resources"], {})
+
+    def test_output_limit_does_not_lower_context_ceiling(self):
+        event = routing.classify_failure({"worker_id": "rooted/codex", "code": "max_output_tokens",
+                                          "context_tokens": 1000, "occurred_at": NOW.isoformat()}, now=NOW)
+        self.assertEqual(run(task(), failures=[event])[0]["recommendation"]["worker_id"], "rooted/codex")
+        bool_tokens = routing.classify_failure({"code": "context_length_exceeded", "context_tokens": True}, now=NOW)
+        self.assertIsNone(bool_tokens["context_tokens"])
+
+    def test_future_local_health_and_negative_reservations_refused(self):
+        health = {"dank/local-dell": {"healthy": True, "observed_at": (NOW + dt.timedelta(days=365)).isoformat()}}
+        self.assertIn("observation_time_invalid",
+                      codes(run(task(beneficiary="dank-mushrooms"), local_health=health)[0], "dank/local-dell"))
+        with self.assertRaises(routing.RoutingError):
+            run(task(), reservations={"codex:x:codex": -5})
+
+    def test_duplicate_observations_independent_of_order(self):
+        a = healthy_fleet()[0]
+        b = copy.deepcopy(a)
+        b["snapshot"]["resources"][1]["quota_groups"] = [group("codex", 0.01)]
+        first = run(task(), [a, b, healthy_fleet()[1]])
+        second = run(task(), [b, a, healthy_fleet()[1]])
+        self.assertEqual(json.dumps(first, sort_keys=True), json.dumps(second, sort_keys=True))
+
+    def test_multi_group_reservation_not_double_counted(self):
+        pol = policy()
+        pol["workers"][1]["quota_groups"] = ["codex", "codex-weekly"]
+        fleet = healthy_fleet(**{"ai-rooted__codex": {"quota_groups": [group("codex", 0.7), group("codex-weekly", 0.7)]}})
+        reservations = {"codex:" + DOMAIN_ROOTED_CODEX + ":codex": 0.04,
+                        "codex:" + DOMAIN_ROOTED_CODEX + ":codex-weekly": 0.04}
+        allowance = run(task(), fleet, reservations=reservations, pol=pol)[0]["recommendation"]["allowance"]
+        self.assertEqual(allowance["reserved_by_others"], 0.04)
+        self.assertEqual(allowance["remaining_after"], 0.62)
+
+    def test_non_list_quota_groups_rejected_at_ingest(self):
+        env = copy.deepcopy(healthy_fleet()[0])
+        env["snapshot"]["resources"][2]["quota_groups"] = 5
+        state = routing.ingest([env, healthy_fleet()[1]], policy(), now=NOW, profiles=PROFILES)
+        self.assertNotIn(("ai-rooted", "antigravity"), state["resources"])
+        result = run(task(beneficiary="dank-mushrooms"), [env, healthy_fleet()[1]])[0]
+        self.assertEqual(result["recommendation"]["worker_id"], "dank/agy")
+
+    def test_untrustworthy_row_never_governs_shared_pool(self):
+        fleet = healthy_fleet(**{"ai-rooted__antigravity": {"quota_groups": [group("Gemini Models", 0.9)],
+                                                            "authenticated": False, "status": "probe_failed"},
+                                 "ai-dank__antigravity": {"quota_groups": [group("Gemini Models", 0.06)],
+                                                          "observed_at": at(5)}})
+        result = run(task(beneficiary="rootedops-shared-rooted-psyche"), fleet)[0]
+        self.assertIn("allowance_insufficient_for_duration", codes(result, "dank/agy"))
+
+    def test_equal_timestamp_ties_fail_closed(self):
+        fleet = healthy_fleet(**{"ai-rooted__antigravity": {"quota_groups": [group("Gemini Models", 0.9)]},
+                                 "ai-dank__antigravity": {"quota_groups": [group("Gemini Models", None)]}})
+        result = run(task(beneficiary="rootedops-shared-rooted-psyche"), fleet)[0]
+        self.assertIn("allowance_unknown", codes(result, "dank/agy"))
+        self.assertIn("allowance_unknown", codes(result, "rooted/agy"))
+        a = healthy_fleet()[0]
+        b = copy.deepcopy(a)
+        b["snapshot"]["resources"][1]["quota_groups"] = [group("codex", 0.01)]
+        for order in ([a, b], [b, a]):
+            state = routing.ingest(order, policy(), now=NOW, profiles=PROFILES)
+            self.assertEqual(routing.observed_minimum(state["resources"][("ai-rooted", "codex")]), 0.01)
+
+    def test_model_ids_with_at_sign_are_catalog_data(self):
+        fleet = healthy_fleet(**{"ai-rooted__antigravity": {"model_ids": ["gemini-high", "vertex/claude@2025.preview"]}})
+        state = routing.ingest(fleet, policy(), now=NOW, profiles=PROFILES)
+        self.assertEqual(state["rejected"], [])
+
+    def test_sponsor_preference_cannot_outweigh_cost_tier_in_ranking(self):
+        health = {"dank/local-dell": {"healthy": True, "observed_at": at(1)}}
+        result = run(task(beneficiary="rootedops-shared-rooted-psyche", preferred_sponsor="rooted",
+                          context_tokens=8000), local_health=health)[0]
+        self.assertEqual(result["recommendation"]["worker_id"], "dank/local-dell")
+
+    def test_policy_rejects_quota_pool_from_and_bad_qualification(self):
+        for mutate in (lambda p: p["workers"][0].update(quota_pool_from="ai-dank"),
+                       lambda p: p.update(required_qualification="excellent")):
+            pol = copy.deepcopy(policy())
+            mutate(pol)
+            with self.assertRaises(routing.RoutingError):
+                routing.validate_policy(pol)
+
+    def test_fallback_host_parser_ignores_nested_keys(self):
+        import builtins
+        real_import = builtins.__import__
+
+        def no_yaml(name, *args, **kwargs):
+            if name == "yaml":
+                raise ImportError
+            return real_import(name, *args, **kwargs)
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "config.yaml").write_text("host:\n  host_id: " + "c" * 32 + "\n  name: ai-rooted\n"
+                                                "  extra:\n    name: spoof\nother:\n  name: x\n")
+            with unittest.mock.patch("builtins.__import__", no_yaml):
+                identity = routing.read_omnigent_host_identity(tmp)
+        self.assertEqual(identity["omnigent_host_name"], "ai-rooted")
 
 if __name__ == "__main__":
     unittest.main()

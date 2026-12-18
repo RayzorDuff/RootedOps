@@ -24,6 +24,7 @@ import datetime as dt
 import hashlib
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import pwd
@@ -45,8 +46,10 @@ URGENCY_LEVELS = ("low", "normal", "high")
 SUPERVISION_MODES = ("supervised", "unattended")
 COST_TIERS = ("local", "free", "subscription", "premium", "metered")
 ALLOWANCE_MODELS = ("observed", "local", "undeclared")
-IDENTITY_KEYS = frozenset({"email", "organization", "org_name", "orgName", "account_id",
-                           "chatgptAccountId", "token", "access_token", "refresh_token"})
+IDENTITY_KEYS = frozenset({"email", "organization", "orgname", "orgid", "org_id", "accountid",
+                           "account_id", "chatgptaccountid", "userid", "user_id", "login",
+                           "token", "access_token", "refresh_token", "id_token", "api_key"})
+EMAIL_VALUE = re.compile(r"[^@\s]+@[^@\s]+\.[A-Za-z]{2,}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 HOST_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 HOST_ID = re.compile(r"[0-9a-f]{32}")
@@ -128,12 +131,27 @@ def load_inventory():
     return module
 
 
+CATALOG_KEYS = frozenset({"model_ids"})  # provider catalog data, may contain '@'
+FAILED_PROBE_STATUSES = ("probe_failed", "worker_probe_failed", "identity_mismatch", "auth_unverified")
+
+
 def contains_identity(obj):
+    """Refuse identity keys (any case) and email-shaped values outside catalogs."""
     if isinstance(obj, dict):
-        return any(k in IDENTITY_KEYS or contains_identity(v) for k, v in obj.items())
+        return any(str(k).casefold() in IDENTITY_KEYS
+                   or (k not in CATALOG_KEYS and contains_identity(v)) for k, v in obj.items())
     if isinstance(obj, list):
         return any(contains_identity(v) for v in obj)
-    return False
+    return isinstance(obj, str) and bool(EMAIL_VALUE.search(obj))
+
+
+def fraction(value):
+    """A remaining fraction usable for decisions: finite, 0..1, not bool."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value) or not 0 <= value <= 1:
+        return None
+    return float(value)
 
 
 # ------------------------------------------------------------------- policy
@@ -147,6 +165,8 @@ def validate_policy(policy):
     sponsors = policy.get("sponsors")
     if not isinstance(hosts, list) or not isinstance(workers, list) or not isinstance(sponsors, dict):
         raise RoutingError("policy requires hosts, workers and sponsors")
+    if policy.get("required_qualification", "native_accepted") not in QUALIFICATION_LEVELS:
+        raise RoutingError("required_qualification must be a qualification level")
     for digest in policy.get("accepted_probe_sha256", []):
         if not isinstance(digest, str) or not HEX64.fullmatch(digest):
             raise RoutingError("accepted_probe_sha256 entries must be lowercase SHA-256")
@@ -158,6 +178,8 @@ def validate_policy(policy):
         names.add(name)
         if host.get("sponsor") is not None and host["sponsor"] not in sponsors:
             raise RoutingError(f"host {name} names an unknown sponsor")
+        if host.get("omnigent_host_id") is not None and not HOST_ID.fullmatch(str(host["omnigent_host_id"])):
+            raise RoutingError(f"host {name} has a malformed pinned omnigent_host_id")
         if not isinstance(host.get("linux_account"), str) or not host["linux_account"]:
             raise RoutingError(f"host {name} requires its dedicated linux_account")
     for key, profile in sponsors.items():
@@ -192,9 +214,11 @@ def validate_policy(policy):
             raise RoutingError(f"worker {wid} strength must be 1-4")
         if not isinstance(worker.get("context_window"), int) or worker["context_window"] < 1:
             raise RoutingError(f"worker {wid} context_window must be positive")
-        source = worker.get("quota_pool_from")
-        if source is not None and source not in names:
-            raise RoutingError(f"worker {wid} quota_pool_from names an unknown host")
+        if "quota_pool_from" in worker:
+            raise RoutingError(f"worker {wid}: shared pools are derived from observed quota domains")
+        if host is not None and host.get("omnigent_host_id") is not None \
+                and not HOST_ID.fullmatch(str(host["omnigent_host_id"])):
+            raise RoutingError(f"host {host['host_name']} has a malformed pinned omnigent_host_id")
     return policy
 
 
@@ -205,7 +229,10 @@ def load_policy(path=None, hosts_override=None):
         pins = json.loads(Path(hosts_override).read_text())
         for host in policy.get("hosts", []):
             if host.get("host_name") in pins:
-                host["omnigent_host_id"] = pins[host["host_name"]]
+                pin = pins[host["host_name"]]
+                if not isinstance(pin, str) or not HOST_ID.fullmatch(pin):
+                    raise RoutingError(f"pinned host_id for {host['host_name']} is malformed")
+                host["omnigent_host_id"] = pin
     return validate_policy(policy)
 
 
@@ -230,7 +257,7 @@ def read_omnigent_host_identity(data_dir=None):
         for line in text.splitlines():
             if re.fullmatch(r"host:\s*", line):
                 inside = True
-            elif inside and (m := re.fullmatch(r"\s+(host_id|name):\s*['\"]?([^'\"\s]+)['\"]?\s*", line)):
+            elif inside and (m := re.fullmatch(r"  (host_id|name):\s*['\"]?([^'\"\s]+)['\"]?\s*", line)):
                 host[m.group(1)] = m.group(2)
             elif line and not line[0].isspace():
                 inside = False
@@ -278,7 +305,7 @@ def ingest(envelopes, policy, *, now=None, profiles=None):
     hosts = host_index(policy)
     accepted_probes = set(policy.get("accepted_probe_sha256", []))
     skew = dt.timedelta(seconds=policy.get("max_clock_skew_seconds", 120))
-    resources, rejected, warnings = {}, [], []
+    resources, rejected, warnings, ranks = {}, [], [], {}
     for index, envelope in enumerate(envelopes):
         label = f"observation[{index}]"
         problems = []
@@ -314,7 +341,7 @@ def ingest(envelopes, policy, *, now=None, profiles=None):
                                        "probe source revision is not in the reviewed accept list"))
             if snapshot.get("schema_version") != 1 or not isinstance(snapshot.get("resources"), list):
                 problems.append(reason("snapshot_schema", "inventory routing snapshot must be schema version 1"))
-            if contains_identity(snapshot):
+            if contains_identity(snapshot) or contains_identity(binding):
                 problems.append(reason("identity_disclosed",
                                        "routing snapshots must omit email, organization and account IDs"))
             collected = parse_time(binding.get("collected_at"))
@@ -331,6 +358,10 @@ def ingest(envelopes, policy, *, now=None, profiles=None):
                 elif provider not in profiles.get(account, ()):
                     row_problems.append(reason("provider_not_profiled",
                                                "provider is not profiled for this account", provider=provider))
+                elif not isinstance(row.get("quota_groups"), list) or not (
+                        row.get("model_ids") is None or isinstance(row["model_ids"], list)):
+                    row_problems.append(reason("snapshot_schema", "quota_groups must be a list and "
+                                                                  "model_ids a list or null"))
                 elif row.get("quota_domain") is not None and not (
                         isinstance(row["quota_domain"], str) and HEX64.fullmatch(row["quota_domain"])):
                     row_problems.append(reason("quota_domain_malformed", "quota domain must be an opaque SHA-256"))
@@ -342,8 +373,10 @@ def ingest(envelopes, policy, *, now=None, profiles=None):
                     rejected.append({"source": label, "provider": provider, "reasons": row_problems})
                     continue
                 key = (binding["omnigent_host_name"], provider)
-                previous = resources.get(key)
-                if previous is None or parse_time(previous["observed_at"]) < observed:
+                # Equal timestamps: the more restrictive reading wins, then a stable digest.
+                rank = (observed, -observed_minimum(row), canonical_digest(row))
+                if key not in ranks or ranks[key] < rank:
+                    ranks[key] = rank
                     resources[key] = dict(row, omnigent_host_name=binding["omnigent_host_name"],
                                           omnigent_host_id=binding["omnigent_host_id"],
                                           probe_sha256=binding["probe_sha256"])
@@ -374,7 +407,8 @@ def classify_failure(event, *, now=None):
     elif category in ("context_limit", "output_limit"):
         tokens = event.get("context_tokens")
         result["allowance_effect"] = "none"
-        result["context_tokens"] = tokens if isinstance(tokens, int) and tokens > 0 else None
+        valid = isinstance(tokens, int) and not isinstance(tokens, bool) and tokens > 0
+        result["context_tokens"] = tokens if valid else None
     elif category == "auth_failed":
         result["allowance_effect"] = "none"
     else:
@@ -405,8 +439,11 @@ def validate_request(request):
     for key in ("expected_minutes", "context_tokens"):
         if not isinstance(task[key], int) or isinstance(task[key], bool) or task[key] < 1:
             raise RoutingError(f"request.{key} must be a positive integer")
-    if not isinstance(task["capabilities"], list) or not all(isinstance(c, str) for c in task["capabilities"]):
-        raise RoutingError("request.capabilities must be a list of names")
+    if not isinstance(task["capabilities"], list) or not task["capabilities"] \
+            or not all(isinstance(c, str) and c for c in task["capabilities"]):
+        raise RoutingError("request.capabilities must be a nonempty list of names")
+    if task.get("preferred_sponsor") is not None and not isinstance(task["preferred_sponsor"], str):
+        raise RoutingError("request.preferred_sponsor must be a sponsor name")
     if not isinstance(task.get("beneficiary"), str) or not task["beneficiary"].strip():
         task["beneficiary"] = "unknown"
     task["beneficiary"] = task["beneficiary"].strip().lower()
@@ -415,7 +452,7 @@ def validate_request(request):
 
 def preferred_sponsor(task, policy):
     explicit = task.get("preferred_sponsor")
-    if explicit in policy["sponsors"]:
+    if isinstance(explicit, str) and explicit in policy["sponsors"]:
         return explicit
     for key in sorted(policy["sponsors"]):
         if task["beneficiary"] in policy["sponsors"][key].get("primary_beneficiaries", []):
@@ -427,77 +464,131 @@ def pool_key(provider, domain, group):
     return f"{provider}:{domain}:{group}"
 
 
-def evaluate_allowance(worker, resource, task, policy, now, ledger, failures):
-    """Return (allowance facts, rejection reasons) for one worker."""
+def trustworthy(row):
+    return row.get("authenticated") is True and row.get("status") not in FAILED_PROBE_STATUSES
+
+
+def governing_resource(state, provider, domain):
+    """Newest trustworthy observation of a quota domain across all hosts.
+
+    Unauthenticated or failed probes never govern a pool. On equal timestamps
+    the more restrictive reading wins (unknown windows count as exhausted).
+    """
+    rows = [r for r in state["resources"].values()
+            if r["provider"] == provider and r.get("quota_domain") == domain and trustworthy(r)]
+    return max(rows, key=lambda r: (parse_time(r["observed_at"]), -observed_minimum(r),
+                                    canonical_digest(r))) if rows else None
+
+
+def observed_minimum(row):
+    """Most restrictive window value; malformed or unknown windows count as 0."""
+    groups = row.get("quota_groups")
+    if not isinstance(groups, list) or not groups:
+        return 0.0
+    values = []
+    for g in groups:
+        windows = g.get("windows") if isinstance(g, dict) else None
+        if not isinstance(windows, list) or not windows:
+            return 0.0
+        for w in windows:
+            value = fraction(w.get("remaining_fraction")) if isinstance(w, dict) else None
+            if value is None:
+                return 0.0
+            values.append(value)
+    return min(values)
+
+
+def evaluate_allowance(worker, probe, task, policy, state, ledger, failures):
+    """Return (allowance facts, rejection reasons) for one worker.
+
+    The pool is identified by the execution host's own observation (provider,
+    quota domain, group); the newest reading of that pool from any host
+    governs, so one allowance observed from several hosts is counted once.
+    """
     problems = []
     tier = worker["cost_tier"]
     weights = policy["scoring"]
     if worker["allowance"] == "local":
-        # Local capacity is declared, not unlimited: it still needs a fresh,
-        # healthy observation (or explicit local health record) to be ready.
+        # Local capacity is declared, not unlimited; health is checked by the caller.
         return {"model": "local", "remaining_after": 1.0, "pools": []}, problems
     if worker["allowance"] == "undeclared":
         problems.append(reason("allowance_unknown",
                                "no supported allowance interface; unknown allowance is not unlimited"))
         return {"model": "undeclared", "pools": []}, problems
-    if resource is None:
+    if probe is None:
         problems.append(reason("allowance_unknown", "no accepted observation of this quota pool"))
         return {"model": "observed", "pools": []}, problems
-    domain = resource.get("quota_domain")
+    domain = probe.get("quota_domain")
     if not domain:
         problems.append(reason("allowance_unknown", "observation carries no quota domain"))
         return {"model": "observed", "pools": []}, problems
-    if resource.get("quota_state") == "blocked":
+    resource = governing_resource(state, probe["provider"], domain)
+    if resource is None:
+        problems.append(reason("allowance_unknown", "no authenticated, successful observation of this pool"))
+        return {"model": "observed", "pools": []}, problems
+    state_value = resource.get("quota_state")
+    if state_value == "blocked":
         problems.append(reason("allowance_blocked", "provider reports ordinary usage blocked"))
-    groups = {g.get("id") or g.get("name"): g for g in resource.get("quota_groups", []) if isinstance(g, dict)}
-    minimum, pools, resets = None, [], []
+    elif state_value == "exhausted":
+        problems.append(reason("allowance_exhausted", "provider reports the allowance exhausted"))
+    elif state_value != "available":
+        problems.append(reason("allowance_unknown", "provider does not report usable allowance",
+                               quota_state=state_value))
+    groups = {}
+    for g in resource.get("quota_groups") or []:
+        if isinstance(g, dict) and isinstance(g.get("id") or g.get("name"), str):
+            groups[g.get("id") or g.get("name")] = g
+    per_pool, resets = {}, []
     for name in worker["quota_groups"]:
+        key = pool_key(probe["provider"], domain, name)
         group = groups.get(name)
-        key = pool_key(resource["provider"], domain, name)
-        pools.append(key)
         if group is None:
             problems.append(reason("quota_group_unobserved",
                                    "the model's quota group is absent from the observation", group=name))
             continue
-        fractions = [w.get("remaining_fraction") for w in group.get("windows", [])]
+        windows = group.get("windows")
+        if not isinstance(windows, list) or not windows or not all(isinstance(w, dict) for w in windows):
+            problems.append(reason("allowance_unknown", "quota group has no well-formed windows", group=name))
+            continue
         if group.get("state") == "blocked":
             problems.append(reason("allowance_blocked", "quota group reports a limit reached", group=name))
-        if not fractions or any(f is None for f in fractions):
-            if not any(f == 0 for f in fractions):
-                problems.append(reason("allowance_unknown",
-                                       "a quota window lacks a remaining fraction", group=name))
-        known = [f for f in fractions if isinstance(f, (int, float))]
-        if known:
-            low = min(known)
-            minimum = low if minimum is None else min(minimum, low)
-        resets += [w.get("reset_at") for w in group.get("windows", []) if w.get("reset_at")]
+        values = [fraction(w.get("remaining_fraction")) for w in windows]
+        if any(v == 0 for v in values):
+            problems.append(reason("allowance_exhausted", "a quota window is exhausted", group=name))
+        elif any(v is None for v in values):
+            problems.append(reason("allowance_unknown",
+                                   "a quota window lacks a valid remaining fraction", group=name))
+        else:
+            per_pool[key] = min(values)
+        resets += [w["reset_at"] for w in windows if isinstance(w.get("reset_at"), str)]
+    pools = [pool_key(probe["provider"], domain, name) for name in worker["quota_groups"]]
     for key in pools:
         if key in failures:
             event = failures[key]
             problems.append(reason("allowance_exhausted" if event["category"] == "quota_exhausted"
                                    else "cooldown_active",
-                                   "a native failure after this observation marked the pool unavailable",
+                                   "a native failure after the newest observation marked the pool unavailable",
                                    failure=event["category"], retry_not_before=event.get("retry_not_before")))
-    if minimum is not None and minimum <= 0:
-        problems.append(reason("allowance_exhausted", "a quota window is exhausted",
-                               earliest_reset_hint=min(resets) if resets else None))
-    facts = {"model": "observed", "pools": pools, "minimum_remaining": minimum}
-    if problems or minimum is None:
-        if minimum is None and not problems:
-            problems.append(reason("allowance_unknown", "no quota window reported a remaining fraction"))
+    minimum = min(per_pool.values()) if per_pool else None
+    facts = {"model": "observed", "pools": pools, "minimum_remaining": minimum,
+             "governing_observation": {"host": resource["omnigent_host_name"],
+                                       "observed_at": resource["observed_at"]}}
+    if resets:
+        facts["earliest_reset_hint"] = min(resets)
+    if problems:
         return facts, problems
     rate = worker.get("estimated_fraction_per_hour", weights["default_fraction_per_hour"].get(tier, 0.1))
     estimate = round(rate * task["expected_minutes"] / 60, 4)
-    reserved = round(sum(ledger.get(k, 0) for k in pools), 4)
-    after = round(minimum - reserved - estimate, 4)
+    reserved = {key: round(ledger.get(key, 0), 4) for key in per_pool}
+    after = round(min(per_pool[k] - reserved[k] - estimate for k in per_pool), 4)
     floor = weights["minimum_remaining_floor"]
     difficult = COMPLEXITY_LEVELS[task["complexity"]] >= COMPLEXITY_LEVELS["complex"]
     if tier == "premium" and not difficult:
         floor = max(floor, weights["premium_reserve_fraction"])
-    facts.update(reserved_by_others=reserved, estimated_consumption=estimate, remaining_after=after,
-                 protected_floor=floor)
+    facts.update(reserved_by_others=max(reserved.values()), estimated_consumption=estimate,
+                 remaining_after=after, protected_floor=floor)
     if after < floor:
-        if tier == "premium" and not difficult and minimum - reserved - estimate >= weights["minimum_remaining_floor"]:
+        if floor > weights["minimum_remaining_floor"] and after >= weights["minimum_remaining_floor"]:
             problems.append(reason("premium_reserve_protected",
                                    "premium allowance is reserved for complex or critical work",
                                    remaining_after=after, reserve=floor))
@@ -533,39 +624,41 @@ def evaluate_worker(worker, task, policy, state, now, ledger, failures, sponsor)
                                status=worker.get("status")))
 
     # 2. Authentication and freshness of the execution host's own observation.
-    # A shared pool (quota_pool_from) supplies allowance, never authentication.
-    source_host = worker.get("quota_pool_from") or worker["host_name"]
-    resource = state["resources"].get((source_host, worker["provider"]))
     probe = state["resources"].get((worker["host_name"], worker["provider"]))
+    skew = policy.get("max_clock_skew_seconds", 120)
     if worker["allowance"] == "local":
         health = state.get("local_health", {}).get(worker["worker_id"])
         observed = parse_time(health.get("observed_at")) if isinstance(health, dict) else None
         if observed is None or health.get("healthy") is not True:
             problems.append(reason("no_observation", "no healthy local capacity observation"))
+        elif (observed - now).total_seconds() > skew:
+            problems.append(reason("observation_time_invalid", "local capacity observation is in the future"))
         elif (now - observed).total_seconds() > policy["freshness_seconds"].get("local", 300):
             problems.append(reason("observation_stale", "local capacity observation is stale"))
     elif probe is None:
         problems.append(reason("no_observation", "no accepted, bound observation for this host and provider"))
     else:
-        for label, item in (("execution", probe), ("quota_pool", resource)):
-            if item is None or (label == "quota_pool" and item is probe):
-                continue
-            age = (now - parse_time(item["observed_at"])).total_seconds()
-            limit = policy["freshness_seconds"].get(worker["provider"], policy["freshness_seconds"]["default"])
-            if age > limit:
-                problems.append(reason("observation_stale", "observation is older than the freshness limit",
-                                       source=label, age_seconds=int(age), limit_seconds=limit))
-        if probe.get("status") in ("probe_failed", "worker_probe_failed", "identity_mismatch", "auth_unverified"):
+        age = (now - parse_time(probe["observed_at"])).total_seconds()
+        limit = policy["freshness_seconds"].get(worker["provider"], policy["freshness_seconds"]["default"])
+        if age > limit:
+            problems.append(reason("observation_stale", "observation is older than the freshness limit",
+                                   age_seconds=int(age), limit_seconds=limit))
+        if probe.get("status") in FAILED_PROBE_STATUSES:
             problems.append(reason("probe_failed", "the native probe did not complete", status=probe.get("status")))
         if probe.get("authenticated") is not True:
             problems.append(reason("unauthenticated", "native provider authentication is not established"))
+        auth_event = failures.get(("auth", worker["host_name"], worker["provider"]))
+        if auth_event is not None:
+            problems.append(reason("auth_failed_since_probe",
+                                   "native authentication failed after the newest observation; re-probe",
+                                   occurred_at=auth_event.get("occurred_at")))
         models = probe.get("model_ids")
         if isinstance(models, list) and worker.get("model") and worker["model"] not in models:
             problems.append(reason("model_not_offered", "the model is absent from the native catalog",
                                    model=worker["model"]))
 
     # 3. Allowance across all applicable windows and shared pools.
-    allowance, allowance_problems = evaluate_allowance(worker, resource, task, policy, now, ledger, failures)
+    allowance, allowance_problems = evaluate_allowance(worker, probe, task, policy, state, ledger, failures)
     problems += allowance_problems
 
     # 4. Demonstrated capability and supervision mode.
@@ -632,34 +725,42 @@ def evaluate_worker(worker, task, policy, state, now, ledger, failures, sponsor)
 
 
 def failure_index(failure_events, state, policy):
-    """Apply failures that occurred after the governing observation."""
+    """Apply failures that occurred after the newest observation they concern."""
     workers = {w["worker_id"]: w for w in policy["workers"]}
     index = {}
     for event in failure_events:
+        if not isinstance(event, dict):
+            continue
         worker = workers.get(event.get("worker_id"))
         occurred = parse_time(event.get("occurred_at"))
-        if worker is None or occurred is None:
+        category = event.get("category")
+        if worker is None or occurred is None or worker.get("host_name") is None:
             continue
-        if event.get("category") in ("context_limit", "output_limit"):
+        if category == "context_limit":
+            # Output-limit failures do not narrow the usable context.
             tokens = event.get("context_tokens")
-            if isinstance(tokens, int):
+            if isinstance(tokens, int) and not isinstance(tokens, bool) and tokens > 0:
                 key = ("context", worker["worker_id"])
                 index[key] = min(index.get(key, tokens), tokens)
             continue
-        if event.get("category") not in ("quota_exhausted", "rate_limited"):
+        probe = state["resources"].get((worker["host_name"], worker["provider"]))
+        if category == "auth_failed":
+            if probe is None or parse_time(probe["observed_at"]) <= occurred:
+                index[("auth", worker["host_name"], worker["provider"])] = event
             continue
-        source = worker.get("quota_pool_from") or worker["host_name"]
-        resource = state["resources"].get((source, worker["provider"]))
-        if resource is None or not resource.get("quota_domain"):
+        if category not in ("quota_exhausted", "rate_limited") or probe is None or not probe.get("quota_domain"):
             continue
-        if parse_time(resource["observed_at"]) > occurred and event["category"] == "quota_exhausted":
-            continue  # A newer probe supersedes the failure.
-        if event["category"] == "rate_limited":
+        newest = governing_resource(state, worker["provider"], probe["quota_domain"])
+        skew = dt.timedelta(seconds=policy.get("max_clock_skew_seconds", 120))
+        if category == "quota_exhausted" and newest is not None \
+                and parse_time(newest["observed_at"]) - skew > occurred:
+            continue  # A clearly newer trustworthy probe of the pool supersedes it.
+        if category == "rate_limited":
             retry = parse_time(event.get("retry_not_before"))
             if retry is None or retry <= state["now"]:
                 continue
         for group in worker["quota_groups"]:
-            index[pool_key(worker["provider"], resource["quota_domain"], group)] = event
+            index[pool_key(worker["provider"], probe["quota_domain"], group)] = event
     return index
 
 
@@ -705,7 +806,11 @@ def recommend(tasks, policy, state, *, failures=(), reservations=None, now=None)
     now = now or utc_now()
     state = dict(state, now=now)
     hosts = host_index(policy)
-    ledger = dict(reservations or {})
+    ledger = {}
+    for key, value in (reservations or {}).items():
+        if fraction(value) is None:
+            raise RoutingError("reservations must be fractions between 0 and 1")
+        ledger[key] = fraction(value)
     failure_map = failure_index(list(failures), state, policy)
     results = []
     for raw in tasks:
@@ -801,7 +906,7 @@ def main(argv=None):
         print(json.dumps({"ingestion": {"rejected": state["rejected"], "warnings": state["warnings"]},
                           "recommendations": results}, indent=2))
         return 0
-    except (RoutingError, OSError, json.JSONDecodeError) as exc:
+    except (RoutingError, OSError, ValueError, TypeError) as exc:
         print(json.dumps({"error": type(exc).__name__, "detail": str(exc)}), file=sys.stderr)
         return 2
 

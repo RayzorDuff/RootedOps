@@ -91,7 +91,7 @@
       "host_name": "ai-dank", "provider": "codex", "harness": "codex-native", "model": null,
       "cost_tier": "subscription", "allowance": "observed", "quota_groups": ["codex"],
       "strength": 3, "speed": 2, "context_window": 128000, "registry_id": "ai-dank-codex",
-      "capabilities": {"text": "native_accepted", "read-only-development": "native_accepted",
+      "capabilities": {"read-only-development": "native_accepted",
                        "supervised-workspace-write": "native_accepted"}
     },
     {
