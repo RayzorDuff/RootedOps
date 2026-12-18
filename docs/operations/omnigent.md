@@ -133,6 +133,23 @@ Confirm `uv` is installed, the systemd user service has the intended PATH (inclu
 3. Run a supervised synthetic read-only check (`wc -l fixture.txt`): confirm the UI displays the exact command, approve once and verify output/exit status, then deny a second request and confirm no execution occurs.
 4. Keep unattended shell and edit execution disabled until independent OS-level filesystem and network containment checks pass on a synthetic canary workspace.
 
+## Read-only native worker inventory
+
+From the RootedOps checkout, a trusted production operator with existing permission to assume the dedicated native execution accounts can run:
+
+```bash
+sudo -v
+python3 scripts/ai_worker_inventory.py
+# Narrow the probe to a single account:
+python3 scripts/ai_worker_inventory.py --account ai-rooted
+```
+
+The utility emits a versioned JSON snapshot to stdout, querying Codex and Antigravity under the three existing execution accounts and Claude Code under `ai-rooted` only. Provider authentication remains under each account; the operator streams the reviewed Python source to the target identity using noninteractive sudo, so no worker needs read access to the production checkout. Do not give workers sudo, grant the server container broad host-execution access, or run the utility as root. A failed operator authorization is reported as a failed probe. The primary script is operator-local; integration into Omnigent needs a separately reviewed restricted runner-side observation interface, including review of provider integration terms.
+
+The probe uses local native CLI account and quota operations without creating model turns: Codex App Server stdio `account/read` and `account/rateLimits/read`; Antigravity `login --status`, `usage --json`, and `models`; Claude Code `auth status`. It does not log in, log out, purchase credits, consume reset credits, or change configuration. Use the script only with approved subscription identities. The Antigravity plan is not inferred from incomplete quota data; Claude Team's standalone remaining-allowance query is not qualified and remains unknown. Codex ordinary-usage policy, distinct quota groups and reset timestamps are preserved; Antigravity quota fractions are not rounded for decisions. A missing reset is null rather than a fabricated schedule. A quota state is not a capability qualification or dispatch authorization; stale or unknown observations cannot establish readiness.
+
+Output includes private live identity and allowance information. Never commit output, account identifiers, emails, credentials, or raw provider diagnostics to Git. If retained for troubleshooting, use a mode-0600 file outside Git. The registry should use runtime observations and sanitized stable quota-domain keys to prevent double-counting. No billing or fallback activation is implied. This command is a starting diagnostic, not a scheduler, and has no automatic execution or recovery behavior.
+
 ## Backup, TestN restore, and validation boundary
 
 When the `omnigent` group is installed, `scripts/recovery_bundle.py` and `backup/backup-stack.sh` capture `db/omnigent-postgres.sql.gz` and `volumes/omnigent_data.tgz` in both global and grouped (`chat` snapshot group) nightly backups.
