@@ -198,7 +198,7 @@ A request names `task_id`, `beneficiary` (the organization the work serves), `ca
 
 Read the result as follows:
 
-- `recommendation.omnigent_session` drafts the fields of the existing Omnigent `POST /v1/sessions` request (`host_id`, `harness_override`, `model_override`, `git`, `labels`). `workspace` stays null until #212 provisioning supplies the host-local repository path. Omnigent creates the worktree from `git`.
+- `recommendation.omnigent_session` drafts the fields of the existing Omnigent `POST /v1/sessions` request (`host_id`, `harness_override`, `model_override`, `git`, `labels`). `workspace` stays null until #212 provisioning supplies the host-local repository path. Omnigent creates the worktree from `git`. This draft is informational. Omnigent refuses `harness_override` for native wrapper agents, so launch requests are built by the orchestration adapter below, which binds the harness's wrapper `agent_id` instead.
 - `rejected` lists every reason for every excluded worker, for example `allowance_unknown`, `observation_provenance_insufficient`, `observation_stale`, `unqualified`, `repository_not_authorized`, `data_classification_not_permitted`, `beneficiary_not_entitled`, `quota_domain_scheme_mixed`, `premium_reserve_protected` or `context_limit_observed`.
 - `recommendation.provisional_inputs` names the policy ratings (context window, strength, speed, consumption estimate) the choice relied on that have not yet been empirically validated. Treat them as estimates.
 - `sponsorship` reports the sponsor associated with the beneficiary. Sponsorship is metadata only: it does not filter eligibility and carries zero weight until the sponsorship routing policy is accepted.
@@ -217,6 +217,82 @@ The quota-domain identifier links observations of the same allowance across host
 5. After every host reports the keyed scheme, remove `sha256-unkeyed` and the earlier probe digest from the policy.
 
 A key file with unsafe ownership or permissions disables the identifier instead of falling back to the unkeyed form. Keep the key with the operator's private worker configuration backups.
+
+### Durable task orchestration and handoff
+
+`scripts/ai_worker_orchestration.py` keeps a task record that outlives any one Omnigent conversation, worker or harness. It reserves shared quota durably and prepares handoffs to replacement workers. Session dispatch is disabled: no command launches a session, provisions a workspace, changes permissions or calls a provider. Rationale and contracts: [Omnigent task orchestration](../engineering/decisions/omnigent-task-orchestration.md).
+
+State is a private SQLite database, by default `~/.local/state/rootedops/orchestration.sqlite3` (directory 0700, file 0600; override with `--db` or `ROOTEDOPS_ORCHESTRATION_DB`). Keep it outside Git and outside worker accounts. Workers report through the operator's orchestration account and never write to it directly. Every command prints JSON. A refusal exits with status 3 and prints a machine-readable `error` code on standard error. Pass `--now` to reproduce an evaluation. Commands that need allowance (`recommend`, `reserve`, `prepare-handoff`, `authorize-handoff`) take the same `--policy`, `--hosts-file` and `--attested-observation ACCOUNT=FILE` inputs as the dry-run recommender.
+
+```bash
+O="python3 scripts/ai_worker_orchestration.py"
+$O submit task.json                     # idempotent; a repeat returns the same task
+$O queue                                # open tasks by priority, deadline, age
+$O recommend TASK --hosts-file "$HOSTS" --attested-observation ai-rooted=obs/ai-rooted.json
+$O reserve TASK --worker ai-rooted/codex-native/default --hosts-file "$HOSTS" \
+   --attested-observation ai-rooted=obs/ai-rooted.json
+$O approve TASK --approval "https://github.com/RayzorDuff/RootedOps/issues/216#issuecomment-..."
+$O workspace-request TASK > workspace-request.json   # for #212 provisioning
+$O record-workspace TASK workspace-receipt.json      # #212 receipt
+$O prepare-dispatch TASK --capabilities capabilities.json   # validated request; nothing is sent
+$O status TASK
+$O history TASK
+```
+
+A task submission names `objectives`, `acceptance_criteria`, the routing request fields (`capabilities`, `complexity`, `expected_minutes`, `context_tokens`, `beneficiary`, `data_classification`), `priority` and an optional `deadline`. Repository tasks also give `repository`, `issue`, the exact 40-character `source_revision` and `task_branch`. An optional `idempotency_key` reuses one task across resubmissions. Reusing a key with different content is refused.
+
+Reserve only the worker that was recommended, or one you choose deliberately. `reserve` re-checks that worker inside the write transaction against every other active reservation. If another task already holds the remaining allowance of a shared pool, it refuses with `reservation_conflict` and reserves nothing else: there is no fallback. A reservation lapses after 15 minutes without approval and never outlives the freshness of the observation behind it. `approve` refuses with `reservation_observation_stale` once that observation is stale; observe again and reserve again. Use `release TASK` to give allowance back. Before dispatch it also retires the planned attempt and returns the task to `recommended` (or `awaiting_handoff` if an earlier session ran); this is the way out after an approval hold lapses. A worker with unknown allowance (for example Claude Team until #281) can be reserved only as an explicitly authorized bounded manual execution, which is supervised, lasts at most 60 minutes and is limited to one per worker. Its allowance stays reported as unknown:
+
+```bash
+$O reserve TASK --worker ai-dank/opencode-native/opencode-big-pickle \
+   --bounded-manual-approval "ISSUE-COMMENT-URL" --bounded-manual-minutes 30 ...
+```
+
+While work runs, record what workers report:
+
+- `prepare-dispatch` needs discovered capabilities no older than 15 minutes (`discovered_at`) and the exact model identifier. Pin `model` in the routing policy for workers that currently rely on a harness default, such as the codex workers. `--feature auto-mode` requests Antigravity Auto mode, which needs the host prerequisite below.
+- `record-session TASK session.json` records an Omnigent session snapshot (synthetic until dispatch is enabled). A pending approval moves the task to `approval_blocked`. A failed session is classified from its structured `last_task_error.code`. An offline host that can resume pauses the task; an unreachable one leads to handoff.
+- `record-checkpoint TASK checkpoint.json [--verify-remote REMOTE]` records completed items, test results, outstanding work, known failures, dependencies and satisfied criteria with a #212 checkpoint receipt. The checkpoint is verified only when the remote branch resolves to the commit and the workspace reports no dirty, untracked, stashed or unpublished state. `--verify-remote` adds an independent read-only `git ls-remote`.
+- `record-failure TASK event.json` records a structured failure. Native codes (`usage_limit_reached`, `authentication_failed`, `context_length_exceeded` and others) are classified as in Phase 1. `worker_disconnected`, `wrong_harness_selected` and `publication_failed` are orchestration codes. Set `"external_effects": "uncertain"` when the worker may have pushed, commented, mailed or paid without confirmation.
+- `record-effect TASK effect.json` declares an external effect (`kind`, `idempotency_key`) before performing it. `resolve-effect TASK EFFECT --outcome confirmed|applied|not_applied` closes it. An effect still open when its attempt ends becomes uncertain.
+- `set-state TASK paused|running|submitted`, `complete TASK` and `cancel TASK` cover the remaining transitions. `complete` requires every acceptance criterion satisfied, no unresolved effect and, for repository tasks, a verified checkpoint with no newer unverified one.
+
+To move a task to another worker, prepare a handoff and authorize it:
+
+```bash
+$O prepare-handoff TASK --reason quota_exhausted --hosts-file "$HOSTS" --attested-observation ...
+$O authorize-handoff TASK HANDOFF_ID --worker ai-dank/antigravity-native/gemini-4-hydrogen-high \
+   --hosts-file "$HOSTS" --attested-observation ...
+```
+
+Reasons are `quota_exhausted`, `auth_failed`, `context_exhausted`, `wrong_harness`, `worker_disconnected`, `session_ended` and `operator_request`. A handoff cannot start while the previous session is live (`session_active`): first record its end with `record-session` (closed or failed) or `record-failure`. The handoff transfers the task, not the conversation. The replacement starts a new session in a new workspace from the published checkpoint. The previous worktree is never assumed to be reachable. The same checks run inside `reserve` for every task an earlier session worked on, whichever path leads there: `authorize-handoff`, or `recommend` followed by `reserve` from `quota_blocked` or `checkpointed`. A refusal is `handoff_blocked` or `replacement_excluded`. The blockers are:
+
+- `checkpoint_unverified`: publish the work and record a verified receipt.
+- `unpublished_state_unknown`: no checkpoint receipt was verified (`verified_at`) after the previous attempt ended. Obtain a #212 inventory of that workspace, for example after a disconnection, and record it with `record-checkpoint`.
+- `checkpoint_workspace_mismatch`: the receipt describes a different workspace from the previous attempt's #212 workspace. A clean checkout elsewhere does not prove that the previous worktree held nothing unpublished.
+- `effects_unresolved`: establish from the provider or remote whether each effect happened, then `resolve-effect`. Nothing is replayed automatically.
+- `replacement_excluded`: the previous worker is always excluded, `wrong_harness` excludes that harness and `auth_failed` excludes that provider on that host. Never rotate to another identity of the same account.
+
+After a restart, run `reconcile`. Supply an Omnigent session listing with labels (`--sessions listing.json`) when one is available. Omnigent has no label filter, so page the session list and read each session's labels. Reconciliation expires lapsed reservations and applies observed session status. It never relaunches. A dispatch that was prepared but not confirmed becomes `dispatch_uncertain` after five minutes and needs `resolve-dispatch TASK --outcome not_dispatched|dispatched --evidence "..."`. Two sessions with one dispatch key, missing session status and uncertain effects are listed under `operator_required`.
+
+### Antigravity Auto mode prerequisite
+
+Antigravity's Auto mode starts a sandbox that needs unprivileged user namespaces. Ubuntu 24.04 restricts them through AppArmor (`kernel.apparmor_restrict_unprivileged_userns = 1`), so Auto mode fails unless a profile grants `userns` to the Antigravity binary. Omnigent does not expose Auto mode as a permission mode: its antigravity-native modes are `default` and `skip`, and RootedOps never requests `skip`. The orchestration adapter treats Auto mode as a host feature that stays refused (`host_prerequisite_unqualified`) until the operator records `apparmor-userns-antigravity: qualified` for that host.
+
+Do not disable the restriction system-wide, edit the shipped `unprivileged_userns` or `bwrap-userns-restrict` profiles, or change production runners as part of development. A qualifying configuration is narrow and application-specific:
+
+- The binary is installed at a root-owned, version-pinned path that worker accounts cannot write, for example `/opt/antigravity/<version>/agy`, with its SHA-256 recorded. Currently `agy` is installed in each worker's own `~/.local/bin`. A profile attached to a path the worker can write would let that account place any program there and obtain user namespaces, so it does not qualify.
+- One AppArmor profile, attached to that exact path, grants `userns,`. Prefer a confined profile that also lists the file and network access Antigravity needs over `flags=(unconfined)`. The unconfined form is simpler but drops AppArmor mediation for the process.
+- The worker's `agy` resolves to the pinned binary, and other programs in the worker account still fail to create user namespaces.
+
+Qualify it on an evaluation host first, then on each production host under a reviewed change:
+
+1. Record the kernel setting, the profile text and digest, `aa-status` showing it in enforce mode, and the binary path, owner, mode and digest.
+2. Show that an unrelated binary run by the worker account (for example `unshare -U true`) is still denied, and that Auto mode starts under the profile.
+3. Run a supervised Auto-mode canary in a synthetic workspace. Confirm that writes outside the workspace and access to other accounts' homes are denied.
+4. Record the evidence in the capability registry. Only then record the prerequisite as qualified for that host.
+
+Repeat the qualification after every Antigravity update, because the digest and path change. Qualifying the prerequisite does not qualify unattended execution, which still needs the containment review.
 
 ### Production free-worker acceptance (before additional provider installs)
 

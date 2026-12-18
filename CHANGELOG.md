@@ -8,6 +8,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 - Add dry-run Omnigent worker recommendation: operator-attested inventory ingestion, shared quota pools, explainable eligibility and rejection reasons, provider entitlement, repository and privacy boundaries, configurable premium reserve, provisional ratings, approved bounded probes for unknown allowance, structured context-limit versus allowance failure classification and an Omnigent session/workspace routing contract, without dispatch. Sponsorship is retained as metadata; sponsor-based routing is deferred.
 
+- Add durable Omnigent task orchestration: provider-independent task records and lifecycle in a transactional SQLite store, shared-quota reservations with expiry and conflict refusal, task (not conversation) handoff that requires verified preservation of unpublished work and resolved external effects, duplicate-dispatch prevention, restart reconciliation, an Omnigent v0.24.0 launch-request adapter with discovered harness capabilities and the #212 workspace and checkpoint receipt contract. Session dispatch remains disabled.
+
 - Support an optional operator-issued key for private quota-domain identifiers in the native worker inventory, with labelled schemes so shared pools stay correlated during migration.
 
 - Require fresh per-order Clover and acquirer clearance for reviewed Woo completion. Add read-only comparison of MushroomProcess shipment coverage and ERPNext Sales Order status.
