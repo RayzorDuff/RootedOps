@@ -2,7 +2,10 @@
 define('ABSPATH', '/unused/');
 function add_action() {}
 function add_filter($name, $fn) { $GLOBALS['filters'][$name] = $fn; }
-function apply_filters($name, $value) { return true; }
+define('ROOTEDOPS_COMPLETION_KEY', str_repeat('a', 64));
+define('ROOTEDOPS_CLOVER_MERCHANT', 'MERCHANT001');
+function home_url() { return 'https://dankmushrooms.net'; }
+function apply_filters($name, ...$args) { return $GLOBALS['filters'][$name](...$args); }
 function wc_get_order($id) { return new WC_Order($id); }
 class Request extends ArrayObject {
     function get_json_params() { return $this['data']; }
@@ -13,6 +16,8 @@ class WC_Order {
     }
     static $meta = [], $status = 'processing', $updates = 0;
     function get_type() { return 'shop_order'; }
+    function get_order_number() { return '99'; }
+    function get_payment_method() { return 'clover_payments'; }
     function get_id() { return 99; }
     function get_items() { return [11 => $this]; }
     function get_quantity() { return 2; }
@@ -36,6 +41,7 @@ foreach (['recorded','sent','mixed'] as $state) {
     WC_Order::$status = 'processing';
     WC_Order::$updates = 0;
     WC_Order::$meta = [];
+    $p['clearance'] = json_decode('SIGNED_FIXTURES', true)[$state === 'recorded' ? 0 : 1];
     $request = new Request(['id'=>99, 'data'=>$p]);
     try { rootedops_mp_fulfillment_event($request); exit(2); } catch (InvalidArgumentException $e) {}
     foreach (['A'=>'customer_collected','B'=>'local_delivery_completed'] as $ref=>$stage) {
@@ -46,6 +52,16 @@ foreach (['recorded','sent','mixed'] as $state) {
     $bad['completed_shipments'][0]['lines'][0]['quantity'] = 2;
     try { rootedops_mp_fulfillment_event(new Request(['id'=>99, 'data'=>$bad])); exit(3); }
     catch (InvalidArgumentException $e) {}
+    $expired = json_decode($p['clearance']['body'], true);
+    $expired['checked_at'] = time()-300;
+    $body = json_encode($expired);
+    foreach ([null, ['body'=>$body,'mac'=>hash_hmac('sha256',$body,ROOTEDOPS_COMPLETION_KEY)],
+              ['body'=>$p['clearance']['body'],'mac'=>str_repeat('0',64)]] as $invalid) {
+        $bad = $p;
+        $bad['clearance'] = $invalid;
+        try { rootedops_mp_fulfillment_event(new Request(['id'=>99, 'data'=>$bad])); exit(7); }
+        catch (InvalidArgumentException $e) {}
+    }
     $first = rootedops_mp_fulfillment_event($request);
     $history = WC_Order::$meta;
     WC_Order::$status = 'processing';

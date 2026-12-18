@@ -33,6 +33,41 @@ def payload():
         proof, 'order_completed', cutoff_iso=CUTOFF), cutoff_iso=CUTOFF)
 
 
+def clearance(event, sent, **changes):
+    import completion_clearance as cc
+    import os
+    import time
+    review = dict(order_id='99', number='99', merchant='MERCHANT001', payment_id='synthetic',
+                  currency='USD', total='1.00', checked_at=int(time.time()), source='acquirer_dispute_manager',
+                  reviewer='fixture', reference='case-log', dispute='clear', chargeback='clear',
+                  evidence_sha256=event['evidence_sha256'], terminal_email_sent=sent)
+    charge = dict(id='synthetic', status='succeeded', paid=True, amount=100, amount_captured=100,
+                  currency='usd', external_reference_id='99', order='test')
+    payment = dict(id='synthetic', amount=100, result='SUCCESS', offline=False,
+                   externalReferenceId='99', order={'id':'test'}, cardTransaction={'type':'AUTH','state':'CLOSED'},
+                   refunds={'elements':[]})
+    payment.update(changes.pop('payment', {}))
+    charge.update(changes.pop('charge', {}))
+    review.update(changes)
+    with patch.dict(os.environ, CLOVER_LIVE_MERCHANT_ID='MERCHANT001', ROOTEDOPS_COMPLETION_KEY='a'*64,
+                    CLOVER_LIVE_PRIVATE_KEY='x'*40, CLOVER_LIVE_PLATFORM_TOKEN='y'*32), \
+            patch.object(cc, 'get_charge', return_value=charge), patch.object(cc, 'get_payment', return_value=payment):
+        return cc.authorize(event, review, 'https://dankmushrooms.net', sent)
+
+
+class Clearance(unittest.TestCase):
+    def test_provider_and_acquirer_vetoes(self):
+        self.assertIn('mac', clearance(payload(), False))
+        for case in [dict(checked_at=1), dict(checked_at=9999999999), dict(dispute='open'),
+                     dict(chargeback='unknown'), dict(order_id='100'), dict(merchant='other'),
+                     dict(payment_id='different'), dict(total='10.30'), dict(number='100'),
+                     dict(charge={'amount_refunded':1}), dict(charge={'disputed':True}),
+                     dict(payment={'refunds':None}), dict(payment={'chargeback':True}),
+                     dict(payment={'refunds':{'elements':[{'amount':1}]}}), dict(payment={'voided':True})]:
+            with self.subTest(case=case), self.assertRaises((ValueError, RuntimeError)):
+                clearance(payload(), False, **case)
+
+
 class Completion(unittest.TestCase):
     def test_exact_coverage_and_adverse_states(self):
         self.assertEqual(payload()['fulfillment_method'], 'mixed')
@@ -93,7 +128,7 @@ class Completion(unittest.TestCase):
         remote = dict(order_status='completed', completion_state='verified', events={})
         def check(apply):
             return sn.reconcile_order_completions(db, [(sample(), remote)], cutoff_iso=CUTOFF,
-                deliver=deliver, reconcile=None, apply=apply)[0]['action']
+                deliver=deliver, reconcile=None, apply=apply, clearance=clearance)[0]['action']
         self.assertEqual(check(True), 'missing_or_invalid_completion')
         remote['events'][key] = dict(status='recorded', milestone='order_completed', evidence_sha256='0'*64)
         self.assertEqual(check(True), 'completion_conflict')
@@ -128,7 +163,7 @@ class Completion(unittest.TestCase):
                     deliver = Mock()
                     with patch.object(sn, '_woo_rootedops_request', return_value=latest) as request:
                         result = sn.reconcile_order_completions(db, [(sample(), initial)], cutoff_iso=CUTOFF,
-                            deliver=deliver, reconcile=reconcile, apply=True)[0]
+                            deliver=deliver, reconcile=reconcile, apply=True, clearance=clearance)[0]
                     request.assert_called_once()
                     self.assertEqual(request.call_args.args[2], 'GET')
                     deliver.assert_not_called()
@@ -158,11 +193,14 @@ class Completion(unittest.TestCase):
         remote = dict(order_status='processing', events={})
         def run(apply):
             return sn.reconcile_order_completions(db, [(sample(), remote)], cutoff_iso=CUTOFF,
-                                                  deliver=deliver, reconcile=None, apply=apply)[0]['action']
+                                                  deliver=deliver, reconcile=None, apply=apply, clearance=clearance)[0]['action']
         self.assertEqual(run(True), 'review')
         for ref, stage in [('A', 'customer_collected'), ('B', 'local_delivery_completed')]:
             remote['events'][ref + ':' + stage] = dict(milestone=stage, status='recorded', shipment_id=ref, event_at=WHEN)
         self.assertEqual(run(False), 'complete_order')
+        with self.assertRaises(sn.NotificationBlocked):
+            sn.reconcile_order_completions(db, [(sample(), remote)], cutoff_iso=CUTOFF,
+                                           deliver=deliver, reconcile=None, apply=True)
         self.assertEqual(db.total_changes, 0)
         deliver.assert_not_called()
         run(True)
@@ -179,7 +217,8 @@ class Completion(unittest.TestCase):
 def harness():
     plugin = (ROOT / 'wordpress/dank-mu-plugins/rootedops-fulfillment.php').read_text()
     fixture = Path(__file__).with_suffix('.php').read_text()
-    return fixture.replace('/* plugin */', plugin.removeprefix('<?php')).replace('PAYLOAD_JSON', json.dumps(payload()))
+    fixture = fixture.replace('SIGNED_FIXTURES', json.dumps([clearance(payload(), sent) for sent in (False, True)]))
+    return fixture.replace('/* plugin */', plugin.removeprefix('<?php')).replace('PAYLOAD_JSON', json.dumps(payload(), sort_keys=True))
 
 
 if __name__ == '__main__':

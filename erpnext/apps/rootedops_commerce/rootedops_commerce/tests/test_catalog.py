@@ -340,7 +340,7 @@ class TestCatalog(IntegrationTestCase):
                     draft_settlement(funding)
 
 
-            from rootedops_commerce.fulfillment import acknowledge_shipment
+            from rootedops_commerce.fulfillment import acknowledge_shipment, inspect_lifecycle
             from rootedops_commerce.history_drafts import rehearse
             import hashlib
             historical = dict(doctype='Sales Invoice', docstatus=0, company=company,
@@ -399,6 +399,10 @@ class TestCatalog(IntegrationTestCase):
                 deliveries = frappe.db.count('Delivery Note')
                 projected = acknowledge_shipment(shipment, proof)
                 self.assertEqual(projected['status'], 'partial')
+                lifecycle = inspect_lifecycle(paid['site_key'], '453')
+                self.assertEqual(lifecycle['sales_order'], order_id)
+                self.assertFalse(lifecycle['all_movements_acknowledged'])
+                self.assertGreater(sum(lifecycle['unacknowledged_units'].values()), 0)
                 cancelled = dict(paid, revision=paid['revision'] + 1, status='cancelled')
                 stage_order({'event': cancelled, 'reviewed_draft': reviewed})
                 self.assertEqual(projected, acknowledge_shipment(shipment, proof))

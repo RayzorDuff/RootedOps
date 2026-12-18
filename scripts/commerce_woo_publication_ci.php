@@ -62,11 +62,14 @@ rootedops_mp_shipment(mp_request($packet, $order->get_id()));
 rootedops_mp_shipment(mp_request($packet, $order->get_id()));
 $order = wc_get_order($order->get_id());
 mp_expect($order->has_status('processing'), 'Dispatch or retry completed an undelivered order');
+$order->set_payment_method('clover_payments');
+$order->set_currency('USD');
 $order->set_transaction_id('synthetic-fixture-only');
 $order->set_date_paid(time());
 $order->save();
 $when = gmdate('c');
-add_filter('rootedops_mp_allow_completion', '__return_true');
+define('ROOTEDOPS_COMPLETION_KEY', bin2hex(random_bytes(32)));
+define('ROOTEDOPS_CLOVER_MERCHANT', 'fixture');
 $completion = [
     'order_id'=>$order->get_id(), 'event_key'=>'order:'.$order->get_id().':order_completed',
     'milestone'=>'order_completed', 'event_at'=>$when, 'fulfillment_method'=>'pickup',
@@ -84,6 +87,10 @@ foreach (['synthetic-package-1','synthetic-package-2'] as $ref) {
         'completed_at'=>$when, 'lines'=>$packet['lines'],
     ];
 }
+$body = json_encode(['scope'=>'reviewed-clover-v1', 'merchant'=>'fixture', 'origin'=>rtrim(home_url(), '/'),
+    'number'=>(string)$order->get_order_number(), 'checked_at'=>time(), 'terminal_email_sent'=>false,
+    'event'=>$completion]);
+$completion['clearance'] = ['body'=>$body, 'mac'=>hash_hmac('sha256', $body, ROOTEDOPS_COMPLETION_KEY)];
 $failed_completion = false;
 $completion_count = 0;
 add_action('woocommerce_before_order_object_save', function ($candidate) use ($order, &$failed_completion) {
