@@ -133,6 +133,63 @@ Confirm `uv` is installed, the systemd user service has the intended PATH (inclu
 3. Run a supervised synthetic read-only check (`wc -l fixture.txt`): confirm the UI displays the exact command, approve once and verify output/exit status, then deny a second request and confirm no execution occurs.
 4. Keep unattended shell and edit execution disabled until independent OS-level filesystem and network containment checks pass on a synthetic canary workspace.
 
+## Read-only native worker inventory
+
+From the RootedOps checkout, a trusted production operator with existing permission to assume the dedicated native execution accounts can run:
+
+```bash
+sudo -v
+python3 scripts/ai_worker_inventory.py
+# Narrow the probe to a single account:
+python3 scripts/ai_worker_inventory.py --account ai-rooted
+```
+
+The utility emits a versioned JSON snapshot to stdout, querying Codex and Antigravity under the three existing execution accounts and Claude Code under `ai-rooted` only. Provider authentication remains under each account; the operator streams the reviewed Python source to the target identity using noninteractive sudo, so no worker needs read access to the production checkout. Do not give workers sudo, grant the server container broad host-execution access, or run the utility as root. A failed operator authorization is reported as a failed probe. The utility also supports an unprivileged runner-local observation interface (`--self`) and an identity-minimized versioned projection (`--routing`). These are the inputs for the separately reviewed Omnigent registry/launcher integration (#195, #216), not a deployed server integration.
+
+The probe uses local native CLI account and quota operations without creating model turns: Codex App Server stdio `account/read` and `account/rateLimits/read`; Antigravity `login --status`, `usage --json`, and `models`; Claude Code `auth status`. It does not log in, log out, purchase credits, consume reset credits, or change configuration. Use the script only with approved subscription identities. The Antigravity plan is not inferred from incomplete quota data; Claude Team's standalone remaining-allowance query is not qualified and remains unknown. Codex ordinary-usage policy, distinct quota groups and reset timestamps are preserved; Antigravity quota fractions are not rounded for decisions. A missing reset is null rather than a fabricated schedule. A quota state is not a capability qualification or dispatch authorization; stale or unknown observations cannot establish readiness.
+
+Output includes private live identity and allowance information. Never commit output, account identifiers, emails, credentials, or raw provider diagnostics to Git. If retained for troubleshooting, use a mode-0600 file outside Git. The registry should use runtime observations and sanitized stable quota-domain keys to prevent double-counting. No billing or fallback activation is implied. This command is a starting diagnostic, not a scheduler, and has no automatic execution or recovery behavior.
+
+### Runner-local routing integration
+
+The operator can validate the self-probe without installing anything or exposing the checkout:
+
+```bash
+sudo -v
+for ACCOUNT in ai-edanks ai-dank ai-rooted; do
+  sudo -n -H -u "$ACCOUNT" -- /usr/bin/python3 - --self --routing < scripts/ai_worker_inventory.py
+done
+```
+
+The runner invokes the same reviewed source as its own Linux identity and receives a versioned snapshot. No sudo is invoked by the self-probe. `--routing` omits identity email and organization name; the quota-domain key and live quota windows remain private operational data. The operator's ordinary inventory retains live identity for private inspection. The observed exit code and per-record status both matter. Do not copy the production checkout, credentials or environment files to a runner.
+
+For #216, bind each observation to an authenticated, known Omnigent host/account and the reviewed probe revision; the launcher must validate binding, schema, source, freshness and capability qualification independently. Do not accept an arbitrary task's stdout as authoritative telemetry. Use host-scoped observation privileges, not a sudo-enabled server or general remote execution endpoint. Match the model to its quota group, consider the minimum of all applicable windows, partition shared quota domains and reserve admission before dispatch. A reset timestamp is not proof that credits replenished; re-probe. The data deliberately distinguishes allowance from qualification. Keep unknown/stale results out of unattended dispatch; allow an explicitly approved bounded qualification run. Preserve all task checkpoints on rate-limit or context-limit failure; never automatically retry on a paid API or rotate identities to bypass limits.
+
+Claude Team allowance: official [Team plan documentation](https://support.claude.com/en/articles/9266767-what-is-the-team-plan) describes member-specific session and weekly windows; the [status-line interface](https://code.claude.com/docs/en/statusline#rate-limit-usage) documents subscription quota fields for Pro, Max and Ultra, not Team, and only after a model response. The inventory therefore returns `quota_unknown` with reason `team_allowance_query_not_supported`. Do not infer remaining fraction from authentication, seat price, token usage or the Messages API's rate limits. The launcher should capture documented native rate-limit failures (see [StopFailure](https://code.claude.com/docs/en/hooks#stopfailure)) during genuinely requested work; a failure can establish a cooldown, not a remaining percentage. Qualify any future officially supported Team preflight query before adding it. No additional Claude login or paid credits are needed for this increment.
+
+### Production free-worker acceptance (before additional provider installs)
+
+Use the already authenticated native Antigravity Starter profiles as the initial free execution candidates, subject to entitlement and repository policy. In the authenticated UI explicitly select the appropriate dedicated production host and native Antigravity harness, then verify actual account and a fresh quota observation. Use a synthetic isolated workspace first; demonstrate read, scoped edit and test with approvals, denial of unauthorized access, session reconnection and retained result. Do not run against a production checkout or automatically substitute a different identity after an allowance limit. This is supervised acceptance, not unattended dispatch authorization.
+
+The exact deployed upstream revision documents [OpenCode native support](https://github.com/omnigent-ai/omnigent/blob/0814a5599d516862ab6e1bfd5e5c09a31f76c559/docs/opencode-native.md), including the pinned `@opencode/cli@2.0.32` setup and signed-out free models. Pilot on one approved native account only (for example ai-dank), with no active work interrupted. Inspect Node/npm and any existing OpenCode install first; do not overwrite an incompatible installation. If absent, use the native user's own npm prefix, never sudo/npm as root:
+
+```bash
+# Run within the approved native account's login shell.
+export PATH="$HOME/.local/bin:$PATH"
+node --version
+npm --version
+command -v opencode || true
+# Only when the CLI is absent and local prerequisites are satisfied:
+npm install -g --prefix "$HOME/.local" @opencode/cli@2.0.32
+opencode --version
+opencode models
+"$HOME/.local/opt/omnigent-v0.24.0/bin/omni" host status
+```
+
+Use the UI's native OpenCode harness on that host, explicitly select a currently free signed-out model (check the live catalog and [pricing/data terms](https://opencode.ai/docs/console/models)), and supervise a synthetic fixture-only canary. Do not sign in or configure payment/API credentials for this pilot; do not allow model fallback. Upstream's example is `opencode/big-pickle`, but free pricing is temporary and must be rechecked. If the harness is unavailable, use the pinned CLI's setup diagnostics and confirm host service PATH before any planned idle runner restart; do not bypass version checks. Successful installation or text inference alone does not qualify edit/test containment. OpenCode's native harness requests tool permissions, but documented token snapshot limitations make unattended execution inappropriate pending review.
+
+Next qualify independently authorized free API/model paths from the existing Mac AI registry (#194, #195); check actual deployed harness support, current zero-cost model pricing, provider data policy, quota and credential scope before installing or enabling. Use separate scoped credentials under the intended native worker, not copied operator/Mac credentials; no paid fallback. Prefer a supported pinned native harness or an upstream-compatible restricted runner mechanism. Dell connectivity remains #196; its context-limit handling remains #192, separate from provider allowance. No need to wait for the Dell before the existing Starter workers are qualified.
+
 ## Backup, TestN restore, and validation boundary
 
 When the `omnigent` group is installed, `scripts/recovery_bundle.py` and `backup/backup-stack.sh` capture `db/omnigent-postgres.sql.gz` and `volumes/omnigent_data.tgz` in both global and grouped (`chat` snapshot group) nightly backups.
