@@ -32,19 +32,26 @@ SRC = "1" * 40
 CP1 = "c" * 40
 CP2 = "d" * 40
 REPO = "RayzorDuff/RootedOps"
+CODEX_MODEL = "gpt-5.5-codex"
 
 
 def later(minutes):
     return NOW + dt.timedelta(minutes=minutes)
 
 
-def fleet_policy():
+def fleet_policy(probe=False):
     """Phase 1 fixture policy with ai-dank also authorized and pinned (cross-host handoff)."""
     raw = copy.deepcopy(fx.policy())
     for host in raw["hosts"]:
         if host["host_name"] == "ai-dank":
             host["omnigent_host_id"] = "d" * 32
             host["authorized_repositories"] = {REPO: "write"}
+    for worker in raw["workers"]:
+        if worker["worker_id"] == "rooted/codex":
+            worker["model"] = CODEX_MODEL  # launch requires an exact model identifier
+        if worker["worker_id"] == "dank/opencode-free" and probe:
+            worker["bounded_probe"] = {"approval": "issue-216#probe", "max_minutes": 30,
+                                       "max_context_tokens": 16000}
     return routing.validate_policy(raw)
 
 
@@ -76,12 +83,13 @@ def repo_spec(**kw):
 
 def capabilities(host="ai-rooted", host_id="e" * 32, **prereq):
     return {"kind": adapter.CAPABILITIES_KIND, "omnigent_version": "0.24.0", "host_id": host_id,
+            "discovered_at": NOW.isoformat(),
             "host_name": host, "host_online": True, "prerequisites": prereq,
             "harnesses": {
                 "codex-native": {"readiness": True, "agent_id": "agent_codex_native",
                                  "permission_modes": list(adapter.PERMISSION_MODES["codex-native"]),
                                  "elicitation": "jsonrpc", "resume": "warm_reattach", "fork_history": "rebuild",
-                                 "model_catalog": None},
+                                 "model_catalog": [CODEX_MODEL]},
                 "antigravity-native": {"readiness": True, "agent_id": "agent_agy_native",
                                        "permission_modes": ["default", "skip"], "elicitation": "none",
                                        "resume": "warm_reattach", "fork_history": "none",
@@ -142,7 +150,7 @@ class StoreCase(unittest.TestCase):
         orch.recommend(self.store, tid, rs or rstate(minutes=minutes), now=later(minutes))
         return tid
 
-    def running(self, spec=None, worker="rooted/codex", minutes=0):
+    def running(self, spec=None, worker="rooted/codex", minutes=0, sid="conv_1"):
         """Drive a repository task to running on ``worker`` (synthetic session)."""
         tid = self.recommended(spec or repo_spec(), minutes)
         orch.reserve(self.store, tid, worker, rstate(minutes=minutes), now=later(minutes))
@@ -151,7 +159,7 @@ class StoreCase(unittest.TestCase):
         orch.record_workspace(self.store, tid, receipt_for(req), now=later(minutes))
         prep = orch.prepare_dispatch(self.store, tid, capabilities(), now=later(minutes))
         key = prep["launch_request"]["labels"][adapter.LABEL_DISPATCH]
-        orch.record_session(self.store, tid, session(key), now=later(minutes))
+        orch.record_session(self.store, tid, session(key, sid=sid), now=later(minutes))
         return tid, key
 
     def state(self, tid):
@@ -420,6 +428,7 @@ class DispatchTests(StoreCase):
         self.assertEqual(body["host_id"], "e" * 32)
         self.assertEqual(body["workspace"], "/home/ai-rooted/omnigent-workspaces/t1")
         self.assertEqual(body["permission_mode"], "ask-for-approval")
+        self.assertEqual(body["model_override"], CODEX_MODEL)
         self.assertEqual(body["labels"][adapter.LABEL_TASK], tid)
         self.assertEqual(body["labels"][adapter.LABEL_ATTEMPT], f"{tid}-a1")
         again = orch.prepare_dispatch(self.store, tid, capabilities(), now=later(1), permission_mode="ask-for-approval")
@@ -601,7 +610,7 @@ class FailureAndHandoffTests(StoreCase):
         orch.prepare_dispatch(self.store, tid, capabilities(), now=NOW)
         with self.assertRaises(orch.OrchestrationError) as ctx:
             orch.prepare_handoff(self.store, tid, "operator_request", now=later(1))
-        self.assertEqual(ctx.exception.code, "dispatch_uncertain")
+        self.assertEqual(ctx.exception.code, "session_active")
 
     def test_never_started_task_hands_off_from_source_revision(self):
         tid = self.recommended(repo_spec())
@@ -684,6 +693,161 @@ class RestartRecoveryTests(StoreCase):
         report = orch.reconcile(self.store, now=later(1))
         self.assertEqual([i["issue"] for i in report["operator_required"]], ["session_status_unavailable"])
         self.assertEqual(self.state(tid), "running")
+
+
+class ReviewRegressionTests(StoreCase):
+    """Independent review findings: no path may bypass the replacement gate."""
+
+    def disconnect_with_uncertain_effect(self):
+        tid, _ = self.running()
+        orch.record_failure(self.store, tid, {"code": "worker_disconnected", "external_effects": "uncertain"},
+                            now=later(1))
+        return tid
+
+    def test_reserve_enforces_handoff_blockers_and_exclusions(self):
+        tid = self.disconnect_with_uncertain_effect()
+        record = orch.prepare_handoff(self.store, tid, "worker_disconnected", now=later(2))
+        self.assertFalse(record["authorizable"])
+        for worker in ("rooted/codex", "dank/agy"):
+            with self.assertRaises(orch.OrchestrationError, msg=worker) as ctx:
+                orch.reserve(self.store, tid, worker, rstate(minutes=2), now=later(2))
+            self.assertEqual(ctx.exception.code, "handoff_blocked")
+        for effect_id in record["uncertain_effects"]:
+            orch.resolve_effect(self.store, tid, effect_id, "not_applied", now=later(3), evidence="no remote change")
+        orch.record_checkpoint(self.store, tid, checkpoint(minutes=3), now=later(3))
+        orch.prepare_handoff(self.store, tid, "worker_disconnected", now=later(3))
+        with self.assertRaises(orch.OrchestrationError) as ctx:
+            orch.reserve(self.store, tid, "rooted/codex", rstate(minutes=3), now=later(3))
+        self.assertEqual(ctx.exception.code, "replacement_excluded")
+        orch.reserve(self.store, tid, "dank/agy", rstate(minutes=3), now=later(3))
+        self.assertEqual(self.state(tid), "awaiting_approval")
+
+    def test_recommend_then_reserve_cannot_skip_preservation(self):
+        tid, _ = self.running()
+        orch.record_failure(self.store, tid, {"code": "usage_limit_reached", "external_effects": "uncertain"},
+                            now=later(1))
+        self.assertEqual(self.state(tid), "quota_blocked")
+        result = orch.recommend(self.store, tid, rstate(minutes=1), now=later(1))
+        self.assertNotEqual((result["recommendation"] or {}).get("worker_id"), "rooted/codex")
+        self.assertIn("rooted/codex", self.store.task(tid)["recommendation"]["exclusions"]["workers"])
+        with self.assertRaises(orch.OrchestrationError) as ctx:
+            orch.reserve(self.store, tid, "dank/agy", rstate(minutes=1), now=later(1))
+        self.assertEqual(ctx.exception.code, "handoff_blocked")
+        codes = [b["code"] for b in ctx.exception.facts["blockers"]]
+        self.assertIn("effects_unresolved", codes)
+        self.assertIn("checkpoint_unverified", codes)
+
+    def test_session_close_after_mid_run_checkpoint_needs_new_receipt(self):
+        tid, key = self.running()
+        orch.record_checkpoint(self.store, tid, checkpoint(minutes=1), now=later(1))
+        orch.record_session(self.store, tid, session(key, archived=True), now=later(2))
+        self.assertEqual(self.state(tid), "awaiting_handoff")
+        self.assertEqual(self.store.task(tid)["handoff_reason"], "session_ended")
+
+    def test_recommend_refused_while_attempt_is_live(self):
+        tid, _ = self.running()
+        orch.record_checkpoint(self.store, tid, checkpoint(minutes=1), now=later(1))
+        self.assertEqual(self.state(tid), "checkpointed")
+        with self.assertRaises(orch.OrchestrationError) as ctx:
+            orch.recommend(self.store, tid, rstate(minutes=1), now=later(1))
+        self.assertEqual(ctx.exception.code, "attempt_active")
+        other, _ = self.running(repo_spec(objectives=["rate limited"]), sid="conv_rl")
+        orch.record_failure(self.store, other, {"code": "http_429"}, now=later(1))
+        with self.assertRaises(orch.OrchestrationError) as ctx:
+            orch.recommend(self.store, other, rstate(minutes=1), now=later(1))
+        self.assertEqual(ctx.exception.code, "attempt_active")
+
+    def test_bounded_probe_cannot_be_reserved_twice_for_one_worker(self):
+        rs = rstate(pol=fleet_policy(probe=True))
+        tasks = [self.recommended(text_spec(objectives=[f"p{i}"], expected_minutes=20,
+                                            routing={"allow_bounded_probe": True}), rs=rs) for i in range(2)]
+        self.assertTrue(self.store.task(tasks[0])["routing_request"]["allow_bounded_probe"])
+        first = orch.reserve(self.store, tasks[0], "dank/opencode-free", rs, now=NOW)
+        self.assertEqual((first["kind"], first["fraction"]), ("bounded_probe", None))
+        with self.assertRaises(orch.OrchestrationError) as ctx:
+            orch.reserve(self.store, tasks[1], "dank/opencode-free", rs, now=NOW)
+        self.assertEqual(ctx.exception.code, "bounded_probe_active")
+        top_level = orch.submit(self.store, text_spec(objectives=["top"], allow_bounded_probe=True), now=NOW)
+        self.assertTrue(top_level["task"]["routing_request"]["allow_bounded_probe"])
+
+    def test_receipt_must_describe_previous_workspace_after_it_ended(self):
+        tid, _ = self.running()
+        orch.record_failure(self.store, tid, {"code": "worker_disconnected"}, now=later(4))
+        stale = checkpoint(minutes=1)  # verified before the attempt ended, delivered late
+        orch.record_checkpoint(self.store, tid, stale, now=later(5))
+        record = orch.prepare_handoff(self.store, tid, "worker_disconnected", now=later(5))
+        self.assertIn("unpublished_state_unknown", [b["code"] for b in record["blockers"]])
+        other = checkpoint(minutes=5)
+        other["receipt"]["workspace_id"] = "ws-" + "b" * 16  # some other clean checkout
+        orch.record_checkpoint(self.store, tid, other, now=later(5))
+        record = orch.prepare_handoff(self.store, tid, "worker_disconnected", now=later(5))
+        self.assertIn("checkpoint_workspace_mismatch", [b["code"] for b in record["blockers"]])
+        orch.record_checkpoint(self.store, tid, checkpoint(minutes=6), now=later(6))
+        self.assertTrue(orch.prepare_handoff(self.store, tid, "worker_disconnected", now=later(6))["authorizable"])
+
+    def test_lapsed_approval_hold_can_be_released_and_retried(self):
+        tid = self.recommended(text_spec())
+        orch.reserve(self.store, tid, "rooted/agy", rstate(), now=NOW, approval_hold_seconds=60)
+        with self.assertRaises(orch.OrchestrationError) as ctx:
+            orch.approve(self.store, tid, "late", now=later(2))
+        self.assertEqual(ctx.exception.code, "reservation_missing")
+        out = orch.release_reservation(self.store, tid, now=later(2), reason="hold_lapsed")
+        self.assertEqual(out["state"], "recommended")
+        self.assertIsNone(self.store.active_attempt(tid))
+        orch.reserve(self.store, tid, "rooted/agy", rstate(minutes=2), now=later(2))
+        self.assertEqual(orch.status(self.store, tid)["attempts"][0]["state"], "ended")
+
+    def test_release_refused_after_dispatch_prepared(self):
+        tid = self.recommended(repo_spec())
+        orch.reserve(self.store, tid, "rooted/codex", rstate(), now=NOW)
+        orch.approve(self.store, tid, "ok", now=NOW)
+        orch.record_workspace(self.store, tid, receipt_for(orch.workspace_request(self.store, tid)), now=NOW)
+        orch.prepare_dispatch(self.store, tid, capabilities(), now=NOW)
+        with self.assertRaises(orch.OrchestrationError) as ctx:
+            orch.release_reservation(self.store, tid, now=later(1))
+        self.assertEqual(ctx.exception.code, "attempt_active")
+
+    def test_reconcile_skips_attempts_changed_after_snapshot(self):
+        tid = self.recommended(repo_spec())
+        orch.reserve(self.store, tid, "rooted/codex", rstate(), now=NOW)
+        orch.approve(self.store, tid, "ok", now=NOW)
+        orch.record_workspace(self.store, tid, receipt_for(orch.workspace_request(self.store, tid)), now=NOW)
+        key = orch.prepare_dispatch(self.store, tid, capabilities(), now=NOW)["launch_request"]["labels"][
+            adapter.LABEL_DISPATCH]
+        original, calls = self.store.transaction, []
+
+        def interfering():
+            calls.append(1)
+            if len(calls) == 3:  # after the snapshot, before the per-attempt transaction
+                other = orch.Store(self.path)
+                orch.cancel(other, tid, now=later(9))
+                other.close()
+            return original()
+
+        self.store.transaction = interfering
+        report = orch.reconcile(self.store, now=later(10), sessions=[session(key, sid="a"), session(key, sid="b")])
+        self.store.transaction = original
+        self.assertIn("skipped_changed_concurrently", [a["action"] for a in report["actions"]])
+        self.assertEqual(self.state(tid), "cancelled")
+        self.assertIsNone(self.store.active_attempt(tid))
+
+    def test_handoff_refused_while_session_runs(self):
+        tid, _ = self.running()
+        with self.assertRaises(orch.OrchestrationError) as ctx:
+            orch.prepare_handoff(self.store, tid, "operator_request", now=later(1))
+        self.assertEqual(ctx.exception.code, "session_active")
+
+    def test_duplicate_sessions_have_an_operator_resolution(self):
+        tid, key = self.running()
+        with self.assertRaises(orch.OrchestrationError):
+            orch.record_session(self.store, tid, session(key, sid="conv_2"), now=later(1))
+        with self.assertRaises(orch.OrchestrationError) as ctx:
+            orch.resolve_dispatch(self.store, tid, "not_dispatched", now=later(2), evidence="x")
+        self.assertEqual(ctx.exception.code, "invalid_resolution")
+        out = orch.resolve_dispatch(self.store, tid, "dispatched", session=session(key, sid="conv_1"),
+                                    now=later(2), evidence="conv_2 stopped in Omnigent")
+        self.assertEqual(out["state"], "running")
+        self.assertEqual(self.store.active_attempt(tid)["state"], "dispatched")
 
 
 class CommandLineTests(unittest.TestCase):

@@ -1,4 +1,5 @@
 import copy
+import datetime as dt
 import importlib.util
 from pathlib import Path
 import unittest
@@ -10,6 +11,7 @@ SPEC.loader.exec_module(adapter)
 
 INSTALLED = Path.home() / ".local" / "opt" / "omnigent-v0.24.0" / "lib" / "python3.12" / "site-packages" / "omnigent"
 REPO = "RayzorDuff/RootedOps"
+NOW = dt.datetime(2026, 12, 18, 20, 0, tzinfo=dt.timezone.utc)
 SHA = "1" * 40
 
 
@@ -31,7 +33,8 @@ def discovered(**prereq):
     agents = {"codex-native": "agent_codex_native", "antigravity-native": "agent_agy_native",
               "opencode-native": "agent_opencode"}
     return adapter.capabilities_from_discovery(version="0.24.0", host=host, harnesses=harnesses,
-                                               model_options=models, agents=agents, prerequisites=prereq)
+                                               model_options=models, agents=agents, prerequisites=prereq,
+                                               discovered_at=NOW.isoformat())
 
 
 def worker(harness="antigravity-native", model="gemini-high"):
@@ -46,7 +49,8 @@ RECEIPT = {"workspace_id": "ws-" + "a" * 16, "path": "/home/ai-rooted/omnigent-w
 
 
 def build(**kw):
-    args = dict(task=TASK, attempt=ATTEMPT, worker=worker(), workspace_receipt=RECEIPT, capabilities=discovered())
+    args = dict(task=TASK, attempt=ATTEMPT, worker=worker(), workspace_receipt=RECEIPT, capabilities=discovered(),
+                now=NOW)
     args.update(kw)
     return adapter.build_launch_request(**args)
 
@@ -98,8 +102,8 @@ class LaunchRequestTests(unittest.TestCase):
     def test_approval_skipping_and_unsupported_modes_refused(self):
         for harness, model, mode, code in (
                 ("antigravity-native", "gemini-high", "skip", "permission_mode_refused"),
-                ("codex-native", None, "full-access", "permission_mode_refused"),
-                ("codex-native", None, "bypass", "permission_mode_refused"),
+                ("codex-native", "gpt-x", "full-access", "permission_mode_refused"),
+                ("codex-native", "gpt-x", "bypass", "permission_mode_refused"),
                 ("antigravity-native", "gemini-high", "auto", "permission_mode_unsupported")):
             with self.assertRaises(adapter.AdapterError, msg=mode) as ctx:
                 build(worker=worker(harness, model), permission_mode=mode)
@@ -115,7 +119,20 @@ class LaunchRequestTests(unittest.TestCase):
         with self.assertRaises(adapter.AdapterError) as ctx:
             build(worker=worker(model="bad model"))
         self.assertIn("model_invalid", codes(ctx.exception))
-        self.assertNotIn("model_override", build(worker=worker("codex-native", None)))
+        with self.assertRaises(adapter.AdapterError) as ctx:
+            build(worker=worker(model=None))
+        self.assertIn("model_unspecified", codes(ctx.exception))
+
+    def test_capabilities_must_be_fresh(self):
+        for when in (NOW - dt.timedelta(minutes=16), NOW + dt.timedelta(minutes=5)):
+            with self.assertRaises(adapter.AdapterError) as ctx:
+                build(capabilities=dict(discovered(), discovered_at=when.isoformat()))
+            self.assertIn("capabilities_unfresh", codes(ctx.exception))
+        stale = discovered()
+        del stale["discovered_at"]
+        with self.assertRaises(adapter.AdapterError) as ctx:
+            build(capabilities=stale)
+        self.assertIn("capabilities_unfresh", codes(ctx.exception))
 
     def test_host_account_and_workspace_receipt_checked(self):
         for change, code in (({"omnigent_host_id": "d" * 32}, "host_mismatch"),
@@ -154,12 +171,12 @@ class LaunchRequestTests(unittest.TestCase):
             build(features=["auto-mode"])
         self.assertIn("host_prerequisite_unqualified", codes(ctx.exception))
         problems = adapter.validate_launch_inputs(
-            task=TASK, attempt=ATTEMPT, worker=worker(), workspace_receipt=RECEIPT,
+            task=TASK, attempt=ATTEMPT, worker=worker(), workspace_receipt=RECEIPT, now=NOW,
             capabilities=discovered(**{"apparmor-userns-antigravity": "qualified"}), features=["auto-mode"])
         self.assertEqual(problems, [])
         problems = adapter.validate_launch_inputs(
             task=TASK, attempt=ATTEMPT, worker=worker("codex-native", None), workspace_receipt=RECEIPT,
-            capabilities=discovered(), features=["auto-mode"])
+            capabilities=discovered(), features=["auto-mode"], now=NOW)
         self.assertIn("feature_unknown", [p["code"] for p in problems])
 
     def test_contract_violations_in_a_body(self):

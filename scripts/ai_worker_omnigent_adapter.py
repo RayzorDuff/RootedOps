@@ -30,6 +30,7 @@ commit 0814a5599d516862ab6e1bfd5e5c09a31f76c559):
   requests are not observable through Omnigent.
 """
 
+import datetime as dt
 import re
 
 OMNIGENT_VERSION = "0.24.0"
@@ -69,6 +70,9 @@ FEATURE_PREREQUISITES = {
     ("antigravity-native", "auto-mode"): ("apparmor-userns-antigravity",),
 }
 
+CAPABILITIES_MAX_AGE_SECONDS = 900   # discovery older than this must be refreshed
+CAPABILITIES_MAX_SKEW_SECONDS = 120
+
 DISPATCH_DISABLED = {"authorized": False, "sent": False, "reason": "dispatch_disabled_in_this_increment"}
 
 
@@ -93,7 +97,8 @@ def _problem(code, detail, **facts):
 
 # ------------------------------------------------------------- discovery
 
-def capabilities_from_discovery(*, version, host, harnesses, model_options, agents, prerequisites=None):
+def capabilities_from_discovery(*, version, host, harnesses, model_options, agents, discovered_at,
+                                prerequisites=None):
     """Normalize read-only discovery responses into the adapter's capability view.
 
     ``host`` is ``GET /v1/hosts/{id}``; ``harnesses`` is ``GET /v1/harnesses``
@@ -104,7 +109,8 @@ def capabilities_from_discovery(*, version, host, harnesses, model_options, agen
     """
     by_id = {h.get("id"): h for h in harnesses if isinstance(h, dict)}
     configured = host.get("configured_harnesses") or {}
-    out = {"kind": CAPABILITIES_KIND, "omnigent_version": version, "host_id": host.get("host_id"),
+    out = {"kind": CAPABILITIES_KIND, "omnigent_version": version, "discovered_at": discovered_at,
+           "host_id": host.get("host_id"),
            "host_name": host.get("name"), "host_online": host.get("status") == "online",
            "prerequisites": dict(prerequisites or {}), "harnesses": {}}
     for harness, readiness in configured.items():
@@ -155,11 +161,11 @@ def _label(value):
 
 
 def build_launch_request(*, task, attempt, worker, workspace_receipt, capabilities, permission_mode=None,
-                         features=(), bounded_minutes=None, initial_text=None):
+                         features=(), bounded_minutes=None, initial_text=None, now=None):
     """Return a validated ``POST /v1/sessions`` body for one attempt. Never sent."""
     problems = validate_launch_inputs(task=task, attempt=attempt, worker=worker,
                                       workspace_receipt=workspace_receipt, capabilities=capabilities,
-                                      permission_mode=permission_mode, features=features)
+                                      permission_mode=permission_mode, features=features, now=now)
     if problems:
         raise AdapterError("launch_request_invalid", "the launch request cannot be built", reasons=problems)
     caps = _harness_caps(capabilities, worker["harness"])
@@ -168,8 +174,7 @@ def build_launch_request(*, task, attempt, worker, workspace_receipt, capabiliti
     body = {"agent_id": caps["agent_id"], "host_type": "external", "host_id": worker["omnigent_host_id"],
             "labels": labels,
             "title": _label(f"{task['task_id']} attempt {attempt['number']}")[:120]}
-    if worker.get("model") is not None:
-        body["model_override"] = worker["model"]
+    body["model_override"] = worker["model"]
     if permission_mode is not None:
         body["permission_mode"] = permission_mode
     if bounded_minutes is not None:
@@ -187,13 +192,29 @@ def build_launch_request(*, task, attempt, worker, workspace_receipt, capabiliti
     return body
 
 
+def _parse_time(value):
+    try:
+        parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        return None
+    return parsed.astimezone(dt.timezone.utc) if parsed.tzinfo else None
+
+
 def validate_launch_inputs(*, task, attempt, worker, workspace_receipt, capabilities, permission_mode=None,
-                           features=()):
+                           features=(), now=None):
     problems = []
+    now = now or dt.datetime.now(dt.timezone.utc)
+    discovered = _parse_time((capabilities or {}).get("discovered_at")) if isinstance(capabilities, dict) else None
+    if discovered is None:
+        problems.append(_problem("capabilities_unfresh", "discovered capabilities carry no discovered_at time"))
+    elif (now - discovered).total_seconds() > CAPABILITIES_MAX_AGE_SECONDS \
+            or (discovered - now).total_seconds() > CAPABILITIES_MAX_SKEW_SECONDS:
+        problems.append(_problem("capabilities_unfresh", "discovered capabilities are stale or in the future",
+                                 discovered_at=capabilities.get("discovered_at")))
     try:
         caps = _harness_caps(capabilities, worker.get("harness"))
     except AdapterError as exc:
-        return [_problem(exc.code, exc.detail, **exc.facts)]
+        return problems + [_problem(exc.code, exc.detail, **exc.facts)]
     support = describe_support(capabilities, worker["harness"])
     if not capabilities.get("host_online"):
         problems.append(_problem("host_offline", "the Omnigent host is not online"))
@@ -212,7 +233,10 @@ def validate_launch_inputs(*, task, attempt, worker, workspace_receipt, capabili
         problems.append(_problem("agent_binding_missing",
                                  "no durable native wrapper agent ID is recorded for this harness"))
     model = worker.get("model")
-    if model is not None:
+    if model is None:
+        problems.append(_problem("model_unspecified", "an exact model identifier is required; pin the worker's "
+                                 "model in the routing policy instead of relying on the harness default"))
+    else:
         if not (isinstance(model, str) and MODEL_ID.fullmatch(model)):
             problems.append(_problem("model_invalid", "model must be an exact Omnigent model identifier"))
         elif not support["model_override"]:

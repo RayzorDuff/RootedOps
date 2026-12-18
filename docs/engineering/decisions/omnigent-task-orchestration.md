@@ -48,12 +48,13 @@ A handoff transfers the task: objectives, acceptance criteria, the published che
 
 The handoff record contains the original objectives and acceptance criteria, completed work and test evidence, branch and exact commit SHA, checkpoint verification, outstanding work and known failures, workspace requirements and dependencies, previous worker and attempt, proposed replacement and a structured reason: `quota_exhausted`, `auth_failed`, `context_exhausted`, `wrong_harness`, `worker_disconnected` or `operator_request`.
 
-A replacement is authorized only when:
+A replacement is authorized only when the conditions below hold. They are evaluated inside the reserving transaction for any task that a session has worked on, whichever command led there (`authorize-handoff`, or `recommend` followed by `reserve`), so no path bypasses them and no concurrent change slips between the check and the reservation:
 
-1. the latest checkpoint is verified published: the remote branch resolves to the checkpoint SHA, as reported by a checkpoint receipt;
-2. the previous workspace reported no unpublished state after that checkpoint (`dirty_count`, `untracked_count`, `stash_count` and `unpublished_commits` all zero) or a newer verified checkpoint covers it. Unknown workspace state, for example after a disconnection, blocks authorization until a #212 inventory of that workspace reports it;
-3. every external side effect recorded as intended has been confirmed or resolved by the operator. Effects whose outcome is uncertain are listed, never replayed automatically;
-4. the proposed replacement passes Phase 1 eligibility and holds its own reservation. `auth_failed` never proposes another identity of the same provider account, and `wrong_harness` excludes the harness that was chosen by mistake.
+1. the previous session is recorded as ended (a closed or failed session, or a structured failure); a live session blocks handoff;
+2. the latest checkpoint is verified published: the remote branch resolves to the checkpoint SHA, as reported by a checkpoint receipt;
+3. that receipt describes the previous attempt's own workspace (`workspace_id`), was verified after the attempt ended (`verified_at`) and reports no unpublished state (`dirty_count`, `untracked_count`, `stash_count` and `unpublished_commits` all zero). Unknown workspace state, for example after a disconnection, blocks authorization until a #212 inventory of that workspace reports it;
+4. every external side effect recorded as intended has been confirmed or resolved by the operator. Effects whose outcome is uncertain are listed, never replayed automatically;
+5. the proposed replacement passes Phase 1 eligibility and holds its own reservation. `auth_failed` never proposes another identity of the same provider account, and `wrong_harness` excludes the harness that was chosen by mistake.
 
 ### Duplicate dispatch and restart recovery
 
@@ -66,6 +67,7 @@ Each attempt has a dispatch key (task ID and attempt number) carried as an Omnig
 - `agent_id` is required. A native harness is selected by binding its wrapper agent. Omnigent refuses `harness_override` for agents whose executor is not `omnigent` (`_validated_harness_override`), so the Phase 1 session draft is informational and the adapter never sends `harness_override`. The durable wrapper agent ID per harness and host is discovery data.
 - Capabilities are discovered, not assumed: host readiness per harness (`GET /v1/hosts/{id}`), harness capability records (`GET /v1/harnesses`) and the per-host model catalog (`.../model-options`). An exact model must appear in the catalog. If the catalog is unavailable, the model cannot be verified and launch is refused.
 - `permission_mode` must be one the harness offers (`native/permission_modes.py`). Approval-skipping modes (`bypassPermissions`, `dontAsk`, `full-access`, `bypass`, `yolo`, `skip`, `dangerous`) are refused. Omnigent refuses them at create as well, and opencode-native offers none.
+- The model must be an exact identifier. Workers whose policy entry relies on a harness default (`model: null`) cannot be launched until it is pinned. Discovery data older than 15 minutes is refused.
 - An external-host session needs an absolute `workspace` and pinned `host_id`. The #212 receipt supplies the path, and the adapter launches into that existing worktree (`existing_worktree: true`).
 - Labels carry task, attempt, dispatch-key, worker and workspace identifiers within the 128/256-character storage limits, outside the server-owned `cost_control.*` and sandbox-profile namespaces.
 - Status is `idle`, `launching`, `running`, `waiting` or `failed`. A pending approval is a non-empty `pending_elicitations`. A failure carries `last_task_error.code`, and reachability is `host_online`/`host_resumable`. antigravity-native reports elicitation `NONE`, so its approval requests are not observable through Omnigent.

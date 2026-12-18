@@ -70,7 +70,8 @@ TRANSITIONS = {
     "submitted": {"recommended", "cancelled", "failed"},
     "recommended": {"submitted", "awaiting_approval", "cancelled"},
     "awaiting_approval": {"provisioning", "recommended", "awaiting_handoff", "cancelled"},
-    "provisioning": {"running", "approval_blocked", "quota_blocked", "awaiting_handoff", "failed", "cancelled"},
+    "provisioning": {"running", "approval_blocked", "quota_blocked", "recommended", "awaiting_handoff", "failed",
+                     "cancelled"},
     "running": {"paused", "quota_blocked", "approval_blocked", "checkpointed", "awaiting_handoff",
                 "completed", "failed", "cancelled"},
     "paused": {"running", "checkpointed", "awaiting_handoff", "cancelled"},
@@ -115,6 +116,7 @@ APPROVAL_HOLD_SECONDS = 900          # an unapproved reservation lapses after th
 RESERVATION_GRACE_SECONDS = 900      # added to the expected duration once approved
 DISPATCH_GRACE_SECONDS = 300         # a prepared dispatch older than this is uncertain
 MAX_BOUNDED_MANUAL_MINUTES = 60
+BOUNDED_KINDS = ("bounded_manual", "bounded_probe")
 
 
 class OrchestrationError(ValueError):
@@ -412,7 +414,8 @@ def validate_submission(spec):
              "idempotency_key must be a short string")
     routing_request = dict(spec.get("routing") or {})
     for field in ("complexity", "capabilities", "urgency", "supervision", "expected_minutes",
-                  "context_tokens", "data_classification", "beneficiary", "preferred_sponsor"):
+                  "context_tokens", "data_classification", "beneficiary", "preferred_sponsor",
+                  "allow_bounded_probe"):
         if field in spec and field not in routing_request:
             routing_request[field] = spec[field]
     if repository:
@@ -514,6 +517,80 @@ def _excluded(worker, exclusions):
         or (worker.get("host_name"), worker["provider"]) in exclusions.get("host_providers", ())
 
 
+def _excluded_by(worker, exclusions):
+    return worker["worker_id"] in exclusions.get("workers", []) \
+        or worker["harness"] in exclusions.get("harnesses", []) \
+        or [worker.get("host_name"), worker["provider"]] in exclusions.get("host_providers", [])
+
+
+def _replacement_gate(store, task, reason=None):
+    """Conditions before any worker may take over a task a session worked on.
+
+    Evaluated in the caller's transaction and enforced by ``reserve`` itself,
+    so neither ``recommend``/``reserve`` nor a race with ``authorize-handoff``
+    can bypass it. Preservation needs a verified receipt for the previous
+    attempt's own workspace, verified after that attempt ended.
+    """
+    db = store.db
+    task_id = task["task_id"]
+    ran = db.execute("SELECT * FROM attempts WHERE task_id=? AND started_at IS NOT NULL "
+                     "ORDER BY number DESC LIMIT 1", (task_id,)).fetchone()
+    latest_verified = _latest_verified_checkpoint(store, task_id)
+    blockers, preservation = [], "not_applicable"
+    if ran is not None and ran["state"] != "ended":
+        blockers.append(routing.reason("session_active", "the previous session has not been recorded as ended",
+                                       attempt_id=ran["attempt_id"]))
+        preservation = "unknown"
+    elif task.get("repository"):
+        if ran is None:
+            preservation = "not_started"  # no session ever ran; the source revision is intact
+        elif latest_verified is None:
+            blockers.append(routing.reason("checkpoint_unverified", "no verified published checkpoint"))
+            preservation = "unverified"
+        else:
+            receipt = json.loads(latest_verified["record"])["receipt"] or {}
+            verified_at = parse_time(receipt.get("verified_at"))
+            ended = parse_time(ran["ended_at"])
+            previous_ws = (json.loads(ran["workspace_receipt"]) or {}).get("workspace_id") \
+                if ran["workspace_receipt"] else None
+            newer_unverified = db.execute("SELECT COUNT(*) AS n FROM checkpoints WHERE task_id=? AND seq>? "
+                                          "AND verified=0", (task_id, latest_verified["seq"])).fetchone()["n"]
+            if newer_unverified:
+                blockers.append(routing.reason("checkpoint_unverified",
+                                               "a newer checkpoint failed verification (unpublished work)"))
+                preservation = "unverified"
+            elif previous_ws is not None and receipt.get("workspace_id") != previous_ws:
+                blockers.append(routing.reason("checkpoint_workspace_mismatch",
+                                               "the verified receipt does not describe the previous attempt's "
+                                               "workspace", expected=previous_ws))
+                preservation = "unknown"
+            elif verified_at is None or ended is None or verified_at < ended:
+                blockers.append(routing.reason(
+                    "unpublished_state_unknown",
+                    "no receipt verified after the previous attempt ended; obtain a #212 inventory of its "
+                    "workspace and record it as a checkpoint receipt"))
+                preservation = "unknown"
+            else:
+                preservation = "verified"
+    uncertain = _unresolved_effects(store, task_id)
+    if uncertain:
+        blockers.append(routing.reason("effects_unresolved",
+                                       "external effects with uncertain outcome must be resolved by the operator; "
+                                       "they are never replayed automatically", effects=uncertain))
+    reason = reason or task.get("handoff_reason")
+    exclusions = {"workers": [], "harnesses": [], "host_providers": []}
+    if ran is not None:
+        worker = json.loads(ran["worker"])
+        exclusions["workers"].append(worker["worker_id"])
+        if reason == "wrong_harness":
+            exclusions["harnesses"].append(worker["harness"])
+        if reason == "auth_failed":
+            # Never rotate to another identity of the same provider account on that host.
+            exclusions["host_providers"].append([worker["host_name"], worker["provider"]])
+    return {"ran": ran, "latest_verified": latest_verified, "blockers": blockers, "preservation": preservation,
+            "uncertain": uncertain, "exclusions": exclusions}
+
+
 def recommend(store, task_id, routing_state, *, now=None, actor="operator", exclusions=None):
     """Run the Phase 1 recommender against every other active reservation."""
     now = now or utc_now()
@@ -525,6 +602,14 @@ def recommend(store, task_id, routing_state, *, now=None, actor="operator", excl
         _require(task["state"] in ("submitted", "recommended", "quota_blocked", "checkpointed",
                                    "awaiting_handoff"),
                  "invalid_transition", f"cannot recommend a task in {task['state']}", state=task["state"])
+        _require(store.active_attempt(task_id) is None, "attempt_active",
+                 "the task has a live attempt; record its end (session closed, failure or handoff) first")
+        gate = _replacement_gate(store, task)
+        merged = {k: set(map(tuple, v)) if k == "host_providers" else set(v)
+                  for k, v in gate["exclusions"].items()}
+        for k, v in exclusions.items():
+            merged.setdefault(k, set()).update(map(tuple, v) if k == "host_providers" else v)
+        exclusions = merged
         trimmed = dict(policy, workers=[w for w in policy["workers"] if not _excluded(w, exclusions)])
         result = routing.recommend([task["routing_request"]], trimmed, state, failures=failures,
                                    reservations=active_ledger(store, exclude_task=task_id), now=now)[0]
@@ -532,9 +617,9 @@ def recommend(store, task_id, routing_state, *, now=None, actor="operator", excl
                    "policy_digest": result["policy_digest"],
                    "worker_id": (result["recommendation"] or {}).get("worker_id"),
                    "recommendation_id": (result["recommendation"] or {}).get("recommendation_id"),
-                   "alternatives": result["alternatives"], "exclusions": {k: sorted(v) if not isinstance(v, set)
-                                                                         else sorted(v)
-                                                                         for k, v in exclusions.items()}}
+                   "alternatives": result["alternatives"],
+                   "exclusions": {k: sorted(list(x) if isinstance(x, tuple) else x for x in v)
+                                  for k, v in exclusions.items()}}
         task["recommendation"] = summary
         store.update_record(task_id, task, now)
         if result["recommendation"] and task["state"] != "awaiting_handoff":
@@ -564,7 +649,7 @@ def _evaluate_named_worker(store, task, worker_id, routing_state, now):
 
 
 def reserve(store, task_id, worker_id, routing_state, *, now=None, actor="operator", bounded_manual=None,
-            approval_hold_seconds=APPROVAL_HOLD_SECONDS):
+            approval_hold_seconds=APPROVAL_HOLD_SECONDS, handoff_id=None):
     """Durably claim shared quota for one attempt, or refuse deterministically.
 
     The Phase 1 evaluation runs inside the write transaction with every other
@@ -583,23 +668,26 @@ def reserve(store, task_id, worker_id, routing_state, *, now=None, actor="operat
                  reservation_id=existing and existing["reservation_id"])
         _require(store.active_attempt(task_id) is None, "attempt_active",
                  "the task already has an active attempt; end or reconcile it first")
-        if task["state"] == "awaiting_handoff":
+        handoff = None
+        if task["state"] == "awaiting_handoff" or handoff_id is not None:
             handoff = db.execute("SELECT * FROM handoffs WHERE task_id=? AND state='prepared' "
                                  "ORDER BY created_at DESC LIMIT 1", (task_id,)).fetchone()
-            _require(handoff is not None, "handoff_not_prepared",
-                     "prepare a handoff before reserving a replacement worker")
+            _require(handoff is not None and (handoff_id is None or handoff["handoff_id"] == handoff_id),
+                     "handoff_not_prepared", "no current prepared handoff (it may be superseded)")
         policy, state, worker, request, evaluation = _evaluate_named_worker(store, task, worker_id,
                                                                             routing_state, now)
+        # The replacement gate is enforced here, in the reserving transaction,
+        # for every path: recommend/reserve, authorize-handoff and the CLI.
+        gate = _replacement_gate(store, task)
+        _require(not gate["blockers"], "handoff_blocked", "a replacement cannot take over this task yet",
+                 blockers=gate["blockers"])
+        _require(not _excluded_by(worker, gate["exclusions"]), "replacement_excluded",
+                 "this worker is excluded after the previous attempt", exclusions=gate["exclusions"])
         _require(worker["cost_tier"] != "metered", "paid_resource_disallowed",
                  "metered paid execution is never reserved")
         codes = [r["code"] for r in evaluation["reasons"]] if not evaluation["eligible"] else []
         if bounded_manual is not None:
             _validate_bounded_manual(bounded_manual, worker, request, codes)
-            dup = db.execute("SELECT reservation_id FROM reservations WHERE worker_id=? AND kind='bounded_manual' "
-                             "AND state='active'", (worker_id,)).fetchone()
-            _require(dup is None, "bounded_manual_active",
-                     "this worker already has an active bounded manual execution",
-                     reservation_id=dup and dup["reservation_id"])
             kind, pools, fraction, fresh_until = "bounded_manual", [], None, None
             observation = {"bounded_manual": dict(bounded_manual)}
         else:
@@ -620,6 +708,14 @@ def reserve(store, task_id, worker_id, routing_state, *, now=None, actor="operat
                 freshness = policy["freshness_seconds"].get(worker["provider"],
                                                             policy["freshness_seconds"]["default"])
                 fresh_until = iso(parse_time(governing["observed_at"]) + dt.timedelta(seconds=freshness))
+        if kind in BOUNDED_KINDS:
+            # Unknown allowance never enters the sized ledger, so at most one
+            # bounded execution per worker may be active at a time.
+            dup = db.execute("SELECT reservation_id FROM reservations WHERE worker_id=? AND kind IN (?,?) "
+                             "AND state='active'", (worker_id, *BOUNDED_KINDS)).fetchone()
+            _require(dup is None, "bounded_manual_active" if kind == "bounded_manual" else "bounded_probe_active",
+                     "this worker already has an active bounded execution",
+                     reservation_id=dup and dup["reservation_id"])
         number = 1 + (db.execute("SELECT COALESCE(MAX(number), 0) AS n FROM attempts WHERE task_id=?",
                                  (task_id,)).fetchone()["n"])
         attempt_id, dispatch_key = _attempt_identity(task_id, number)
@@ -644,6 +740,10 @@ def reserve(store, task_id, worker_id, routing_state, *, now=None, actor="operat
                    "expires_at": iso(expires)}
         if bounded_manual is not None:
             payload["bounded_manual"] = bounded_manual
+        if handoff is not None:
+            db.execute("UPDATE handoffs SET state='authorized', updated_at=? WHERE handoff_id=?",
+                       (iso(now), handoff["handoff_id"]))
+            payload["handoff_id"] = handoff["handoff_id"]
         store.transition(task_id, "awaiting_approval", now, actor=actor, kind="reserved", payload=payload)
     return payload
 
@@ -669,10 +769,27 @@ def _validate_bounded_manual(spec, worker, request, codes):
 
 
 def release_reservation(store, task_id, *, now=None, actor="operator", reason="released"):
+    """Give allowance back. Before dispatch, also retire the planned attempt so the
+    task can be recommended again (this is the exit after an approval hold lapses)."""
     now = now or utc_now()
     with store.transaction():
+        task = store.task(task_id)
+        attempt = store.active_attempt(task_id)
+        state = task["state"]
+        if state in ("awaiting_approval", "provisioning"):
+            _require(attempt is None or attempt["state"] == "planned", "attempt_active",
+                     "a dispatch was prepared; reconcile or resolve it before releasing",
+                     attempt_state=attempt and attempt["state"])
         released = _close_active_reservation(store, task_id, now, "released", reason, actor)
-    return {"task_id": task_id, "released": released}
+        if state in ("awaiting_approval", "provisioning"):
+            if attempt is not None:
+                _end_attempt(store, task_id, attempt["attempt_id"], now, {"released": reason}, actor)
+            ran = store.db.execute("SELECT 1 FROM attempts WHERE task_id=? AND started_at IS NOT NULL",
+                                   (task_id,)).fetchone()
+            target = "awaiting_handoff" if ran else "recommended"
+            store.transition(task_id, target, now, actor=actor, kind="released", payload={"reason": reason})
+            state = target
+    return {"task_id": task_id, "released": released, "state": state}
 
 
 def _close_active_reservation(store, task_id, now, state, reason, actor):
@@ -787,7 +904,8 @@ def record_workspace(store, task_id, receipt, *, now=None, actor="operator"):
     return {"task_id": task_id, "attempt_id": attempt["attempt_id"], "workspace_id": receipt["workspace_id"]}
 
 
-def prepare_dispatch(store, task_id, capabilities, *, now=None, actor="operator", permission_mode=None):
+def prepare_dispatch(store, task_id, capabilities, *, now=None, actor="operator", permission_mode=None,
+                     features=()):
     """Build and validate the Omnigent launch request; record it once per attempt.
 
     Idempotent for the same request. A second, different request for the same
@@ -813,6 +931,7 @@ def prepare_dispatch(store, task_id, capabilities, *, now=None, actor="operator"
             task=task, attempt={"attempt_id": attempt["attempt_id"], "dispatch_key": attempt["dispatch_key"],
                                 "number": attempt["number"]},
             worker=worker, workspace_receipt=receipt, capabilities=capabilities, permission_mode=permission_mode,
+            features=tuple(features), now=now,
             bounded_minutes=(json.loads(res["observation"]).get("bounded_manual") or {}).get("max_minutes")
             if res["observation"] else None)
         request_digest = digest(request)
@@ -878,11 +997,8 @@ def _apply_session_status(store, task, attempt_id, observed, now, actor):
         return _apply_failure(store, task_id, attempt_id, failure, now, actor)
     elif status in ("closed", "completed"):
         _end_attempt(store, task_id, attempt_id, now, {"session_status": status}, actor)
-        cp = _latest_verified_checkpoint(store, task_id)
-        attempt = store.attempt(attempt_id)
-        preserved = cp is not None and parse_time(cp["recorded_at"]) >= parse_time(attempt["started_at"] or
-                                                                                  attempt["created_at"])
-        target = "checkpointed" if preserved else "awaiting_handoff"
+        gate = _replacement_gate(store, store.task(task_id))
+        target = "checkpointed" if not gate["blockers"] else "awaiting_handoff"
         if target == "awaiting_handoff":
             _set_handoff_reason(store, task_id, "session_ended", now)
     elif status == "disconnected":
@@ -894,6 +1010,9 @@ def _apply_session_status(store, task, attempt_id, observed, now, actor):
     else:
         store.note(task_id, "session_status_unknown", now, actor=actor, payload=payload)
         return {"task_id": task_id, "state": current, "session_status": status, "action": "none"}
+    if target != current and target not in TRANSITIONS.get(current, set()):
+        store.note(task_id, "session_status_unapplied", now, actor=actor, payload=dict(payload, target=target))
+        return {"task_id": task_id, "state": current, "session_status": status, "action": "operator_review"}
     if target != current:
         store.transition(task_id, target, now, actor=actor, kind="session_status", payload=payload)
     else:
@@ -1204,63 +1323,29 @@ def prepare_handoff(store, task_id, reason, *, now=None, actor="operator", routi
         task = store.task(task_id)
         _require(task["state"] not in TERMINAL, "task_terminal", "task is terminal")
         active = store.active_attempt(task_id)
-        _require(active is None or active["state"] in ("planned", "dispatched"), "dispatch_uncertain",
-                 "a prepared or uncertain dispatch may already have launched a session; "
-                 "reconcile or resolve it before handing off", attempt_state=active and active["state"])
+        _require(active is None or active["state"] == "planned", "session_active",
+                 "the attempt was dispatched or may have launched a session; record its end (record-session "
+                 "with a closed or failed status, record-failure) or resolve the dispatch first",
+                 attempt_state=active and active["state"])
         if active is not None:
             _end_attempt(store, task_id, active["attempt_id"], now, {"handoff": reason}, actor)
-        ran = db.execute("SELECT * FROM attempts WHERE task_id=? AND started_at IS NOT NULL "
-                         "ORDER BY number DESC LIMIT 1", (task_id,)).fetchone()
+        gate = _replacement_gate(store, task, reason)
+        ran = gate["ran"]
         previous = ran or store.latest_attempt(task_id)
         prev_worker = json.loads(previous["worker"]) if previous else None
-        checkpoints = [dict(r) for r in db.execute("SELECT * FROM checkpoints WHERE task_id=? ORDER BY seq",
-                                                   (task_id,))]
-        records = [json.loads(c["record"]) for c in checkpoints]
-        latest_verified = _latest_verified_checkpoint(store, task_id)
+        records = [json.loads(r["record"]) for r in db.execute(
+            "SELECT record FROM checkpoints WHERE task_id=? ORDER BY seq", (task_id,))]
+        latest_verified = gate["latest_verified"]
         failures = [json.loads(r["record"]) for r in db.execute(
             "SELECT record FROM failures WHERE task_id=? ORDER BY recorded_at, failure_id", (task_id,))]
-        blockers = []
-        preservation = "not_applicable"
-        if task.get("repository"):
-            if ran is None:
-                preservation = "not_started"  # no session ever ran; the source revision is intact
-            elif latest_verified is None:
-                blockers.append(routing.reason("checkpoint_unverified", "no verified published checkpoint"))
-                preservation = "unverified"
-            else:
-                ended = parse_time(ran["ended_at"]) if ran["ended_at"] else None
-                cp_time = parse_time(latest_verified["recorded_at"])
-                newer_unverified = db.execute("SELECT COUNT(*) AS n FROM checkpoints WHERE task_id=? AND seq>? "
-                                              "AND verified=0", (task_id, latest_verified["seq"])).fetchone()["n"]
-                if newer_unverified:
-                    blockers.append(routing.reason("checkpoint_unverified",
-                                                   "a newer checkpoint failed verification (unpublished work)"))
-                    preservation = "unverified"
-                elif ended is not None and cp_time >= ended:
-                    preservation = "verified"
-                else:
-                    blockers.append(routing.reason(
-                        "unpublished_state_unknown",
-                        "no verified checkpoint was recorded after the previous attempt ended; "
-                        "obtain a #212 inventory of its workspace and record it as a checkpoint receipt"))
-                    preservation = "unknown"
-        uncertain = _unresolved_effects(store, task_id)
-        if uncertain:
-            blockers.append(routing.reason("effects_unresolved",
-                                           "external effects with uncertain outcome must be resolved by the "
-                                           "operator; they are never replayed automatically", effects=uncertain))
-        exclusions = {"workers": [prev_worker["worker_id"]] if prev_worker else []}
-        if reason == "wrong_harness" and prev_worker:
-            exclusions["harnesses"] = [prev_worker["harness"]]
-        if reason == "auth_failed" and prev_worker:
-            # Never rotate to another identity of the same provider account on that host.
-            exclusions["host_providers"] = [[prev_worker["host_name"], prev_worker["provider"]]]
+        blockers = list(gate["blockers"])
+        preservation = gate["preservation"]
+        uncertain = gate["uncertain"]
+        exclusions = gate["exclusions"]
         proposal = None
         if routing_state is not None:
             policy, state, failure_events = _routing_context(routing_state, now)
-            ex = {"workers": set(exclusions["workers"]), "harnesses": set(exclusions.get("harnesses", [])),
-                  "host_providers": {tuple(x) for x in exclusions.get("host_providers", [])}}
-            trimmed = dict(policy, workers=[w for w in policy["workers"] if not _excluded(w, ex)])
+            trimmed = dict(policy, workers=[w for w in policy["workers"] if not _excluded_by(w, exclusions)])
             rec = routing.recommend([task["routing_request"]], trimmed, state, failures=failure_events,
                                     reservations=active_ledger(store, exclude_task=task_id), now=now)[0]
             proposal = {"decision": rec["decision"],
@@ -1322,32 +1407,20 @@ def prepare_handoff(store, task_id, reason, *, now=None, actor="operator", routi
 
 
 def authorize_handoff(store, task_id, handoff_id, worker_id, routing_state, *, now=None, actor="operator"):
-    """Authorize a replacement: re-check preservation, then reserve the new worker."""
+    """Authorize a replacement: reserve it, re-checking every blocker atomically.
+
+    ``reserve`` enforces the replacement gate (preservation, effects,
+    exclusions) and marks this handoff authorized in the same transaction, so
+    a failure or effect recorded concurrently cannot slip between the check
+    and the reservation.
+    """
     now = now or utc_now()
-    row = store.db.execute("SELECT * FROM handoffs WHERE handoff_id=? AND task_id=?", (handoff_id, task_id)).fetchone()
+    row = store.db.execute("SELECT state FROM handoffs WHERE handoff_id=? AND task_id=?",
+                           (handoff_id, task_id)).fetchone()
     _require(row is not None and row["state"] == "prepared", "handoff_not_prepared",
              "no prepared handoff with this ID (it may be superseded)")
-    record = json.loads(row["record"])
-    # Re-evaluate preservation now; state may have changed since preparation.
-    fresh = prepare_handoff(store, task_id, record["reason"], now=now, actor=actor, routing_state=routing_state)
-    _require(fresh["authorizable"], "handoff_blocked", "the replacement cannot be authorized yet",
-             blockers=fresh["blockers"])
-    excluded = set(fresh["exclusions"]["workers"])
-    policy = routing_state["policy"]
-    worker = next((w for w in policy["workers"] if w["worker_id"] == worker_id), None)
-    _require(worker is not None, "worker_unknown", "worker is not in the reviewed policy")
-    _require(worker_id not in excluded and worker["harness"] not in fresh["exclusions"].get("harnesses", [])
-             and [worker.get("host_name"), worker["provider"]] not in fresh["exclusions"].get("host_providers", []),
-             "replacement_excluded", "this worker is excluded for this handoff reason",
-             exclusions=fresh["exclusions"])
-    reservation = reserve(store, task_id, worker_id, routing_state, now=now, actor=actor)
-    with store.transaction() as db:
-        db.execute("UPDATE handoffs SET state='authorized', updated_at=? WHERE handoff_id=?",
-                   (iso(now), fresh["handoff_id"]))
-        store.note(task_id, "handoff_authorized", now, actor=actor,
-                   payload={"handoff_id": fresh["handoff_id"], "replacement": worker_id,
-                            "reservation_id": reservation["reservation_id"]})
-    return {"handoff_id": fresh["handoff_id"], "replacement": worker_id, "reservation": reservation,
+    reservation = reserve(store, task_id, worker_id, routing_state, now=now, actor=actor, handoff_id=handoff_id)
+    return {"handoff_id": handoff_id, "replacement": worker_id, "reservation": reservation,
             "state": "awaiting_approval"}
 
 
@@ -1378,12 +1451,17 @@ def reconcile(store, *, now=None, sessions=None, actor="reconcile", dispatch_gra
         pending = None
         with store.transaction() as db:
             matches = None if listing is None else listing.get(attempt["dispatch_key"], [])
+            current = store.attempt(attempt["attempt_id"])
+            if current["state"] != attempt["state"] or current["session_id"] != attempt["session_id"]:
+                report["actions"].append({"task_id": task_id, "attempt_id": attempt["attempt_id"],
+                                          "action": "skipped_changed_concurrently"})
+                continue
             state = attempt["state"]
             if state == "planned":
                 continue
             if matches is not None and len(matches) > 1:
-                db.execute("UPDATE attempts SET state='dispatch_uncertain' WHERE attempt_id=?",
-                           (attempt["attempt_id"],))
+                db.execute("UPDATE attempts SET state='dispatch_uncertain' WHERE attempt_id=? AND state=?",
+                           (attempt["attempt_id"], state))
                 store.note(task_id, "duplicate_session_detected", now, actor=actor,
                            payload={"attempt_id": attempt["attempt_id"], "count": len(matches)})
                 report["operator_required"].append({"task_id": task_id, "attempt_id": attempt["attempt_id"],
@@ -1397,8 +1475,8 @@ def reconcile(store, *, now=None, sessions=None, actor="reconcile", dispatch_gra
                 else:
                     age = (now - parse_time(attempt["prepared_at"] or attempt["created_at"])).total_seconds()
                     if state == "dispatch_prepared" and age >= dispatch_grace_seconds:
-                        db.execute("UPDATE attempts SET state='dispatch_uncertain' WHERE attempt_id=?",
-                                   (attempt["attempt_id"],))
+                        db.execute("UPDATE attempts SET state='dispatch_uncertain' WHERE attempt_id=? "
+                                   "AND state='dispatch_prepared'", (attempt["attempt_id"],))
                         store.note(task_id, "dispatch_uncertain", now, actor=actor,
                                    payload={"attempt_id": attempt["attempt_id"],
                                             "evidence": "not_listed" if matches is not None else "no_listing"})
@@ -1433,7 +1511,12 @@ def reconcile(store, *, now=None, sessions=None, actor="reconcile", dispatch_gra
 
 
 def resolve_dispatch(store, task_id, outcome, *, session=None, now=None, actor="operator", evidence=None):
-    """Operator resolution of an uncertain dispatch, from Omnigent's own session records."""
+    """Operator resolution of an uncertain dispatch, from Omnigent's own session records.
+
+    ``not_dispatched`` applies only when no session was ever recorded.
+    ``dispatched`` names the one session that continues; for duplicate
+    sessions the operator stops the others in Omnigent first.
+    """
     now = now or utc_now()
     _require(outcome in ("not_dispatched", "dispatched"), "invalid_resolution",
              "outcome must be not_dispatched or dispatched")
@@ -1441,13 +1524,28 @@ def resolve_dispatch(store, task_id, outcome, *, session=None, now=None, actor="
              "record how the dispatch outcome was established")
     if outcome == "dispatched":
         _require(session is not None, "session_required", "a session record is required")
+        observed = adapter.interpret_session(session)
+        with store.transaction() as db:
+            attempt = store.active_attempt(task_id)
+            _require(attempt is not None and attempt["state"] == "dispatch_uncertain", "invalid_resolution",
+                     "no uncertain dispatch for this task")
+            _require(observed["dispatch_key"] == attempt["dispatch_key"], "session_mismatch",
+                     "the session's dispatch label does not belong to this attempt")
+            if attempt["session_id"] is not None:
+                db.execute("UPDATE attempts SET state='dispatched', session_id=? WHERE attempt_id=? "
+                           "AND state='dispatch_uncertain'", (observed["session_id"], attempt["attempt_id"]))
+            store.note(task_id, "dispatch_resolved_dispatched", now, actor=actor,
+                       payload={"attempt_id": attempt["attempt_id"], "session_id": observed["session_id"],
+                                "evidence": evidence})
         return record_session(store, task_id, session, now=now, actor=actor)
     with store.transaction() as db:
         attempt = store.active_attempt(task_id)
         _require(attempt is not None and attempt["state"] == "dispatch_uncertain", "invalid_resolution",
                  "no uncertain dispatch for this task")
+        _require(attempt["session_id"] is None, "invalid_resolution",
+                 "a session was recorded for this attempt; it cannot be declared not dispatched")
         db.execute("UPDATE attempts SET state='planned', launch_request_digest=NULL, prepared_at=NULL "
-                   "WHERE attempt_id=?", (attempt["attempt_id"],))
+                   "WHERE attempt_id=? AND state='dispatch_uncertain'", (attempt["attempt_id"],))
         store.note(task_id, "dispatch_resolved_not_dispatched", now, actor=actor,
                    payload={"attempt_id": attempt["attempt_id"], "evidence": evidence})
     return {"task_id": task_id, "attempt_id": attempt["attempt_id"], "attempt_state": "planned"}
@@ -1557,6 +1655,7 @@ def build_parser():
     p.add_argument("task_id")
     p.add_argument("--capabilities", required=True, help="discovered harness capability JSON")
     p.add_argument("--permission-mode")
+    p.add_argument("--feature", action="append", default=[], help="harness feature, for example auto-mode")
     p = sub.add_parser("record-session", help="record an observed Omnigent session")
     p.add_argument("task_id")
     p.add_argument("session")
@@ -1640,7 +1739,7 @@ def main(argv=None):
             out = record_workspace(store, args.task_id, _read_json(args.receipt), now=now, actor=a)
         elif c == "prepare-dispatch":
             out = prepare_dispatch(store, args.task_id, _read_json(args.capabilities), now=now, actor=a,
-                                   permission_mode=args.permission_mode)
+                                   permission_mode=args.permission_mode, features=args.feature)
         elif c == "record-session":
             out = record_session(store, args.task_id, _read_json(args.session), now=now, actor=a)
         elif c == "record-checkpoint":
