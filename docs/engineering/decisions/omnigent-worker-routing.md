@@ -1,0 +1,24 @@
+# Omnigent worker routing (dry-run recommendation)
+
+Status: proposed for review (#216, coordinating with #195, #212 and #281). Dry-run only; no dispatch authorization.
+
+## Context
+
+Omnigent v0.24.0 (upstream revision `0814a5599d516862ab6e1bfd5e5c09a31f76c559`) launches a session on an explicitly chosen host through `POST /v1/sessions` (`host_type: external`, `host_id`, `harness_override`, `model_override`, `workspace`, `git`, `labels`). The server creates the isolated git worktree itself from `git.branch_name`/`base_branch` (`omnigent/host/git_worktree.py`). Its built-in Smart Routing (`harness_override: "auto"`, optional external `POST <base_url>/routes:select`) selects only harness and model from message text: it has no host context. No host selection, host labels, resource telemetry, quota, remaining allowance or reset fields exist in the host store, hello frame or model catalog, and Codex rate-limit notifications are ignored (`omnigent/inner/codex_executor.py`). After a failure, `omnigent/runner/launch_failure.py` classifies `budget_exhausted`, `rate_limit_exceeded`, `context_length_exceeded`, `output_limit_exceeded` and `transient_upstream_error`.
+
+RootedOps already provides the validated native allowance probe (`scripts/ai_worker_inventory.py`, `--self --routing`), the evidence registry (`docs/ai/resource-capability-registry.yaml`) and, in the Mac AI handoff work (#192, not on main), tested beneficiary/profile eligibility, allowance statuses, quota-exhausted lifecycle and structured local context-limit codes.
+
+## Decision
+
+- Keep Omnigent as the control plane. RootedOps adds a recommender (`scripts/ai_worker_routing.py`) whose output is a draft of the existing `POST /v1/sessions` request plus a #212 workspace request. It is not a dispatcher, does not call Omnigent, and always reports `dispatch.authorized: false`.
+- Reuse the reviewed probe rather than a second prober. `observe` runs `ai_worker_inventory.py` in-process as the worker and binds the snapshot to the runner's own Omnigent host identity (`~/.omnigent/config.yaml`) and the probe source SHA-256. `ingest` accepts only observations whose host name, pinned host ID (private hosts file), dedicated Linux account, profiled provider and accepted probe revision match the reviewed policy, and refuses identity fields.
+- Record reviewed, credential-free worker facts (host, harness, model, sponsor, cost tier, strength, speed, context window, qualification per capability) in `docs/ai/worker-routing-policy.json`. Native acceptance claims must be backed by a registry entry at `native_accepted` (enforced by tests). Allowance stays a runtime observation.
+- Model quota as pools keyed by provider, opaque quota domain and quota group. Use the minimum of every window in every group the model draws on. Workers on different hosts with the same domain share one pool; reservations from earlier selections in the same batch and supplied external reservations are deducted.
+- Evaluate in a fixed order and report every failing condition: sponsor eligibility (hard; ported Mac AI profile beneficiaries), metered/paid refusal, activity, observation presence/freshness/authentication/catalog, allowance, demonstrated capability, unattended qualification, context window and observed context ceiling, complexity versus strength, duration. Score only eligible workers with reported terms: cost-tier preference (local/free first, damped by urgency), projected allowance headroom, allowance preservation for stronger subscription models, urgency-weighted speed and a small sponsor preference. Ties break by worker ID.
+- Unknown allowance is never unlimited: `undeclared` workers (Claude Team until #281, signed-out free providers without an allowance interface) are rejected for automatic selection. Local capacity requires a fresh healthy observation.
+- Premium allowance below a reserve fraction is withheld from trivial/routine work.
+- Classify failures only from structured codes. Subscription exhaustion marks every worker on the pool exhausted until a newer probe; a reset timestamp is not proof. Throttling sets a short cooldown. A context-limit failure records a per-worker context ceiling and leaves allowance untouched.
+
+## Consequences
+
+The first functioning selection backend runs without changing deployed services or Omnigent. A later launcher can submit the drafted session after #212 fills `workspace`, and can attach `rootedops.*` labels for provenance. Until containment qualification, every worker reports `unattended_unqualified` for unattended requests; with the current registry, ordinary supervised recommendations succeed only for natively accepted workers with fresh observations. Weights are policy data, so tuning is a reviewed policy change. Omnigent's external `routes:select` hook remains available for harness/model selection inside a chosen host, but it cannot replace host selection.

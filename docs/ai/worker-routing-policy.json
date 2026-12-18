@@ -1,0 +1,153 @@
+{
+  "schema_version": 1,
+  "policy_id": "rootedops-native-worker-routing",
+  "updated": "2026-12-18",
+  "purpose": "Reviewed, credential-free worker catalog and weights for dry-run Omnigent worker recommendation (scripts/ai_worker_routing.py). Evidence and qualification history live in resource-capability-registry.yaml; allowance is observed at runtime, never recorded here. Installation-specific Omnigent host IDs are pinned in a private hosts file.",
+  "accepted_probe_sha256": [
+    "ad8fbe1f5d4179d8aeee61861aa88e614ba66483ecf30fc420e3828f4d6932e3"
+  ],
+  "required_qualification": "native_accepted",
+  "max_clock_skew_seconds": 120,
+  "freshness_seconds": {
+    "default": 900,
+    "codex": 900,
+    "antigravity": 900,
+    "claude": 3600,
+    "local": 300
+  },
+  "scoring": {
+    "cost_preference": {"local": 30, "free": 30, "subscription": 12, "premium": 0, "metered": 0},
+    "urgent_cost_damping": 0.5,
+    "headroom": 20,
+    "overqualification_penalty": {"subscription": 4, "premium": 10},
+    "speed": {"low": 0, "normal": 4, "high": 20},
+    "sponsor_preference": 6,
+    "premium_reserve_fraction": 0.3,
+    "minimum_remaining_floor": 0.05,
+    "default_fraction_per_hour": {"local": 0, "free": 0.1, "subscription": 0.08, "premium": 0.15, "metered": 1}
+  },
+  "sponsors": {
+    "rooted": {
+      "description": "Rooted Psyche sponsored allowances (ai-rooted).",
+      "beneficiaries": ["rooted-psyche", "signaturegate-nonprofit", "rootedops-shared-rooted-psyche", "opsworks-shared-rooted-psyche"],
+      "primary_beneficiaries": ["rooted-psyche", "signaturegate-nonprofit"]
+    },
+    "dank": {
+      "description": "Dank Mushrooms sponsored allowances (ai-dank).",
+      "beneficiaries": ["mushroomprocess", "dank-mushrooms-only", "dank-mushrooms", "rootedops-shared-dank"],
+      "primary_beneficiaries": ["mushroomprocess", "dank-mushrooms-only", "dank-mushrooms"]
+    },
+    "edanks": {
+      "description": "eDanks sponsored allowances (ai-edanks).",
+      "beneficiaries": ["edanks", "personal", "commercial-only"],
+      "primary_beneficiaries": ["edanks", "personal", "commercial-only"]
+    }
+  },
+  "hosts": [
+    {"host_name": "ai-edanks", "linux_account": "ai-edanks", "machine": "primary-linode", "sponsor": "edanks"},
+    {"host_name": "ai-dank", "linux_account": "ai-dank", "machine": "primary-linode", "sponsor": "dank"},
+    {"host_name": "ai-rooted", "linux_account": "ai-rooted", "machine": "primary-linode", "sponsor": "rooted"}
+  ],
+  "workers": [
+    {
+      "worker_id": "ai-rooted/claude-native/opus",
+      "host_name": "ai-rooted", "provider": "claude", "harness": "claude-native", "model": "opus",
+      "cost_tier": "premium", "allowance": "undeclared", "strength": 4, "speed": 2, "context_window": 200000,
+      "capabilities": {"text": "source_reviewed", "read-only-development": "source_reviewed"},
+      "notes": "Claude Team allowance query deferred to #281; unknown allowance blocks automatic selection."
+    },
+    {
+      "worker_id": "ai-rooted/claude-native/sonnet",
+      "host_name": "ai-rooted", "provider": "claude", "harness": "claude-native", "model": "sonnet",
+      "cost_tier": "subscription", "allowance": "undeclared", "strength": 3, "speed": 3, "context_window": 200000,
+      "capabilities": {"text": "source_reviewed", "read-only-development": "source_reviewed"},
+      "notes": "Shares the Claude Team member allowance with opus; #281."
+    },
+    {
+      "worker_id": "ai-rooted/codex-native/default",
+      "host_name": "ai-rooted", "provider": "codex", "harness": "codex-native", "model": null,
+      "cost_tier": "subscription", "allowance": "observed", "quota_groups": ["codex"],
+      "strength": 3, "speed": 2, "context_window": 128000,
+      "capabilities": {"text": "source_reviewed", "read-only-development": "source_reviewed"}
+    },
+    {
+      "worker_id": "ai-rooted/antigravity-native/gemini-4-hydrogen-high",
+      "host_name": "ai-rooted", "provider": "antigravity", "harness": "antigravity-native",
+      "model": "gemini-4-hydrogen-high", "cost_tier": "subscription", "allowance": "observed",
+      "quota_groups": ["Gemini Models"], "strength": 3, "speed": 2, "context_window": 128000,
+      "capabilities": {"text": "source_reviewed", "multi-turn": "source_reviewed"}
+    },
+    {
+      "worker_id": "ai-dank/antigravity-native/gemini-4-hydrogen-high",
+      "host_name": "ai-dank", "provider": "antigravity", "harness": "antigravity-native",
+      "model": "gemini-4-hydrogen-high", "cost_tier": "subscription", "allowance": "observed",
+      "quota_groups": ["Gemini Models"], "strength": 3, "speed": 2, "context_window": 128000,
+      "registry_id": "ai-dank-antigravity-acp",
+      "capabilities": {"text": "native_accepted", "multi-turn": "native_accepted", "supervised-shell": "native_accepted"},
+      "notes": "One Google AI Pro allowance pool shared with the Mac; the quota domain partitions it automatically."
+    },
+    {
+      "worker_id": "ai-dank/codex-native/default",
+      "host_name": "ai-dank", "provider": "codex", "harness": "codex-native", "model": null,
+      "cost_tier": "subscription", "allowance": "observed", "quota_groups": ["codex"],
+      "strength": 3, "speed": 2, "context_window": 128000, "registry_id": "ai-dank-codex",
+      "capabilities": {"text": "native_accepted", "read-only-development": "native_accepted",
+                       "supervised-workspace-write": "native_accepted"}
+    },
+    {
+      "worker_id": "ai-dank/opencode-native/opencode-big-pickle",
+      "host_name": "ai-dank", "provider": "opencode", "harness": "opencode-native", "model": "opencode/big-pickle",
+      "cost_tier": "free", "allowance": "undeclared", "organization_restricted": false, "status": "pending_qualification",
+      "strength": 2, "speed": 2, "context_window": 32768, "registry_id": "opencode-hosted-flint",
+      "capabilities": {"text": "documented"},
+      "notes": "OpenCode 2.0.32 installed with signed-out free models; recheck zero price, add an inventory probe and qualify before activation."
+    },
+    {
+      "worker_id": "ai-edanks/codex-native/default",
+      "host_name": "ai-edanks", "provider": "codex", "harness": "codex-native", "model": null,
+      "cost_tier": "subscription", "allowance": "observed", "quota_groups": ["codex"],
+      "strength": 3, "speed": 2, "context_window": 128000,
+      "capabilities": {"text": "source_reviewed", "read-only-development": "source_reviewed"}
+    },
+    {
+      "worker_id": "ai-edanks/antigravity-native/gemini-4-hydrogen-high",
+      "host_name": "ai-edanks", "provider": "antigravity", "harness": "antigravity-native",
+      "model": "gemini-4-hydrogen-high", "cost_tier": "subscription", "allowance": "observed",
+      "quota_groups": ["Gemini Models"], "strength": 3, "speed": 2, "context_window": 128000,
+      "capabilities": {"text": "source_reviewed", "multi-turn": "source_reviewed"}
+    },
+    {
+      "worker_id": "ai-dank/opencode-native/dell-gpt-oss-mac-ai-32k",
+      "host_name": "ai-dank", "provider": "ollama-dell", "harness": "opencode-native", "model": "gpt-oss-mac-ai:32k",
+      "cost_tier": "local", "allowance": "local", "organization_restricted": false, "status": "planned",
+      "strength": 2, "speed": 1, "context_window": 32768, "max_session_minutes": 120,
+      "registry_id": "dell-windows-gpt-oss-20b",
+      "capabilities": {"text": "source_reviewed"},
+      "notes": "Dell Ollama over the private network (#196); context-limit handling #192. Mac AI acceptance does not qualify this Omnigent path."
+    },
+    {
+      "worker_id": "unassigned/openrouter-free", "host_name": null, "provider": "openrouter-free",
+      "harness": "opencode-native", "model": null, "cost_tier": "free", "allowance": "undeclared",
+      "organization_restricted": false, "status": "planned", "strength": 2, "speed": 2, "context_window": 32768,
+      "registry_id": "openrouter-zero-price-models", "capabilities": {}
+    },
+    {
+      "worker_id": "unassigned/groq-free", "host_name": null, "provider": "groq-free",
+      "harness": "opencode-native", "model": null, "cost_tier": "free", "allowance": "undeclared",
+      "organization_restricted": false, "status": "planned", "strength": 2, "speed": 3, "context_window": 32768,
+      "registry_id": "groq-gpt-oss-120b", "capabilities": {}
+    },
+    {
+      "worker_id": "unassigned/runcrate-free", "host_name": null, "provider": "runcrate-free",
+      "harness": "opencode-native", "model": null, "cost_tier": "free", "allowance": "undeclared",
+      "organization_restricted": false, "status": "planned", "strength": 2, "speed": 2, "context_window": 16384,
+      "registry_id": "runcrate-deepseek-v4-flash", "capabilities": {}
+    },
+    {
+      "worker_id": "unassigned/gemini-developer-api", "host_name": null, "provider": "gemini-api",
+      "harness": "opencode-native", "model": null, "cost_tier": "free", "allowance": "undeclared",
+      "status": "planned", "strength": 3, "speed": 2, "context_window": 128000,
+      "registry_id": "gemini-developer-api", "capabilities": {}
+    }
+  ]
+}
