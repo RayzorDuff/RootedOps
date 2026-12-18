@@ -38,7 +38,7 @@ def policy():
             "cost_preference": {"local": 30, "free": 30, "subscription": 12, "premium": 0, "metered": 0},
             "urgent_cost_damping": 0.5, "headroom": 20,
             "overqualification_penalty": {"subscription": 4, "premium": 10},
-            "speed": {"low": 0, "normal": 4, "high": 20}, "sponsor_preference": 6,
+            "speed": {"low": 0, "normal": 4, "high": 20}, "sponsor_affinity": 0,
             "premium_reserve_fraction": 0.3, "minimum_remaining_floor": 0.05,
             "default_fraction_per_hour": {"local": 0, "free": 0.1, "subscription": 0.08,
                                           "premium": 0.15, "metered": 1},
@@ -51,7 +51,8 @@ def policy():
         },
         "hosts": [
             {"host_name": "ai-rooted", "linux_account": "ai-rooted", "sponsor": "rooted",
-             "omnigent_host_id": "e" * 32},
+             "omnigent_host_id": "e" * 32,
+             "authorized_repositories": {"RayzorDuff/RootedOps": "write", "RayzorDuff/Docs": "read"}},
             {"host_name": "ai-dank", "linux_account": "ai-dank", "sponsor": "dank"},
         ],
         "workers": [
@@ -135,13 +136,22 @@ def healthy_fleet(**overrides):
     return [envelope("ai-rooted", "ai-rooted", rooted), envelope("ai-dank", "ai-dank", dank)]
 
 
-def run(tasks, envelopes=None, *, local_health=None, failures=(), reservations=None, pol=None):
+def attested(envelopes):
+    """Operator retrieved each observation over its own channel to the bound account."""
+    return [{"method": "operator_attested_transport", "linux_account": e.get("binding", {}).get("linux_account")}
+            if isinstance(e, dict) and isinstance(e.get("binding"), dict) else None for e in envelopes]
+
+
+def run(tasks, envelopes=None, *, local_health=None, failures=(), reservations=None, pol=None,
+        transport=None, premium_reserve=None):
     pol = pol or policy()
-    state = routing.ingest(envelopes if envelopes is not None else healthy_fleet(), pol, now=NOW,
-                           profiles=PROFILES)
+    envelopes = envelopes if envelopes is not None else healthy_fleet()
+    state = routing.ingest(envelopes, pol, now=NOW, profiles=PROFILES,
+                           transport=attested(envelopes) if transport is None else transport)
     state["local_health"] = local_health or {}
     return routing.recommend(tasks if isinstance(tasks, list) else [tasks], pol, state,
-                             failures=failures, reservations=reservations, now=NOW)
+                             failures=failures, reservations=reservations, now=NOW,
+                             premium_reserve_override=premium_reserve)
 
 
 def task(**kw):
@@ -315,7 +325,7 @@ class RecommendationTests(unittest.TestCase):
         health = {"dank/local-dell": {"healthy": True, "observed_at": at(1)}}
         result = run(task(beneficiary="dank-mushrooms", context_tokens=64000), local_health=health)[0]
         self.assertIn("context_window_insufficient", codes(result, "dank/local-dell"))
-        self.assertEqual(result["recommendation"]["worker_id"], "dank/agy")
+        self.assertNotEqual(result["recommendation"]["worker_id"], "dank/local-dell")
         hard = run(task(complexity="critical"))[0]
         self.assertEqual(hard["recommendation"]["worker_id"], "rooted/claude-opus")
         self.assertIn("complexity_exceeds_strength", codes(hard, "rooted/codex"))
@@ -335,27 +345,56 @@ class RecommendationTests(unittest.TestCase):
         # With ample allowance, routine work still prefers non-premium resources.
         self.assertEqual(run(task())[0]["recommendation"]["worker_id"], "rooted/codex")
 
-    def test_sponsor_is_hard_boundary_and_soft_preference(self):
+    def test_sponsorship_is_metadata_not_eligibility(self):
+        # Operator decision: no sponsor-based filtering, zero preference weight.
         result = run(task(beneficiary="dank-mushrooms"))[0]
-        self.assertIn("ineligible_beneficiary", codes(result, "rooted/codex"))
-        self.assertEqual(result["recommendation"]["sponsor"], "dank")
-        unknown = run(task(beneficiary=None))[0]
-        self.assertIn("ineligible_beneficiary", codes(unknown, "rooted/codex"))
-        # Shared beneficiary: eligible on both; sponsor preference only nudges.
-        shared = run(task(beneficiary="rootedops-shared-rooted-psyche", preferred_sponsor="dank"))[0]
-        terms = {t["term"] for t in shared["recommendation"]["score_terms"]}
-        self.assertEqual(shared["recommendation"]["sponsor"], "dank")
-        self.assertIn("sponsor_preference", terms)
-        self.assertLess(policy()["scoring"]["sponsor_preference"],
-                        policy()["scoring"]["cost_preference"]["free"] - policy()["scoring"]["cost_preference"]["subscription"])
+        self.assertEqual(result["recommendation"]["worker_id"], "rooted/codex")
+        self.assertEqual(result["sponsorship"], {"associated_sponsor": "dank", "routing_status": "deferred",
+                                                 "eligibility_filter": False, "weight": 0})
+        all_codes = {r["code"] for item in result["rejected"] for r in item["reasons"]}
+        self.assertFalse({"ineligible_beneficiary", "beneficiary_not_authorized"} & all_codes)
+        self.assertEqual(run(task(beneficiary=None))[0]["recommendation"]["worker_id"], "rooted/codex")
+        terms = {t["term"] for t in result["recommendation"]["score_terms"]}
+        self.assertNotIn("sponsor_affinity", terms)
+
+    def test_sponsor_filtering_cannot_be_enabled_before_acceptance(self):
+        pol = copy.deepcopy(policy())
+        pol["sponsorship_routing"] = {"status": "accepted", "eligibility_filter": True}
+        with self.assertRaises(routing.RoutingError):
+            routing.validate_policy(pol)
+
+    def test_affinity_weight_if_later_accepted_stays_below_cost_tier_gap(self):
+        pol = copy.deepcopy(policy())
+        pol["scoring"]["sponsor_affinity"] = 12  # equals the free/subscription gap
+        with self.assertRaises(routing.RoutingError):
+            routing.validate_policy(pol)
+        pol["scoring"]["sponsor_affinity"] = 3
+        routing.validate_policy(pol)
+        health = {"dank/local-dell": {"healthy": True, "observed_at": at(1)}}
+        result = run(task(preferred_sponsor="rooted", context_tokens=8000), local_health=health, pol=pol)[0]
+        self.assertEqual(result["recommendation"]["worker_id"], "dank/local-dell")
+        codex = next(a for a in result["alternatives"] if a["worker_id"] == "rooted/codex")
+        self.assertLess(codex["score"], result["recommendation"]["score"])
+
+    def test_provider_entitlement_is_enforced(self):
+        pol = copy.deepcopy(policy())
+        pol["workers"][1]["entitled_beneficiaries"] = ["rooted-psyche"]
+        result = run(task(beneficiary="dank-mushrooms"), pol=pol)[0]
+        self.assertIn("beneficiary_not_entitled", codes(result, "rooted/codex"))
+        self.assertEqual(run(task(), pol=pol)[0]["recommendation"]["worker_id"], "rooted/codex")
 
     def test_urgency_weights_speed(self):
         health = {"dank/local-dell": {"healthy": True, "observed_at": at(1)}}
-        normal = run(task(beneficiary="dank-mushrooms", context_tokens=8000), local_health=health)[0]
+        pol = copy.deepcopy(policy())
+        next(w for w in pol["workers"] if w["worker_id"] == "dank/agy")["speed"] = 3
+        normal = run(task(beneficiary="dank-mushrooms", context_tokens=8000), local_health=health, pol=pol)[0]
         urgent = run(task(beneficiary="dank-mushrooms", context_tokens=8000, urgency="high"),
-                     local_health=health)[0]
+                     local_health=health, pol=pol)[0]
         self.assertEqual(normal["recommendation"]["worker_id"], "dank/local-dell")
         self.assertEqual(urgent["recommendation"]["worker_id"], "dank/agy")
+        terms = {t["term"]: t["value"] for t in urgent["recommendation"]["score_terms"]}
+        self.assertEqual(terms["cost_preference"], 6.0)  # subscription preference damped by urgency
+        self.assertEqual(terms["urgency_speed"], 20)
 
     def test_metered_resources_never_selected(self):
         pol = policy()
@@ -496,26 +535,41 @@ class ShippedPolicyTests(unittest.TestCase):
                          models=["gemini-4-hydrogen-high"]),
                 resource("ai-dank", "codex", domain=DOMAIN_DANK_CODEX, groups=[group("codex", 0.9)])]
         env = envelope("ai-dank", "ai-dank", rows, probe=digest)
-        with tempfile.TemporaryDirectory() as tmp:
-            paths = {name: Path(tmp, name + ".json") for name in ("req", "obs", "hosts")}
-            paths["req"].write_text(json.dumps([task(beneficiary="dank-mushrooms"),
-                                                task(task_id="t2", beneficiary="rooted-psyche")]))
-            paths["obs"].write_text(json.dumps(env))
-            paths["hosts"].write_text(json.dumps({"ai-dank": "d" * 32}))
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                code = routing.main(["recommend", "--request", str(paths["req"]), "--observation",
-                                     str(paths["obs"]), "--hosts-file", str(paths["hosts"]),
-                                     "--now", NOW.isoformat()])
-        self.assertEqual(code, 0)
-        payload = json.loads(out.getvalue())
+        agy = "ai-dank/antigravity-native/gemini-4-hydrogen-high"
+
+        def cli(*observation_args):
+            with tempfile.TemporaryDirectory() as tmp:
+                paths = {name: Path(tmp, name + ".json") for name in ("req", "obs", "hosts")}
+                paths["req"].write_text(json.dumps([task(beneficiary="dank-mushrooms"),
+                                                    task(task_id="t2", beneficiary="rooted-psyche",
+                                                         repository="RayzorDuff/RootedOps")]))
+                paths["obs"].write_text(json.dumps(env))
+                paths["hosts"].write_text(json.dumps({"ai-dank": "d" * 32}))
+                args = [a.replace("OBS", str(paths["obs"])) for a in observation_args]
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code = routing.main(["recommend", "--request", str(paths["req"]), *args,
+                                         "--hosts-file", str(paths["hosts"]), "--now", NOW.isoformat(),
+                                         "--premium-reserve", "0.5"])
+            self.assertEqual(code, 0)
+            return json.loads(out.getvalue())
+
+        payload = cli("--attested-observation", "ai-dank=OBS")
         self.assertEqual(payload["ingestion"], {"rejected": [], "warnings": []})
-        dank, rooted = payload["recommendations"]
-        self.assertEqual(dank["recommendation"]["worker_id"], "ai-dank/antigravity-native/gemini-4-hydrogen-high")
+        dank, repo = payload["recommendations"]
+        self.assertEqual(dank["recommendation"]["worker_id"], agy)
+        self.assertEqual(dank["recommendation"]["observation_provenance"], "operator_attested_transport")
         self.assertEqual(dank["recommendation"]["omnigent_session"]["host_id"], "d" * 32)
         self.assertFalse(dank["dispatch"]["authorized"])
-        self.assertEqual(rooted["decision"], "no_eligible_worker")
-        self.assertIn("ineligible_beneficiary", codes(rooted, "ai-dank/antigravity-native/gemini-4-hydrogen-high"))
+        self.assertIn("context_window", dank["recommendation"]["provisional_inputs"])
+        # ai-dank holds no recorded authorization for the repository.
+        self.assertEqual(repo["decision"], "no_eligible_worker")
+        self.assertIn("repository_not_authorized", codes(repo, agy))
+        # The same file without an operator-attested channel is self-reported only.
+        self_reported = cli("--observation", "OBS")["recommendations"][0]
+        self.assertIn("observation_provenance_insufficient", codes(self_reported, agy))
+        mismatch = cli("--attested-observation", "ai-rooted=OBS")
+        self.assertEqual(mismatch["ingestion"]["rejected"][0]["reasons"][0]["code"], "transport_binding_mismatch")
 
     def test_malformed_pin_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -620,7 +674,8 @@ class ReviewRegressionTests(unittest.TestCase):
         state = routing.ingest([env, healthy_fleet()[1]], policy(), now=NOW, profiles=PROFILES)
         self.assertNotIn(("ai-rooted", "antigravity"), state["resources"])
         result = run(task(beneficiary="dank-mushrooms"), [env, healthy_fleet()[1]])[0]
-        self.assertEqual(result["recommendation"]["worker_id"], "dank/agy")
+        self.assertIn("no_observation", codes(result, "rooted/agy"))
+        self.assertEqual(result["decision"], "recommended")
 
     def test_untrustworthy_row_never_governs_shared_pool(self):
         fleet = healthy_fleet(**{"ai-rooted__antigravity": {"quota_groups": [group("Gemini Models", 0.9)],
@@ -676,6 +731,179 @@ class ReviewRegressionTests(unittest.TestCase):
             with unittest.mock.patch("builtins.__import__", no_yaml):
                 identity = routing.read_omnigent_host_identity(tmp)
         self.assertEqual(identity["omnigent_host_name"], "ai-rooted")
+
+
+class PolicyCorrectionTests(unittest.TestCase):
+    """#216 policy corrections: provenance, identifiers, probes, reserve, calibration, boundaries."""
+
+    def test_self_reported_binding_is_not_provenance(self):
+        result = run(task(), transport=[])[0]
+        self.assertEqual(result["decision"], "no_eligible_worker")
+        self.assertIn("observation_provenance_insufficient", codes(result, "rooted/codex"))
+        # A correct pinned host ID and accepted probe digest do not substitute for it.
+        state = routing.ingest(healthy_fleet(), policy(), now=NOW, profiles=PROFILES)
+        self.assertEqual(state["resources"][("ai-rooted", "codex")]["provenance"], "self_reported")
+
+    def test_self_reported_reading_never_governs_shared_pool(self):
+        fleet = healthy_fleet(**{"ai-rooted__antigravity": {"quota_groups": [group("Gemini Models", 0.9)],
+                                                            "observed_at": at(0)},
+                                 "ai-dank__antigravity": {"quota_groups": [group("Gemini Models", 0.06)],
+                                                          "observed_at": at(5)}})
+        result = run(task(beneficiary="dank-mushrooms"), fleet, transport=[None, attested(fleet)[1]])[0]
+        self.assertIn("allowance_insufficient_for_duration", codes(result, "dank/agy"))
+
+    def test_attested_observation_outranks_self_reported_duplicate(self):
+        attested_env = healthy_fleet()[0]
+        forged = copy.deepcopy(attested_env)
+        forged["snapshot"]["resources"][1].update(observed_at=at(0), quota_groups=[group("codex", 1)])
+        state = routing.ingest([attested_env, forged], policy(), now=NOW, profiles=PROFILES,
+                               transport=attested([attested_env]) + [None])
+        row = state["resources"][("ai-rooted", "codex")]
+        self.assertEqual(row["provenance"], "operator_attested_transport")
+        self.assertEqual(routing.observed_minimum(row), 0.6)
+
+    def test_quota_domain_scheme_acceptance_and_mixed_migration(self):
+        keyed = "hmac-sha256:" + "0" * 16
+        fleet = healthy_fleet(**{"ai-dank__antigravity": {"quota_domain_scheme": keyed}})
+        state = routing.ingest(fleet, policy(), now=NOW, profiles=PROFILES, transport=attested(fleet))
+        found = [r["code"] for item in state["rejected"] for r in item["reasons"]]
+        self.assertEqual(found, ["quota_domain_scheme_unaccepted"])
+        pol = copy.deepcopy(policy())
+        pol["accepted_quota_domain_schemes"] = ["sha256-unkeyed", keyed]
+        routing.validate_policy(pol)
+        # Mid-migration: one host keyed, one not. A shared pool cannot be correlated: fail closed.
+        mixed = run(task(beneficiary="rootedops-shared-rooted-psyche"), fleet, pol=pol)[0]
+        self.assertIn("quota_domain_scheme_mixed", codes(mixed, "dank/agy"))
+        self.assertIn("quota_domain_scheme_mixed", codes(mixed, "rooted/agy"))
+        # Every host migrated: correlation restored.
+        done = healthy_fleet(**{f"{h}__antigravity": {"quota_domain_scheme": keyed} for h in ("ai-rooted", "ai-dank")})
+        tasks = [task(task_id=f"s{i}", beneficiary="rootedops-shared-rooted-psyche") for i in range(2)]
+        for w in pol["workers"]:
+            if w["provider"] != "antigravity":
+                w["status"] = "disabled"
+        results = run(tasks, done, pol=pol)
+        self.assertEqual(results[1]["recommendation"]["allowance"]["reserved_by_others"], 0.04)
+        bad = copy.deepcopy(policy())
+        bad["accepted_quota_domain_schemes"] = ["md5"]
+        with self.assertRaises(routing.RoutingError):
+            routing.validate_policy(bad)
+
+    def probe_policy(self, **bounds):
+        pol = copy.deepcopy(policy())
+        free = next(w for w in pol["workers"] if w["worker_id"] == "dank/opencode-free")
+        free["bounded_probe"] = dict({"approval": "operator approval reference", "max_minutes": 15,
+                                      "max_context_tokens": 8000}, **bounds)
+        for w in pol["workers"]:
+            if w["worker_id"] != "dank/opencode-free":
+                w["status"] = "disabled"
+        return routing.validate_policy(pol)
+
+    def test_unknown_allowance_only_runs_as_approved_bounded_supervised_probe(self):
+        small = task(expected_minutes=10, context_tokens=4000, allow_bounded_probe=True)
+        # No operator approval: rejected even when the request opts in.
+        unapproved = run(small)[0]
+        self.assertIn("allowance_unknown", codes(unapproved, "dank/opencode-free"))
+        pol = self.probe_policy()
+        result = run(small, pol=pol)[0]
+        self.assertEqual(result["decision"], "recommended_bounded_probe")
+        rec = result["recommendation"]
+        self.assertEqual(rec["allowance"]["remaining"], "unknown")
+        self.assertEqual(rec["allowance"]["bounded_probe"]["max_minutes"], 15)
+        self.assertEqual(next(t for t in rec["score_terms"] if t["term"] == "allowance_headroom")["value"], 0)
+        self.assertEqual(rec["omnigent_session"]["labels"]["rootedops.bounded_probe_minutes"], "15")
+        self.assertFalse(result["dispatch"]["authorized"])
+        for refused in (dict(small, allow_bounded_probe=False), dict(small, supervision="unattended"),
+                        dict(small, expected_minutes=30), dict(small, context_tokens=9000)):
+            with self.subTest(refused=refused):
+                self.assertIn("allowance_unknown", codes(run(refused, pol=pol)[0], "dank/opencode-free"))
+        batch = run([small, dict(small, task_id="t2")], pol=pol)
+        self.assertEqual([r["decision"] for r in batch], ["recommended_bounded_probe", "no_eligible_worker"])
+
+    def test_bounded_probe_policy_validation(self):
+        for bounds in ({"max_minutes": 0}, {"max_minutes": 120}, {"approval": " "},
+                       {"max_context_tokens": 10 ** 6}, {"max_per_batch": 3}):
+            with self.subTest(bounds=bounds), self.assertRaises(routing.RoutingError):
+                self.probe_policy(**bounds)
+        pol = copy.deepcopy(policy())
+        pol["workers"][1]["bounded_probe"] = {"approval": "x", "max_minutes": 5, "max_context_tokens": 100}
+        with self.assertRaises(routing.RoutingError):  # observed telemetry exists: no probes
+            routing.validate_policy(pol)
+
+    def premium_only(self, remaining=0.45):
+        pol = copy.deepcopy(policy())
+        for w in pol["workers"]:
+            if w["worker_id"] != "rooted/claude-opus":
+                w["status"] = "disabled"
+        fleet = healthy_fleet(**{"ai-rooted__claude": {"quota_groups": [group("team", remaining)]}})
+        return pol, fleet
+
+    def test_premium_reserve_is_configurable(self):
+        pol, fleet = self.premium_only()
+        default = run(task(), fleet, pol=pol)[0]
+        self.assertEqual(default["recommendation"]["allowance"]["premium_reserve"],
+                         {"fraction": 0.3, "source": "policy", "exempt_from_complexity": "complex"})
+        raised = run(task(), fleet, pol=pol, premium_reserve=0.5)[0]
+        self.assertIn("premium_reserve_protected", codes(raised, "rooted/claude-opus"))
+        pol["workers"][0]["premium_reserve_fraction"] = 0.45
+        worker_level = run(task(), fleet, pol=pol)[0]
+        self.assertIn("premium_reserve_protected", codes(worker_level, "rooted/claude-opus"))
+        pol["scoring"]["premium_reserve_exempt_complexity"] = "routine"
+        self.assertEqual(run(task(), fleet, pol=pol)[0]["decision"], "recommended")
+        for bad in (1.0, 0.01, float("nan")):
+            with self.subTest(bad=bad), self.assertRaises(routing.RoutingError):
+                run(task(), fleet, pol=pol, premium_reserve=bad)
+
+    def test_provisional_values_are_reported_until_validated(self):
+        rec = run(task())[0]
+        self.assertEqual(rec["policy_calibration"], "provisional")
+        self.assertEqual(rec["recommendation"]["provisional_inputs"],
+                         ["context_window", "strength", "speed", "estimated_fraction_per_hour"])
+        self.assertEqual(rec["recommendation"]["allowance"]["estimate_basis"], "provisional")
+        pol = copy.deepcopy(policy())
+        pol["workers"][1]["validated"] = {"context_window": "measured run reference",
+                                          "estimated_fraction_per_hour": "measured run reference"}
+        validated = run(task(), pol=pol)[0]["recommendation"]
+        self.assertEqual(validated["provisional_inputs"], ["strength", "speed"])
+        self.assertEqual(validated["allowance"]["estimate_basis"], "validated")
+        pol["workers"][1]["validated"] = {"quota_state": "x"}
+        with self.assertRaises(routing.RoutingError):
+            routing.validate_policy(pol)
+
+    def test_privacy_boundary(self):
+        pol = copy.deepcopy(policy())
+        next(w for w in pol["workers"] if w["worker_id"] == "rooted/codex")["max_data_classification"] = "public"
+        result = run(task(), pol=pol)[0]
+        self.assertIn("data_classification_not_permitted", codes(result, "rooted/codex"))
+        self.assertEqual(run(task(data_classification="public"), pol=pol)[0]["recommendation"]["worker_id"],
+                         "rooted/codex")
+        confidential = run(task(data_classification="confidential"))[0]
+        self.assertEqual(confidential["decision"], "no_eligible_worker")
+        with self.assertRaises(routing.RoutingError):
+            run(task(data_classification="secret"))
+
+    def test_repository_authorization_boundary(self):
+        read_only = run(task(repository="RayzorDuff/Docs", capabilities=["workspace-write"]))[0]
+        self.assertIn("repository_write_not_authorized", codes(read_only, "rooted/codex"))
+        self.assertEqual(run(task(repository="RayzorDuff/Docs"))[0]["recommendation"]["workspace_request"]
+                         ["repository_authorization"], "read")
+        unknown = run(task(repository="RayzorDuff/Other"))[0]
+        self.assertEqual(unknown["decision"], "no_eligible_worker")
+        self.assertIn("repository_not_authorized", codes(unknown, "rooted/codex"))
+        write = run(task(repository="RayzorDuff/RootedOps", capabilities=["workspace-write"]))[0]
+        self.assertTrue(write["recommendation"]["workspace_request"]["write_access"])
+
+    def test_shipped_policy_corrections(self):
+        shipped = routing.load_policy()
+        self.assertEqual(shipped["sponsorship_routing"]["eligibility_filter"], False)
+        self.assertEqual(shipped["scoring"]["sponsor_affinity"], 0)
+        self.assertEqual(shipped["required_observation_provenance"], "operator_attested_transport")
+        self.assertEqual(shipped["calibration"]["status"], "provisional")
+        self.assertFalse(any("bounded_probe" in w for w in shipped["workers"]))
+        self.assertFalse(any("entitled_beneficiaries" in w for w in shipped["workers"]))
+        hosted_free = [w for w in shipped["workers"] if w["cost_tier"] == "free"]
+        self.assertTrue(hosted_free)
+        self.assertTrue(all(w.get("max_data_classification") == "public" for w in hosted_free))
+
 
 if __name__ == "__main__":
     unittest.main()

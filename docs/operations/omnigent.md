@@ -180,26 +180,43 @@ umask 077
   > "$HOME/rootedops-routing/observation.json"
 ```
 
-Deliver each observation to the operator over the existing operator-authorized connection. Do not grant workers access to the production checkout. Do not accept an arbitrary task's output as an observation.
+Retrieve each observation yourself over your own authenticated connection to that account (noninteractive sudo or SSH as the account). Do not accept a file a worker pushed or an arbitrary task's output. Do not grant workers access to the production checkout. The host ID and probe digest inside an observation are self-reported consistency checks; they are not proof of origin. Declare the account you retrieved each file from with `--attested-observation ACCOUNT=FILE`. An observation passed with `--observation` is treated as self-reported and cannot make a worker eligible.
 
 Pin each runner's Omnigent host ID in a private mode-0600 JSON file (`{"ai-rooted": "<32-hex host_id>"}`), then validate and recommend:
 
 ```bash
-python3 scripts/ai_worker_routing.py ingest --hosts-file "$HOME/.config/rootedops/omnigent-hosts.json" \
-  --observation "$OBS_DIR/ai-edanks.json" --observation "$OBS_DIR/ai-dank.json" --observation "$OBS_DIR/ai-rooted.json"
-python3 scripts/ai_worker_routing.py recommend --hosts-file "$HOME/.config/rootedops/omnigent-hosts.json" \
-  --observation "$OBS_DIR/ai-rooted.json" --request task.json
+HOSTS="$HOME/.config/rootedops/omnigent-hosts.json"
+python3 scripts/ai_worker_routing.py ingest --hosts-file "$HOSTS" \
+  --attested-observation "ai-edanks=$OBS_DIR/ai-edanks.json" \
+  --attested-observation "ai-dank=$OBS_DIR/ai-dank.json" \
+  --attested-observation "ai-rooted=$OBS_DIR/ai-rooted.json"
+python3 scripts/ai_worker_routing.py recommend --hosts-file "$HOSTS" \
+  --attested-observation "ai-rooted=$OBS_DIR/ai-rooted.json" --request task.json
 ```
 
-A request names `task_id`, `beneficiary` (the organization the work serves), `capabilities`, `complexity` (`trivial`, `routine`, `complex`, `critical`), `urgency` (`low`, `normal`, `high`), `supervision`, `expected_minutes`, `context_tokens` and optionally `repository`, `base_ref` and `preferred_sponsor`. Pass a JSON list to evaluate a batch: each selection reserves its estimated allowance from the shared pool before the next task is evaluated. Supply `--failures` with events from `classify-failure` (structured native codes only) and `--local-health` for local inference capacity.
+A request names `task_id`, `beneficiary` (the organization the work serves), `capabilities`, `complexity` (`trivial`, `routine`, `complex`, `critical`), `urgency` (`low`, `normal`, `high`), `supervision`, `expected_minutes`, `context_tokens`, `data_classification` (`public`, `internal` (default) or `confidential`) and optionally `repository`, `base_ref`, `preferred_sponsor` and `allow_bounded_probe`. Pass a JSON list to evaluate a batch: each selection reserves its estimated allowance from the shared pool before the next task is evaluated. Supply `--failures` with events from `classify-failure` (structured native codes only), `--local-health` for local inference capacity and, if needed, `--premium-reserve` to override the policy's premium reserve for this run.
 
 Read the result as follows:
 
 - `recommendation.omnigent_session` drafts the fields of the existing Omnigent `POST /v1/sessions` request (`host_id`, `harness_override`, `model_override`, `git`, `labels`). `workspace` stays null until #212 provisioning supplies the host-local repository path. Omnigent creates the worktree from `git`.
-- `rejected` lists every reason for every excluded worker, for example `allowance_unknown`, `observation_stale`, `unqualified`, `ineligible_beneficiary`, `premium_reserve_protected` or `context_limit_observed`.
+- `rejected` lists every reason for every excluded worker, for example `allowance_unknown`, `observation_provenance_insufficient`, `observation_stale`, `unqualified`, `repository_not_authorized`, `data_classification_not_permitted`, `beneficiary_not_entitled`, `quota_domain_scheme_mixed`, `premium_reserve_protected` or `context_limit_observed`.
+- `recommendation.provisional_inputs` names the policy ratings (context window, strength, speed, consumption estimate) the choice relied on that have not yet been empirically validated. Treat them as estimates.
+- `sponsorship` reports the sponsor associated with the beneficiary. Sponsorship is metadata only: it does not filter eligibility and carries zero weight until the sponsorship routing policy is accepted.
 - `no_eligible_worker` is a normal outcome. Do not respond by loosening the policy, rotating identities or enabling paid fallback.
 
-Unknown allowance (including Claude Team until #281) is never treated as unlimited. A context-limit failure narrows the model's usable context and does not mark the subscription exhausted; a subscription-exhaustion failure blocks every worker on that quota pool until a newer probe shows allowance. Update `accepted_probe_sha256` in the policy whenever the reviewed probe changes, and back native acceptance claims with the capability registry.
+Unknown allowance (including Claude Team until #281) is never treated as unlimited. Where no allowance telemetry exists, the only exception is a bounded supervised probe that the operator has approved in the policy (`bounded_probe`) and the request explicitly requests. Its result is `recommended_bounded_probe`, its allowance is still reported as unknown, and it must stay within the approved minutes and context. A context-limit failure narrows the model's usable context and does not mark the subscription exhausted; a subscription-exhaustion failure blocks every worker on that quota pool until a newer probe shows allowance. Update `accepted_probe_sha256` in the policy whenever the reviewed probe changes, and back native acceptance claims with the capability registry.
+
+#### Private quota-domain key
+
+The quota-domain identifier links observations of the same allowance across hosts. Without a key it is an unkeyed digest of an account identifier, which a guesser can test. To replace it with a keyed identifier, coordinate the change across every worker account at once:
+
+1. Generate one key privately, for example `openssl rand -hex 32`. Do not commit it or place it in a task workspace.
+2. As each worker account, install the same key at `~/.config/rootedops/quota-domain.key`, owned by that account with mode 0600. Do not symlink it.
+3. Run the inventory once on any worker to read its `quota_domain_scheme` (`hmac-sha256:<key id>`). Add that value to `accepted_quota_domain_schemes` in the policy, keeping `sha256-unkeyed` for now.
+4. Re-probe every host. Until all observations of a provider use the same scheme, its workers report `quota_domain_scheme_mixed`; this is expected and prevents counting one allowance twice.
+5. After every host reports the keyed scheme, remove `sha256-unkeyed` and the earlier probe digest from the policy.
+
+A key file with unsafe ownership or permissions disables the identifier instead of falling back to the unkeyed form. Keep the key with the operator's private worker configuration backups.
 
 ### Production free-worker acceptance (before additional provider installs)
 

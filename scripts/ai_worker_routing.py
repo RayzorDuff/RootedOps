@@ -15,8 +15,15 @@ does not dispatch, launch sessions, create workspaces or modify any service. It:
 * classifies structured native failure codes so that a context-limit failure
   never marks a subscription exhausted and vice versa (``classify-failure``).
 
-Unknown allowance is never treated as unlimited. Stale, unbound, unqualified or
-unobserved resources are rejected with machine-readable reasons.
+Unknown allowance is never treated as unlimited; only an explicitly approved,
+bounded, supervised probe may run where no allowance telemetry exists. Stale,
+unattested, unqualified, unauthorized or unobserved resources are rejected with
+machine-readable reasons. Sponsorship is retained as metadata only: sponsor-based
+eligibility filtering is disabled and its preference weight is zero until the
+sponsorship routing policy is accepted. Provider entitlement, repository
+authorization, data-privacy and credential boundaries are enforced. Allowance estimates,
+context windows, strength and speed ratings are provisional policy values until
+empirically validated, and every recommendation says which ones it relied on.
 """
 
 import argparse
@@ -46,6 +53,19 @@ URGENCY_LEVELS = ("low", "normal", "high")
 SUPERVISION_MODES = ("supervised", "unattended")
 COST_TIERS = ("local", "free", "subscription", "premium", "metered")
 ALLOWANCE_MODELS = ("observed", "local", "undeclared")
+DATA_CLASSIFICATIONS = ("public", "internal", "confidential")
+REPOSITORY_ACCESS = ("read", "write")
+WRITE_CAPABILITIES = frozenset({"workspace-write", "supervised-workspace-write", "shell", "test"})
+# Provenance is established by the channel the operator used to obtain the
+# observation, never by fields inside it: host IDs and probe digests in a
+# binding are self-reported consistency claims.
+PROVENANCE_LEVELS = ("self_reported", "operator_attested_transport")
+UNKEYED_SCHEME = "sha256-unkeyed"
+SCHEME = re.compile(r"sha256-unkeyed|hmac-sha256:[0-9a-f]{16}")
+# Policy values that are estimates until measured. A worker may cite evidence
+# for a field in "validated"; anything else is reported as provisional.
+CALIBRATED_FIELDS = ("context_window", "strength", "speed", "estimated_fraction_per_hour",
+                     "max_session_minutes")
 IDENTITY_KEYS = frozenset({"email", "organization", "orgname", "orgid", "org_id", "accountid",
                            "account_id", "chatgptaccountid", "userid", "user_id", "login",
                            "token", "access_token", "refresh_token", "id_token", "api_key"})
@@ -156,10 +176,68 @@ def fraction(value):
 
 # ------------------------------------------------------------------- policy
 
+def is_fraction(value, *, upper_open=False):
+    number = fraction(value)
+    return number is not None and not (upper_open and number >= 1)
+
+
+def validate_scoring(scoring):
+    if not isinstance(scoring, dict):
+        raise RoutingError("policy requires scoring weights")
+    costs = scoring.get("cost_preference")
+    if not isinstance(costs, dict) or set(costs) != set(COST_TIERS) \
+            or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in costs.values()):
+        raise RoutingError("scoring.cost_preference must weight every cost tier")
+    affinity = scoring.get("sponsor_affinity")
+    tiers = sorted({costs[t] for t in COST_TIERS if t != "metered"})
+    gaps = [b - a for a, b in zip(tiers, tiers[1:]) if b > a]
+    if not isinstance(affinity, (int, float)) or isinstance(affinity, bool) or affinity < 0 \
+            or (gaps and affinity >= min(gaps)):
+        # Affinity may break ties among authorized workers, never outrank a cheaper tier.
+        raise RoutingError("scoring.sponsor_affinity must be non-negative and below the smallest "
+                           "cost-tier preference gap")
+    floor = scoring.get("minimum_remaining_floor")
+    if not is_fraction(floor, upper_open=True):
+        raise RoutingError("scoring.minimum_remaining_floor must be a fraction below 1")
+    reserve = scoring.get("premium_reserve_fraction")
+    if not is_fraction(reserve, upper_open=True) or reserve < floor:
+        raise RoutingError("scoring.premium_reserve_fraction must be a fraction in [floor, 1)")
+    if scoring.get("premium_reserve_exempt_complexity", "complex") not in COMPLEXITY_LEVELS:
+        raise RoutingError("scoring.premium_reserve_exempt_complexity must be a complexity level")
+    rates = scoring.get("default_fraction_per_hour")
+    if not isinstance(rates, dict) or not all(is_fraction(rates.get(t)) for t in COST_TIERS):
+        raise RoutingError("scoring.default_fraction_per_hour must give a fraction for every tier")
+
+
+def validate_bounded_probe(worker):
+    probe = worker.get("bounded_probe")
+    if probe is None:
+        return
+    wid = worker["worker_id"]
+    if worker["allowance"] != "undeclared" or worker["cost_tier"] == "metered":
+        raise RoutingError(f"worker {wid}: bounded probes apply only where no allowance telemetry exists")
+    if not isinstance(probe, dict) or not isinstance(probe.get("approval"), str) or not probe["approval"].strip():
+        raise RoutingError(f"worker {wid}: a bounded probe requires a recorded operator approval")
+    minutes, tokens = probe.get("max_minutes"), probe.get("max_context_tokens")
+    if not isinstance(minutes, int) or isinstance(minutes, bool) or not 1 <= minutes <= 60:
+        raise RoutingError(f"worker {wid}: bounded probe max_minutes must be 1-60")
+    if not isinstance(tokens, int) or isinstance(tokens, bool) or not 1 <= tokens <= worker["context_window"]:
+        raise RoutingError(f"worker {wid}: bounded probe max_context_tokens must fit the context window")
+    if probe.get("max_per_batch", 1) != 1:
+        raise RoutingError(f"worker {wid}: at most one bounded probe per evaluation batch")
+
+
 def validate_policy(policy):
     """Fail closed on a malformed reviewed policy; return it unchanged."""
     if not isinstance(policy, dict) or policy.get("schema_version") != SCHEMA_VERSION:
         raise RoutingError("policy schema_version must be 1")
+    validate_scoring(policy.get("scoring"))
+    if policy.get("required_observation_provenance", PROVENANCE_LEVELS[-1]) not in PROVENANCE_LEVELS:
+        raise RoutingError("required_observation_provenance must be a provenance level")
+    schemes = policy.get("accepted_quota_domain_schemes", [UNKEYED_SCHEME])
+    if not isinstance(schemes, list) or not schemes \
+            or not all(isinstance(x, str) and SCHEME.fullmatch(x) for x in schemes):
+        raise RoutingError("accepted_quota_domain_schemes must list sha256-unkeyed or hmac-sha256:<key id>")
     hosts = policy.get("hosts")
     workers = policy.get("workers")
     sponsors = policy.get("sponsors")
@@ -182,9 +260,18 @@ def validate_policy(policy):
             raise RoutingError(f"host {name} has a malformed pinned omnigent_host_id")
         if not isinstance(host.get("linux_account"), str) or not host["linux_account"]:
             raise RoutingError(f"host {name} requires its dedicated linux_account")
+        repos = host.get("authorized_repositories", {})
+        if not isinstance(repos, dict) or not all(isinstance(k, str) and k and v in REPOSITORY_ACCESS
+                                                  for k, v in repos.items()):
+            raise RoutingError(f"host {name} authorized_repositories must map repository to read or write")
+    sponsorship = policy.get("sponsorship_routing", {"status": "deferred", "eligibility_filter": False})
+    if not isinstance(sponsorship, dict) or sponsorship.get("eligibility_filter") is not False:
+        # Operator decision (#188, #195, #212, #216): sponsorship is metadata until accepted.
+        raise RoutingError("sponsor-based eligibility filtering is deferred; eligibility_filter must be false")
     for key, profile in sponsors.items():
-        if not isinstance(profile.get("beneficiaries"), list) or not profile["beneficiaries"]:
-            raise RoutingError(f"sponsor {key} requires beneficiaries")
+        if not isinstance(profile, dict) or not all(
+                isinstance(profile.get(f, []), list) for f in ("beneficiaries", "primary_beneficiaries")):
+            raise RoutingError(f"sponsor {key} beneficiary metadata must be lists")
     ids = set()
     for worker in workers:
         wid = worker.get("worker_id")
@@ -216,6 +303,24 @@ def validate_policy(policy):
             raise RoutingError(f"worker {wid} context_window must be positive")
         if "quota_pool_from" in worker:
             raise RoutingError(f"worker {wid}: shared pools are derived from observed quota domains")
+        if worker.get("max_data_classification", "internal") not in DATA_CLASSIFICATIONS:
+            raise RoutingError(f"worker {wid} max_data_classification is invalid")
+        validated = worker.get("validated", {})
+        if not isinstance(validated, dict) or not all(k in CALIBRATED_FIELDS and isinstance(v, str) and v.strip()
+                                                      for k, v in validated.items()):
+            raise RoutingError(f"worker {wid} validated must cite evidence for calibrated fields")
+        rate = worker.get("estimated_fraction_per_hour")
+        if rate is not None and not is_fraction(rate):
+            raise RoutingError(f"worker {wid} estimated_fraction_per_hour must be a fraction")
+        reserve = worker.get("premium_reserve_fraction")
+        if reserve is not None and (not is_fraction(reserve, upper_open=True)
+                                    or reserve < policy["scoring"]["minimum_remaining_floor"]):
+            raise RoutingError(f"worker {wid} premium_reserve_fraction must be a fraction in [floor, 1)")
+        entitled = worker.get("entitled_beneficiaries")
+        if entitled is not None and (not isinstance(entitled, list) or not entitled
+                                     or not all(isinstance(b, str) and b for b in entitled)):
+            raise RoutingError(f"worker {wid} entitled_beneficiaries must be a nonempty list when present")
+        validate_bounded_probe(worker)
         if host is not None and host.get("omnigent_host_id") is not None \
                 and not HOST_ID.fullmatch(str(host["omnigent_host_id"])):
             raise RoutingError(f"host {host['host_name']} has a malformed pinned omnigent_host_id")
@@ -293,24 +398,42 @@ def observe(data_dir=None):
 
 # ------------------------------------------------------------------ ingest
 
-def ingest(envelopes, policy, *, now=None, profiles=None):
+def ingest(envelopes, policy, *, now=None, profiles=None, transport=None):
     """Validate bound observations; return accepted resources and rejections.
 
     The binding must name a policy host whose dedicated Linux account matches
     every resource, a pinned Omnigent host ID when one is configured, and an
-    accepted probe revision. Identity fields are refused outright.
+    accepted probe revision. Identity fields are refused outright. These are
+    consistency checks on self-reported fields, not authentication.
+
+    ``transport`` (parallel to ``envelopes``) records how the operator obtained
+    each observation: ``{"method": "operator_attested_transport",
+    "linux_account": ...}`` when the operator retrieved it over its own
+    authenticated channel to that account, otherwise None (self-reported).
     """
     now = now or utc_now()
     profiles = profiles if profiles is not None else load_inventory().PROFILES
     hosts = host_index(policy)
     accepted_probes = set(policy.get("accepted_probe_sha256", []))
+    accepted_schemes = set(policy.get("accepted_quota_domain_schemes", [UNKEYED_SCHEME]))
     skew = dt.timedelta(seconds=policy.get("max_clock_skew_seconds", 120))
     resources, rejected, warnings, ranks = {}, [], [], {}
+    transport = list(transport or [])
     for index, envelope in enumerate(envelopes):
         label = f"observation[{index}]"
         problems = []
         binding = envelope.get("binding") if isinstance(envelope, dict) else None
         snapshot = envelope.get("snapshot") if isinstance(envelope, dict) else None
+        channel = transport[index] if index < len(transport) else None
+        provenance = "self_reported"
+        if channel is not None:
+            if not isinstance(channel, dict) or channel.get("method") != "operator_attested_transport":
+                problems.append(reason("transport_invalid", "unrecognized observation transport attestation"))
+            elif not isinstance(binding, dict) or channel.get("linux_account") != binding.get("linux_account"):
+                problems.append(reason("transport_binding_mismatch",
+                                       "the operator retrieved this observation from a different account"))
+            else:
+                provenance = "operator_attested_transport"
         if not isinstance(envelope, dict) or envelope.get("kind") != OBSERVATION_KIND \
                 or envelope.get("schema_version") != SCHEMA_VERSION:
             problems.append(reason("observation_schema", "not a version 1 bound worker observation"))
@@ -365,6 +488,11 @@ def ingest(envelopes, policy, *, now=None, profiles=None):
                 elif row.get("quota_domain") is not None and not (
                         isinstance(row["quota_domain"], str) and HEX64.fullmatch(row["quota_domain"])):
                     row_problems.append(reason("quota_domain_malformed", "quota domain must be an opaque SHA-256"))
+                elif row.get("quota_domain") is not None \
+                        and (row.get("quota_domain_scheme") or UNKEYED_SCHEME) not in accepted_schemes:
+                    row_problems.append(reason("quota_domain_scheme_unaccepted",
+                                               "quota domain identifier scheme or key is not accepted by policy",
+                                               scheme=row.get("quota_domain_scheme")))
                 observed = parse_time(row.get("observed_at")) if isinstance(row, dict) else None
                 if not row_problems and (observed is None or observed - now > skew):
                     row_problems.append(reason("observation_time_invalid",
@@ -373,13 +501,16 @@ def ingest(envelopes, policy, *, now=None, profiles=None):
                     rejected.append({"source": label, "provider": provider, "reasons": row_problems})
                     continue
                 key = (binding["omnigent_host_name"], provider)
-                # Equal timestamps: the more restrictive reading wins, then a stable digest.
-                rank = (observed, -observed_minimum(row), canonical_digest(row))
+                # Attested readings outrank self-reported ones; then newest; on equal
+                # timestamps the more restrictive reading wins, then a stable digest.
+                rank = (PROVENANCE_LEVELS.index(provenance), observed, -observed_minimum(row),
+                        canonical_digest(row))
                 if key not in ranks or ranks[key] < rank:
                     ranks[key] = rank
                     resources[key] = dict(row, omnigent_host_name=binding["omnigent_host_name"],
                                           omnigent_host_id=binding["omnigent_host_id"],
-                                          probe_sha256=binding["probe_sha256"])
+                                          probe_sha256=binding["probe_sha256"], provenance=provenance,
+                                          quota_domain_scheme=row.get("quota_domain_scheme") or UNKEYED_SCHEME)
         else:
             rejected.append({"source": label, "reasons": problems})
     return {"resources": resources, "rejected": rejected, "warnings": warnings}
@@ -428,6 +559,8 @@ def validate_request(request):
     task.setdefault("supervision", "supervised")
     task.setdefault("expected_minutes", 30)
     task.setdefault("context_tokens", 16384)
+    task.setdefault("data_classification", "internal")
+    task.setdefault("allow_bounded_probe", False)
     if not isinstance(task.get("task_id"), str) or not task["task_id"].strip():
         raise RoutingError("request.task_id is required")
     if task["complexity"] not in COMPLEXITY_LEVELS:
@@ -436,6 +569,10 @@ def validate_request(request):
         raise RoutingError("request.urgency must be one of " + ", ".join(URGENCY_LEVELS))
     if task["supervision"] not in SUPERVISION_MODES:
         raise RoutingError("request.supervision must be supervised or unattended")
+    if task["data_classification"] not in DATA_CLASSIFICATIONS:
+        raise RoutingError("request.data_classification must be one of " + ", ".join(DATA_CLASSIFICATIONS))
+    if not isinstance(task["allow_bounded_probe"], bool):
+        raise RoutingError("request.allow_bounded_probe must be true or false")
     for key in ("expected_minutes", "context_tokens"):
         if not isinstance(task[key], int) or isinstance(task[key], bool) or task[key] < 1:
             raise RoutingError(f"request.{key} must be a positive integer")
@@ -444,6 +581,9 @@ def validate_request(request):
         raise RoutingError("request.capabilities must be a nonempty list of names")
     if task.get("preferred_sponsor") is not None and not isinstance(task["preferred_sponsor"], str):
         raise RoutingError("request.preferred_sponsor must be a sponsor name")
+    if task.get("repository") is not None and (not isinstance(task["repository"], str)
+                                               or not task["repository"].strip()):
+        raise RoutingError("request.repository must be a repository name")
     if not isinstance(task.get("beneficiary"), str) or not task["beneficiary"].strip():
         task["beneficiary"] = "unknown"
     task["beneficiary"] = task["beneficiary"].strip().lower()
@@ -451,6 +591,7 @@ def validate_request(request):
 
 
 def preferred_sponsor(task, policy):
+    """Sponsor the task is associated with (metadata; never an eligibility filter)."""
     explicit = task.get("preferred_sponsor")
     if isinstance(explicit, str) and explicit in policy["sponsors"]:
         return explicit
@@ -460,24 +601,40 @@ def preferred_sponsor(task, policy):
     return None
 
 
+def requires_write(task):
+    return any(c in WRITE_CAPABILITIES for c in task["capabilities"])
+
+
 def pool_key(provider, domain, group):
     return f"{provider}:{domain}:{group}"
 
 
-def trustworthy(row):
-    return row.get("authenticated") is True and row.get("status") not in FAILED_PROBE_STATUSES
+def provenance_met(row, policy):
+    required = policy.get("required_observation_provenance", PROVENANCE_LEVELS[-1])
+    return PROVENANCE_LEVELS.index(row.get("provenance", "self_reported")) >= PROVENANCE_LEVELS.index(required)
 
 
-def governing_resource(state, provider, domain):
+def trustworthy(row, policy):
+    return row.get("authenticated") is True and row.get("status") not in FAILED_PROBE_STATUSES \
+        and provenance_met(row, policy)
+
+
+def governing_resource(state, provider, domain, policy):
     """Newest trustworthy observation of a quota domain across all hosts.
 
-    Unauthenticated or failed probes never govern a pool. On equal timestamps
-    the more restrictive reading wins (unknown windows count as exhausted).
+    Unauthenticated, failed or insufficiently attested probes never govern a
+    pool. On equal timestamps the more restrictive reading wins (unknown
+    windows count as exhausted).
     """
     rows = [r for r in state["resources"].values()
-            if r["provider"] == provider and r.get("quota_domain") == domain and trustworthy(r)]
+            if r["provider"] == provider and r.get("quota_domain") == domain and trustworthy(r, policy)]
     return max(rows, key=lambda r: (parse_time(r["observed_at"]), -observed_minimum(r),
                                     canonical_digest(r))) if rows else None
+
+
+def domain_schemes(state, provider):
+    return sorted({r.get("quota_domain_scheme", UNKEYED_SCHEME) for r in state["resources"].values()
+                   if r["provider"] == provider and r.get("quota_domain")})
 
 
 def observed_minimum(row):
@@ -498,7 +655,33 @@ def observed_minimum(row):
     return min(values)
 
 
-def evaluate_allowance(worker, probe, task, policy, state, ledger, failures):
+def premium_reserve(worker, policy, override):
+    """Configured premium reserve: runtime override, then worker, then policy."""
+    if override is not None:
+        return override, "runtime_override"
+    if worker.get("premium_reserve_fraction") is not None:
+        return worker["premium_reserve_fraction"], "worker_policy"
+    return policy["scoring"]["premium_reserve_fraction"], "policy"
+
+
+def bounded_probe_allowed(worker, task, ledger):
+    """Explicitly approved, bounded, supervised probe where telemetry is absent."""
+    probe = worker.get("bounded_probe")
+    if probe is None:
+        return None, "no operator-approved bounded probe for this worker"
+    if not task["allow_bounded_probe"]:
+        return None, "the request did not opt in to a bounded probe"
+    if task["supervision"] != "supervised":
+        return None, "bounded probes run only under supervision"
+    if task["expected_minutes"] > probe["max_minutes"] or task["context_tokens"] > probe["max_context_tokens"]:
+        return None, "the task exceeds the approved probe bounds"
+    if ledger.get("probe:" + worker["worker_id"]):
+        return None, "a bounded probe of this worker is already planned in this batch"
+    return {"approval": probe["approval"], "max_minutes": probe["max_minutes"],
+            "max_context_tokens": probe["max_context_tokens"]}, None
+
+
+def evaluate_allowance(worker, probe, task, policy, state, ledger, failures, reserve_override=None):
     """Return (allowance facts, rejection reasons) for one worker.
 
     The pool is identified by the execution host's own observation (provider,
@@ -512,9 +695,14 @@ def evaluate_allowance(worker, probe, task, policy, state, ledger, failures):
         # Local capacity is declared, not unlimited; health is checked by the caller.
         return {"model": "local", "remaining_after": 1.0, "pools": []}, problems
     if worker["allowance"] == "undeclared":
+        bounded, why = bounded_probe_allowed(worker, task, ledger)
+        if bounded is not None:
+            # Allowance stays unknown; only the approved bounds limit the run.
+            return {"model": "undeclared", "remaining": "unknown", "pools": [], "bounded_probe": bounded}, problems
         problems.append(reason("allowance_unknown",
-                               "no supported allowance interface; unknown allowance is not unlimited"))
-        return {"model": "undeclared", "pools": []}, problems
+                               "no supported allowance interface; unknown allowance is not unlimited",
+                               bounded_probe=why))
+        return {"model": "undeclared", "remaining": "unknown", "pools": []}, problems
     if probe is None:
         problems.append(reason("allowance_unknown", "no accepted observation of this quota pool"))
         return {"model": "observed", "pools": []}, problems
@@ -522,9 +710,19 @@ def evaluate_allowance(worker, probe, task, policy, state, ledger, failures):
     if not domain:
         problems.append(reason("allowance_unknown", "observation carries no quota domain"))
         return {"model": "observed", "pools": []}, problems
-    resource = governing_resource(state, probe["provider"], domain)
+    schemes = domain_schemes(state, probe["provider"])
+    if len(schemes) > 1:
+        # Identifiers under different schemes cannot be correlated, so a shared
+        # pool could be counted twice. Fail closed until every host migrates.
+        problems.append(reason("quota_domain_scheme_mixed",
+                               "observations of this provider use different quota-domain schemes; "
+                               "shared pools cannot be correlated until every host is re-probed",
+                               schemes=schemes))
+        return {"model": "observed", "pools": []}, problems
+    resource = governing_resource(state, probe["provider"], domain, policy)
     if resource is None:
-        problems.append(reason("allowance_unknown", "no authenticated, successful observation of this pool"))
+        problems.append(reason("allowance_unknown",
+                               "no authenticated, successful, sufficiently attested observation of this pool"))
         return {"model": "observed", "pools": []}, problems
     state_value = resource.get("quota_state")
     if state_value == "blocked":
@@ -572,25 +770,33 @@ def evaluate_allowance(worker, probe, task, policy, state, ledger, failures):
     minimum = min(per_pool.values()) if per_pool else None
     facts = {"model": "observed", "pools": pools, "minimum_remaining": minimum,
              "governing_observation": {"host": resource["omnigent_host_name"],
-                                       "observed_at": resource["observed_at"]}}
+                                       "observed_at": resource["observed_at"],
+                                       "provenance": resource.get("provenance", "self_reported")}}
     if resets:
         facts["earliest_reset_hint"] = min(resets)
     if problems:
         return facts, problems
-    rate = worker.get("estimated_fraction_per_hour", weights["default_fraction_per_hour"].get(tier, 0.1))
+    rate = worker.get("estimated_fraction_per_hour", weights["default_fraction_per_hour"][tier])
     estimate = round(rate * task["expected_minutes"] / 60, 4)
     reserved = {key: round(ledger.get(key, 0), 4) for key in per_pool}
     after = round(min(per_pool[k] - reserved[k] - estimate for k in per_pool), 4)
     floor = weights["minimum_remaining_floor"]
-    difficult = COMPLEXITY_LEVELS[task["complexity"]] >= COMPLEXITY_LEVELS["complex"]
-    if tier == "premium" and not difficult:
-        floor = max(floor, weights["premium_reserve_fraction"])
+    exempt = COMPLEXITY_LEVELS[weights.get("premium_reserve_exempt_complexity", "complex")]
     facts.update(reserved_by_others=max(reserved.values()), estimated_consumption=estimate,
-                 remaining_after=after, protected_floor=floor)
+                 estimate_basis="provisional" if "estimated_fraction_per_hour" not in worker.get("validated", {})
+                 else "validated")
+    if tier == "premium":
+        reserve, source = premium_reserve(worker, policy, reserve_override)
+        facts["premium_reserve"] = {"fraction": reserve, "source": source,
+                                    "exempt_from_complexity": weights.get("premium_reserve_exempt_complexity",
+                                                                          "complex")}
+        if COMPLEXITY_LEVELS[task["complexity"]] < exempt:
+            floor = max(floor, reserve)
+    facts.update(remaining_after=after, protected_floor=floor)
     if after < floor:
         if floor > weights["minimum_remaining_floor"] and after >= weights["minimum_remaining_floor"]:
             problems.append(reason("premium_reserve_protected",
-                                   "premium allowance is reserved for complex or critical work",
+                                   "premium allowance is reserved for more complex work",
                                    remaining_after=after, reserve=floor))
         else:
             problems.append(reason("allowance_insufficient_for_duration",
@@ -599,7 +805,18 @@ def evaluate_allowance(worker, probe, task, policy, state, ledger, failures):
     return facts, problems
 
 
-def evaluate_worker(worker, task, policy, state, now, ledger, failures, sponsor):
+def provisional_inputs(worker, task):
+    """Calibrated fields this evaluation relied on that lack empirical evidence."""
+    used = ["context_window", "strength", "speed"]
+    if worker["allowance"] == "observed":
+        used.append("estimated_fraction_per_hour")
+    if isinstance(worker.get("max_session_minutes"), int):
+        used.append("max_session_minutes")
+    validated = worker.get("validated", {})
+    return [field for field in used if field not in validated]
+
+
+def evaluate_worker(worker, task, policy, state, now, ledger, failures, sponsor, reserve_override=None):
     host = host_index(policy).get(worker.get("host_name"))
     problems = []
     weights = policy["scoring"]
@@ -609,21 +826,36 @@ def evaluate_worker(worker, task, policy, state, now, ledger, failures, sponsor)
                                    status=worker.get("status")),
                             reason("host_unassigned", "no reviewed native host or scoped credential yet")]}
 
-    # 1. Sponsoring organization eligibility (hard boundary).
-    profile = policy["sponsors"].get(host.get("sponsor"), {"beneficiaries": []})
+    # 1. Authorization (hard boundaries). Sponsorship metadata is not consulted here.
     restricted = worker.get("organization_restricted", True)
-    if restricted and task["beneficiary"] not in profile["beneficiaries"]:
-        problems.append(reason("ineligible_beneficiary",
-                               "the task beneficiary is not eligible for this sponsored allowance; "
-                               "no account rotation is permitted",
-                               beneficiary=task["beneficiary"], sponsor=host.get("sponsor")))
+    entitled = worker.get("entitled_beneficiaries")
+    if entitled is not None and task["beneficiary"] not in entitled:
+        problems.append(reason("beneficiary_not_entitled",
+                               "the provider entitlement recorded for this account does not cover this "
+                               "beneficiary; no account rotation is permitted",
+                               beneficiary=task["beneficiary"]))
+    permitted = worker.get("max_data_classification", "internal")
+    if DATA_CLASSIFICATIONS.index(task["data_classification"]) > DATA_CLASSIFICATIONS.index(permitted):
+        problems.append(reason("data_classification_not_permitted",
+                               "the provider's privacy terms are not approved for this data classification",
+                               requested=task["data_classification"], permitted=permitted))
+    if task.get("repository"):
+        access = host.get("authorized_repositories", {}).get(task["repository"])
+        if access is None:
+            problems.append(reason("repository_not_authorized",
+                                   "the worker account holds no repository authorization for this repository",
+                                   repository=task["repository"]))
+        elif requires_write(task) and access != "write":
+            problems.append(reason("repository_write_not_authorized",
+                                   "the worker account may read but not write this repository",
+                                   repository=task["repository"]))
     if worker["cost_tier"] == "metered":
         problems.append(reason("paid_resource_disallowed", "metered paid execution is never selected"))
     if worker.get("status", "active") != "active":
         problems.append(reason("worker_not_active", "worker is registered but not active",
                                status=worker.get("status")))
 
-    # 2. Authentication and freshness of the execution host's own observation.
+    # 2. Authentication, provenance and freshness of the execution host's own observation.
     probe = state["resources"].get((worker["host_name"], worker["provider"]))
     skew = policy.get("max_clock_skew_seconds", 120)
     if worker["allowance"] == "local":
@@ -638,6 +870,13 @@ def evaluate_worker(worker, task, policy, state, now, ledger, failures, sponsor)
     elif probe is None:
         problems.append(reason("no_observation", "no accepted, bound observation for this host and provider"))
     else:
+        if not provenance_met(probe, policy):
+            problems.append(reason("observation_provenance_insufficient",
+                                   "the observation was not obtained over an operator-authenticated channel; "
+                                   "self-reported host IDs and probe digests are not provenance",
+                                   provenance=probe.get("provenance", "self_reported"),
+                                   required=policy.get("required_observation_provenance",
+                                                       PROVENANCE_LEVELS[-1])))
         age = (now - parse_time(probe["observed_at"])).total_seconds()
         limit = policy["freshness_seconds"].get(worker["provider"], policy["freshness_seconds"]["default"])
         if age > limit:
@@ -658,7 +897,8 @@ def evaluate_worker(worker, task, policy, state, now, ledger, failures, sponsor)
                                    model=worker["model"]))
 
     # 3. Allowance across all applicable windows and shared pools.
-    allowance, allowance_problems = evaluate_allowance(worker, probe, task, policy, state, ledger, failures)
+    allowance, allowance_problems = evaluate_allowance(worker, probe, task, policy, state, ledger, failures,
+                                                       reserve_override)
     problems += allowance_problems
 
     # 4. Demonstrated capability and supervision mode.
@@ -673,7 +913,7 @@ def evaluate_worker(worker, task, policy, state, now, ledger, failures, sponsor)
         problems.append(reason("unattended_unqualified",
                                "unattended execution requires independent containment qualification"))
 
-    # 5. Context size, complexity and duration.
+    # 5. Context size, complexity and duration (provisional policy ratings).
     if task["context_tokens"] > worker["context_window"]:
         problems.append(reason("context_window_insufficient", "requested context exceeds the model window",
                                requested=task["context_tokens"], window=worker["context_window"]))
@@ -702,10 +942,13 @@ def evaluate_worker(worker, task, policy, state, now, ledger, failures, sponsor)
     if task["urgency"] == "high":
         preference = preference * weights["urgent_cost_damping"]
     terms.append(("cost_preference", round(preference, 3), f"{tier} resource preference"))
-    headroom = allowance.get("remaining_after", 1.0)
-    terms.append(("allowance_headroom", round(weights["headroom"] * headroom, 3),
-                  "projected remaining allowance after this task" if allowance["model"] == "observed"
-                  else "local capacity (declared, freshly observed)"))
+    if allowance.get("bounded_probe"):
+        terms.append(("allowance_headroom", 0, "allowance unknown; bounded probe receives no headroom credit"))
+    else:
+        headroom = allowance.get("remaining_after", 1.0)
+        terms.append(("allowance_headroom", round(weights["headroom"] * headroom, 3),
+                      "projected remaining allowance after this task" if allowance["model"] == "observed"
+                      else "local capacity (declared, freshly observed)"))
     surplus = worker["strength"] - needed
     if tier in ("subscription", "premium") and surplus > 0:
         penalty = weights["overqualification_penalty"][tier] * surplus
@@ -714,10 +957,10 @@ def evaluate_worker(worker, task, policy, state, now, ledger, failures, sponsor)
     speed = worker.get("speed", 2)
     # Centred on a typical speed (2): slow workers lose ground as urgency rises.
     terms.append(("urgency_speed", round(weights["speed"][task["urgency"]] * (speed - 2), 3),
-                  f"{task['urgency']} urgency, speed rating {speed} of 1-3"))
-    if sponsor and host.get("sponsor") == sponsor and restricted:
-        terms.append(("sponsor_preference", weights["sponsor_preference"],
-                      "allowance sponsored by the task's organization"))
+                  f"{task['urgency']} urgency, provisional speed rating {speed} of 1-3"))
+    if weights["sponsor_affinity"] and sponsor and host.get("sponsor") == sponsor and restricted:
+        terms.append(("sponsor_affinity", weights["sponsor_affinity"],
+                      "low-weight affinity for the task organization's sponsored allowance"))
     score = round(sum(t[1] for t in terms), 3)
     return {"worker_id": worker["worker_id"], "eligible": True, "score": score,
             "score_terms": [{"term": t, "value": v, "explanation": e} for t, v, e in terms],
@@ -750,7 +993,7 @@ def failure_index(failure_events, state, policy):
             continue
         if category not in ("quota_exhausted", "rate_limited") or probe is None or not probe.get("quota_domain"):
             continue
-        newest = governing_resource(state, worker["provider"], probe["quota_domain"])
+        newest = governing_resource(state, worker["provider"], probe["quota_domain"], policy)
         skew = dt.timedelta(seconds=policy.get("max_clock_skew_seconds", 120))
         if category == "quota_exhausted" and newest is not None \
                 and parse_time(newest["observed_at"]) - skew > occurred:
@@ -764,7 +1007,7 @@ def failure_index(failure_events, state, policy):
     return index
 
 
-def session_draft(task, worker, host, resource, recommendation_id, policy_digest):
+def session_draft(task, worker, host, resource, recommendation_id, policy_digest, bounded=None):
     """Omnigent v0.24.0 ``POST /v1/sessions`` fields for the selected worker.
 
     Never submitted here. ``workspace`` (the host-local source repository) is
@@ -782,6 +1025,8 @@ def session_draft(task, worker, host, resource, recommendation_id, policy_digest
                    "rootedops.worker_id": worker["worker_id"],
                    "rootedops.policy_digest": policy_digest[:16]},
     }
+    if bounded:
+        draft["labels"]["rootedops.bounded_probe_minutes"] = str(bounded["max_minutes"])
     if task.get("repository"):
         draft["git"] = {"branch_name": f"omnigent/{task['task_id']}",
                         "base_branch": task.get("base_ref", "main"),
@@ -793,30 +1038,36 @@ def workspace_request(task, host):
     """#212 contract: the isolated workspace the launch needs. Not provisioned here."""
     if not task.get("repository"):
         return None
-    write = any(c in ("workspace-write", "shell", "test") for c in task["capabilities"])
     return {"repository": task["repository"], "base_ref": task.get("base_ref", "main"),
             "owner_linux_account": host["linux_account"], "omnigent_host_name": host["host_name"],
             "isolation": "omnigent-git-worktree", "branch": f"omnigent/{task['task_id']}",
-            "write_access": write, "provisioned": False,
-            "fills": "session.workspace (host-local source repository path)"}
+            "write_access": requires_write(task),
+            "repository_authorization": host.get("authorized_repositories", {}).get(task["repository"]),
+            "provisioned": False, "fills": "session.workspace (host-local source repository path)"}
 
 
-def recommend(tasks, policy, state, *, failures=(), reservations=None, now=None):
+def recommend(tasks, policy, state, *, failures=(), reservations=None, now=None, premium_reserve_override=None):
     """Rank workers for each task in order; each selection reserves its estimate."""
     now = now or utc_now()
     state = dict(state, now=now)
     hosts = host_index(policy)
+    if premium_reserve_override is not None and (
+            not is_fraction(premium_reserve_override, upper_open=True)
+            or premium_reserve_override < policy["scoring"]["minimum_remaining_floor"]):
+        raise RoutingError("premium reserve override must be a fraction in [floor, 1)")
     ledger = {}
     for key, value in (reservations or {}).items():
         if fraction(value) is None:
             raise RoutingError("reservations must be fractions between 0 and 1")
         ledger[key] = fraction(value)
     failure_map = failure_index(list(failures), state, policy)
+    calibration = policy.get("calibration", {}).get("status", "provisional")
     results = []
     for raw in tasks:
         task = validate_request(raw)
         sponsor = preferred_sponsor(task, policy)
-        evaluated = [evaluate_worker(w, task, policy, state, now, ledger, failure_map, sponsor)
+        evaluated = [evaluate_worker(w, task, policy, state, now, ledger, failure_map, sponsor,
+                                     premium_reserve_override)
                      for w in sorted(policy["workers"], key=lambda w: w["worker_id"])]
         eligible = sorted((e for e in evaluated if e["eligible"]), key=lambda e: (-e["score"], e["worker_id"]))
         rejected = [{"worker_id": e["worker_id"], "reasons": e["reasons"]} for e in evaluated if not e["eligible"]]
@@ -824,9 +1075,13 @@ def recommend(tasks, policy, state, *, failures=(), reservations=None, now=None)
             "schema_version": SCHEMA_VERSION, "kind": RECOMMENDATION_KIND, "mode": "dry_run",
             "task_id": task["task_id"], "evaluated_at": iso(now),
             "policy_digest": canonical_digest(policy),
+            "policy_calibration": calibration,
             "request": {k: task[k] for k in ("beneficiary", "capabilities", "complexity", "urgency",
-                                              "supervision", "expected_minutes", "context_tokens")},
-            "preferred_sponsor": sponsor,
+                                              "supervision", "expected_minutes", "context_tokens",
+                                              "data_classification", "allow_bounded_probe")},
+            "sponsorship": {"associated_sponsor": sponsor,
+                            "routing_status": policy.get("sponsorship_routing", {}).get("status", "deferred"),
+                            "eligibility_filter": False, "weight": policy["scoring"]["sponsor_affinity"]},
             "dispatch": {"authorized": False, "reason": "dry_run_only"},
             "alternatives": [{"worker_id": e["worker_id"], "score": e["score"]} for e in eligible[1:]],
             "rejected": rejected,
@@ -836,19 +1091,24 @@ def recommend(tasks, policy, state, *, failures=(), reservations=None, now=None)
             worker = next(w for w in policy["workers"] if w["worker_id"] == best["worker_id"])
             host = hosts[worker["host_name"]]
             resource = state["resources"].get((worker["host_name"], worker["provider"]))
+            bounded = best["allowance"].get("bounded_probe")
             for key in best["allowance"].get("pools", []):
                 ledger[key] = round(ledger.get(key, 0) + best["allowance"].get("estimated_consumption", 0), 4)
+            if bounded:
+                ledger["probe:" + worker["worker_id"]] = 1
             recommendation_id = canonical_digest([task["task_id"], result["policy_digest"],
                                                   result["evaluated_at"], worker["worker_id"]])[:32]
-            result.update(decision="recommended", recommendation={
+            result.update(decision="recommended_bounded_probe" if bounded else "recommended", recommendation={
                 "recommendation_id": recommendation_id,
                 "worker_id": worker["worker_id"], "linux_account": host["linux_account"],
                 "provider": worker["provider"], "cost_tier": worker["cost_tier"],
                 "sponsor": host.get("sponsor") if worker.get("organization_restricted", True) else None,
                 "score": best["score"], "score_terms": best["score_terms"],
                 "allowance": best["allowance"],
+                "observation_provenance": (resource or {}).get("provenance"),
+                "provisional_inputs": provisional_inputs(worker, task),
                 "omnigent_session": session_draft(task, worker, host, resource, recommendation_id,
-                                                  result["policy_digest"]),
+                                                  result["policy_digest"], bounded),
                 "workspace_request": workspace_request(task, host)})
         else:
             result.update(decision="no_eligible_worker", recommendation=None)
@@ -875,12 +1135,18 @@ def main(argv=None):
         p = sub.add_parser(name)
         p.add_argument("--policy", default=str(DEFAULT_POLICY))
         p.add_argument("--hosts-file", help="private JSON mapping host_name to pinned Omnigent host_id")
-        p.add_argument("--observation", action="append", default=[], help="bound observation JSON file")
+        p.add_argument("--observation", action="append", default=[],
+                       help="bound observation JSON file of unauthenticated origin (self-reported)")
+        p.add_argument("--attested-observation", action="append", default=[], metavar="ACCOUNT=FILE",
+                       help="observation the operator retrieved over its own authenticated channel to ACCOUNT "
+                            "(for example noninteractive sudo or SSH as that account)")
         p.add_argument("--local-health", help="JSON mapping worker_id to {healthy, observed_at}")
         if name == "recommend":
             p.add_argument("--request", required=True, help="task request JSON (object or list)")
             p.add_argument("--failures", action="append", default=[], help="classified failure events JSON")
             p.add_argument("--reservations", help="JSON mapping quota pool key to reserved fraction")
+            p.add_argument("--premium-reserve", type=float,
+                           help="premium allowance fraction to keep for complex work (overrides policy)")
             p.add_argument("--now", help="evaluation time (ISO-8601, for reproducible review)")
     cf = sub.add_parser("classify-failure", help="classify a structured native failure code")
     cf.add_argument("event", help="JSON event file with worker_id, code and optional context_tokens/reset_at")
@@ -894,15 +1160,29 @@ def main(argv=None):
             return 0
         policy = load_policy(args.policy, args.hosts_file)
         now = parse_time(getattr(args, "now", None)) if getattr(args, "now", None) else utc_now()
-        state = ingest(read_json_files(args.observation), policy, now=now)
+        envelopes, channels = [], []
+        for path in args.observation:
+            items = read_json_files([path])
+            envelopes += items
+            channels += [None] * len(items)
+        for item in args.attested_observation:
+            account, sep, path = item.partition("=")
+            if not sep or not account or not path:
+                raise RoutingError("--attested-observation requires ACCOUNT=FILE")
+            items = read_json_files([path])
+            envelopes += items
+            channels += [{"method": "operator_attested_transport", "linux_account": account}] * len(items)
+        state = ingest(envelopes, policy, now=now, transport=channels)
         state["local_health"] = json.loads(Path(args.local_health).read_text()) if args.local_health else {}
         if args.command == "ingest":
-            print(json.dumps({"accepted": sorted(f"{h}/{p}" for h, p in state["resources"]),
+            print(json.dumps({"accepted": {f"{h}/{p}": r["provenance"]
+                                           for (h, p), r in sorted(state["resources"].items())},
                               "rejected": state["rejected"], "warnings": state["warnings"]}, indent=2))
             return 1 if state["rejected"] else 0
         reservations = json.loads(Path(args.reservations).read_text()) if args.reservations else None
         results = recommend(read_json_files([args.request]), policy, state,
-                            failures=read_json_files(args.failures), reservations=reservations, now=now)
+                            failures=read_json_files(args.failures), reservations=reservations, now=now,
+                            premium_reserve_override=args.premium_reserve)
         print(json.dumps({"ingestion": {"rejected": state["rejected"], "warnings": state["warnings"]},
                           "recommendations": results}, indent=2))
         return 0
