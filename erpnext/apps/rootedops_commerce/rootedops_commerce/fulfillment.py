@@ -74,3 +74,27 @@ def acknowledge_shipment(payload, signature):
     complete = all(shipped.get(key, 0) == line['quantity'] for key, line in plan.items())
     return finish(receipt, dict(status='fulfilled' if complete else 'partial',
                                 shipment_receipt=receipt.name, sales_order=order.name))
+
+
+def inspect_lifecycle(site_key, order_id):
+    """Bench-only comparison of external shipment coverage and native ERP status."""
+    key = mapping_key('woocommerce', site_key, str(order_id))
+    state = frappe.get_doc('Commerce Order State', key)
+    state.check_permission('read')
+    order = frappe.get_doc('Sales Order', state.sales_order)
+    order.check_permission('read')
+    plan = json.loads(state.fulfillment_line_map or '{}')
+    shipped = json.loads(state.fulfilled_quantities or '{}')
+    if (order.docstatus != 1 or not isinstance(plan, dict) or not plan
+            or not isinstance(shipped, dict) or set(shipped) - set(plan)):
+        raise ValueError('Review submitted Sales Order and shipment mapping')
+    remaining = {}
+    for line, item in plan.items():
+        units = item['quantity']
+        count = shipped.get(line, 0)
+        if type(units) is not int or type(count) is not int or units <= 0 or not 0 <= count <= units:
+            raise ValueError('Review shipment quantities')
+        remaining[line] = units - count
+    return dict(sales_order=order.name, erp_status=order.status, erp_percent_delivered=order.per_delivered,
+                last_woo_status=state.status, unacknowledged_units=remaining,
+                all_movements_acknowledged=not any(remaining.values()))

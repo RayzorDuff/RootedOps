@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Require fresh per-order Clover and acquirer clearance for reviewed Woo completion. Add read-only comparison of MushroomProcess shipment coverage and ERPNext Sales Order status.
+
 - Validate quoted commerce database settings and authorized service state before upgrades. Drain admission and USPS workers and preserve paused schedules.
 
 - Resolve the configured restricted postage accounting login from the private dotenv and pass it to the deployment grant SQL; reject administrative or owning grantees before applying grants.

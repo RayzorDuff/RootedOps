@@ -37,7 +37,7 @@ def is_systemd_credential(path, metadata, *, expected_names=None):
     return True
 
 
-def read_private_json(path, *, expected_credential_names=None, max_bytes=2_000_000):
+def read_private_json(path, *, expected_credential_names=None, max_bytes=2_000_000, object_pairs_hook=None):
     """Open *path* safely (no symlinks), verify private or systemd credential mode, and parse JSON."""
     path = Path(path)
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY)
@@ -48,4 +48,4 @@ def read_private_json(path, *, expected_credential_names=None, max_bytes=2_000_0
         if info.st_mode & 0o077 and not is_systemd_credential(
                 path, info, expected_names=expected_credential_names):
             raise ValueError('Private regular JSON configuration required')
-        return json.load(stream)
+        return json.load(stream, object_pairs_hook=object_pairs_hook)

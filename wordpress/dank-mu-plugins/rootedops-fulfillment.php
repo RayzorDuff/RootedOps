@@ -61,6 +61,31 @@ add_filter('woocommerce_email_enabled_customer_completed_order', function ($enab
     return $enabled && empty($proof['terminal_email_sent']);
 }, 10, 2);
 
+// Only the independent, operator-run recovery process can sign this exact event.
+function rootedops_mp_reviewed_clearance($allow, $order, $event = null, $sent = null) {
+    if (!defined('ROOTEDOPS_COMPLETION_KEY') || !defined('ROOTEDOPS_CLOVER_MERCHANT')
+        || !is_string(ROOTEDOPS_COMPLETION_KEY) || !preg_match('/^[a-f0-9]{64}$/D', ROOTEDOPS_COMPLETION_KEY)
+        || !is_string(ROOTEDOPS_CLOVER_MERCHANT) || !ROOTEDOPS_CLOVER_MERCHANT
+        || !is_array($event) || !is_bool($sent)) return false;
+    $auth = $event['clearance'] ?? null;
+    unset($event['clearance']);
+    if (!is_array($auth) || !is_string($auth['body'] ?? null) || !is_string($auth['mac'] ?? null)
+        || !hash_equals(hash_hmac('sha256', $auth['body'], ROOTEDOPS_COMPLETION_KEY), $auth['mac'])) return false;
+    $claims = json_decode($auth['body'], true);
+    $checked = $claims['checked_at'] ?? null;
+    $now = time();
+    return is_int($checked) && $checked <= $now && $now - $checked < 300
+        && ($claims['scope'] ?? '') === 'reviewed-clover-v1'
+        && ($claims['merchant'] ?? '') === ROOTEDOPS_CLOVER_MERCHANT
+        && ($claims['origin'] ?? '') === rtrim(home_url(), '/')
+        && ($claims['number'] ?? '') === (string) $order->get_order_number()
+        && ($claims['terminal_email_sent'] ?? null) === $sent
+        && ($claims['event'] ?? null) === $event
+        && $order->get_payment_method() === 'clover_payments'
+        && $order->get_currency() === 'USD' && (float) $order->get_total() > 0;
+}
+add_filter('rootedops_mp_allow_completion', 'rootedops_mp_reviewed_clearance', PHP_INT_MIN, 4);
+
 function rootedops_mp_complete_physical($order, $p, $events) {
     $id = $order->get_id();
     $key = "order:$id:order_completed";
@@ -72,8 +97,7 @@ function rootedops_mp_complete_physical($order, $p, $events) {
         || !hash_equals(rootedops_mp_payment_digest($order), $p['payment_digest'] ?? '')
         || (!$zero && (!$order->is_paid() || !$order->get_date_paid() || !$order->get_transaction_id()))
         || ($zero && $order->get_transaction_id())
-        || $order->get_meta('_rootedops_disputed', true) || $order->get_meta('_rootedops_chargeback', true)
-        || !apply_filters('rootedops_mp_allow_completion', false, $order)) {
+        || $order->get_meta('_rootedops_disputed', true) || $order->get_meta('_rootedops_chargeback', true)) {
         throw new InvalidArgumentException('Order requires financial or fulfillment review');
     }
     $terminal = array('pickup'=>'customer_collected', 'local_delivery'=>'local_delivery_completed', 'shipping'=>'delivered');
@@ -110,7 +134,11 @@ function rootedops_mp_complete_physical($order, $p, $events) {
     foreach ($order->get_items() as $line_id => $item) $expected[$line_id] = (int) $item->get_quantity();
     ksort($expected);
     if ($counts !== $expected) throw new InvalidArgumentException('Incomplete line coverage');
+    if (!rootedops_mp_reviewed_clearance(false, $order, $p, $sent)
+        || apply_filters('rootedops_mp_allow_completion', false, $order, $p, $sent) !== true)
+        throw new InvalidArgumentException('Fresh order-specific clearance required');
     $order->update_meta_data('_rootedops_physical_completion', array(
+        'clearance_sha256'=>hash('sha256', $p['clearance']['body']),
         'evidence_sha256'=>$p['evidence_sha256'], 'lines'=>$counts, 'boxes'=>array_keys($seen), 'terminal_email_sent'=>$sent));
     if (!rootedops_mp_completion_proof($order)) throw new InvalidArgumentException('Incomplete order');
     $events[$key] = array('status'=>'recorded', 'milestone'=>'order_completed',

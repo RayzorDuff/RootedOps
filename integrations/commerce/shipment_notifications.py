@@ -732,12 +732,15 @@ def _woo_rootedops_request(origin: str, authorization: str, method: str, path: s
         'curl', '--disable', '--config', '-', '--silent', '--max-time', str(int(timeout)),
         '--proto', proto, '--header', 'Content-Type: application/json', '-X', method,
     ]
-    if payload is not None:
+    private_data = ''
+    if payload is not None and 'clearance' in payload:
+        private_data = 'data-binary = ' + json.dumps(json.dumps(payload, sort_keys=True)) + '\n'
+    elif payload is not None:
         argv += ['--data-binary', json.dumps(payload, sort_keys=True)]
     argv += ['--write-out', '\n%{http_code}', base + '/wp-json/rootedops/v1' + path]
     result = subprocess.run(
         argv,
-        input='header = ' + json.dumps('Authorization: ' + authorization) + '\n',
+        input='header = ' + json.dumps('Authorization: ' + authorization) + '\n' + private_data,
         text=True,
         capture_output=True,
     )
@@ -1334,7 +1337,7 @@ def saved_completion(db, order_id, remote, apply):
     return 'local_claim_repaired' if result.rowcount == 1 else 'completion_conflict'
 
 
-def reconcile_order_completions(db, loaded_orders, *, cutoff_iso, deliver, reconcile, apply=False):
+def reconcile_order_completions(db, loaded_orders, *, cutoff_iso, deliver, reconcile, apply=False, clearance=None):
     """Never replay package notifications. Require existing terminal receipts."""
     plan = []
     for snap, remote in loaded_orders:
@@ -1355,6 +1358,7 @@ def reconcile_order_completions(db, loaded_orders, *, cutoff_iso, deliver, recon
             continue
         entry['reason'] = 'check_terminal_package_receipts'
         stages = {'shipping': 'delivered', 'local_delivery': 'local_delivery_completed', 'pickup': 'customer_collected'}
+        sent = False
         for box in completion['completed_shipments']:
             stage = stages[box['fulfillment_method']]
             key = event_idempotency_key(dict(box, milestone=stage, **box['tracking']))
@@ -1363,12 +1367,25 @@ def reconcile_order_completions(db, loaded_orders, *, cutoff_iso, deliver, recon
                     or receipt.get('shipment_id') != box['shipment_id']
                     or receipt.get('event_at') != box['completed_at']):
                 break
+            sent |= receipt['status'] == 'sent'
         else:
             entry.pop('reason', None)
             entry['action'] = 'complete_order'
+            event = build_fulfillment_event(validate_milestone_evidence(
+                completion, 'order_completed', cutoff_iso=cutoff_iso), cutoff_iso=cutoff_iso)
+            entry.update(evidence_sha256=event['evidence_sha256'], terminal_email_sent=sent)
             if apply:
+                if clearance is None:
+                    raise NotificationBlocked('Independent completion review required')
+                auth = clearance(event, sent)
+
+                def send(order_id, current):
+                    if current != event:
+                        raise NotificationBlocked('Completion changed after review')
+                    return deliver(order_id, dict(current, clearance=auth))
+
                 result = dispatch_notification(db, completion, 'order_completed', cutoff_iso=cutoff_iso,
-                                               deliver=deliver, reconcile=reconcile, enabled=True,
+                                               deliver=send, reconcile=reconcile, enabled=True,
                                                require_order_created_at=True)
                 entry['result'] = result['status']
     return plan
@@ -1386,9 +1403,12 @@ def _main():
     parser.add_argument('--ledger', type=Path)
     parser.add_argument('--order-id', action='append', dest='order_ids', default=None,
                         help='Limit reconcile-completions to specific WooCommerce order ID(s)')
+    parser.add_argument('--completion-review', type=Path)
     parser.add_argument('--apply', action='store_true',
                         help='Apply order completion reconciliation (default for reconcile-completions is read-only dry-run)')
     args = parser.parse_args()
+    if args.completion_review and (not args.apply or args.command != 'reconcile-completions'):
+        parser.error('Completion review is for individual recovery only')
     cfg = read_private_json(args.config, expected_credential_names={'commerce-notifications.json'})
     send_delivered = bool(cfg.get('send_delivered_email', False))
     send_collected = cfg.get('send_collected_email')
@@ -1444,8 +1464,19 @@ def _main():
                 loaded = _load_order_snapshots(pg, cfg, woo_origin, woo_auth, order_ids=args.order_ids)
                 if len(loaded) != 1:
                     raise NotificationBlocked('Target unavailable or ineligible. Inspect source records.')
+                def clearance(event, sent):
+                    from completion_clearance import authorize, unique_fields
+                    if (not args.completion_review or cfg.get('site_key') != 'danks.store'
+                            or event['order_id'] != args.order_ids[0]):
+                        raise NotificationBlocked('Independent payment and dispute review required')
+                    try:
+                        review = read_private_json(args.completion_review, object_pairs_hook=unique_fields)
+                        return authorize(event, review, woo_origin, sent)
+                    except Exception:
+                        raise NotificationBlocked('Current Clover clearance unavailable') from None
+
                 plan = reconcile_order_completions(conn, loaded, cutoff_iso=cfg['cutoff_iso'],
-                                                   deliver=deliver, reconcile=reconcile, apply=args.apply)
+                                                   deliver=deliver, reconcile=reconcile, apply=args.apply, clearance=clearance)
             print(json.dumps({
                 'ok': True,
                 'enabled': bool(cfg.get('enabled')),
