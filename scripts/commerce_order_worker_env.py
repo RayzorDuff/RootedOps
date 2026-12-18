@@ -81,6 +81,47 @@ ROLES = {
 FORBIDDEN_VALUES = ('INJECT', 'CHANGE_ME', 'your_')
 
 
+class InvalidDSN(ValueError):
+    pass
+
+
+class MissingSetting(ValueError):
+    pass
+
+
+def dotenv_dsn(value):
+    """Remove one dotenv layer only. Leave libpq quotes and escapes intact."""
+    value = value.strip()
+    if not value or '\x00' in value:
+        raise InvalidDSN('Missing or malformed DSN')
+    if value[0] not in ("'", '"'):
+        return value
+    quote = value[0]
+    result = []
+    i = 1
+    while i < len(value):
+        char = value[i]
+        if char == quote:
+            if i != len(value) - 1 or not result:
+                break
+            return ''.join(result)
+        if quote == '"' and char == '\\' and value[i+1:i+2] in ('\\', '"', '$', "`"):
+            i += 1
+            char = value[i]
+        result.append(char)
+        i += 1
+    raise InvalidDSN('Malformed DSN quoting')
+
+
+def systemd_dsn(value):
+    # Unquoted libpq escapes would otherwise be consumed by EnvironmentFile.
+    if value.startswith(("'", '"')) or '\\' not in value:
+        return value
+    for char in ('\\', '"', '$', "`"):
+        value = value.replace(char, chr(92) + char)
+    return '"' + value + '"'
+
+
 def project(source, destination, role):
     spec = ROLES[role]
     allowed = spec['required'] | spec['optional']
@@ -101,13 +142,16 @@ def project(source, destination, role):
             if not value:
                 if name in spec['optional']:
                     continue
-                raise ValueError('Unset or placeholder order worker setting ' + name)
+                raise MissingSetting('Unset or placeholder order worker setting ' + name)
             if any(marker in value for marker in FORBIDDEN_VALUES) or '\n' in value:
-                raise ValueError('Unset or placeholder order worker setting ' + name)
+                raise MissingSetting('Unset or placeholder order worker setting ' + name)
+            if name.endswith('_DSN'):
+                dotenv_dsn(value)
+                value = systemd_dsn(value)
             seen[name] = value
     missing = sorted(spec['required'] - set(seen))
     if missing:
-        raise ValueError('Missing order worker settings: ' + ', '.join(missing))
+        raise MissingSetting('Missing order worker settings: ' + ', '.join(missing))
     if role == 'operator':
         if len(seen['COMMERCE_ORDER_OPERATOR_TOKEN']) < 43:
             raise ValueError('Operator token must be high entropy')

@@ -11,7 +11,7 @@ import psycopg
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict
 
-from commerce_order_worker_env import project
+from commerce_order_worker_env import InvalidDSN, MissingSetting, dotenv_dsn, project
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'integrations/commerce'))
@@ -28,12 +28,18 @@ def read_inbox_dsn(path):
                   if line.startswith('COMMERCE_LIVE_INBOX_DSN=')]
     if len(values) != 1 or not values[0]:
         raise ValueError('Use exactly one inbox DSN')
-    return values[0]
+    return dotenv_dsn(values[0])
 
 
-def migrate(expected, owner, reader=None):
+def migrate(expected, owner, reader=None, *, check_only=False):
     for dsn in (owner, reader):
-        if dsn and conninfo_to_dict(dsn).get('dbname') != expected:
+        if not dsn:
+            continue
+        try:
+            settings = conninfo_to_dict(dsn)
+        except Exception:
+            raise InvalidDSN('Malformed inbox DSN') from None
+        if settings.get('dbname') != expected:
             raise ValueError('The inbox DSN differs from the receiver database')
     reader_role = None
     if reader:
@@ -44,13 +50,19 @@ def migrate(expected, owner, reader=None):
                        has_column_privilege('public.commerce_delivery', 'state', 'SELECT'),
                        has_table_privilege('public.commerce_delivery', 'INSERT, UPDATE, DELETE, TRUNCATE')
             """).fetchone()
-            if database != expected or not read_state or table_writer:
+            if database != expected or reader_role != 'commerce_status_reader' or not read_state or table_writer:
                 raise ValueError('Use the existing restricted inbox status identity')
     with psycopg.connect(owner, autocommit=True,
                          options='-c lock_timeout=2000ms -c statement_timeout=15000ms') as db:
         database, role = db.execute('SELECT current_database(), current_user').fetchone()
         if database != expected or role == reader_role:
             raise ValueError('Use the dedicated inbox schema owner')
+        if check_only:
+            if not db.execute("""SELECT has_schema_privilege('public','CREATE') AND
+                NOT EXISTS (SELECT FROM pg_class WHERE oid = to_regclass('public.commerce_delivery')
+                            AND NOT pg_has_role(relowner, 'USAGE'))""").fetchone()[0]:
+                raise ValueError('Inbox schema owner mismatch')
+            return
         db.execute((ROOT / 'integrations/commerce/inbox.sql').read_text())
         if reader_role:
             db.execute(sql.SQL("""
@@ -69,20 +81,32 @@ def main():
     parser.add_argument('--dotenv', type=Path, required=True)
     parser.add_argument('--receiver-config', type=Path, required=True)
     parser.add_argument('--operator-env', type=Path)
+    parser.add_argument('--check-only', action='store_true')
+    parser.add_argument('--database')
     args = parser.parse_args()
+    stage = 'private configuration'
     try:
         config = read_private_json(args.receiver_config)
         inbox, inventory = config['inbox_database'], config['mp_database']
-        if not inbox or inbox == inventory:
+        if not inbox or inbox == inventory or (args.database and inbox != args.database):
             raise ValueError('Use a dedicated order inbox database')
+        stage = 'receiver projection'
         with tempfile.TemporaryDirectory() as tmp:
             projection = Path(tmp) / 'receiver.env'
             project(args.dotenv, projection, 'receiver')
+            stage = 'operator projection'
             reader = read_inbox_dsn(args.operator_env) if args.operator_env else None
-            migrate(inbox, read_inbox_dsn(projection), reader)
-    except (OSError, ValueError, KeyError, psycopg.Error):
-        parser.exit(1, 'Inbox schema preparation failed; check the reviewed database and roles.\n')
-    print('Inbox schema prepared. Commerce writers remain fenced.')
+            stage = 'database identity, owner or restricted reader validation'
+            migrate(inbox, read_inbox_dsn(projection), reader, check_only=args.check_only)
+    except InvalidDSN:
+        parser.exit(1, 'Inbox schema: malformed DSN or dotenv quoting.\n')
+    except (KeyError, MissingSetting, FileNotFoundError):
+        parser.exit(1, f'Inbox schema: missing configuration during {stage}.\n')
+    except psycopg.Error as exc:
+        parser.exit(1, f'Inbox schema: database connection or SQL failed ({exc.sqlstate or "connection"}).\n')
+    except (OSError, ValueError, TypeError):
+        parser.exit(1, f'Inbox schema preparation failed during {stage}.\n')
+    print('Inbox preflight passed.' if args.check_only else 'Inbox schema prepared.')
 
 
 if __name__ == '__main__':

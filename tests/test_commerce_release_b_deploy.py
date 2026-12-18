@@ -366,6 +366,10 @@ class ReleaseBDeployTests(unittest.TestCase):
             (systemd / 'rootedops-order-operator.service').write_text('[Unit]\n')
             (run / 'usps-production-authorized').write_text('')
             (run / 'commerce-order-operator-authorized').write_text('')
+            for name in ('mp-shipping.env', 'commerce-order-operator.env',
+                         'commerce-order-operator-authorized', 'usps-production-authorized'):
+                (run / name).touch(mode=0o600)
+                (run / name).chmod(0o600)
             runtime = t / 'runtime'
             (runtime / 'integrations/commerce').mkdir(parents=True)
             (runtime / 'scripts').mkdir(parents=True)
@@ -387,7 +391,7 @@ class ReleaseBDeployTests(unittest.TestCase):
             self.assertTrue(upgrade['ok'], upgrade)
 
             # Unapproved writer marker MUST still block even during in-place upgrade
-            (run / 'commerce-order-worker-authorized').write_text('')
+            (run / 'commerce-order-worker-authorized').touch(mode=0o600)
             blocked = deploy.host_install_plan(ROOT, systemd, run, etc, None, dotenv, ['operator'],
                                                runtime_root=runtime, in_place_upgrade=True)
             self.assertIn('active_authorization_markers', blocked['blockers'])

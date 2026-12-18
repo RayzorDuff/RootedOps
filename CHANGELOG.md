@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Validate quoted commerce database settings and authorized service state before upgrades. Drain admission and USPS workers and preserve paused schedules.
+
 - Resolve the configured restricted postage accounting login from the private dotenv and pass it to the deployment grant SQL; reject administrative or owning grantees before applying grants.
 
 - Require delivery or collection receipts for Woo completion, resolve preparation wording from assignments and provide opt-in completion with single-order recovery. Reconciliation checks the Woo receipt digest against the original local claim.
