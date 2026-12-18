@@ -62,6 +62,41 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(record["plan"], "team")
         self.assertEqual(record["quota_state"], "unknown")
         self.assertEqual(record["status"], "quota_unknown")
+        self.assertEqual(record["quota_reason"], "team_allowance_query_not_supported")
+
+    def test_routing_projection(self):
+        record = inv.base_record("ai-rooted", "claude")
+        record.update(email="private-identity", organization="private-org",
+                      quota_domain="opaque", quota_reason="team_allowance_query_not_supported")
+        snapshot = inv.routing_snapshot([record])
+        self.assertEqual(snapshot["schema_version"], 1)
+        row = snapshot["resources"][0]
+        self.assertNotIn("email", row)
+        self.assertNotIn("organization", row)
+        self.assertEqual(row["quota_domain"], "opaque")
+        self.assertEqual(row["quota_state"], "unknown")
+
+    def test_self_rejects_non_worker(self):
+        from types import SimpleNamespace
+        with patch.object(inv.sys, "argv", ["inventory", "--self"]), patch.object(
+            inv.pwd, "getpwuid", return_value=SimpleNamespace(pw_name="unconfigured")
+        ), self.assertRaises(SystemExit):
+            inv.main()
+
+    def test_self_routes_without_sudo(self):
+        from types import SimpleNamespace
+        from contextlib import redirect_stdout
+        import io
+        record = inv.base_record("ai-rooted", "claude")
+        with patch.object(inv.sys, "argv", ["inventory", "--self", "--routing"]), patch.object(
+            inv.pwd, "getpwuid", return_value=SimpleNamespace(pw_name="ai-rooted")
+        ), patch.object(inv, "local", return_value=[record]) as local, patch.object(
+            inv.subprocess, "run"
+        ) as run, redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(inv.main(), 0)
+        local.assert_called_once_with("ai-rooted")
+        run.assert_not_called()
+        self.assertIn('"schema_version": 1', out.getvalue())
 
     def test_no_inherited_api_key(self):
         with patch.dict(inv.os.environ, {"ANTHROPIC_API_KEY": "test-only", "OPENAI_API_KEY": "test-only"}):
