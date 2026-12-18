@@ -134,19 +134,44 @@ if [[ -n "$BACKUP_DIR" ]]; then
   "${DOCKER[@]}" inspect --format '{{.State.Running}}' "$INBOX_CONTAINER" | grep -qx true
 fi
 
-if (( ! SKIP_SYSTEMD )) && [[ "$SYSTEMD_DIR" == /etc/systemd/system ]]; then
-  # Serialize deployments with the existing backup-stack host lock.
-  lock_dir="${LOCAL_STAGING_PARENT:-/var/tmp/rootedops-backups}"
-  if (( ! DRY_RUN )); then
-    mkdir -p "$lock_dir"
-    exec 9>>"$lock_dir/.rootedops-backup.lock"
-  elif [[ -f "$lock_dir/.rootedops-backup.lock" ]]; then
-    exec 9<"$lock_dir/.rootedops-backup.lock"
-  fi
-  if [[ -f "$lock_dir/.rootedops-backup.lock" ]]; then
-    flock -n 9 || { echo "Backup or deployment in progress" >&2; exit 1; }
-  fi
+# Match backup-stack's caller override, then canonical dotenv, then default.
+# Parse a literal path only. Never source deployment credentials as shell code.
+lock_dir="${LOCAL_STAGING_PARENT:-}"
+if [[ -z "$lock_dir" ]]; then
+  lock_dir=$(python3 -B - "$ENV_FILE" <<'PY'
+import re
+import shlex
+import sys
+
+path = ""
+with open(sys.argv[1]) as source:
+    for line in source:
+        match = re.match(r"^\s*(?:export\s+)?LOCAL_STAGING_PARENT=(.*)$", line)
+        if not match:
+            continue
+        raw = match[1].strip()
+        try:
+            values = shlex.split(raw, comments=True)
+        except ValueError:
+            sys.exit("Malformed LOCAL_STAGING_PARENT")
+        if len(values) > 1 or any(c in raw for c in ("$", chr(96), "\\", ";", "|", "&", "<", ">")):
+            sys.exit("Use a literal absolute LOCAL_STAGING_PARENT")
+        path = values[0] if values else ""
+print(path or "/var/tmp/rootedops-backups")
+PY
+)
 fi
+[[ "$lock_dir" == /* ]] || { echo "Absolute LOCAL_STAGING_PARENT required" >&2; exit 1; }
+lock="$lock_dir/.rootedops-backup.lock"
+if (( ! DRY_RUN )); then
+  mkdir -p "$lock_dir"
+  exec 9>>"$lock"
+  flock -n 9 || { echo "Backup or deployment in progress" >&2; exit 1; }
+elif [[ -f "$lock" ]]; then
+  exec 9<"$lock"
+  flock -n 9 || { echo "Backup or deployment in progress" >&2; exit 1; }
+fi
+
 host=("${SUDO[@]}" "$PYTHON_BIN" -B "$ROOT/scripts/deploy_commerce_release_b.py"
       --repo "$ROOT" --runtime-root "$ROOT" --runtime-user "$RUNTIME_USER"
       --systemd-dir "$SYSTEMD_DIR" --run-dir "$RUN_DIR" --etc-dir "$ETC_DIR")
@@ -181,6 +206,7 @@ if (( DRY_RUN )); then
   exit 0
 fi
 
+mutating=0
 paused=()
 resume_timers() {
   local timer failed=0
@@ -192,7 +218,16 @@ resume_timers() {
 cleanup() {
   local rc=$?
   trap - EXIT
-  resume_timers || rc=1
+  if (( ! mutating )); then
+    resume_timers || rc=1
+  elif (( rc != 0 )); then
+    # A late verification failure may follow a partially successful resume.
+    for timer in ${paused[@]+"${paused[@]}"}; do
+      "${SUDO[@]}" systemctl stop "$timer" || echo "URGENT: verify timer stopped: $timer" >&2
+    done
+    echo "PARTIAL INSTALL: keep workers fenced. Previously active timers: ${paused[*]:-none}" >&2
+    echo "Inspect schema, grants, units and projections against the verified backup. Repair or roll back, rerun acceptance, then manually start only the listed timers. Leave notifications paused." >&2
+  fi
   exit "$rc"
 }
 if (( ! SKIP_SYSTEMD )) && [[ "$SYSTEMD_DIR" == /etc/systemd/system ]]; then
@@ -256,6 +291,7 @@ if [[ -n "$BACKUP_DIR" ]]; then
 fi
 if (( ! SKIP_INBOX_SCHEMA )); then
   echo "==> [3/6] Preparing inbox"
+  mutating=1
   "${schema_cmd[@]}"
     if ! "${DOCKER[@]}" inspect --format '{{.State.Running}}' "$INBOX_CONTAINER" 2>/dev/null | grep -qx true; then
       echo "GRANT VERIFICATION FAILED: inbox container not running: $INBOX_CONTAINER" >&2
@@ -278,11 +314,13 @@ if (( ! SKIP_INBOX_SCHEMA )); then
 fi
 if (( APPLY_POSTAGE_GRANTS )); then
   echo "==> [4/6] Applying postage grants"
+  mutating=1
   postage_grants
   echo "POSTAGE_GRANTS_OK"
 fi
 if (( ! SKIP_SYSTEMD )); then
   echo "==> [5/6] Installing commerce units and projections"
+  mutating=1
   "${install_cmd[@]}"
   if [[ "$SYSTEMD_DIR" == /etc/systemd/system ]]; then
     "${SUDO[@]}" systemctl daemon-reload
@@ -296,7 +334,6 @@ if (( ! SKIP_SYSTEMD )); then
   echo "==> [6/6] Checking installation before restoring schedules"
   "${host[@]}" accept --config "$RECEIVER_CONFIG"
   resume_timers
-  paused=()
   if [[ "$SYSTEMD_DIR" == /etc/systemd/system ]]; then
     after=$("${install_cmd[@]}" --dry-run)
     "$PYTHON_BIN" -B -c '

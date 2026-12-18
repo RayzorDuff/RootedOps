@@ -1,4 +1,5 @@
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -92,12 +93,46 @@ class PostageRoleTests(unittest.TestCase):
                 self.assertIn(message, result.stderr)
                 self.assertNotIn('sentinel', result.stderr + result.stdout)
 
+    @unittest.skipUnless(shutil.which("flock"), "Linux host lock")
+    def test_backup_and_deployment_contend_for_same_lock(self):
+        import fcntl
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "backup").mkdir()
+            for name in ("backup-stack.sh", "volume-tools.sh"):
+                shutil.copy(ROOT / "backup" / name, root / "backup")
+            dotenv = root / ".env"
+            configured = root / "configured staging"
+            dotenv.write_text(f'LOCAL_STAGING_PARENT="{configured}"\n')
+            dotenv.chmod(0o600)
+            env = dict(os.environ, COMMERCE_NO_SUDO="1")
+            env.pop("LOCAL_STAGING_PARENT", None)
+            deploy = ["bash", ROOT / "scripts/deploy_commerce.sh", "--dotenv", dotenv,
+                      "--python", sys.executable, "--skip-systemd", "--skip-inbox-schema"]
+            for parent in (configured, root / "override"):
+                if parent != configured:
+                    env["LOCAL_STAGING_PARENT"] = str(parent)
+                parent.mkdir()
+                with (parent / ".rootedops-backup.lock").open("w") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    for cmd in (["bash", root / "backup/backup-stack.sh"], deploy, deploy + ["--dry-run"]):
+                        result = subprocess.run(cmd, env=env, capture_output=True, text=True)
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn("backup", result.stderr.lower())
+                        self.assertRegex(result.stderr, "running|in progress")
+                subprocess.run(deploy, env=env, check=True, capture_output=True)
+
     def test_deploy_passes_postage_role_as_psql_variable(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             shim = root / "python"
             shim.write_text("#!/bin/sh\nprintf 'mp_shipping_accounting\\n'\n")
             shim.chmod(0o700)
+            if not shutil.which("flock"):
+                # This argument-forwarding test also runs on non-Linux workstations.
+                lock = root / "flock"
+                lock.write_text("#!/bin/sh\nexit 0\n")
+                lock.chmod(0o700)
             docker = root / "docker"
             log = root / "docker.log"
             docker.write_text(
@@ -109,7 +144,7 @@ class PostageRoleTests(unittest.TestCase):
             dotenv = root / ".env"
             dotenv.touch()
             env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"],
-                       TEST_LOG=str(log), COMMERCE_DOCKER_DIRECT="1", COMMERCE_NO_SUDO="1")
+                       LOCAL_STAGING_PARENT=tmp, TEST_LOG=str(log), COMMERCE_DOCKER_DIRECT="1", COMMERCE_NO_SUDO="1")
             result = subprocess.run(
                 ["bash", str(ROOT / "scripts/deploy_commerce.sh"), "--dotenv", str(dotenv),
                  "--python", str(shim), "--skip-inbox-schema", "--skip-systemd",

@@ -481,10 +481,17 @@ The apply acquires the backup lock, stops only active admission and USPS
 timers, waits up to 300 seconds for their workers, then verifies a private
 dump before schema changes. On timeout inspect the worker and retry after it
 finishes. Never stop a running carrier or accounting worker to clear the gate.
-The exit handler restores the original schedules even on failure. A failure
-after installation requires inspection of the installed files and database
-before retrying. There is no automatic schema rollback. Keep notification
-schedules paused and preserve the standalone operator drop-in.
+Before the first schema, grant or installation attempt, failures restore only
+the timers stopped by this run. After that boundary, a failed upgrade leaves
+those schedules fenced, including on failed acceptance. Record the printed
+timer list. Check schema, privileges, units and projections against the backup,
+repair or roll back, and repeat acceptance before manually starting only the
+listed timers. Keep notifications paused. There is no automatic rollback.
+
+Backup and deployment both lock `.rootedops-backup.lock` under the exported
+`LOCAL_STAGING_PARENT`, then the canonical dotenv value, defaulting to
+`/var/tmp/rootedops-backups`. Use a literal absolute path and the same
+override for both commands.
 
 For a reviewed grant update append `--apply-postage-grants` to **both**
 commands. The existing `mp_shipping_accounting` login must authenticate to
