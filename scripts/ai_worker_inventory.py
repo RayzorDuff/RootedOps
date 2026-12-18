@@ -1,0 +1,334 @@
+#!/usr/bin/env python3
+"""Read-only native worker identity and allowance inventory, without inference."""
+
+import argparse
+import asyncio
+import datetime as dt
+import hashlib
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import signal
+import subprocess
+import sys
+
+PROFILES = {
+    "ai-edanks": ("codex", "antigravity"),
+    "ai-dank": ("codex", "antigravity"),
+    "ai-rooted": ("codex", "antigravity", "claude"),
+}
+TIMEOUT = 35
+MAX_RESPONSE = 1024 * 1024
+
+
+def utc_now():
+    return dt.datetime.now(dt.timezone.utc).isoformat()
+
+
+def utc_reset(value):
+    try:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return dt.datetime.fromtimestamp(value, dt.timezone.utc).isoformat()
+        if isinstance(value, str) and value:
+            parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+            if parsed.tzinfo is not None:
+                return parsed.astimezone(dt.timezone.utc).isoformat()
+    except (ValueError, OverflowError, OSError):
+        pass
+    return None
+
+
+def fraction(value):
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 1:
+        return value
+    return None
+
+
+def domain(provider, *parts):
+    if not all(isinstance(p, str) and p for p in parts):
+        return None
+    return hashlib.sha256(json.dumps([provider, *parts]).encode()).hexdigest()
+
+
+def group_state(windows):
+    values = [w["remaining_fraction"] for w in windows]
+    if any(v == 0 for v in values):
+        return "exhausted"
+    if not values or any(v is None for v in values):
+        return "unknown"
+    return "available"
+
+
+def codex_usage(data):
+    groups = []
+    buckets = data.get("rateLimitsByLimitId")
+    if not isinstance(buckets, dict) or not buckets:
+        default = data.get("rateLimits")
+        buckets = {"codex": default} if isinstance(default, dict) else {}
+    for key, bucket in buckets.items():
+        if not isinstance(bucket, dict):
+            continue
+        windows = []
+        for label in ("primary", "secondary"):
+            item = bucket.get(label)
+            if not isinstance(item, dict):
+                continue
+            used = item.get("usedPercent")
+            used_fraction = fraction(used / 100) if isinstance(used, (int, float)) and not isinstance(used, bool) else None
+            windows.append({
+                "window": label,
+                "duration_minutes": item.get("windowDurationMins"),
+                "remaining_fraction": 1 - used_fraction if used_fraction is not None else None,
+                "reset_at": utc_reset(item.get("resetsAt")),
+            })
+        state = group_state(windows)
+        if bucket.get("rateLimitReachedType") or bucket.get("spendControlReached"):
+            state = "blocked"
+        groups.append({"id": key, "state": state, "windows": windows})
+    state = "unknown"
+    if data.get("ordinaryUsageAllowed") is False:
+        state = "blocked"
+    elif groups and any(g["state"] == "available" for g in groups):
+        state = "available" if data.get("ordinaryUsageAllowed") is True else "unknown"
+    elif groups and all(g["state"] in ("blocked", "exhausted") for g in groups):
+        state = "blocked"
+    return state, groups
+
+
+def agy_usage(data):
+    if data.get("status") != "SUCCESS":
+        return "unknown", []
+    command = data.get("command")
+    if not isinstance(command, dict) or command.get("name") != "usage":
+        return "unknown", []
+    payload = command.get("data")
+    if not isinstance(payload, dict) or not isinstance(payload.get("groups"), list):
+        return "unknown", []
+    groups = []
+    for group in payload["groups"]:
+        if not isinstance(group, dict) or not isinstance(group.get("buckets"), list):
+            continue
+        windows = []
+        for bucket in group["buckets"]:
+            if not isinstance(bucket, dict):
+                continue
+            windows.append({
+                "id": bucket.get("id"),
+                "window": bucket.get("window"),
+                "remaining_fraction": fraction(bucket.get("remaining_fraction")),
+                "reset_at": utc_reset(bucket.get("reset_time")),
+            })
+        groups.append({"name": group.get("name"), "description": group.get("description"),
+                       "windows": windows, "state": group_state(windows)})
+    state = "available" if any(g["state"] == "available" for g in groups) else "unknown"
+    if groups and all(g["state"] == "exhausted" for g in groups):
+        state = "exhausted"
+    return state, groups
+
+
+def native_environment(account, home):
+    # Do not inherit API keys, custom provider URLs or other users' configuration.
+    return {"HOME": home, "USER": account, "LOGNAME": account,
+            "PATH": home + "/.local/bin:/usr/bin:/bin", "LANG": "C.UTF-8"}
+
+
+def run_native(args, env, home, *, include_stderr=False):
+    result = subprocess.run(args, cwd=home, env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=TIMEOUT)
+    if len(result.stdout) + len(result.stderr) > MAX_RESPONSE:
+        raise ValueError("oversized response")
+    output = result.stdout + (b"\n" + result.stderr if include_stderr else b"")
+    return result.returncode, output.decode("utf-8", errors="strict")
+
+
+def checked(args, env, home):
+    code, output = run_native(args, env, home)
+    if code:
+        raise RuntimeError("native command unsuccessful")
+    return output
+
+
+async def codex_rpc(env, home):
+    proc = await asyncio.create_subprocess_exec(
+        str(Path(home) / ".local/bin/codex"), "app-server",
+        cwd=home, env=env, stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        limit=MAX_RESPONSE, start_new_session=True,
+    )
+
+    async def send(message):
+        proc.stdin.write((json.dumps(message) + "\n").encode())
+        await proc.stdin.drain()
+
+    async def receive(request_id):
+        for _ in range(256):
+            line = await proc.stdout.readline()
+            if not line:
+                raise RuntimeError("app server disconnected")
+            response = json.loads(line)
+            if response.get("id") == request_id:
+                if "error" in response or not isinstance(response.get("result"), dict):
+                    raise RuntimeError("RPC rejected")
+                return response["result"]
+        raise RuntimeError("response limit exceeded")
+
+    async def request(request_id, method, params=None):
+        msg = {"id": request_id, "method": method}
+        if params is not None:
+            msg["params"] = params
+        await send(msg)
+        return await asyncio.wait_for(receive(request_id), TIMEOUT)
+
+    try:
+        await request(1, "initialize", {"clientInfo": {
+            "name": "rootedops_inventory", "title": "RootedOps Inventory", "version": "0.1.0"}})
+        await send({"method": "initialized", "params": {}})
+        account = await request(2, "account/read", {"refreshToken": False})
+        if not isinstance(account.get("account"), dict) or account["account"].get("type") != "chatgpt":
+            return account, None
+        try:
+            limits = await request(3, "account/rateLimits/read")
+        except (RuntimeError, ValueError, TimeoutError, OSError):
+            limits = None
+        return account, limits
+    finally:
+        if proc.returncode is None:
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                await asyncio.wait_for(proc.wait(), 5)
+            except TimeoutError:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                await proc.wait()
+
+
+def base_record(account, provider):
+    return {
+        "resource_id": account + "-" + provider, "linux_account": account,
+        "provider": provider, "observed_at": utc_now(),
+        "authenticated": None, "email": None, "plan": None,
+        "quota_domain": None, "quota_state": "unknown", "quota_groups": [],
+        "model_ids": None, "qualification": "not_evaluated",
+        "status": "unknown", "source": None,
+    }
+
+
+def collect(account, provider, env, home):
+    record = base_record(account, provider)
+    try:
+        if provider == "codex":
+            record["source"] = "codex_app_server"
+            record["version"] = checked([home + "/.local/bin/codex", "--version"], env, home).strip()
+            auth, limits = asyncio.run(codex_rpc(env, home))
+            identity = auth.get("account")
+            if not isinstance(identity, dict) or identity.get("type") != "chatgpt":
+                record["authenticated"] = False if identity is None else None
+                record["status"] = "unsupported_or_unauthenticated"
+                return record
+            record.update(authenticated=True, email=identity.get("email"), plan=identity.get("planType"))
+            routing = auth.get("workspaceRouting")
+            account_id = routing.get("chatgptAccountId") if isinstance(routing, dict) else None
+            limit_id = limits.get("accountId") if isinstance(limits, dict) else None
+            if account_id and limit_id and account_id != limit_id:
+                record["status"] = "identity_mismatch"
+                return record
+            record["quota_domain"] = domain(provider, account_id or limit_id)
+            if limits is not None:
+                record["quota_state"], record["quota_groups"] = codex_usage(limits)
+            record["status"] = "ok" if record["quota_state"] != "unknown" else "quota_unknown"
+        elif provider == "antigravity":
+            record["source"] = "agy_cli"
+            exe = home + "/.local/bin/agy"
+            record["version"] = checked([exe, "--version"], env, home).strip()
+            code, output = run_native([exe, "login", "--status"], env, home, include_stderr=True)
+            match = re.search(r"^Signed in as ([^\s]+) \(Google OAuth\)\.?$", output, re.M)
+            if code or not match:
+                record["status"] = "auth_unverified"
+                return record
+            record.update(authenticated=True, email=match.group(1))
+            record["quota_domain"] = domain(provider, record["email"].casefold())
+            payload = json.loads(checked([exe, "usage", "--json"], env, home))
+            record["quota_state"], record["quota_groups"] = agy_usage(payload)
+            try:
+                output = checked([exe, "models"], env, home)
+                record["model_ids"] = [line.split()[0] for line in output.splitlines() if line.strip()]
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                pass
+            record["status"] = "ok" if record["quota_state"] != "unknown" else "quota_unknown"
+        else:
+            record["source"] = "claude_auth_status"
+            exe = home + "/.local/bin/claude"
+            if not os.path.isfile(exe):
+                exe = "/usr/bin/claude"
+            record["version"] = checked([exe, "--version"], env, home).strip()
+            _, output = run_native([exe, "auth", "status"], env, home)
+            data = json.loads(output)
+            record["authenticated"] = data.get("loggedIn") if isinstance(data.get("loggedIn"), bool) else None
+            if record["authenticated"] and data.get("authMethod") == "claude.ai":
+                record.update(email=data.get("email"), plan=data.get("subscriptionType"),
+                              organization=data.get("orgName"), login_expires_at=utc_reset(data.get("loginExpiresAt")))
+                record["quota_domain"] = domain(provider, data.get("orgId"), data.get("email"))
+                record["status"] = "quota_unknown"
+            else:
+                record["status"] = "unsupported_or_unauthenticated"
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, TimeoutError, TypeError, AttributeError):
+        # Do not echo native stderr, prompts, raw account payloads or credentials.
+        record["status"] = "probe_failed"
+    return record
+
+
+def local(account):
+    info = pwd.getpwuid(os.geteuid())
+    if info.pw_name != account:
+        raise SystemExit("Worker identity mismatch")
+    os.chdir(info.pw_dir)
+    env = native_environment(account, info.pw_dir)
+    return [collect(account, p, env, info.pw_dir) for p in PROFILES[account]]
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--account", action="append", choices=PROFILES)
+    ap.add_argument("--local-worker", choices=PROFILES, help=argparse.SUPPRESS)
+    args = ap.parse_args()
+    if args.local_worker:
+        print(json.dumps(local(args.local_worker)))
+        return 0
+    if os.geteuid() == 0:
+        ap.error("run as a trusted non-root operator with existing sudo authorization")
+    records = []
+    source = Path(__file__).read_bytes()
+    for account in args.account or PROFILES:
+        try:
+            # Stream reviewed source to the target account: no permission to access
+            # the production checkout is required. Never grant sudo to workers.
+            result = subprocess.run(
+                ["sudo", "-n", "-H", "-u", account, "--", "/usr/bin/python3", "-",
+                 "--local-worker", account], input=source, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, timeout=360,
+            )
+            if result.returncode or len(result.stdout) > MAX_RESPONSE:
+                raise RuntimeError("worker probe failed")
+            rows = json.loads(result.stdout)
+            expected = [(account, p) for p in PROFILES[account]]
+            if [(r.get("linux_account"), r.get("provider")) for r in rows] != expected:
+                raise RuntimeError("worker identity mismatch")
+            records.extend(rows)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, TypeError, AttributeError, KeyError):
+            for provider in PROFILES[account]:
+                row = base_record(account, provider)
+                row["status"] = "worker_probe_failed"
+                records.append(row)
+    print(json.dumps({"schema_version": 1, "observed_at": utc_now(), "resources": records}, indent=2))
+    return 1 if any(r["status"] in ("probe_failed", "worker_probe_failed", "identity_mismatch", "auth_unverified") for r in records) else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
