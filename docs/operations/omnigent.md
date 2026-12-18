@@ -171,6 +171,23 @@ Claude Team allowance: official [Team plan documentation](https://support.claude
 
 Use the already authenticated native Antigravity Starter profiles as the initial free execution candidates, subject to entitlement and repository policy. In the authenticated UI explicitly select the appropriate dedicated production host and native Antigravity harness, then verify actual account and a fresh quota observation. Use a synthetic isolated workspace first; demonstrate read, scoped edit and test with approvals, denial of unauthorized access, session reconnection and retained result. Do not run against a production checkout or automatically substitute a different identity after an allowance limit. This is supervised acceptance, not unattended dispatch authorization.
 
+The exact deployed upstream revision documents [OpenCode native support](https://github.com/omnigent-ai/omnigent/blob/0814a5599d516862ab6e1bfd5e5c09a31f76c559/docs/opencode-native.md), including the pinned `@opencode/cli@2.0.32` setup and signed-out free models. Pilot on one approved native account only (for example ai-dank), with no active work interrupted. Inspect Node/npm and any existing OpenCode install first; do not overwrite an incompatible installation. If absent, use the native user's own npm prefix, never sudo/npm as root:
+
+```bash
+# Run within the approved native account's login shell.
+export PATH="$HOME/.local/bin:$PATH"
+node --version
+npm --version
+command -v opencode || true
+# Only when the CLI is absent and local prerequisites are satisfied:
+npm install -g --prefix "$HOME/.local" @opencode/cli@2.0.32
+opencode --version
+opencode models
+"$HOME/.local/opt/omnigent-v0.24.0/bin/omni" host status
+```
+
+Use the UI's native OpenCode harness on that host, explicitly select a currently free signed-out model (check the live catalog and [pricing/data terms](https://opencode.ai/docs/console/models)), and supervise a synthetic fixture-only canary. Do not sign in or configure payment/API credentials for this pilot; do not allow model fallback. Upstream's example is `opencode/big-pickle`, but free pricing is temporary and must be rechecked. If the harness is unavailable, use the pinned CLI's setup diagnostics and confirm host service PATH before any planned idle runner restart; do not bypass version checks. Successful installation or text inference alone does not qualify edit/test containment. OpenCode's native harness requests tool permissions, but documented token snapshot limitations make unattended execution inappropriate pending review.
+
 Next qualify independently authorized free API/model paths from the existing Mac AI registry (#194, #195); check actual deployed harness support, current zero-cost model pricing, provider data policy, quota and credential scope before installing or enabling. Use separate scoped credentials under the intended native worker, not copied operator/Mac credentials; no paid fallback. Prefer a supported pinned native harness or an upstream-compatible restricted runner mechanism. Dell connectivity remains #196; its context-limit handling remains #192, separate from provider allowance. No need to wait for the Dell before the existing Starter workers are qualified.
 
 ## Backup, TestN restore, and validation boundary
