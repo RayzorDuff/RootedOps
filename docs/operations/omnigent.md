@@ -133,6 +133,113 @@ Confirm `uv` is installed, the systemd user service has the intended PATH (inclu
 3. Run a supervised synthetic read-only check (`wc -l fixture.txt`): confirm the UI displays the exact command, approve once and verify output/exit status, then deny a second request and confirm no execution occurs.
 4. Keep unattended shell and edit execution disabled until independent OS-level filesystem and network containment checks pass on a synthetic canary workspace.
 
+## Native worker authentication and repository access
+
+Reproduce authentication independently of the deployment login and the Omnigent server container. Perform onboarding as the authorized operator, one dedicated Linux identity at a time, with no active session interrupted. The names below describe the intended production profiles; the actual subscription identity and entitlement must be verified privately at runtime. No email addresses, credential values, account IDs, live inventory output or private keys belong in Git.
+
+| Linux account | Native authentication to qualify | Repository access |
+|---|---|---|
+| ai-edanks | Codex and Antigravity, approved personal subscriptions | Independently registered repository credential |
+| ai-dank | Codex and Antigravity, approved business subscriptions; OpenCode with separately authorized free provider access | Independently registered repository credential |
+| ai-rooted | Codex, Antigravity and Claude Code Team, approved nonprofit identities | Independently registered repository credential |
+
+Provider account ownership, beneficiary, privacy and quota eligibility are distinct from the execution account name. Do not register extra identities to evade quota limits or infer authorization from a login. Do not copy the deployment user's SSH key, .env, provider token caches or general GitHub credentials into a worker.
+
+### GitHub SSH host trust and worker keys
+
+Prepare SSH under the actual worker identity, not the deployment login. The public GitHub host key is not a user credential. Check it against [GitHub's published fingerprints and known-host entries](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints) at provisioning time. Do not use an unverified ssh-keyscan result or disable strict checking. An existing mismatched entry requires investigation; do not overwrite it.
+
+For an approved fresh production host, run as the trusted operator with existing sudo access:
+
+```bash
+for ACCOUNT in ai-edanks ai-dank ai-rooted; do
+  sudo -H -u "$ACCOUNT" bash -c '
+    umask 077
+    mkdir -p "$HOME/.ssh"
+    chmod 700 "$HOME/.ssh"
+    touch "$HOME/.ssh/known_hosts"
+    chmod 600 "$HOME/.ssh/known_hosts"
+    if ssh-keygen -F github.com -f "$HOME/.ssh/known_hosts" >/dev/null; then
+      echo "Existing GitHub host entry; verify it against official fingerprints"
+    else
+      echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" >> "$HOME/.ssh/known_hosts"
+    fi
+    KEY="$HOME/.ssh/id_ed25519"
+    if [ -e "$KEY" ] || [ -e "$KEY.pub" ]; then
+      echo "Existing key found; inspect authorization before reuse"
+    else
+      ssh-keygen -t ed25519 -f "$KEY" -N "" -C "omnigent-$USER"
+    fi
+  '
+done
+```
+
+The example creates an independent, non-passphrase service key only if the default path is absent; protect the private key with owner-only filesystem permissions and use only approved repository-specific grants. If any pre-existing key has another purpose, create a separate named key and configure a dedicated SSH host alias/IdentityFile after review; do not overwrite or broaden the existing key. Check for conflicts and avoid taking another runner's credential.
+
+Retrieve public keys only:
+
+```bash
+for ACCOUNT in ai-edanks ai-dank ai-rooted; do
+  echo "=== $ACCOUNT ==="
+  sudo -H -u "$ACCOUNT" cat "/home/$ACCOUNT/.ssh/id_ed25519.pub"
+done
+```
+
+On [the RootedOps repository's deploy keys settings](https://github.com/RayzorDuff/RootedOps/settings/keys), register each verified public key separately, using a descriptive worker label. GitHub [deploy keys](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys) grant access to one repository, and their write permission is broad within that repository. Default to read-only for clone/research; enable write only with operator authorization for the specific repository and worker. Enforce protected main/release branches and reviewed topic-branch publication; do not assume a deploy key enforces a topic-branch-only policy. Git author name/email is separate from SSH authentication; configure only approved attribution privately, never hardcode an email in Git. The production operator authorized write access to the three RootedOps worker deploy keys; this is installation-specific approval, not a default for new repositories or TestN. Other repositories need separately scoped credentials. Do not reuse the same deploy key across repositories; prefer a future GitHub App with short-lived installation tokens scoped to approved repositories and explicit contents/PR/issues/checks permissions.
+
+Validate exact read access under the worker account:
+
+```bash
+for ACCOUNT in ai-edanks ai-dank ai-rooted; do
+  echo "=== $ACCOUNT ==="
+  sudo -H -u "$ACCOUNT" \
+    env GIT_SSH_COMMAND="ssh -o BatchMode=yes -o StrictHostKeyChecking=yes" \
+    git ls-remote git@github.com:RayzorDuff/RootedOps.git refs/heads/main
+done
+```
+
+A host-key error is a trust failure; `Permission denied (publickey)` is a user authentication failure; success proves only read access and the returned ref. Do not infer remote push or PR API access from a local commit or ls-remote. Validate write access by separately authorized topic-branch publication from an isolated checkout, and PR creation using an independently authorized GitHub API mechanism. Do not test by pushing main, changing branch protection, or modifying production. Use the web New project Repository mode on the intended runner, canonical SSH remote, approved base branch and unused destination; if the clone failed, inspect the destination and runner error before retrying. Folder mode can reference a separately validated worker-owned checkout; it does not prove per-task isolation. Never point a task at the operational deployment checkout.
+
+### Native provider authentication
+
+Under each intended worker login, set `PATH="$HOME/.local/bin:$PATH"`, confirm the installed version and use the provider's supported interactive sign-in on fresh installation or after an expired login. Check the current CLI help before login; do not log out a running or already authenticated worker.
+
+- Codex: `codex login` (use supported browser/device flow for a headless host, where offered), then `codex login status`. Select subscription authentication, not a separately billed API key.
+- Antigravity: `agy login --help`, then the native `agy login` browser flow, `agy login --status`, `agy usage --json`, and `agy models`. Preserve the approved account and sandbox settings; OAuth and separately authorized Gemini API are distinct resources.
+- Claude Code: on ai-rooted only, `claude auth login` and the supported browser flow; verify `claude auth status`. Select the intended Team organization/member seat, not metered Console or extra usage. Team allowance preflight remains explicitly unknown in the supported inventory path.
+- Omnigent: use the pinned native installer and supported sign-in/host enable steps above. Preserve unique host names and stable identities on same-host recovery; never register recovered TestN native runners with production credentials.
+
+After login, run the read-only worker inventory below, retain private output only as needed, and separately qualify the execution capabilities. Authenticated and installed is not execution-ready; distinguish blocked, unknown and stale quota. These procedures do not create new subscriptions or authorize paid fallback.
+
+### OpenRouter through native OpenCode
+
+Use the existing eligible funded OpenRouter account only after confirming authorization, current zero-cost catalog, rate limits and data policy. A historical qualifying purchase can increase free-model request allowance, but is not proof of remaining daily capacity. Create a dedicated production key with zero-dollar key limit and, where available, a server/provider-side allowlist restricted to verified free models. Do not reuse a paid LibreChat key or copy a Mac credential; shared account limits remain shared regardless of key or host. Do not raise the spending limit or enable fallback to a paid model if the zero-limit pilot fails.
+
+OpenCode's pinned [native integration](https://github.com/omnigent-ai/omnigent/blob/0814a5599d516862ab6e1bfd5e5c09a31f76c559/docs/opencode-native.md) imports the selected account's OpenCode credential store at conversation launch. On the intended native account (initial pilot ai-dank), use an operator-controlled SSH terminal outside Omnigent's recorded conversation:
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+opencode auth login
+# Choose OpenRouter and enter the dedicated API key at the protected prompt.
+opencode models openrouter
+```
+
+Never enter a key into an agent prompt, GitHub comment, shell command argument or recorded Omnigent terminal. Do not paste private credentials into the production .env. Verify the exact zero-price model in the live [OpenRouter catalog](https://openrouter.ai/collections/free-models) and create a new supervised native OpenCode conversation; select that model explicitly (the OpenCode provider/model syntax is distinct from the built-in opencode models). Stop on paid-model selection, authentication or usage-limit failure; no automatic fallback. If the runner does not discover the updated credential, inspect the native setup/credential import and relaunch the new conversation rather than restarting an unrelated active session. OpenCode 2.x's credential storage and per-conversation private data can contain secrets; never export the database or raw auth file into Git/sign-in logs.
+
+For the existing Mac-only credential, the previously configured Keychain service is `rootedops.mac-ai.openrouter-free` under account `mac-ai`. On the **local Mac**, the operator can retrieve it to the clipboard if needed for its approved purpose:
+
+```bash
+security find-generic-password -a mac-ai -s rootedops.mac-ai.openrouter-free -w | pbcopy
+# Clear the clipboard promptly after the authorized use:
+pbcopy < /dev/null
+```
+
+This is not a Linux command or permission to reuse the Mac credential on the Linode. Prefer separate production API credentials on the same eligible account.
+
+### Fresh deployment versus recovery
+
+Keep a private operator-controlled registry of approved repository/worker grants, intended provider identities, key labels and expiration, host identity, credential storage location, reauthentication/revocation steps and acceptance results; record no actual secret values in the source repo. Preserve encrypted, access-controlled recovery material only according to an independently reviewed credential backup contract. Do not assume a RootedOps backup already includes all native credentials. On a fresh replacement production host prefer generating new repository keys, registering their public halves, reauthenticating providers and creating replacement scoped API keys; revoke obsolete keys only after confirming the replacement and preserving pending work. On an existing host recovery preserve correct UID/GID, owner-only modes and stable host identity; never blindly restore a provider OAuth cache or private runner config into a different account. TestN remains credential-isolated with its own approved identities and no production reconnection or task replay. Keep working sessions/checkpoints before any credential rotation and re-run read-only inventory, repository access, capability/containment and recovery acceptance before enabling scheduled work. Coordinate the incomplete native recovery mechanism with #210.
+
 ## Read-only native worker inventory
 
 From the RootedOps checkout, a trusted production operator with existing permission to assume the dedicated native execution accounts can run:
