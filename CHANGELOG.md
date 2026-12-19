@@ -14,6 +14,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 - Integrate Omnigent orchestration Phase 3 (#216): a GET-only, allowlisted Omnigent discovery and reconciliation client using an operator-issued device-grant token; worker-side task workspace provisioning at the exact published SHA with automatic base clones, checkpoint resumption, identity and authorization checks, per-account locking and scratch workspaces; per-harness verification of the pinned model before a one-time task prompt release; deterministic submission classification; a shared Dell inference resource with a read-only availability probe (#286). Session dispatch remains disabled.
 
+- Add Dell inference qualification tooling (#286): a read-only Windows hardware and offload diagnostic, a busy-aware performance benchmark comparing cold and warm native Ollama, OpenAI-compatible and harness execution across context sizes with truncation, reasoning and tool-call checks, and a synthetic coding qualification suite whose evidence proposes, but never applies, routing qualifications. The Dell stays ineligible for coding.
+
 - Add deterministic, provider-independent AI workspace inventory, idempotent base-repository and worktree provisioning, legacy adoption, reviewed cleanup planning, guarded execution and receipts without enabling unattended deletion.
 
 - Require fresh per-order Clover and acquirer clearance for reviewed Woo completion. Add read-only comparison of MushroomProcess shipment coverage and ERPNext Sales Order status.
