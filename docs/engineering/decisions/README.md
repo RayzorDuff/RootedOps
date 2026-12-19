@@ -4,6 +4,8 @@ Durable decisions describe context, alternatives, the choice and consequences. T
 
 - [Commerce tax determination](commerce-tax-determination.md) compares provider options and identifies checkout verification and rollout gates.
 - [Documentation authority and preservation](documentation-authority.md) defines the maintained documentation surface and indexed historical context.
+- [Omnigent worker routing](omnigent-worker-routing.md) defines dry-run worker recommendation: attested observation provenance, shared quota pools, keyed quota-domain migration, hard authorization boundaries, deferred sponsorship routing and bounded probes for unknown allowance.
+- [Omnigent task orchestration](omnigent-task-orchestration.md) defines durable task identity and lifecycle, shared-quota reservations, task (not conversation) handoff with verified checkpoint preservation, duplicate-dispatch prevention and the #212 workspace and checkpoint receipt contract.
 - Runtime ownership and integration decisions are summarized in [Architecture](../../ARCHITECTURE.md), with detailed original rationale in [the source archive](../archive/README.md).
 
 Add a named decision when a real architectural choice needs durable rationale; do not create empty numbered ADRs merely to populate this directory.

@@ -4,11 +4,33 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Separate staged and active Omnigent picker agent definitions, and make withdrawal reliable. The active directory supplies the seeded agents and the packaged-agent roster through an optional Compose `env_file`, so withdrawn agents stay hidden while their conversations keep them. The roster is never empty. Rollback restores a backup. `check-session` reads private host IDs through the routing loader (`--hosts-file`) and is documented as a supervised operator check, not a browser safeguard. The initial picker set is Claude Code plus free OpenCode agents with a recorded acceptance of their pinned model. Add a production rollout procedure in place of the separate test3 deployment.
+
+- Add staged manual recovery for interrupted native tasks that orchestration never registered (`scripts/ai_manual_task_recovery.py`). It covers source-account inspection and checkpointing with reviewed untracked files and sanitized session artifacts, authorized fast-forward publication to an independent recovery branch, and resumable destination provisioning under an authorized different account. An integrity-checked receipt carries state between stages, and placeholder arguments are refused before anything is written.
+
+- Add a credential-free catalog and idempotent OpenCode configuration manager for free inference providers (Gemini Developer API, Groq, OpenRouter, Cloudflare Workers AI, NVIDIA API catalog), disabled by default, with zero-cost model allowlists that fail closed, separately reported authentication, availability, quota, model qualification and privacy authorization, and API inference records in the worker inventory. Add a managed, sandboxed Antigravity settings tool that refuses bypass modes and reports per-session approval drift.
+
 - Add a manually run catalog request worker (`scripts/commerce_catalog_requests.py`) for MushroomProcess `096` creation and link-verification requests. ERPNext comes first and WooCommerce drafts are created only once. Identities are read back and verified, interrupted or lost responses are reconciled by SKU and source key without duplicates, and failures are reported with explicit outcomes.
 
 - Carry MushroomProcess catalog visibility into reviewed Woo draft creation, add a confirmed worker that applies and reads back only `catalog_visibility`, and report visibility observed by stock publication without affecting the stock receipt.
 
 - Add a read-only native AI worker identity and quota inventory diagnostic with private runtime observations and explicit unknown quota handling.
+
+- Add dry-run Omnigent worker recommendation: operator-attested inventory ingestion, shared quota pools, explainable eligibility and rejection reasons, provider entitlement, repository and privacy boundaries, configurable premium reserve, provisional ratings, approved bounded probes for unknown allowance, structured context-limit versus allowance failure classification and an Omnigent session/workspace routing contract, without dispatch. Sponsorship is retained as metadata; sponsor-based routing is deferred.
+
+- Add durable Omnigent task orchestration: provider-independent task records and lifecycle in a transactional SQLite store, shared-quota reservations with expiry and conflict refusal, task (not conversation) handoff that requires verified preservation of unpublished work and resolved external effects, duplicate-dispatch prevention, restart reconciliation, an Omnigent v0.24.0 launch-request adapter with discovered harness capabilities and the #212 workspace and checkpoint receipt contract. Session dispatch remains disabled.
+
+- Support an optional operator-issued key for private quota-domain identifiers in the native worker inventory, with labelled schemes so shared pools stay correlated during migration.
+
+- Expose RootedOps workers in Omnigent's native browser picker (#216, #195): reviewed pinned agents (harness and exact model) rendered for `OMNIGENT_BUILTIN_AGENT_DIRS` only from fresh account-bound readiness evidence, with idempotent rendering, backup, verification and rollback, an inert Compose default, and a pre-prompt session check for host, account and model. OpenCode provider keys use account-local `{file:}` references with explicit activation and zero-cost default models; enablement now honors saved credentials and the Dell `local-only` placeholder is accepted. API provider inventory reports usage without inventing allowance, and an account-local guard refuses `--dangerously-skip-permissions` for Antigravity. Dispatch remains supervised.
+
+- Integrate Omnigent orchestration Phase 3 (#216): a GET-only, allowlisted Omnigent discovery and reconciliation client using an operator-issued device-grant token; worker-side task workspace provisioning at the exact published SHA with automatic base clones, checkpoint resumption, identity and authorization checks, per-account locking and scratch workspaces; per-harness verification of the pinned model before a one-time task prompt release; deterministic submission classification; a shared Dell inference resource with a read-only availability probe (#286). Session dispatch remains disabled.
+
+- Add interrupted-task recovery for Omnigent workers: read-only workspace inventory and dry-run planning, quiescence checks, non-destructive restricted and Git snapshots of committed, staged, unstaged and untracked work, fast-forward-only publication with a verified checkpoint receipt, uncertain-effect recording, idempotent single-flight recovery, routing-aware replacement preparation that prefers free resources, a structured continuation handoff and authorized replacement provisioning at the recovered commit. Dispatch remains disabled.
+
+- Add Dell inference qualification tooling (#286): a read-only Windows hardware and offload diagnostic, a busy-aware performance benchmark comparing cold and warm native Ollama, OpenAI-compatible and harness execution across context sizes with truncation, reasoning and tool-call checks, and a synthetic coding qualification suite whose evidence proposes, but never applies, routing qualifications. The Dell stays ineligible for coding.
+
+- Add deterministic, provider-independent AI workspace inventory, idempotent base-repository and worktree provisioning, legacy adoption, reviewed cleanup planning, guarded execution and receipts without enabling unattended deletion.
 
 - Require fresh per-order Clover and acquirer clearance for reviewed Woo completion. Add read-only comparison of MushroomProcess shipment coverage and ERPNext Sales Order status.
 
