@@ -1,0 +1,7 @@
+{
+  "id": "user-synth-0001",
+  "email": "synthetic-operator@example.invalid",
+  "custom_instructions": {
+    "about_user_message": "Synthetic operator profile for unit tests."
+  }
+}
