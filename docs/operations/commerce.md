@@ -373,6 +373,14 @@ explicitly reviewed mapping lifecycle shared consistently by stock publication
    - If any legacy listing must remain disabled or non-legacy listings have open
      orders, stay in `dynamic_reviewed` (or pause the stock timer/order cycle
      cleanly) rather than forcing `legacy_24`.
+   - A mapping that never reached WooCommerce can never confirm a shutdown by
+     readback. Since MushroomProcess `097`, disabling such a mapping completes
+     locally with recorded evidence. A mapping disabled earlier stays
+     `disable_pending` and blocks this guard (and stock publication in
+     `legacy_24`); clear it only with MushroomProcess's reviewed **Clear Stale
+     Shutdown** action, which re-checks that it has no remote identity, request,
+     sync evidence, orders or claimed shutdown. Do not edit flags, bypass the
+     guard or switch catalog modes to work around it.
    - Retain `mp_catalog_*` tables and `mp_catalog_mapping_revisions` as immutable
      audit history; never overwrite active commerce databases with an older dump.
 
@@ -431,6 +439,22 @@ python3 scripts/commerce_catalog_requests.py --config /run/credentials/catalog-r
   --limit 5 --confirm-live-writes
 ```
 
+**ERPNext Item Groups (MushroomProcess `097`).** The new-product form offers
+ERPNext's leaf Item Groups from a snapshot that this worker records, so Appsmith
+never holds ERP credentials. Record it after installing 097 and whenever Item
+Groups change (the page marks the list stale after 24 hours):
+
+```bash
+# Read-only ERPNext GET; records the list in MushroomProcess and processes no request.
+python3 scripts/commerce_catalog_requests.py --config /run/credentials/catalog-requests/catalog.json \
+  --refresh-item-groups
+```
+
+The ERP user needs read access to Item Group. An empty, malformed or possibly
+truncated (more than 500) list is refused and the previous snapshot stays in use.
+MushroomProcess refuses a creation request whose Item Group is not in the latest
+snapshot.
+
 The private configuration (mode `0600` or a systemd credential named
 `catalog.json`) contains `mp_dsn` (the restricted `mp_catalog_worker` login),
 `woo_origin`, `woo_authorization`, `erp_origin`, `erp_authorization` (a Sales
@@ -461,6 +485,9 @@ Each run does three things, in order:
 3. **Reconcile uncertain requests.** The worker searches by SKU and source key.
    It completes the request if the product exists and fails it if not. It never
    creates a product while reconciling.
+
+The worker claims only creation and link requests. Remote shutdowns are settled by
+stock publication readback, not by this worker.
 
 Outcomes, and what to do in MushroomProcess:
 
