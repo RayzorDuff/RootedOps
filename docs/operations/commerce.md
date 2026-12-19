@@ -389,9 +389,9 @@ A product outside the fixed 24-product cohort is sellable only in
 `dynamic_reviewed` mode. Legacy `legacy_24` mode neither publishes its stock nor
 admits its orders.
 
-- **Creation**: `execute_new_product_request` creates the non-sellable draft with
-  the declared visibility (hidden when none is declared). Variation drafts inherit
-  the parent product's visibility.
+- **Creation**: the catalog request worker (below) creates the non-sellable draft
+  with the declared visibility (hidden when none is declared) and records the
+  visibility it reads back.
 - **Reviewed apply**: after an operator saves the intent and chooses *Apply to Woo*,
   run the catalog visibility worker with the restricted `mp_catalog_worker` login.
   It verifies the product ID, SKU and `_rootedops_source_key`, changes only
@@ -414,6 +414,70 @@ python3 scripts/commerce_catalog_visibility.py --config /run/credentials/catalog
 
 Deploy the updated `rootedops-fulfillment.php` mu-plugin for stock-publication drift
 reports. Until then, visibility is verified only by the apply worker.
+
+### New products and existing-product links (MushroomProcess `096`)
+
+Operators queue two kinds of request in Inventory & Commerce Mapping. **Request
+New ERP + Woo Drafts** asks for new ERPNext and WooCommerce drafts. **Save Link +
+Request Verification** asks to verify products that already exist. Neither request
+activates a mapping. Run the catalog request worker yourself; no timer or
+workflow runs it. MushroomProcess shows *request queued* until you do.
+
+```bash
+# Preview: lists the work a live run would take and keeps no change.
+python3 scripts/commerce_catalog_requests.py --config /run/credentials/catalog-requests/catalog.json
+# Process up to five requests.
+python3 scripts/commerce_catalog_requests.py --config /run/credentials/catalog-requests/catalog.json \
+  --limit 5 --confirm-live-writes
+```
+
+The private configuration (mode `0600` or a systemd credential named
+`catalog.json`) contains `mp_dsn` (the restricted `mp_catalog_worker` login),
+`woo_origin`, `woo_authorization`, `erp_origin`, `erp_authorization` (a Sales
+Manager API key) and `site_key`. These are the same keys that the visibility and
+tax workers use. The command prints a JSON summary. It exits `1` when any request
+failed or is uncertain.
+
+Each run does three things, in order:
+
+1. **Recover interrupted claims.** A claim older than `--stale-minutes` (default
+   15) becomes *uncertain* and is only reconciled.
+2. **Process pending requests.**
+   - New product: ERPNext comes first. The worker creates or confirms the Item,
+     the draft Commercial Product Content and the Item Price, using the
+     request's idempotency key. It then looks up the WooCommerce product by SKU
+     and checks the product's `_rootedops_source_key`. If no product exists, it
+     creates one simple draft with zero stock and the declared visibility. It
+     reads the product back and creates the ERPNext Commerce Channel Mapping
+     with sync disabled. Finally it records the verified identities in
+     MushroomProcess.
+   - Existing-product link: the worker reads the WooCommerce product (and
+     variation) and the ERPNext Item. The SKU, IDs and Item code must match
+     exactly what the operator entered. The source key belongs on the parent or
+     simple product, where stock publication checks it. The worker writes a
+     missing source key only when the operator confirmed that write. It creates
+     a missing ERPNext channel mapping with sync disabled and never changes the
+     sync state of an existing mapping.
+3. **Reconcile uncertain requests.** The worker searches by SKU and source key.
+   It completes the request if the product exists and fails it if not. It never
+   creates a product while reconciling.
+
+Outcomes, and what to do in MushroomProcess:
+
+| Outcome | Meaning | Operator action |
+| --- | --- | --- |
+| Completed | Identities were read back and recorded as verified | Review content, price, tax and visibility, then activate |
+| Failed | A definite refusal (for example a WooCommerce 4xx, an ERPNext validation error, a SKU used by another product, or a reconcile that found nothing). Nothing was created in WooCommerce by that step | Read the error, correct the cause, then *Retry Failed Request* or *Abandon Draft* |
+| Uncertain | WooCommerce or ERPNext may have applied the write, but the response was lost, or a later step failed | Run the worker again. Do not resubmit |
+| Reconciliation stopped | Five reconcile attempts gave no definite answer | Search ERPNext and WooCommerce for the reserved SKU and source key, then confirm the check and *Cancel Request* in MushroomProcess; *Retry Failed Request* searches before creating |
+
+A lost response never produces a duplicate. Every attempt searches before it
+creates, reconciliation never creates, and WooCommerce rejects a second product
+with the same SKU. The worker creates simple products only. For a variation,
+create it under its reviewed parent in ERPNext and WooCommerce, then use link
+verification. New products remain drafts. Content review and publication in
+ERPNext, tax readiness (the reviewed catalog tax procedure) and activation in
+MushroomProcess are separate reviewed steps.
 
 ## Recurring Commercial Catalog Publication (`#86`)
 

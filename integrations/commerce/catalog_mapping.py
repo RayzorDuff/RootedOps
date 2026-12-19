@@ -1,4 +1,4 @@
-"""Reviewed dynamic catalog cohort, idempotent draft product creation, and editorial drift checks (#222).
+"""Reviewed dynamic catalog cohort, verified product creation and linking, and editorial drift checks.
 
 Preserves system ownership:
 - MushroomProcess owns physical inventory, mappings, reservations, and fulfillment.
@@ -511,179 +511,416 @@ def record_stock_visibility(mp, site, active, receipt, actor):
         return {"updated": 0, "error": f"{type(exc).__name__}: {exc}"[:300]}
 
 
-def execute_new_product_request(mp, erp, woo, req, *, actor="catalog-worker", price_list="Standard Selling"):
-    """Execute one claimed MP create_new_product request with canonical ERP-first creation,
-    idempotent WooCommerce non-sellable draft creation, and safe uncertain recovery.
+ERP_CREATE = "/api/method/rootedops_commerce.catalog_mapping.create_or_link_product"
+ERP_SYNC_MAPPING = "/api/method/rootedops_commerce.catalog_mapping.sync_channel_mapping"
+REQUEST_KINDS = ("create_new_product", "link_existing")
 
-    - Never auto-publishes products.
-    - Never fabricates $0 price or infers tax policy.
-    - Never overwrites existing WooCommerce imagery or protected fields.
+
+class CatalogRequestRejected(Exception):
+    """A definite refusal: nothing was written remotely by this step."""
+
+
+def _definite_rejection(exc):
+    """True when a remote refusal is definite (HTTP 4xx except timeout/throttle)."""
+    if isinstance(exc, (CatalogRequestRejected, ValueError)):
+        return True
+    code = getattr(exc, "code", None)
+    return isinstance(code, int) and 400 <= code < 500 and code not in (408, 425, 429)
+
+
+def _describe(exc):
+    if isinstance(exc, CatalogRequestRejected):
+        return str(exc)[:300]
+    code = getattr(exc, "code", None)
+    detail = f"HTTP {code}" if isinstance(code, int) else type(exc).__name__
+    text = str(exc).strip()
+    return (f"{detail}: {text}" if text and text != detail else detail)[:300]
+
+
+def _catalog_worker(mp, payload):
+    with mp.connect() as db:
+        raw = db.execute("SELECT public.mp_catalog_worker(%s::jsonb)", (json.dumps(payload),)).fetchone()[0]
+        db.commit()
+    return json.loads(raw) if isinstance(raw, str) else raw
+
+
+def _settle(mp, req, action, actor, **fields):
+    body = dict(action=action, request_id=str(req["request_id"]), actor=actor, **fields)
+    if req.get("claim_token"):
+        body["claim_token"] = str(req["claim_token"])
+    return _catalog_worker(mp, body)
+
+
+def _fail(mp, req, actor, message):
+    _settle(mp, req, "fail_request", actor, error=message[:500])
+    return {"request_id": str(req["request_id"]), "status": "failed", "error": message[:500]}
+
+
+def _uncertain(mp, req, actor, message):
+    _settle(mp, req, "mark_uncertain", actor, error=message[:500])
+    return {"request_id": str(req["request_id"]), "status": "uncertain", "error": message[:500]}
+
+
+def _erp_call(erp, path, payload):
+    return erp.request(erp.base + path, erp.authorization, "POST", {"payload": json.dumps(payload)})["message"]
+
+
+def _record_creation_visibility(mp, req, product, variation, actor):
+    """Report the WooCommerce visibility observed after creation or link (MP 094).
+
+    Informational: a failure is returned for the summary and never changes
+    the request outcome; the stock publisher reports visibility again later.
     """
-    request_id = str(req["request_id"])
-    claim_token = str(req["claim_token"]) if req.get("claim_token") else None
-    idem_key = req["idempotency_key"]
-    p = dict(req["payload"])
-    sku = (p.get("sku") or "").strip()
-    title = (p.get("public_title") or "").strip()
-    erp_item_code = (p.get("erp_item_code") or sku).strip()
-    source_key = (p.get("source_key") or f"rootedops:catalog:{idem_key}").strip()
+    try:
+        entry = visibility_readback(req["ecommerce_id"], product, variation)
+        _visibility_worker(mp, {"action": "record_readback", "provider": req.get("provider") or "woocommerce",
+                                "site_key": req.get("site_key") or "danks.store", "actor": actor,
+                                "source": "product_creation", "results": [entry]})
+        return None
+    except Exception as exc:  # reported, never fatal
+        return f"Visibility readback not recorded ({_describe(exc)})"
+
+
+def _owned_by(doc, source_key):
+    return woo_meta_value_or_none(doc, "_rootedops_source_key") == source_key
+
+
+def execute_new_product_request(mp, erp, woo, req, *, actor="catalog-worker", price_list="Standard Selling"):
+    """Execute one claimed MP create_new_product request (MP 096).
+
+    ERPNext stays canonical: its Item, draft Commercial Product Content and
+    Item Price are established first with the request's idempotency key. The
+    WooCommerce product is then found by SKU and verified by its
+    `_rootedops_source_key` meta, or created once as a non-sellable draft.
+
+    Outcomes (returned, never raised for remote errors):
+    - completed: identities read back and recorded as verified.
+    - failed: a definite refusal before any WooCommerce create was sent, or a
+      reconcile that found no product. Retrying is safe because every attempt
+      searches before it creates and WooCommerce enforces unique SKUs.
+    - uncertain: the create request was sent and its outcome is unknown, or a
+      later step failed. The request is then only reconciled, never re-created.
+    """
+    p = dict(req.get("payload") or {})
+    reconcile = bool(req.get("reconcile_only"))
+    sku = str(p.get("sku") or "").strip()
+    title = str(p.get("public_title") or "").strip()
+    erp_item_code = str(p.get("erp_item_code") or "").strip()
+    source_key = str(p.get("source_key") or "").strip()
     product_type = p.get("product_type") or "simple"
-    # MP 094 carries the declared storefront visibility; without it keep the
-    # established hidden draft. Woo stores visibility on the parent product.
     visibility = p.get("catalog_visibility") or "hidden"
-    if visibility not in CATALOG_VISIBILITIES:
-        raise ValueError("Reviewed catalog_visibility must be visible, catalog, search or hidden")
-    parent_woo_id = (str(p["parent_woo_id"]).strip() if p.get("parent_woo_id") else None)
     tax_hint = p.get("tax_class") or "pending_erp_review"
+    site = req.get("site_key") or "danks.store"
+    provider = req.get("provider") or "woocommerce"
 
     try:
-        price = Decimal(str(p["price"]))
+        price = Decimal(str(p.get("price")))
         if not price.is_finite() or price <= 0 or price != price.quantize(Decimal("0.01")):
             raise ValueError
-    except (KeyError, TypeError, InvalidOperation, ValueError):
-        raise ValueError("Explicit positive reviewed price required")
+    except (TypeError, InvalidOperation, ValueError):
+        return _fail(mp, req, actor, "Explicit positive reviewed price required")
+    if not all((sku, title, erp_item_code, source_key, p.get("uom"), p.get("category"), p.get("currency"))):
+        return _fail(mp, req, actor, "Incomplete reviewed product creation payload (title, SKU, ERP Item, source key, "
+                                     "UOM, category and currency are required)")
+    if visibility not in CATALOG_VISIBILITIES:
+        return _fail(mp, req, actor, "Reviewed catalog_visibility must be visible, catalog, search or hidden")
+    if product_type != "simple":
+        return _fail(mp, req, actor, "The request worker creates simple products only. Create a variation in "
+                                     "ERPNext and WooCommerce under its reviewed parent, then use link verification")
 
-    if not all((sku, title, erp_item_code, p.get("uom"), p.get("category"), p.get("currency"))):
-        raise ValueError("Incomplete reviewed product creation payload")
+    def find():
+        doc = woo.find_by_source_or_sku(source_key=source_key, sku=sku, parent_woo_id=None)
+        if doc is not None and not _owned_by(doc, source_key):
+            raise CatalogRequestRejected(f"WooCommerce SKU {sku} already belongs to product {doc.get('id')} with a "
+                                         "different source key; use link verification or choose another SKU")
+        return doc
 
-    # 1. Establish canonical ERPNext Item, Commercial Product Content (Draft), and Item Price FIRST
     erp_payload = {
-        "idempotency_key": idem_key,
-        "item_code": erp_item_code,
-        "public_title": title,
-        "item_group": p["category"],
-        "stock_uom": p["uom"],
-        "price": format(price, ".2f"),
-        "currency": p["currency"],
-        "price_list": price_list,
-        "tax_class": tax_hint,
-        "source_key": source_key,
-        "provider": req.get("provider", "woocommerce"),
-        "site_key": req.get("site_key", "danks.store"),
-        "sku": sku,
-        "ecommerce_id": req.get("ecommerce_id"),
+        "idempotency_key": req["idempotency_key"], "item_code": erp_item_code, "public_title": title,
+        "item_group": p["category"], "stock_uom": p["uom"], "price": format(price, ".2f"),
+        "currency": p["currency"], "price_list": price_list, "tax_class": tax_hint, "source_key": source_key,
+        "provider": provider, "site_key": site, "sku": sku, "ecommerce_id": req.get("ecommerce_id"),
     }
-    erp_res = erp.request(
-        erp.base + "/api/method/rootedops_commerce.catalog_mapping.create_or_link_product",
-        erp.authorization,
-        "POST",
-        {"payload": json.dumps(erp_payload)},
-    )["message"]
+    if p.get("short_description"):
+        erp_payload["short_description"] = p["short_description"]
 
-    # 2. Idempotent WooCommerce non-sellable draft creation (reconcile existing by source_key/SKU first!)
+    # 1. Reconcile first when the earlier outcome is unknown: never create.
+    woo_doc = None
+    if reconcile:
+        try:
+            woo_doc = find()
+        except Exception as exc:
+            if _definite_rejection(exc):
+                return _fail(mp, req, actor, _describe(exc))
+            return _uncertain(mp, req, actor, f"WooCommerce lookup failed ({_describe(exc)}); reconcile again")
+        if woo_doc is None:
+            return _fail(mp, req, actor, f"Reconciliation found no WooCommerce product with SKU {sku} and source key "
+                                         f"{source_key}; nothing was created. Review, then Retry Request")
+
+    # 2. Canonical ERPNext records (idempotent by request key and item code).
     try:
-        existing = woo.find_by_source_or_sku(source_key=source_key, sku=sku, parent_woo_id=parent_woo_id)
-        if existing is not None:
-            woo_doc = existing
-        else:
-            draft_body = {
-                "name": title,
-                "sku": sku,
-                "status": "draft",
-                "catalog_visibility": visibility,
-                "regular_price": format(price, ".2f"),
-                "manage_stock": True,
-                "stock_quantity": 0,
-                "backorders": "no",
-                "meta_data": [
-                    {"key": "_rootedops_source_key", "value": source_key},
-                ],
-            }
-            if tax_hint == "pending_erp_review":
-                draft_body["tax_status"] = "none"
-            else:
-                draft_body["meta_data"].append({"key": "_rootedops_tax_class_review", "value": tax_hint})
-            if p.get("weight_oz"):
-                draft_body["weight"] = str(p["weight_oz"])
-            if p.get("dimensions"):
-                draft_body["dimensions"] = p["dimensions"]
-            if product_type == "variation":
-                if not parent_woo_id:
-                    raise ValueError("parent_woo_id required for variation draft")
-                # A variation has no catalog visibility of its own.
-                draft_body.pop("catalog_visibility")
-                woo_doc = woo.create_variation_draft(parent_woo_id, draft_body)
-            else:
-                draft_body["type"] = "simple"
-                woo_doc = woo.create_simple_draft(draft_body)
+        erp_res = _erp_call(erp, ERP_CREATE, erp_payload)
     except Exception as exc:
-        with mp.connect() as db:
-            db.execute(
-                "SELECT public.mp_catalog_worker(%s::jsonb)",
-                (json.dumps({
-                    "action": "mark_uncertain",
-                    "request_id": request_id,
-                    "claim_token": claim_token,
-                    "error": f"WooCommerce draft creation uncertain ({type(exc).__name__}); reconcile with same idempotency_key",
-                }),),
-            )
-            db.commit()
-        raise
+        if woo_doc is not None:
+            return _uncertain(mp, req, actor, f"WooCommerce product {woo_doc.get('id')} exists but ERPNext failed "
+                                              f"({_describe(exc)}); reconcile again")
+        return _fail(mp, req, actor, f"ERPNext refused or failed before WooCommerce creation ({_describe(exc)}); "
+                                     "no WooCommerce product was created. Correct the cause, then Retry Request")
 
-    if woo_doc.get("status") != "draft":
-        raise ValueError("WooCommerce newly created record must remain non-sellable draft")
+    # 3. WooCommerce: adopt the product already carrying this source key, else create one draft.
+    created = False
+    if woo_doc is None:
+        try:
+            woo_doc = find()
+        except CatalogRequestRejected as exc:
+            return _fail(mp, req, actor, _describe(exc))
+        except Exception as exc:
+            return _fail(mp, req, actor, f"WooCommerce lookup failed before creation ({_describe(exc)}); "
+                                         "nothing was created. Retry Request is safe")
+    if woo_doc is None:
+        body = {
+            "type": "simple", "name": title, "sku": sku, "status": "draft", "catalog_visibility": visibility,
+            "regular_price": format(price, ".2f"), "manage_stock": True, "stock_quantity": 0, "backorders": "no",
+            "meta_data": [{"key": "_rootedops_source_key", "value": source_key}],
+        }
+        if tax_hint == "pending_erp_review":
+            body["tax_status"] = "none"
+        else:
+            body["meta_data"].append({"key": "_rootedops_tax_class_review", "value": tax_hint})
+        if p.get("weight_oz"):
+            body["weight"] = str(p["weight_oz"])
+        if p.get("dimensions"):
+            body["dimensions"] = p["dimensions"]
+        try:
+            woo_doc = woo.create_simple_draft(body)
+            created = True
+        except Exception as exc:
+            if _definite_rejection(exc) and not isinstance(exc, ValueError):
+                return _fail(mp, req, actor, f"WooCommerce rejected the draft ({_describe(exc)}); nothing was created")
+            return _uncertain(mp, req, actor, f"WooCommerce draft creation outcome unknown ({_describe(exc)}); "
+                                              "the worker will reconcile by SKU and source key")
 
-    if product_type == "variation":
-        ext_prod_id = str(parent_woo_id)
-        ext_var_id = str(woo_doc["id"])
-    else:
-        ext_prod_id = str(woo_doc["id"])
-        ext_var_id = None
+    # 4. Read back, verify, link ERPNext channel mapping (sync disabled) and complete.
+    try:
+        product_id = str(woo_doc["id"])
+        doc = woo.get_product(product_id)
+        if str(doc.get("id")) != product_id or doc.get("sku") != sku or not _owned_by(doc, source_key):
+            raise ValueError("WooCommerce readback does not match the requested SKU and source key")
+        if created and doc.get("status") != "draft":
+            raise ValueError("A newly created WooCommerce product must remain a draft")
+        ccm = _erp_call(erp, ERP_SYNC_MAPPING, {
+            "item_code": erp_res["erp_item_code"], "provider": provider, "site_key": site,
+            "external_product_id": product_id, "external_variation_id": "", "external_sku": sku,
+            "ecommerce_id": req.get("ecommerce_id"), "sync_enabled": False, "sync_status": "Pending",
+        })
+        drift = detect_editorial_drift({"public_title": erp_res["erp_public_title"], "short_description": "",
+                                        "full_description": "", "seo_title": "", "seo_description": ""}, doc)
+        completion = {
+            "verified": True,
+            "erp_item_code": erp_res["erp_item_code"], "erp_content_name": erp_res["erp_content_name"],
+            "erp_channel_mapping_name": ccm["name"], "erp_public_title": erp_res["erp_public_title"],
+            "erp_publication_status": erp_res["erp_publication_status"],
+            "erp_editorial_hash": erp_res.get("erp_editorial_hash"),
+            "sku": sku, "external_product_id": product_id, "external_variation_id": None,
+            "woo_title": doc.get("name") or title, "woo_status": doc.get("status"),
+            "woo_catalog_visibility": doc.get("catalog_visibility"),
+            "woo_editorial_hash": drift["woo_editorial_hash"],
+            "editorial_drift_status": drift["editorial_drift_status"],
+            "source_key": source_key, "created": created, "reconciled": reconcile,
+        }
+        if erp_res["erp_item_code"] != erp_item_code:
+            raise ValueError("ERPNext returned a different Item code")
+    except Exception as exc:
+        return _uncertain(mp, req, actor, f"WooCommerce product {woo_doc.get('id')} exists but verification or "
+                                          f"ERPNext linking failed ({_describe(exc)}); reconcile again")
+    _settle(mp, req, "complete_request", actor, result=completion,
+            reason="Created or reconciled ERPNext canonical records and a WooCommerce draft")
+    outcome = {"request_id": str(req["request_id"]), "status": "completed", "result": completion}
+    warning = _record_creation_visibility(mp, req, doc, None, actor)
+    if warning:
+        outcome["warning"] = warning
+    return outcome
 
-    # 3. Link Commerce Channel Mapping in ERPNext (sync_enabled=0 until explicit activation!)
-    ccm_res = erp.request(
-        erp.base + "/api/method/rootedops_commerce.catalog_mapping.sync_channel_mapping",
-        erp.authorization,
-        "POST",
-        {"payload": json.dumps({
-            "item_code": erp_res["erp_item_code"],
-            "provider": req.get("provider", "woocommerce"),
-            "site_key": req.get("site_key", "danks.store"),
-            "external_product_id": ext_prod_id,
-            "external_variation_id": ext_var_id or "",
-            "external_sku": sku,
+
+def execute_link_request(mp, erp, woo, req, *, actor="catalog-worker"):
+    """Verify one claimed MP link_existing request against WooCommerce and ERPNext (MP 096).
+
+    Reads the WooCommerce product (and variation) and the ERPNext Item; the
+    entered SKU, IDs and Item code must match exactly. The source key lives on
+    the parent or simple product, where stock publication checks it. It is
+    written only when the operator confirmed that write and the product has
+    none. ERPNext's channel mapping is created disabled when missing; an
+    existing mapping's sync state is never changed. Nothing is created.
+    """
+    p = dict(req.get("payload") or {})
+    sku = str(p.get("sku") or "").strip()
+    product_id = str(p.get("external_product_id") or "").strip()
+    variation_id = str(p.get("external_variation_id") or "").strip()
+    erp_item_code = str(p.get("erp_item_code") or "").strip()
+    expected_key = str(p.get("source_key") or "").strip()
+    proposed_key = str(p.get("proposed_source_key") or "").strip()
+    site = req.get("site_key") or "danks.store"
+    provider = req.get("provider") or "woocommerce"
+    if not (sku and product_id.isdigit() and erp_item_code and (not variation_id or variation_id.isdigit())):
+        return _fail(mp, req, actor, "Link verification needs the SKU, numeric WooCommerce IDs and ERPNext Item code")
+
+    def read():
+        product = woo.get_product(product_id)
+        variation = woo.get_variation(product_id, variation_id) if variation_id else None
+        return product, variation
+
+    try:
+        product, variation = read()
+        item = erp.get_item(erp_item_code)
+    except Exception as exc:
+        if _definite_rejection(exc):
+            return _fail(mp, req, actor, f"Existing product not found or not readable ({_describe(exc)})")
+        return _uncertain(mp, req, actor, f"Read failed ({_describe(exc)}); the worker will verify again")
+
+    owner = variation if variation is not None else product
+    problems = []
+    if str(product.get("id")) != product_id:
+        problems.append("WooCommerce product ID differs")
+    if variation is not None and (str(variation.get("id")) != variation_id
+                                  or str(variation.get("parent_id") or product_id) != product_id):
+        problems.append("WooCommerce variation does not belong to the product")
+    if variation is None and product.get("type") == "variable":
+        problems.append("The WooCommerce product is variable; enter the variation ID")
+    if str(owner.get("sku") or "").upper() != sku.upper():
+        problems.append(f"WooCommerce SKU is {owner.get('sku')!r}, not {sku!r}")
+    if not item or str(item.get("item_code") or item.get("name")) != erp_item_code:
+        problems.append(f"ERPNext Item {erp_item_code} was not found")
+    elif int(item.get("disabled") or 0):
+        problems.append(f"ERPNext Item {erp_item_code} is disabled")
+    observed_key = woo_meta_value_or_none(product, "_rootedops_source_key")
+    if expected_key and observed_key and observed_key != expected_key:
+        problems.append(f"WooCommerce source key is {observed_key!r}, not the mapping's {expected_key!r}")
+    if problems:
+        return _fail(mp, req, actor, "Link verification failed: " + "; ".join(problems) + ". Nothing was changed")
+
+    source_key = observed_key or expected_key
+    if not observed_key:
+        if not (p.get("allow_source_key_write") and (expected_key or proposed_key)):
+            return _fail(mp, req, actor, "The WooCommerce product has no RootedOps source key. Confirm the source-key "
+                                         "write in Link Existing, then request verification again")
+        source_key = expected_key or proposed_key
+        try:
+            woo.set_source_key(product_id, source_key)
+        except Exception as exc:
+            if _definite_rejection(exc):
+                return _fail(mp, req, actor, f"WooCommerce refused the source-key write ({_describe(exc)})")
+            return _uncertain(mp, req, actor, f"Source-key write outcome unknown ({_describe(exc)}); verify again")
+        try:
+            product, variation = read()
+        except Exception as exc:
+            return _uncertain(mp, req, actor, f"Readback after the source-key write failed ({_describe(exc)})")
+        if woo_meta_value_or_none(product, "_rootedops_source_key") != source_key:
+            return _uncertain(mp, req, actor, "The source-key write did not read back; verify again")
+
+    try:
+        ccm = _erp_call(erp, ERP_SYNC_MAPPING, {
+            "item_code": erp_item_code, "provider": provider, "site_key": site,
+            "external_product_id": product_id, "external_variation_id": variation_id, "external_sku": owner.get("sku"),
             "ecommerce_id": req.get("ecommerce_id"),
-            "sync_enabled": False,
-            "sync_status": "Pending",
-        })},
-    )["message"]
-
-    drift = detect_editorial_drift(
-        {"public_title": erp_res["erp_public_title"], "short_description": "", "full_description": "", "seo_title": "", "seo_description": ""},
-        woo_doc,
-    )
+        })
+        content = erp.get_content(erp_item_code)
+    except Exception as exc:
+        if _definite_rejection(exc):
+            return _fail(mp, req, actor, f"ERPNext refused the channel mapping ({_describe(exc)})")
+        return _uncertain(mp, req, actor, f"ERPNext channel mapping outcome unknown ({_describe(exc)}); verify again")
 
     completion = {
-        "erp_item_code": erp_res["erp_item_code"],
-        "erp_content_name": erp_res["erp_content_name"],
-        "erp_channel_mapping_name": ccm_res["name"],
-        "erp_public_title": erp_res["erp_public_title"],
-        "erp_publication_status": erp_res["erp_publication_status"],
-        "erp_editorial_hash": erp_res["erp_editorial_hash"],
-        "sku": sku,
-        "external_product_id": ext_prod_id,
-        "external_variation_id": ext_var_id,
-        "woo_title": woo_doc.get("name") or title,
-        "woo_status": woo_doc.get("status") or "draft",
-        "woo_catalog_visibility": woo_doc.get("catalog_visibility") if product_type != "variation" else None,
-        "woo_editorial_hash": drift["woo_editorial_hash"],
-        "editorial_drift_status": drift["editorial_drift_status"],
-        "source_key": source_key,
+        "verified": True, "sku": owner.get("sku"), "external_product_id": product_id,
+        "external_variation_id": variation_id or None, "erp_item_code": erp_item_code,
+        "erp_channel_mapping_name": ccm.get("name"), "source_key": source_key,
+        "woo_title": owner.get("name") or product.get("name"), "woo_status": owner.get("status"),
+        "woo_catalog_visibility": product.get("catalog_visibility"),
     }
+    if content:
+        completion.update(erp_content_name=content.get("name"), erp_public_title=content.get("public_title"),
+                          erp_publication_status=content.get("publication_status"))
+        drift = detect_editorial_drift({"public_title": content.get("public_title") or "",
+                                        "short_description": content.get("short_description") or "",
+                                        "full_description": content.get("full_description") or "",
+                                        "seo_title": content.get("seo_title") or "",
+                                        "seo_description": content.get("seo_description") or ""}, owner)
+        completion.update(woo_editorial_hash=drift["woo_editorial_hash"],
+                          editorial_drift_status=drift["editorial_drift_status"])
+    try:
+        _settle(mp, req, "complete_request", actor, result=completion,
+                reason="Verified existing ERPNext and WooCommerce identities")
+    except Exception as exc:
+        # MP refused the evidence (for example the source key belongs to another mapping).
+        return _fail(mp, req, actor, f"MushroomProcess refused the verified identities ({_describe(exc)})")
+    outcome = {"request_id": str(req["request_id"]), "status": "completed", "result": completion}
+    warning = _record_creation_visibility(mp, req, product, variation, actor)
+    if warning:
+        outcome["warning"] = warning
+    return outcome
+
+
+EXECUTORS = {"create_new_product": execute_new_product_request, "link_existing": execute_link_request}
+
+
+def _dispatch(mp, erp, woo, req, actor):
+    kind = req.get("request_kind")
+    if kind not in EXECUTORS:
+        return _fail(mp, req, actor, f"Unsupported catalog request kind {kind!r}")
+    return EXECUTORS[kind](mp, erp, woo, req, actor=actor)
+
+
+def _summary(req, mode, outcome=None):
+    row = {"request_id": str(req["request_id"]), "ecommerce_id": req.get("ecommerce_id"),
+           "request_kind": req.get("request_kind"), "mode": mode, "attempt": req.get("attempt")}
+    if outcome is not None:
+        row.update({k: outcome[k] for k in ("status", "error", "warning") if outcome.get(k)})
+    return row
+
+
+def preview_catalog_requests(mp, *, site, provider="woocommerce", limit=10, stale_minutes=15):
+    """List the work a live run would take, without keeping any change.
+
+    The worker RPC exposes no read-only listing, so recovery and claims run in
+    one transaction that is always rolled back.
+    """
+    peek = {"would_recover": 0, "pending": [], "reconcile": []}
     with mp.connect() as db:
-        db.execute(
-            "SELECT public.mp_catalog_worker(%s::jsonb)",
-            (json.dumps({
-                "action": "complete_request",
-                "request_id": request_id,
-                "claim_token": claim_token,
-                "actor": actor,
-                "reason": "Completed coordinated ERP canonical + WooCommerce draft creation",
-                "result": completion,
-            }),),
-        )
-        db.commit()
-    return completion
+        try:
+            def call(body):
+                raw = db.execute("SELECT public.mp_catalog_worker(%s::jsonb)", (json.dumps(body),)).fetchone()[0]
+                return json.loads(raw) if isinstance(raw, str) else raw
+            base = {"provider": provider, "site_key": site, "actor": "catalog-request-preview"}
+            peek["would_recover"] = call(dict(base, action="recover_stale", stale_minutes=stale_minutes)).get("recovered", 0)
+            for mode, key in (("pending", "pending"), ("reconcile", "reconcile")):
+                while len(peek["pending"]) + len(peek["reconcile"]) < limit:
+                    req = call(dict(base, action="claim_request", mode=mode))
+                    if not req:
+                        break
+                    peek[key].append(_summary(req, mode))
+        finally:
+            db.rollback()
+    return peek
+
+
+def process_catalog_requests(mp, erp, woo, *, site, provider="woocommerce", limit=5, stale_minutes=15,
+                             actor="catalog-request-worker"):
+    """Recover stale claims, then process pending and reconcile-only requests."""
+    recovered = _catalog_worker(mp, {"action": "recover_stale", "provider": provider, "site_key": site,
+                                     "actor": actor, "stale_minutes": stale_minutes}).get("recovered", 0)
+    processed = []
+    for mode in ("pending", "reconcile"):
+        while len(processed) < limit:
+            req = _catalog_worker(mp, {"action": "claim_request", "mode": mode, "provider": provider,
+                                       "site_key": site, "actor": actor})
+            if not req:
+                break
+            try:
+                outcome = _dispatch(mp, erp, woo, req, actor)
+            except Exception as exc:  # MP itself failed: the claim recovers as uncertain later
+                outcome = {"status": "error", "error": f"MushroomProcess call failed ({_describe(exc)}); "
+                                                      "the claim is recovered as uncertain after the stale interval"}
+            processed.append(_summary(req, mode, outcome))
+    return {"recovered": recovered, "processed": processed}
 
 
 from contextlib import contextmanager
