@@ -76,6 +76,18 @@ class OmnigentConfigTests(unittest.TestCase):
     def test_accepts_complete_private_configuration(self):
         validate(complete())
 
+    def test_pinned_agent_settings_are_inert_or_reviewed(self):
+        validate(dict(complete(), OMNIGENT_AGENT_SPEC_DIR="", OMNIGENT_BUILTIN_AGENT_DIRS=""))
+        validate(dict(complete(), OMNIGENT_AGENT_SPEC_DIR="/srv/rootedops/omnigent-agents",
+                      OMNIGENT_BUILTIN_AGENT_DIRS="/etc/omnigent/agents/ro-claude-code.yaml:"
+                                                  "/etc/omnigent/agents/ro-opencode-free.yaml"))
+        for bad in ({"OMNIGENT_BUILTIN_AGENT_DIRS": "/etc/omnigent/agents/ro-claude-code.yaml"},
+                    {"OMNIGENT_AGENT_SPEC_DIR": "relative/dir"},
+                    {"OMNIGENT_AGENT_SPEC_DIR": "/srv/x", "OMNIGENT_BUILTIN_AGENT_DIRS": "/etc/omnigent/agents/polly.yaml"},
+                    {"OMNIGENT_AGENT_SPEC_DIR": "/srv/x", "OMNIGENT_BUILTIN_AGENT_DIRS": "/data/ro-x.yaml"}):
+            with self.assertRaises(ValueError, msg=bad):
+                validate(dict(complete(), **bad))
+
     def test_env_example_pins_verified_digests_and_leaves_secrets_blank(self):
         env_values = host_recovery.template()
         self.assertEqual(env_values["OMNIGENT_SERVER_IMAGE"], VERIFIED_SERVER_IMAGE)
@@ -114,7 +126,11 @@ class OmnigentConfigTests(unittest.TestCase):
         self.assertIn("omnigent", postgres["profiles"])
         self.assertNotIn("ports", postgres)
         self.assertEqual(["127.0.0.1:${OMNIGENT_HTTP_PORT:-18080}:8000"], server["ports"])
-        self.assertEqual(["omnigent_data:/data"], server["volumes"])
+        self.assertEqual(["omnigent_data:/data",
+                          "${OMNIGENT_AGENT_SPEC_DIR:-./omnigent-agents-none}:/etc/omnigent/agents:ro"],
+                         server["volumes"])
+        self.assertEqual("${OMNIGENT_BUILTIN_AGENT_DIRS:-}", server["environment"]["OMNIGENT_BUILTIN_AGENT_DIRS"])
+        self.assertEqual([p.name for p in (ROOT / "docker/omnigent-agents-none").iterdir()], ["README.md"])
         self.assertEqual(server["extra_hosts"], ["${OMNIGENT_OIDC_ORIGIN_HOST:-auth.danks.store}:host-gateway"])
         self.assertNotIn("extra_hosts", postgres)
         self.assertTrue(server["read_only"])
@@ -200,6 +216,9 @@ class OmnigentConfigTests(unittest.TestCase):
     def test_host_recovery_keeps_omnigent_disabled_and_sanitized_in_testn(self):
         env = host_recovery.environment()
         self.assertEqual(env["COMPOSE_PROFILES"], "")
+        # TestN never inherits pinned production agents.
+        self.assertEqual(env.get("OMNIGENT_BUILTIN_AGENT_DIRS", ""), "")
+        self.assertEqual(env.get("OMNIGENT_AGENT_SPEC_DIR", ""), "")
         self.assertEqual(env["OMNIGENT_DOMAIN"], "omnigent-test.dankmushrooms.net")
         self.assertEqual(env["OMNIGENT_PUBLIC_HOST"], "omnigent-test.dankmushrooms.net")
         self.assertEqual(env["OMNIGENT_OIDC_ORIGIN_HOST"], host_recovery.HOSTS["authentik"])

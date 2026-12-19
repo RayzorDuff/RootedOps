@@ -361,6 +361,21 @@ The operator works in Omnigent's web UI with an orchestration agent in the proje
 6. Launch: `prepare-dispatch --discover` builds the verified request for the pinned host and model. Sending it remains a supervised operator step in this increment (see the acceptance procedure).
 7. Monitor, checkpoint and reassign: `observe`, `verify-model`, `record-checkpoint`, `record-failure`, `prepare-handoff` and `authorize-handoff`.
 
+Until supervised dispatch is enabled, launch step 6 from the browser with a pinned agent. Choose the pinned agent and the reserved host in New Chat, and open the workspace path from the provisioning receipt. Do not type anything into the session yet. Then confirm the session before releasing the prompt:
+
+```bash
+python3 scripts/ai_worker_omnigent_client.py --token-file "$TOKEN" discover > discovery.json
+python3 scripts/ai_worker_omnigent_client.py --token-file "$TOKEN" session --session-id "$SESSION" > session.json
+python3 scripts/ai_omnigent_agents.py check-session --dir "$AGENT_DIR" --session session.json --discovery discovery.json
+python3 scripts/ai_worker_orchestration.py record-session TASK ...   # then verify-model and release-prompt
+```
+
+`check-session` exits 0 only when the host is the policy-pinned host of an account the agent was registered for, the model is the pinned model, and no turn has run. If the browser remembered another model for that harness, the session reports `session_model_override_differs`: close it and start again with the pinned model.
+
+Remaining blocker for a launch made entirely in the browser: Omnigent 0.24.0 cannot issue a token scoped to session creation, and cross-account `provision` needs the pending operator sudo rule. Until both are resolved, the worktree is provisioned by command and the session is opened with the provisioned path.
+
+Interrupted tasks use the same session. `ai_task_recovery.py inspect` and `plan` show the recovery eligibility. The operator approves preservation by issuing the authorization document, and `recover` creates the checkpoint and prepares the handoff with a free-first replacement recommendation. The replacement session is then opened from a pinned agent on the recommended host, at the recovered commit, and verified with `check-session`. The original conversation is left untouched. The task, not the native session, moves to the new worker.
+
 #### Shared Dell resource
 
 The Dell is one inference resource shared by every account that reaches it (`shared_resources` in the routing policy). Reservations from all accounts count against one pool of `max_concurrent_sessions`. Its capability qualifications are reviewed policy, not inferred from health: the initial coding qualification failed, so it is never eligible for coding work automatically. `scripts/ai_dell_availability_probe.py --url "$ROOTEDOPS_DELL_OLLAMA_URL" --routing-state` lists available and loaded models over the private network (it calls no inference endpoint) and produces the `local_health` input for `--local-health`. Performance benchmarking and the coding qualification suite are in [Dell inference qualification](dell-inference-qualification.md).
@@ -548,7 +563,7 @@ python3 scripts/ai_free_providers.py rollback --backup ~/.config/opencode/backup
 Key constraints:
 
 - **OpenCode 2.x schema:** Use top-level `providers` (not legacy `provider`), `settings.baseURL`, `env` variable references, explicit `limit.{context,output}`, `capabilities.{tools,input,output}`, and `policies` with `action: "provider.use"`.
-- **Credentials reach native sessions through the account's OpenCode store:** Omnigent v0.24.0 runs each OpenCode session with its own `XDG_DATA_HOME` and seeds it from the worker account's OpenCode credential store (`opencode auth login`), and merges that account's `~/.config/opencode` configuration. Its environment passthrough (`_ENV_PASSTHROUGH_PREFIXES`) forwards only `OPENAI_`, `ANTHROPIC_`, `OPENCODE_`, `DATABRICKS_`, `GEMINI_`, `GOOGLE_` and proxy variables, so `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `CLOUDFLARE_API_KEY`, `CLOUDFLARE_ACCOUNT_ID` and `NVIDIA_API_KEY` set only in the environment are dropped unless their names are listed in `OMNIGENT_RUNNER_ENV_PASSTHROUGH` on that runner. `status` reports a credential as present when it is in either place, without reading its value.
+- **Use an account-local key reference:** Omnigent v0.24.0 runs each OpenCode session with its own data directory. It seeds that directory from the account's OpenCode credential store, but fresh sessions can start without the credential (`No cookie auth credentials found`), because the key fallback skips any provider named in the seed without checking that the credential was imported. This is still present in v0.26.0. Omnigent does merge the account's `~/.config/opencode` provider settings into every session, so reference a private key file from `providers.<id>.settings.apiKey` (below). A credential saved with `opencode auth login` is still detected. Its environment passthrough (`_ENV_PASSTHROUGH_PREFIXES`) forwards only `OPENAI_`, `ANTHROPIC_`, `OPENCODE_`, `DATABRICKS_`, `GEMINI_`, `GOOGLE_` and proxy variables, so `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `CLOUDFLARE_API_KEY`, `CLOUDFLARE_ACCOUNT_ID` and `NVIDIA_API_KEY` set only in the environment are dropped unless their names are listed in `OMNIGENT_RUNNER_ENV_PASSTHROUGH` on that runner. `status` reports a credential as present when it is in either place, without reading its value.
 - **Zero-cost enforcement & mixed providers:** The operator holds purchased OpenRouter credits, so free workers enforce `:free` suffixes (or verified zero pricing) and reject paid models with `paid_model_rejected`. `openrouter/free` is a dynamic router, not an exact pinned model; inspect the response `model` field and do not treat it as pinned without verification.
 - **Data handling:** Free API tiers default to `max_data_classification: "public"` (Google Gemini Developer API free tier and Gemini CLI free tier may use prompts/outputs for product improvement). Do not send private or confidential tasks to free API endpoints.
 - **Routine inventory:** `python3 scripts/ai_worker_inventory.py --self --routing --include-api-providers` emits API-backed inference records separately (`api_resources`, `resource_kind: "api_inference"`) without consuming inference tokens or exposing credentials. Unknown allowances remain `unknown`.
@@ -563,6 +578,22 @@ Operator prerequisites before any free provider is used, per worker account (nev
 | Cloudflare Workers AI | API token and account ID | The account stays on the Workers Free plan | Public until reviewed |
 | NVIDIA API catalog | Developer Program key | Trial credits only | Terms review first: evaluation use only, submitted content may be used for training |
 
+Store each key in a private file in the worker's own account. Never copy a key between accounts, and never put a key on a command line or in `opencode.json`:
+
+```bash
+install -d -m 0700 ~/.config/opencode-secrets
+( umask 077 && cat > ~/.config/opencode-secrets/openrouter.key )   # paste the key, then Ctrl-D
+python3 scripts/ai_free_providers.py set-key-reference --provider openrouter \
+  --key-file ~/.config/opencode-secrets/openrouter.key --dry-run
+python3 scripts/ai_free_providers.py set-key-reference --provider openrouter \
+  --key-file ~/.config/opencode-secrets/openrouter.key
+python3 scripts/ai_free_providers.py apply --enable openrouter     # explicit activation
+python3 scripts/ai_free_providers.py set-default-model --model openrouter/openrouter/free
+python3 scripts/ai_free_providers.py validate
+```
+
+`set-key-reference` writes only `{file:/absolute/path}`; it never reads or prints the key. It refuses a file outside `~/.config/opencode-secrets`, a directory that is not mode 0700, or a key file that is not mode 0600 and owned by the account. Every other provider (including Dell with `apiKey: local-only`), saved credential, MCP block and the existing default model is preserved. Each write keeps a mode-0600 backup for `rollback`. `set-default-model` accepts only an enabled provider and a zero-cost exact model, so a fresh session cannot start on OpenCode's hosted default or a paid model. The same steps apply to Gemini (`google`) and Groq (`groq`).
+
 After a key is stored, run `status`, then `apply --enable <provider>` and `validate`. Each provider then needs a synthetic, public model qualification and explicit operator privacy authorization before it is eligible for a task; authentication, availability, quota, model qualification and privacy authorization are reported and checked separately.
 
 ### Pre-prompt model selection in Omnigent web workflows
@@ -574,8 +605,38 @@ Omnigent v0.24.0 supports exact model selection before sending any task prompt t
 | `GET /v1/hosts/{id}/harnesses/{h}/model-options` | Partial | Supports `codex-native`, `claude-native`, `pi-native`, `devin-native` only; returns error for `opencode-native` and `antigravity-native`. |
 | `POST /v1/sessions` with `model_override` and no `initial_items` | **Supported** | Launches idle with the model pinned; release the prompt only after `verify-model` succeeds. |
 | Orchestration adapter (`prepare-dispatch` / `verify-model` / `release-prompt`) | **Implemented** | Enforces exact `provider/model` for OpenCode, rejects paid models on free workers, and flags `openrouter/free` as a dynamic router. |
-| Web-selectable pinned agent specs (`build_pinned_agent_spec`) | Proposal (dry-run helper) | Emits pinned agent configs for operator registration without modifying upstream Omnigent UI. |
+| Pinned picker agents (`scripts/ai_omnigent_agents.py`) | **Implemented** (server configuration) | Each agent pins harness and exact model; see [Pinned picker agents](#pinned-picker-agents). Antigravity is excluded because it ignores a spec model. |
 | Upstream `HostConnection._handle_model_options` extension | Proposal (not installed) | Would expose pre-launch catalogs for `opencode-native` and `antigravity-native` directly in the web UI. |
+
+### Pinned picker agents
+
+Pinned agents appear in the browser's agent picker with harness and exact model fixed, so a session starts on the intended model before the first prompt. They are rendered from [docs/ai/omnigent-agent-catalog.json](../ai/omnigent-agent-catalog.json) by `scripts/ai_omnigent_agents.py` and seeded by the server from `OMNIGENT_BUILTIN_AGENT_DIRS`. The contract is in [Omnigent native web integration](../engineering/specifications/omnigent-native-web-integration.md). Omnigent 0.24.0 agents cannot pin a host: choose the host in New Chat. Each agent's description, shown on hover, lists the hosts that were ready when it was rendered.
+
+Collect fresh evidence in each worker account (no inference is performed), then render on the server host as the deployment operator:
+
+```bash
+# In each approved worker account's login shell, from its reviewed checkout:
+python3 scripts/ai_worker_inventory.py --self --routing > ~/inventory-$(whoami).json
+python3 scripts/ai_free_providers.py status > ~/provider-status-$(whoami).json
+# Dell, from an account on the private network (optional):
+python3 scripts/ai_dell_availability_probe.py --url "$ROOTEDOPS_DELL_OLLAMA_URL" --routing-state > dell-health.json
+
+# As the deployment operator, after copying those files into a private directory:
+A=/srv/rootedops/omnigent-agents          # generated; outside Git
+python3 scripts/ai_omnigent_agents.py validate-catalog
+python3 scripts/ai_omnigent_agents.py readiness --inventory inv-ai-rooted.json --inventory inv-ai-dank.json \
+  --provider-status status-ai-dank.json --local-health dell-health.json
+python3 scripts/ai_omnigent_agents.py render --out "$A" --inventory inv-ai-rooted.json \
+  --provider-status status-ai-dank.json --local-health dell-health.json --dry-run
+python3 scripts/ai_omnigent_agents.py render --out "$A" --inventory inv-ai-rooted.json \
+  --provider-status status-ai-dank.json --local-health dell-health.json
+python3 scripts/ai_omnigent_agents.py verify --dir "$A" --omnigent-python ~/.local/opt/omnigent-v0.24.0/bin/python
+python3 scripts/ai_omnigent_agents.py env --dir "$A"
+```
+
+Put the printed `OMNIGENT_BUILTIN_AGENT_DIRS=` line and `OMNIGENT_AGENT_SPEC_DIR=$A` in the private `.env`, run `python3 scripts/check_omnigent_config.py`, and recreate only the `omnigent` service during an approved window. Seeding happens at server start. Evidence older than one hour is refused, so render immediately after collecting it. `render` is a no-op when nothing changed. Otherwise it keeps the previous directory under `$A.backups/`. To roll back, run `rollback --dir "$A" --backup "$A.backups/<stamp>"` and restart the service, or clear both `.env` keys and restart.
+
+An agent is withheld, with per-host reasons, when its model is not pinned (Codex, until an exact model is chosen), when its harness ignores a spec model (Antigravity), or when no host has fresh passing evidence. Examples of missing evidence are no credential, a provider not enabled, the CLI missing, or Groq without a recorded fresh-session acceptance. `readiness` prints, per agent and host, readiness, current availability, allowance and qualification. Unknown allowance is shown as `unknown`, never as available, and authenticated workers are not shown as qualified. Run it from the orchestration session for a current view, because picker descriptions change only when the agents are rendered again.
 
 ### Persistent sandboxed Antigravity Auto mode
 
@@ -597,13 +658,62 @@ Guardrails and recovery:
 - Always keeps `enableTerminalSandbox: true`, adds `~/omnigent-workspaces` to `trustedWorkspaces` for isolated task worktrees, and layers `Deny > Ask > Allow` rules (denying `sudo`, `rm -rf`, force pushes, AppArmor changes, and `~/.ssh` / `/etc` writes; asking for external/publishing commands such as `git push`, `gh pr`, `ssh`, `docker compose`).
 - Never globally disables AppArmor, never sets `agentMode: "turbo"`, never passes `--dangerously-skip-permissions`, and rejects blanket `command(*)` / `unsandboxed(*)` allow rules.
 - Antigravity stores an approval chosen during a session as a rule for that exact command string, so a command that differs only in arguments prompts again. Prefer the managed prefix rules above to one-off session approvals, and run `diagnose` to list rules that exist only in a session (`session_only_allow_rules`) so they can be reviewed and added to the account's settings.
-- Omnigent v0.24.0 appends `--dangerously-skip-permissions` when an Antigravity launch has no terminal attached (`should_skip_permissions` in `antigravity_native/launch.py`). Do not launch Antigravity workers detached or headless until that behavior is changed or gated; attended sessions keep the approval prompts.
+- Omnigent v0.24.0 appends `--dangerously-skip-permissions` to agy for a headless `omnigent antigravity` launch (no TTY), an agent spec with `permission_mode: bypassPermissions`, or a session or scheduled task requesting the `skip` mode (`should_skip_permissions` in `antigravity_native/launch.py`; unchanged in v0.26.0). Browser launches are attended and do not add it. Install the account-local launch guard on each Antigravity runner. It puts a wrapper first on the runner's PATH that refuses the flag with exit 126 and an explicit message, rather than running agy with every permission approved (commands below the list).
 - Coordinate with the Phase 3 `apparmor-userns-antigravity` host prerequisite above on hosts where AppArmor blocks `userns` for `agy`.
 - On bare-metal recovery or new worker setup, re-run `scripts/ai_antigravity_config.py diagnose` and `apply` after restoring the worker home and verifying `agy --version` and sandbox availability; verify persistence across separate Omnigent sessions, distinct isolated worktrees, runner restarts, and reboots.
+
+Antigravity launch guard:
+
+```bash
+python3 scripts/ai_antigravity_config.py launch-guard install           # dry run
+python3 scripts/ai_antigravity_config.py launch-guard install --apply   # writes files only
+systemctl --user daemon-reload
+# Operator step, only while no session on this runner is active:
+systemctl --user restart omnigent-host.service
+python3 scripts/ai_antigravity_config.py launch-guard status            # must report "active"
+```
+
+Until `status` reports `active`, treat detached Antigravity launches as a release blocker. Remove the guard with `launch-guard remove --apply` followed by the same reload and restart. Never launch Antigravity from a detached CLI.
 
 ### Dell diagnostic and qualification
 
 Phase 3 provides the read-only availability probe (`scripts/ai_dell_availability_probe.py`). Keep the Dell ineligible for automatic coding assignments until the measured qualification suite passes. Benchmarking and qualification use the dedicated Dell inference qualification tooling and its operating guide (`docs/operations/dell-inference-qualification.md`, delivered separately); do not add a second benchmark framework. Do not alter the active Dell installation, tunnel, service or installed model inventory during diagnostics.
+
+## Test3 deployment of the web integration candidate
+
+Deploy only a reviewed commit, to an isolated test3 created by the existing bootstrap and recovery procedures, and only with explicit operator authorization. Do not overwrite unrelated work already on test3. TestN keeps the `omnigent` profile disabled, blank OIDC credentials, no pinned agents and no schedules. Use synthetic or public fixtures only. No production credential, runner registration or provider key is copied.
+
+```bash
+# On test3, as the deployment operator, in the existing RootedOps checkout:
+git fetch origin feature/216-omnigent-web-integration
+git status --short                                    # must be clean; stop if test3 work is present
+REVIEWED_SHA="${REVIEWED_SHA:?set to the reviewed commit SHA}"
+git switch --detach "$REVIEWED_SHA"
+make validate
+python3 scripts/check_documentation.py
+python3 scripts/check_omnigent_config.py              # private .env, pinned images, OIDC restricted
+# Profile activation follows "Staged deployment sequence" above, with test3 OIDC values.
+# Worker accounts: install the pinned runner (scripts/install_omnigent_host.sh), then per account:
+python3 scripts/ai_antigravity_config.py launch-guard install --apply   # if agy is installed
+python3 scripts/ai_free_providers.py status
+# Render pinned agents from fresh test3 evidence (see "Pinned picker agents"), set the two .env keys,
+# then recreate only the omnigent service.
+```
+
+Roll back by switching to the previous reviewed SHA, clearing `OMNIGENT_AGENT_SPEC_DIR` and `OMNIGENT_BUILTIN_AGENT_DIRS`, and recreating the `omnigent` service. Then restore provider configuration from its `backups/` with `ai_free_providers.py rollback`, and remove the launch guard with `launch-guard remove --apply` plus a runner restart. Earlier receipts and backups are kept.
+
+Browser acceptance checklist (record each item with the session ID and time):
+
+1. Each rendered `ro-` agent appears once in the New Chat picker, and its hover text lists the expected hosts. Withheld agents are absent.
+2. A session opened with a pinned agent on a chosen host passes `check-session`, which confirms the host, Linux account and pinned model before any prompt.
+3. OpenCode on a free provider: the per-session model catalog contains the pinned `provider/model`, and the first answer reports it (or the provider's response model for `openrouter/free`). There is no hosted-default or bootstrap request.
+4. Two fresh OpenRouter sessions, and one after a runner restart, answer a synthetic arithmetic prompt without `/connect`.
+5. With the key reference removed, or the provider set to `deny`, the agent is withheld at the next render, and an existing session fails explicitly instead of switching provider.
+6. No free agent can reach a paid model: `set-default-model` and the catalog reject non-zero-cost IDs, and the session refuses a remembered paid model (`session_model_override_differs`).
+7. `ai_omnigent_agents.py readiness` shows host, account, harness, model, authentication source, allowance, availability and qualification, with unknown values shown as unknown.
+8. Antigravity: `launch-guard status` reports `active`. A synthetic call of the guarded `agy` with `--dangerously-skip-permissions` exits 126, and an attended browser session still prompts for protected operations.
+9. Repository-aware supervised launch: submit, recommend, reserve, approve and provision from the orchestration session; open the pinned agent at the receipt path; verify with `check-session`; release the prompt once. Record the remaining browser-only blocker above if it still applies.
+10. After a server restart without `OMNIGENT_BUILTIN_AGENT_DIRS`, record whether the removed `ro-` rows disappear. If they remain, delete them as an administrator with `DELETE /v1/agents/{id}` and record that as the rollback step.
 
 ## Current acceptance boundary
 

@@ -60,6 +60,16 @@ def validate(values: dict[str, str]) -> None:
     domains = [d.strip() for d in values["OMNIGENT_OIDC_ALLOWED_DOMAINS"].split(",") if d.strip()]
     if not domains or any("*" in d or not re.fullmatch(r"[A-Za-z0-9.-]+", d) or "." not in d for d in domains):
         raise ValueError("allowed login domains must be explicitly restricted to valid domain names")
+    agent_dirs = [e.strip() for e in (values.get("OMNIGENT_BUILTIN_AGENT_DIRS") or "").split(":") if e.strip()]
+    spec_dir = values.get("OMNIGENT_AGENT_SPEC_DIR") or ""
+    if agent_dirs and not spec_dir:
+        raise ValueError("OMNIGENT_BUILTIN_AGENT_DIRS requires a reviewed OMNIGENT_AGENT_SPEC_DIR")
+    if spec_dir and (not spec_dir.startswith("/") or ".." in spec_dir.split("/")):
+        raise ValueError("OMNIGENT_AGENT_SPEC_DIR must be an absolute path")
+    for entry in agent_dirs:
+        # Only rendered RootedOps pinned agents; never a packaged name such as polly.
+        if not re.fullmatch(r"/etc/omnigent/agents/ro-[a-z0-9][a-z0-9-]{1,60}\.yaml", entry):
+            raise ValueError("OMNIGENT_BUILTIN_AGENT_DIRS may list only /etc/omnigent/agents/ro-*.yaml specs")
 
 
 def main() -> int:

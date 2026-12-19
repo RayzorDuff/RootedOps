@@ -6,7 +6,8 @@
   "accepted_probe_sha256": [
     "ad8fbe1f5d4179d8aeee61861aa88e614ba66483ecf30fc420e3828f4d6932e3",
     "24d8b60be435a3c26d578fddf0646398c58ec2e0d46f2613f71ffebfce287861",
-    "e8e9af8ad0c17cdec82338f5e597579528418b3ab9210daa4c41b2e4e03db42d"
+    "e8e9af8ad0c17cdec82338f5e597579528418b3ab9210daa4c41b2e4e03db42d",
+    "f4cd48c1d2e43e96910e0110867353369c795ea70efc2b97b830a00ba700848f"
   ],
   "accepted_quota_domain_schemes": ["sha256-unkeyed"],
   "required_observation_provenance": "operator_attested_transport",

@@ -842,10 +842,13 @@ services:
       OMNIGENT_OIDC_ALLOWED_DOMAINS: ${OMNIGENT_OIDC_ALLOWED_DOMAINS:-}
       OMNIGENT_DOMAIN: ${OMNIGENT_DOMAIN:-}
       OMNIGENT_OIDC_SESSION_TTL_HOURS: "8"
+      # Pinned picker agents rendered by scripts/ai_omnigent_agents.py; empty seeds none.
+      OMNIGENT_BUILTIN_AGENT_DIRS: ${OMNIGENT_BUILTIN_AGENT_DIRS:-}
     ports:
       - "127.0.0.1:${OMNIGENT_HTTP_PORT:-18080}:8000"
     volumes:
       - omnigent_data:/data
+      - ${OMNIGENT_AGENT_SPEC_DIR:-./omnigent-agents-none}:/etc/omnigent/agents:ro
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=64m
