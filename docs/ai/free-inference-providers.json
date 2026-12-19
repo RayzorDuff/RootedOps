@@ -1,0 +1,465 @@
+{
+  "schema_version": 1,
+  "catalog_id": "rootedops-free-inference-providers",
+  "updated": "2026-12-19",
+  "opencode_target_version": "2.0.32",
+  "opencode_config_schema": "https://opencode.ai/config.json",
+  "purpose": "Reviewed, credential-free catalog of independently authorized free API inference providers for OpenCode 2.x and RootedOps worker inventory/routing (#195). No API keys or account secrets are stored here. Providers remain disabled until operator credentials, authorization and qualification succeed.",
+  "omnigent_env_passthrough_finding": {
+    "omnigent_version": "0.24.0",
+    "source_file": "omnigent/harnesses/opencode_native/app_server.py",
+    "builtin_prefixes": [
+      "OPENAI_",
+      "ANTHROPIC_",
+      "OPENCODE_",
+      "DATABRICKS_",
+      "GEMINI_",
+      "GOOGLE_",
+      "HTTP_",
+      "HTTPS_",
+      "NO_PROXY",
+      "ALL_PROXY"
+    ],
+    "missing_for_free_providers": [
+      "GROQ_API_KEY",
+      "OPENROUTER_API_KEY",
+      "CLOUDFLARE_API_KEY",
+      "CLOUDFLARE_ACCOUNT_ID",
+      "NVIDIA_API_KEY"
+    ],
+    "remediation": "Preferred: store each key in the worker account's own OpenCode credential store (opencode auth login); Omnigent 0.24.0 seeds that store (legacy auth.json plus v2 database) into every per-session XDG_DATA_HOME (harnesses/opencode_native/bridge.py seed_opencode_auth) and merges ~/.config/opencode config. Alternative: list the variable names in OMNIGENT_RUNNER_ENV_PASSTHROUGH on that worker's runner. Never put secrets in opencode.json."
+  },
+  "providers": [
+    {
+      "provider_id": "google",
+      "registry_id": "gemini-developer-api",
+      "display_name": "Google Gemini Developer API / AI Studio",
+      "priority": 1,
+      "enabled_default": false,
+      "api_compatibility": "google-generative-ai",
+      "opencode_package": "@opencode/ai/providers/google",
+      "base_url": "https://generativelanguage.googleapis.com",
+      "env_vars": [
+        "GEMINI_API_KEY"
+      ],
+      "cost_tier": "mixed",
+      "paid_models_present": true,
+      "zero_cost_rule": "project_without_active_cloud_billing_account",
+      "quota_scope": "per_project",
+      "shared_quota_note": "Free-tier limits are enforced per Google Cloud project, not per key. A project linked to an active Cloud Billing account is billed (Paid tier), so the key must belong to a project with no billing account.",
+      "budgets": {
+        "rpm": null,
+        "rpd": null,
+        "tpm": null,
+        "tpd": null,
+        "reset_policy": "Daily request limits reset at midnight Pacific; free-tier text-model limits are not published and must be read in AI Studio."
+      },
+      "privacy": {
+        "max_data_classification": "public",
+        "trains_on_data": true,
+        "note": "Free-tier prompts and outputs may be used to improve products, including training and human review. Public or synthetic tasks only."
+      },
+      "automation_notes": "Official API key access supports programmatic use within per-project rate limits. Operator already holds a Gemini API key (not present in ai-rooted shell env).",
+      "docs": [
+        "https://aistudio.google.com/docs/pricing",
+        "https://aistudio.google.com/docs/rate-limits",
+        "https://aistudio.google.com/docs/terms",
+        "https://aistudio.google.com/docs/models/gemini-4-hydrogen",
+        "https://aistudio.google.com/docs/openai"
+      ],
+      "models_catalog_endpoint": null,
+      "free_models": [
+        {
+          "id": "gemini-4-hydrogen",
+          "opencode_id": "google/gemini-4-hydrogen",
+          "name": "Gemini 4 Hydrogen",
+          "context_limit": 1048576,
+          "output_limit": 65536,
+          "tools": true,
+          "dynamic_router": false,
+          "free_verified": false,
+          "verification_status": "docs_verified_free_2026-12-19"
+        },
+        {
+          "id": "gemini-3.8-flash",
+          "opencode_id": "google/gemini-3.8-flash",
+          "name": "Gemini 3.8 Flash",
+          "context_limit": 1048576,
+          "output_limit": 65536,
+          "tools": true,
+          "dynamic_router": false,
+          "free_verified": false,
+          "verification_status": "docs_listed_free_limits_unverified"
+        }
+      ],
+      "qualification": "not_evaluated",
+      "openai_compatible_base_url": "https://generativelanguage.googleapis.com/v1beta/openai/"
+    },
+    {
+      "provider_id": "groq",
+      "registry_id": "groq-gpt-oss-120b",
+      "display_name": "GroqCloud",
+      "priority": 2,
+      "enabled_default": false,
+      "api_compatibility": "openai-compatible",
+      "opencode_package": "@opencode/ai/providers/groq",
+      "base_url": "https://api.groq.com/openai/v1",
+      "env_vars": [
+        "GROQ_API_KEY"
+      ],
+      "cost_tier": "mixed",
+      "paid_models_present": true,
+      "zero_cost_rule": "free_plan_without_payment_method",
+      "quota_scope": "per_org_per_model",
+      "shared_quota_note": "Free-tier limits apply per organization per model. Multiple API keys in one org share each model's quota.",
+      "budgets": {
+        "rpm": 10,
+        "rpd": 100,
+        "tpm": 8000,
+        "tpd": 200000,
+        "reset_policy": "Published per-model limits for gpt-oss-120b, gpt-oss-20b and qwen3.8-27b; whether they are the Free or Developer plan is not stated. Console Settings -> Limits is authoritative."
+      },
+      "privacy": {
+        "max_data_classification": "public",
+        "trains_on_data": null,
+        "note": "No inference content retained by default; logs up to 30 days for troubleshooting and abuse; zero data retention can be enabled in Data Controls. Training use is not addressed on the data page, so public until reviewed."
+      },
+      "automation_notes": "OpenAI-compatible chat completions with native tool calling. Requires GROQ_API_KEY in env or OMNIGENT_RUNNER_ENV_PASSTHROUGH.",
+      "docs": [
+        "https://console.groq.com/docs/models",
+        "https://console.groq.com/docs/rate-limits",
+        "https://console.groq.com/docs/your-data"
+      ],
+      "models_catalog_endpoint": "https://api.groq.com/openai/v1/models",
+      "free_models": [
+        {
+          "id": "openai/gpt-oss-120b",
+          "opencode_id": "groq/openai/gpt-oss-120b",
+          "name": "GPT-OSS 120B (Groq)",
+          "context_limit": 131072,
+          "output_limit": 65536,
+          "tools": true,
+          "dynamic_router": false,
+          "free_verified": false,
+          "verification_status": "docs_verified_production"
+        },
+        {
+          "id": "openai/gpt-oss-20b",
+          "opencode_id": "groq/openai/gpt-oss-20b",
+          "name": "GPT-OSS 20B (Groq)",
+          "context_limit": 131072,
+          "output_limit": 65536,
+          "tools": true,
+          "dynamic_router": false,
+          "free_verified": false,
+          "verification_status": "docs_verified_production"
+        },
+        {
+          "id": "qwen/qwen3.8-27b",
+          "opencode_id": "groq/qwen/qwen3.8-27b",
+          "name": "Qwen 3.8 27B (Groq, preview)",
+          "context_limit": 131072,
+          "output_limit": 16384,
+          "tools": true,
+          "dynamic_router": false,
+          "free_verified": false,
+          "verification_status": "docs_verified_preview",
+          "preview": true
+        }
+      ],
+      "qualification": "not_evaluated"
+    },
+    {
+      "provider_id": "openrouter",
+      "registry_id": "openrouter-zero-price-models",
+      "display_name": "OpenRouter",
+      "priority": 3,
+      "enabled_default": false,
+      "api_compatibility": "openrouter",
+      "opencode_package": "@opencode/ai/providers/openrouter",
+      "base_url": "https://openrouter.ai/api/v1",
+      "env_vars": [
+        "OPENROUTER_API_KEY"
+      ],
+      "cost_tier": "mixed",
+      "paid_models_present": true,
+      "zero_cost_rule": "require_free_suffix_or_verified_zero_pricing",
+      "quota_scope": "per_account_global_free_pool",
+      "shared_quota_note": "Free models: 20 RPM; 50 requests/day if fewer than 10 credits were ever purchased, otherwise 1,000/day. Limits are global per account (extra keys do not add capacity). A negative balance returns 402 even for free models. The operator holds purchased credits, so non-:free models stay blocked.",
+      "budgets": {
+        "rpm": 20,
+        "rpd": 1000,
+        "rpd_unfunded": 50,
+        "tpm": null,
+        "tpd": null,
+        "reset_policy": "Daily reset; a negative balance blocks free models."
+      },
+      "privacy": {
+        "max_data_classification": "public",
+        "trains_on_data": null,
+        "note": "Varies per underlying free endpoint provider (ZDR, Safety Retention, or Retention and Training). Keep public until account privacy filters block training endpoints."
+      },
+      "automation_notes": "openrouter/free is a dynamic router, NOT an exact pinned model; inspect the response model field to verify which underlying free model served each request. Live zero-price tool-capable catalog verified 2026-12-19 via public GET https://openrouter.ai/api/v1/models (no auth, zero tokens).",
+      "docs": [
+        "https://openrouter.ai/docs/api-reference/limits",
+        "https://openrouter.ai/docs/guides/routing/routers/free-models-router",
+        "https://openrouter.ai/docs/guides/privacy/data-collection"
+      ],
+      "models_catalog_endpoint": "https://openrouter.ai/api/v1/models",
+      "free_models": [
+        {
+          "id": "openrouter/free",
+          "opencode_id": "openrouter/openrouter/free",
+          "name": "OpenRouter Free Models Router (dynamic)",
+          "context_limit": 200000,
+          "output_limit": 8192,
+          "tools": true,
+          "dynamic_router": true,
+          "free_verified": true,
+          "verification_status": "live_public_catalog_zero_price"
+        },
+        {
+          "id": "google/gemma-4-31b-it:free",
+          "opencode_id": "openrouter/google/gemma-4-31b-it:free",
+          "name": "Gemma 4 31B IT (free)",
+          "context_limit": 262144,
+          "output_limit": 32768,
+          "tools": true,
+          "dynamic_router": false,
+          "free_verified": true,
+          "verification_status": "public_catalog_zero_price_tools_2026-12-19"
+        },
+        {
+          "id": "google/gemma-4-26b-a4b-it:free",
+          "opencode_id": "openrouter/google/gemma-4-26b-a4b-it:free",
+          "name": "Gemma 4 26B A4B IT (free)",
+          "context_limit": 262144,
+          "output_limit": 32768,
+          "tools": true,
+          "dynamic_router": false,
+          "free_verified": true,
+          "verification_status": "public_catalog_zero_price_tools_2026-12-19"
+        },
+        {
+          "id": "nvidia/nemotron-3.5-lightning:free",
+          "opencode_id": "openrouter/nvidia/nemotron-3.5-lightning:free",
+          "name": "Nemotron 3.5 Lightning (free)",
+          "context_limit": 1000000,
+          "output_limit": 65536,
+          "tools": true,
+          "dynamic_router": false,
+          "free_verified": true,
+          "verification_status": "public_catalog_zero_price_tools_2026-12-19"
+        },
+        {
+          "id": "nvidia/nemotron-3.5-super-vl:free",
+          "opencode_id": "openrouter/nvidia/nemotron-3.5-super-vl:free",
+          "name": "Nemotron 3.5 Super VL (free)",
+          "context_limit": 1000000,
+          "output_limit": 131072,
+          "tools": true,
+          "dynamic_router": false,
+          "free_verified": true,
+          "verification_status": "public_catalog_zero_price_tools_2026-12-19"
+        },
+        {
+          "id": "nvidia/nemotron-3-ultra-550b-a55b:free",
+          "opencode_id": "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+          "name": "Nemotron 3 Ultra 550B A55B (free)",
+          "context_limit": 1000000,
+          "output_limit": 65536,
+          "tools": true,
+          "dynamic_router": false,
+          "free_verified": true,
+          "verification_status": "public_catalog_zero_price_tools_2026-12-19"
+        },
+        {
+          "id": "z-ai/glm-5.3:free",
+          "opencode_id": "openrouter/z-ai/glm-5.3:free",
+          "name": "GLM 5.3 (free)",
+          "context_limit": 1048576,
+          "output_limit": 943718,
+          "tools": true,
+          "dynamic_router": false,
+          "free_verified": true,
+          "verification_status": "public_catalog_zero_price_tools_2026-12-19"
+        },
+        {
+          "id": "recursive/flint-v1.1:free",
+          "opencode_id": "openrouter/recursive/flint-v1.1:free",
+          "name": "Flint v1.1 (free)",
+          "context_limit": 262144,
+          "output_limit": 235929,
+          "tools": true,
+          "dynamic_router": false,
+          "free_verified": true,
+          "verification_status": "public_catalog_zero_price_tools_2026-12-19"
+        }
+      ],
+      "qualification": "not_evaluated"
+    },
+    {
+      "provider_id": "cloudflare-workers-ai",
+      "registry_id": "cloudflare-workers-ai",
+      "display_name": "Cloudflare Workers AI",
+      "priority": 4,
+      "enabled_default": false,
+      "api_compatibility": "openai-compatible",
+      "opencode_package": "@opencode/ai/providers/openai-compatible",
+      "base_url": "https://api.cloudflare.com/client/v4/accounts/{env:CLOUDFLARE_ACCOUNT_ID}/ai/v1",
+      "env_vars": [
+        "CLOUDFLARE_API_KEY",
+        "CLOUDFLARE_ACCOUNT_ID"
+      ],
+      "cost_tier": "mixed",
+      "paid_models_present": true,
+      "zero_cost_rule": "workers_free_plan_only",
+      "quota_scope": "per_account_daily_neurons",
+      "shared_quota_note": "10,000 Neurons/day on Free and Paid plans, reset 00:00 UTC. On the Free plan requests fail beyond it; on the Paid plan overage is billed. Use an account on the Workers Free plan only.",
+      "budgets": {
+        "rpm": null,
+        "rpd": null,
+        "neurons_per_day": 10000,
+        "reset_policy": "00:00 UTC daily."
+      },
+      "privacy": {
+        "max_data_classification": "public",
+        "trains_on_data": false,
+        "note": "Cloudflare states Workers AI inputs and outputs are not used for training and are not retained after the response unless stateful features are enabled. Public until the operator reviews."
+      },
+      "automation_notes": "OpenAI-compatible endpoint with function calling on gpt-oss models. Requires CLOUDFLARE_API_KEY (API token) and CLOUDFLARE_ACCOUNT_ID. Paid-plan accounts bill overage, so only a Workers Free plan account keeps zero cost.",
+      "docs": [
+        "https://developers.cloudflare.com/workers-ai/platform/pricing/",
+        "https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/",
+        "https://developers.cloudflare.com/workers-ai/models/gpt-oss-120b/",
+        "https://developers.cloudflare.com/workers-ai/platform/data-usage/"
+      ],
+      "models_catalog_endpoint": null,
+      "free_models": [
+        {
+          "id": "@cf/openai/gpt-oss-120b",
+          "opencode_id": "cloudflare-workers-ai/@cf/openai/gpt-oss-120b",
+          "name": "GPT-OSS 120B (Workers AI)",
+          "context_limit": 128000,
+          "output_limit": 8192,
+          "tools": true,
+          "dynamic_router": false,
+          "free_verified": false,
+          "verification_status": "docs_verified_function_calling"
+        },
+        {
+          "id": "@cf/openai/gpt-oss-20b",
+          "opencode_id": "cloudflare-workers-ai/@cf/openai/gpt-oss-20b",
+          "name": "GPT-OSS 20B (Workers AI)",
+          "context_limit": 128000,
+          "output_limit": 8192,
+          "tools": true,
+          "dynamic_router": false,
+          "free_verified": false,
+          "verification_status": "docs_listed_requires_account_check"
+        },
+        {
+          "id": "@cf/qwen/qwen3.8-27b",
+          "opencode_id": "cloudflare-workers-ai/@cf/qwen/qwen3.8-27b",
+          "name": "Qwen 3.8 27B (Workers AI)",
+          "context_limit": 131072,
+          "output_limit": 8192,
+          "tools": true,
+          "dynamic_router": false,
+          "free_verified": false,
+          "verification_status": "docs_listed_requires_account_check"
+        }
+      ],
+      "qualification": "not_evaluated",
+      "paid_plan_only_models": [
+        "@cf/zai-org/glm-5.2",
+        "@cf/zai-org/glm-5.3",
+        "@cf/zai-org/glm-5.3-flash",
+        "deepseek-v4 family"
+      ]
+    },
+    {
+      "provider_id": "nvidia",
+      "registry_id": "nvidia-api-catalog",
+      "display_name": "NVIDIA API catalog (build.nvidia.com)",
+      "priority": 5,
+      "enabled_default": false,
+      "api_compatibility": "openai-compatible",
+      "opencode_package": "@opencode/ai/providers/openai-compatible",
+      "base_url": "https://integrate.api.nvidia.com/v1",
+      "env_vars": [
+        "NVIDIA_API_KEY"
+      ],
+      "cost_tier": "mixed",
+      "paid_models_present": true,
+      "zero_cost_rule": "trial_credits_evaluation_only",
+      "quota_scope": "per_account_shared_rpm",
+      "shared_quota_note": "Trial credits for NVIDIA Developer Program members; prototyping and evaluation only (Trial Terms \u00a71.4). Rate limits are not documented officially.",
+      "budgets": {
+        "rpm": 40,
+        "rpd": null,
+        "tpm": null,
+        "tpd": null,
+        "reset_policy": "Dynamic rolling RPM limit; exact per-model ceilings vary with DGX Cloud load."
+      },
+      "privacy": {
+        "max_data_classification": "public",
+        "trains_on_data": true,
+        "note": "Trial Terms \u00a73.3(iv): NVIDIA collects user and generated content to improve products, including AI models; \u00a72.6 forbids confidential or personal data. Synthetic evaluation only until the operator reviews the terms."
+      },
+      "automation_notes": "OpenAI-compatible https://integrate.api.nvidia.com/v1 with NVIDIA_API_KEY. Evaluation-only trial terms: confirm with the operator that synthetic qualification counts as evaluation before use; never send repository content without review.",
+      "docs": [
+        "https://build.nvidia.com",
+        "https://docs.api.nvidia.com",
+        "https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf"
+      ],
+      "models_catalog_endpoint": "https://integrate.api.nvidia.com/v1/models",
+      "free_models": [
+        {
+          "id": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+          "opencode_id": "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+          "name": "Nemotron 3.5 Super VL 120B",
+          "context_limit": 1048576,
+          "output_limit": 8192,
+          "tools": true,
+          "dynamic_router": false,
+          "free_verified": false,
+          "verification_status": "public_catalog_listed_beta"
+        }
+      ],
+      "qualification": "not_evaluated",
+      "terms_review_required": true
+    }
+  ],
+  "evaluated_alternatives": [
+    {
+      "id": "gemini-cli",
+      "status": "evaluated_not_enabled",
+      "auth_modes": [
+        "google_oauth_individual (~1000 RPD, ~60 RPM; interactive browser login)",
+        "gemini_api_key (~250 RPD free tier, shares AI Studio project quota)"
+      ],
+      "privacy": "Free tiers may use prompts/outputs for product improvement and human review; public/synthetic tasks only.",
+      "recommendation": "Use direct Gemini Developer API in OpenCode for non-interactive workers; interactive Google OAuth in Gemini CLI is less suitable for unattended/headless orchestration and overlaps existing Antigravity/AI Studio quotas."
+    },
+    {
+      "id": "opencode-signed-out-free",
+      "status": "existing_phase3_entry",
+      "example_model": "opencode/big-pickle",
+      "recommendation": "Keep as separate pending_qualification entry in worker-routing-policy.json; temporary free pricing must be rechecked before activation."
+    }
+  ],
+  "opencode_notes": "Format checked 2026-12-19 against the current OpenCode docs and schema (v2.6.4): top-level providers.<id> with name, env, package, settings{baseURL}, models{modelID, limit, capabilities}; {env:VAR} substitution (empty when unset); policies effects allow|deny only. The deployed pin remains @opencode/cli@2.0.32; confirm the schema on that version before applying.",
+  "verification": {
+    "checked_at": "2026-12-19",
+    "method": "public documentation and unauthenticated public catalogs only; no keys used",
+    "unverified": [
+      "Gemini free-tier text-model RPM/RPD and whether a payment method is required",
+      "Whether Groq published limits are the Free or Developer plan; Groq training policy",
+      "NVIDIA rate limits and credit amounts",
+      "Cloudflare quota scope (assumed per account)",
+      "Per-endpoint training policies of OpenRouter free models",
+      "OpenCode 2.0.32 config schema equivalence with the current docs"
+    ]
+  }
+}

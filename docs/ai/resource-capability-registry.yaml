@@ -130,6 +130,26 @@ resources:
     limits: Credentials remain parent-only. Verify entitlement and model identity at dispatch.
     evidence: https://github.com/RayzorDuff/RootedOps/issues/194
 
+  - id: cloudflare-workers-ai
+    host: hosted
+    provider: Cloudflare Workers AI (Workers Free plan)
+    model: operator-approved @cf model IDs (for example @cf/openai/gpt-oss-120b)
+    capabilities: []
+    qualification: documented
+    result: Catalog entry and OpenCode configuration only; no credential is configured and no assignment has run.
+    limits: 10,000 Neurons/day; a Paid-plan account bills overage, so only a Workers Free plan account keeps zero cost.
+    evidence: https://github.com/RayzorDuff/RootedOps/issues/195
+
+  - id: nvidia-api-catalog
+    host: hosted
+    provider: NVIDIA API catalog trial
+    model: nvidia/nemotron-3.5-super-vl-120b-a12b
+    capabilities: []
+    qualification: documented
+    result: Catalog entry only; trial terms limit use to evaluation and permit training on submitted content.
+    limits: Operator terms review required before any use; public synthetic content only.
+    evidence: https://github.com/RayzorDuff/RootedOps/issues/195
+
   - id: runcrate-deepseek-v4-flash
     host: hosted
     provider: Runcrate free tier

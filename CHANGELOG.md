@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Add a credential-free catalog and idempotent OpenCode configuration manager for free inference providers (Gemini Developer API, Groq, OpenRouter, Cloudflare Workers AI, NVIDIA API catalog), disabled by default, with zero-cost model allowlists that fail closed, separately reported authentication, availability, quota, model qualification and privacy authorization, and API inference records in the worker inventory. Add a managed, sandboxed Antigravity settings tool that refuses bypass modes and reports per-session approval drift.
+
 - Add a read-only native AI worker identity and quota inventory diagnostic with private runtime observations and explicit unknown quota handling.
 
 - Add dry-run Omnigent worker recommendation: operator-attested inventory ingestion, shared quota pools, explainable eligibility and rejection reasons, provider entitlement, repository and privacy boundaries, configurable premium reserve, provisional ratings, approved bounded probes for unknown allowance, structured context-limit versus allowance failure classification and an Omnigent session/workspace routing contract, without dispatch. Sponsorship is retained as metadata; sponsor-based routing is deferred.

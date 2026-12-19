@@ -339,13 +339,94 @@ def local(account):
     return [collect(account, p, env, info.pw_dir) for p in PROFILES[account]]
 
 
-def routing_snapshot(records):
+DEFAULT_FREE_PROVIDER_CATALOG = (
+    Path(__file__).resolve().parents[1] / "docs" / "ai" / "free-inference-providers.json"
+)
+
+
+def collect_api_providers(catalog_path=None, *, env=None, account=None, home=None, rate_limits=None):
+    """Collect read-only, zero-token API inference resource records.
+
+    API-backed providers are represented separately from Linux accounts and
+    native subscription-backed harnesses (``resource_kind: "api_inference"``).
+    Never reads or returns credential values and never invents remaining quota
+    percentages. Unknown allowances stay ``unknown``.
+    """
+    src = Path(catalog_path or DEFAULT_FREE_PROVIDER_CATALOG)
+    catalog = json.loads(src.read_text(encoding="utf-8"))
+    source_env = os.environ if env is None else env
+    limits_by_provider = rate_limits if isinstance(rate_limits, dict) else {}
+    key = None
+    scheme = UNKEYED_SCHEME
+    if account and home:
+        key, scheme = quota_domain_key(account, home)
+    records = []
+    for prov in catalog.get("providers", []):
+        pid = prov["provider_id"]
+        env_vars = list(prov.get("env_vars") or [])
+        present = {name: bool(isinstance(source_env.get(name), str) and source_env.get(name).strip())
+                   for name in env_vars}
+        cred_available = bool(env_vars) and all(present.values())
+        qscope = prov.get("quota_scope")
+        qdomain = None
+        if scheme != INVALID_KEY_SCHEME and qscope:
+            qdomain = domain(pid, qscope, key=key)
+        rl = limits_by_provider.get(pid) or {}
+        cooldown = utc_reset(rl.get("cooldown_until"))
+        retry_after = rl.get("retry_after_seconds")
+        if isinstance(retry_after, bool) or not isinstance(retry_after, (int, float)) or retry_after < 0:
+            retry_after = None
+        reachability = rl.get("reachability")
+        if reachability not in ("reachable", "unreachable", "unknown"):
+            reachability = "unknown"
+        models = [m["id"] for m in prov.get("free_models", []) if isinstance(m, dict) and m.get("id")]
+        records.append({
+            "resource_id": "api-" + pid,
+            "resource_kind": "api_inference",
+            "provider": pid,
+            "registry_id": prov.get("registry_id"),
+            "observed_at": utc_now(),
+            "provenance": "local_env_and_catalog",
+            "credential_available": cred_available,
+            "credential_source": ("env:" + ",".join(env_vars)) if cred_available else "absent",
+            "auth_status": "configured_unverified" if cred_available else "missing_credentials",
+            "config_status": "disabled_by_default" if not prov.get("enabled_default") else "enabled",
+            "authenticated": None,
+            "entitlement": prov.get("zero_cost_rule"),
+            "cost_tier": prov.get("cost_tier"),
+            "paid_models_present": bool(prov.get("paid_models_present")),
+            "quota_domain": qdomain,
+            "quota_domain_scheme": scheme,
+            "shared_quota_group": qscope,
+            "quota_state": "rate_limited" if cooldown else "unknown",
+            "quota_groups": [],
+            "budgets": prov.get("budgets"),
+            "rate_limit": {
+                "cooldown_until": cooldown,
+                "retry_after_seconds": retry_after,
+                "last_observed_at": utc_reset(rl.get("last_observed_at")),
+            },
+            "model_ids": models,
+            "reachability": reachability,
+            "max_data_classification": (prov.get("privacy") or {}).get("max_data_classification", "public"),
+            "qualification": prov.get("qualification", "not_evaluated"),
+            "tokens_consumed": 0,
+            "status": "quota_unknown" if cred_available else "missing_credentials",
+            "source": "free_provider_catalog",
+        })
+    return records
+
+
+def routing_snapshot(records, *, api_resources=None):
     """Keep scheduler fields only; never send runtime email or organization names."""
     keys = ("resource_id", "linux_account", "provider", "observed_at", "authenticated",
             "plan", "quota_domain", "quota_domain_scheme", "quota_state", "quota_groups", "model_ids",
             "qualification", "status", "source", "version", "quota_reason", "login_expires_at")
-    return {"schema_version": 1, "observed_at": utc_now(),
-            "resources": [{k: row[k] for k in keys if k in row} for row in records]}
+    out = {"schema_version": 1, "observed_at": utc_now(),
+           "resources": [{k: row[k] for k in keys if k in row} for row in records]}
+    if api_resources is not None:
+        out["api_resources"] = api_resources
+    return out
 
 
 def main():
@@ -355,6 +436,8 @@ def main():
                     help="query only the current dedicated worker, without sudo")
     ap.add_argument("--routing", action="store_true",
                     help="omit email and organization from versioned JSON; still private")
+    ap.add_argument("--include-api-providers", action="store_true",
+                    help="also emit zero-token API-backed inference provider records (separate list)")
     ap.add_argument("--local-worker", choices=PROFILES, help=argparse.SUPPRESS)
     args = ap.parse_args()
     if args.self:
@@ -393,8 +476,16 @@ def main():
                     row = base_record(account, provider)
                     row["status"] = "worker_probe_failed"
                     records.append(row)
-    snapshot = routing_snapshot(records) if args.routing else {
-        "schema_version": 1, "observed_at": utc_now(), "resources": records}
+    api_resources = None
+    if args.include_api_providers:
+        info = pwd.getpwuid(os.geteuid())
+        api_resources = collect_api_providers(account=info.pw_name, home=info.pw_dir)
+    if args.routing:
+        snapshot = routing_snapshot(records, api_resources=api_resources)
+    else:
+        snapshot = {"schema_version": 1, "observed_at": utc_now(), "resources": records}
+        if api_resources is not None:
+            snapshot["api_resources"] = api_resources
     print(json.dumps(snapshot, indent=2))
     return 1 if any(r["status"] in ("probe_failed", "worker_probe_failed", "identity_mismatch", "auth_unverified") for r in records) else 0
 

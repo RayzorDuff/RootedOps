@@ -81,8 +81,57 @@ MODEL_ASSURANCE = {"codex-native": "host_catalog", "claude-native": "host_catalo
                    "devin-native": "host_catalog", "opencode-native": "session_catalog",
                    "antigravity-native": "launch_flag"}
 LABEL_MODEL = "rootedops.model"
+LABEL_MODEL_ROUTER = "rootedops.model_router"
 LABEL_ASSURANCE = "rootedops.model_assurance"
 LABEL_CONTEXT = "rootedops.context_limit"
+DYNAMIC_MODEL_ROUTERS = frozenset({"openrouter/free", "openrouter/openrouter/free"})
+
+
+def is_dynamic_model_router(model):
+    return isinstance(model, str) and model in DYNAMIC_MODEL_ROUTERS
+
+
+def is_paid_model_violation(worker, model):
+    """Return True if a free worker on a mixed provider specifies a non-free model."""
+    if worker.get("cost_tier") != "free" or not worker.get("paid_models_present"):
+        return False
+    provider = str(worker.get("provider") or "")
+    if "openrouter" in provider and isinstance(model, str):
+        return model not in DYNAMIC_MODEL_ROUTERS and not model.endswith(":free")
+    allowlist = worker.get("free_model_allowlist")
+    if worker.get("zero_cost_enforced"):
+        return not (isinstance(allowlist, list) and model in allowlist)  # fail closed without an allowlist
+    return False
+
+
+def build_pinned_agent_spec(*, name, harness, model, description=None, context_window=None):
+    """Emit a dry-run Omnigent v0.24.0 pinned agent configuration proposal.
+
+    Provides web-selectable pre-pinned model choices without a throwaway prompt
+    and without modifying the upstream Omnigent UI. Never sent to the server.
+    """
+    if not isinstance(name, str) or not name.strip():
+        raise AdapterError("agent_spec_invalid", "a non-empty agent name is required")
+    if not isinstance(harness, str) or harness not in MODEL_ASSURANCE:
+        raise AdapterError("agent_spec_invalid", "unsupported native harness", harness=harness)
+    if not isinstance(model, str) or not MODEL_ID.fullmatch(model):
+        raise AdapterError("model_invalid", "an exact model identifier is required", model=model)
+    if MODEL_ASSURANCE[harness] == "session_catalog" and "/" not in model:
+        raise AdapterError("model_provider_prefix_required",
+                           "OpenCode requires a provider/model identifier", model=model)
+    spec = {
+        "kind": "rootedops.omnigent_pinned_agent_proposal",
+        "name": name.strip(),
+        "harness": harness,
+        "model_override": model,
+        "model_assurance": MODEL_ASSURANCE[harness],
+        "dynamic_router": is_dynamic_model_router(model),
+        "description": description or f"Pinned {harness} agent for {model}",
+        "dispatch": DISPATCH_DISABLED,
+    }
+    if context_window is not None:
+        spec["context_window"] = int(context_window)
+    return spec
 
 CAPABILITIES_MAX_AGE_SECONDS = 900   # discovery older than this must be refreshed
 CAPABILITIES_MAX_SKEW_SECONDS = 120
@@ -197,6 +246,8 @@ def build_launch_request(*, task, attempt, worker, workspace_receipt, capabiliti
             "title": _label(f"{task['task_id']} attempt {attempt['number']}")[:120]}
     body["model_override"] = worker["model"]
     labels[LABEL_MODEL] = _label(worker["model"])
+    if is_dynamic_model_router(worker["model"]):
+        labels[LABEL_MODEL_ROUTER] = _label(worker["model"])
     labels[LABEL_ASSURANCE] = MODEL_ASSURANCE[worker["harness"]]
     labels[LABEL_CONTEXT] = str(int(worker["context_window"]))
     if permission_mode is not None:
@@ -278,6 +329,14 @@ def validate_launch_inputs(*, task, attempt, worker, workspace_receipt, capabili
             problems.append(_problem("model_provider_prefix_required",
                                      "OpenCode needs a provider/model identifier; an unprefixed id is dropped "
                                      "and the account default (possibly paid) runs instead", model=model))
+        elif is_paid_model_violation(worker, model):
+            problems.append(_problem("paid_model_rejected",
+                                     "free worker on a mixed provider cannot launch a non-free model",
+                                     model=model, provider=worker.get("provider")))
+        elif is_dynamic_model_router(model):
+            problems.append(_problem("dynamic_router_not_pinned",
+                                     "openrouter/free is a dynamic router, not an exact pinned model; "
+                                     "pin a verified :free model ID before unattended launch", model=model))
     elif assurance == "launch_flag" and not accept_first_turn_model_check:
         problems.append(_problem("model_unverifiable_before_turn",
                                  "this harness cannot report its effective model before a turn; launch only "
