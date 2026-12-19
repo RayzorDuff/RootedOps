@@ -301,6 +301,10 @@ class HandoffProvisioningTests(LifecycleCase):
                                      (tid,)).fetchone()
 
 
+def lc_source():
+    return (ROOT / "scripts" / "ai_workspace_cleanup.py").read_bytes()
+
+
 class CliTests(LifecycleCase):
     def test_provision_task_cli_reports_structured_refusal(self):
         request = {"kind": "rootedops.workspace_request", "schema_version": 1}
@@ -328,6 +332,31 @@ class CliTests(LifecycleCase):
         with self.assertRaises(ws.ProvisionError) as ctx:
             ws.invoke_worker_provision("ai-dank", {}, runner=lambda c, **k: Proc(0, {"linux_account": "ai-rooted"}))
         self.assertEqual(ctx.exception.code, "execution_identity_mismatch")
+        sent = {}
+
+        def echo(cmd, **kw):
+            sent["digest"] = cmd[cmd.index("--source-digest") + 1]
+            return Proc(0, {"linux_account": "ai-dank", "provisioner": {"revision": sent["digest"]}})
+
+        self.assertEqual(ws.invoke_worker_provision("ai-dank", {}, runner=echo)["provisioner"]["revision"],
+                         "sha256:" + __import__("hashlib").sha256(lc_source()).hexdigest())
+        with self.assertRaises(ws.ProvisionError) as ctx:
+            ws.invoke_worker_provision("ai-dank", {}, runner=lambda c, **k: Proc(
+                0, {"linux_account": "ai-dank", "provisioner": {"revision": "sha256:" + "0" * 64}}))
+        self.assertEqual(ctx.exception.code, "provisioner_mismatch")
+
+    def test_adopted_legacy_base_keeps_task_worktrees_under_managed_root(self):
+        legacy = self.rooted.home / "GitHub" / "RootedOps"
+        legacy.parent.mkdir(mode=0o700)
+        git(self.root, "clone", self.url, str(legacy))
+        ws.adopt_workspaces([str(legacy)], "base_repo", account="ai-rooted", home=str(self.rooted.home),
+                            expected_uid=os.geteuid(), registry_path=self.rooted.registry,
+                            policy=self.rooted.policy)
+        tid = self.approved()
+        orch.provision(self.store, tid, self.rooted.provisioner(self.url), now=NOW)
+        receipt = json.loads(self.store.active_attempt(tid)["workspace_receipt"])
+        self.assertEqual(receipt["base_repo_path"], str(legacy))
+        self.assertTrue(receipt["path"].startswith(str(self.rooted.home / "omnigent-workspaces" / "worktrees")))
 
 
 if __name__ == "__main__":

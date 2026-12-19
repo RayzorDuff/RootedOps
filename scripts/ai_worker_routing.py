@@ -272,6 +272,7 @@ def validate_policy(policy):
         if not isinstance(profile, dict) or not all(
                 isinstance(profile.get(f, []), list) for f in ("beneficiaries", "primary_beneficiaries")):
             raise RoutingError(f"sponsor {key} beneficiary metadata must be lists")
+    shared = validate_shared_resources(policy.get("shared_resources", []))
     ids = set()
     for worker in workers:
         wid = worker.get("worker_id")
@@ -321,10 +322,42 @@ def validate_policy(policy):
                                      or not all(isinstance(b, str) and b for b in entitled)):
             raise RoutingError(f"worker {wid} entitled_beneficiaries must be a nonempty list when present")
         validate_bounded_probe(worker)
+        if "shared_resource" in worker:
+            if worker["shared_resource"] not in shared:
+                raise RoutingError(f"worker {wid} names an unknown shared_resource")
+            if worker["allowance"] != "local":
+                raise RoutingError(f"worker {wid}: a shared local resource needs allowance 'local'")
         if host is not None and host.get("omnigent_host_id") is not None \
                 and not HOST_ID.fullmatch(str(host["omnigent_host_id"])):
             raise RoutingError(f"host {host['host_name']} has a malformed pinned omnigent_host_id")
     return policy
+
+
+RESOURCE_QUALIFICATIONS = ("passed", "failed", "pending")
+
+
+def validate_shared_resources(resources):
+    """One physical inference resource used by workers on several accounts (e.g. the Dell)."""
+    if not isinstance(resources, list):
+        raise RoutingError("shared_resources must be a list")
+    out = {}
+    for res in resources:
+        rid = res.get("resource_id") if isinstance(res, dict) else None
+        if not isinstance(rid, str) or not HOST_NAME.fullmatch(rid) or rid in out:
+            raise RoutingError(f"invalid or duplicate shared resource_id: {rid!r}")
+        limit = res.get("max_concurrent_sessions")
+        if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+            raise RoutingError(f"shared resource {rid} max_concurrent_sessions must be a positive integer")
+        quals = res.get("qualifications", {})
+        if not isinstance(quals, dict) or not all(v in RESOURCE_QUALIFICATIONS for v in quals.values()):
+            raise RoutingError(f"shared resource {rid} qualifications must be passed, failed or pending")
+        out[rid] = res
+    return out
+
+
+def shared_resource(worker, policy):
+    rid = worker.get("shared_resource")
+    return next((r for r in policy.get("shared_resources", []) if r["resource_id"] == rid), None) if rid else None
 
 
 def load_policy(path=None, hosts_override=None):
@@ -693,7 +726,19 @@ def evaluate_allowance(worker, probe, task, policy, state, ledger, failures, res
     weights = policy["scoring"]
     if worker["allowance"] == "local":
         # Local capacity is declared, not unlimited; health is checked by the caller.
-        return {"model": "local", "remaining_after": 1.0, "pools": []}, problems
+        res = shared_resource(worker, policy)
+        if res is None:
+            return {"model": "local", "remaining_after": 1.0, "pools": []}, problems
+        # One session slot of the shared resource; reservations from every
+        # account using it are counted against the same pool.
+        pool = "shared:" + res["resource_id"]
+        share = round(1 / res["max_concurrent_sessions"], 4)
+        held = ledger.get(pool, 0)
+        if held + share > 1 + 1e-9:
+            problems.append(reason("shared_resource_busy", "every session slot of the shared resource is "
+                                   "reserved", resource_id=res["resource_id"], reserved=held))
+        return {"model": "local", "remaining_after": round(max(0.0, 1 - held - share), 4), "pools": [pool],
+                "estimated_consumption": share}, problems
     if worker["allowance"] == "undeclared":
         bounded, why = bounded_probe_allowed(worker, task, ledger)
         if bounded is not None:
@@ -859,8 +904,30 @@ def evaluate_worker(worker, task, policy, state, now, ledger, failures, sponsor,
     probe = state["resources"].get((worker["host_name"], worker["provider"]))
     skew = policy.get("max_clock_skew_seconds", 120)
     if worker["allowance"] == "local":
-        health = state.get("local_health", {}).get(worker["worker_id"])
+        res = shared_resource(worker, policy)
+        key = res["resource_id"] if res else worker["worker_id"]
+        health = state.get("local_health", {}).get(key)
         observed = parse_time(health.get("observed_at")) if isinstance(health, dict) else None
+        if res is not None:
+            for cap in task["capabilities"]:
+                if res.get("qualifications", {}).get(cap, "pending") != "passed":
+                    problems.append(reason("shared_resource_unqualified",
+                                           "the shared resource has not passed qualification for this "
+                                           "capability; it is never made eligible automatically",
+                                           resource_id=key, capability=cap,
+                                           qualification=res.get("qualifications", {}).get(cap, "pending")))
+            if isinstance(health, dict) and observed is not None and health.get("healthy") is True:
+                models = health.get("models")
+                pinned = (worker.get("model") or "").partition("/")[2] or worker.get("model")
+                if not isinstance(models, list) or pinned not in models:
+                    problems.append(reason("local_model_absent", "the pinned model is not loaded on the shared "
+                                           "resource", resource_id=key, model=worker.get("model")))
+                # Cross-account concurrency is enforced by the shared reservation pool;
+                # a gateway that counts sessions may additionally report them.
+                running = health.get("running_sessions")
+                if isinstance(running, int) and running >= res["max_concurrent_sessions"]:
+                    problems.append(reason("shared_resource_busy", "the shared resource reports no free "
+                                           "session slot", resource_id=key, running=running))
         if observed is None or health.get("healthy") is not True:
             problems.append(reason("no_observation", "no healthy local capacity observation"))
         elif (observed - now).total_seconds() > skew:

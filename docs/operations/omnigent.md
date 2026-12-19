@@ -220,21 +220,24 @@ A key file with unsafe ownership or permissions disables the identifier instead 
 
 ### Durable task orchestration and handoff
 
-`scripts/ai_worker_orchestration.py` keeps a task record that outlives any one Omnigent conversation, worker or harness. It reserves shared quota durably and prepares handoffs to replacement workers. Session dispatch is disabled: no command launches a session, provisions a workspace, changes permissions or calls a provider. Rationale and contracts: [Omnigent task orchestration](../engineering/decisions/omnigent-task-orchestration.md).
+`scripts/ai_worker_orchestration.py` keeps a task record that outlives any one Omnigent conversation, worker or harness. It reserves shared quota durably, provisions each attempt's workspace as the worker account, verifies the effective model before releasing the task prompt and prepares handoffs to replacement workers. Session dispatch is disabled: no command launches a session, sends a prompt, changes permissions or calls a provider. Rationale and contracts: [Omnigent task orchestration](../engineering/decisions/omnigent-task-orchestration.md).
 
 State is a private SQLite database, by default `~/.local/state/rootedops/orchestration.sqlite3` (directory 0700, file 0600; override with `--db` or `ROOTEDOPS_ORCHESTRATION_DB`). Keep it outside Git and outside worker accounts. Workers report through the operator's orchestration account and never write to it directly. Every command prints JSON. A refusal exits with status 3 and prints a machine-readable `error` code on standard error. Pass `--now` to reproduce an evaluation. Commands that need allowance (`recommend`, `reserve`, `prepare-handoff`, `authorize-handoff`) take the same `--policy`, `--hosts-file` and `--attested-observation ACCOUNT=FILE` inputs as the dry-run recommender.
 
 ```bash
 O="python3 scripts/ai_worker_orchestration.py"
-$O submit task.json                     # idempotent; a repeat returns the same task
+$O classify task.json                   # deterministic requirements and priority; changes nothing
+$O submit task.json --classify          # idempotent; a repeat returns the same task
 $O queue                                # open tasks by priority, deadline, age
 $O recommend TASK --hosts-file "$HOSTS" --attested-observation ai-rooted=obs/ai-rooted.json
 $O reserve TASK --worker ai-rooted/codex-native/default --hosts-file "$HOSTS" \
    --attested-observation ai-rooted=obs/ai-rooted.json
 $O approve TASK --approval "https://github.com/RayzorDuff/RootedOps/issues/216#issuecomment-..."
-$O workspace-request TASK > workspace-request.json   # for #212 provisioning
-$O record-workspace TASK workspace-receipt.json      # #212 receipt
-$O prepare-dispatch TASK --capabilities capabilities.json   # validated request; nothing is sent
+$O provision TASK                       # clone/worktree as the worker; records the receipt
+$O prepare-dispatch TASK --discover --token-file "$OMNIGENT_TOKEN"   # validated request; nothing is sent
+$O observe TASK --discover --token-file "$OMNIGENT_TOKEN"            # record the labelled session
+$O verify-model TASK --discover --token-file "$OMNIGENT_TOKEN"       # effective model before any prompt
+$O release-prompt TASK                  # the exact task prompt, once; nothing is sent
 $O status TASK
 $O history TASK
 ```
@@ -265,7 +268,7 @@ $O authorize-handoff TASK HANDOFF_ID --worker ai-dank/antigravity-native/gemini-
    --hosts-file "$HOSTS" --attested-observation ...
 ```
 
-Reasons are `quota_exhausted`, `auth_failed`, `context_exhausted`, `wrong_harness`, `worker_disconnected`, `session_ended` and `operator_request`. A handoff cannot start while the previous session is live (`session_active`): first record its end with `record-session` (closed or failed) or `record-failure`. The handoff transfers the task, not the conversation. The replacement starts a new session in a new workspace from the published checkpoint. The previous worktree is never assumed to be reachable. The same checks run inside `reserve` for every task an earlier session worked on, whichever path leads there: `authorize-handoff`, or `recommend` followed by `reserve` from `quota_blocked` or `checkpointed`. A refusal is `handoff_blocked` or `replacement_excluded`. The blockers are:
+Reasons are `quota_exhausted`, `auth_failed`, `context_exhausted`, `wrong_harness`, `wrong_model`, `worker_disconnected`, `session_ended` and `operator_request`. A handoff cannot start while the previous session is live (`session_active`): first record its end with `record-session` (closed or failed) or `record-failure`. The handoff transfers the task, not the conversation. The replacement starts a new session in a new workspace from the published checkpoint. The previous worktree is never assumed to be reachable. The same checks run inside `reserve` for every task an earlier session worked on, whichever path leads there: `authorize-handoff`, or `recommend` followed by `reserve` from `quota_blocked` or `checkpointed`. A refusal is `handoff_blocked` or `replacement_excluded`. The blockers are:
 
 - `checkpoint_unverified`: publish the work and record a verified receipt.
 - `unpublished_state_unknown`: no checkpoint receipt was verified (`verified_at`) after the previous attempt ended. Obtain a #212 inventory of that workspace, for example after a disconnection, and record it with `record-checkpoint`.
@@ -273,7 +276,61 @@ Reasons are `quota_exhausted`, `auth_failed`, `context_exhausted`, `wrong_harnes
 - `effects_unresolved`: establish from the provider or remote whether each effect happened, then `resolve-effect`. Nothing is replayed automatically.
 - `replacement_excluded`: the previous worker is always excluded, `wrong_harness` excludes that harness and `auth_failed` excludes that provider on that host. Never rotate to another identity of the same account.
 
-After a restart, run `reconcile`. Supply an Omnigent session listing with labels (`--sessions listing.json`) when one is available. Omnigent has no label filter, so page the session list and read each session's labels. Reconciliation expires lapsed reservations and applies observed session status. It never relaunches. A dispatch that was prepared but not confirmed becomes `dispatch_uncertain` after five minutes and needs `resolve-dispatch TASK --outcome not_dispatched|dispatched --evidence "..."`. Two sessions with one dispatch key, missing session status and uncertain effects are listed under `operator_required`.
+After a restart, run `reconcile --discover --token-file "$OMNIGENT_TOKEN"`. The client pages the complete session list and reads each RootedOps-labelled session (Omnigent has no label filter). If any page fails, reconciliation runs without a listing rather than on a partial one, so a missing session is never taken as proof that nothing was dispatched. A saved listing (`--sessions listing.json`) is still accepted. Reconciliation expires lapsed reservations and applies observed session status. It never relaunches. A dispatch that was prepared but not confirmed becomes `dispatch_uncertain` after five minutes and needs `resolve-dispatch TASK --outcome not_dispatched|dispatched --evidence "..."`. Two sessions with one dispatch key, missing session status and uncertain effects are listed under `operator_required`.
+
+#### Workspace provisioning
+
+`provision TASK` sends the attempt's workspace request to the worker account and records the receipt it returns. With `--transport sudo` the orchestration account runs `ai_workspace_cleanup.py provision-task` as the worker through a sudo rule the operator has authorized; the script travels on standard input, so the worker needs no RootedOps checkout. `--transport local` is for an account that is itself the worker. No sudo rule is created by RootedOps. Run as the worker, provisioning:
+
+1. Verifies the request digest, then confirms the Linux account and the runner's Omnigent host name (`host.name` in `~/.omnigent/config.yaml`; no other key is read).
+2. Clones the repository into `~/omnigent-workspaces/repos/` if this worker has no base clone, or fetches the existing one. Nobody needs to clone RootedOps into a worker's home by hand.
+3. Starts a new worktree at the exact requested commit, which must be published on `origin`. On handoff it resumes the task branch only if `origin` still points at the verified checkpoint (`handoff_branch_moved` otherwise). A new task branch that already exists on `origin` is refused.
+4. Verifies read access (the fetch) and, for write tasks, push permission with `git push --dry-run`, which sends nothing.
+5. Registers the worktree and returns a receipt with the start commit, clean-state counts and the provisioner's content digest.
+
+Provisioning for one account is serialized by a lock, so concurrent tasks share one base clone safely. Nothing is reset, overwritten or removed; a conflicting path or branch is refused. Tasks without a repository get an isolated 0700 scratch directory under `~/omnigent-workspaces/scratch/`. Every launch needs a receipt. The logical project ID is derived from the repository, so it is the same on every worker. A refusal is recorded in the task history (`workspace_provision_failed`) and the task stays in `provisioning` to retry or release. To provision by hand instead, emit the request with `workspace-request TASK`, run `ai_workspace_cleanup.py provision-task --request FILE` as the worker and record the receipt with `record-workspace TASK receipt.json`.
+
+#### Omnigent discovery
+
+`scripts/ai_worker_omnigent_client.py` reads the deployed server so that capability files and session listings are no longer assembled by hand:
+
+```bash
+C="python3 scripts/ai_worker_omnigent_client.py --token-file $OMNIGENT_TOKEN"
+python3 scripts/ai_worker_omnigent_client.py version      # unauthenticated /api/version
+$C discover                                                # hosts, runners, agents, models, projects, sessions
+$C capabilities --host-id HOST_ID                          # adapter capabilities for one host
+$C sessions                                                # complete RootedOps-labelled listing
+```
+
+Omnigent 0.24.0 has no read-only credential scope. The client therefore issues only `GET` requests to a fixed allowlist of endpoints. Its credential is an access token issued to this client through Omnigent's device authorization grant, approved by the operator in the browser and stored in a private 0600 file. Enabling the device grant is a server configuration change for the operator. The client refuses to read Omnigent's own token stores under `~/.omnigent`. Omnigent does not report a host's Linux account, so the account comes from the routing policy and discovery only verifies the pinned host ID and name.
+
+#### Model selection before the first turn
+
+The launch request pins `model_override` and carries no prompt. The session starts idle on the pinned model. The task prompt is released only after `verify-model` confirms the effective model, and `release-prompt` releases it once per attempt (`prompt_already_released` afterwards). No prompt is ever spent to initialize model selection. How the model is verified depends on the harness:
+
+| Harness | Verification | Before the task prompt |
+|---|---|---|
+| codex-native, claude-native | Host model catalog | Model must be in the discovered catalog |
+| opencode-native | Per-session catalog after launch | Model must be `provider/model`; OpenCode silently drops an unprefixed ID and runs its own default, which may be paid |
+| antigravity-native | Reported after a turn | Launch needs `--accept-first-turn-model-check`; run `verify-model` after the first task turn |
+
+The effective context limit comes from the routing policy (`context_window`), not from Omnigent's pre-turn estimate. Intended host, account, harness, provider, model and context limit are recorded on the attempt before launch. A mismatch is a `model_mismatch` failure: the attempt ends, the conversation and workspace are kept, and the task waits for an explicit handoff (reason `wrong_model`). There is no fallback to another provider or a paid model. After a quota failure, reassign the task with `prepare-handoff` and `authorize-handoff`; the earlier conversation is neither deleted nor needed.
+
+#### Web task submission
+
+The operator works in Omnigent's web UI with an orchestration agent in the project. Each workflow step is one of the commands above, run through that agent's terminal on the orchestration host:
+
+1. Submit: describe the task in the project; the agent writes the submission and runs `classify`, then `submit`.
+2. Classify: missing capabilities, complexity, duration, context and priority are inferred by fixed rules and listed; explicit fields win. Unattended supervision is refused.
+3. Recommend: `recommend` ranks eligible workers with reasons for every rejection.
+4. Approve or override: the operator approves the recommendation or names another eligible worker; `reserve` re-checks it within policy and `approve` records the approval reference.
+5. Provision: `provision` prepares the workspace on the selected worker.
+6. Launch: `prepare-dispatch --discover` builds the verified request for the pinned host and model. Sending it remains a supervised operator step in this increment (see the acceptance procedure).
+7. Monitor, checkpoint and reassign: `observe`, `verify-model`, `record-checkpoint`, `record-failure`, `prepare-handoff` and `authorize-handoff`.
+
+#### Shared Dell resource
+
+The Dell is one inference resource shared by every account that reaches it (`shared_resources` in the routing policy). Reservations from all accounts count against one pool of `max_concurrent_sessions`. Its capability qualifications are reviewed policy, not inferred from health: the initial coding qualification failed, so it is never eligible for coding work automatically. `scripts/ai_dell_availability_probe.py --url "$ROOTEDOPS_DELL_OLLAMA_URL" --routing-state` lists available and loaded models over the private network (it calls no inference endpoint) and produces the `local_health` input for `--local-health`.
 
 ### Antigravity Auto mode prerequisite
 
@@ -415,6 +472,32 @@ curl --fail --silent --show-error http://127.0.0.1:18080/health
 ```
 
 If an upstream schema migration already ran, do not point an older server image at the migrated database without explicit backward-compatibility evidence. Stop both containers and restore the matching database and `/data` snapshot onto a separate recovery target before replacing production state.
+
+### Supervised native dispatch acceptance
+
+This procedure is separately gated. Run it only with explicit operator authorization for the named worker, under operator supervision, once. It does not enable unattended dispatch, change billing or grant permissions. Stop at the first unexpected result and keep every workspace, session and record for review.
+
+Prerequisites, each an operator decision:
+
+- One qualified worker with a pinned host ID, an exact model, a recorded context limit and fresh attested allowance. Prefer a free or subscription worker whose model is verifiable before the prompt (codex-native, or opencode-native with a `provider/model` pin).
+- The Omnigent device authorization grant enabled, and a token issued to this client stored in a private 0600 file outside `~/.omnigent`.
+- For cross-account provisioning, a reviewed sudo rule that lets the orchestration account run only `/usr/bin/python3 - provision-task ...` as that worker. Otherwise run `provision --transport local` in the worker's own login shell.
+- A synthetic repository task on a throwaway branch, or a scratch task.
+
+Steps:
+
+1. `client version`, then `client discover`; confirm the host is online, the bindings match (`verify_host_bindings`) and the harness is ready.
+2. `classify`, `submit`, `recommend`; record why the chosen worker is eligible and why others are not.
+3. `reserve` and `approve` with the authorization reference.
+4. `provision`; confirm the worktree starts at the source revision, the base clone was created if missing, and the receipt shows verified authorization.
+5. `prepare-dispatch --discover`; review the body: host, agent, model, workspace, labels and no `initial_items`.
+6. Operator sends exactly this body to `POST /v1/sessions` through an authenticated, supervised channel. This is the only write to Omnigent in the procedure.
+7. `observe --discover`, then `verify-model --discover`. If the status is not `verified`, stop: the session stays idle and no prompt was sent.
+8. `release-prompt`; the operator sends the message once, through the Omnigent UI or session API, and supervises the session.
+9. Record a checkpoint with `--verify-remote`, then `complete` or exercise `record-failure` and `prepare-handoff` with a deliberately ineligible replacement to confirm refusal.
+10. Restart the orchestration host process and run `reconcile --discover`; confirm the attempt is adopted, nothing is relaunched and no duplicate session exists.
+
+Record the starting and ending revisions, the request digests, the session ID, `history TASK` and any refusals in the issue.
 
 ## Current acceptance boundary
 

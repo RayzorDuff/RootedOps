@@ -528,7 +528,11 @@ class FailureAndHandoffTests(StoreCase):
         self.assertEqual((req["owner_linux_account"], req["base_sha"], req["existing_branch"]),
                          ("ai-dank", CP2, True))
         orch.record_workspace(self.store, tid, receipt_for(req), now=later(6))
-        prep = orch.prepare_dispatch(self.store, tid, capabilities("ai-dank", "d" * 32), now=later(6))
+        with self.assertRaises(adapter.AdapterError) as ctx:  # agy cannot report its model before a turn
+            orch.prepare_dispatch(self.store, tid, capabilities("ai-dank", "d" * 32), now=later(6))
+        self.assertIn("model_unverifiable_before_turn", [r["code"] for r in ctx.exception.facts["reasons"]])
+        prep = orch.prepare_dispatch(self.store, tid, capabilities("ai-dank", "d" * 32), now=later(6),
+                                     accept_first_turn_model_check=True)
         body = prep["launch_request"]
         self.assertEqual((body["agent_id"], body["host_id"], body["model_override"]),
                          ("agent_agy_native", "d" * 32, "gemini-high"))

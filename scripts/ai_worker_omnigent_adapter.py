@@ -70,6 +70,20 @@ FEATURE_PREREQUISITES = {
     ("antigravity-native", "auto-mode"): ("apparmor-userns-antigravity",),
 }
 
+# How the effective model can be verified before the task prompt is sent
+# (Omnigent 0.24.0; see docs/engineering/decisions/omnigent-task-orchestration.md):
+# host_catalog    - GET /v1/hosts/{id}/harnesses/{h}/model-options lists it before launch
+# session_catalog - only the per-session runner catalog (snapshot model_options)
+#                   after create; OpenCode drops an id without a provider/ prefix
+# launch_flag     - passed as --model; unverifiable until a turn reports llm_model,
+#                   and not changeable after launch (antigravity-native)
+MODEL_ASSURANCE = {"codex-native": "host_catalog", "claude-native": "host_catalog", "pi-native": "host_catalog",
+                   "devin-native": "host_catalog", "opencode-native": "session_catalog",
+                   "antigravity-native": "launch_flag"}
+LABEL_MODEL = "rootedops.model"
+LABEL_ASSURANCE = "rootedops.model_assurance"
+LABEL_CONTEXT = "rootedops.context_limit"
+
 CAPABILITIES_MAX_AGE_SECONDS = 900   # discovery older than this must be refreshed
 CAPABILITIES_MAX_SKEW_SECONDS = 120
 
@@ -161,11 +175,18 @@ def _label(value):
 
 
 def build_launch_request(*, task, attempt, worker, workspace_receipt, capabilities, permission_mode=None,
-                         features=(), bounded_minutes=None, initial_text=None, now=None):
-    """Return a validated ``POST /v1/sessions`` body for one attempt. Never sent."""
+                         features=(), bounded_minutes=None, now=None, accept_first_turn_model_check=False):
+    """Return a validated ``POST /v1/sessions`` body for one attempt. Never sent.
+
+    The body carries no ``initial_items``: the session launches with its model
+    pinned and idle, and the task prompt is released only after the effective
+    model is verified (``verify_session_model``). No prompt is ever spent to
+    initialize model selection.
+    """
     problems = validate_launch_inputs(task=task, attempt=attempt, worker=worker,
                                       workspace_receipt=workspace_receipt, capabilities=capabilities,
-                                      permission_mode=permission_mode, features=features, now=now)
+                                      permission_mode=permission_mode, features=features, now=now,
+                                      accept_first_turn_model_check=accept_first_turn_model_check)
     if problems:
         raise AdapterError("launch_request_invalid", "the launch request cannot be built", reasons=problems)
     caps = _harness_caps(capabilities, worker["harness"])
@@ -175,6 +196,9 @@ def build_launch_request(*, task, attempt, worker, workspace_receipt, capabiliti
             "labels": labels,
             "title": _label(f"{task['task_id']} attempt {attempt['number']}")[:120]}
     body["model_override"] = worker["model"]
+    labels[LABEL_MODEL] = _label(worker["model"])
+    labels[LABEL_ASSURANCE] = MODEL_ASSURANCE[worker["harness"]]
+    labels[LABEL_CONTEXT] = str(int(worker["context_window"]))
     if permission_mode is not None:
         body["permission_mode"] = permission_mode
     if bounded_minutes is not None:
@@ -186,9 +210,6 @@ def build_launch_request(*, task, attempt, worker, workspace_receipt, capabiliti
             # #212 provisioned the worktree at the exact base; Omnigent reuses it.
             body["git"] = {"branch_name": workspace_receipt["branch"], "existing_worktree": True,
                            "existing_branch": False}
-    if initial_text:
-        body["initial_items"] = [{"type": "message", "data": {"role": "user", "content": [
-            {"type": "input_text", "text": initial_text}]}}]
     validate_launch_request(body, capabilities, worker["harness"])
     return body
 
@@ -202,7 +223,7 @@ def _parse_time(value):
 
 
 def validate_launch_inputs(*, task, attempt, worker, workspace_receipt, capabilities, permission_mode=None,
-                           features=(), now=None):
+                           features=(), now=None, accept_first_turn_model_check=False):
     problems = []
     now = now or dt.datetime.now(dt.timezone.utc)
     discovered = _parse_time((capabilities or {}).get("discovered_at")) if isinstance(capabilities, dict) else None
@@ -234,18 +255,38 @@ def validate_launch_inputs(*, task, attempt, worker, workspace_receipt, capabili
         problems.append(_problem("agent_binding_missing",
                                  "no durable native wrapper agent ID is recorded for this harness"))
     model = worker.get("model")
+    assurance = MODEL_ASSURANCE.get(worker.get("harness"))
     if model is None:
         problems.append(_problem("model_unspecified", "an exact model identifier is required; pin the worker's "
                                  "model in the routing policy instead of relying on the harness default"))
-    else:
-        if not (isinstance(model, str) and MODEL_ID.fullmatch(model)):
-            problems.append(_problem("model_invalid", "model must be an exact Omnigent model identifier"))
-        elif not support["model_override"]:
+    elif not (isinstance(model, str) and MODEL_ID.fullmatch(model)):
+        problems.append(_problem("model_invalid", "model must be an exact Omnigent model identifier"))
+    elif assurance is None:
+        problems.append(_problem("model_assurance_unknown", "no verified model-selection path for this harness",
+                                 harness=worker.get("harness")))
+    elif assurance == "host_catalog":
+        if not support["model_override"]:
             problems.append(_problem("model_catalog_unavailable",
                                      "the host reports no model catalog, so the exact model cannot be verified"))
         elif model not in caps["model_catalog"]:
             problems.append(_problem("model_not_offered", "the exact model is not in the host catalog",
                                      model=model))
+    elif assurance == "session_catalog":
+        provider, sep, name = model.partition("/")
+        if not (sep and provider and name):
+            # OpenCode silently drops an unprefixed id and runs its own default.
+            problems.append(_problem("model_provider_prefix_required",
+                                     "OpenCode needs a provider/model identifier; an unprefixed id is dropped "
+                                     "and the account default (possibly paid) runs instead", model=model))
+    elif assurance == "launch_flag" and not accept_first_turn_model_check:
+        problems.append(_problem("model_unverifiable_before_turn",
+                                 "this harness cannot report its effective model before a turn; launch only "
+                                 "with explicit operator acceptance of first-turn verification", model=model))
+    context = worker.get("context_window")
+    if not (isinstance(context, int) and not isinstance(context, bool) and context > 0):
+        problems.append(_problem("context_limit_unknown",
+                                 "the effective context limit must come from RootedOps inventory; Omnigent's "
+                                 "pre-turn context_window is a default estimate"))
     if permission_mode is not None:
         if permission_mode in APPROVAL_SKIPPING:
             problems.append(_problem("permission_mode_refused", "approval-skipping modes are never requested",
@@ -329,6 +370,45 @@ def dispatch(body):
 
 
 # ---------------------------------------------------------------- status
+
+def verify_session_model(snapshot, launch_request):
+    """Compare a session snapshot with the pinned model before the prompt is released.
+
+    Returns ``status``: ``verified``, ``pending`` (catalog not yet available),
+    ``first_turn`` (launch_flag harness, nothing observable yet) or
+    ``mismatch``. Never sends anything.
+    """
+    labels = launch_request.get("labels") or {}
+    intended, assurance = launch_request.get("model_override"), labels.get(LABEL_ASSURANCE)
+    out = {"intended_model": intended, "assurance": assurance, "observed_override": snapshot.get("model_override"),
+           "observed_model": snapshot.get("llm_model"), "context_limit": int(labels.get(LABEL_CONTEXT, 0)) or None}
+    if snapshot.get("model_override") not in (None, intended):
+        return dict(out, status="mismatch", reason="the session stores a different model override")
+    reported = snapshot.get("llm_model")
+    if assurance == "host_catalog":
+        if reported not in (None, intended):
+            return dict(out, status="mismatch", reason="the harness reports another model")
+        return dict(out, status="verified")
+    if assurance == "session_catalog":
+        options = snapshot.get("model_options")
+        ids = None
+        if isinstance(options, dict) and isinstance(options.get("models"), list):
+            ids = {m.get("id") if isinstance(m, dict) else m for m in options["models"]}
+        elif isinstance(options, list):
+            ids = {m.get("id") if isinstance(m, dict) else m for m in options}
+        if ids is None:
+            return dict(out, status="pending", reason="the per-session model catalog is not available yet")
+        if intended not in ids:
+            return dict(out, status="mismatch", reason="the session's model catalog does not offer the model")
+        if reported not in (None, intended):
+            return dict(out, status="mismatch", reason="the harness reports another model")
+        return dict(out, status="verified")
+    if assurance == "launch_flag":
+        if reported is None:
+            return dict(out, status="first_turn", reason="verify llm_model on the first task turn")
+        return dict(out, status="verified" if reported == intended else "mismatch")
+    return dict(out, status="mismatch", reason="unknown model assurance")
+
 
 def interpret_session(snapshot):
     """Map a ``GET /v1/sessions/{id}`` snapshot (plus labels) to an orchestration status.

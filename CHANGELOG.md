@@ -12,6 +12,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 - Support an optional operator-issued key for private quota-domain identifiers in the native worker inventory, with labelled schemes so shared pools stay correlated during migration.
 
+- Integrate Omnigent orchestration Phase 3 (#216): a GET-only, allowlisted Omnigent discovery and reconciliation client using an operator-issued device-grant token; worker-side task workspace provisioning at the exact published SHA with automatic base clones, checkpoint resumption, identity and authorization checks, per-account locking and scratch workspaces; per-harness verification of the pinned model before a one-time task prompt release; deterministic submission classification; a shared Dell inference resource with a read-only availability probe (#286). Session dispatch remains disabled.
+
 - Add deterministic, provider-independent AI workspace inventory, idempotent base-repository and worktree provisioning, legacy adoption, reviewed cleanup planning, guarded execution and receipts without enabling unattended deletion.
 
 - Require fresh per-order Clover and acquirer clearance for reviewed Woo completion. Add read-only comparison of MushroomProcess shipment coverage and ERPNext Sales Order status.

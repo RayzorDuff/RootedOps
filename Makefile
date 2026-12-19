@@ -6,7 +6,7 @@ version:
 validate:
 	@bash -n linode_bootstrap.sh backup/*.sh docker/*.sh scripts/commerce_pg_roundtrip.sh scripts/install_omnigent_host.sh
 	@python3 -m compileall -q erpnext/apps/rootedops_payroll/rootedops_payroll erpnext/apps/rootedops_commerce/rootedops_commerce erpnext/scripts integrations/commerce scripts/commerce_staging.py scripts/commerce_restore.py
-	@python3 -m py_compile scripts/authentik_google_verified_email.py scripts/check_omnigent_config.py scripts/ai_workspace_cleanup.py
+	@python3 -m py_compile scripts/authentik_google_verified_email.py scripts/check_omnigent_config.py scripts/ai_workspace_cleanup.py scripts/ai_worker_omnigent_client.py scripts/ai_dell_availability_probe.py
 	@python3 -m unittest discover -s tests -p 'test_omnigent_integration.py' -v
 	@python3 -m unittest discover -s tests -p 'test_ai_worker_*.py' -v
 	@python3 -m unittest discover -s tests -p 'test_ai_workspace_cleanup.py' -v

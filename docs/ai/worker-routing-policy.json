@@ -40,6 +40,14 @@
     "eligibility_filter": false,
     "note": "Operator decision: sponsorship is retained as metadata. Sponsor-based eligibility filtering is disabled and scoring.sponsor_affinity is 0 until the sponsorship routing policy is accepted at issue closure (#188, #195, #212, #216)."
   },
+  "shared_resources": [
+    {"resource_id": "dell-ollama", "kind": "local_inference", "registry_id": "dell-windows-gpt-oss-20b",
+     "max_concurrent_sessions": 1,
+     "qualifications": {"text": "pending", "read-only-development": "failed", "workspace-write": "failed",
+                        "supervised-workspace-write": "failed", "shell": "failed", "test": "failed"},
+     "availability_probe": "scripts/ai_dell_availability_probe.py (#286, read-only model listing)",
+     "notes": "One physical Dell inference resource shared by every execution account that reaches it. Its initial Omnigent coding qualification failed; it is never made eligible automatically. The OpenCode model must be pinned as provider/model before launch."}
+  ],
   "sponsors": {
     "rooted": {
       "description": "Rooted Psyche sponsored allowances (ai-rooted).",
@@ -137,7 +145,7 @@
       "host_name": "ai-dank", "provider": "ollama-dell", "harness": "opencode-native", "model": "gpt-oss-mac-ai:32k",
       "cost_tier": "local", "allowance": "local", "organization_restricted": false, "status": "planned",
       "strength": 2, "speed": 1, "context_window": 32768, "max_session_minutes": 120,
-      "registry_id": "dell-windows-gpt-oss-20b",
+      "registry_id": "dell-windows-gpt-oss-20b", "shared_resource": "dell-ollama",
       "capabilities": {"text": "source_reviewed"},
       "notes": "Dell Ollama over the private network (#196); context-limit handling #192. Mac AI acceptance does not qualify this Omnigent path."
     },

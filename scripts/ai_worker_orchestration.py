@@ -85,7 +85,7 @@ TRANSITIONS = {
 ACTIVE_ATTEMPT_STATES = ("planned", "dispatch_prepared", "dispatched", "dispatch_uncertain")
 
 # Handoff reasons and the structured failure codes that produce them.
-HANDOFF_REASONS = ("quota_exhausted", "auth_failed", "context_exhausted", "wrong_harness",
+HANDOFF_REASONS = ("quota_exhausted", "auth_failed", "context_exhausted", "wrong_harness", "wrong_model",
                    "worker_disconnected", "session_ended", "operator_request")
 # Orchestration-level codes (not native provider codes; those go through
 # ai_worker_routing.classify_failure).
@@ -94,6 +94,7 @@ ORCHESTRATION_FAILURES = {
     "session_not_found": "disconnected",
     "host_unreachable": "disconnected",
     "wrong_harness_selected": "wrong_harness",
+    "model_mismatch": "wrong_model",
     "publication_failed": "publication_failed",
     "workspace_receipt_missing": "workspace_missing",
     "tests_failed": "task_error",
@@ -106,6 +107,7 @@ CATEGORY_EFFECT = {
     "context_limit": ("awaiting_handoff", "context_exhausted"),
     "disconnected": ("awaiting_handoff", "worker_disconnected"),
     "wrong_harness": ("awaiting_handoff", "wrong_harness"),
+    "wrong_model": ("awaiting_handoff", "wrong_model"),
 }
 SHA = re.compile(r"[0-9a-f]{40}")
 BRANCH = re.compile(r"(?!/)(?!.*\.\.)(?!.*//)[A-Za-z0-9._/-]{1,200}(?<!/)(?<!\.lock)")
@@ -428,6 +430,59 @@ def validate_submission(spec):
     return content, [c.strip() for c in criteria], priority, deadline, key, routing_request
 
 
+READ_ONLY_HINTS = ("review", "audit", "inspect", "investigate", "summarize", "summarise", "explain", "report on")
+
+
+def classify(spec, *, now=None):
+    """Deterministic, explainable classification of a web submission.
+
+    Fills only fields the operator left out; explicit fields always win and
+    every inferred field is listed with its rule. Unattended supervision is
+    refused in this increment.
+    """
+    now = now or utc_now()
+    _require(isinstance(spec, dict), "invalid_submission", "submission must be an object")
+    out, inferred = dict(spec), []
+
+    def infer(field, value, rule):
+        if field not in spec:
+            out[field] = value
+            inferred.append({"field": field, "value": value, "rule": rule})
+
+    _require(spec.get("supervision", "supervised") == "supervised", "unattended_dispatch_disabled",
+             "unattended dispatch is not enabled in this increment")
+    infer("supervision", "supervised", "default: supervised execution")
+    text = " ".join(spec.get("objectives") or []).lower()
+    if spec.get("repository"):
+        read_only = any(h in text for h in READ_ONLY_HINTS) and not any(
+            w in text for w in ("implement", "fix", "add ", "change", "update", "refactor", "write"))
+        infer("capabilities", ["text", "read-only-development"] if read_only
+              else ["text", "supervised-workspace-write"],
+              "repository task: " + ("read-only wording" if read_only else "change wording or default"))
+    else:
+        infer("capabilities", ["text"], "no repository: text only, isolated scratch workspace")
+    n = len(spec.get("objectives") or []) + len(spec.get("acceptance_criteria") or [])
+    complexity = "trivial" if n <= 1 else "routine" if n <= 5 else "complex"
+    infer("complexity", complexity, f"{n} objectives and acceptance criteria")
+    infer("expected_minutes", {"trivial": 15, "routine": 45, "complex": 120}[complexity],
+          f"default for {complexity}")
+    infer("context_tokens", 16384 if complexity != "complex" else 32768, f"default for {complexity}")
+    deadline = parse_time(spec.get("deadline")) if spec.get("deadline") else None
+    hours = (deadline - now).total_seconds() / 3600 if deadline else None
+    if hours is not None and hours <= 24:
+        infer("priority", "urgent", "deadline within 24 hours")
+        infer("urgency", "high", "deadline within 24 hours")
+    elif hours is not None and hours <= 72:
+        infer("priority", "high", "deadline within 72 hours")
+        infer("urgency", "high", "deadline within 72 hours")
+    else:
+        infer("priority", "normal", "no near deadline")
+        infer("urgency", "normal", "no near deadline")
+    infer("data_classification", "internal", "default classification")
+    validate_submission(out)  # the classified submission must be acceptable as-is
+    return {"submission": out, "inferred": inferred, "explicit": sorted(set(spec) & set(out))}
+
+
 def task_identity(content, idempotency_key):
     submission_key = "key:" + idempotency_key if idempotency_key else "content:" + digest(content)
     return "task-" + digest(submission_key)[:20], submission_key
@@ -723,7 +778,10 @@ def reserve(store, task_id, worker_id, routing_state, *, now=None, actor="operat
         worker_facts = {"worker_id": worker_id, "provider": worker["provider"], "harness": worker["harness"],
                         "model": worker.get("model"), "host_name": worker.get("host_name"),
                         "linux_account": host.get("linux_account"), "cost_tier": worker["cost_tier"],
-                        "omnigent_host_id": host.get("omnigent_host_id")}
+                        "omnigent_host_id": host.get("omnigent_host_id"),
+                        # Effective limit from RootedOps inventory, known before any inference.
+                        "context_window": worker.get("context_window"),
+                        "model_assurance": adapter.MODEL_ASSURANCE.get(worker["harness"])}
         db.execute("INSERT INTO attempts (attempt_id, task_id, number, state, dispatch_key, worker, created_at) "
                    "VALUES (?,?,?,?,?,?,?)",
                    (attempt_id, task_id, number, "planned", dispatch_key, _dumps(worker_facts), iso(now)))
@@ -967,7 +1025,7 @@ def record_workspace(store, task_id, receipt, *, now=None, actor="operator"):
 
 
 def prepare_dispatch(store, task_id, capabilities, *, now=None, actor="operator", permission_mode=None,
-                     features=()):
+                     features=(), accept_first_turn_model_check=False):
     """Build and validate the Omnigent launch request; record it once per attempt.
 
     Idempotent for the same request. A second, different request for the same
@@ -992,7 +1050,7 @@ def prepare_dispatch(store, task_id, capabilities, *, now=None, actor="operator"
             task=task, attempt={"attempt_id": attempt["attempt_id"], "dispatch_key": attempt["dispatch_key"],
                                 "number": attempt["number"]},
             worker=worker, workspace_receipt=receipt, capabilities=capabilities, permission_mode=permission_mode,
-            features=tuple(features), now=now,
+            features=tuple(features), now=now, accept_first_turn_model_check=accept_first_turn_model_check,
             bounded_minutes=(json.loads(res["observation"]).get("bounded_manual") or {}).get("max_minutes")
             if res["observation"] else None)
         request_digest = digest(request)
@@ -1004,7 +1062,10 @@ def prepare_dispatch(store, task_id, capabilities, *, now=None, actor="operator"
         db.execute("UPDATE attempts SET state='dispatch_prepared', launch_request_digest=?, prepared_at=? "
                    "WHERE attempt_id=?", (request_digest, iso(now), attempt["attempt_id"]))
         store.note(task_id, "dispatch_prepared", now, actor=actor,
-                   payload={"attempt_id": attempt["attempt_id"], "launch_request_digest": request_digest})
+                   payload={"attempt_id": attempt["attempt_id"], "launch_request_digest": request_digest,
+                            "model": worker["model"], "model_assurance": request["labels"][adapter.LABEL_ASSURANCE],
+                            "context_limit": worker.get("context_window"),
+                            "first_turn_model_check_accepted": bool(accept_first_turn_model_check)})
     return {"task_id": task_id, "attempt_id": attempt["attempt_id"], "launch_request": request,
             "already_prepared": False, "dispatch": adapter.DISPATCH_DISABLED}
 
@@ -1079,6 +1140,89 @@ def _apply_session_status(store, task, attempt_id, observed, now, actor):
     else:
         store.note(task_id, "session_status", now, actor=actor, payload=payload)
     return {"task_id": task_id, "state": target, "session_status": status}
+
+
+def _attempt_events(store, task_id, attempt_id, kind):
+    rows = store.db.execute("SELECT payload FROM events WHERE task_id=? AND kind=? ORDER BY seq",
+                            (task_id, kind)).fetchall()
+    return [p for p in (json.loads(r["payload"]) for r in rows) if p.get("attempt_id") == attempt_id]
+
+
+def verify_model(store, task_id, snapshot, *, now=None, actor="reconcile"):
+    """Check the session's effective model against the attempt's pinned model.
+
+    Runs after the session is recorded and again after the first task turn.
+    A mismatch is a structured ``model_mismatch`` failure (the attempt ends,
+    the conversation is kept, and the task awaits an explicit handoff); the
+    task prompt is never sent to an unverified or substituted model.
+    """
+    now = now or utc_now()
+    with store.transaction():
+        attempt = store.active_attempt(task_id)
+        _require(attempt is not None and attempt["session_id"], "session_missing",
+                 "the attempt has no recorded session")
+        _require(snapshot.get("id") == attempt["session_id"], "session_mismatch",
+                 "the snapshot is for another session")
+        worker = json.loads(attempt["worker"])
+        intended = {"model_override": worker["model"],
+                    "labels": {adapter.LABEL_ASSURANCE: worker.get("model_assurance"),
+                               adapter.LABEL_CONTEXT: str(worker.get("context_window") or 0)}}
+        result = adapter.verify_session_model(snapshot, intended)
+        store.note(task_id, "model_check", now, actor=actor,
+                   payload={"attempt_id": attempt["attempt_id"], **result})
+    if result["status"] == "mismatch":
+        record_failure(store, task_id, {"code": "model_mismatch"}, now=now, actor=actor)
+    return result
+
+
+def compose_prompt(task, worker, workspace_receipt):
+    """The task prompt, built from the durable task record (never from a conversation)."""
+    lines = [f"RootedOps task {task['task_id']}" + (f" (issue #{task['issue']})" if task.get("issue") else ""), "",
+             "Objectives:"] + [f"- {o}" for o in task["objectives"]]
+    if task.get("acceptance_criteria"):
+        lines += ["", "Acceptance criteria:"] + [f"- {c['id']}: {c['text']}" if isinstance(c, dict) else f"- {c}"
+                                                 for c in task["acceptance_criteria"]]
+    if task.get("repository"):
+        lines += ["", f"Repository {task['repository']}, branch {task['task_branch']}, starting at "
+                      f"{workspace_receipt.get('base_rev')} in {workspace_receipt.get('path')}.",
+                  "Commit and push verified checkpoints to this branch; do not merge, deploy or change "
+                  "production services."]
+    lines += ["", f"Execution: {worker['host_name']} as {worker['linux_account']}, {worker['harness']} with "
+                  f"{worker['model']}; effective context limit {worker.get('context_window')} tokens."]
+    return "\n".join(lines)
+
+
+def release_prompt(store, task_id, *, now=None, actor="operator"):
+    """Release the task prompt for the active session exactly once.
+
+    Requires a verified effective model, or for launch-flag harnesses an
+    operator-accepted first-turn check (verify_model must run again after that
+    turn). Sending stays disabled in this increment; the result is the exact
+    message an operator or a supervised dispatcher would send.
+    """
+    now = now or utc_now()
+    with store.transaction():
+        task = store.task(task_id)
+        attempt = store.active_attempt(task_id)
+        _require(attempt is not None and attempt["session_id"] and attempt["state"] == "dispatched",
+                 "session_missing", "the prompt is released only to a recorded session")
+        aid = attempt["attempt_id"]
+        _require(not _attempt_events(store, task_id, aid, "prompt_released"), "prompt_already_released",
+                 "the task prompt was already released for this attempt; it is never sent twice")
+        checks = _attempt_events(store, task_id, aid, "model_check")
+        status = checks[-1]["status"] if checks else None
+        prepared = _attempt_events(store, task_id, aid, "dispatch_prepared")
+        accepted = bool(prepared and prepared[-1].get("first_turn_model_check_accepted"))
+        _require(status == "verified" or (status == "first_turn" and accepted), "model_unverified",
+                 "the session's effective model is not verified", model_status=status)
+        worker = json.loads(attempt["worker"])
+        receipt = json.loads(attempt["workspace_receipt"])
+        message = compose_prompt(task, worker, receipt)
+        store.note(task_id, "prompt_released", now, actor=actor,
+                   payload={"attempt_id": aid, "session_id": attempt["session_id"], "model_status": status,
+                            "message_digest": digest(message)})
+    return {"task_id": task_id, "attempt_id": aid, "session_id": attempt["session_id"], "message": message,
+            "model_status": status, "send": adapter.DISPATCH_DISABLED}
 
 
 def _end_attempt(store, task_id, attempt_id, now, outcome, actor):
@@ -1682,6 +1826,42 @@ def _add_routing_args(p):
     p.add_argument("--failures", action="append", default=[], help="classified failure events JSON")
 
 
+def _add_discovery_args(p):
+    p.add_argument("--server", help="Omnigent server URL (default: runner config)")
+    p.add_argument("--token-file", help="operator-issued device-grant access token file (0600)")
+
+
+def _client(args):
+    client_mod = _load("ai_worker_omnigent_client", "ai_worker_omnigent_client.py")
+    token = client_mod.load_token(args.token_file) if args.token_file else None
+    return client_mod, client_mod.ReadOnlyClient(args.server or client_mod.server_from_config(), token)
+
+
+def _discovered_session(args, store, task_id):
+    client_mod, client = _client(args)
+    client_mod.verify_version(client)
+    sessions = client_mod.rootedops_sessions(client)
+    _require(sessions is not None, "session_listing_incomplete", "the session listing could not be completed")
+    attempt = store.active_attempt(task_id)
+    _require(attempt is not None, "attempt_missing", "the task has no active attempt")
+    found = [s for s in sessions if (s.get("labels") or {}).get(adapter.LABEL_DISPATCH) == attempt["dispatch_key"]]
+    _require(len(found) == 1, "session_not_found" if not found else "duplicate_dispatch",
+             "expected exactly one session for the attempt's dispatch key", sessions=[s.get("id") for s in found])
+    return found[0]
+
+
+def _provisioner(args):
+    ws = _load("ai_workspace_cleanup", "ai_workspace_cleanup.py")
+    if args.transport == "sudo":
+        return lambda request: ws.invoke_worker_provision(request["owner_linux_account"], request)
+    import pwd
+    info = pwd.getpwuid(os.geteuid())
+    return lambda request: ws.provision_task_workspace(
+        request, account=info.pw_name, home=info.pw_dir, expected_uid=info.pw_uid,
+        policy=ws.load_policy(None, info.pw_name, info.pw_dir), registry_path=ws.default_registry_path(info.pw_dir),
+        clone_url=args.clone_url)
+
+
 def build_parser():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--db", default=os.environ.get("ROOTEDOPS_ORCHESTRATION_DB", str(DEFAULT_DB)),
@@ -1690,6 +1870,9 @@ def build_parser():
     ap.add_argument("--actor", default=os.environ.get("USER", "operator"))
     sub = ap.add_subparsers(dest="command", required=True)
     p = sub.add_parser("submit", help="submit a task (idempotent)")
+    p.add_argument("spec", help="task submission JSON")
+    p.add_argument("--classify", action="store_true", help="classify missing requirements before submitting")
+    p = sub.add_parser("classify", help="deterministically classify a submission (no state change)")
     p.add_argument("spec", help="task submission JSON")
     p = sub.add_parser("queue", help="list queued tasks in priority order")
     p.add_argument("--all", action="store_true", help="include terminal tasks")
@@ -1712,9 +1895,20 @@ def build_parser():
     p = sub.add_parser("record-workspace", help="record a #212 workspace receipt")
     p.add_argument("task_id")
     p.add_argument("receipt")
+    p = sub.add_parser("provision", help="provision the attempt's workspace as the worker and record it")
+    p.add_argument("task_id")
+    p.add_argument("--transport", choices=("local", "sudo"), default="sudo",
+                   help="local: this account is the worker; sudo: operator-authorized rule (not created here)")
+    p.add_argument("--clone-url", help="explicit clone URL (local transport only)")
     p = sub.add_parser("prepare-dispatch", help="build and validate the Omnigent launch request (not sent)")
     p.add_argument("task_id")
-    p.add_argument("--capabilities", required=True, help="discovered harness capability JSON")
+    src = p.add_mutually_exclusive_group(required=True)
+    src.add_argument("--capabilities", help="discovered harness capability JSON")
+    src.add_argument("--discover", action="store_true", help="discover capabilities from the Omnigent server")
+    _add_discovery_args(p)
+    p.add_argument("--prerequisite", action="append", default=[], metavar="NAME=qualified")
+    p.add_argument("--accept-first-turn-model-check", action="store_true",
+                   help="operator accepts that this harness's model is verified on the first task turn")
     p.add_argument("--permission-mode")
     p.add_argument("--feature", action="append", default=[], help="harness feature, for example auto-mode")
     p = sub.add_parser("record-session", help="record an observed Omnigent session")
@@ -1759,7 +1953,20 @@ def build_parser():
     p = sub.add_parser("history", help="append-only task history")
     p.add_argument("task_id")
     p = sub.add_parser("reconcile", help="recover after restart (never relaunches)")
-    p.add_argument("--sessions", help="Omnigent session listing JSON (labels carry dispatch keys)")
+    src = p.add_mutually_exclusive_group()
+    src.add_argument("--sessions", help="Omnigent session listing JSON (labels carry dispatch keys)")
+    src.add_argument("--discover", action="store_true", help="read the complete listing from Omnigent")
+    _add_discovery_args(p)
+    for name, text in (("verify-model", "verify the session's effective model against the pinned model"),
+                       ("observe", "record the session for the active attempt from Omnigent")):
+        p = sub.add_parser(name, help=text)
+        p.add_argument("task_id")
+        src = p.add_mutually_exclusive_group(required=True)
+        src.add_argument("--session", help="session snapshot JSON")
+        src.add_argument("--discover", action="store_true", help="read the labelled session from Omnigent")
+        _add_discovery_args(p)
+    p = sub.add_parser("release-prompt", help="release the task prompt once the model is verified (not sent)")
+    p.add_argument("task_id")
     p = sub.add_parser("resolve-dispatch", help="operator resolution of an uncertain dispatch")
     p.add_argument("task_id")
     p.add_argument("--outcome", required=True, choices=("not_dispatched", "dispatched"))
@@ -1779,7 +1986,14 @@ def main(argv=None):
         store = Store(args.db, create=args.command == "submit" or Path(args.db).exists())
         c, a = args.command, args.actor
         if c == "submit":
-            out = submit(store, _read_json(args.spec), now=now, actor=a)
+            spec = _read_json(args.spec)
+            if args.classify:
+                spec = classify(spec, now=now)["submission"]
+            out = submit(store, spec, now=now, actor=a)
+        elif c == "classify":
+            out = classify(_read_json(args.spec), now=now)
+        elif c == "provision":
+            out = provision(store, args.task_id, _provisioner(args), now=now, actor=a)
         elif c == "queue":
             out = queue(store, include_terminal=args.all)
         elif c == "recommend":
@@ -1799,8 +2013,25 @@ def main(argv=None):
         elif c == "record-workspace":
             out = record_workspace(store, args.task_id, _read_json(args.receipt), now=now, actor=a)
         elif c == "prepare-dispatch":
-            out = prepare_dispatch(store, args.task_id, _read_json(args.capabilities), now=now, actor=a,
-                                   permission_mode=args.permission_mode, features=args.feature)
+            if args.discover:
+                client_mod, client = _client(args)
+                attempt = store.active_attempt(args.task_id)
+                _require(attempt is not None, "attempt_missing", "the task has no planned attempt")
+                host_id = json.loads(attempt["worker"])["omnigent_host_id"]
+                caps = client_mod.host_capabilities(client_mod.discover(client, host_ids={host_id}, now=now),
+                                                    host_id, prerequisites=dict(
+                                                        x.split("=", 1) for x in args.prerequisite))
+            else:
+                caps = _read_json(args.capabilities)
+            out = prepare_dispatch(store, args.task_id, caps, now=now, actor=a,
+                                   permission_mode=args.permission_mode, features=args.feature,
+                                   accept_first_turn_model_check=args.accept_first_turn_model_check)
+        elif c in ("verify-model", "observe"):
+            snap = _discovered_session(args, store, args.task_id) if args.discover else _read_json(args.session)
+            out = (verify_model if c == "verify-model" else record_session)(store, args.task_id, snap, now=now,
+                                                                            actor=a)
+        elif c == "release-prompt":
+            out = release_prompt(store, args.task_id, now=now, actor=a)
         elif c == "record-session":
             out = record_session(store, args.task_id, _read_json(args.session), now=now, actor=a)
         elif c == "record-checkpoint":
@@ -1834,8 +2065,14 @@ def main(argv=None):
         elif c == "history":
             out = history(store, args.task_id)
         elif c == "reconcile":
-            out = reconcile(store, now=now, sessions=routing.read_json_files([args.sessions]) if args.sessions
-                            else None, actor=a)
+            sessions = None
+            if args.sessions:
+                sessions = routing.read_json_files([args.sessions])
+            elif args.discover:
+                client_mod, client = _client(args)
+                client_mod.verify_version(client)
+                sessions = client_mod.rootedops_sessions(client)  # None when incomplete: never guess
+            out = reconcile(store, now=now, sessions=sessions, actor=a)
         elif c == "resolve-dispatch":
             out = resolve_dispatch(store, args.task_id, args.outcome, now=now, actor=a, evidence=args.evidence,
                                    session=_read_json(args.session) if args.session else None)
@@ -1847,6 +2084,11 @@ def main(argv=None):
     except adapter.AdapterError as exc:
         print(json.dumps(exc.as_dict(), sort_keys=True), file=sys.stderr)
         return 3
+    except RuntimeError as exc:  # ClientError / ProvisionError from the loaded helpers
+        if hasattr(exc, "as_dict"):
+            print(json.dumps(exc.as_dict(), sort_keys=True), file=sys.stderr)
+            return 3
+        raise
     except (routing.RoutingError, OSError, ValueError, TypeError, sqlite3.Error) as exc:
         print(json.dumps({"error": type(exc).__name__, "detail": str(exc)}), file=sys.stderr)
         return 2

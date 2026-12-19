@@ -337,7 +337,13 @@ def safe_private_dir(path: Path, expected_uid: int, *, create: bool = True) -> P
         if not component.exists():
             if not create:
                 raise CleanupError(f"Private directory does not exist: {abs_path}")
-            component.mkdir(mode=0o700)
+            try:
+                component.mkdir(mode=0o700)
+            except FileExistsError:
+                # A concurrent provisioner created it first; the symlink, type,
+                # ownership and mode checks below still apply to what exists.
+                if component.is_symlink():
+                    raise CleanupError(f"Symlink in private directory path: {component}") from None
     info = os.lstat(abs_path)
     if not stat.S_ISDIR(info.st_mode):
         raise CleanupError(f"Private path is not a directory: {abs_path}")
@@ -2354,13 +2360,20 @@ def canonical_digest(data: Any) -> str:
     return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def provisioner_identity() -> dict[str, str]:
-    """Content-addressed identity: workers may run a transferred copy, not a checkout."""
+def _source_digest() -> str | None:
     try:
-        source = Path(__file__).read_bytes()
-    except OSError:
-        source = b""
-    return {"name": PROVISIONER_NAME, "revision": "sha256:" + hashlib.sha256(source).hexdigest()}
+        return "sha256:" + hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    except OSError:  # run from standard input (python3 -): no file to hash
+        return None
+
+
+def provisioner_identity(source_digest: str | None = None) -> dict[str, str]:
+    """Content-addressed identity: workers may run a transferred copy, not a checkout.
+
+    When the script arrives on standard input the sender supplies the digest of
+    the bytes it sent and verifies that the receipt echoes it.
+    """
+    return {"name": PROVISIONER_NAME, "revision": _source_digest() or source_digest or "unknown"}
 
 
 @contextlib.contextmanager
@@ -2507,8 +2520,12 @@ def _provision_repository(request: dict[str, Any], *, account: str, home: str, e
         raise ProvisionError("branch_exists_on_remote", "a new task branch already exists on origin",
                              branch=branch)
 
-    worktree_path = os.path.join(os.path.dirname(os.path.dirname(base_path)), "worktrees",
-                                 _worktree_dir_slug(request["task_id"], branch))
+    # Task worktrees always live under the managed root, even when the base
+    # clone is an adopted legacy checkout elsewhere.
+    registry = load_registry(registry_path, account, home, expected_uid)
+    managed_root = os.path.normpath(registry["managed_roots"][0] if registry["managed_roots"]
+                                    else policy["managed_roots"][0])
+    worktree_path = os.path.join(managed_root, "worktrees", _worktree_dir_slug(request["task_id"], branch))
     status = "created"
     if os.path.lexists(worktree_path):
         info = os.lstat(worktree_path)
@@ -2595,7 +2612,8 @@ def _provision_scratch(request: dict[str, Any], *, account: str, home: str, expe
 def provision_task_workspace(request: dict[str, Any], *, account: str, home: str, expected_uid: int,
                              policy: dict[str, Any], registry_path: Path, clone_url: str | None = None,
                              host_name: str | None = None, omnigent_config: str | None = None,
-                             lock_timeout: float = PROVISION_LOCK_TIMEOUT) -> dict[str, Any]:
+                             lock_timeout: float = PROVISION_LOCK_TIMEOUT,
+                             source_digest: str | None = None) -> dict[str, Any]:
     """Provision the workspace for one orchestration attempt and return its receipt.
 
     Runs as the worker account. Confirms the execution identity (Linux account
@@ -2628,7 +2646,7 @@ def provision_task_workspace(request: dict[str, Any], *, account: str, home: str
                "repository": request.get("repository"), "branch": request.get("branch"),
                "base_rev": request.get("base_sha"), "head_rev": result.pop("head_rev", None),
                "start_verified": wtype == "repository", "provisioned_at": utc_now(),
-               "provisioner": provisioner_identity(), **result}
+               "provisioner": provisioner_identity(source_digest), **result}
     receipt["session_workspace"] = receipt["path"]
     receipt["permission_contract"] = {"mode": "supervised_approval", "unattended_execution_authorized": False}
     return receipt
@@ -2642,10 +2660,12 @@ def invoke_worker_provision(account: str, request: dict[str, Any], *, runner=sub
     RootedOps checkout; the request travels as an argument. The sudo rule is an
     operator decision and is not created here.
     """
+    source = Path(__file__).read_bytes()
+    sent = "sha256:" + hashlib.sha256(source).hexdigest()
     cmd = ["sudo", "-n", "-H", "-u", account, "--", "/usr/bin/python3", "-", "provision-task",
-           "--request-json", json.dumps(request, sort_keys=True, separators=(",", ":"))]
+           "--source-digest", sent, "--request-json", json.dumps(request, sort_keys=True, separators=(",", ":"))]
     try:
-        proc = runner(cmd, input=Path(__file__).read_bytes(), stdout=subprocess.PIPE,
+        proc = runner(cmd, input=source, stdout=subprocess.PIPE,
                       stderr=subprocess.DEVNULL, timeout=timeout)
     except (OSError, subprocess.SubprocessError) as exc:
         raise ProvisionError("worker_provision_unreachable", "could not run provisioning as the worker",
@@ -2663,6 +2683,8 @@ def invoke_worker_provision(account: str, request: dict[str, Any], *, runner=sub
                              **(err.get("facts") or {}))
     if not isinstance(data, dict) or data.get("linux_account") != account:
         raise ProvisionError("execution_identity_mismatch", "the receipt is for another account")
+    if (data.get("provisioner") or {}).get("revision") != sent:
+        raise ProvisionError("provisioner_mismatch", "the receipt was not produced by the script that was sent")
     return data
 
 
@@ -2869,6 +2891,7 @@ def build_parser() -> argparse.ArgumentParser:
     src.add_argument("--request", dest="task_request_path", help="rootedops.workspace_request JSON file")
     src.add_argument("--request-json", dest="task_request_json", help="rootedops.workspace_request JSON text")
     task_p.add_argument("--clone-url", help="explicit clone URL (defaults to SSH GitHub URL)")
+    task_p.add_argument("--source-digest", help=argparse.SUPPRESS)  # set by invoke_worker_provision
     task_p.add_argument("--omnigent-config", help="runner config.yaml to read host.name from (default ~/.omnigent)")
     task_p.add_argument("--policy")
     task_p.add_argument("--registry")
@@ -3075,7 +3098,8 @@ def main() -> int:
                     json.loads(raw), account=current_account, home=home, expected_uid=uid,
                     policy=load_policy(args.policy, current_account, home),
                     registry_path=Path(args.registry) if args.registry else default_registry_path(home),
-                    clone_url=args.clone_url, omnigent_config=args.omnigent_config)
+                    clone_url=args.clone_url, omnigent_config=args.omnigent_config,
+                    source_digest=args.source_digest)
             except ProvisionError as exc:
                 print(json.dumps(exc.as_dict(), sort_keys=True))
                 return 2

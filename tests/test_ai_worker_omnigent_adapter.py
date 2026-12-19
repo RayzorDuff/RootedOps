@@ -39,7 +39,8 @@ def discovered(**prereq):
 
 def worker(harness="antigravity-native", model="gemini-high"):
     return {"worker_id": "rooted/agy", "harness": harness, "model": model, "host_name": "ai-rooted",
-            "linux_account": "ai-rooted", "omnigent_host_id": "e" * 32, "provider": "antigravity"}
+            "linux_account": "ai-rooted", "omnigent_host_id": "e" * 32, "provider": "antigravity",
+            "context_window": 128000}
 
 
 TASK = {"task_id": "task-abc", "repository": REPO, "task_branch": "feature/216-x", "source_revision": SHA}
@@ -50,7 +51,7 @@ RECEIPT = {"workspace_id": "ws-" + "a" * 16, "path": "/home/ai-rooted/omnigent-w
 
 def build(**kw):
     args = dict(task=TASK, attempt=ATTEMPT, worker=worker(), workspace_receipt=RECEIPT, capabilities=discovered(),
-                now=NOW)
+                now=NOW, accept_first_turn_model_check=True)
     args.update(kw)
     return adapter.build_launch_request(**args)
 
@@ -86,7 +87,7 @@ class DiscoveryTests(unittest.TestCase):
 
 class LaunchRequestTests(unittest.TestCase):
     def test_valid_request_shape(self):
-        body = build(permission_mode="default", initial_text="Continue from the checkpoint.")
+        body = build(permission_mode="default")
         self.assertEqual(body["agent_id"], "agent_agy_native")
         self.assertNotIn("harness_override", body)
         self.assertEqual((body["host_type"], body["host_id"]), ("external", "e" * 32))
@@ -96,7 +97,9 @@ class LaunchRequestTests(unittest.TestCase):
                                        "existing_branch": False})
         self.assertEqual(body["labels"][adapter.LABEL_DISPATCH], "k" * 32)
         self.assertEqual(body["labels"][adapter.LABEL_WORKSPACE], RECEIPT["workspace_id"])
-        self.assertEqual(body["initial_items"][0]["type"], "message")
+        self.assertNotIn("initial_items", body)  # no prompt until the model is verified
+        self.assertEqual(body["labels"][adapter.LABEL_ASSURANCE], "launch_flag")
+        self.assertEqual(body["labels"][adapter.LABEL_CONTEXT], "128000")
         self.assertTrue(adapter.validate_launch_request(body, discovered(), "antigravity-native"))
 
     def test_approval_skipping_and_unsupported_modes_refused(self):
@@ -110,9 +113,12 @@ class LaunchRequestTests(unittest.TestCase):
             self.assertIn(code, codes(ctx.exception))
 
     def test_exact_model_must_be_in_discovered_catalog(self):
+        caps = discovered()
+        caps["harnesses"]["codex-native"]["model_catalog"] = ["gpt-x"]
         with self.assertRaises(adapter.AdapterError) as ctx:
-            build(worker=worker(model="gemini-ultra"))
+            build(worker=worker("codex-native", "gpt-y"), capabilities=caps)
         self.assertIn("model_not_offered", codes(ctx.exception))
+        self.assertEqual(build(worker=worker("codex-native", "gpt-x"), capabilities=caps)["model_override"], "gpt-x")
         with self.assertRaises(adapter.AdapterError) as ctx:
             build(worker=worker("codex-native", "gpt-x"))
         self.assertIn("model_catalog_unavailable", codes(ctx.exception))
@@ -172,7 +178,8 @@ class LaunchRequestTests(unittest.TestCase):
         self.assertIn("host_prerequisite_unqualified", codes(ctx.exception))
         problems = adapter.validate_launch_inputs(
             task=TASK, attempt=ATTEMPT, worker=worker(), workspace_receipt=RECEIPT, now=NOW,
-            capabilities=discovered(**{"apparmor-userns-antigravity": "qualified"}), features=["auto-mode"])
+            capabilities=discovered(**{"apparmor-userns-antigravity": "qualified"}), features=["auto-mode"],
+            accept_first_turn_model_check=True)
         self.assertEqual(problems, [])
         problems = adapter.validate_launch_inputs(
             task=TASK, attempt=ATTEMPT, worker=worker("codex-native", None), workspace_receipt=RECEIPT,
