@@ -5,7 +5,8 @@
   "purpose": "Reviewed, credential-free worker catalog and weights for dry-run Omnigent worker recommendation (scripts/ai_worker_routing.py). Evidence and qualification history live in resource-capability-registry.yaml; allowance is observed at runtime, never recorded here. Installation-specific Omnigent host IDs are pinned in a private hosts file.",
   "accepted_probe_sha256": [
     "ad8fbe1f5d4179d8aeee61861aa88e614ba66483ecf30fc420e3828f4d6932e3",
-    "24d8b60be435a3c26d578fddf0646398c58ec2e0d46f2613f71ffebfce287861"
+    "24d8b60be435a3c26d578fddf0646398c58ec2e0d46f2613f71ffebfce287861",
+    "e8e9af8ad0c17cdec82338f5e597579528418b3ab9210daa4c41b2e4e03db42d"
   ],
   "accepted_quota_domain_schemes": ["sha256-unkeyed"],
   "required_observation_provenance": "operator_attested_transport",
@@ -152,14 +153,18 @@
     {
       "worker_id": "unassigned/openrouter-free", "host_name": null, "provider": "openrouter-free", "max_data_classification": "public",
       "harness": "opencode-native", "model": null, "cost_tier": "free", "allowance": "undeclared",
-      "organization_restricted": false, "status": "planned", "strength": 2, "speed": 2, "context_window": 32768,
-      "registry_id": "openrouter-zero-price-models", "capabilities": {}
+      "organization_restricted": false, "status": "planned", "strength": 2, "speed": 2, "context_window": 200000,
+      "paid_models_present": true, "zero_cost_enforced": true, "quota_scope": "per_account_global_free_pool",
+      "registry_id": "openrouter-zero-price-models", "capabilities": {},
+      "notes": "Mixed provider (operator holds purchased credits): require :free suffix or verified zero price; openrouter/free is a dynamic router, not an exact pinned model. See docs/ai/free-inference-providers.json."
     },
     {
       "worker_id": "unassigned/groq-free", "host_name": null, "provider": "groq-free", "max_data_classification": "public",
       "harness": "opencode-native", "model": null, "cost_tier": "free", "allowance": "undeclared",
-      "organization_restricted": false, "status": "planned", "strength": 2, "speed": 3, "context_window": 32768,
-      "registry_id": "groq-gpt-oss-120b", "capabilities": {}
+      "organization_restricted": false, "status": "planned", "strength": 2, "speed": 3, "context_window": 131072,
+      "paid_models_present": true, "zero_cost_enforced": true, "free_model_allowlist": ["groq/openai/gpt-oss-120b", "groq/openai/gpt-oss-20b", "groq/qwen/qwen3.8-27b"], "quota_scope": "per_org_per_model",
+      "registry_id": "groq-gpt-oss-120b", "capabilities": {},
+      "notes": "Free tier per organization; requires GROQ_API_KEY in the worker's OpenCode credential store. See docs/ai/free-inference-providers.json."
     },
     {
       "worker_id": "unassigned/runcrate-free", "host_name": null, "provider": "runcrate-free", "max_data_classification": "public",
@@ -170,8 +175,26 @@
     {
       "worker_id": "unassigned/gemini-developer-api", "host_name": null, "provider": "gemini-api", "max_data_classification": "public",
       "harness": "opencode-native", "model": null, "cost_tier": "free", "allowance": "undeclared",
+      "paid_models_present": true, "zero_cost_enforced": true, "free_model_allowlist": ["google/gemini-4-hydrogen", "google/gemini-3.8-flash"], "quota_scope": "per_project",
       "status": "planned", "strength": 3, "speed": 2, "context_window": 128000,
-      "registry_id": "gemini-developer-api", "capabilities": {}
+      "registry_id": "gemini-developer-api", "capabilities": {},
+      "notes": "Per-project free-tier limits; free tier may train on prompts/outputs (public/synthetic tasks only). Operator holds key outside ai-rooted shell."
+    },
+    {
+      "worker_id": "unassigned/cloudflare-workers-ai", "host_name": null, "provider": "cloudflare-workers-ai", "max_data_classification": "public",
+      "harness": "opencode-native", "model": null, "cost_tier": "free", "allowance": "undeclared",
+      "organization_restricted": false, "status": "planned", "strength": 2, "speed": 2, "context_window": 128000,
+      "paid_models_present": true, "zero_cost_enforced": true, "free_model_allowlist": ["cloudflare-workers-ai/@cf/openai/gpt-oss-120b", "cloudflare-workers-ai/@cf/openai/gpt-oss-20b", "cloudflare-workers-ai/@cf/qwen/qwen3.8-27b"], "quota_scope": "per_account_daily_neurons",
+      "registry_id": "cloudflare-workers-ai", "capabilities": {},
+      "notes": "10,000 free Neurons/day resetting 00:00 UTC; requires CLOUDFLARE_API_KEY and CLOUDFLARE_ACCOUNT_ID in the worker's OpenCode credential store; Workers Free plan only."
+    },
+    {
+      "worker_id": "unassigned/nvidia", "host_name": null, "provider": "nvidia", "max_data_classification": "public",
+      "harness": "opencode-native", "model": null, "cost_tier": "free", "allowance": "undeclared",
+      "organization_restricted": false, "status": "planned", "strength": 2, "speed": 2, "context_window": 128000,
+      "paid_models_present": true, "zero_cost_enforced": true, "free_model_allowlist": ["nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"], "quota_scope": "per_account_shared_rpm",
+      "registry_id": "nvidia-api-catalog", "capabilities": {},
+      "notes": "Trial credits, evaluation-only terms that permit training on submitted content; operator terms review required before any use."
     }
   ]
 }
