@@ -18,6 +18,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 - Add interrupted-task recovery for Omnigent workers: read-only workspace inventory and dry-run planning, quiescence checks, non-destructive restricted and Git snapshots of committed, staged, unstaged and untracked work, fast-forward-only publication with a verified checkpoint receipt, uncertain-effect recording, idempotent single-flight recovery, routing-aware replacement preparation that prefers free resources, a structured continuation handoff and authorized replacement provisioning at the recovered commit. Dispatch remains disabled.
 
+- Add Dell inference qualification tooling (#286): a read-only Windows hardware and offload diagnostic, a busy-aware performance benchmark comparing cold and warm native Ollama, OpenAI-compatible and harness execution across context sizes with truncation, reasoning and tool-call checks, and a synthetic coding qualification suite whose evidence proposes, but never applies, routing qualifications. The Dell stays ineligible for coding.
+
 - Add deterministic, provider-independent AI workspace inventory, idempotent base-repository and worktree provisioning, legacy adoption, reviewed cleanup planning, guarded execution and receipts without enabling unattended deletion.
 
 - Require fresh per-order Clover and acquirer clearance for reviewed Woo completion. Add read-only comparison of MushroomProcess shipment coverage and ERPNext Sales Order status.
