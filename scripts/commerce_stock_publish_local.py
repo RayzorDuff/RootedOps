@@ -156,7 +156,7 @@ def publish(config, worker, state, *, run=subprocess.run):
 
 def _locked(mp, config, state, run, legacy_mappings, cutoff):
     from mp_publication import inventory_snapshot
-    from catalog_mapping import confirm_stock, load_reviewed_cohort
+    from catalog_mapping import confirm_stock, load_reviewed_cohort, record_stock_visibility
     connect = mp.connect
     site = config.get('site_key', 'danks.store')
     catalog_mode = config.get('catalog_mode', 'legacy_24')
@@ -208,6 +208,7 @@ def _locked(mp, config, state, run, legacy_mappings, cutoff):
     # In dynamic_reviewed mode, persist verified stock & editorial readback back into MP 074
     if catalog_mode == 'dynamic_reviewed':
         confirm_stock(mp, site, snapshot, mappings, disable_pending, receipt, "stock-publisher-local")
+        record_stock_visibility(mp, site, mappings, receipt, "stock-publisher-local")
     return receipt
 
 

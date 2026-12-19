@@ -376,6 +376,45 @@ explicitly reviewed mapping lifecycle shared consistently by stock publication
    - Retain `mp_catalog_*` tables and `mp_catalog_mapping_revisions` as immutable
      audit history; never overwrite active commerce databases with an older dump.
 
+### Storefront visibility and direct purchase links (MushroomProcess `094`)
+
+Operators declare each mapping's WooCommerce catalog visibility (visible, catalog
+only, search only or hidden) in Inventory & Commerce Mapping. A hidden product is
+an ordinary published Woo product: it is purchasable through a direct
+`?add-to-cart=<id>` link, and stock publication, order admission, reservations,
+ERP accounting and fulfillment treat it exactly like a visible product. Visibility
+does not change the mapping revision, the reviewed cohort or the tax policy packet.
+
+A product outside the fixed 24-product cohort is sellable only in
+`dynamic_reviewed` mode. Legacy `legacy_24` mode neither publishes its stock nor
+admits its orders.
+
+- **Creation**: `execute_new_product_request` creates the non-sellable draft with
+  the declared visibility (hidden when none is declared). Variation drafts inherit
+  the parent product's visibility.
+- **Reviewed apply**: after an operator saves the intent and chooses *Apply to Woo*,
+  run the catalog visibility worker with the restricted `mp_catalog_worker` login.
+  It verifies the product ID, SKU and `_rootedops_source_key`, changes only
+  `catalog_visibility` on the parent or simple product and records Woo's readback.
+  A lost response leaves the request uncertain until a readback resolves it; the
+  write is never resent blindly. The private configuration contains `mp_dsn`,
+  `woo_origin`, `woo_authorization` and `site_key`. Without
+  `--confirm-live-woo-write` the worker makes no change (command below).
+- **Drift**: `rootedops_mp_stock` reads back each listing's type, purchasability,
+  parent status, parent catalog visibility and whether every variation attribute is
+  fixed. `mp_publication.py` reports these to MushroomProcess after the stock
+  receipt is confirmed. MushroomProcess flags any value that differs from the intent.
+  A reporting failure is returned with the publication result and never fails stock
+  publication. Stock and editorial publication never write visibility.
+
+```bash
+python3 scripts/commerce_catalog_visibility.py --config /run/credentials/catalog-visibility/catalog.json \
+  --max-requests 1 --confirm-live-woo-write
+```
+
+Deploy the updated `rootedops-fulfillment.php` mu-plugin for stock-publication drift
+reports. Until then, visibility is verified only by the apply worker.
+
 ## Recurring Commercial Catalog Publication (`#86`)
 
 `scripts/commerce_catalog_publish.py` projects approved (`publication_status = "Published"`) ERPNext `Commercial Product Content`, `Item Price`, commercial identifiers (`SKU`/`GTIN`), and explicit `Commerce Channel Override` fields to reviewed WooCommerce products and variations without touching WordPress imagery, physical stock, reservations, orders, or draft visibility.

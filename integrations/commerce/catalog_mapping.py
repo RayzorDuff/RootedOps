@@ -383,6 +383,134 @@ def merge_order_admission_config(config, cohort):
     return mappings, sorted(approved_items)
 
 
+CATALOG_VISIBILITIES = ("visible", "catalog", "search", "hidden")
+
+
+def woo_meta_value_or_none(woo_product, key):
+    for item in woo_product.get("meta_data") or []:
+        if item.get("key") == key:
+            return item.get("value")
+    return None
+
+
+def visibility_readback(ecommerce_id, product, variation=None, *, error=None):
+    """Build an MP 094 visibility readback from WooCommerce REST documents.
+
+    `product` is the simple product or the variation's parent; Woo stores
+    catalog visibility on that parent. A variation is complete only when every
+    parent variation attribute has a fixed value ("Any" attributes are omitted).
+    """
+    entry = {"ecommerce_id": int(ecommerce_id), "woo_product_id": str(product["id"])}
+    if variation is not None:
+        entry["woo_variation_id"] = str(variation["id"])
+    if error:
+        entry["error"] = str(error)[:500]
+        return entry
+    entry.update(catalog_visibility=product.get("catalog_visibility"))
+    if variation is None:
+        entry.update(product_type=product.get("type"), status=product.get("status"),
+                     purchasable=product.get("purchasable") is True)
+        return entry
+    required = {a.get("name") for a in product.get("attributes") or [] if a.get("variation")}
+    fixed = {a.get("name") for a in variation.get("attributes") or [] if a.get("option")}
+    entry.update(product_type=variation.get("type") or "variation", status=variation.get("status"),
+                 parent_status=product.get("status"), purchasable=variation.get("purchasable") is True,
+                 attributes_complete=bool(required) and required <= fixed)
+    return entry
+
+
+def _visibility_worker(mp, payload):
+    with mp.connect() as db:
+        raw = db.execute("SELECT public.mp_catalog_visibility_worker(%s::jsonb)", (json.dumps(payload),)).fetchone()[0]
+        db.commit()
+    return json.loads(raw) if isinstance(raw, str) else raw
+
+
+def execute_visibility_request(mp, woo, *, site="danks.store", actor="catalog-worker"):
+    """Claim and apply one reviewed MP 094 catalog visibility request.
+
+    Writes only `catalog_visibility` on the verified parent/simple product,
+    never status, stock, price, tax or content. An exception after the write was
+    sent leaves the request uncertain; it is resolved by readback, not resent.
+    Returns the MP completion result, or None when nothing is pending.
+    """
+    req = _visibility_worker(mp, {"action": "claim", "provider": "woocommerce", "site_key": site, "actor": actor})
+    if not req or req.get("status") != "claimed":
+        return req or None
+    base = {"request_id": req["request_id"], "claim_token": req["claim_token"], "actor": actor}
+    if req["visibility"] not in CATALOG_VISIBILITIES:
+        return _visibility_worker(mp, dict(base, action="fail", error="Unsupported visibility"))
+    product_id, variation_id = req["target_product_id"], req.get("variation_id")
+
+    def read():
+        product = woo.get_product(product_id)
+        variation = woo.get_variation(product_id, variation_id) if variation_id else None
+        return product, variation
+
+    try:
+        product, variation = read()
+    except Exception as exc:
+        return _visibility_worker(mp, dict(base, action="fail", error=f"Woo readback failed ({type(exc).__name__})"))
+    owner = variation if variation is not None else product
+    identity_ok = (
+        str(product.get("id")) == str(product_id)
+        and (variation is None or (str(variation.get("id")) == str(variation_id)
+                                    and str(variation.get("parent_id") or product_id) == str(product_id)))
+        and (variation is not None or product.get("type") != "variable")
+        and (not req.get("sku") or owner.get("sku") == req["sku"])
+        and (not req.get("source_key") or woo_meta_value_or_none(product, "_rootedops_source_key") == req["source_key"])
+    )
+    if not identity_ok:
+        return _visibility_worker(mp, dict(base, action="fail",
+                                           error="Woo identity differs from the reviewed mapping; no change made"))
+    if product.get("catalog_visibility") != req["visibility"]:
+        try:
+            woo.set_catalog_visibility(product_id, req["visibility"])
+        except Exception as exc:
+            _visibility_worker(mp, dict(base, action="uncertain",
+                                        error=f"Woo visibility write uncertain ({type(exc).__name__}); read back before retrying"))
+            raise
+        try:
+            product, variation = read()
+        except Exception as exc:
+            _visibility_worker(mp, dict(base, action="uncertain",
+                                        error=f"Woo readback after write failed ({type(exc).__name__})"))
+            raise
+    return _visibility_worker(mp, dict(base, action="complete",
+                                       readback=visibility_readback(req["ecommerce_id"], product, variation)))
+
+
+def record_stock_visibility(mp, site, active, receipt, actor):
+    """Report visibility observed by stock publication to MP 094 (read-only).
+
+    Failure never invalidates the already-confirmed stock receipt; it is returned
+    for the caller to log. Older Woo plugins that omit visibility are skipped.
+    """
+    by_woo = {int(m["woo_id"]): m for m in active}
+    rows = []
+    for item in receipt.get("products") or []:
+        m = by_woo.get(int(item.get("woo_id", 0)))
+        if m is None or "catalog_visibility" not in item:
+            continue
+        parent = int(m.get("parent_woo_id") or 0)
+        entry = {"ecommerce_id": int(m["ecommerce_id"]),
+                 "woo_product_id": str(parent or m["woo_id"]),
+                 "catalog_visibility": item.get("catalog_visibility"),
+                 "product_type": item.get("type"), "status": item.get("woo_status"),
+                 "purchasable": item.get("purchasable") is True}
+        if parent:
+            entry.update(woo_variation_id=str(m["woo_id"]), parent_status=item.get("parent_status"),
+                         attributes_complete=item.get("attributes_complete") is True)
+        rows.append(entry)
+    if not rows:
+        return {"updated": 0}
+    try:
+        return _visibility_worker(mp, {"action": "record_readback", "provider": "woocommerce", "site_key": site,
+                                       "actor": actor, "source": "stock_publication", "results": rows})
+    except Exception as exc:  # reported, never fatal to stock publication
+        return {"updated": 0, "error": f"{type(exc).__name__}: {exc}"[:300]}
+
+
 def execute_new_product_request(mp, erp, woo, req, *, actor="catalog-worker", price_list="Standard Selling"):
     """Execute one claimed MP create_new_product request with canonical ERP-first creation,
     idempotent WooCommerce non-sellable draft creation, and safe uncertain recovery.
@@ -400,6 +528,11 @@ def execute_new_product_request(mp, erp, woo, req, *, actor="catalog-worker", pr
     erp_item_code = (p.get("erp_item_code") or sku).strip()
     source_key = (p.get("source_key") or f"rootedops:catalog:{idem_key}").strip()
     product_type = p.get("product_type") or "simple"
+    # MP 094 carries the declared storefront visibility; without it keep the
+    # established hidden draft. Woo stores visibility on the parent product.
+    visibility = p.get("catalog_visibility") or "hidden"
+    if visibility not in CATALOG_VISIBILITIES:
+        raise ValueError("Reviewed catalog_visibility must be visible, catalog, search or hidden")
     parent_woo_id = (str(p["parent_woo_id"]).strip() if p.get("parent_woo_id") else None)
     tax_hint = p.get("tax_class") or "pending_erp_review"
 
@@ -447,7 +580,7 @@ def execute_new_product_request(mp, erp, woo, req, *, actor="catalog-worker", pr
                 "name": title,
                 "sku": sku,
                 "status": "draft",
-                "catalog_visibility": "hidden",
+                "catalog_visibility": visibility,
                 "regular_price": format(price, ".2f"),
                 "manage_stock": True,
                 "stock_quantity": 0,
@@ -467,6 +600,8 @@ def execute_new_product_request(mp, erp, woo, req, *, actor="catalog-worker", pr
             if product_type == "variation":
                 if not parent_woo_id:
                     raise ValueError("parent_woo_id required for variation draft")
+                # A variation has no catalog visibility of its own.
+                draft_body.pop("catalog_visibility")
                 woo_doc = woo.create_variation_draft(parent_woo_id, draft_body)
             else:
                 draft_body["type"] = "simple"
@@ -530,6 +665,7 @@ def execute_new_product_request(mp, erp, woo, req, *, actor="catalog-worker", pr
         "external_variation_id": ext_var_id,
         "woo_title": woo_doc.get("name") or title,
         "woo_status": woo_doc.get("status") or "draft",
+        "woo_catalog_visibility": woo_doc.get("catalog_visibility") if product_type != "variation" else None,
         "woo_editorial_hash": drift["woo_editorial_hash"],
         "editorial_drift_status": drift["editorial_drift_status"],
         "source_key": source_key,

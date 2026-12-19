@@ -124,7 +124,7 @@ def publish(mp, erp, config, request=woo_request):
 
 
 def _stock(mp, config, request, site, mode, outcomes):
-    from catalog_mapping import confirm_stock, load_reviewed_cohort
+    from catalog_mapping import confirm_stock, load_reviewed_cohort, record_stock_visibility
     cohort = load_reviewed_cohort(mp, config, site=site)
     with mp.connect() as db:
         db.execute('SELECT public.mp_commerce_release_picks()')
@@ -149,7 +149,9 @@ def _stock(mp, config, request, site, mode, outcomes):
             return dict(dispatches=outcomes, inventory={'status': 'no_active_mappings', 'count': 0})
         result = request(config['woo_origin'], os.environ['WOO_MP_AUTHORIZATION'], 'POST', '/inventory', stock)
         confirm_stock(mp, site, stock, active, disable_pending, result, "mp-publication")
-        return dict(dispatches=outcomes, inventory=result)
+        # Visibility is reported after the stock receipt is durable and never fails it.
+        visibility = record_stock_visibility(mp, site, active, result, "mp-publication")
+        return dict(dispatches=outcomes, inventory=result, visibility=visibility)
     stock = inventory_snapshot(mp, config['published_inventory'], site)
     result = request(config['woo_origin'], os.environ['WOO_MP_AUTHORIZATION'], 'POST', '/inventory', stock)
     return dict(dispatches=outcomes, inventory=result)

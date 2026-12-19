@@ -866,8 +866,19 @@ function rootedops_mp_stock($request) {
             || $fresh->get_sku() !== $entry['row']['sku'] || $fresh->get_status() !== 'publish') {
             throw new RuntimeException('Woo stock readback differs');
         }
-        $readback[] = array('woo_id' => $id, 'sku' => $fresh->get_sku(),
-            'quantity' => $entry['quantity'], 'woo_status' => $fresh->get_status());
+        // Read-only storefront visibility evidence (MP 094). Woo stores catalog
+        // visibility on the parent; an empty variation attribute means "Any".
+        $fresh_owner = $fresh->get_parent_id() ? wc_get_product($fresh->get_parent_id()) : $fresh;
+        $row = array('woo_id' => $id, 'sku' => $fresh->get_sku(),
+            'quantity' => $entry['quantity'], 'woo_status' => $fresh->get_status(),
+            'type' => $fresh->get_type(), 'purchasable' => (bool) $fresh->is_purchasable(),
+            'catalog_visibility' => $fresh_owner ? $fresh_owner->get_catalog_visibility() : null);
+        if ($fresh->get_parent_id()) {
+            $attributes = $fresh->get_variation_attributes();
+            $row['parent_status'] = $fresh_owner ? $fresh_owner->get_status() : null;
+            $row['attributes_complete'] = !empty($attributes) && !in_array('', array_map('strval', $attributes), true);
+        }
+        $readback[] = $row;
     }
     if (!update_option('rootedops_mp_inventory_revision', $p['revision'], false)
         && (int) get_option('rootedops_mp_inventory_revision') !== $p['revision']) {
