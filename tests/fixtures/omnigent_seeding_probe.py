@@ -7,6 +7,10 @@ the server's own seeding code (``_ensure_default_agents``) and the real
 withdrawn, re-registered, restarted and hidden.
 
 Usage: omnigent_seeding_probe.py WORKDIR   (prints one JSON document)
+
+tests/test_ai_omnigent_agents.py runs it with the installed pinned Omnigent
+when one is available (``ROOTEDOPS_OMNIGENT_PYTHON``) and asserts the
+withdrawal contract ``ai_omnigent_agents.py activate``/``withdraw`` rely on.
 """
 
 import json
@@ -125,6 +129,8 @@ out["reregistered_bundle_refreshed"] = after["bundle"] != ids_before["oc"]["bund
 boot(builtin=entry("claude", "oc"), seeded="")            # the empty-value hazard
 out["empty_allowlist"] = picker()[0]
 
+boot(builtin="", seeded=",".join(roster))                 # withdraw --all: empty agent list, roster kept
+out["withdraw_all_empty_dirs_with_roster"] = picker()[0]
 boot(builtin=None, seeded=",".join(roster))               # roll the feature back (keys cleared, roster kept)
 out["rollback_keys_cleared_with_roster"] = picker()[0]
 boot(builtin=None, seeded=None)                           # roll back the roster too

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fail-closed validation for the optional RootedOps Omnigent deployment."""
 import argparse
+import importlib.util
 import os
 from pathlib import Path
 import re
@@ -60,13 +61,30 @@ def validate(values: dict[str, str]) -> None:
     domains = [d.strip() for d in values["OMNIGENT_OIDC_ALLOWED_DOMAINS"].split(",") if d.strip()]
     if not domains or any("*" in d or not re.fullmatch(r"[A-Za-z0-9.-]+", d) or "." not in d for d in domains):
         raise ValueError("allowed login domains must be explicitly restricted to valid domain names")
-    agent_dirs = [e.strip() for e in (values.get("OMNIGENT_BUILTIN_AGENT_DIRS") or "").split(":") if e.strip()]
+    for key in ("OMNIGENT_BUILTIN_AGENT_DIRS", "OMNIGENT_SEEDED_AGENTS"):
+        # Compose reads these only from the active agent directory's server.env.
+        if key in values:
+            raise ValueError(key + " belongs in the active agent directory's server.env, not .env; remove it")
     spec_dir = values.get("OMNIGENT_AGENT_SPEC_DIR") or ""
-    if agent_dirs and not spec_dir:
-        raise ValueError("OMNIGENT_BUILTIN_AGENT_DIRS requires a reviewed OMNIGENT_AGENT_SPEC_DIR")
-    if spec_dir and (not spec_dir.startswith("/") or ".." in spec_dir.split("/")):
-        raise ValueError("OMNIGENT_AGENT_SPEC_DIR must be an absolute path")
-    for entry in agent_dirs:
+    if spec_dir:
+        if not spec_dir.startswith("/") or ".." in spec_dir.split("/"):
+            raise ValueError("OMNIGENT_AGENT_SPEC_DIR must be an absolute path")
+        validate_agent_dir(Path(spec_dir))
+
+
+def validate_agent_dir(path: Path) -> None:
+    """The directory the server mounts must be a verified active directory with a roster."""
+    if not path.is_dir() or path.is_symlink():
+        raise ValueError("OMNIGENT_AGENT_SPEC_DIR must be an existing directory written by ai_omnigent_agents.py")
+    tool_path = Path(__file__).resolve().parent / "ai_omnigent_agents.py"
+    spec = importlib.util.spec_from_file_location("ai_omnigent_agents_config_check", tool_path)
+    agents = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(agents)
+    problems = agents.verify_directory(path, role="active")
+    if problems:
+        raise ValueError("OMNIGENT_AGENT_SPEC_DIR is not a verified active agent directory: " + "; ".join(problems))
+    entries = agents.parse_server_env((path / agents.SERVER_ENV).read_text())["OMNIGENT_BUILTIN_AGENT_DIRS"]
+    for entry in [e for e in entries.split(":") if e]:
         # Only rendered RootedOps pinned agents; never a packaged name such as polly.
         if not re.fullmatch(r"/etc/omnigent/agents/ro-[a-z0-9][a-z0-9-]{1,60}\.yaml", entry):
             raise ValueError("OMNIGENT_BUILTIN_AGENT_DIRS may list only /etc/omnigent/agents/ro-*.yaml specs")

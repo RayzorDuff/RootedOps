@@ -3,7 +3,7 @@
   "catalog_id": "rootedops-omnigent-pinned-agents",
   "updated": "2026-12-19",
   "omnigent_version": "0.24.0",
-  "purpose": "Reviewed list of pinned Omnigent picker agents (harness + provider + exact model). scripts/ai_omnigent_agents.py renders only entries whose readiness evidence passes; nothing here authorizes a provider, a credential or dispatch. One agent per model and quota domain: execution hosts are chosen in the browser, because Omnigent 0.24.0 agent specs cannot pin a host.",
+  "purpose": "Reviewed list of pinned Omnigent picker agents (harness + provider + exact model). scripts/ai_omnigent_agents.py renders only entries whose readiness evidence passes; nothing here authorizes a provider, a credential or dispatch. One agent per model and quota domain: execution hosts are chosen in the browser, because Omnigent 0.24.0 agent specs cannot pin a host. picker_rollout selects the initial production picker set; a free agent in it is registered only with a recorded fresh-session acceptance of its pinned model.",
   "name_prefix": "ro-",
   "agents": [
     {
@@ -21,6 +21,7 @@
         "ai-rooted/claude-native/sonnet"
       ],
       "readiness": "native_inventory",
+      "picker_rollout": "initial",
       "policy_restrictions": [
         "supervised_only",
         "no_permission_bypass"
@@ -43,6 +44,8 @@
         "ai-edanks/codex-native/default"
       ],
       "readiness": "native_inventory",
+      "picker_rollout": "withheld",
+      "picker_rollout_reason": "No exact Codex model is pinned in the catalog or routing policy.",
       "policy_restrictions": [
         "supervised_only",
         "no_permission_bypass"
@@ -66,6 +69,8 @@
         "ai-edanks/antigravity-native/gemini-4-hydrogen-high"
       ],
       "readiness": "native_inventory",
+      "picker_rollout": "withheld",
+      "picker_rollout_reason": "Omnigent 0.24.0 ignores executor.model for antigravity-native; the picker cannot pin the model.",
       "policy_restrictions": [
         "supervised_only",
         "no_permission_bypass",
@@ -93,6 +98,7 @@
         "ai-rooted"
       ],
       "readiness": "opencode_provider_status",
+      "picker_rollout": "initial",
       "dynamic_router": true,
       "max_data_classification": "public",
       "policy_restrictions": [
@@ -100,7 +106,8 @@
         "public_data_only",
         "zero_cost_only",
         "no_paid_fallback"
-      ]
+      ],
+      "requires_acceptance": true
     },
     {
       "agent_name": "ro-opencode-gemini-free",
@@ -122,13 +129,15 @@
         "ai-rooted"
       ],
       "readiness": "opencode_provider_status",
+      "picker_rollout": "initial",
       "max_data_classification": "public",
       "policy_restrictions": [
         "supervised_only",
         "public_data_only",
         "zero_cost_only",
         "no_paid_fallback"
-      ]
+      ],
+      "requires_acceptance": true
     },
     {
       "agent_name": "ro-opencode-groq-free",
@@ -150,6 +159,8 @@
         "ai-rooted"
       ],
       "readiness": "opencode_provider_status",
+      "picker_rollout": "withheld",
+      "picker_rollout_reason": "Operator reported an execution problem; qualify it after the initial rollout.",
       "max_data_classification": "public",
       "policy_restrictions": [
         "supervised_only",
@@ -175,6 +186,7 @@
         "ai-dank/opencode-native/opencode-big-pickle"
       ],
       "readiness": "opencode_cli",
+      "picker_rollout": "initial",
       "max_data_classification": "public",
       "policy_restrictions": [
         "supervised_only",
@@ -182,7 +194,8 @@
         "zero_cost_only",
         "no_paid_fallback"
       ],
-      "notes": "Free hosted pricing is temporary; recheck the live catalog before relying on it."
+      "notes": "Free hosted pricing is temporary; recheck the live catalog before relying on it.",
+      "requires_acceptance": true
     },
     {
       "agent_name": "ro-opencode-dell-local",
@@ -199,6 +212,8 @@
         "ai-dank/opencode-native/dell-gpt-oss-mac-ai-32k"
       ],
       "readiness": "local_health",
+      "picker_rollout": "withheld",
+      "picker_rollout_reason": "The Dell coding qualification failed (#286); it stays off the picker until qualified.",
       "shared_resource": "dell-ollama",
       "policy_restrictions": [
         "supervised_only",

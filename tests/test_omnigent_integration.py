@@ -77,14 +77,34 @@ class OmnigentConfigTests(unittest.TestCase):
         validate(complete())
 
     def test_pinned_agent_settings_are_inert_or_reviewed(self):
-        validate(dict(complete(), OMNIGENT_AGENT_SPEC_DIR="", OMNIGENT_BUILTIN_AGENT_DIRS=""))
-        validate(dict(complete(), OMNIGENT_AGENT_SPEC_DIR="/srv/rootedops/omnigent-agents",
-                      OMNIGENT_BUILTIN_AGENT_DIRS="/etc/omnigent/agents/ro-claude-code.yaml:"
-                                                  "/etc/omnigent/agents/ro-opencode-free.yaml"))
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("ai_omnigent_agents_it", ROOT / "scripts/ai_omnigent_agents.py")
+        agents = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(agents)
+        validate(dict(complete(), OMNIGENT_AGENT_SPEC_DIR=""))
+        with tempfile.TemporaryDirectory() as td:
+            staged, active = Path(td) / "staged", Path(td) / "active"
+            spec_bytes = agents.spec_bytes({"name": "ro-claude-code", "executor": {"harness": "claude-native",
+                                                                                     "model": "sonnet"}})
+            plan_doc = {"register": [{"agent_name": "ro-claude-code", "ready_hosts": ["ai-rooted"]}],
+                        "withheld": []}
+            files = {"ro-claude-code.yaml": spec_bytes}
+            agents.write_directory(staged, files, agents.manifest_for(files, plan_doc, {}))
+            roster = {"kind": agents.ROSTER_KIND, "omnigent_version": agents.OMNIGENT_VERSION,
+                      "names": ["claude-native-ui", "polly"]}
+            # A staged render is never mounted: the server reads only an activated directory.
+            with self.assertRaisesRegex(ValueError, "active"):
+                validate(dict(complete(), OMNIGENT_AGENT_SPEC_DIR=str(staged)))
+            agents.activate(staged, active, roster)
+            validate(dict(complete(), OMNIGENT_AGENT_SPEC_DIR=str(active)))
+            (active / "server.env").chmod(0o666)
+            with self.assertRaisesRegex(ValueError, "writable"):
+                validate(dict(complete(), OMNIGENT_AGENT_SPEC_DIR=str(active)))
         for bad in ({"OMNIGENT_BUILTIN_AGENT_DIRS": "/etc/omnigent/agents/ro-claude-code.yaml"},
+                    {"OMNIGENT_BUILTIN_AGENT_DIRS": ""},
+                    {"OMNIGENT_SEEDED_AGENTS": "polly"},
                     {"OMNIGENT_AGENT_SPEC_DIR": "relative/dir"},
-                    {"OMNIGENT_AGENT_SPEC_DIR": "/srv/x", "OMNIGENT_BUILTIN_AGENT_DIRS": "/etc/omnigent/agents/polly.yaml"},
-                    {"OMNIGENT_AGENT_SPEC_DIR": "/srv/x", "OMNIGENT_BUILTIN_AGENT_DIRS": "/data/ro-x.yaml"}):
+                    {"OMNIGENT_AGENT_SPEC_DIR": "/nonexistent/rootedops-agents"}):
             with self.assertRaises(ValueError, msg=bad):
                 validate(dict(complete(), **bad))
 
@@ -129,7 +149,11 @@ class OmnigentConfigTests(unittest.TestCase):
         self.assertEqual(["omnigent_data:/data",
                           "${OMNIGENT_AGENT_SPEC_DIR:-./omnigent-agents-none}:/etc/omnigent/agents:ro"],
                          server["volumes"])
-        self.assertEqual("${OMNIGENT_BUILTIN_AGENT_DIRS:-}", server["environment"]["OMNIGENT_BUILTIN_AGENT_DIRS"])
+        # Seeding variables come only from the active directory's server.env, and stay unset without one.
+        self.assertEqual([{"path": "${OMNIGENT_AGENT_SPEC_DIR:-./omnigent-agents-none}/server.env",
+                           "required": False}], server["env_file"])
+        self.assertNotIn("OMNIGENT_BUILTIN_AGENT_DIRS", server["environment"])
+        self.assertNotIn("OMNIGENT_SEEDED_AGENTS", server["environment"])
         self.assertEqual([p.name for p in (ROOT / "docker/omnigent-agents-none").iterdir()], ["README.md"])
         self.assertEqual(server["extra_hosts"], ["${OMNIGENT_OIDC_ORIGIN_HOST:-auth.danks.store}:host-gateway"])
         self.assertNotIn("extra_hosts", postgres)

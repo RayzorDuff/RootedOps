@@ -19,12 +19,23 @@ Inputs (all read-only):
   Dell ``local_health`` (``ai_dell_availability_probe.py --routing-state``)
   and optional operator acceptance records.
 
-An agent is rendered only when its model is pinned, the harness honours a spec
-model, and at least one host has fresh passing evidence. Authentication is not
-qualification, unknown allowance is reported as unknown, and nothing here
-performs inference, contacts Omnigent or changes a provider. Rendering is
-idempotent, keeps a private backup of the previous directory and refuses to
-overwrite files it does not manage.
+An agent is rendered only when the catalog places it in the initial picker
+rollout, its model is pinned, the harness honours a spec model, and at least one
+host has fresh passing evidence. Authentication is not qualification, unknown
+allowance is reported as unknown, and nothing here performs inference, contacts
+Omnigent or changes a provider. Rendering is idempotent, keeps a private backup
+of the previous directory and refuses to overwrite files it does not manage.
+
+Staged and active definitions are separate directories. ``render`` writes a
+*staged* directory that the server never reads. ``activate`` copies a verified
+staged directory, together with the packaged-agent roster, into the *active*
+directory named by ``OMNIGENT_AGENT_SPEC_DIR``; its generated ``server.env``
+carries ``OMNIGENT_BUILTIN_AGENT_DIRS`` and ``OMNIGENT_SEEDED_AGENTS``.
+Omnigent 0.24.0 never deletes a seeded server agent and ``DELETE
+/v1/agents/{id}`` does not remove one, so ``withdraw`` keeps the roster
+allowlist set: the server then hides a withdrawn ``ro-`` row (as a retired
+built-in) while conversations that used it keep their agent. Nothing takes
+effect until the operator restarts the server.
 """
 
 from __future__ import annotations
@@ -49,7 +60,13 @@ DEFAULT_POLICY = ROOT / "docs" / "ai" / "worker-routing-policy.json"
 DEFAULT_PROVIDERS = ROOT / "docs" / "ai" / "free-inference-providers.json"
 MANIFEST = "manifest.json"
 MANIFEST_KIND = "rootedops.omnigent_agent_registration"
+ROSTER_KIND = "rootedops.omnigent_seeded_roster"
+SERVER_ENV = "server.env"
 CONTAINER_DIR = "/etc/omnigent/agents"
+OMNIGENT_VERSION = "0.24.0"
+ROLLOUT = ("initial", "withheld")
+# Omnigent slugs for OMNIGENT_SEEDED_AGENTS (server/seeded_agents.py: exact names).
+SLUG = re.compile(r"[A-Za-z0-9_-]{1,64}")
 MAX_EVIDENCE_AGE_SECONDS = 3600
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{1,62}")
 MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,255}")
@@ -100,6 +117,7 @@ def _load_module(name, filename):
 
 fp = _load_module("ai_free_providers", "ai_free_providers.py")
 adapter = _load_module("ai_worker_omnigent_adapter", "ai_worker_omnigent_adapter.py")
+routing = _load_module("ai_worker_routing", "ai_worker_routing.py")
 
 
 def read_json(path):
@@ -161,6 +179,14 @@ def validate_catalog(catalog, policy, providers):
             seen_pins[pin] = name
         if entry.get("billing") == "free" and entry.get("max_data_classification") not in ("public", None):
             problems.append(f"{where}: free agents are limited to public data")
+        rollout = entry.get("picker_rollout")
+        if rollout not in ROLLOUT:
+            problems.append(f"{where}: picker_rollout must be one of {list(ROLLOUT)}")
+        elif rollout == "withheld" and not entry.get("picker_rollout_reason"):
+            problems.append(f"{where}: a withheld agent needs picker_rollout_reason")
+        elif rollout == "initial" and entry.get("billing") == "free" and not entry.get("requires_acceptance"):
+            # A free provider is verified by a recorded fresh-session acceptance, not by authentication.
+            problems.append(f"{where}: a free agent in the initial rollout must set requires_acceptance")
         for wid in entry.get("workers") or []:
             worker = workers.get(wid)
             if worker is None:
@@ -306,6 +332,9 @@ def host_readiness(entry, host, policy, evidence, *, now, max_age):
         rec = (evidence.acceptance.get(entry["agent_name"]) or {}).get(host)
         if not isinstance(rec, dict) or not _parse_time(rec.get("fresh_session_accepted_at")):
             reasons.append("fresh_session_acceptance_missing")
+        elif rec.get("model") != entry.get("model"):
+            # An acceptance of another model (for example before the pin changed) verifies nothing.
+            reasons.append("acceptance_model_differs")
     # Registration eligibility (installed, authorized, authenticated) is not
     # current availability: an exhausted or blocked allowance is reported, and
     # unknown allowance is never presented as available.
@@ -326,6 +355,8 @@ def plan(catalog, policy, providers, evidence, *, now=None, max_age=MAX_EVIDENCE
         hosts = [host_readiness(entry, h, policy, evidence, now=now, max_age=max_age)
                  for h in candidate_hosts(entry, policy)]
         blockers = []
+        if entry.get("picker_rollout") != "initial":
+            blockers.append("not_in_initial_rollout")
         if entry.get("model") is None:
             blockers.append("model_not_pinned")
         if entry["harness"] not in SPEC_MODEL_HONOURED:
@@ -388,10 +419,12 @@ def build_files(catalog, plan_doc):
 
 
 def manifest_for(files, plan_doc, inputs):
+    """Manifest of a *staged* directory: what render produced and why."""
     return {
         "kind": MANIFEST_KIND,
         "schema_version": 1,
-        "omnigent_version": "0.24.0",
+        "role": "staged",
+        "omnigent_version": OMNIGENT_VERSION,
         "agents": [{"agent_name": n[:-5], "file": n, "sha256": sha256_bytes(b),
                     "catalog": {k: json.loads(b)["executor"][k] for k in ("harness", "model")},
                     "ready_hosts": next(r["ready_hosts"] for r in plan_doc["register"] if r["agent_name"] == n[:-5])}
@@ -401,14 +434,26 @@ def manifest_for(files, plan_doc, inputs):
     }
 
 
+def _role(manifest):
+    # Manifests written before staged/active separation are staged directories.
+    return (manifest or {}).get("role", "staged")
+
+
 def _existing_manifest(out_dir):
-    path = out_dir / MANIFEST
+    path = Path(out_dir) / MANIFEST
     if not path.exists():
         return None
     data = read_json(path)
-    if not isinstance(data, dict) or data.get("kind") != MANIFEST_KIND:
+    if not isinstance(data, dict) or data.get("kind") != MANIFEST_KIND or _role(data) not in ("staged", "active"):
         raise RegistrationError("foreign_directory", "the output directory holds a foreign manifest")
     return data
+
+
+def _managed_names(manifest):
+    names = {MANIFEST} | {a["file"] for a in (manifest or {}).get("agents", [])}
+    if (manifest or {}).get("server_env"):
+        names.add(SERVER_ENV)
+    return names
 
 
 def _check_managed(out_dir, manifest):
@@ -416,11 +461,15 @@ def _check_managed(out_dir, manifest):
         return
     if out_dir.is_symlink() or not out_dir.is_dir():
         raise RegistrationError("output_invalid", "output must be a real directory", path=str(out_dir))
-    managed = {MANIFEST} | {a["file"] for a in (manifest or {}).get("agents", [])}
-    foreign = sorted(p.name for p in out_dir.iterdir() if p.name not in managed)
+    foreign = sorted(p.name for p in out_dir.iterdir() if p.name not in _managed_names(manifest))
     if foreign:
         raise RegistrationError("unmanaged_files", "refusing to replace files this tool did not write",
                                 files=foreign)
+
+
+def _content_key(manifest):
+    return ([(a["file"], a["sha256"]) for a in manifest.get("agents", [])],
+            (manifest.get("server_env") or {}).get("sha256"), _role(manifest))
 
 
 def write_directory(out_dir, files, manifest, *, backup_root=None):
@@ -428,8 +477,7 @@ def write_directory(out_dir, files, manifest, *, backup_root=None):
     out_dir = Path(os.path.abspath(out_dir))
     previous = _existing_manifest(out_dir)
     _check_managed(out_dir, previous)
-    if previous is not None and [(a["file"], a["sha256"]) for a in previous["agents"]] == \
-            [(a["file"], a["sha256"]) for a in manifest["agents"]]:
+    if previous is not None and _content_key(previous) == _content_key(manifest):
         return {"changed": False, "backup_path": None, "out_dir": str(out_dir)}
     out_dir.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".agents-", dir=str(out_dir.parent)))
@@ -452,22 +500,38 @@ def write_directory(out_dir, files, manifest, *, backup_root=None):
     return {"changed": True, "backup_path": str(backup) if backup else None, "out_dir": str(out_dir)}
 
 
-def verify_directory(out_dir):
+def _verify_file(out_dir, name, expected_sha, problems):
+    path = out_dir / name
+    if path.is_symlink() or not path.is_file():
+        problems.append(f"{name}: missing")
+        return None
+    data = path.read_bytes()
+    if sha256_bytes(data) != expected_sha:
+        problems.append(f"{name}: content differs from manifest")
+    if stat.S_IMODE(path.stat().st_mode) & 0o022:
+        problems.append(f"{name}: writable by group or others")
+    return data
+
+
+def verify_directory(out_dir, *, role=None):
     """Check a rendered directory against its manifest. Returns a list of problems."""
     out_dir = Path(out_dir)
     manifest = _existing_manifest(out_dir)
     if manifest is None:
         return ["manifest_missing"]
     problems = []
+    if role is not None and _role(manifest) != role:
+        problems.append(f"role_{_role(manifest)}: expected a {role} directory")
     for agent in manifest["agents"]:
-        path = out_dir / agent["file"]
-        if path.is_symlink() or not path.is_file():
-            problems.append(f"{agent['file']}: missing")
-            continue
-        if sha256_bytes(path.read_bytes()) != agent["sha256"]:
-            problems.append(f"{agent['file']}: content differs from manifest")
-        if stat.S_IMODE(path.stat().st_mode) & 0o022:
-            problems.append(f"{agent['file']}: writable by group or others")
+        _verify_file(out_dir, agent["file"], agent["sha256"], problems)
+    if _role(manifest) == "active":
+        env = manifest.get("server_env") or {}
+        data = _verify_file(out_dir, SERVER_ENV, env.get("sha256"), problems)
+        if data is not None:
+            values = parse_server_env(data.decode("utf-8", "replace"))
+            if values != server_env_values(manifest, env.get("container_dir", CONTAINER_DIR)):
+                problems.append(f"{SERVER_ENV}: does not match the manifest's agents and roster")
+            problems += [f"roster: {p}" for p in roster_problems(manifest.get("seeded_agents"))]
     try:
         _check_managed(out_dir, manifest)
     except RegistrationError as exc:
@@ -476,17 +540,154 @@ def verify_directory(out_dir):
 
 
 def rollback(out_dir, backup):
+    """Restore a verified backup of the same role (staged or active)."""
     out_dir, backup = Path(os.path.abspath(out_dir)), Path(os.path.abspath(backup))
     if verify_directory(backup):
         raise RegistrationError("backup_invalid", "backup does not verify", problems=verify_directory(backup))
     manifest = _existing_manifest(out_dir)
     _check_managed(out_dir, manifest)
-    files = {a["file"]: (backup / a["file"]).read_bytes() for a in _existing_manifest(backup)["agents"]}
-    return write_directory(out_dir, files, _existing_manifest(backup))
+    saved = _existing_manifest(backup)
+    if manifest is not None and _role(manifest) != _role(saved):
+        raise RegistrationError("backup_role_differs", "the backup is not a copy of this kind of directory",
+                                directory=_role(manifest), backup=_role(saved))
+    files = {name: (backup / name).read_bytes() for name in _managed_names(saved) - {MANIFEST}}
+    return write_directory(out_dir, files, saved)
 
 
 def env_value(manifest, container_dir=CONTAINER_DIR):
     return os.pathsep.join(f"{container_dir.rstrip('/')}/{a['file']}" for a in manifest["agents"])
+
+
+# ------------------------------------------------- active server configuration
+
+def roster_problems(names):
+    """The packaged-agent roster must name at least one non-RootedOps agent and no pinned agent."""
+    if not isinstance(names, list) or not names:
+        # OMNIGENT_SEEDED_AGENTS="" means "seed none": every packaged and operator agent would vanish.
+        return ["roster_empty"]
+    problems = [f"invalid name {n!r}" for n in names if not isinstance(n, str) or not SLUG.fullmatch(n)]
+    problems += [f"pinned agent {n!r} in roster" for n in names if isinstance(n, str) and n.startswith("ro-")]
+    if len(set(names)) != len(names) or names != sorted(names):
+        problems.append("roster must be sorted and unique")
+    return problems
+
+
+def roster_from_discovery(discovery):
+    """Server agents currently offered, other than RootedOps pinned agents (read-only)."""
+    if not isinstance(discovery, dict) or discovery.get("kind") != "rootedops.omnigent_discovery":
+        raise RegistrationError("discovery_invalid", "not ai_worker_omnigent_client.py discover output")
+    if discovery.get("omnigent_version") != OMNIGENT_VERSION:
+        raise RegistrationError("omnigent_version_unsupported", "the roster is verified for Omnigent "
+                                + OMNIGENT_VERSION, found=discovery.get("omnigent_version"))
+    names = sorted({a["name"] for a in discovery.get("agents") or []
+                    if isinstance(a, dict) and a.get("builtin") and isinstance(a.get("name"), str)
+                    and not a["name"].startswith("ro-")})
+    problems = roster_problems(names)
+    if problems:
+        raise RegistrationError("roster_invalid", "the discovered roster cannot be used", problems=problems)
+    return {"kind": ROSTER_KIND, "schema_version": 1, "omnigent_version": OMNIGENT_VERSION,
+            "observed_at": discovery.get("observed_at"), "server": discovery.get("server"), "names": names}
+
+
+def _read_roster(roster):
+    if not isinstance(roster, dict) or roster.get("kind") != ROSTER_KIND:
+        raise RegistrationError("roster_invalid", "not ai_omnigent_agents.py roster output")
+    if roster.get("omnigent_version") != OMNIGENT_VERSION:
+        raise RegistrationError("omnigent_version_unsupported", "the roster was captured from another version",
+                                found=roster.get("omnigent_version"))
+    problems = roster_problems(roster.get("names"))
+    if problems:
+        raise RegistrationError("roster_invalid", "the roster cannot be used", problems=problems)
+    return list(roster["names"])
+
+
+def server_env_values(manifest, container_dir=CONTAINER_DIR):
+    return {"OMNIGENT_BUILTIN_AGENT_DIRS": env_value(manifest, container_dir),
+            "OMNIGENT_SEEDED_AGENTS": ",".join(manifest.get("seeded_agents") or [])}
+
+
+def server_env_bytes(manifest, container_dir=CONTAINER_DIR):
+    values = server_env_values(manifest, container_dir)
+    lines = ["# Generated by scripts/ai_omnigent_agents.py; do not edit. Read by Compose (env_file).",
+             *[f"{k}={v}" for k, v in values.items()]]
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def parse_server_env(text):
+    out = {}
+    for line in text.splitlines():
+        if line.strip() and not line.lstrip().startswith("#"):
+            key, _, value = line.partition("=")
+            out[key.strip()] = value
+    return out
+
+
+def _active_files(manifest, agent_bytes, container_dir):
+    env = server_env_bytes(manifest, container_dir)
+    manifest["server_env"] = {"file": SERVER_ENV, "sha256": sha256_bytes(env), "container_dir": container_dir}
+    return {**agent_bytes, SERVER_ENV: env}
+
+
+def _same_path(a, b):
+    return os.path.realpath(a) == os.path.realpath(b)
+
+
+def activate(staged_dir, active_dir, roster, *, container_dir=CONTAINER_DIR, dry_run=False):
+    """Promote a verified staged directory into the active server configuration."""
+    if _same_path(staged_dir, active_dir):
+        raise RegistrationError("staged_is_active", "the staged and active directories must differ")
+    problems = verify_directory(staged_dir, role="staged")
+    if problems:
+        raise RegistrationError("staged_invalid", "verify the staged directory first", problems=problems)
+    staged = _existing_manifest(staged_dir)
+    previous = _existing_manifest(active_dir) if Path(active_dir).exists() else None
+    if previous is not None and _role(previous) != "active":
+        raise RegistrationError("active_invalid", "the active directory holds a staged manifest")
+    names = _read_roster(roster)
+    manifest = dict(json.loads(json.dumps(staged)), role="active", seeded_agents=names,
+                    activated_from=sha256_bytes((Path(staged_dir) / MANIFEST).read_bytes()),
+                    roster_observed_at=roster.get("observed_at"),
+                    # Agents active before and not in this activation are withdrawn, so they stay hidden.
+                    withdrawn=sorted((set((previous or {}).get("withdrawn", []))
+                                      | {a["agent_name"] for a in (previous or {}).get("agents", [])})
+                                     - {a["agent_name"] for a in staged["agents"]}))
+    agent_bytes = {a["file"]: (Path(staged_dir) / a["file"]).read_bytes() for a in staged["agents"]}
+    files = _active_files(manifest, agent_bytes, container_dir)
+    summary = {"active_dir": str(active_dir), "agents": [a["agent_name"] for a in manifest["agents"]],
+               "withdrawn": manifest["withdrawn"], "seeded_agents": names,
+               "server_env": server_env_values(manifest, container_dir)}
+    if dry_run:
+        return dict(summary, dry_run=True)
+    return dict(summary, **write_directory(active_dir, files, manifest),
+                next="restart the omnigent service in an approved window (operator step)")
+
+
+def withdraw(active_dir, agents=(), *, withdraw_all=False, dry_run=False):
+    """Remove managed agents from the active configuration while keeping the roster allowlist."""
+    problems = verify_directory(active_dir, role="active")
+    if problems:
+        raise RegistrationError("active_invalid", "verify the active directory first", problems=problems)
+    current = _existing_manifest(active_dir)
+    present = {a["agent_name"] for a in current["agents"]}
+    names = sorted(present) if withdraw_all else sorted(set(agents))
+    if not names and not withdraw_all:
+        raise RegistrationError("nothing_selected", "name an agent with --agent, or use --all")
+    unknown = [n for n in names if n not in present and n not in current.get("withdrawn", [])]
+    if unknown:
+        raise RegistrationError("agent_not_managed", "not an agent of this active directory", agents=unknown)
+    manifest = json.loads(json.dumps(current))
+    manifest["agents"] = [a for a in current["agents"] if a["agent_name"] not in names]
+    manifest["withdrawn"] = sorted(set(current.get("withdrawn", [])) | set(names))
+    container_dir = (current.get("server_env") or {}).get("container_dir", CONTAINER_DIR)
+    agent_bytes = {a["file"]: (Path(active_dir) / a["file"]).read_bytes() for a in manifest["agents"]}
+    files = _active_files(manifest, agent_bytes, container_dir)
+    summary = {"active_dir": str(active_dir), "withdrawn_now": [n for n in names if n in present],
+               "remaining": [a["agent_name"] for a in manifest["agents"]], "withdrawn": manifest["withdrawn"],
+               "server_env": server_env_values(manifest, container_dir)}
+    if dry_run:
+        return dict(summary, dry_run=True)
+    return dict(summary, **write_directory(active_dir, files, manifest),
+                next="restart the omnigent service in an approved window (operator step)")
 
 
 def load_with_omnigent(path, python):
@@ -505,11 +706,14 @@ def load_with_omnigent(path, python):
 def check_session(snapshot, discovery, manifest, policy):
     """Verify a picker-launched session before any task or repository context is sent.
 
+    This is a supervised operator check, not a browser safeguard: Omnigent does
+    not run it, and nothing stops a user from typing into an unchecked session.
     Checks, fail-closed: the session's agent is a registered pinned agent; its
     host is the policy-pinned Omnigent host of an account that agent was
-    registered for; the effective model is the pinned model (Phase 3
-    ``verify_session_model``); and no turn has run yet. Returns
-    ``status`` ``verified``, ``pending`` or ``refused`` with reasons.
+    registered for (host IDs come from the private hosts file, merged by the
+    routing loader); the effective model is the pinned model (Phase 3
+    ``verify_session_model``); and no turn has run yet. Returns ``status``
+    ``verified``, ``pending`` or ``refused`` with reasons.
     """
     reasons, out = [], {"session_id": (snapshot or {}).get("id") or (snapshot or {}).get("session_id")}
     agents_by_id = {a.get("id"): a for a in (discovery or {}).get("agents") or [] if isinstance(a, dict)}
@@ -602,20 +806,38 @@ def build_parser():
         sp.add_argument("--acceptance", type=Path, help="operator fresh-session acceptance records")
         sp.add_argument("--max-age", type=int, default=MAX_EVIDENCE_AGE_SECONDS)
         if name == "render":
-            sp.add_argument("--out", type=Path, required=True)
+            sp.add_argument("--out", type=Path, required=True, help="staged directory (never the active one)")
             sp.add_argument("--dry-run", action="store_true")
     sub.add_parser("validate-catalog", help="static catalog checks against policy and provider allowlists")
-    vp = sub.add_parser("verify", help="verify a rendered directory against its manifest")
+    vp = sub.add_parser("verify", help="verify a staged or active directory against its manifest")
     vp.add_argument("--dir", type=Path, required=True)
+    vp.add_argument("--role", choices=("staged", "active"), help="also require this directory role")
     vp.add_argument("--omnigent-python", help="also parse each spec with this installed Omnigent's loader")
-    ep = sub.add_parser("env", help="print the OMNIGENT_BUILTIN_AGENT_DIRS value for a rendered directory")
+    ep = sub.add_parser("env", help="print the server values an active directory supplies (or a staged one would)")
     ep.add_argument("--dir", type=Path, required=True)
     ep.add_argument("--container-dir", default=CONTAINER_DIR)
-    cp = sub.add_parser("check-session", help="verify a picker-launched session before sending any context")
-    cp.add_argument("--dir", type=Path, required=True, help="rendered agent directory (manifest)")
+    ro = sub.add_parser("roster", help="packaged and operator server agents to keep offered (read-only)")
+    ro.add_argument("--discovery", type=Path, required=True, help="ai_worker_omnigent_client.py discover output")
+    ap = sub.add_parser("activate", help="promote a verified staged directory into the active directory")
+    ap.add_argument("--staged", type=Path, required=True)
+    ap.add_argument("--active", type=Path, required=True, help="the directory OMNIGENT_AGENT_SPEC_DIR names")
+    ap.add_argument("--roster", type=Path, required=True, help="roster output captured before activation")
+    ap.add_argument("--container-dir", default=CONTAINER_DIR)
+    ap.add_argument("--dry-run", action="store_true")
+    wp = sub.add_parser("withdraw", help="remove managed agents from the active directory, keeping them hidden")
+    wp.add_argument("--active", type=Path, required=True)
+    wsel = wp.add_mutually_exclusive_group(required=True)
+    wsel.add_argument("--agent", action="append", default=[])
+    wsel.add_argument("--all", action="store_true", help="withdraw every managed agent (feature rollback)")
+    wp.add_argument("--dry-run", action="store_true")
+    cp = sub.add_parser("check-session", help="supervised operator check of a picker-launched session before "
+                                              "sending any context (not enforced by the browser)")
+    cp.add_argument("--dir", type=Path, required=True, help="active agent directory (manifest)")
     cp.add_argument("--session", type=Path, required=True, help="ai_worker_omnigent_client.py session output")
     cp.add_argument("--discovery", type=Path, required=True, help="ai_worker_omnigent_client.py discover output")
-    rp = sub.add_parser("rollback", help="restore a previous rendered directory")
+    cp.add_argument("--hosts-file", type=Path,
+                    help="private JSON mapping host_name to pinned Omnigent host_id (ai_worker_routing.py format)")
+    rp = sub.add_parser("rollback", help="restore a previous staged or active directory from its backup")
     rp.add_argument("--dir", type=Path, required=True)
     rp.add_argument("--backup", type=Path, required=True)
     return p
@@ -627,13 +849,29 @@ def main(argv=None):
         if args.command == "check-session":
             if verify_directory(args.dir):
                 raise RegistrationError("dir_invalid", "verify the directory first")
+            try:
+                # The tracked policy has no host IDs; they live in a private hosts file.
+                policy = routing.load_policy(args.policy, args.hosts_file)
+            except (OSError, ValueError) as exc:
+                raise RegistrationError("policy_invalid", f"cannot load policy or hosts file: {exc}") from None
             result = check_session(read_json(args.session), read_json(args.discovery),
-                                   _existing_manifest(args.dir), read_json(args.policy))
+                                   _existing_manifest(args.dir), policy)
             print(json.dumps(result, indent=2))
             return 0 if result["status"] == "verified" else 3
+        if args.command == "roster":
+            print(json.dumps(roster_from_discovery(read_json(args.discovery)), indent=2))
+            return 0
+        if args.command == "activate":
+            print(json.dumps(activate(args.staged, args.active, read_json(args.roster),
+                                      container_dir=args.container_dir, dry_run=args.dry_run), indent=2))
+            return 0
+        if args.command == "withdraw":
+            print(json.dumps(withdraw(args.active, args.agent, withdraw_all=args.all, dry_run=args.dry_run),
+                             indent=2))
+            return 0
         if args.command in ("verify", "env", "rollback"):
             if args.command == "verify":
-                problems = verify_directory(args.dir)
+                problems = verify_directory(args.dir, role=args.role)
                 parsed = []
                 if not problems and args.omnigent_python:
                     for agent in _existing_manifest(args.dir)["agents"]:
@@ -646,7 +884,15 @@ def main(argv=None):
             if args.command == "env":
                 if verify_directory(args.dir):
                     raise RegistrationError("dir_invalid", "verify the directory first")
-                print("OMNIGENT_BUILTIN_AGENT_DIRS=" + env_value(_existing_manifest(args.dir), args.container_dir))
+                manifest = _existing_manifest(args.dir)
+                if _role(manifest) == "active":
+                    # Compose reads these from the active directory's server.env; .env names only the directory.
+                    print(f"OMNIGENT_AGENT_SPEC_DIR={os.path.abspath(args.dir)}")
+                    for key, value in parse_server_env((Path(args.dir) / SERVER_ENV).read_text()).items():
+                        print(f"# {SERVER_ENV}: {key}={value}")
+                else:
+                    print("# staged directory: the server does not read it; activate it first")
+                    print("# OMNIGENT_BUILTIN_AGENT_DIRS=" + env_value(manifest, args.container_dir))
                 return 0
             print(json.dumps(rollback(args.dir, args.backup), indent=2))
             return 0
@@ -662,6 +908,9 @@ def main(argv=None):
         if args.command == "readiness":
             print(readiness_table(plan_doc))
             return 0
+        if args.out.exists() and _role(_existing_manifest(args.out) or {}) == "active":
+            raise RegistrationError("active_directory_refused", "render writes a staged directory; use activate "
+                                    "to change the active server configuration", path=str(args.out))
         files = build_files(catalog, plan_doc)
         manifest = manifest_for(files, plan_doc, _inputs(args))
         if args.dry_run:
@@ -669,8 +918,8 @@ def main(argv=None):
                               "specs": {n: json.loads(b) for n, b in files.items()}}, indent=2))
             return 0
         result = write_directory(args.out, files, manifest)
-        result["env"] = "OMNIGENT_BUILTIN_AGENT_DIRS=" + env_value(manifest)
-        result["next"] = "server restart required for Omnigent to seed changed agents (operator step)"
+        result["role"] = "staged"
+        result["next"] = "verify, then activate with a roster; the server reads only the active directory"
         print(json.dumps(result, indent=2))
         return 0
     except RegistrationError as exc:

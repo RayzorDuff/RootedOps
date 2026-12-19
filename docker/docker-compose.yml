@@ -825,6 +825,13 @@ services:
     depends_on:
       omnigent-postgres:
         condition: service_healthy
+    # Pinned picker agents: the active directory's generated server.env supplies
+    # OMNIGENT_BUILTIN_AGENT_DIRS and OMNIGENT_SEEDED_AGENTS (scripts/ai_omnigent_agents.py
+    # activate/withdraw). Without an active directory the file is absent and both stay
+    # unset; an empty OMNIGENT_SEEDED_AGENTS would hide every packaged agent.
+    env_file:
+      - path: ${OMNIGENT_AGENT_SPEC_DIR:-./omnigent-agents-none}/server.env
+        required: false
     environment:
       DATABASE_URL: postgresql+psycopg://omnigent:${OMNIGENT_DB_PASSWORD}@omnigent-postgres:5432/omnigent
       ARTIFACT_DIR: /data/artifacts
@@ -842,8 +849,6 @@ services:
       OMNIGENT_OIDC_ALLOWED_DOMAINS: ${OMNIGENT_OIDC_ALLOWED_DOMAINS:-}
       OMNIGENT_DOMAIN: ${OMNIGENT_DOMAIN:-}
       OMNIGENT_OIDC_SESSION_TTL_HOURS: "8"
-      # Pinned picker agents rendered by scripts/ai_omnigent_agents.py; empty seeds none.
-      OMNIGENT_BUILTIN_AGENT_DIRS: ${OMNIGENT_BUILTIN_AGENT_DIRS:-}
     ports:
       - "127.0.0.1:${OMNIGENT_HTTP_PORT:-18080}:8000"
     volumes:

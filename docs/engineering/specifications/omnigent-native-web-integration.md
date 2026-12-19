@@ -25,6 +25,7 @@ Every native runner reports Omnigent 0.24.0 at upstream `0814a5599d516862ab6e1bf
 | Operator-defined picker agents | Configuration (0.24.0) | Server `OMNIGENT_BUILTIN_AGENT_DIRS`: one single-file spec per entry, name = file stem, seeded at server start, one picker row per agent (`server/app.py` `_ensure_extra_builtin_agents`). |
 | Exact model per agent: Claude Code, Codex, OpenCode | Configuration (0.24.0) | `executor.model` is used at native launch when the session has no `model_override`. OpenCode needs `provider/model`; an unprefixed ID is dropped and OpenCode's own default runs. |
 | Exact model per agent: Antigravity | Needs upstream correction | `antigravity-native` reads only the session `model_override` (`runner/native/orchestration.py`), through v0.27-dev. |
+| Removing a seeded agent | Configuration (0.24.0), indirect | Seeded rows are never deleted, and `DELETE /v1/agents/{id}` does not remove a server agent. With `OMNIGENT_SEEDED_AGENTS` set, a built-in row that no current seeding owns is hidden from `GET /v1/agents` but kept for its conversations (`_ensure_default_agents`, `_retired_builtin_agent_names`). Unset, nothing is hidden. An empty value hides every packaged agent. |
 | Host or execution account per agent | Not supported in any release | Agent specs have no host field. The host is chosen in the browser or by `host_id` at session create. |
 | Free-text display name | Not supported | The picker shows the capitalized slug; `description` is the hover text. |
 | Model before the first prompt | Supported | Session create accepts `model_override` and no `initial_items`; Omnigent sends no title, warm-up or bootstrap inference. |
@@ -46,7 +47,8 @@ Upgrade recommendation: stay on 0.24.0. v0.26.0 fixes none of the gaps above for
 Source: [docs/ai/omnigent-agent-catalog.json](../../ai/omnigent-agent-catalog.json). Tool: `scripts/ai_omnigent_agents.py`.
 
 - Each catalog entry is one harness, provider and exact model with a stable `ro-` slug. Its workers or candidate hosts must exist in the routing policy, with a matching harness and billing class. Two entries may not pin the same harness and model. Names that would override packaged agents (`polly`, `*-native-ui`) are refused. OpenCode models must be `provider/model` and pass the provider's zero-cost allowlist.
-- An agent is rendered only when its model is pinned, its harness honours a spec model and at least one host has fresh evidence. Evidence must be at most one hour old and is bound to the account named inside it:
+- `picker_rollout` selects the production picker set: `initial` agents may be rendered, and `withheld` agents need a `picker_rollout_reason`. The initial set is Claude Code and the free OpenCode agents. A free agent in it must set `requires_acceptance`, so it is registered only for a host with an operator-recorded fresh-session acceptance whose `model` equals the pin.
+- An agent is rendered only when it is in the initial rollout, its model is pinned, its harness honours a spec model and at least one host has fresh evidence. Evidence must be at most one hour old and is bound to the account named inside it:
 
   | Readiness kind | Evidence |
   | --- | --- |
@@ -55,16 +57,18 @@ Source: [docs/ai/omnigent-agent-catalog.json](../../ai/omnigent-agent-catalog.js
   | `opencode_cli` | The CLI installed on the policy host |
   | `local_health` | The provider configured, plus the Dell probe reporting healthy with the model listed |
 
-  Optional operator acceptance records gate providers that need a recorded fresh-session acceptance (Groq).
+  Operator acceptance records (`{agent: {host: {fresh_session_accepted_at, model}}}`) gate agents that set `requires_acceptance`.
 - Rendered specs mirror the packaged native wrapper: `executor.harness`, `executor.model`, `caller_process` with no sandbox, and a shell terminal. They set `spawn: false`, so a pinned worker cannot create child sessions outside RootedOps routing. They set no permission mode. The description carries the display name, model, billing class and ready hosts. Files are JSON, which is valid YAML.
-- `render` replaces the output directory atomically and is a no-op when the specs are unchanged. It moves the previous directory to a mode-0700 `.backups/<timestamp>`, refuses files it did not write and refuses a foreign manifest. `verify` checks hashes and permissions, and can parse every spec with the installed Omnigent loader (`--omnigent-python`). `rollback` restores a verified backup. `env` prints the container paths for `OMNIGENT_BUILTIN_AGENT_DIRS`.
+- Staged and active definitions are separate directories, each with a manifest (`role: staged` or `role: active`). `render` writes only a staged directory and refuses an active one. `activate` promotes a verified staged directory and a roster into the active directory. `withdraw` removes agents from the active directory. Each of these replaces the directory atomically and is a no-op when nothing changed. Each moves the previous directory to a mode-0700 `.backups/<timestamp>`, refuses files it did not write and refuses a foreign manifest. `verify` checks hashes, permissions and role, and can parse every spec with the installed Omnigent loader (`--omnigent-python`). `rollback` restores a verified backup of the same role.
+- The active directory's generated `server.env` holds `OMNIGENT_BUILTIN_AGENT_DIRS` (container paths of the active specs) and `OMNIGENT_SEEDED_AGENTS` (the roster). Compose reads it as an optional `env_file` from `OMNIGENT_AGENT_SPEC_DIR`. Without an active directory the file is absent and both variables are unset. `check_omnigent_config.py` refuses either variable in `.env`, and refuses an `OMNIGENT_AGENT_SPEC_DIR` that is not a verified active directory.
+- The roster (`roster --discovery`) is every built-in server agent the server offers other than `ro-` agents, taken from a read-only discovery of Omnigent 0.24.0. It must be non-empty and contain no `ro-` name. Because the roster stays set, a withdrawn agent's row is hidden while conversations that used it keep their agent. Re-activating the agent reuses its row and refreshes its spec. `withdraw --all` keeps the roster with an empty agent list, which is the feature rollback. Clearing `OMNIGENT_AGENT_SPEC_DIR` would make the hidden rows reappear. `tests/fixtures/omnigent_seeding_probe.py` drives Omnigent 0.24.0's own seeding code to check these rules, and the test suite runs it when the pinned Omnigent is installed.
 - Discovery excludes `ro-` agents when mapping a harness to its packaged wrapper, so registration never makes Phase 3 launch preparation ambiguous (`ai_worker_omnigent_client.native_agents`).
 
 Registration eligibility is not availability: each host also reports `allowance` and `available_now`. `available_now` is `no` for exhausted, blocked or rate-limited allowance, and `unknown` when the allowance is unknown. Authentication is never reported as qualification.
 
 ## Session preflight
 
-`ai_omnigent_agents.py check-session` verifies a picker-launched session before any task or repository context is sent. It returns `verified`, `pending` or `refused`, with exit code 0 only for `verified`. The session is refused when:
+`ai_omnigent_agents.py check-session` verifies a picker-launched session before any task or repository context is sent. It is a supervised operator check. The browser does not run it, and nothing prevents input to an unchecked session. It reads pinned host IDs from a private `--hosts-file` through the routing policy loader (`ai_worker_routing.load_policy`). The tracked policy carries no host IDs, so without the file every session is refused. It returns `verified`, `pending` or `refused`, with exit code 0 only for `verified`. The session is refused when:
 
 - its agent is not a registered pinned agent;
 - its host is not policy-pinned (`omnigent_host_id`), is not one the agent was registered for, or has a discovered name that does not match;
@@ -107,3 +111,5 @@ These are focused corrections; RootedOps keeps no fork.
 - **Antigravity bypass:** a server or runner setting that refuses headless or bypassed Antigravity launches instead of adding `--dangerously-skip-permissions`.
 - **Pre-launch model catalogs:** serve model options for `opencode-native` and `antigravity-native`.
 - **Agent host affinity and display names:** an optional host affinity and display name in agent specs.
+- **Server agent removal:** an administrator operation, or a seeding option, that retires a seeded agent without the packaged-roster allowlist.
+- **Pre-prompt session gate:** a server hook that holds the first message until an external check (such as `check-session`) approves the session.

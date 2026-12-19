@@ -366,11 +366,12 @@ Until supervised dispatch is enabled, launch step 6 from the browser with a pinn
 ```bash
 python3 scripts/ai_worker_omnigent_client.py --token-file "$TOKEN" discover > discovery.json
 python3 scripts/ai_worker_omnigent_client.py --token-file "$TOKEN" session --session-id "$SESSION" > session.json
-python3 scripts/ai_omnigent_agents.py check-session --dir "$AGENT_DIR" --session session.json --discovery discovery.json
+python3 scripts/ai_omnigent_agents.py check-session --dir "$AGENT_DIR" --hosts-file "$HOSTS" \
+  --session session.json --discovery discovery.json
 python3 scripts/ai_worker_orchestration.py record-session TASK ...   # then verify-model and release-prompt
 ```
 
-`check-session` exits 0 only when the host is the policy-pinned host of an account the agent was registered for, the model is the pinned model, and no turn has run. If the browser remembered another model for that harness, the session reports `session_model_override_differs`: close it and start again with the pinned model.
+`check-session` exits 0 only when the host is the pinned host (from the private `--hosts-file`) of an account the agent was registered for, the model is the pinned model, and no turn has run. If the browser remembered another model for that harness, the session reports `session_model_override_differs`: close it and start again with the pinned model. The operator runs this check; the browser does not enforce it (see [Supervised session check](#supervised-session-check)).
 
 Remaining blocker for a launch made entirely in the browser: Omnigent 0.24.0 cannot issue a token scoped to session creation, and cross-account `provision` needs the pending operator sudo rule. Until both are resolved, the worktree is provisioned by command and the session is opened with the provisioned path.
 
@@ -610,33 +611,76 @@ Omnigent v0.24.0 supports exact model selection before sending any task prompt t
 
 ### Pinned picker agents
 
-Pinned agents appear in the browser's agent picker with harness and exact model fixed, so a session starts on the intended model before the first prompt. They are rendered from [docs/ai/omnigent-agent-catalog.json](../ai/omnigent-agent-catalog.json) by `scripts/ai_omnigent_agents.py` and seeded by the server from `OMNIGENT_BUILTIN_AGENT_DIRS`. The contract is in [Omnigent native web integration](../engineering/specifications/omnigent-native-web-integration.md). Omnigent 0.24.0 agents cannot pin a host: choose the host in New Chat. Each agent's description, shown on hover, lists the hosts that were ready when it was rendered.
+Pinned agents appear in the browser's agent picker with harness and exact model fixed, so a session starts on the intended model before the first prompt. They are rendered from [docs/ai/omnigent-agent-catalog.json](../ai/omnigent-agent-catalog.json) by `scripts/ai_omnigent_agents.py` and seeded by the server at start. The contract is in [Omnigent native web integration](../engineering/specifications/omnigent-native-web-integration.md). Omnigent 0.24.0 agents cannot pin a host: choose the host in New Chat. Each agent's description, shown on hover, lists the hosts that were ready when it was rendered.
 
-Collect fresh evidence in each worker account (no inference is performed), then render on the server host as the deployment operator:
+The initial picker set is Claude Code (`ro-claude-code`) and the free OpenCode agents `ro-opencode-openrouter-free`, `ro-opencode-gemini-free` and `ro-opencode-free` (`picker_rollout: initial`). A free agent is registered only for a host with a recorded fresh-session acceptance of its exact pinned model. Authentication alone does not qualify it. Groq, the Dell, Codex and Antigravity are withheld with a recorded reason.
+
+Definitions live in two directories:
+
+- The **staged** directory is written by `render`. The server never reads it.
+- The **active** directory is written only by `activate`, `withdraw` and `rollback`. It is the directory `OMNIGENT_AGENT_SPEC_DIR` names. Its generated `server.env` supplies `OMNIGENT_BUILTIN_AGENT_DIRS` and `OMNIGENT_SEEDED_AGENTS` to Compose, so the private `.env` names only the directory. Without an active directory, both variables stay unset.
+
+Collect fresh evidence in each worker account (no inference is performed), then stage on the server host as the deployment operator:
 
 ```bash
 # In each approved worker account's login shell, from its reviewed checkout:
 python3 scripts/ai_worker_inventory.py --self --routing > ~/inventory-$(whoami).json
 python3 scripts/ai_free_providers.py status > ~/provider-status-$(whoami).json
-# Dell, from an account on the private network (optional):
-python3 scripts/ai_dell_availability_probe.py --url "$ROOTEDOPS_DELL_OLLAMA_URL" --routing-state > dell-health.json
 
 # As the deployment operator, after copying those files into a private directory:
-A=/srv/rootedops/omnigent-agents          # generated; outside Git
+S=/srv/rootedops/omnigent-agents.staged   # staged; generated, outside Git
 python3 scripts/ai_omnigent_agents.py validate-catalog
-python3 scripts/ai_omnigent_agents.py readiness --inventory inv-ai-rooted.json --inventory inv-ai-dank.json \
-  --provider-status status-ai-dank.json --local-health dell-health.json
-python3 scripts/ai_omnigent_agents.py render --out "$A" --inventory inv-ai-rooted.json \
-  --provider-status status-ai-dank.json --local-health dell-health.json --dry-run
-python3 scripts/ai_omnigent_agents.py render --out "$A" --inventory inv-ai-rooted.json \
-  --provider-status status-ai-dank.json --local-health dell-health.json
-python3 scripts/ai_omnigent_agents.py verify --dir "$A" --omnigent-python ~/.local/opt/omnigent-v0.24.0/bin/python
-python3 scripts/ai_omnigent_agents.py env --dir "$A"
+python3 scripts/ai_omnigent_agents.py readiness --inventory inv-ai-rooted.json \
+  --provider-status status-ai-dank.json --acceptance acceptance.json
+python3 scripts/ai_omnigent_agents.py render --out "$S" --inventory inv-ai-rooted.json \
+  --provider-status status-ai-dank.json --acceptance acceptance.json --dry-run
+python3 scripts/ai_omnigent_agents.py render --out "$S" --inventory inv-ai-rooted.json \
+  --provider-status status-ai-dank.json --acceptance acceptance.json
+python3 scripts/ai_omnigent_agents.py verify --dir "$S" --role staged \
+  --omnigent-python ~/.local/opt/omnigent-v0.24.0/bin/python
 ```
 
-Put the printed `OMNIGENT_BUILTIN_AGENT_DIRS=` line and `OMNIGENT_AGENT_SPEC_DIR=$A` in the private `.env`, run `python3 scripts/check_omnigent_config.py`, and recreate only the `omnigent` service during an approved window. Seeding happens at server start. Evidence older than one hour is refused, so render immediately after collecting it. `render` is a no-op when nothing changed. Otherwise it keeps the previous directory under `$A.backups/`. To roll back, run `rollback --dir "$A" --backup "$A.backups/<stamp>"` and restart the service, or clear both `.env` keys and restart.
+`acceptance.json` is the operator's record of a supervised fresh-session canary, for example `{"ro-opencode-openrouter-free": {"ai-dank": {"fresh_session_accepted_at": "2026-12-20T15:00:00Z", "model": "openrouter/openrouter/free"}}}`. Run the canary in the packaged OpenCode agent with that exact model selected, on synthetic public data. An acceptance of a different model does not count (`acceptance_model_differs`).
 
-An agent is withheld, with per-host reasons, when its model is not pinned (Codex, until an exact model is chosen), when its harness ignores a spec model (Antigravity), or when no host has fresh passing evidence. Examples of missing evidence are no credential, a provider not enabled, the CLI missing, or Groq without a recorded fresh-session acceptance. `readiness` prints, per agent and host, readiness, current availability, allowance and qualification. Unknown allowance is shown as `unknown`, never as available, and authenticated workers are not shown as qualified. Run it from the orchestration session for a current view, because picker descriptions change only when the agents are rendered again.
+Activation needs the **roster**: every server agent the picker offers today other than `ro-` agents, which includes packaged agents and operator-created server agents. Capture it from a read-only discovery snapshot before the first activation, then activate:
+
+```bash
+A=/srv/rootedops/omnigent-agents          # active; OMNIGENT_AGENT_SPEC_DIR
+python3 scripts/ai_worker_omnigent_client.py --token-file "$TOKEN" discover > discovery-before.json
+python3 scripts/ai_omnigent_agents.py roster --discovery discovery-before.json > roster.json
+python3 scripts/ai_omnigent_agents.py activate --staged "$S" --active "$A" --roster roster.json --dry-run
+python3 scripts/ai_omnigent_agents.py activate --staged "$S" --active "$A" --roster roster.json
+python3 scripts/ai_omnigent_agents.py verify --dir "$A" --role active
+python3 scripts/ai_omnigent_agents.py env --dir "$A"   # OMNIGENT_AGENT_SPEC_DIR line for the private .env
+```
+
+Changes take effect when the `omnigent` service is recreated. Evidence older than one hour is refused, so render immediately after collecting it. `render` and `activate` are no-ops when nothing changed. Otherwise the previous directory is kept under `<dir>.backups/<stamp>` (mode 0700).
+
+Why the roster is needed: Omnigent 0.24.0 never deletes a seeded server agent, and `DELETE /v1/agents/{id}` does not remove one. Removing an agent from `OMNIGENT_BUILTIN_AGENT_DIRS` alone therefore leaves it in the picker. When `OMNIGENT_SEEDED_AGENTS` is set, the server hides a seeded row that nothing lists any more. The row stays in the database, so existing conversations keep their agent. `OMNIGENT_SEEDED_AGENTS` is an allowlist of packaged agents, so it must name every agent to keep offering. An empty value would hide every packaged agent. `roster` refuses an empty roster, and the generated `server.env` never contains one. A later Omnigent upgrade that adds packaged agents needs a new roster.
+
+Withdraw and restore a managed agent, or the whole feature:
+
+```bash
+python3 scripts/ai_omnigent_agents.py withdraw --active "$A" --agent ro-opencode-gemini-free --dry-run
+python3 scripts/ai_omnigent_agents.py withdraw --active "$A" --agent ro-opencode-gemini-free
+python3 scripts/ai_omnigent_agents.py withdraw --active "$A" --all       # feature rollback; roster kept
+python3 scripts/ai_omnigent_agents.py rollback --dir "$A" --backup "$A.backups/<stamp>"   # restore
+```
+
+Each change, then a service recreate. Keep `OMNIGENT_AGENT_SPEC_DIR` pointing at the active directory after `withdraw --all`. Clearing it would also clear the roster, and the stale `ro-` rows would reappear. These seeding rules were observed with Omnigent 0.24.0's own seeding code by `tests/fixtures/omnigent_seeding_probe.py`, which `tests/test_ai_omnigent_agents.py` runs when the pinned Omnigent is installed.
+
+An agent is withheld, with per-host reasons, when it is not in the initial rollout, its model is not pinned (Codex), its harness ignores a spec model (Antigravity), or no host has fresh passing evidence. Missing evidence includes no credential, a provider not enabled, the CLI missing, or no recorded acceptance. `readiness` prints, per agent and host, readiness, current availability, allowance and qualification. Unknown allowance is shown as `unknown`, never as available, and authenticated workers are not shown as qualified. Run it from the orchestration session for a current view, because picker descriptions change only when the agents are rendered again.
+
+#### Supervised session check
+
+`check-session` confirms a picker-launched session's host, Linux account and model before anything is sent to it. It is a manual operator command. The browser does not run it and nothing enforces it: a user can type into a session that was never checked, and the picker still offers every registered host. Treat it as a supervised verification step in this increment, not as a safeguard. Host IDs are installation-specific and live in a private hosts file (`{"ai-dank": "<host_id>", ...}`, the format `ai_worker_routing.py --hosts-file` uses). Without that file the tracked policy has no host IDs and every session is refused (`host_not_pinned_in_policy`).
+
+```bash
+python3 scripts/ai_worker_omnigent_client.py --token-file "$TOKEN" discover > discovery.json
+python3 scripts/ai_worker_omnigent_client.py --token-file "$TOKEN" session --session-id "$SESSION" > session.json
+python3 scripts/ai_omnigent_agents.py check-session --dir "$A" --hosts-file "$HOSTS" \
+  --session session.json --discovery discovery.json
+```
 
 ### Persistent sandboxed Antigravity Auto mode
 
@@ -679,41 +723,161 @@ Until `status` reports `active`, treat detached Antigravity launches as a releas
 
 Phase 3 provides the read-only availability probe (`scripts/ai_dell_availability_probe.py`). Keep the Dell ineligible for automatic coding assignments until the measured qualification suite passes. Benchmarking and qualification use the dedicated Dell inference qualification tooling and its operating guide (`docs/operations/dell-inference-qualification.md`, delivered separately); do not add a second benchmark framework. Do not alter the active Dell installation, tunnel, service or installed model inventory during diagnostics.
 
-## Test3 deployment of the web integration candidate
+## Production rollout of pinned picker agents
 
-Deploy only a reviewed commit, to an isolated test3 created by the existing bootstrap and recovery procedures, and only with explicit operator authorization. Do not overwrite unrelated work already on test3. TestN keeps the `omnigent` profile disabled, blank OIDC credentials, no pinned agents and no schedules. Use synthetic or public fixtures only. No production credential, runner registration or provider key is copied.
+This increment goes to production directly, without a separate test3 deployment. Start only after these steps are complete: review of the corrections, a passing CI run for the merged revision, and an authorized merge to `main`. Use an idle window: no native worker may be running a task, because the server restart interrupts live streams. The rollout changes only the `omnigent` service, its private `.env` line and the agent directories. Postgres, other services, runner installations, provider configuration and worker accounts are not modified. Run every step as the deployment operator on the primary Linode, in the existing checkout. Record each step's output in the evidence directory.
 
 ```bash
-# On test3, as the deployment operator, in the existing RootedOps checkout:
-git fetch origin feature/216-omnigent-web-integration
-git status --short                                    # must be clean; stop if test3 work is present
-REVIEWED_SHA="${REVIEWED_SHA:?set to the reviewed commit SHA}"
-git switch --detach "$REVIEWED_SHA"
-make validate
-python3 scripts/check_documentation.py
-python3 scripts/check_omnigent_config.py              # private .env, pinned images, OIDC restricted
-# Profile activation follows "Staged deployment sequence" above, with test3 OIDC values.
-# Worker accounts: install the pinned runner (scripts/install_omnigent_host.sh), then per account:
-python3 scripts/ai_antigravity_config.py launch-guard install --apply   # if agy is installed
-python3 scripts/ai_free_providers.py status
-# Render pinned agents from fresh test3 evidence (see "Pinned picker agents"), set the two .env keys,
-# then recreate only the omnigent service.
+cd "$HOME/RootedOps"
+umask 077
+DC=(sudo docker compose --env-file "$PWD/.env" -f "$PWD/docker/docker-compose.yml")
+APPROVED_SHA="${APPROVED_SHA:?set to the operator-approved merged main revision}"
+TOKEN="$HOME/.config/rootedops/omnigent-client.token"      # device-grant token, mode 0600
+HOSTS="$HOME/.config/rootedops/omnigent-hosts.json"         # private {host_name: host_id}
+S=/srv/rootedops/omnigent-agents.staged
+A=/srv/rootedops/omnigent-agents
+EVID="$HOME/.local/state/rootedops/omnigent-rollout/$(date -u +%Y%m%dT%H%M%SZ)"
+install -d -m 700 "$EVID"
+C=(python3 scripts/ai_worker_omnigent_client.py --token-file "$TOKEN")
+CONV_SQL="SELECT count(*), md5(string_agg(id::text, ',' ORDER BY id)) FROM conversations"
+AGENT_SQL="SELECT name FROM agents WHERE name LIKE 'ro-%' ORDER BY name"
 ```
 
-Roll back by switching to the previous reviewed SHA, clearing `OMNIGENT_AGENT_SPEC_DIR` and `OMNIGENT_BUILTIN_AGENT_DIRS`, and recreating the `omnigent` service. Then restore provider configuration from its `backups/` with `ai_free_providers.py rollback`, and remove the launch guard with `launch-guard remove --apply` plus a runner restart. Earlier receipts and backups are kept.
+**1. Back up and record the current state.**
 
-Browser acceptance checklist (record each item with the session ID and time):
+```bash
+git status --short                                   # must print nothing
+git rev-parse HEAD | tee "$EVID/previous-sha"
+cp -p .env "$EVID/env.before"
+sudo docker inspect omnigent --format '{{.Image}}' | tee "$EVID/omnigent-image"
+"${DC[@]}" --profile omnigent ps omnigent-postgres omnigent | tee "$EVID/ps-before.txt"
+curl --fail --silent --show-error http://127.0.0.1:18080/health
+bash backup/backup-stack.sh 2>&1 | tee "$EVID/backup.log"   # must end with "Backup complete: ..."
+"${DC[@]}" --profile omnigent exec -T omnigent-postgres psql -U omnigent -d omnigent -Atc "$CONV_SQL" \
+  | tee "$EVID/conversations-before.txt"
+"${C[@]}" discover > "$EVID/discovery-before.json"
+```
 
-1. Each rendered `ro-` agent appears once in the New Chat picker, and its hover text lists the expected hosts. Withheld agents are absent.
-2. A session opened with a pinned agent on a chosen host passes `check-session`, which confirms the host, Linux account and pinned model before any prompt.
-3. OpenCode on a free provider: the per-session model catalog contains the pinned `provider/model`, and the first answer reports it (or the provider's response model for `openrouter/free`). There is no hosted-default or bootstrap request.
-4. Two fresh OpenRouter sessions, and one after a runner restart, answer a synthetic arithmetic prompt without `/connect`.
-5. With the key reference removed, or the provider set to `deny`, the agent is withheld at the next render, and an existing session fails explicitly instead of switching provider.
-6. No free agent can reach a paid model: `set-default-model` and the catalog reject non-zero-cost IDs, and the session refuses a remembered paid model (`session_model_override_differs`).
-7. `ai_omnigent_agents.py readiness` shows host, account, harness, model, authentication source, allowance, availability and qualification, with unknown values shown as unknown.
-8. Antigravity: `launch-guard status` reports `active`. A synthetic call of the guarded `agy` with `--dangerously-skip-permissions` exits 126, and an attended browser session still prompts for protected operations.
-9. Repository-aware supervised launch: submit, recommend, reserve, approve and provision from the orchestration session; open the pinned agent at the receipt path; verify with `check-session`; release the prompt once. Record the remaining browser-only blocker above if it still applies.
-10. After a server restart without `OMNIGENT_BUILTIN_AGENT_DIRS`, record whether the removed `ro-` rows disappear. If they remain, delete them as an administrator with `DELETE /v1/agents/{id}` and record that as the rollback step.
+**2. Confirm that no worker is active.** On each worker host (`ai-rooted`, `ai-dank`, `ai-edanks`), in that account's login shell:
+
+```bash
+~/.local/opt/omnigent-v0.24.0/bin/omni host status
+pgrep -u "$(id -u)" -fl 'agy|opencode|claude|codex' || echo "no harness process"
+```
+
+Also confirm in the browser that no session shows an active turn. Stop if any work is running. Wait for it to finish or record an explicit operator decision.
+
+**3. Stage and validate the new configuration.**
+
+```bash
+git fetch origin main
+git switch main
+git merge --ff-only origin/main
+test "$(git rev-parse HEAD)" = "$APPROVED_SHA"
+make validate
+python3 scripts/ai_omnigent_agents.py validate-catalog
+# Copy fresh worker evidence (see "Pinned picker agents") into $EVID, then:
+python3 scripts/ai_omnigent_agents.py readiness --inventory "$EVID/inv-ai-rooted.json" \
+  --provider-status "$EVID/status-ai-dank.json" --acceptance "$EVID/acceptance.json"
+python3 scripts/ai_omnigent_agents.py render --out "$S" --inventory "$EVID/inv-ai-rooted.json" \
+  --provider-status "$EVID/status-ai-dank.json" --acceptance "$EVID/acceptance.json"
+python3 scripts/ai_omnigent_agents.py verify --dir "$S" --role staged
+python3 scripts/ai_omnigent_agents.py roster --discovery "$EVID/discovery-before.json" | tee "$EVID/roster.json"
+python3 scripts/ai_omnigent_agents.py activate --staged "$S" --active "$A" --roster "$EVID/roster.json" --dry-run
+```
+
+Review the dry run. The agents must be only the initial set with a ready host. `OMNIGENT_SEEDED_AGENTS` must list every agent the picker offers today. Without fresh acceptance records, only `ro-claude-code` is rendered, and that is the expected first rollout.
+
+**4. Activate only the Omnigent change.**
+
+```bash
+python3 scripts/ai_omnigent_agents.py activate --staged "$S" --active "$A" --roster "$EVID/roster.json" \
+  | tee "$EVID/activate.json"
+python3 scripts/ai_omnigent_agents.py verify --dir "$A" --role active
+grep -q '^OMNIGENT_AGENT_SPEC_DIR=' .env || echo "OMNIGENT_AGENT_SPEC_DIR=" >> .env
+sed -i "s|^OMNIGENT_AGENT_SPEC_DIR=.*|OMNIGENT_AGENT_SPEC_DIR=$A|" .env
+python3 scripts/check_omnigent_config.py --env-file .env
+"${DC[@]}" --profile omnigent config omnigent | grep -E 'OMNIGENT_(SEEDED_AGENTS|BUILTIN_AGENT_DIRS)'
+"${DC[@]}" --profile omnigent up -d --no-deps --force-recreate omnigent
+curl --fail --silent --show-error http://127.0.0.1:18080/health
+```
+
+If `.env` still contains `OMNIGENT_BUILTIN_AGENT_DIRS` from an earlier candidate, delete that line: `check_omnigent_config.py` refuses it.
+
+**5. Verify runner reconnection and that existing conversations are preserved.**
+
+```bash
+"${C[@]}" discover > "$EVID/discovery-after.json"
+python3 - "$EVID/discovery-before.json" "$EVID/discovery-after.json" <<'PY'
+import json, sys
+before, after = (json.load(open(p)) for p in sys.argv[1:])
+status = lambda d: {h["name"]: h["status"] for h in d["hosts"]}
+print("hosts before", status(before)); print("hosts after ", status(after))
+assert all(status(after).get(n) == "online" for n, s in status(before).items() if s == "online"), "runner not back"
+keep = {a["name"] for a in before["agents"]}
+print("missing agents", sorted(keep - {a["name"] for a in after["agents"]}))
+print("pinned agents", sorted(after["pinned_agents"]))
+PY
+"${DC[@]}" --profile omnigent exec -T omnigent-postgres psql -U omnigent -d omnigent -Atc "$CONV_SQL" \
+  | tee "$EVID/conversations-after.txt"
+diff "$EVID/conversations-before.txt" "$EVID/conversations-after.txt" && echo "conversations preserved"
+```
+
+`missing agents` must be empty. Open two existing conversations in the browser, including one on a native worker, and confirm that their history and agent are intact.
+
+**6. Browser acceptance of the initial picker agents.** Record each item with the session ID and time:
+
+1. Each activated `ro-` agent appears once in the New Chat picker, and its hover text lists the expected hosts. Withheld agents are absent, and every packaged agent is still offered.
+2. Open `ro-claude-code` on host `ai-rooted` with a synthetic workspace. Before typing, run `check-session` (step 7) and confirm `verified`.
+3. Free OpenCode agent with a recorded acceptance: the per-session model catalog contains the pinned `provider/model`, and the first synthetic answer reports it (or, for `openrouter/free`, the provider's response model). There is no hosted-default or bootstrap request.
+4. A session on a host the agent was not registered for, or with a remembered different model, is refused by `check-session` (`host_not_registered_for_agent`, `session_model_override_differs`). Close that session without sending anything.
+
+**7. Verify host, model, provider and billing boundaries.** For each session from step 6:
+
+```bash
+"${C[@]}" session --session-id "$SESSION" > "$EVID/session-$SESSION.json"
+python3 scripts/ai_omnigent_agents.py check-session --dir "$A" --hosts-file "$HOSTS" \
+  --session "$EVID/session-$SESSION.json" --discovery "$EVID/discovery-after.json"
+```
+
+Also confirm the following. On each free agent's host, `python3 scripts/ai_free_providers.py status` and `validate` show only zero-cost models, with `provider.use` allowed only for the agent's provider. No provider key, credential file or billing setting changed (`git diff --no-index` of the provider-status snapshots before and after). Claude Code runs on the `ai-rooted` subscription login, and no API key is configured for it. `check-session` is the operator's check. The browser does not enforce it.
+
+**8. Withdraw a managed agent and restore it.**
+
+```bash
+python3 scripts/ai_omnigent_agents.py withdraw --active "$A" --agent ro-claude-code | tee "$EVID/withdraw.json"
+"${DC[@]}" --profile omnigent up -d --no-deps --force-recreate omnigent
+"${C[@]}" discover > "$EVID/discovery-withdrawn.json"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(sorted(d["pinned_agents"]))' "$EVID/discovery-withdrawn.json"
+"${DC[@]}" --profile omnigent exec -T omnigent-postgres psql -U omnigent -d omnigent -Atc "$AGENT_SQL"
+python3 scripts/ai_omnigent_agents.py rollback --dir "$A" \
+  --backup "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["backup_path"])' "$EVID/withdraw.json")"
+"${DC[@]}" --profile omnigent up -d --no-deps --force-recreate omnigent
+"${C[@]}" discover > "$EVID/discovery-restored.json"
+```
+
+After the withdrawal, the picker no longer offers `ro-claude-code`, its database row still exists, a conversation that used it still opens, and every packaged agent is still offered. After the restore, it is offered again under the same agent ID.
+
+**9. Roll back to the previous production revision and configuration.** Preferred: keep the current revision and withdraw every managed agent. The roster stays active, so no stale `ro-` row reappears:
+
+```bash
+python3 scripts/ai_omnigent_agents.py withdraw --active "$A" --all
+"${DC[@]}" --profile omnigent up -d --no-deps --force-recreate omnigent
+```
+
+Full revision rollback, only when the new revision itself must be removed:
+
+```bash
+"${DC[@]}" --profile omnigent stop omnigent
+git switch --detach "$(cat "$EVID/previous-sha")"
+cp -p "$EVID/env.before" .env
+python3 scripts/check_omnigent_config.py --env-file .env
+"${DC[@]}" --profile omnigent up -d --no-deps --force-recreate omnigent
+curl --fail --silent --show-error http://127.0.0.1:18080/health
+"${DC[@]}" --profile omnigent exec -T omnigent-postgres psql -U omnigent -d omnigent -Atc "$CONV_SQL"
+```
+
+The previous revision cannot set `OMNIGENT_SEEDED_AGENTS`. Rows seeded during this rollout therefore reappear in the picker after a full revision rollback. They are the stale `ro-` agents, and they stay launchable. Record this, and tell users not to choose them until the operator recreates the service on a revision with `withdraw --all`. Never delete agent rows in the database or remove volumes. Runner installations, worker accounts, provider configuration and launch guards are not touched by this rollout, so they need no rollback. Earlier backups and receipts are kept.
 
 ## Current acceptance boundary
 

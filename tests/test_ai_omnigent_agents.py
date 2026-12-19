@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -44,6 +45,19 @@ def provider_status(account, *, openrouter=True, effect="allow", cli=True, obser
                            "credential_source": "opencode_file_reference" if openrouter else "absent",
                            "credential_reference_problem": problem, "policy_effect": effect,
                            "qualification": "not_evaluated"}]}
+
+
+def accepted(*pairs):
+    """Operator fresh-session acceptance records: (agent, host) pairs for each agent's pinned model."""
+    catalog = reg.read_json(reg.DEFAULT_CATALOG)
+    models = {a["agent_name"]: a["model"] for a in catalog["agents"]}
+    out = {}
+    for agent, host in pairs:
+        out.setdefault(agent, {})[host] = {"fresh_session_accepted_at": FRESH, "model": models[agent]}
+    return out
+
+
+FREE_ACCEPTED = accepted(("ro-opencode-openrouter-free", "ai-dank"), ("ro-opencode-free", "ai-dank"))
 
 
 class RegistrationTestBase(unittest.TestCase):
@@ -101,6 +115,20 @@ class CatalogValidationTests(RegistrationTestBase):
         self.assertTrue(self.mutate("ro-claude-code", readiness="trust_me"))
         self.assertTrue(self.mutate("ro-opencode-free", max_data_classification="private"))
 
+    def test_initial_rollout_is_claude_code_and_verified_free_opencode(self):
+        initial = {a["agent_name"] for a in self.catalog["agents"] if a["picker_rollout"] == "initial"}
+        self.assertEqual(initial, {"ro-claude-code", "ro-opencode-openrouter-free", "ro-opencode-gemini-free",
+                                   "ro-opencode-free"})
+        for entry in self.catalog["agents"]:
+            if entry["agent_name"] in initial and entry["billing"] == "free":
+                self.assertTrue(entry["requires_acceptance"], entry["agent_name"])
+        self.assertTrue(any("requires_acceptance" in p for p in
+                            self.mutate("ro-opencode-free", requires_acceptance=False)))
+        self.assertTrue(any("picker_rollout_reason" in p for p in
+                            self.mutate("ro-claude-code", picker_rollout="withheld")))
+        self.assertTrue(any("picker_rollout must be" in p for p in
+                            self.mutate("ro-claude-code", picker_rollout="later")))
+
 
 class PlanTests(RegistrationTestBase):
     def test_nothing_registers_without_evidence(self):
@@ -130,53 +158,67 @@ class PlanTests(RegistrationTestBase):
         out = self.plan(inventories=[{"resources": [native_row("ai-dank", "claude")]}])
         self.assertIn("ro-claude-code", self.names(out["withheld"]))
 
-    def test_openrouter_requires_credential_enablement_and_cli_per_account(self):
+    def test_free_agent_needs_acceptance_of_its_pinned_model(self):
         out = self.plan(provider_status=[provider_status("ai-dank")])
+        row = next(r for r in out["withheld"] if r["agent_name"] == "ro-opencode-openrouter-free")
+        self.assertIn("fresh_session_acceptance_missing", row["hosts"][0]["reasons"] + row["hosts"][1]["reasons"])
+        stale = accepted(("ro-opencode-openrouter-free", "ai-dank"))
+        stale["ro-opencode-openrouter-free"]["ai-dank"]["model"] = "openrouter/other:free"
+        out = self.plan(provider_status=[provider_status("ai-dank")], acceptance=stale)
+        row = next(r for r in out["withheld"] if r["agent_name"] == "ro-opencode-openrouter-free")
+        dank = next(h for h in row["hosts"] if h["host"] == "ai-dank")
+        self.assertEqual(dank["reasons"], ["acceptance_model_differs"])
+
+    def test_openrouter_requires_credential_enablement_and_cli_per_account(self):
+        out = self.plan(provider_status=[provider_status("ai-dank")], acceptance=FREE_ACCEPTED)
         row = next(r for r in out["register"] if r["agent_name"] == "ro-opencode-openrouter-free")
         self.assertEqual(row["ready_hosts"], ["ai-dank"])
         for kwargs, reason in (({"openrouter": False}, "missing_credentials"),
                                ({"openrouter": False, "problem": "key_file_mode_too_open"}, "key_file_mode_too_open"),
                                ({"effect": "deny"}, "provider_not_enabled"),
                                ({"cli": False}, "opencode_not_installed")):
-            out = self.plan(provider_status=[provider_status("ai-dank", **kwargs)])
+            out = self.plan(provider_status=[provider_status("ai-dank", **kwargs)], acceptance=FREE_ACCEPTED)
             row = next(r for r in out["withheld"] if r["agent_name"] == "ro-opencode-openrouter-free")
             dank = next(h for h in row["hosts"] if h["host"] == "ai-dank")
             self.assertIn(reason, dank["reasons"])
 
     def test_hosted_free_model_needs_only_the_cli_on_its_policy_host(self):
-        out = self.plan(provider_status=[provider_status("ai-dank", openrouter=False)])
+        out = self.plan(provider_status=[provider_status("ai-dank", openrouter=False)], acceptance=FREE_ACCEPTED)
         self.assertEqual(next(r for r in out["register"] if r["agent_name"] == "ro-opencode-free")["ready_hosts"],
                          ["ai-dank"])
-        out = self.plan(provider_status=[provider_status("ai-edanks")])  # not its policy host
+        out = self.plan(provider_status=[provider_status("ai-edanks")], acceptance=FREE_ACCEPTED)  # not its host
         self.assertIn("ro-opencode-free", self.names(out["withheld"]))
 
     def test_antigravity_and_unpinned_codex_are_withheld(self):
         rows = [native_row(a, p) for a in ("ai-rooted", "ai-dank", "ai-edanks") for p in ("codex", "antigravity")]
         out = self.plan(inventories=[{"resources": rows}])
         withheld = {r["agent_name"]: r["reasons"] for r in out["withheld"]}
-        self.assertEqual(withheld["ro-antigravity"], ["harness_ignores_spec_model"])
-        self.assertEqual(withheld["ro-codex"], ["model_not_pinned"])
+        self.assertEqual(withheld["ro-antigravity"], ["not_in_initial_rollout", "harness_ignores_spec_model"])
+        self.assertEqual(withheld["ro-codex"], ["not_in_initial_rollout", "model_not_pinned"])
 
-    def test_groq_needs_recorded_fresh_session_acceptance(self):
+    def test_groq_is_ready_only_with_acceptance_and_stays_out_of_the_initial_rollout(self):
         status = provider_status("ai-dank")
         status["configured_providers"].append({"provider_id": "groq", "policy_effect": "allow",
                                                "model_ids": ["openai/gpt-oss-120b"]})
         status["providers"].append({"provider_id": "groq", "credential_available": True, "policy_effect": "allow"})
         out = self.plan(provider_status=[status])
-        self.assertIn("ro-opencode-groq-free", self.names(out["withheld"]))
-        out = self.plan(provider_status=[status], acceptance={
-            "ro-opencode-groq-free": {"ai-dank": {"fresh_session_accepted_at": FRESH}}})
-        self.assertIn("ro-opencode-groq-free", self.names(out["register"]))
+        row = next(r for r in out["withheld"] if r["agent_name"] == "ro-opencode-groq-free")
+        self.assertIn("fresh_session_acceptance_missing", next(h for h in row["hosts"] if h["host"] == "ai-dank")["reasons"])
+        out = self.plan(provider_status=[status], acceptance=accepted(("ro-opencode-groq-free", "ai-dank")))
+        row = next(r for r in out["withheld"] if r["agent_name"] == "ro-opencode-groq-free")
+        self.assertEqual((row["reasons"], row["ready_hosts"]), (["not_in_initial_rollout"], ["ai-dank"]))
 
-    def test_dell_needs_healthy_resource_with_the_model(self):
+    def test_dell_needs_healthy_resource_with_the_model_and_stays_withheld_until_qualified(self):
         status = provider_status("ai-dank", dell=True)
         healthy = {"dell-ollama": {"observed_at": FRESH, "healthy": True, "models": ["gpt-oss-mac-ai:32k"]}}
         out = self.plan(provider_status=[status], local_health=healthy)
-        self.assertIn("ro-opencode-dell-local", self.names(out["register"]))
+        row = next(r for r in out["withheld"] if r["agent_name"] == "ro-opencode-dell-local")
+        self.assertEqual((row["reasons"], row["ready_hosts"]), (["not_in_initial_rollout"], ["ai-dank"]))
         for health in ({"dell-ollama": dict(healthy["dell-ollama"], healthy=False)},
                        {"dell-ollama": dict(healthy["dell-ollama"], models=["other:7b"])}, {}):
             out = self.plan(provider_status=[status], local_health=health)
-            self.assertIn("ro-opencode-dell-local", self.names(out["withheld"]))
+            row = next(r for r in out["withheld"] if r["agent_name"] == "ro-opencode-dell-local")
+            self.assertEqual(row["ready_hosts"], [])
 
     def test_provider_status_must_name_one_account(self):
         with self.assertRaises(reg.RegistrationError):
@@ -193,7 +235,7 @@ class RenderTests(RegistrationTestBase):
         self.tmp = tempfile.TemporaryDirectory()
         self.out = Path(self.tmp.name) / "agents"
         self.plan_doc = self.plan(inventories=[{"resources": [native_row("ai-rooted", "claude")]}],
-                                  provider_status=[provider_status("ai-dank")])
+                                  provider_status=[provider_status("ai-dank")], acceptance=FREE_ACCEPTED)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -284,7 +326,7 @@ class SessionPreflightTests(RegistrationTestBase):
         for host in self.policy["hosts"]:
             host["omnigent_host_id"] = {"ai-dank": HOST_DANK, "ai-rooted": HOST_ROOTED}.get(host["host_name"])
         plan_doc = self.plan(inventories=[{"resources": [native_row("ai-rooted", "claude")]}],
-                             provider_status=[provider_status("ai-dank")])
+                             provider_status=[provider_status("ai-dank")], acceptance=FREE_ACCEPTED)
         files = reg.build_files(self.catalog, plan_doc)
         self.manifest = reg.manifest_for(files, plan_doc, {})
         self.discovery = {
@@ -332,6 +374,262 @@ class SessionPreflightTests(RegistrationTestBase):
     def test_unregistered_or_stock_agent_is_refused(self):
         self.assertEqual(self.check(agent_id="ag_stock")["reasons"], ["agent_not_registered_pinned_agent"])
         self.assertEqual(self.check(agent_id="missing")["status"], "refused")
+
+
+class SessionPreflightCliTests(SessionPreflightTests):
+    """F1: the CLI loads private host IDs through the routing loader (--hosts-file)."""
+
+    def setUp(self):
+        super().setUp()
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        files = reg.build_files(self.catalog, self.plan(inventories=[{"resources": [native_row("ai-rooted", "claude")]}],
+                                                        provider_status=[provider_status("ai-dank")],
+                                                        acceptance=FREE_ACCEPTED))
+        self.dir = base / "active"
+        reg.write_directory(self.dir, files, self.manifest)
+        self.session, self.disc, self.hosts = base / "session.json", base / "discovery.json", base / "hosts.json"
+        self.session.write_text(json.dumps(self.snap()))
+        self.disc.write_text(json.dumps(self.discovery))
+        self.hosts.write_text(json.dumps({"ai-dank": HOST_DANK, "ai-rooted": HOST_ROOTED}))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_cli(self, *extra):
+        out, err = io.StringIO(), io.StringIO()
+        with patch("sys.stdout", out), patch("sys.stderr", err):
+            rc = reg.main(["check-session", "--dir", str(self.dir), "--session", str(self.session),
+                           "--discovery", str(self.disc), *extra])
+        return rc, json.loads(out.getvalue() or err.getvalue())
+
+    def test_tracked_policy_alone_has_no_host_ids_and_refuses(self):
+        rc, out = self.run_cli()
+        self.assertEqual((rc, out["status"]), (3, "refused"))
+        self.assertIn("host_not_pinned_in_policy", out["reasons"])
+
+    def test_private_hosts_file_verifies_the_session(self):
+        rc, out = self.run_cli("--hosts-file", str(self.hosts))
+        self.assertEqual((rc, out["status"], out["host_name"]), (0, "verified", "ai-dank"), out)
+
+    def test_hosts_file_naming_another_host_id_refuses(self):
+        self.hosts.write_text(json.dumps({"ai-dank": "c" * 32}))
+        rc, out = self.run_cli("--hosts-file", str(self.hosts))
+        self.assertEqual(rc, 3)
+        self.assertIn("host_not_pinned_in_policy", out["reasons"])
+
+    def test_malformed_or_missing_hosts_file_fails_closed(self):
+        self.hosts.write_text(json.dumps({"ai-dank": "not a host id"}))
+        rc, out = self.run_cli("--hosts-file", str(self.hosts))
+        self.assertEqual((rc, out["error"]), (2, "policy_invalid"))
+        rc, out = self.run_cli("--hosts-file", str(self.hosts) + ".missing")
+        self.assertEqual((rc, out["error"]), (2, "policy_invalid"))
+
+
+ROSTER_NAMES = ["claude-native-ui", "house-agent", "opencode-native-ui", "polly"]
+
+
+def discovery_doc(extra=()):
+    agents = [{"id": f"id-{n}", "name": n, "harness": "x", "builtin": True} for n in ROSTER_NAMES]
+    agents += [{"id": "id-user", "name": "my-own-agent", "builtin": False},
+               {"id": "id-ro", "name": "ro-claude-code", "builtin": True}, *extra]
+    return {"kind": "rootedops.omnigent_discovery", "omnigent_version": "0.24.0", "observed_at": FRESH,
+            "server": "https://omnigent.example", "agents": agents}
+
+
+class ActiveConfigurationTests(RegistrationTestBase):
+    """Staged definitions are separate from the active server configuration; withdrawal keeps rows hidden."""
+
+    def setUp(self):
+        super().setUp()
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.staged, self.active = base / "staged", base / "active"
+        self.roster = reg.roster_from_discovery(discovery_doc())
+        self.render(self.plan(inventories=[{"resources": [native_row("ai-rooted", "claude")]}],
+                              provider_status=[provider_status("ai-dank")], acceptance=FREE_ACCEPTED))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def render(self, plan_doc):
+        files = reg.build_files(self.catalog, plan_doc)
+        return reg.write_directory(self.staged, files, reg.manifest_for(files, plan_doc, {}))
+
+    def server_env(self):
+        return reg.parse_server_env((self.active / reg.SERVER_ENV).read_text())
+
+    def test_roster_keeps_packaged_and_operator_agents_only(self):
+        self.assertEqual(self.roster["names"], ROSTER_NAMES)
+        for bad in ({"kind": "other"}, dict(discovery_doc(), omnigent_version="0.26.0")):
+            with self.assertRaises(reg.RegistrationError):
+                reg.roster_from_discovery(bad)
+        empty = dict(discovery_doc(), agents=[{"name": "ro-x", "builtin": True}])
+        with self.assertRaises(reg.RegistrationError) as ctx:
+            reg.roster_from_discovery(empty)
+        self.assertEqual(ctx.exception.facts["problems"], ["roster_empty"])
+
+    def test_activate_writes_server_env_with_agents_and_roster(self):
+        self.assertTrue(reg.activate(self.staged, self.active, self.roster)["changed"])
+        self.assertEqual(reg.verify_directory(self.active, role="active"), [])
+        env = self.server_env()
+        self.assertEqual(env["OMNIGENT_SEEDED_AGENTS"], ",".join(ROSTER_NAMES))
+        self.assertEqual(env["OMNIGENT_BUILTIN_AGENT_DIRS"].split(os.pathsep),
+                         ["/etc/omnigent/agents/ro-claude-code.yaml", "/etc/omnigent/agents/ro-opencode-free.yaml",
+                          "/etc/omnigent/agents/ro-opencode-openrouter-free.yaml"])
+        self.assertFalse(reg.activate(self.staged, self.active, self.roster)["changed"])  # idempotent
+        self.assertEqual(reg.verify_directory(self.staged, role="staged"), [])  # staging untouched
+
+    def test_activation_needs_a_verified_staged_directory_and_a_usable_roster(self):
+        with self.assertRaises(reg.RegistrationError) as ctx:
+            reg.activate(self.staged, self.staged, self.roster)
+        self.assertEqual(ctx.exception.code, "staged_is_active")
+        for roster in (dict(self.roster, names=[]), dict(self.roster, names=["polly", "ro-claude-code"]),
+                       dict(self.roster, kind="other"), dict(self.roster, omnigent_version="0.26.0")):
+            with self.assertRaises(reg.RegistrationError):
+                reg.activate(self.staged, self.active, roster)
+        self.assertFalse(self.active.exists())
+        spec = self.staged / "ro-claude-code.yaml"
+        spec.write_text(spec.read_text().replace("sonnet", "opus"))
+        with self.assertRaises(reg.RegistrationError) as ctx:
+            reg.activate(self.staged, self.active, self.roster)
+        self.assertEqual(ctx.exception.code, "staged_invalid")
+        self.assertFalse(self.active.exists())
+
+    def test_dry_run_changes_nothing(self):
+        out = reg.activate(self.staged, self.active, self.roster, dry_run=True)
+        self.assertTrue(out["dry_run"])
+        self.assertFalse(self.active.exists())
+
+    def test_render_refuses_to_write_the_active_directory(self):
+        reg.activate(self.staged, self.active, self.roster)
+        inv = Path(self.tmp.name) / "inv.json"
+        inv.write_text(json.dumps({"resources": [native_row("ai-rooted", "claude", observed_at=reg.utc_now())]}))
+        err = io.StringIO()
+        with patch("sys.stdout", io.StringIO()), patch("sys.stderr", err):
+            rc = reg.main(["render", "--inventory", str(inv), "--out", str(self.active)])
+        self.assertEqual((rc, json.loads(err.getvalue())["error"]), (2, "active_directory_refused"))
+        self.assertEqual(reg.verify_directory(self.active, role="active"), [])
+
+    def test_withdraw_one_agent_keeps_roster_and_other_agents(self):
+        reg.activate(self.staged, self.active, self.roster)
+        out = reg.withdraw(self.active, ["ro-opencode-openrouter-free"])
+        self.assertEqual(out["withdrawn_now"], ["ro-opencode-openrouter-free"])
+        self.assertTrue(out["changed"])
+        env = self.server_env()
+        self.assertNotIn("ro-opencode-openrouter-free", env["OMNIGENT_BUILTIN_AGENT_DIRS"])
+        self.assertIn("ro-claude-code", env["OMNIGENT_BUILTIN_AGENT_DIRS"])
+        self.assertEqual(env["OMNIGENT_SEEDED_AGENTS"], ",".join(ROSTER_NAMES))  # rows stay hidden
+        self.assertFalse((self.active / "ro-opencode-openrouter-free.yaml").exists())
+        self.assertFalse(reg.withdraw(self.active, ["ro-opencode-openrouter-free"])["changed"])  # repeatable
+        with self.assertRaises(reg.RegistrationError) as ctx:
+            reg.withdraw(self.active, ["polly"])
+        self.assertEqual(ctx.exception.code, "agent_not_managed")
+        # Restore: roll back to the backup taken by the withdrawal.
+        restored = reg.rollback(self.active, out["backup_path"])
+        self.assertTrue(restored["changed"])
+        self.assertIn("ro-opencode-openrouter-free", self.server_env()["OMNIGENT_BUILTIN_AGENT_DIRS"])
+        self.assertEqual(reg.verify_directory(self.active, role="active"), [])
+
+    def test_withdraw_all_is_the_feature_rollback(self):
+        reg.activate(self.staged, self.active, self.roster)
+        out = reg.withdraw(self.active, withdraw_all=True)
+        self.assertEqual(out["remaining"], [])
+        env = self.server_env()
+        self.assertEqual(env["OMNIGENT_BUILTIN_AGENT_DIRS"], "")
+        self.assertEqual(env["OMNIGENT_SEEDED_AGENTS"], ",".join(ROSTER_NAMES))
+        self.assertEqual(reg.verify_directory(self.active, role="active"), [])
+
+    def test_reactivation_restores_a_withdrawn_agent_and_records_dropped_ones(self):
+        reg.activate(self.staged, self.active, self.roster)
+        reg.withdraw(self.active, ["ro-opencode-free"])
+        manifest = reg.read_json(self.active / reg.MANIFEST)
+        self.assertEqual(manifest["withdrawn"], ["ro-opencode-free"])
+        self.render(self.plan(inventories=[{"resources": [native_row("ai-rooted", "claude")]}],
+                              provider_status=[provider_status("ai-dank", openrouter=False)],
+                              acceptance=FREE_ACCEPTED))
+        reg.activate(self.staged, self.active, self.roster)
+        manifest = reg.read_json(self.active / reg.MANIFEST)
+        self.assertEqual([a["agent_name"] for a in manifest["agents"]], ["ro-claude-code", "ro-opencode-free"])
+        self.assertEqual(manifest["withdrawn"], ["ro-opencode-openrouter-free"])
+
+    def test_rollback_refuses_a_backup_of_the_other_role(self):
+        reg.activate(self.staged, self.active, self.roster)
+        with self.assertRaises(reg.RegistrationError) as ctx:
+            reg.rollback(self.active, self.staged)
+        self.assertEqual(ctx.exception.code, "backup_role_differs")
+
+    def test_tampered_server_env_fails_verification(self):
+        reg.activate(self.staged, self.active, self.roster)
+        env = self.active / reg.SERVER_ENV
+        env.chmod(0o644)
+        env.write_text(env.read_text().replace(",polly", ""))
+        self.assertTrue(any("differs" in p for p in reg.verify_directory(self.active)))
+
+
+def _pinned_omnigent_python():
+    candidate = os.environ.get("ROOTEDOPS_OMNIGENT_PYTHON") or \
+        str(Path.home() / ".local/opt/omnigent-v0.24.0/bin/python")
+    return candidate if os.access(candidate, os.X_OK) else None
+
+
+@unittest.skipUnless(_pinned_omnigent_python(), "pinned Omnigent 0.24.0 Python is not installed here")
+class PinnedOmnigentSeedingTests(unittest.TestCase):
+    """Run the recovered seeding probe against the installed Omnigent 0.24.0 (no server, network or provider)."""
+
+    @classmethod
+    def setUpClass(cls):
+        python = _pinned_omnigent_python()
+        version = subprocess.run([python, "-I", "-c", "import importlib.metadata as m;print(m.version('omnigent'))"],
+                                 capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
+        if version.stdout.strip() != reg.OMNIGENT_VERSION:
+            raise unittest.SkipTest("installed Omnigent is not " + reg.OMNIGENT_VERSION)
+        cls.tmp = tempfile.TemporaryDirectory()
+        proc = subprocess.run([python, "-I", str(ROOT / "tests/fixtures/omnigent_seeding_probe.py"),
+                               str(Path(cls.tmp.name) / "work")], capture_output=True, text=True, timeout=300,
+                              env={"PATH": "/usr/bin:/bin"})
+        if proc.returncode:
+            raise AssertionError(proc.stderr[-2000:])
+        cls.out = json.loads(proc.stdout)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def ro(self, key):
+        return [n for n in self.out[key] if n.startswith("ro-")]
+
+    def test_withdrawal_without_roster_leaves_a_stale_row(self):
+        self.assertEqual(self.ro("registered"), ["ro-claude", "ro-oc"])
+        self.assertEqual(self.ro("withdrawn_without_allowlist"), ["ro-claude", "ro-oc"])
+
+    def test_roster_allowlist_hides_withdrawn_row_and_keeps_everything_else(self):
+        self.assertEqual(self.ro("withdrawn_with_roster"), ["ro-claude"])
+        self.assertEqual(self.out["suppressed_with_roster"], ["ro-oc"])
+        others = [n for n in self.out["baseline_with_operator_agent"]]
+        self.assertEqual([n for n in self.out["withdrawn_with_roster"] if not n.startswith("ro-")], others)
+        self.assertTrue(self.out["restart_stable"])
+
+    def test_hidden_row_survives_for_existing_conversations_and_cannot_be_deleted(self):
+        self.assertTrue(self.out["row_survives_when_hidden"])
+        self.assertEqual(self.out["get_hidden_agent_by_id_status"], 200)
+        self.assertNotIn(self.out["delete_server_agent_status"], (200, 204))
+
+    def test_reregistration_reuses_the_row_and_refreshes_its_spec(self):
+        self.assertEqual(self.ro("reregistered"), ["ro-claude", "ro-oc"])
+        self.assertTrue(self.out["reregistered_same_id"])
+        self.assertTrue(self.out["reregistered_bundle_refreshed"])
+
+    def test_empty_allowlist_would_hide_every_packaged_agent(self):
+        self.assertEqual(self.out["empty_allowlist"], ["ro-claude", "ro-oc"])
+
+    def test_withdraw_all_matches_the_generated_server_env(self):
+        # withdraw --all writes an empty agent list and keeps the roster: no ro- row stays offered.
+        self.assertEqual(self.ro("withdraw_all_empty_dirs_with_roster"), [])
+        self.assertEqual(self.out["withdraw_all_empty_dirs_with_roster"],
+                         self.out["rollback_keys_cleared_with_roster"])
+        # Clearing the roster too re-exposes the stale rows: the rollback must keep it.
+        self.assertEqual(self.ro("rollback_everything_cleared"), ["ro-claude", "ro-oc"])
 
 
 class DiscoveryCompatibilityTests(unittest.TestCase):
