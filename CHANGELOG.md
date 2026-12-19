@@ -12,6 +12,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 - Support an optional operator-issued key for private quota-domain identifiers in the native worker inventory, with labelled schemes so shared pools stay correlated during migration.
 
+- Add deterministic, provider-independent AI workspace inventory, idempotent base-repository and worktree provisioning, legacy adoption, reviewed cleanup planning, guarded execution and receipts without enabling unattended deletion.
+
 - Require fresh per-order Clover and acquirer clearance for reviewed Woo completion. Add read-only comparison of MushroomProcess shipment coverage and ERPNext Sales Order status.
 
 - Validate quoted commerce database settings and authorized service state before upgrades. Drain admission and USPS workers and preserve paused schedules.
