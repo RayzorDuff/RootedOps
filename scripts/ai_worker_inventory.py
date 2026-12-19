@@ -344,7 +344,123 @@ DEFAULT_FREE_PROVIDER_CATALOG = (
 )
 
 
-def collect_api_providers(catalog_path=None, *, env=None, account=None, home=None, rate_limits=None):
+USAGE_STATES = ("unknown", "observed", "stale", "exhausted", "rate_limited")
+USAGE_MAX_AGE_SECONDS = 3600
+OPENROUTER_KEY_URL = "https://openrouter.ai/api/v1/key"
+# Documented GET /api/v1/key fields that carry no secret. Names vary between
+# OpenRouter documentation pages, so absent fields stay absent (never zero).
+OPENROUTER_USAGE_FIELDS = ("usage", "usage_daily", "usage_weekly", "usage_monthly", "limit",
+                           "limit_remaining", "limit_reset", "is_free_tier", "free_model_daily_requests")
+
+
+def _free_providers_module():
+    """The provider manager owns credential detection; reuse it when present."""
+    path = Path(__file__).resolve().parent / "ai_free_providers.py"
+    if not path.is_file():
+        return None
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("ai_free_providers", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _number(value):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0 else None
+
+
+def usage_record(provider_id, *, quota_scope, quota_domain, observation=None, provider_report=None,
+                 cooldown=None, now=None):
+    """Build the per-resource usage contract without inventing allowance.
+
+    *observation* holds locally observed counters (requests, input/output
+    tokens, rate-limit failures) from RootedOps launch receipts or harness logs;
+    *provider_report* holds fields a provider returned from a documented
+    read-only query. Missing data stays ``None`` and ``state`` stays
+    ``unknown``; old data becomes ``stale``; nothing here is ever "available".
+    """
+    now = now or dt.datetime.now(dt.timezone.utc)
+    obs = observation if isinstance(observation, dict) else {}
+    observed_at = utc_reset(obs.get("observed_at"))
+    failures = [f for f in (obs.get("rate_limit_failures") or []) if isinstance(f, dict)][-20:]
+    local_obs = {
+        "requests": _number(obs.get("requests")),
+        "input_tokens": _number(obs.get("input_tokens")),
+        "output_tokens": _number(obs.get("output_tokens")),
+        "window_start": utc_reset(obs.get("window_start")),
+        "observed_at": observed_at,
+        "source": obs.get("source") if isinstance(obs.get("source"), str) else None,
+    }
+    failures = [{"at": utc_reset(f.get("at")), "status": f.get("status") if isinstance(f.get("status"), int) else None,
+                 "kind": f.get("kind") if f.get("kind") in ("rate_limit", "quota_exhausted", "auth", "other") else "other",
+                 "retry_after_seconds": _number(f.get("retry_after_seconds"))} for f in failures]
+    state = "unknown"
+    stamps = [observed_at, (provider_report or {}).get("observed_at")]
+    latest = max((t for t in stamps if t), default=None)
+    if latest:
+        age = (now - dt.datetime.fromisoformat(latest.replace("Z", "+00:00"))).total_seconds()
+        state = "observed" if age <= USAGE_MAX_AGE_SECONDS else "stale"
+    # Provider credit figures (for example OpenRouter's USD ``limit_remaining``)
+    # are reported as-is but never converted into a free-tier allowance.
+    if any(f["kind"] == "quota_exhausted" for f in failures):
+        state = "exhausted"
+    if cooldown:
+        state = "rate_limited"
+    return {
+        "state": state,
+        "quota_scope": quota_scope,
+        "quota_domain": quota_domain,
+        "provider_reported": provider_report,
+        "local_observed": local_obs,
+        "rate_limit_failures": failures,
+        "reset_at": cooldown or utc_reset(obs.get("reset_at")),
+        "free_allowance_remaining": None,  # no documented source yet; never estimated
+    }
+
+
+def query_openrouter_key_usage(key_file, *, opener=None, timeout=15):
+    """Opt-in, zero-token read of OpenRouter's documented ``GET /api/v1/key``.
+
+    Reads the account-local key file only to authenticate this request; the
+    key, its label and any other unlisted field are never returned.
+    """
+    import urllib.error
+    import urllib.request
+    out = {"provider": "openrouter", "query": "GET /api/v1/key", "observed_at": None,
+           "tokens_consumed": 0, "error": None}
+    try:
+        st = os.lstat(key_file)
+        if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid()
+                or stat.S_IMODE(st.st_mode) & 0o077):
+            out["error"] = "key_file_not_private"
+            return out
+        with open(key_file, encoding="utf-8") as handle:
+            key = handle.read(4096).strip()
+        req = urllib.request.Request(OPENROUTER_KEY_URL, method="GET", headers={
+            "Authorization": "Bearer " + key, "Accept": "application/json",
+            "User-Agent": "rootedops-worker-inventory"})
+        del key
+        with (opener or urllib.request.urlopen)(req, timeout=timeout) as resp:
+            body = resp.read(MAX_RESPONSE + 1)
+        if len(body) > MAX_RESPONSE:
+            raise ValueError("response too large")
+        data = json.loads(body.decode("utf-8")).get("data")
+        if not isinstance(data, dict):
+            raise ValueError("missing data object")
+        for field in OPENROUTER_USAGE_FIELDS:
+            if field in data and (data[field] is None or isinstance(data[field], (int, float, bool, str))):
+                out[field] = data[field]
+        out["observed_at"] = utc_now()
+    except urllib.error.HTTPError as exc:
+        out["error"] = f"http_{exc.code}"
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        out["error"] = type(exc).__name__
+    return out
+
+
+def collect_api_providers(catalog_path=None, *, env=None, account=None, home=None, rate_limits=None,
+                          usage_observations=None, opencode_config=None, stored=None,
+                          provider_usage=None):
     """Collect read-only, zero-token API inference resource records.
 
     API-backed providers are represented separately from Linux accounts and
@@ -356,6 +472,9 @@ def collect_api_providers(catalog_path=None, *, env=None, account=None, home=Non
     catalog = json.loads(src.read_text(encoding="utf-8"))
     source_env = os.environ if env is None else env
     limits_by_provider = rate_limits if isinstance(rate_limits, dict) else {}
+    usage_by_provider = usage_observations if isinstance(usage_observations, dict) else {}
+    reported_by_provider = provider_usage if isinstance(provider_usage, dict) else {}
+    fp = _free_providers_module()
     key = None
     scheme = UNKEYED_SCHEME
     if account and home:
@@ -364,9 +483,16 @@ def collect_api_providers(catalog_path=None, *, env=None, account=None, home=Non
     for prov in catalog.get("providers", []):
         pid = prov["provider_id"]
         env_vars = list(prov.get("env_vars") or [])
-        present = {name: bool(isinstance(source_env.get(name), str) and source_env.get(name).strip())
-                   for name in env_vars}
-        cred_available = bool(env_vars) and all(present.values())
+        if fp is not None:
+            # Same detection as provider enablement: file reference, store, env.
+            creds = fp.credential_presence(prov, source_env, stored, opencode_config)
+            cred_available = creds["credential_available"]
+            cred_source = creds["credential_source"]
+        else:
+            present = {name: bool(isinstance(source_env.get(name), str) and source_env.get(name).strip())
+                       for name in env_vars}
+            cred_available = bool(env_vars) and all(present.values())
+            cred_source = ("env:" + ",".join(env_vars)) if cred_available else "absent"
         qscope = prov.get("quota_scope")
         qdomain = None
         if scheme != INVALID_KEY_SCHEME and qscope:
@@ -388,7 +514,7 @@ def collect_api_providers(catalog_path=None, *, env=None, account=None, home=Non
             "observed_at": utc_now(),
             "provenance": "local_env_and_catalog",
             "credential_available": cred_available,
-            "credential_source": ("env:" + ",".join(env_vars)) if cred_available else "absent",
+            "credential_source": cred_source,
             "auth_status": "configured_unverified" if cred_available else "missing_credentials",
             "config_status": "disabled_by_default" if not prov.get("enabled_default") else "enabled",
             "authenticated": None,
@@ -407,6 +533,9 @@ def collect_api_providers(catalog_path=None, *, env=None, account=None, home=Non
                 "last_observed_at": utc_reset(rl.get("last_observed_at")),
             },
             "model_ids": models,
+            "usage": usage_record(pid, quota_scope=qscope, quota_domain=qdomain,
+                                  observation=usage_by_provider.get(pid),
+                                  provider_report=reported_by_provider.get(pid), cooldown=cooldown),
             "reachability": reachability,
             "max_data_classification": (prov.get("privacy") or {}).get("max_data_classification", "public"),
             "qualification": prov.get("qualification", "not_evaluated"),
@@ -438,6 +567,12 @@ def main():
                     help="omit email and organization from versioned JSON; still private")
     ap.add_argument("--include-api-providers", action="store_true",
                     help="also emit zero-token API-backed inference provider records (separate list)")
+    ap.add_argument("--usage-observations", type=Path,
+                    help="JSON object of locally observed usage per API provider id (requests, tokens, "
+                         "rate_limit_failures); never contacts a provider")
+    ap.add_argument("--query-provider-usage", action="store_true",
+                    help="opt-in documented zero-token usage queries (OpenRouter GET /api/v1/key) using "
+                         "this account's {file:} key reference")
     ap.add_argument("--local-worker", choices=PROFILES, help=argparse.SUPPRESS)
     args = ap.parse_args()
     if args.self:
@@ -448,6 +583,8 @@ def main():
             ap.error("--self requires a configured dedicated worker identity")
         records = local(account)
     elif args.local_worker:
+        if args.usage_observations or args.query_provider_usage:
+            ap.error("usage options apply to --include-api-providers only")
         print(json.dumps(local(args.local_worker)))
         return 0
     elif os.geteuid() == 0:
@@ -479,7 +616,25 @@ def main():
     api_resources = None
     if args.include_api_providers:
         info = pwd.getpwuid(os.geteuid())
-        api_resources = collect_api_providers(account=info.pw_name, home=info.pw_dir)
+        fp = _free_providers_module()
+        oc_config, stored, observations, reported = None, None, None, {}
+        if fp is not None:
+            try:
+                oc_config = fp.read_json_if_exists(fp.default_config_path(Path(info.pw_dir)))
+            except fp.ProviderConfigError:
+                oc_config = None
+            stored = fp.stored_opencode_provider_ids(Path(info.pw_dir))
+        if args.usage_observations:
+            observations = json.loads(args.usage_observations.read_text(encoding="utf-8"))
+            if not isinstance(observations, dict):
+                ap.error("--usage-observations must hold a JSON object keyed by provider id")
+        if args.query_provider_usage and fp is not None:
+            ref = fp.configured_key_reference(oc_config, "openrouter")
+            if ref is not None:
+                reported["openrouter"] = query_openrouter_key_usage(ref)
+        api_resources = collect_api_providers(account=info.pw_name, home=info.pw_dir, stored=stored,
+                                              opencode_config=oc_config, usage_observations=observations,
+                                              provider_usage=reported)
     if args.routing:
         snapshot = routing_snapshot(records, api_resources=api_resources)
     else:
