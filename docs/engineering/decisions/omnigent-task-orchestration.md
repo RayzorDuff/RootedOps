@@ -98,6 +98,10 @@ Facts below were read from the deployed Omnigent 0.24.0 source (commit 0814a5599
 
 Upstream requests that would remove RootedOps-side workarounds: pre-launch model catalogs for `opencode-native` and `antigravity-native` in `HostConnection._handle_model_options`, an antigravity `model_change` handler, reporting the launched model before the first turn, a read-only token scope, a label filter on `GET /v1/sessions`, and an idempotency key on session create.
 
+### Interrupted-task recovery
+
+`scripts/ai_task_recovery.py` is the producer of the checkpoint receipt that the handoff gate demands after an attempt ends. It does not add a second lifecycle. It records the failure, checkpoint, uncertain effects and handoff through the existing functions, and it adds one table, `recoveries`, created on demand with `CREATE TABLE IF NOT EXISTS`, so the schema version is unchanged. A partial unique index allows one in-progress recovery per task, and the recovery ID (task, attempt, workspace state digest) makes repeats idempotent. Preservation never modifies the original worktree or index: the snapshot commit is built from a temporary index and chained onto any earlier recovery snapshot, so publication is always a fast-forward. Quiescence combines native session state, a `/proc` scan of the owning account and two agreeing inventories. An unknown session state needs explicit operator attestation. Sensitive-looking files are withheld from Git, and their presence keeps the checkpoint unverified until acknowledged. Recovery runs as the owning account; cross-account access remains a worker-side invocation.
+
 ## Consequences
 
 Task state survives conversations, workers and restarts, and concurrent tasks cannot oversubscribe one pool. Handoff is deliberately conservative: a lost workspace with unknown state blocks replacement until it is inventoried, and an uncertain external effect waits for an operator. Workspaces are provisioned only after approval, as the worker account, and nothing is reset or removed. Nothing here launches a session, sends a prompt, alters permissions or activates paid resources. Enabling dispatch is a later, separately reviewed change.

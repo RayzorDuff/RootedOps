@@ -278,6 +278,39 @@ Reasons are `quota_exhausted`, `auth_failed`, `context_exhausted`, `wrong_harnes
 
 After a restart, run `reconcile --discover --token-file "$OMNIGENT_TOKEN"`. The client pages the complete session list and reads each RootedOps-labelled session (Omnigent has no label filter). If any page fails, reconciliation runs without a listing rather than on a partial one, so a missing session is never taken as proof that nothing was dispatched. A saved listing (`--sessions listing.json`) is still accepted. Reconciliation expires lapsed reservations and applies observed session status. It never relaunches. A dispatch that was prepared but not confirmed becomes `dispatch_uncertain` after five minutes and needs `resolve-dispatch TASK --outcome not_dispatched|dispatched --evidence "..."`. Two sessions with one dispatch key, missing session status and uncertain effects are listed under `operator_required`.
 
+#### Recovering an interrupted task
+
+When a worker stops mid-task, for example on allowance exhaustion, its unpublished work exists only in its workspace. `scripts/ai_task_recovery.py` turns that workspace into a verified checkpoint and prepares the handoff, using the same store. Run it as the worker account that owns the workspace. It refuses to read another account's workspace (`cross_account_refused`).
+
+```bash
+R="python3 scripts/ai_task_recovery.py --db $HOME/.local/state/rootedops/orchestration.sqlite3"
+$R inspect "$WORKSPACE" --base-sha "$SOURCE_REVISION"
+$R plan TASK --session session.json
+$R recover TASK --session session.json --failure failure.json --authorization authorization.json \
+   --effects effects.json --policy docs/ai/worker-routing-policy.json --state routing-state.json
+```
+
+`inspect` and `plan` write nothing. `session.json` is the native session observation, for example `{"status": "quota_exhausted", "active_turn": false}`. `failure.json` is the structured failure that ended the attempt (`{"code": "usage_limit_reached"}`). A rate limit does not end an attempt, so recovery waits (`attempt_active`). `recover` proceeds only when all of the following hold:
+
+- The workspace is the attempt's recorded workspace, a checkout of the task repository on the task branch, and descends from the source revision.
+- The session is ended or idle. When the session state is unknown, an operator authorization must include `attest_quiescent`.
+- No process of the account holds the workspace, no file changed within `--min-idle-seconds`, and two inventories taken `--settle-seconds` apart agree.
+- There is no stash and no unfinished merge or rebase. Export or resolve those by hand.
+
+It then preserves everything without touching the worktree or its index. It writes a restricted directory under `~/.local/state/rootedops/recovery/TASK/` (patches, an untracked-file archive, the inventory and `SHA256SUMS`) and creates a local snapshot commit under `refs/rootedops/recovery/`. It fast-forwards the task branch to that commit, never forcing it, and refuses a diverged remote (`remote_diverged`). It verifies the push with `git ls-remote` and records the checkpoint receipt. Committed-but-unpublished, staged, unstaged and untracked work are all included. Files that look sensitive, by name or content pattern, are kept only in the restricted directory. Until an authorization with `exclude_sensitive` acknowledges them, the checkpoint stays unverified. Effects listed in `effects.json` are recorded as uncertain and block the handoff until `resolve-effect`.
+
+Finally it prepares the handoff. This task's earlier quota failures are fed into routing, so exhausted workers stay rejected, and free and local workers rank first, with metered workers never chosen. It writes `continuation.json` and `continuation.md` for the replacement. With `--replacement WORKER`, it reserves the replacement, and through the API with a provisioner, it approves and provisions the replacement at the exact recovered commit. These steps need `handoff` and `provision` in the authorization. The previous native conversation is never modified. The receipt records its session ID and the attempt chain.
+
+The authorization is an operator-issued JSON document scoped to one task and worker account:
+
+```json
+{"kind": "rootedops.recovery_authorization", "authorization_id": "auth-2026-12-19-1", "operator": "operator-name",
+ "approval_ref": "issue-216#comment", "task_id": "TASK", "linux_account": "ai-rooted",
+ "actions": ["publish", "handoff"], "expires_at": "2026-12-20T00:00:00Z"}
+```
+
+One recovery per task runs at a time (`recovery_in_progress`). Repeating a request for the same attempt and workspace state returns the earlier receipt. A failed recovery can be retried.
+
 #### Workspace provisioning
 
 `provision TASK` sends the attempt's workspace request to the worker account and records the receipt it returns. With `--transport sudo` the orchestration account runs `ai_workspace_cleanup.py provision-task` as the worker through a sudo rule the operator has authorized; the script travels on standard input, so the worker needs no RootedOps checkout. `--transport local` is for an account that is itself the worker. No sudo rule is created by RootedOps. Run as the worker, provisioning:
