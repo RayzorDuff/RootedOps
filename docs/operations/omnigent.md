@@ -499,6 +499,78 @@ Steps:
 
 Record the starting and ending revisions, the request digests, the session ID, `history TASK` and any refusals in the issue.
 
+### Free inference providers (OpenCode 2.x)
+
+Direct free API provider integration uses the reviewed credential-free catalog [docs/ai/free-inference-providers.json](../ai/free-inference-providers.json) and the idempotent OpenCode 2.x manager `scripts/ai_free_providers.py`. Providers stay disabled (`policies` effect `deny`) until required account-local credentials exist and the operator explicitly enables them. No secret values are stored in `opencode.json`, no paid OpenCode intermediary is introduced, and existing user provider blocks (including working OpenRouter and Dell configurations) are preserved.
+
+```bash
+python3 scripts/ai_free_providers.py status       # CLI, credential presence, passthrough gaps (zero tokens)
+python3 scripts/ai_free_providers.py apply --dry-run
+python3 scripts/ai_free_providers.py apply        # atomic 0600 write with timestamped backup
+python3 scripts/ai_free_providers.py validate     # v2 schema, secret scan, zero-cost policy check
+python3 scripts/ai_free_providers.py probe-models --provider openrouter  # public GET /models (zero tokens)
+python3 scripts/ai_free_providers.py rollback --backup ~/.config/opencode/backups/<file>.bak
+```
+
+Key constraints:
+
+- **OpenCode 2.x schema:** Use top-level `providers` (not legacy `provider`), `settings.baseURL`, `env` variable references, explicit `limit.{context,output}`, `capabilities.{tools,input,output}`, and `policies` with `action: "provider.use"`.
+- **Omnigent v0.24.0 env-passthrough gap:** `omnigent/harnesses/opencode_native/app_server.py` (`_ENV_PASSTHROUGH_PREFIXES`) forwards `OPENAI_`, `ANTHROPIC_`, `OPENCODE_`, `DATABRICKS_`, `GEMINI_`, and `GOOGLE_`, but drops `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and `NVIDIA_API_KEY` unless listed in `OMNIGENT_RUNNER_ENV_PASSTHROUGH` on the runner (or stored in OpenCode's account-local auth store).
+- **Zero-cost enforcement & mixed providers:** The operator holds purchased OpenRouter credits, so free workers enforce `:free` suffixes (or verified zero pricing) and reject paid models with `paid_model_rejected`. `openrouter/free` is a dynamic router, not an exact pinned model; inspect the response `model` field and do not treat it as pinned without verification.
+- **Data handling:** Free API tiers default to `max_data_classification: "public"` (Google Gemini Developer API free tier and Gemini CLI free tier may use prompts/outputs for product improvement). Do not send private or confidential tasks to free API endpoints.
+- **Routine inventory:** `python3 scripts/ai_worker_inventory.py --self --routing --include-api-providers` emits API-backed inference records separately (`api_resources`, `resource_kind: "api_inference"`) without consuming inference tokens or exposing credentials. Unknown allowances remain `unknown`.
+
+### Pre-prompt model selection in Omnigent web workflows
+
+Omnigent v0.24.0 supports exact model selection before sending any task prompt through the following mechanisms (no throwaway prompt is required):
+
+| Mechanism | Status in Omnigent v0.24.0 | Notes |
+| --- | --- | --- |
+| `GET /v1/hosts/{id}/harnesses/{h}/model-options` | Partial | Supports `codex-native`, `claude-native`, `pi-native`, `devin-native` only; returns error for `opencode-native` and `antigravity-native`. |
+| `POST /v1/sessions` with `model_override` and no `initial_items` | **Supported** | Launches idle with the model pinned; release the prompt only after `verify-model` succeeds. |
+| Orchestration adapter (`prepare-dispatch` / `verify-model` / `release-prompt`) | **Implemented** | Enforces exact `provider/model` for OpenCode, rejects paid models on free workers, and flags `openrouter/free` as a dynamic router. |
+| Web-selectable pinned agent specs (`build_pinned_agent_spec`) | Proposal (dry-run helper) | Emits pinned agent configs for operator registration without modifying upstream Omnigent UI. |
+| Upstream `HostConnection._handle_model_options` extension | Proposal (not installed) | Would expose pre-launch catalogs for `opencode-native` and `antigravity-native` directly in the web UI. |
+
+### Persistent sandboxed Antigravity Auto mode
+
+Omnigent v0.24.0's `antigravity_native/bridge.py` (`seed_isolated_agy_home`) copies `~/.gemini/antigravity-cli/settings.json` into each new session's isolated `<bridge_dir>/agy-home/.gemini/antigravity-cli/settings.json` once at session creation (passing `--gemini_dir` while preserving `HOME`). Selecting option 3 ("Persist to settings.json") inside an Omnigent session writes only to that session's isolated copy, never back to `~/.gemini/antigravity-cli/settings.json`, so new sessions repeatedly prompt for routine commands. Additionally, `antigravity_native/launch.py` does not pass `--mode auto` or `--sandbox`; effective execution mode comes from the seeded `settings.json`.
+
+Use `scripts/ai_antigravity_config.py` per authorized worker account (and during bare-metal recovery / Linode bootstrap setup) to manage `~/.gemini/antigravity-cli/settings.json` idempotently while preserving existing settings, rules, and credentials:
+
+```bash
+python3 scripts/ai_antigravity_config.py diagnose       # account, sandbox, AppArmor, auto mode, session drift
+python3 scripts/ai_antigravity_config.py apply --dry-run
+python3 scripts/ai_antigravity_config.py apply          # sets agentMode=auto (only if available), sandbox, Deny>Ask>Allow
+python3 scripts/ai_antigravity_config.py validate
+python3 scripts/ai_antigravity_config.py rollback --backup ~/.gemini/antigravity-cli/backups/<file>.bak
+```
+
+Guardrails and recovery:
+
+- Applies `agentMode: "auto"` only when `agy >= 1.3.5` and unprivileged user namespaces / terminal sandbox are usable; otherwise reports `unavailable` explicitly with reasons instead of claiming Auto mode is active.
+- Always keeps `enableTerminalSandbox: true`, adds `~/omnigent-workspaces` to `trustedWorkspaces` for isolated task worktrees, and layers `Deny > Ask > Allow` rules (denying `sudo`, `rm -rf`, force pushes, AppArmor changes, and `~/.ssh` / `/etc` writes; asking for external/publishing commands such as `git push`, `gh pr`, `ssh`, `docker compose`).
+- Never globally disables AppArmor, never sets `agentMode: "turbo"`, never passes `--dangerously-skip-permissions`, and rejects blanket `command(*)` / `unsandboxed(*)` allow rules.
+- Coordinate with the Phase 3 `apparmor-userns-antigravity` host prerequisite above on hosts where AppArmor blocks `userns` for `agy`.
+- On bare-metal recovery or new worker setup, re-run `scripts/ai_antigravity_config.py diagnose` and `apply` after restoring the worker home and verifying `agy --version` and sandbox availability; verify persistence across separate Omnigent sessions, distinct isolated worktrees, runner restarts, and reboots.
+
+### Dell diagnostic and qualification plan
+
+Phase 3 provides the read-only availability probe (`scripts/ai_dell_availability_probe.py`). Keep the Dell ineligible for automatic coding assignments (`shared_resources` qualifications remain `failed` / `pending`) until qualification passes. Do not alter the active Dell installation, tunnel, systemd service, or installed model inventory during diagnostics.
+
+Known operator observations explain the poor coding benchmark: Ollama reported a 32,768-token context and only ~2.18 GB VRAM allocated for a ~14.13 GB runtime (severe CPU/system-RAM spill), driving ~0.5 tok/s, 4m41s arithmetic latency, and 9m32s coding latency with an irrelevant reply; Omnigent's pre-turn UI reported ~18,000 tokens as 9% utilization because Omnigent's pre-turn context limit is a default estimate rather than Ollama's runtime `context_length`.
+
+Reproducible comparison steps using `scripts/ai_dell_benchmark.py` (default mode performs zero inference):
+
+```bash
+python3 scripts/ai_dell_benchmark.py --url "$ROOTEDOPS_DELL_OLLAMA_URL"  # read-only /api/tags & /api/ps
+# Explicit opt-in synthetic latency comparison (direct Ollama vs OpenAI-compatible):
+python3 scripts/ai_dell_benchmark.py --url "$ROOTEDOPS_DELL_OLLAMA_URL" \
+  --model "<installed-model>" --run-synthetic --num-predict 32
+```
+
+Record and compare: (1) direct Ollama `/api/generate`, (2) OpenAI-compatible `/v1/chat/completions`, (3) OpenCode CLI against the same private endpoint, and (4) native Omnigent session with explicit `provider/model` pin and RootedOps-recorded `context_window`. Verify VRAM offload ratio, `context_length`, tokens/sec, and exact tool-calling correctness on synthetic fixtures before proposing any change to `shared_resources` qualifications.
+
 ## Current acceptance boundary
 
 Prior native acceptance demonstrated authenticated AGY 1.5.25 ACP session exchange and explicit one-time approval of `wc -l fixture.txt` on `ai-dank`. Production server deployment, browser/mobile OIDC verification, native host service reconnect, filesystem/network containment, Dell Ollama inference checks, and end-to-end Omnigent backup/restore acceptance remain explicit operator acceptance steps on the target hosts.

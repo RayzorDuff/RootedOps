@@ -896,6 +896,25 @@ def evaluate_worker(worker, task, policy, state, now, ledger, failures, sponsor,
                                    repository=task["repository"]))
     if worker["cost_tier"] == "metered":
         problems.append(reason("paid_resource_disallowed", "metered paid execution is never selected"))
+    if worker["cost_tier"] == "free" and worker.get("paid_models_present") and worker.get("model"):
+        model_id = str(worker["model"])
+        provider_id = str(worker.get("provider") or "")
+        if "openrouter" in provider_id:
+            if model_id in ("openrouter/free", "openrouter/openrouter/free"):
+                problems.append(reason("dynamic_router_unverified",
+                                       "openrouter/free is a dynamic router, not an exact pinned model; "
+                                       "verify the underlying resolved model before treating it as pinned",
+                                       model=model_id))
+            elif not model_id.endswith(":free"):
+                problems.append(reason("paid_model_rejected",
+                                       "free worker on mixed provider cannot use a non-:free paid model",
+                                       model=model_id, provider=provider_id))
+        elif worker.get("zero_cost_enforced"):
+            allowlist = worker.get("free_model_allowlist")
+            if isinstance(allowlist, list) and model_id not in allowlist:
+                problems.append(reason("paid_model_rejected",
+                                       "free worker model is outside the verified zero-cost allowlist",
+                                       model=model_id, provider=provider_id))
     if worker.get("status", "active") != "active":
         problems.append(reason("worker_not_active", "worker is registered but not active",
                                status=worker.get("status")))

@@ -72,4 +72,8 @@ fi
 printf '%s\n' 'Host packages and private full-stack test configuration are ready.' \
   "Next: python3 $REPO_ROOT/scripts/host_recovery.py validate $DEPLOYMENT_DIR" \
   "Then: sudo python3 $REPO_ROOT/scripts/host_recovery.py start $DEPLOYMENT_DIR" \
-  'See docs/operations/backup-and-recovery.md for external keys, setup accounts, DNS and full restore.'
+  'See docs/operations/backup-and-recovery.md for external keys, setup accounts, DNS and full restore.' \
+  'Optional AI worker tooling (providers stay disabled until credentials and operator approval are supplied):' \
+  "  python3 $REPO_ROOT/scripts/ai_free_providers.py status" \
+  "  python3 $REPO_ROOT/scripts/ai_antigravity_config.py diagnose" \
+  'See docs/operations/omnigent.md for OpenCode 2.x free providers and persistent sandboxed Antigravity Auto mode.'
