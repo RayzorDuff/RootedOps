@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 from pathlib import Path
 import stat
 import subprocess
@@ -110,3 +111,76 @@ class AntigravityConfigTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AntigravityLaunchGuardTests(unittest.TestCase):
+    """Unsafe detached Antigravity launches are refused, attended ones still run."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name)
+        self.bin = self.home / ".local" / "bin"
+        self.bin.mkdir(parents=True)
+        self.real = self.bin / "agy"
+        self.log = self.home / "agy.log"
+        self.real.write_text(f'#!/bin/sh\necho "$@" >> {self.log}\nexit 0\n')
+        self.real.chmod(0o755)
+        unit = self.home / ".config" / "systemd" / "user" / "omnigent-host.service"
+        unit.parent.mkdir(parents=True)
+        unit.write_text('[Service]\nEnvironment="HOME=%s"\nEnvironment="PATH=%s:/usr/bin:/bin"\n'
+                        'ExecStart=/bin/true\n' % (self.home, self.bin))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_guarded(self, *args):
+        import subprocess
+        paths = ag.guard_paths(self.home)
+        return subprocess.run([str(paths["wrapper"]), *args], capture_output=True, text=True, timeout=10)
+
+    def test_dry_run_writes_nothing(self):
+        out = ag.install_launch_guard(self.home, dry_run=True)
+        self.assertEqual(out["changed"], ["wrapper", "dropin"])
+        self.assertFalse(ag.guard_paths(self.home)["wrapper"].exists())
+
+    def test_wrapper_refuses_skip_permissions_and_passes_safe_launches(self):
+        ag.install_launch_guard(self.home, dry_run=False)
+        refused = self.run_guarded("--model", "gemini-4-hydrogen-high", "--dangerously-skip-permissions")
+        self.assertEqual(refused.returncode, ag.GUARD_REFUSAL_EXIT)
+        self.assertIn("refusing", refused.stderr)
+        self.assertEqual(self.run_guarded("--dangerously-skip-permissions=true").returncode, ag.GUARD_REFUSAL_EXIT)
+        self.assertFalse(self.log.exists())  # the real agy never started
+        ok = self.run_guarded("--model", "gemini-4-hydrogen-high", "--gemini_dir", "/tmp/x y")
+        self.assertEqual(ok.returncode, 0)
+        self.assertEqual(self.log.read_text().strip(), "--model gemini-4-hydrogen-high --gemini_dir /tmp/x y")
+
+    def test_dropin_puts_guard_first_and_install_is_idempotent(self):
+        ag.install_launch_guard(self.home, dry_run=False)
+        paths = ag.guard_paths(self.home)
+        dropin = paths["dropin"].read_text()
+        self.assertIn(f'Environment="PATH={paths["guard_dir"]}:{self.bin}:/usr/bin:/bin"', dropin)
+        self.assertEqual(oct(paths["wrapper"].stat().st_mode & 0o777), "0o700")
+        self.assertEqual(ag.install_launch_guard(self.home, dry_run=False)["changed"], [])
+        # The guard never wraps itself: the real binary is still resolved.
+        self.assertEqual(ag.plan_launch_guard(self.home)["real_agy"], str(self.real.resolve()))
+
+    def test_refuses_unmanaged_files_and_removes_only_its_own(self):
+        paths = ag.guard_paths(self.home)
+        paths["wrapper"].parent.mkdir(parents=True)
+        paths["wrapper"].write_text("#!/bin/sh\nexec something\n")
+        with self.assertRaises(ag.AntigravityConfigError):
+            ag.install_launch_guard(self.home, dry_run=False)
+        paths["wrapper"].unlink()
+        ag.install_launch_guard(self.home, dry_run=False)
+        out = ag.remove_launch_guard(self.home, dry_run=False)
+        self.assertEqual(out["refused"], [])
+        self.assertFalse(paths["wrapper"].exists() or paths["dropin"].exists())
+        self.assertTrue(self.real.exists())
+
+    def test_status_requires_the_running_runner_to_be_guarded(self):
+        self.assertEqual(ag.launch_guard_status(self.home)["state"], "absent")
+        ag.install_launch_guard(self.home, dry_run=False)
+        out = ag.launch_guard_status(self.home, runner_pid=os.getpid())  # this process: not guarded
+        self.assertEqual(out["state"], "installed_not_active")
+        self.assertEqual(out["detached_antigravity_launch"], "release_blocker")

@@ -318,5 +318,160 @@ class CredentialStoreAndZeroCostTests(unittest.TestCase):
                                                             "effect": "ask"}]})
         self.assertTrue(errors)
 
+class CredentialReferenceTests(unittest.TestCase):
+    """#289 review corrections and the account-local key-file reference pattern."""
+
+    def setUp(self):
+        self.catalog = fp.load_catalog()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name)
+        self.secrets = self.home / ".config" / "opencode-secrets"
+        self.secrets.mkdir(parents=True, mode=0o700)
+        os.chmod(self.secrets, 0o700)
+        self.key = self.secrets / "openrouter.key"
+        self.key.write_text("synthetic-not-a-real-key\n")
+        os.chmod(self.key, 0o600)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_enable_honors_saved_opencode_credentials_like_status(self):
+        # Defect 1: status saw the store, enablement did not.
+        _, report = fp.merge_config(None, self.catalog, enabled_providers={"openrouter"}, env={},
+                                    stored={"openrouter"})
+        self.assertEqual(report["enabled"], ["openrouter"])
+        _, report_none = fp.merge_config(None, self.catalog, enabled_providers={"openrouter"}, env={},
+                                         stored=set())
+        self.assertEqual(report_none["enabled"], [])
+
+    def test_dell_local_only_placeholder_is_not_a_secret(self):
+        # Defect 2: the non-secret Dell placeholder was rejected.
+        cfg = {"providers": {"ollama-dell": {"settings": {"baseURL": "http://127.0.0.1:11435/v1",
+                                                           "apiKey": "local-only"}}}}
+        self.assertEqual(fp.validate_opencode_config(cfg, self.catalog), [])
+        # Strict scanning remains for anything else, including near-misses.
+        for value in ("local-only-but-secret", "LOCAL-ONLY", "hunter2", "sk-or-v1-" + "a" * 32):
+            cfg["providers"]["ollama-dell"]["settings"]["apiKey"] = value
+            self.assertTrue(fp.validate_opencode_config(cfg, self.catalog), value)
+        # The placeholder is only accepted as an apiKey, not as another secret field.
+        self.assertTrue(fp.validate_opencode_config({"providers": {"x": {"settings": {"token": "local-only"}}}}))
+
+    def test_file_reference_validation_is_exact(self):
+        ok = "{file:%s}" % self.key
+        self.assertEqual(fp.parse_file_reference(ok), self.key)
+        for bad in ("{file:relative/key}", "{file:~/key}", "{file:/a/../etc/shadow}", "{file:/a b}",
+                    "prefix{file:/a}", "{file:/a}{file:/b}", "{file:/a/./b}"):
+            self.assertIsNone(fp.parse_file_reference(bad), bad)
+            cfg = {"providers": {"openrouter": {"settings": {"apiKey": bad}}}}
+            self.assertTrue(fp.validate_opencode_config(cfg, self.catalog), bad)
+        self.assertEqual(fp.validate_opencode_config(
+            {"providers": {"openrouter": {"settings": {"apiKey": ok}}}}, self.catalog), [])
+
+    def test_key_file_checks_mode_owner_and_type(self):
+        self.assertTrue(fp.check_key_file(self.key)["ok"])
+        os.chmod(self.key, 0o640)
+        self.assertEqual(fp.check_key_file(self.key)["reason"], "key_file_mode_too_open")
+        os.chmod(self.key, 0o600)
+        os.chmod(self.secrets, 0o750)
+        self.assertEqual(fp.check_key_file(self.key)["reason"], "key_dir_not_private")
+        os.chmod(self.secrets, 0o700)
+        link = self.secrets / "link.key"
+        link.symlink_to(self.key)
+        self.assertEqual(fp.check_key_file(link)["reason"], "key_file_not_regular")
+        self.assertEqual(fp.check_key_file(self.secrets / "absent")["reason"], "key_file_missing")
+        self.assertEqual(fp.check_key_file(self.key, uid=os.getuid() + 1)["reason"], "key_file_foreign_owner")
+
+    def test_set_key_reference_preserves_config_and_does_not_enable(self):
+        existing = {
+            "$schema": fp.OPENCODE_SCHEMA, "model": "ollama-dell/gpt-oss-mac-ai:32k",
+            "mcp": {"keep": {"type": "local"}},
+            "providers": {
+                "ollama-dell": {"settings": {"baseURL": "http://127.0.0.1:11435/v1", "apiKey": "local-only"}},
+                "openrouter": {"name": "Existing", "package": "@opencode/ai/providers/openrouter",
+                               "settings": {"baseURL": "https://openrouter.ai/api/v1"},
+                               "models": {"openrouter/free": {"name": "Free router"}}},
+            },
+            "policies": [{"action": "provider.use", "resource": "openrouter", "effect": "deny"}],
+        }
+        merged, report = fp.set_key_reference(existing, self.catalog, "openrouter", self.key, home=self.home)
+        self.assertEqual(report["action"], "updated")
+        self.assertEqual(merged["providers"]["openrouter"]["settings"]["apiKey"], "{file:%s}" % self.key)
+        self.assertEqual(merged["providers"]["openrouter"]["settings"]["baseURL"], "https://openrouter.ai/api/v1")
+        self.assertEqual(merged["providers"]["ollama-dell"], existing["providers"]["ollama-dell"])
+        self.assertEqual(merged["mcp"], existing["mcp"])
+        self.assertEqual(merged["model"], existing["model"])
+        self.assertEqual(merged["policies"], existing["policies"])  # activation stays explicit
+        self.assertNotIn("synthetic-not-a-real-key", json.dumps(merged))
+        again, report2 = fp.set_key_reference(merged, self.catalog, "openrouter", self.key, home=self.home)
+        self.assertEqual(report2["action"], "unchanged")
+        self.assertEqual(again, merged)
+
+    def test_set_key_reference_refuses_files_outside_private_dir_and_other_accounts(self):
+        outside = self.home / "openrouter.key"
+        outside.write_text("x")
+        os.chmod(outside, 0o600)
+        with self.assertRaises(fp.ProviderConfigError) as ctx:
+            fp.set_key_reference(None, self.catalog, "openrouter", outside, home=self.home)
+        self.assertEqual(ctx.exception.code, "key_file_location")
+        other_home = self.home / "other"
+        with self.assertRaises(fp.ProviderConfigError) as ctx:
+            fp.set_key_reference(None, self.catalog, "openrouter", self.key, home=other_home)
+        self.assertEqual(ctx.exception.code, "key_file_location")
+        os.chmod(self.key, 0o644)
+        with self.assertRaises(fp.ProviderConfigError) as ctx:
+            fp.set_key_reference(None, self.catalog, "openrouter", self.key, home=self.home)
+        self.assertEqual(ctx.exception.code, "key_file_mode_too_open")
+
+    def test_reference_counts_as_credential_for_status_and_enable(self):
+        cfg, _ = fp.set_key_reference(None, self.catalog, "openrouter", self.key, home=self.home)
+        merged, report = fp.merge_config(cfg, self.catalog, enabled_providers={"openrouter"}, env={}, stored=set())
+        self.assertEqual(report["enabled"], ["openrouter"])
+        os.chmod(self.key, 0o644)
+        _, report_bad = fp.merge_config(cfg, self.catalog, enabled_providers={"openrouter"}, env={}, stored=set())
+        self.assertEqual(report_bad["blocked"][0]["reason"], "key_file_mode_too_open")
+        os.chmod(self.key, 0o600)
+        cfg_path = self.home / ".config" / "opencode" / "opencode.json"
+        fp.atomic_write_config(cfg_path, merged, backup=False)
+        status = fp.status_report(self.catalog, cfg_path, env={})
+        row = next(p for p in status["providers"] if p["provider_id"] == "openrouter")
+        self.assertTrue(row["credential_available"])
+        self.assertEqual(row["credential_source"], "opencode_file_reference")
+        self.assertNotIn("synthetic-not-a-real-key", json.dumps(status))
+
+    def test_default_model_requires_enabled_zero_cost_exact_model(self):
+        cfg, _ = fp.set_key_reference(None, self.catalog, "openrouter", self.key, home=self.home)
+        with self.assertRaises(fp.ProviderConfigError) as ctx:
+            fp.set_default_model(cfg, self.catalog, "openrouter/openrouter/free")
+        self.assertEqual(ctx.exception.code, "provider_not_enabled")
+        enabled, _ = fp.merge_config(cfg, self.catalog, enabled_providers={"openrouter"}, env={}, stored=set())
+        out, report = fp.set_default_model(enabled, self.catalog, "openrouter/openrouter/free")
+        self.assertEqual(out["model"], "openrouter/openrouter/free")
+        with self.assertRaises(fp.ProviderConfigError) as ctx:
+            fp.set_default_model(enabled, self.catalog, "openrouter/anthropic/claude-sonnet-4")
+        self.assertIn(ctx.exception.code, ("paid_model_rejected", "model_not_configured"))
+        with self.assertRaises(fp.ProviderConfigError):
+            fp.set_default_model(enabled, self.catalog, "free")
+
+    def test_cli_set_key_reference_backup_and_rollback(self):
+        cfg_path = self.home / ".config" / "opencode" / "opencode.json"
+        original = {"$schema": fp.OPENCODE_SCHEMA,
+                    "providers": {"ollama-dell": {"settings": {"baseURL": "http://127.0.0.1:11435/v1",
+                                                               "apiKey": "local-only"}}}}
+        fp.atomic_write_config(cfg_path, original, backup=False)
+        out = io.StringIO()
+        with patch.object(fp.Path, "home", return_value=self.home), patch("sys.stdout", out):
+            rc = fp.main(["--config", str(cfg_path), "set-key-reference", "--provider", "openrouter",
+                          "--key-file", str(self.key)])
+        self.assertEqual(rc, 0)
+        res = json.loads(out.getvalue())
+        self.assertTrue(res["written"])
+        self.assertNotIn("synthetic-not-a-real-key", out.getvalue())
+        self.assertEqual(oct(stat.S_IMODE(cfg_path.stat().st_mode)), "0o600")
+        backup = Path(res["backup_path"])
+        self.assertEqual(oct(stat.S_IMODE(backup.stat().st_mode)), "0o600")
+        fp.rollback_config(cfg_path, backup)
+        self.assertEqual(json.loads(cfg_path.read_text()), original)
+
+
 if __name__ == "__main__":
     unittest.main()

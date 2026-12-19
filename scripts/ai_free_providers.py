@@ -29,6 +29,7 @@ import datetime as dt
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import shutil
 import stat
@@ -54,6 +55,13 @@ SECRET_VALUE_RE = re.compile(
     r"(?:sk-or-v1-[A-Za-z0-9]{16,}|gsk_[A-Za-z0-9]{16,}|nvapi-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,})"
 )
 ENV_VAR_RE = re.compile(r"[A-Z][A-Z0-9_]{2,63}")
+# OpenCode substitutes ``{file:/abs/path}`` with the file's content at load time.
+# Only absolute, normalised paths without whitespace or traversal are accepted.
+FILE_REFERENCE = re.compile(r"\{file:(/[A-Za-z0-9._/@+-]{1,4095})\}")
+# Literal ``apiKey`` values known to carry no secret (OpenAI-compatible local
+# servers such as the Dell Ollama endpoint require a non-empty dummy key).
+NON_SECRET_PLACEHOLDERS = frozenset({"local-only"})
+SECRETS_DIR_NAME = ".config/opencode-secrets"
 OPENROUTER_FREE_ROUTER = "openrouter/free"
 OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
 MAX_RESPONSE = 8 * 1024 * 1024
@@ -174,8 +182,67 @@ def stored_opencode_provider_ids(home: Path | None = None) -> set[str]:
     return ids
 
 
-def credential_presence(provider: dict, env: dict | None = None, stored: set[str] | None = None) -> dict:
-    """Check env vars or the account's OpenCode credential store. Never returns values."""
+def parse_file_reference(value) -> Path | None:
+    """Return the referenced path of an exact ``{file:/abs/path}`` value, else None."""
+    if not isinstance(value, str):
+        return None
+    m = FILE_REFERENCE.fullmatch(value.strip())
+    if not m:
+        return None
+    path = m.group(1)
+    if any(part in ("", ".", "..") for part in path.split("/")[1:]):
+        return None
+    return Path(path)
+
+
+def check_key_file(path: Path, *, uid: int | None = None) -> dict:
+    """Validate a referenced key file without reading it: owner, mode, type, size.
+
+    The file must be a regular non-symlink owned by this account with no group
+    or other permissions, inside a parent directory that is also private.
+    """
+    uid = os.getuid() if uid is None else uid
+    out = {"path": str(path), "ok": False, "reason": None}
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return dict(out, reason="key_file_missing")
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        return dict(out, reason="key_file_not_regular")
+    if st.st_uid != uid:
+        return dict(out, reason="key_file_foreign_owner")
+    if stat.S_IMODE(st.st_mode) & 0o077:
+        return dict(out, reason="key_file_mode_too_open")
+    if st.st_size == 0:
+        return dict(out, reason="key_file_empty")
+    try:
+        pst = os.lstat(path.parent)
+    except OSError:
+        return dict(out, reason="key_dir_missing")
+    if stat.S_ISLNK(pst.st_mode) or pst.st_uid != uid or stat.S_IMODE(pst.st_mode) & 0o077:
+        return dict(out, reason="key_dir_not_private")
+    return dict(out, ok=True)
+
+
+def configured_key_reference(config: dict | None, provider_id: str) -> Path | None:
+    providers = (config or {}).get("providers") or {}
+    entry = providers.get(provider_id) if isinstance(providers, dict) else None
+    settings = entry.get("settings") if isinstance(entry, dict) else None
+    return parse_file_reference(settings.get("apiKey")) if isinstance(settings, dict) else None
+
+
+def credential_presence(provider: dict, env: dict | None = None, stored: set[str] | None = None,
+                        config: dict | None = None) -> dict:
+    """Check, in order: an account-local ``{file:}`` reference in the provider's
+    settings, the account's OpenCode credential store, then environment
+    variables. Never reads or returns credential values."""
+    ref = configured_key_reference(config, provider["provider_id"])
+    if ref is not None:
+        check = check_key_file(ref)
+        return {"required_env_vars": list(provider.get("env_vars") or []), "env_var_present": {},
+                "credential_available": check["ok"],
+                "credential_source": "opencode_file_reference" if check["ok"] else "file_reference_invalid",
+                "credential_reference_problem": check["reason"]}
     if stored is not None and provider["provider_id"] in stored:
         return {"required_env_vars": list(provider.get("env_vars") or []), "env_var_present": {},
                 "credential_available": True, "credential_source": "opencode_credential_store"}
@@ -237,8 +304,12 @@ def _scan_for_secrets(obj, path: str = "$") -> list[str]:
     if isinstance(obj, dict):
         for k, v in obj.items():
             if k in SECRET_KEY_NAMES and isinstance(v, str) and v.strip():
-                # Allow pure env placeholders like ${VAR_NAME}.
-                if not ENV_PLACEHOLDER.fullmatch(v.strip()):
+                # Allow pure env placeholders like ${VAR_NAME}, exact absolute
+                # {file:/path} references and the known non-secret apiKey
+                # placeholders; anything else is treated as a credential.
+                value = v.strip()
+                if not (ENV_PLACEHOLDER.fullmatch(value) or parse_file_reference(value) is not None
+                        or (k == "apiKey" and value in NON_SECRET_PLACEHOLDERS)):
                     issues.append(f"{path}.{k}: hardcoded secret-like key rejected")
             issues.extend(_scan_for_secrets(v, f"{path}.{k}"))
     elif isinstance(obj, list):
@@ -388,6 +459,7 @@ def merge_config(
     *,
     enabled_providers: set[str] | None = None,
     env: dict | None = None,
+    stored: set[str] | None = None,
     only_verified_free: bool = False,
     preserve_existing_managed: bool = True,
 ) -> tuple[dict, dict]:
@@ -395,8 +467,10 @@ def merge_config(
 
     Preserves unrelated user providers (for example existing OpenRouter or Dell
     Ollama configurations), MCP servers, plugins and default model. Providers
-    are enabled via ``policies`` ONLY when explicitly requested AND required
-    credential env vars exist locally; otherwise they stay denied.
+    are enabled via ``policies`` ONLY when explicitly requested AND a
+    credential is present for this account (a valid ``{file:}`` reference, the
+    OpenCode credential store in *stored*, or environment variables); otherwise
+    they stay denied. ``status`` and ``apply`` use the same detection.
     """
     enabled_req = set(enabled_providers or ())
     if existing is None:
@@ -428,7 +502,7 @@ def merge_config(
 
     for prov in catalog["providers"]:
         pid = prov["provider_id"]
-        creds = credential_presence(prov, env)
+        creds = credential_presence(prov, env, stored, base)
         block = build_provider_block(prov, only_verified_free=only_verified_free)
         if pid in providers and preserve_existing_managed:
             # Preserve existing functioning provider config (e.g. working OpenRouter setup).
@@ -446,7 +520,8 @@ def merge_config(
         else:
             policies.append({"action": "provider.use", "resource": pid, "effect": "deny"})
             if pid in enabled_req and not creds["credential_available"]:
-                report["blocked"].append({"provider_id": pid, "reason": "missing_credentials",
+                report["blocked"].append({"provider_id": pid,
+                                          "reason": creds.get("credential_reference_problem") or "missing_credentials",
                                           "required_env_vars": creds["required_env_vars"]})
             else:
                 report["disabled"].append(pid)
@@ -581,7 +656,7 @@ def status_report(catalog: dict, config_path: Path, env: dict | None = None) -> 
     providers_out = []
     stored = stored_opencode_provider_ids() if env is None else set()
     for prov in catalog["providers"]:
-        creds = credential_presence(prov, env, stored)
+        creds = credential_presence(prov, env, stored, existing)
         providers_out.append({
             "provider_id": prov["provider_id"],
             "registry_id": prov["registry_id"],
@@ -591,6 +666,8 @@ def status_report(catalog: dict, config_path: Path, env: dict | None = None) -> 
             "quota_scope": prov["quota_scope"],
             "max_data_classification": prov["privacy"]["max_data_classification"],
             "credential_available": creds["credential_available"],
+            "credential_source": creds["credential_source"],
+            "credential_reference_problem": creds.get("credential_reference_problem"),
             "env_var_present": creds["env_var_present"],
             "free_model_count": len(prov.get("free_models", [])),
             "configured_in_opencode": bool(existing and prov["provider_id"] in (existing.get("providers") or {})),
@@ -609,9 +686,28 @@ def status_report(catalog: dict, config_path: Path, env: dict | None = None) -> 
                     "operator_authorization": "required"},
             },
         })
+    effects = {}
+    for rule in (existing or {}).get("policies") or []:
+        if isinstance(rule, dict) and rule.get("action") == "provider.use" and isinstance(rule.get("resource"), str):
+            effects[rule["resource"]] = rule.get("effect")
+    configured = []
+    for pid, entry in sorted(((existing or {}).get("providers") or {}).items()):
+        models = entry.get("models") if isinstance(entry, dict) else None
+        configured.append({"provider_id": pid, "policy_effect": effects.get(pid, "unset"),
+                           "model_ids": sorted(models) if isinstance(models, dict) else []})
+    for row in providers_out:
+        row["policy_effect"] = effects.get(row["provider_id"], "unset")
+    try:
+        account = pwd.getpwuid(os.geteuid()).pw_name
+    except KeyError:
+        account = None
     return {
+        "kind": "rootedops.opencode_provider_status",
+        "linux_account": account,
         "observed_at": utc_now(),
         "tokens_consumed": 0,
+        "default_model": (existing or {}).get("model"),
+        "configured_providers": configured,
         "opencode_cli": detect_opencode_cli(),
         "config_path": str(config_path),
         "config_exists": config_path.exists(),
@@ -621,6 +717,97 @@ def status_report(catalog: dict, config_path: Path, env: dict | None = None) -> 
         "omnigent_env_passthrough": check_omnigent_env_passthrough(catalog, env),
         "providers": providers_out,
     }
+
+
+def set_key_reference(existing: dict | None, catalog: dict, provider_id: str, key_file: Path, *,
+                      home: Path | None = None) -> tuple[dict, dict]:
+    """Point ``providers.<id>.settings.apiKey`` at an account-local key file.
+
+    The key file must already exist inside ``~/.config/opencode-secrets``
+    (mode 0700) with mode 0600 and be owned by this account; it is never read.
+    Every other setting, provider, saved credential and policy is preserved and
+    the provider's ``provider.use`` policy is NOT changed: activation stays an
+    explicit ``apply --enable`` step.
+    """
+    home = home or Path.home()
+    key_file = Path(os.path.abspath(key_file))
+    secrets_dir = Path(os.path.abspath(home / SECRETS_DIR_NAME))
+    if key_file.parent != secrets_dir:
+        raise ProviderConfigError("key_file_location", f"key file must be directly inside {secrets_dir}",
+                                  key_file=str(key_file))
+    reference = "{file:%s}" % key_file
+    if parse_file_reference(reference) != key_file:
+        raise ProviderConfigError("key_file_path_invalid", "key file path has unsupported characters",
+                                  key_file=str(key_file))
+    check = check_key_file(key_file)
+    if not check["ok"]:
+        raise ProviderConfigError(check["reason"], "key file is not a private account-local file",
+                                  key_file=str(key_file))
+    base = json.loads(json.dumps(existing)) if existing else {}
+    if not isinstance(base, dict):
+        raise ProviderConfigError("existing_config_invalid", "existing opencode.json must be a JSON object")
+    base.setdefault("$schema", OPENCODE_SCHEMA)
+    providers = dict(base.get("providers") or {})
+    catalog_by_id = {p["provider_id"]: p for p in catalog["providers"]}
+    report = {"provider_id": provider_id, "reference": reference, "action": None}
+    if provider_id in providers:
+        entry = dict(providers[provider_id])
+        report["action"] = "updated"
+    elif provider_id in catalog_by_id:
+        entry = build_provider_block(catalog_by_id[provider_id], only_verified_free=True)
+        report["action"] = "added_from_catalog"
+    else:
+        raise ProviderConfigError("provider_unknown", "provider is neither configured nor in the catalog",
+                                  provider_id=provider_id)
+    settings = dict(entry.get("settings") or {})
+    if settings.get("apiKey") == reference:
+        report["action"] = "unchanged"
+    settings["apiKey"] = reference
+    entry["settings"] = settings
+    providers[provider_id] = entry
+    base["providers"] = providers
+    errors = validate_opencode_config(base, catalog)
+    if errors:
+        raise ProviderConfigError("config_invalid", "configuration failed validation", errors=errors)
+    return base, report
+
+
+def set_default_model(existing: dict | None, catalog: dict, model: str) -> tuple[dict, dict]:
+    """Set OpenCode's default ``model`` to an exact, zero-cost, enabled ``provider/model``.
+
+    Refuses a provider whose ``provider.use`` policy is not ``allow`` and any
+    model the zero-cost policy rejects, so a fresh session can never start on
+    OpenCode's hosted default or a paid model by accident.
+    """
+    if not isinstance(model, str) or "/" not in model:
+        raise ProviderConfigError("model_invalid", "default model must be exact provider/model", model=model)
+    pid, mid = model.split("/", 1)
+    base = json.loads(json.dumps(existing)) if existing else {}
+    providers = base.get("providers") or {}
+    if pid not in providers:
+        raise ProviderConfigError("provider_not_configured", "provider is not configured", provider_id=pid)
+    allowed = {r.get("resource") for r in base.get("policies") or []
+               if isinstance(r, dict) and r.get("action") == "provider.use" and r.get("effect") == "allow"}
+    denied = {r.get("resource") for r in base.get("policies") or []
+              if isinstance(r, dict) and r.get("action") == "provider.use" and r.get("effect") == "deny"}
+    catalog_by_id = {p["provider_id"]: p for p in catalog["providers"]}
+    if pid in catalog_by_id:
+        if pid not in allowed or pid in denied:
+            raise ProviderConfigError("provider_not_enabled", "enable the provider explicitly first",
+                                      provider_id=pid)
+        if not is_zero_cost_model_id(catalog_by_id[pid], mid):
+            raise ProviderConfigError("paid_model_rejected", "model is not on the zero-cost allowlist",
+                                      model=model)
+    models = providers[pid].get("models") if isinstance(providers[pid], dict) else None
+    if isinstance(models, dict) and models and mid not in models:
+        raise ProviderConfigError("model_not_configured", "model is not in the provider's model list",
+                                  model=model)
+    previous = base.get("model")
+    base["model"] = model
+    errors = validate_opencode_config(base, catalog)
+    if errors:
+        raise ProviderConfigError("config_invalid", "configuration failed validation", errors=errors)
+    return base, {"model": model, "previous_model": previous, "action": "unchanged" if previous == model else "set"}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -638,6 +825,17 @@ def build_parser() -> argparse.ArgumentParser:
     apply_p.add_argument("--overwrite-managed", action="store_true",
                          help="replace existing definitions for catalog provider IDs only")
     apply_p.add_argument("--dry-run", action="store_true")
+
+    ref_p = sub.add_parser("set-key-reference",
+                           help="reference an account-local 0600 key file from providers.<id>.settings.apiKey")
+    ref_p.add_argument("--provider", required=True)
+    ref_p.add_argument("--key-file", type=Path, required=True,
+                       help="file directly inside ~/.config/opencode-secrets (never read or printed)")
+    ref_p.add_argument("--dry-run", action="store_true")
+
+    dm_p = sub.add_parser("set-default-model", help="set the exact zero-cost default provider/model")
+    dm_p.add_argument("--model", required=True)
+    dm_p.add_argument("--dry-run", action="store_true")
 
     rb = sub.add_parser("rollback", help="restore a saved opencode.json backup")
     rb.add_argument("--backup", type=Path, required=True)
@@ -667,6 +865,7 @@ def main(argv: list[str] | None = None) -> int:
                 existing,
                 catalog,
                 enabled_providers=set(args.enable),
+                stored=stored_opencode_provider_ids(),
                 only_verified_free=args.only_verified_free,
                 preserve_existing_managed=not args.overwrite_managed,
             )
@@ -675,6 +874,18 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 written = atomic_write_config(args.config, merged, backup=True)
                 out = {"dry_run": False, "report": report, **written}
+        elif args.command in ("set-key-reference", "set-default-model"):
+            existing = read_json_if_exists(args.config)
+            if args.command == "set-key-reference":
+                merged, report = set_key_reference(existing, catalog, args.provider, args.key_file)
+            else:
+                merged, report = set_default_model(existing, catalog, args.model)
+            if args.dry_run or report["action"] == "unchanged":
+                # The dry-run output names the reference path, never the key.
+                out = {"dry_run": args.dry_run, "report": report, "written": False}
+            else:
+                written = atomic_write_config(args.config, merged, backup=True)
+                out = {"dry_run": False, "report": report, "written": True, **written}
         elif args.command == "rollback":
             out = rollback_config(args.config, args.backup)
         elif args.command == "probe-models":
