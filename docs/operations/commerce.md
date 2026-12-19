@@ -418,8 +418,8 @@ reports. Until then, visibility is verified only by the apply worker.
 ### New products and existing-product links (MushroomProcess `096`)
 
 Operators queue two kinds of request in Inventory & Commerce Mapping. **Request
-New Products** asks for new ERPNext and WooCommerce drafts. **Request Link
-Verification** asks to verify products that already exist. Neither request
+New ERP + Woo Drafts** asks for new ERPNext and WooCommerce drafts. **Save Link +
+Request Verification** asks to verify products that already exist. Neither request
 activates a mapping. Run the catalog request worker yourself; no timer or
 workflow runs it. MushroomProcess shows *request queued* until you do.
 
@@ -467,8 +467,9 @@ Outcomes, and what to do in MushroomProcess:
 | Outcome | Meaning | Operator action |
 | --- | --- | --- |
 | Completed | Identities were read back and recorded as verified | Review content, price, tax and visibility, then activate |
-| Failed | A definite refusal (for example a WooCommerce 4xx, an ERPNext validation error, a SKU used by another product, or a reconcile that found nothing). Nothing was created in WooCommerce by that step | Read the error, correct the cause, then *Retry Request* or *Abandon Draft* |
+| Failed | A definite refusal (for example a WooCommerce 4xx, an ERPNext validation error, a SKU used by another product, or a reconcile that found nothing). Nothing was created in WooCommerce by that step | Read the error, correct the cause, then *Retry Failed Request* or *Abandon Draft* |
 | Uncertain | WooCommerce or ERPNext may have applied the write, but the response was lost, or a later step failed | Run the worker again. Do not resubmit |
+| Reconciliation stopped | Five reconcile attempts gave no definite answer | Search ERPNext and WooCommerce for the reserved SKU and source key, then confirm the check and *Cancel Request* in MushroomProcess; *Retry Failed Request* searches before creating |
 
 A lost response never produces a duplicate. Every attempt searches before it
 creates, reconciliation never creates, and WooCommerce rejects a second product
