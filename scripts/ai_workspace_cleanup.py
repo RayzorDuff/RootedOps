@@ -11,7 +11,9 @@ this increment.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
+import fcntl
 import fnmatch
 import hashlib
 import json
@@ -24,6 +26,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -105,6 +108,18 @@ GIT_AMBIGUOUS_MARKERS = (
     ("sequencer", "sequencer_in_progress"),
     ("index.lock", "git_lock_present"),
 )
+
+
+# #216 task workspace contract (consumer: scripts/ai_worker_orchestration.py).
+TASK_REQUEST_KIND = "rootedops.workspace_request"
+TASK_RECEIPT_KIND = "rootedops.workspace_receipt"
+WORKSPACE_TYPES = ("repository", "scratch")
+PROVISIONER_NAME = "rootedops.ai_workspace_cleanup"
+FULL_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+PROVISION_LOCK_RELPATH = ".config/rootedops/workspace-provision.lock"
+OMNIGENT_CONFIG_RELPATH = ".omnigent/config.yaml"
+PROVISION_LOCK_TIMEOUT = 120
+SCRATCH_MARKER = ".rootedops-scratch.json"
 
 
 class CleanupError(RuntimeError):
@@ -2320,6 +2335,337 @@ def provision_workspace(*, account: str, home: str, expected_uid: int,
     }
 
 
+class ProvisionError(CleanupError):
+    """A task-provisioning refusal with a stable machine-readable code."""
+
+    def __init__(self, code: str, detail: str, **facts: Any) -> None:
+        super().__init__(f"{code}: {detail}")
+        self.code, self.detail, self.facts = code, detail, facts
+
+    def as_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"error": self.code, "detail": self.detail}
+        if self.facts:
+            out["facts"] = self.facts
+        return out
+
+
+def canonical_digest(data: Any) -> str:
+    """Byte-identical to ai_worker_routing.canonical_digest (request digests)."""
+    return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def provisioner_identity() -> dict[str, str]:
+    """Content-addressed identity: workers may run a transferred copy, not a checkout."""
+    try:
+        source = Path(__file__).read_bytes()
+    except OSError:
+        source = b""
+    return {"name": PROVISIONER_NAME, "revision": "sha256:" + hashlib.sha256(source).hexdigest()}
+
+
+@contextlib.contextmanager
+def provision_lock(home: str, expected_uid: int, timeout: float = PROVISION_LOCK_TIMEOUT):
+    """Serialize provisioning for one account (base clone, worktrees and registry)."""
+    path = Path(home) / PROVISION_LOCK_RELPATH
+    safe_private_dir(path.parent, expected_uid, create=True)
+    fd = os.open(str(path), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != expected_uid or not stat.S_ISREG(info.st_mode):
+            raise ProvisionError("provision_lock_unsafe", "lock file ownership or type mismatch")
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise ProvisionError("provision_lock_timeout", "another provisioning run holds the lock")
+                time.sleep(0.05)
+        yield
+    finally:
+        os.close(fd)
+
+
+def read_omnigent_host_name(home: str, config_path: str | None = None) -> str | None:
+    """Read only ``host.name`` from the runner's config.yaml; never tokens.
+
+    The file is a small YAML mapping (host: {host_id, name}, server); parsing is
+    deliberately limited to that shape so no YAML dependency is needed.
+    """
+    path = Path(config_path) if config_path else Path(home) / OMNIGENT_CONFIG_RELPATH
+    try:
+        if path.is_symlink() or path.stat().st_size > 64 * 1024:
+            return None
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return None
+    in_host = False
+    for line in lines:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line.startswith((" ", "\t")):
+            in_host = line.rstrip() == "host:"
+            continue
+        if in_host:
+            key, _, value = line.strip().partition(":")
+            if key == "name":
+                value = value.strip().strip("'\"")
+                return value or None
+    return None
+
+
+def validate_task_request(request: Any) -> dict[str, Any]:
+    """Validate an orchestration workspace request and its digest; fail closed."""
+    if not isinstance(request, dict) or request.get("kind") != TASK_REQUEST_KIND:
+        raise ProvisionError("workspace_request_invalid", "not a rootedops.workspace_request")
+    if request.get("schema_version") != SCHEMA_VERSION:
+        raise ProvisionError("workspace_request_invalid", "unsupported schema_version")
+    body = {k: v for k, v in request.items() if k != "request_digest"}
+    if request.get("request_digest") != canonical_digest(body):
+        raise ProvisionError("workspace_request_tampered", "request_digest does not match the request")
+    for key in ("task_id", "attempt_id", "dispatch_key", "owner_linux_account", "omnigent_host_name"):
+        if not isinstance(request.get(key), str) or not request[key]:
+            raise ProvisionError("workspace_request_invalid", f"{key} is required")
+    wtype = request.get("workspace_type", "repository")
+    if wtype not in WORKSPACE_TYPES:
+        raise ProvisionError("workspace_request_invalid", "unknown workspace_type")
+    if wtype == "repository":
+        if not (isinstance(request.get("repository"), str) and REPO_SLUG_RE.fullmatch(request["repository"])):
+            raise ProvisionError("workspace_request_invalid", "repository must be owner/repo")
+        if not (isinstance(request.get("base_sha"), str) and FULL_SHA_RE.fullmatch(request["base_sha"])):
+            raise ProvisionError("workspace_request_invalid", "base_sha must be a full commit SHA")
+        try:
+            _validate_git_ref_name(request.get("branch") or "", "branch")
+        except CleanupError:
+            raise ProvisionError("workspace_request_invalid", "branch is not a safe ref name") from None
+        for key in ("existing_branch", "write_access"):
+            if not isinstance(request.get(key), bool):
+                raise ProvisionError("workspace_request_invalid", f"{key} must be boolean")
+    return request
+
+
+def _register(registry_path: Path, account: str, home: str, expected_uid: int, entry: dict[str, Any]) -> None:
+    registry = load_registry(registry_path, account, home, expected_uid)
+    if entry["workspace_id"] not in registry["workspaces"]:
+        registry["workspaces"][entry["workspace_id"]] = entry
+        registry["updated_at"] = utc_now()
+        atomic_private_write(registry_path, registry, expected_uid)
+
+
+def _git_or_fail(path: str, args: list[str], env: dict[str, str], timeout: int, code: str,
+                 detail: str) -> str:
+    rc, out, err = run_git(path, args, env, timeout=timeout)
+    if rc != 0:
+        raise ProvisionError(code, detail, git=err.decode("utf-8", errors="replace").strip()[:300])
+    return out.decode("utf-8", errors="replace").strip()
+
+
+def _cleanliness(path: str, branch: str, env: dict[str, str], timeout: int) -> dict[str, int]:
+    status = _git_or_fail(path, ["status", "--porcelain=v1", "--untracked-files=all"], env, timeout,
+                          "workspace_inspection_failed", "git status failed")
+    lines = [ln for ln in status.splitlines() if ln]
+    untracked = sum(1 for ln in lines if ln.startswith("??"))
+    stashes = _git_text(path, ["stash", "list", "--format=%gs"], env, timeout=timeout) or ""
+    # The stash is repository-wide; only entries recorded on this branch belong to the task.
+    branch_stashes = sum(1 for ln in stashes.splitlines() if f"on {branch}:" in ln)
+    ahead = _git_text(path, ["rev-list", "--count", "HEAD", "--not", "--remotes=origin"], env, timeout=timeout)
+    return {"dirty_count": len(lines) - untracked, "untracked_count": untracked,
+            "stash_count": branch_stashes, "unpublished_commits": int(ahead) if ahead and ahead.isdigit() else -1}
+
+
+def _provision_repository(request: dict[str, Any], *, account: str, home: str, expected_uid: int,
+                          policy: dict[str, Any], registry_path: Path, clone_url: str | None) -> dict[str, Any]:
+    base_sha, branch, resume = request["base_sha"], request["branch"], request["existing_branch"]
+    # Base clone: reuse the existing protected base_repo or clone it (always fetch).
+    base = provision_workspace(account=account, home=home, expected_uid=expected_uid, policy=policy,
+                               registry_path=registry_path, repository=request["repository"],
+                               clone_url=clone_url, project_id=request.get("project_id"), fetch=True)
+    base_path = base["base_repo_path"]
+    env = git_env(account, home)
+    timeout = int(policy["git_timeout_seconds"])
+    remote_timeout = int(policy["remote_timeout_seconds"])
+
+    if run_git(base_path, ["cat-file", "-e", f"{base_sha}^{{commit}}"], env, timeout=timeout)[0] != 0:
+        raise ProvisionError("start_sha_unavailable", "the exact starting commit is not available from origin",
+                             base_sha=base_sha)
+    published = _git_text(base_path, ["for-each-ref", "--contains", base_sha, "--format=%(refname)",
+                                      "refs/remotes/origin"], env, timeout=timeout)
+    if not published:
+        raise ProvisionError("start_sha_unpublished", "the starting commit is not on any origin branch",
+                             base_sha=base_sha)
+    remote_branch = _git_text(base_path, ["rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}"],
+                              env, timeout=timeout)
+    if resume:
+        # Handoff: continue exactly from the verified, published checkpoint.
+        if remote_branch is None:
+            raise ProvisionError("handoff_branch_missing", "the checkpoint branch is not on origin", branch=branch)
+        if remote_branch != base_sha:
+            raise ProvisionError("handoff_branch_moved", "origin branch moved after the verified checkpoint",
+                                 branch=branch, expected=base_sha, observed=remote_branch)
+    elif remote_branch is not None:
+        raise ProvisionError("branch_exists_on_remote", "a new task branch already exists on origin",
+                             branch=branch)
+
+    worktree_path = os.path.join(os.path.dirname(os.path.dirname(base_path)), "worktrees",
+                                 _worktree_dir_slug(request["task_id"], branch))
+    status = "created"
+    if os.path.lexists(worktree_path):
+        info = os.lstat(worktree_path)
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode) or info.st_uid != expected_uid:
+            raise ProvisionError("worktree_conflict", "worktree path is unsafe", path=worktree_path)
+        wt_branch = _git_text(worktree_path, ["symbolic-ref", "--quiet", "--short", "HEAD"], env, timeout=timeout)
+        wt_head = _git_text(worktree_path, ["rev-parse", "--verify", "HEAD"], env, timeout=timeout)
+        if wt_branch != branch or wt_head != base_sha:
+            raise ProvisionError("worktree_conflict", "an existing worktree is on another branch or commit",
+                                 path=worktree_path, branch=wt_branch, head=wt_head)
+        status = "already_exists"
+    else:
+        safe_private_dir(Path(worktree_path).parent, expected_uid, create=True)
+        local = _git_text(base_path, ["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], env,
+                          timeout=timeout)
+        if local is not None:
+            # Only an interrupted earlier provisioning of this exact start is reusable.
+            if local != base_sha:
+                raise ProvisionError("local_branch_conflict", "a local branch with this name has other commits",
+                                     branch=branch, observed=local)
+            args = ["worktree", "add", worktree_path, branch]
+        else:
+            args = ["worktree", "add", "--no-track", "-b", branch, worktree_path, base_sha]
+        _git_or_fail(base_path, args, env, timeout, "worktree_create_failed", "git worktree add failed")
+        if resume:
+            _git_or_fail(worktree_path, ["branch", f"--set-upstream-to=origin/{branch}", branch], env, timeout,
+                         "worktree_create_failed", "could not track the checkpoint branch")
+    head = _git_text(worktree_path, ["rev-parse", "--verify", "HEAD"], env, timeout=timeout)
+    if head != base_sha:
+        raise ProvisionError("start_sha_mismatch", "worktree HEAD is not the exact starting commit",
+                             expected=base_sha, observed=head)
+    real = os.path.realpath(worktree_path)
+    ws_id = stable_workspace_id(account, real)
+    _register(registry_path, account, home, expected_uid, {
+        "workspace_id": ws_id, "path": worktree_path, "realpath": real, "role": "worktree",
+        "kind": "linked_worktree", "repository": base["repository"], "project_id": base["project_id"],
+        "task_id": request["task_id"], "branch": branch, "base_rev": base_sha,
+        "main_repo_path": base_path, "adopted_at": utc_now(), "adopted_by": account,
+        "note": "Managed isolated task worktree (#216 exact start)"})
+
+    authorization = {"read": "verified_fetch", "write": "not_required"}
+    if request["write_access"]:
+        # Contacts receive-pack (where the host enforces write permission); sends nothing.
+        rc, _, err = run_git(worktree_path, ["push", "--dry-run", "--porcelain", "origin",
+                                             f"{base_sha}:refs/heads/{branch}"], env, timeout=remote_timeout)
+        if rc != 0:
+            raise ProvisionError("repository_write_unauthorized",
+                                 "this account cannot push to the task branch on origin",
+                                 git=err.decode("utf-8", errors="replace").strip()[:300])
+        authorization["write"] = "verified_push_dry_run"
+    return {"workspace_id": ws_id, "path": real, "head_rev": head, "project_id": base["project_id"],
+            "base_workspace_id": base["base_workspace_id"], "base_repo_path": base_path,
+            "base_repo_status": base["base_repo_status"], "worktree_status": status,
+            "authorization": authorization, **_cleanliness(worktree_path, branch, env, timeout)}
+
+
+def _provision_scratch(request: dict[str, Any], *, account: str, home: str, expected_uid: int,
+                       policy: dict[str, Any], registry_path: Path) -> dict[str, Any]:
+    registry = load_registry(registry_path, account, home, expected_uid)
+    managed_root = os.path.normpath(registry["managed_roots"][0] if registry["managed_roots"]
+                                    else policy["managed_roots"][0])
+    path = os.path.join(managed_root, "scratch", _worktree_dir_slug(request["task_id"], None))
+    marker = {"task_id": request["task_id"], "kind": "rootedops.scratch_workspace"}
+    status = "created"
+    if os.path.lexists(path):
+        safe_private_dir(Path(path), expected_uid, create=False)
+        found = _safe_load_json(Path(path) / SCRATCH_MARKER)
+        if not (isinstance(found, dict) and found.get("task_id") == request["task_id"]):
+            raise ProvisionError("worktree_conflict", "scratch path belongs to another task", path=path)
+        status = "already_exists"
+    else:
+        safe_private_dir(Path(path), expected_uid, create=True)
+        atomic_private_write(Path(path) / SCRATCH_MARKER, marker, expected_uid)
+    real = os.path.realpath(path)
+    ws_id = stable_workspace_id(account, real)
+    _register(registry_path, account, home, expected_uid, {
+        "workspace_id": ws_id, "path": path, "realpath": real, "role": "ephemeral", "kind": "scratch",
+        "task_id": request["task_id"], "adopted_at": utc_now(), "adopted_by": account,
+        "note": "Managed isolated scratch workspace (#216)"})
+    return {"workspace_id": ws_id, "path": real, "worktree_status": status, "dirty_count": 0,
+            "untracked_count": 0, "stash_count": 0, "unpublished_commits": 0}
+
+
+def provision_task_workspace(request: dict[str, Any], *, account: str, home: str, expected_uid: int,
+                             policy: dict[str, Any], registry_path: Path, clone_url: str | None = None,
+                             host_name: str | None = None, omnigent_config: str | None = None,
+                             lock_timeout: float = PROVISION_LOCK_TIMEOUT) -> dict[str, Any]:
+    """Provision the workspace for one orchestration attempt and return its receipt.
+
+    Runs as the worker account. Confirms the execution identity (Linux account
+    and the runner's Omnigent host name) before touching anything, clones a
+    missing per-worker base repository, starts a new task worktree at the exact
+    requested SHA (or resumes the verified checkpoint branch on handoff), checks
+    repository read and, when required, write authorization, and records the
+    workspace in the per-account registry. Never resets, overwrites or removes.
+    """
+    request = validate_task_request(request)
+    if request["owner_linux_account"] != account:
+        raise ProvisionError("execution_identity_mismatch", "the request targets another Linux account",
+                             expected=request["owner_linux_account"], observed=account)
+    observed_host = host_name if host_name is not None else read_omnigent_host_name(home, omnigent_config)
+    if observed_host != request["omnigent_host_name"]:
+        raise ProvisionError("host_identity_mismatch", "this account's Omnigent runner is another host",
+                             expected=request["omnigent_host_name"], observed=observed_host)
+    wtype = request.get("workspace_type", "repository")
+    with provision_lock(home, expected_uid, lock_timeout):
+        if wtype == "scratch":
+            result = _provision_scratch(request, account=account, home=home, expected_uid=expected_uid,
+                                        policy=policy, registry_path=registry_path)
+        else:
+            result = _provision_repository(request, account=account, home=home, expected_uid=expected_uid,
+                                           policy=policy, registry_path=registry_path, clone_url=clone_url)
+    receipt = {"schema_version": SCHEMA_VERSION, "kind": TASK_RECEIPT_KIND, "workspace_type": wtype,
+               "request_digest": request["request_digest"], "task_id": request["task_id"],
+               "attempt_id": request["attempt_id"], "dispatch_key": request["dispatch_key"],
+               "linux_account": account, "omnigent_host_name": observed_host,
+               "repository": request.get("repository"), "branch": request.get("branch"),
+               "base_rev": request.get("base_sha"), "head_rev": result.pop("head_rev", None),
+               "start_verified": wtype == "repository", "provisioned_at": utc_now(),
+               "provisioner": provisioner_identity(), **result}
+    receipt["session_workspace"] = receipt["path"]
+    receipt["permission_contract"] = {"mode": "supervised_approval", "unattended_execution_authorized": False}
+    return receipt
+
+
+def invoke_worker_provision(account: str, request: dict[str, Any], *, runner=subprocess.run,
+                            timeout: int = MAX_SUDO_TIMEOUT) -> dict[str, Any]:
+    """Run provisioning as ``account`` through a pre-authorized sudo rule.
+
+    The script travels on stdin (as for inventory) so the worker needs no
+    RootedOps checkout; the request travels as an argument. The sudo rule is an
+    operator decision and is not created here.
+    """
+    cmd = ["sudo", "-n", "-H", "-u", account, "--", "/usr/bin/python3", "-", "provision-task",
+           "--request-json", json.dumps(request, sort_keys=True, separators=(",", ":"))]
+    try:
+        proc = runner(cmd, input=Path(__file__).read_bytes(), stdout=subprocess.PIPE,
+                      stderr=subprocess.DEVNULL, timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ProvisionError("worker_provision_unreachable", "could not run provisioning as the worker",
+                             error=type(exc).__name__) from None
+    if len(proc.stdout) > MAX_RESPONSE:
+        raise ProvisionError("worker_provision_failed", "oversized provisioning response")
+    try:
+        data = json.loads(proc.stdout.decode("utf-8"))
+    except ValueError:
+        raise ProvisionError("worker_provision_failed", "provisioning returned no JSON",
+                             returncode=proc.returncode) from None
+    if proc.returncode != 0:
+        err = data if isinstance(data, dict) else {}
+        raise ProvisionError(err.get("error") or "worker_provision_failed", err.get("detail") or "refused",
+                             **(err.get("facts") or {}))
+    if not isinstance(data, dict) or data.get("linux_account") != account:
+        raise ProvisionError("execution_identity_mismatch", "the receipt is for another account")
+    return data
+
+
 def format_bytes(num: int) -> str:
     value = float(num)
     for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
@@ -2515,6 +2861,18 @@ def build_parser() -> argparse.ArgumentParser:
     prov_p.add_argument("--registry")
     prov_p.add_argument("--format", choices=("json", "text"), default="json")
 
+    task_p = sub.add_parser(
+        "provision-task",
+        help="provision the workspace for one #216 orchestration attempt and print its receipt",
+    )
+    src = task_p.add_mutually_exclusive_group(required=True)
+    src.add_argument("--request", dest="task_request_path", help="rootedops.workspace_request JSON file")
+    src.add_argument("--request-json", dest="task_request_json", help="rootedops.workspace_request JSON text")
+    task_p.add_argument("--clone-url", help="explicit clone URL (defaults to SSH GitHub URL)")
+    task_p.add_argument("--omnigent-config", help="runner config.yaml to read host.name from (default ~/.omnigent)")
+    task_p.add_argument("--policy")
+    task_p.add_argument("--registry")
+
     plan_p = sub.add_parser("plan", help="generate a reviewed non-destructive cleanup plan")
     add_common_scan_args(plan_p)
 
@@ -2702,6 +3060,29 @@ def main() -> int:
                 workspace_request=ws_req,
             )
             _emit_output(result, args.format, None, uid)
+            return 0
+
+        if command == "provision-task":
+            if args.task_request_path:
+                req_path = Path(args.task_request_path)
+                if req_path.is_symlink():
+                    raise CleanupError("Refusing symlinked workspace request file")
+                raw = req_path.read_text(encoding="utf-8")
+            else:
+                raw = args.task_request_json
+            try:
+                receipt = provision_task_workspace(
+                    json.loads(raw), account=current_account, home=home, expected_uid=uid,
+                    policy=load_policy(args.policy, current_account, home),
+                    registry_path=Path(args.registry) if args.registry else default_registry_path(home),
+                    clone_url=args.clone_url, omnigent_config=args.omnigent_config)
+            except ProvisionError as exc:
+                print(json.dumps(exc.as_dict(), sort_keys=True))
+                return 2
+            except ValueError:
+                print(json.dumps({"error": "workspace_request_invalid", "detail": "request is not JSON"}))
+                return 2
+            print(json.dumps(receipt, indent=2, sort_keys=True))
             return 0
 
         if command == "plan":

@@ -838,23 +838,35 @@ def approve(store, task_id, approval_ref, *, now=None, actor="operator",
 # ------------------------------------------------- workspace and dispatch
 
 def workspace_request(store, task_id):
-    """#212 workspace request for the task's planned attempt (consumer: #212 provisioning)."""
+    """#212 workspace request for the task's planned attempt (consumer: #212 provisioning).
+
+    Repository tasks get an isolated worktree at an exact SHA: the source
+    revision, or on handoff the latest verified published checkpoint on the
+    existing task branch. Tasks without a repository get an isolated scratch
+    directory, so every external-host launch has a provisioned workspace.
+    """
     task = store.task(task_id)
     attempt = store.active_attempt(task_id)
     _require(attempt is not None, "attempt_missing", "the task has no planned attempt")
     worker = json.loads(attempt["worker"])
-    _require(task.get("repository"), "not_a_repository_task", "the task needs no workspace")
-    base = _latest_verified_checkpoint(store, task_id)
-    base_sha = base["commit_sha"] if base else task["source_revision"]
     request = {"schema_version": SCHEMA_VERSION, "kind": WORKSPACE_REQUEST_KIND,
                "task_id": task_id, "attempt_id": attempt["attempt_id"], "dispatch_key": attempt["dispatch_key"],
-               "repository": task["repository"], "base_sha": base_sha, "branch": task["task_branch"],
-               "existing_branch": base is not None,
                "owner_linux_account": worker["linux_account"], "omnigent_host_name": worker["host_name"],
-               "write_access": routing.requires_write(routing.validate_request(dict(task["routing_request"]))),
                "recommendation_id": (task.get("recommendation") or {}).get("recommendation_id")}
+    if task.get("repository"):
+        base = _latest_verified_checkpoint(store, task_id)
+        request.update({
+            "workspace_type": "repository", "repository": task["repository"],
+            "base_sha": base["commit_sha"] if base else task["source_revision"], "branch": task["task_branch"],
+            "existing_branch": base is not None,
+            "write_access": routing.requires_write(routing.validate_request(dict(task["routing_request"])))})
+    else:
+        request["workspace_type"] = "scratch"
     request["request_digest"] = digest(request)
     return request
+
+
+RECEIPT_COUNTS = ("dirty_count", "untracked_count", "stash_count", "unpublished_commits")
 
 
 def validate_workspace_receipt(receipt, request):
@@ -862,9 +874,14 @@ def validate_workspace_receipt(receipt, request):
     problems = []
     if not isinstance(receipt, dict) or receipt.get("kind") != WORKSPACE_RECEIPT_KIND:
         return [routing.reason("workspace_receipt_invalid", "not a rootedops.workspace_receipt")]
-    expect = {"request_digest": request["request_digest"], "repository": request["repository"],
+    wtype = request.get("workspace_type", "repository")
+    expect = {"request_digest": request["request_digest"], "task_id": request["task_id"],
+              "attempt_id": request["attempt_id"], "dispatch_key": request["dispatch_key"],
               "linux_account": request["owner_linux_account"], "omnigent_host_name": request["omnigent_host_name"],
-              "branch": request["branch"], "base_rev": request["base_sha"]}
+              "workspace_type": wtype}
+    if wtype == "repository":
+        expect.update({"repository": request["repository"], "branch": request["branch"],
+                       "base_rev": request["base_sha"], "head_rev": request["base_sha"]})
     for key, value in expect.items():
         if receipt.get(key) != value:
             problems.append(routing.reason("workspace_receipt_mismatch", f"receipt {key} does not match the request",
@@ -872,18 +889,63 @@ def validate_workspace_receipt(receipt, request):
     if not (isinstance(receipt.get("workspace_id"), str) and re.fullmatch(r"ws-[0-9a-f]{16}",
                                                                           receipt["workspace_id"])):
         problems.append(routing.reason("workspace_receipt_invalid", "workspace_id must be a #212 ws- identifier"))
-    if not (isinstance(receipt.get("path"), str) and receipt["path"].startswith("/")):
+    if not (isinstance(receipt.get("path"), str) and receipt["path"].startswith("/") and "~" not in receipt["path"]):
         problems.append(routing.reason("workspace_receipt_invalid", "path must be absolute on the worker host"))
-    if not (isinstance(receipt.get("head_rev"), str) and SHA.fullmatch(receipt["head_rev"])):
-        problems.append(routing.reason("workspace_receipt_invalid", "head_rev must be a full SHA"))
-    for key in ("dirty_count", "untracked_count", "stash_count", "unpublished_commits"):
+    for key in RECEIPT_COUNTS:
         if receipt.get(key) != 0:
             problems.append(routing.reason("workspace_not_clean", "a new workspace must start clean", field=key))
+    if wtype == "repository":
+        if receipt.get("start_verified") is not True:
+            problems.append(routing.reason("workspace_start_unverified",
+                                           "the provisioner did not verify the exact starting commit"))
+        auth = receipt.get("authorization") or {}
+        if auth.get("read") != "verified_fetch":
+            problems.append(routing.reason("repository_authorization_unverified",
+                                           "read access to the repository was not verified"))
+        if request["write_access"] and auth.get("write") != "verified_push_dry_run":
+            problems.append(routing.reason("repository_authorization_unverified",
+                                           "write access to the task branch was not verified"))
     provisioner = receipt.get("provisioner")
     if not (isinstance(provisioner, dict) and isinstance(provisioner.get("name"), str)
             and isinstance(provisioner.get("revision"), str)):
         problems.append(routing.reason("workspace_receipt_invalid", "provisioner name and revision are required"))
     return problems
+
+
+def provision(store, task_id, provisioner, *, now=None, actor="provisioner"):
+    """Provision the planned attempt's workspace through ``provisioner`` and record it.
+
+    ``provisioner(request) -> receipt`` runs as the worker account (see
+    ai_workspace_cleanup.provision_task_workspace / invoke_worker_provision).
+    A refusal is recorded durably and the task stays in ``provisioning``; the
+    operator may retry or release the reservation. Idempotent: an attempt that
+    already has a receipt is returned unchanged.
+    """
+    now = now or utc_now()
+    with store.transaction():
+        task = store.task(task_id)
+        _require(task["state"] == "provisioning", "invalid_transition",
+                 "workspaces are provisioned after approval", state=task["state"])
+        attempt = store.active_attempt(task_id)
+        _require(attempt is not None, "attempt_missing", "the task has no planned attempt")
+        if attempt["workspace_receipt"]:
+            receipt = json.loads(attempt["workspace_receipt"])
+            return {"task_id": task_id, "attempt_id": attempt["attempt_id"],
+                    "workspace_id": receipt["workspace_id"], "already_provisioned": True}
+        request = workspace_request(store, task_id)
+    # The provisioner runs outside the store transaction: it may take minutes.
+    try:
+        receipt = provisioner(request)
+    except Exception as exc:  # noqa: BLE001 - every refusal is recorded, never swallowed
+        code = getattr(exc, "code", None) or "workspace_provision_failed"
+        facts = getattr(exc, "facts", None) or {}
+        with store.transaction():
+            store.note(task_id, "workspace_provision_failed", now, actor=actor,
+                       payload={"attempt_id": request["attempt_id"], "error": code, "facts": facts})
+        raise OrchestrationError("workspace_provision_failed", "the worker refused or failed provisioning",
+                                 cause=code, **({"facts": facts} if facts else {})) from None
+    out = record_workspace(store, task_id, receipt, now=now, actor=actor)
+    return dict(out, already_provisioned=False)
 
 
 def record_workspace(store, task_id, receipt, *, now=None, actor="operator"):
@@ -924,9 +986,8 @@ def prepare_dispatch(store, task_id, capabilities, *, now=None, actor="operator"
         _require(res is not None, "reservation_missing", "no active reservation for this attempt")
         worker = json.loads(attempt["worker"])
         receipt = json.loads(attempt["workspace_receipt"]) if attempt["workspace_receipt"] else None
-        if task.get("repository"):
-            _require(receipt is not None, "workspace_receipt_missing",
-                     "repository tasks need a #212 workspace receipt before launch")
+        _require(receipt is not None, "workspace_receipt_missing",
+                 "every launch needs a provisioned workspace receipt (repository worktree or scratch)")
         request = adapter.build_launch_request(
             task=task, attempt={"attempt_id": attempt["attempt_id"], "dispatch_key": attempt["dispatch_key"],
                                 "number": attempt["number"]},

@@ -182,9 +182,10 @@ def build_launch_request(*, task, attempt, worker, workspace_receipt, capabiliti
     if workspace_receipt is not None:
         labels[LABEL_WORKSPACE] = workspace_receipt["workspace_id"]
         body["workspace"] = workspace_receipt["path"]
-        # #212 provisioned the worktree at the exact base; Omnigent reuses it.
-        body["git"] = {"branch_name": workspace_receipt["branch"], "existing_worktree": True,
-                       "existing_branch": False}
+        if workspace_receipt.get("workspace_type", "repository") == "repository":
+            # #212 provisioned the worktree at the exact base; Omnigent reuses it.
+            body["git"] = {"branch_name": workspace_receipt["branch"], "existing_worktree": True,
+                           "existing_branch": False}
     if initial_text:
         body["initial_items"] = [{"type": "message", "data": {"role": "user", "content": [
             {"type": "input_text", "text": initial_text}]}}]
@@ -262,19 +263,24 @@ def validate_launch_inputs(*, task, attempt, worker, workspace_receipt, capabili
             problems.append(_problem("host_prerequisite_unqualified",
                                      "a host prerequisite for this feature is not qualified",
                                      feature=feature, prerequisites=missing))
-    if task.get("repository"):
-        if workspace_receipt is None:
-            problems.append(_problem("workspace_receipt_missing", "repository tasks need a #212 workspace receipt"))
-        else:
-            for key, expected in (("linux_account", worker.get("linux_account")),
-                                  ("omnigent_host_name", worker.get("host_name")),
-                                  ("repository", task.get("repository")), ("branch", task.get("task_branch"))):
-                if workspace_receipt.get(key) != expected:
-                    problems.append(_problem("workspace_receipt_mismatch",
-                                             f"workspace receipt {key} does not match the attempt", field=key))
-            path = workspace_receipt.get("path")
-            if not (isinstance(path, str) and path.startswith("/") and "~" not in path):
-                problems.append(_problem("workspace_path_invalid", "workspace must be an absolute host path"))
+    if workspace_receipt is None:
+        problems.append(_problem("workspace_receipt_missing",
+                                 "every external-host launch needs a provisioned workspace receipt"))
+    else:
+        wtype = "repository" if task.get("repository") else "scratch"
+        if workspace_receipt.get("workspace_type", "repository") != wtype:
+            problems.append(_problem("workspace_receipt_mismatch", f"a {wtype} task needs a {wtype} workspace",
+                                     field="workspace_type"))
+        checks = [("linux_account", worker.get("linux_account")), ("omnigent_host_name", worker.get("host_name"))]
+        if wtype == "repository":
+            checks += [("repository", task.get("repository")), ("branch", task.get("task_branch"))]
+        for key, expected in checks:
+            if workspace_receipt.get(key) != expected:
+                problems.append(_problem("workspace_receipt_mismatch",
+                                         f"workspace receipt {key} does not match the attempt", field=key))
+        path = workspace_receipt.get("path")
+        if not (isinstance(path, str) and path.startswith("/") and "~" not in path):
+            problems.append(_problem("workspace_path_invalid", "workspace must be an absolute host path"))
     for key in ("attempt_id", "dispatch_key"):
         if not isinstance(attempt.get(key), str) or not attempt[key]:
             problems.append(_problem("attempt_identity_missing", f"attempt {key} is required"))

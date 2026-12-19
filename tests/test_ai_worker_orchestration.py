@@ -101,14 +101,20 @@ def capabilities(host="ai-rooted", host_id="e" * 32, **prereq):
 
 
 def receipt_for(request, **kw):
+    """A receipt as ai_workspace_cleanup.provision_task_workspace emits it."""
     receipt = {"kind": orch.WORKSPACE_RECEIPT_KIND, "request_digest": request["request_digest"],
-               "workspace_id": "ws-" + "a" * 16, "repository": request["repository"],
-               "linux_account": request["owner_linux_account"], "omnigent_host_name": request["omnigent_host_name"],
-               "path": f"/home/{request['owner_linux_account']}/omnigent-workspaces/t1", "branch": request["branch"],
-               "base_rev": request["base_sha"], "head_rev": request["base_sha"], "dirty_count": 0,
-               "untracked_count": 0, "stash_count": 0, "unpublished_commits": 0,
-               "provisioner": {"name": "ai_workspace_cleanup", "revision": "0ca7e3a"},
-               "snapshot_digest": "f" * 64}
+               "workspace_type": request["workspace_type"], "task_id": request["task_id"],
+               "attempt_id": request["attempt_id"], "dispatch_key": request["dispatch_key"],
+               "workspace_id": "ws-" + "a" * 16, "linux_account": request["owner_linux_account"],
+               "omnigent_host_name": request["omnigent_host_name"],
+               "path": f"/home/{request['owner_linux_account']}/omnigent-workspaces/t1",
+               "dirty_count": 0, "untracked_count": 0, "stash_count": 0, "unpublished_commits": 0,
+               "provisioner": {"name": "rootedops.ai_workspace_cleanup", "revision": "sha256:" + "0" * 64}}
+    if request["workspace_type"] == "repository":
+        receipt.update({"repository": request["repository"], "branch": request["branch"],
+                        "base_rev": request["base_sha"], "head_rev": request["base_sha"], "start_verified": True,
+                        "authorization": {"read": "verified_fetch", "write": "verified_push_dry_run"
+                                          if request["write_access"] else "not_required"}})
     receipt.update(kw)
     return receipt
 
