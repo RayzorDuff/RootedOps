@@ -189,13 +189,37 @@ def verify_version(client):
     return found
 
 
+PINNED_AGENT_PREFIX = "ro-"  # operator-listed pinned agents (scripts/ai_omnigent_agents.py)
+NATIVE_WRAPPER_SUFFIX = "-native-ui"
+
+
 def native_agents(agents):
-    """Map harness -> the unique native wrapper agent ID, or None when ambiguous/absent."""
+    """Map harness -> the unique native wrapper agent ID, or None when ambiguous/absent.
+
+    RootedOps pinned agents are also server built-ins with a native harness;
+    they are excluded, and packaged ``*-native-ui`` wrappers are preferred, so
+    registering pinned agents never makes the wrapper ambiguous.
+    """
     by_harness = {}
     for agent in agents:
         if isinstance(agent, dict) and isinstance(agent.get("harness"), str) and agent.get("builtin"):
-            by_harness.setdefault(agent["harness"], []).append(agent.get("id"))
-    return {h: ids[0] if len(ids) == 1 else None for h, ids in by_harness.items()}
+            name = agent.get("name") if isinstance(agent.get("name"), str) else ""
+            if name.startswith(PINNED_AGENT_PREFIX):
+                continue
+            by_harness.setdefault(agent["harness"], []).append((agent.get("id"), name))
+    out = {}
+    for harness, rows in by_harness.items():
+        wrappers = [r for r in rows if r[1].endswith(NATIVE_WRAPPER_SUFFIX)]
+        rows = wrappers or rows
+        out[harness] = rows[0][0] if len(rows) == 1 else None
+    return out
+
+
+def pinned_agents(agents):
+    """Name -> {id, harness} for RootedOps pinned agents present on the server."""
+    return {a["name"]: {"id": a.get("id"), "harness": a.get("harness")} for a in agents
+            if isinstance(a, dict) and isinstance(a.get("name"), str) and a["name"].startswith(PINNED_AGENT_PREFIX)
+            and a.get("builtin")}
 
 
 def rootedops_sessions(client):
@@ -236,6 +260,7 @@ def discover(client, *, host_ids=None, now=None):
     agents = client.paged("agents")
     snapshot["agents"] = [{k: a.get(k) for k in ("id", "name", "harness", "builtin", "version")} for a in agents]
     snapshot["native_agents"] = native_agents(agents)
+    snapshot["pinned_agents"] = pinned_agents(agents)
     snapshot["model_options"] = {}
     for host in hosts:
         options = snapshot["model_options"].setdefault(host["host_id"], {})
@@ -329,6 +354,8 @@ def build_parser():
     c.add_argument("--prerequisite", action="append", default=[], metavar="NAME=qualified",
                    help="operator-recorded host prerequisite (never inferred)")
     sub.add_parser("sessions", help="emit the complete RootedOps-labelled session listing for reconcile")
+    one = sub.add_parser("session", help="emit one session snapshot (for ai_omnigent_agents.py check-session)")
+    one.add_argument("--session-id", required=True)
     return p
 
 
@@ -345,6 +372,10 @@ def main(argv=None):
         elif args.command == "capabilities":
             prereq = dict(item.split("=", 1) for item in args.prerequisite)
             out = host_capabilities(discover(client, host_ids={args.host_id}), args.host_id, prerequisites=prereq)
+        elif args.command == "session":
+            verify_version(client)
+            out = client.get("session", {"include_items": "false", "include_live_status": "false"},
+                             session_id=args.session_id)
         else:
             verify_version(client)
             out = rootedops_sessions(client)

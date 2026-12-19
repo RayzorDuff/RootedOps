@@ -1,0 +1,210 @@
+{
+  "schema_version": 1,
+  "catalog_id": "rootedops-omnigent-pinned-agents",
+  "updated": "2026-12-19",
+  "omnigent_version": "0.24.0",
+  "purpose": "Reviewed list of pinned Omnigent picker agents (harness + provider + exact model). scripts/ai_omnigent_agents.py renders only entries whose readiness evidence passes; nothing here authorizes a provider, a credential or dispatch. One agent per model and quota domain: execution hosts are chosen in the browser, because Omnigent 0.24.0 agent specs cannot pin a host.",
+  "name_prefix": "ro-",
+  "agents": [
+    {
+      "agent_name": "ro-claude-code",
+      "display_name": "Claude Code (Sonnet)",
+      "harness": "claude-native",
+      "provider": "claude",
+      "model": "sonnet",
+      "billing": "subscription",
+      "auth": {
+        "kind": "native_login",
+        "reference": "account-local Claude Code login"
+      },
+      "workers": [
+        "ai-rooted/claude-native/sonnet"
+      ],
+      "readiness": "native_inventory",
+      "policy_restrictions": [
+        "supervised_only",
+        "no_permission_bypass"
+      ]
+    },
+    {
+      "agent_name": "ro-codex",
+      "display_name": "Codex",
+      "harness": "codex-native",
+      "provider": "codex",
+      "model": null,
+      "billing": "subscription",
+      "auth": {
+        "kind": "native_login",
+        "reference": "account-local Codex login"
+      },
+      "workers": [
+        "ai-rooted/codex-native/default",
+        "ai-dank/codex-native/default",
+        "ai-edanks/codex-native/default"
+      ],
+      "readiness": "native_inventory",
+      "policy_restrictions": [
+        "supervised_only",
+        "no_permission_bypass"
+      ],
+      "notes": "Withheld until the operator pins an exact Codex model here and in the routing policy; each account is its own quota domain."
+    },
+    {
+      "agent_name": "ro-antigravity",
+      "display_name": "Antigravity (Gemini 4 Hydrogen High)",
+      "harness": "antigravity-native",
+      "provider": "antigravity",
+      "model": "gemini-4-hydrogen-high",
+      "billing": "subscription",
+      "auth": {
+        "kind": "native_login",
+        "reference": "account-local Antigravity OAuth"
+      },
+      "workers": [
+        "ai-rooted/antigravity-native/gemini-4-hydrogen-high",
+        "ai-dank/antigravity-native/gemini-4-hydrogen-high",
+        "ai-edanks/antigravity-native/gemini-4-hydrogen-high"
+      ],
+      "readiness": "native_inventory",
+      "policy_restrictions": [
+        "supervised_only",
+        "no_permission_bypass",
+        "attended_launch_only"
+      ],
+      "notes": "Omnigent 0.24.0 to 0.27-dev ignore executor.model for antigravity-native, so a picker agent cannot pin the model; withheld until the compatibility correction is installed."
+    },
+    {
+      "agent_name": "ro-opencode-openrouter-free",
+      "display_name": "OpenRouter Free (OpenCode)",
+      "harness": "opencode-native",
+      "provider": "openrouter",
+      "model": "openrouter/openrouter/free",
+      "billing": "free",
+      "auth": {
+        "kind": "opencode_file_reference",
+        "reference": "providers.openrouter.settings.apiKey = {file:~/.config/opencode-secrets/<key>}"
+      },
+      "workers": [
+        "unassigned/openrouter-free"
+      ],
+      "candidate_hosts": [
+        "ai-dank",
+        "ai-edanks",
+        "ai-rooted"
+      ],
+      "readiness": "opencode_provider_status",
+      "dynamic_router": true,
+      "max_data_classification": "public",
+      "policy_restrictions": [
+        "supervised_only",
+        "public_data_only",
+        "zero_cost_only",
+        "no_paid_fallback"
+      ]
+    },
+    {
+      "agent_name": "ro-opencode-gemini-free",
+      "display_name": "Gemini Free API (OpenCode)",
+      "harness": "opencode-native",
+      "provider": "google",
+      "model": "google/gemini-3.8-flash",
+      "billing": "free",
+      "auth": {
+        "kind": "opencode_file_reference",
+        "reference": "providers.google.settings.apiKey = {file:~/.config/opencode-secrets/<key>}"
+      },
+      "workers": [
+        "unassigned/gemini-developer-api"
+      ],
+      "candidate_hosts": [
+        "ai-dank",
+        "ai-edanks",
+        "ai-rooted"
+      ],
+      "readiness": "opencode_provider_status",
+      "max_data_classification": "public",
+      "policy_restrictions": [
+        "supervised_only",
+        "public_data_only",
+        "zero_cost_only",
+        "no_paid_fallback"
+      ]
+    },
+    {
+      "agent_name": "ro-opencode-groq-free",
+      "display_name": "Groq Free (OpenCode)",
+      "harness": "opencode-native",
+      "provider": "groq",
+      "model": "groq/openai/gpt-oss-120b",
+      "billing": "free",
+      "auth": {
+        "kind": "opencode_file_reference",
+        "reference": "providers.groq.settings.apiKey = {file:~/.config/opencode-secrets/<key>}"
+      },
+      "workers": [
+        "unassigned/groq-free"
+      ],
+      "candidate_hosts": [
+        "ai-dank",
+        "ai-edanks",
+        "ai-rooted"
+      ],
+      "readiness": "opencode_provider_status",
+      "max_data_classification": "public",
+      "policy_restrictions": [
+        "supervised_only",
+        "public_data_only",
+        "zero_cost_only",
+        "no_paid_fallback"
+      ],
+      "notes": "Operator reported an execution problem; registration needs a passing fresh-session acceptance recorded in the provider status evidence.",
+      "requires_acceptance": true
+    },
+    {
+      "agent_name": "ro-opencode-free",
+      "display_name": "OpenCode Free (Big Pickle)",
+      "harness": "opencode-native",
+      "provider": "opencode",
+      "model": "opencode/big-pickle",
+      "billing": "free",
+      "auth": {
+        "kind": "none",
+        "reference": "signed-out OpenCode hosted free model"
+      },
+      "workers": [
+        "ai-dank/opencode-native/opencode-big-pickle"
+      ],
+      "readiness": "opencode_cli",
+      "max_data_classification": "public",
+      "policy_restrictions": [
+        "supervised_only",
+        "public_data_only",
+        "zero_cost_only",
+        "no_paid_fallback"
+      ],
+      "notes": "Free hosted pricing is temporary; recheck the live catalog before relying on it."
+    },
+    {
+      "agent_name": "ro-opencode-dell-local",
+      "display_name": "Dell Local (GPT-OSS 20B, 32k)",
+      "harness": "opencode-native",
+      "provider": "ollama-dell",
+      "model": "ollama-dell/gpt-oss-mac-ai:32k",
+      "billing": "local",
+      "auth": {
+        "kind": "non_secret_placeholder",
+        "reference": "providers.ollama-dell.settings.apiKey = local-only"
+      },
+      "workers": [
+        "ai-dank/opencode-native/dell-gpt-oss-mac-ai-32k"
+      ],
+      "readiness": "local_health",
+      "shared_resource": "dell-ollama",
+      "policy_restrictions": [
+        "supervised_only",
+        "text_only_until_qualified",
+        "shared_resource_reservation"
+      ]
+    }
+  ]
+}
