@@ -555,6 +555,90 @@ python3 scripts/ai_workspace_cleanup.py apply \
 
 Before removing each candidate, `apply --execute` revalidates account ownership, symlink/traversal safety, device and inode identity, active processes, session state, Git cleanliness, unique ignored artifacts, stashes, remote branch verification, and the full snapshot digest. Linked worktrees are removed with native `git worktree remove` without `--force`; standalone clones use symlink-safe, device-bounded removal. Receipts are written atomically with mode `0600` before and after each entry so interrupted runs resume idempotently and already-removed workspaces report `already_absent`.
 
+## Session workspaces
+
+`scripts/ai_session_workspace.py` gives every development session its own workspace before the worker starts. Design, upstream findings and limits are in the [decision record](../engineering/decisions/omnigent-session-workspaces.md). Run it as the worker's own unprivileged account; it is stdlib-only (it reuses `ai_task_recovery.py` from the same directory for inventory and sensitive-path rules). It never pushes, resets, cleans, reads another account's files, or touches the Omnigent installation or credentials.
+
+Layout under `~/omnigent-workspaces/` (the existing `repos/` and `worktrees/` of the older tooling are untouched): `repositories/<Name>.git` pristine bare caches maintained only by this tool, `sessions/<session-id>/` with `workspace.json`, `assignment.md`, `repositories/<Name>/` (independent clones), `evidence/` and `artifacts/`, and `archive/`.
+
+Workspace isolation is not operating-system isolation: sessions on one Linux account can still read and modify each other's directories. Use separate accounts for a security boundary.
+
+### Policy
+
+A private, mode-0600 `~/.config/rootedops/session-workspaces.json` (override with `--policy`) defines authorized repositories and projects. Keep real production host identifiers out of it and out of Git.
+
+```json
+{"kind": "rootedops.session_workspace_policy", "schema_version": 1, "branch_prefix": "omnigent/",
+ "forbidden_paths": ["/home/ACCOUNT/RootedOps-project"],
+ "repositories": {"RootedOps": {"url": "git@github.com:RayzorDuff/RootedOps.git", "default_branch": "main"}},
+ "projects": {"rootedops": {"repositories": ["RootedOps"], "default_repository": "RootedOps"}}}
+```
+
+URLs with embedded credentials are refused. `forbidden_paths` lists shared checkouts that must never be a worker's directory.
+
+### Provision, verify, resume
+
+```bash
+S=scripts/ai_session_workspace.py
+python3 $S provision --session-id SESSION --project rootedops --harness codex --model MODEL \
+  --assignment assignment.md [--revision RootedOps=FULL_SHA_OR_TAG_OR_BRANCH] [--repository Name ...]
+python3 $S verify --session-id SESSION --session-json omnigent-session.json   # or --pid RUNNER_PID or --cwd PATH
+python3 $S resume --session-id SESSION
+python3 $S fork --session-id SESSION --new-session-id NEW --checkpoint RootedOps=FULL_SHA
+python3 $S add-repo --repository MushroomProcess --cwd "$PWD"                  # worker-requested pristine checkout
+```
+
+Provisioning refreshes the cache from the authorized remote and fails closed if that fails, an abbreviated or unreachable revision is given, the branch already exists on the remote, or the clone is not independent. The default revision is the current head of the default branch; historical commits must be given in full and be reachable from a remote branch or tag. Repeating the same request returns the existing workspace; a different request for the same id is refused. `launch_permitted` is true only if verification of the launch directory passed. Open the Omnigent session bound directly to `launch_directory`, then run `verify` against the session record or the runner process before releasing the first prompt. If Omnigent reports a different workspace, do not proceed. A fork requires an explicit full-commit checkpoint per repository and never modifies the source.
+
+### Lifecycle, inventory and evidence
+
+```bash
+python3 $S inventory [--verify-remote]      # state, worker, revisions, dirty, publication, recovery, archives, disk, last activity
+python3 $S state --session-id SESSION --to completed
+python3 $S evidence --session-id SESSION     # git-derived completion evidence, independent of the worker's report
+python3 $S run-check --session-id SESSION --repository Name -- python3 -m unittest
+```
+
+States are `provisioned`, `active`, `interrupted`, `recovering`, `completed`, `in_review`, `archived`; invalid transitions are refused. Evidence records the actual path, branch, starting and current revisions, commits, changed files, untracked files, status counts and collected check output. Publication remains a separate, separately authorized step; a worker that cannot push leaves its commits and `evidence/` in place for a publication worker.
+
+### Recovery without the worker
+
+```bash
+python3 $S recover-export --session-id SESSION --output ~/handoff/SESSION \
+  [--include-untracked Name:path/to/reviewed-file] [--include-artifact file] [--attest-quiescent "reason"]
+# Operator copies the directory into the destination account's home (never a shared or world-writable path).
+python3 $S recover-import --export ~/handoff/SESSION --new-session-id NEW
+python3 $S recover-confirm --session-id SESSION      # on the source, after the destination is verified
+```
+
+Export reads the workspace without changing it. It refuses an `active` session or any process still referencing the workspace unless `--attest-quiescent` is given, and then needs two identical inventories. Unfinished Git operations are refused. Credential-like files (by name or content) are never exported; unselected untracked files and stashes stay in the source and are listed. Import provisions the destination independently from its own cache and authorized remote, applies the bundle and patches, and verifies the head and the diff digest. Nothing is published, and the source workspace stays until you archive or delete it. If the host is unreachable only previously exported packages exist.
+
+### Archive, restore, deletion
+
+```bash
+python3 $S archive --session-id SESSION
+python3 $S verify-archive --session-id SESSION --archive SESSION-STAMP.tar
+python3 $S restore --session-id SESSION --archive SESSION-STAMP.tar      # never overwrites; restores as interrupted
+python3 $S review-artifacts --session-id SESSION --note "reviewed"
+python3 $S delete --session-id SESSION                                    # dry run; prints blockers and token
+python3 $S delete --session-id SESSION --apply [--authorize-data-loss TOKEN]
+```
+
+Archives are tar files (private, mode 0600, same account) with a sealed per-file SHA-256 manifest; verification and restore reject corruption and path traversal. Deletion is blocked while the session is active or recovering or any process references it. Unpublished commits, uncommitted or untracked files, stashes and unreviewed artifacts require either a verified archive of exactly the current state or `--authorize-data-loss` with the token from the dry run, which changes if the state changes. Shared caches are never deleted, and removing an Omnigent conversation never deletes a workspace.
+
+### Migration, deployment and rollback
+
+Existing sessions keep their directories; nothing is moved. For each live session: inspect with `ai_workspace_cleanup.py`, finish or recover it, and start follow-up work in a newly provisioned session. Do not adopt an old worktree as a session workspace. Deploy by copying `ai_session_workspace.py` and `ai_task_recovery.py` (with their loaded siblings) from the reviewed revision to a private directory per worker account and creating the policy; roll back by deleting that directory. No server change, restart or credential change is involved.
+
+### Acceptance (operator, bounded, no provider inference)
+
+1. Provision a synthetic session; confirm `launch_permitted`, independent `.git`, expected revision and branch.
+2. Create an Omnigent session on a pinned agent bound to `launch_directory` without sending a prompt; run `verify --session-json` and confirm success, then repeat with the shared checkout and confirm refusal.
+3. Create an uncommitted change, run `recover-export`, import it in a second account, and confirm the diff digest matches and no credential file was transferred.
+4. Archive, delete, restore, and confirm the delete token changes when the workspace changes.
+
+The unit tests (`tests/test_ai_session_workspace.py`) use synthetic local repositories. A contract check of the pinned v0.24.0 package confirmed the integration points above, but a full Omnigent server and runner acceptance has not been run.
+
 ## Backup, TestN restore, and validation boundary
 
 When the `omnigent` group is installed, `scripts/recovery_bundle.py` and `backup/backup-stack.sh` capture `db/omnigent-postgres.sql.gz` and `volumes/omnigent_data.tgz` in both global and grouped (`chat` snapshot group) nightly backups.
