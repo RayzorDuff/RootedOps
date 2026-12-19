@@ -1,0 +1,39 @@
+{
+  "schema_version": "chatgpt-v1",
+  "notes": "Default-deny template for SignatureGate. Copy outside Git (mode 0600) before adding real gizmo_ids, conversation_ids, exclusions, redaction_rules, or approved memory_entries.",
+  "exclude_conversation_ids": [],
+  "exclude_gizmo_ids": [],
+  "exclude_title_patterns": [],
+  "redaction_rules": [],
+  "include_bundled_attachments": false,
+  "upload_lossless_tree_artifact": true,
+  "archive_imported_sessions": true,
+  "block_on_probable_secrets": true,
+  "projects": [
+    {
+      "omnigent_project_name": "SignatureGate",
+      "repository": null,
+      "selected": false,
+      "chatgpt_gizmo_ids": [],
+      "conversation_ids": [],
+      "exclude_conversation_ids": [],
+      "project_instructions": null,
+      "objectives": [],
+      "architecture_decisions": [],
+      "operational_conventions": [
+        "SignatureGate owns its application schema/workflows; SignatureGate-Appsmith owns its split UI source.",
+        "Regenerate Appsmith artifacts through the owning repository's pinned exporter, never by hand."
+      ],
+      "repository_references": [],
+      "issue_references": [],
+      "acceptance_evidence": [],
+      "known_limitations": [
+        "Official ChatGPT exports omit Project custom instructions, sidebar reference files, and persistent Memory."
+      ],
+      "terminology": {},
+      "local_reference_files": [],
+      "default_workspace": null,
+      "memory_entries": []
+    }
+  ]
+}

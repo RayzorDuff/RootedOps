@@ -23,6 +23,15 @@ from .redaction import verify_private_regular_file
 
 OMNIGENT_TOKEN_ENV = "OMNIGENT_REMOTE_AUTH_TOKEN"
 
+# Exact Omnigent v0.24.0 server-enforced API and storage constraints.
+MAX_SESSION_TITLE_CHARS = 200
+MAX_LABEL_KEY_LEN = 128
+MAX_LABEL_VALUE_LEN = 256
+MAX_MEMORY_PAGE_SIZE = 100
+MAX_MEMORY_PATH_LENGTH = 512
+MAX_MEMORY_DESCRIPTION_LENGTH = 512
+MAX_MEMORY_CONTENT_BYTES = 16_000
+
 
 class OmnigentAPIError(RuntimeError):
     """Raised when an Omnigent HTTP API request fails."""
@@ -421,7 +430,7 @@ class OmnigentClient:
         entries: list[dict[str, Any]] = []
         page_token: str | None = None
         while True:
-            query: dict[str, Any] = {"page_size": 200}
+            query: dict[str, Any] = {"page_size": MAX_MEMORY_PAGE_SIZE}
             if prefix:
                 query["prefix"] = prefix
             if page_token:

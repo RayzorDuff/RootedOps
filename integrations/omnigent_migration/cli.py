@@ -10,7 +10,12 @@ from typing import Any, Sequence
 
 from .chatgpt import load_export_inventory
 from .client import OmnigentClient, resolve_bearer_token
-from .continuation import ContinuationSpec, HARNESS_TO_BUILTIN_AGENT_NAME, plan_or_create_continuation
+from .continuation import (
+    ContinuationSpec,
+    HARNESS_TO_BUILTIN_AGENT_NAME,
+    build_issue_216_task_submission,
+    plan_or_create_continuation,
+)
 from .manifests import build_starter_manifest, load_manifest
 from .planner import (
     ImportStateLedger,
@@ -18,6 +23,7 @@ from .planner import (
     execute_migration_plan,
 )
 from .redaction import verify_private_regular_file, write_private_json
+from .web import create_migration_web_server
 
 
 def _make_client(
@@ -283,6 +289,16 @@ def _cmd_continue(args: argparse.Namespace) -> int:
         title=args.title,
         explicit_agent_id=args.agent_id,
     )
+    if args.emit_216_task:
+        submission = build_issue_216_task_submission(
+            spec,
+            repository=args.repository,
+            issue=args.issue,
+            acceptance_criteria=tuple(args.acceptance_criterion or ()),
+            priority=args.priority,
+        )
+        write_private_json(args.emit_216_task, submission)
+
     client = _make_client(args.server, token_file=args.token_file)
     result = plan_or_create_continuation(
         spec,
@@ -290,6 +306,8 @@ def _cmd_continue(args: argparse.Namespace) -> int:
         apply=bool(args.apply),
         confirm_continuation=bool(args.confirm_continuation),
     )
+    if args.emit_216_task:
+        result["issue_216_task_file"] = str(args.emit_216_task)
     if args.json:
         _print_json(result)
         return 0
@@ -301,6 +319,27 @@ def _cmd_continue(args: argparse.Namespace) -> int:
         f"Created continuation session {result['session_id']} in project {args.project!r} "
         f"(harness={args.harness}, workspace={args.workspace}, host_id={result['host_id'] or 'unbound'})."
     )
+    return 0
+
+
+def _cmd_serve(args: argparse.Namespace) -> int:
+    server = create_migration_web_server(
+        host=args.host,
+        port=args.port,
+        state_dir=args.state_dir,
+        default_server_url=args.server,
+        token_file=args.token_file,
+    )
+    bound_host, bound_port = server.server_address[:2]
+    print(f"RootedOps ChatGPT -> Omnigent migration console running on http://{bound_host}:{bound_port}")
+    print(f"Private state dir (mode 0700): {args.state_dir}")
+    print("Press Ctrl+C to stop.")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopping migration console.")
+    finally:
+        server.server_close()
     return 0
 
 
@@ -384,8 +423,26 @@ def build_parser() -> argparse.ArgumentParser:
     p_cont.add_argument("--token-file", type=Path, default=None, help="Optional mode-0600 bearer token file.")
     p_cont.add_argument("--apply", action="store_true", help="Create the new session on Omnigent.")
     p_cont.add_argument("--confirm-continuation", action="store_true", help="Explicit confirmation for live session creation.")
+    p_cont.add_argument("--emit-216-task", type=Path, default=None, help="Optional private output path for a #216 task submission draft JSON.")
+    p_cont.add_argument("--repository", default=None, help="OWNER/NAME repository for --emit-216-task.")
+    p_cont.add_argument("--issue", type=int, default=None, help="Positive GitHub issue number for --emit-216-task.")
+    p_cont.add_argument("--acceptance-criterion", action="append", help="Acceptance criterion for --emit-216-task.")
+    p_cont.add_argument("--priority", default="normal", choices=("low", "normal", "high", "urgent"))
     p_cont.add_argument("--json", action="store_true", help="Print JSON output to stdout.")
     p_cont.set_defaults(func=_cmd_continue)
+
+    p_srv = sub.add_parser("serve", help="Run the loopback-only local web operator console.")
+    p_srv.add_argument("--host", default="127.0.0.1", help="Loopback bind host (127.0.0.1, localhost, or ::1).")
+    p_srv.add_argument("--port", type=int, default=18090, help="Loopback TCP port (default: 18090).")
+    p_srv.add_argument(
+        "--state-dir",
+        type=Path,
+        default=Path.home() / ".local" / "share" / "rootedops-chatgpt-migration",
+        help="Private mode-0700 directory for uploads, manifests, staged memories, and ledger.",
+    )
+    p_srv.add_argument("--server", default=None, help="Optional default Omnigent server URL.")
+    p_srv.add_argument("--token-file", type=Path, default=None, help="Optional mode-0600 bearer token file.")
+    p_srv.set_defaults(func=_cmd_serve)
 
     return parser
 

@@ -50,6 +50,7 @@ python3 scripts/omnigent_chatgpt_migrate.py search \
   --query "host-gateway"
 
 # 7. Prepare a separate cross-agent continuation session (dry-run by default)
+#    Optional: add --emit-216-task <path> --repository OWNER/NAME to export a #216 task draft JSON
 python3 scripts/omnigent_chatgpt_migrate.py continue \
   --project RootedOps \
   --harness antigravity \
@@ -60,7 +61,17 @@ python3 scripts/omnigent_chatgpt_migrate.py continue \
   --source-chatgpt-id chatgpt-conv-example \
   --memory-path /projects/RootedOps/omnigent-oidc-routing \
   --objective "Verify current Compose OIDC settings and prepare follow-up check"
+
+# 8. Optional: run the loopback-only web operator console (127.0.0.1) for the 7-step browser workflow
+python3 scripts/omnigent_chatgpt_migrate.py serve \
+  --state-dir "$HOME/.local/share/rootedops-chatgpt-migration" \
+  --server https://omnigent.dankmushrooms.net \
+  --port 18090
 ```
+
+## Project continuity templates
+
+Default-deny starter templates (`manifest.template.json`, `instructions.md`, and `decisions.md`) live under [projects/](projects/README.md) for `RootedOps`, `MushroomProcess`, `OrgWorks`, `SignatureGate`, and selective `BookWorks` infrastructure development. Copy them into a private mode-`0700` directory outside Git before populating real IDs or exclusions.
 
 ## Authentication
 

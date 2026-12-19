@@ -95,6 +95,80 @@ During an isolated TestN restore:
 
 Native runner disaster recovery remains separately tracked in RootedOps issue #210.
 
+## Independent review and `v0.24.0` contract fixes
+
+Reconciliation against the locally installed Omnigent `v0.24.0` package (`omnigent 0.24.0`) and a disposable loopback SQLite server identified and fixed four concrete mismatches that mock tests alone did not catch:
+
+1. **`GET /v1/memory/entries` pagination cap:** Upstream `v0.24.0` enforces `page_size <= 100` (`MAX_PAGE_SIZE = 100`). Previously the client sent `page_size=200`, which failed with HTTP `422` whenever `OMNIGENT_FEATURES=memory` was enabled. Fixed via `MAX_MEMORY_PAGE_SIZE = 100`, plus client-side validation of `MAX_PATH_LENGTH = 512`, `MAX_DESCRIPTION_LENGTH = 512`, and `MAX_CONTENT_BYTES = 16_000`.
+2. **Session title max length:** `SessionCreateRequest.title` enforces `max_length=200` (`USER_SESSION_TITLE_MAX_CHARS = 200`). Previously `planner.py` and `continuation.py` truncated to `240` chars, causing HTTP `422` on long ChatGPT titles. Fixed via `MAX_SESSION_TITLE_CHARS = 200`.
+3. **Label column limits:** `SqlConversationLabel` defines `key VARCHAR(128)` and `value VARCHAR(256)` (`LABEL_VALUE_MAX_LEN = 256`). SQLite silently permits longer strings while PostgreSQL enforces the limit. `planner.py` and `continuation.py` now bound all label keys to `128` chars and all label values to `256` chars (previously continuation labels sliced to `500`).
+4. **Duplicate bundled attachment uploads & changed-source detection:** When an attachment appeared in both `metadata.attachments` and `content.parts`, `bundled_attachments_to_upload` listed and uploaded it twice. Now deduplicated in order. Duplicate conversations whose `content_hash` changed in a newer export still stay `skip_duplicate` (never overwriting existing archives), while setting `content_changed: true` and emitting a review warning.
+
+## Live disposable synthetic acceptance (`v0.24.0`)
+
+Verified end-to-end against an isolated, disposable SQLite Omnigent `v0.24.0` instance on `127.0.0.1` (no production connection, no Docker privileges required, automated in `tests/test_omnigent_migration_web.py`):
+
+- `POST /v1/imports` with `source="chatgpt"` rejected with HTTP `422` as expected.
+- Default mode (`Feature.MEMORY` disabled): `memory_enabled() == False`; approved memory entry staged privately to `staged-memories/projects__RootedOps__omnigent-oidc-routing.md`, unapproved entry skipped.
+- Memory-enabled mode (`OMNIGENT_FEATURES=memory`): `memory_enabled() == True`; approved entry written via `PUT /v1/memory/entry`, unapproved entry skipped, and subsequent reimport deduplicated cleanly.
+- Selective import & exclusion: 2 selected conversations imported, 1 excluded, 2 unselected never sent (`GET /v1/sessions?include_archived=true&search_query=tomato` returns `0`).
+- Non-executable history: imported sessions have `archived=True`, `host_id=None`, `runner_id=None`, `status=idle`, `omnigent.import.source=chatgpt`, and item types restricted to `{"message", "resource_event"}` (no `function_call`, `terminal_command`, or `slash_command`).
+- Bundled attachment `file-synth-001-architecture-note.txt` uploaded once.
+- Searchability: `GET /v1/sessions?include_archived=true&project=RootedOps-Synthetic-Pilot&search_query=host-gateway` returns `1` hit (`include_archived=false` returns `0`).
+- Cross-machine reimport idempotency with a fresh empty state ledger: `conversations_duplicate_skipped=2`, `conversations_to_import=0`, `memories_duplicate_skipped=1`, `projects_to_reuse=1`.
+- Continuation session created separately (`distinct=True`, `archived=False`, `host_id=None`, `status=idle`) with bounded provenance labels and untrusted-history framing.
+
+## Web-oriented operator workflow and upstream gaps
+
+Because Omnigent `v0.24.0`'s built-in web UI (`ImportSessionsPanel.tsx`) only covers local coding harnesses in `HOST_PORTABLE_IMPORT_SOURCES` (`claude`, `codex`, `pi`, `opencode`) and provides no browser archive upload, selection, redaction, or memory-review flow, RootedOps adds a minimal **loopback-only local web operator console** (`integrations/omnigent_migration/web.py`, invoked via `scripts/omnigent_chatgpt_migrate.py serve`):
+
+1. Load an official ChatGPT export `.zip`/directory by local path or bounded private upload (mode `0600` in mode-`0700` staging dir; original archive untouched).
+2. View inventory counts, `gizmo_id` groups, branch/attachment statistics, and unsupported-metadata notices.
+3. Filter, review, and selectively check conversations into a target Omnigent project.
+4. Edit exclusions, regex redaction rules, project mapping/instructions, approved memory entries, and preview dry-run plans (optionally checking the target server for duplicates and `/v1/memory`).
+5. Apply approved historical import (requires explicit confirmation checkbox; supports safe resume).
+6. Generate/edit a reviewed continuation summary and export a `#216`-compatible task submission draft JSON.
+7. Preview and create a separate native continuation session (requires explicit confirmation checkbox).
+
+Security controls: strictly binds to loopback (`127.0.0.1`, `localhost`, `::1`), enforces `Host`/`Origin` validation, requires a per-process CSPRNG `X-Migration-CSRF` header on all `POST` requests, sets strict CSP/framing headers, renders all untrusted archive text via DOM `textContent`, and never persists bearer tokens.
+
+## Project continuity templates and `#216` coordination
+
+Default-deny, non-invented templates live under `integrations/omnigent_migration/projects/` for:
+
+1. `RootedOps` (`rootedops/`, preferred first pilot)
+2. `MushroomProcess` (`mushroomprocess/`)
+3. `OrgWorks` (`orgworks/`)
+4. `SignatureGate` (`signaturegate/`)
+5. `BookWorks-Infrastructure` (`bookworks-infra/`, selective infrastructure/build-pipeline conversations only)
+
+Each directory provides `manifest.template.json` (`selected: false`, empty `chatgpt_gizmo_ids`/`conversation_ids`, no invented session IDs), `instructions.md`, and `decisions.md`.
+
+### Coordination with RootedOps `#216` (durable orchestration)
+
+RootedOps `#216` (developed on separate branches; not modified or duplicated here) owns worker routing, reservations, workspace receipts, and durable task state. A reviewed migrated conversation hands off cleanly into `#216` via `build_issue_216_task_submission()` (CLI: `continue --emit-216-task <path>`, or Step 6 in the local web console), emitting a JSON draft matching `#216`'s `validate_submission` contract:
+
+- `objectives` (non-empty list of reviewed current statements)
+- `acceptance_criteria` (optional list of verifiable criteria)
+- `repository` (`OWNER/NAME`), `source_revision` (exact 40-char Git SHA), `task_branch` (required together for repo tasks)
+- `issue`, `priority` (`low`|`normal`|`high`|`urgent`), `deadline`, `idempotency_key`, optional `routing`
+- `provenance` block recording `source_kind="reviewed_chatgpt_migration_continuation"`, `untrusted_historical_inputs_reviewed=true`, `source_session_ids`, `source_chatgpt_ids`, and `memory_paths`
+
+The operator submits that reviewed JSON separately through `#216`'s orchestration CLI when ready.
+
+## Concrete first-project (`RootedOps`) migration acceptance procedure
+
+1. Keep the real official ChatGPT export ZIP outside Git in a private mode-`0700` directory (for example `$HOME/.local/share/rootedops-chatgpt-migration`). Do not modify the original archive.
+2. Start the loopback console or run the CLI locally:
+   - Web: `python3 scripts/omnigent_chatgpt_migrate.py serve --state-dir "$HOME/.local/share/rootedops-chatgpt-migration" --server https://omnigent.dankmushrooms.net`
+   - Or CLI: `inventory` -> `init-manifest` using `integrations/omnigent_migration/projects/rootedops/manifest.template.json` as reference.
+3. Map only the verified `RootedOps` `gizmo_id` (or explicit `conversation_ids`), add exclusions and regex redaction rules, supply reviewed `project_instructions` from `AGENTS.md`, and leave any unreviewed memory entries `approved: false`.
+4. Run dry-run `plan --server https://omnigent.dankmushrooms.net`; confirm zero `blocked_secrets`, zero unwanted conversations, and verify `memory_api_available` status (`false` is expected unless `OMNIGENT_FEATURES=memory` is separately approved).
+5. Run live `import --apply --confirm-import` for 1–3 representative `RootedOps` threads first (including one branched thread if available).
+6. In the Omnigent web UI, verify each imported session appears under Archived in project `RootedOps`, shows `chatgpt` provenance, has no bound host/runner, is searchable via archived search, and contains no executable tool calls.
+7. Re-run `plan` with the same (and a fresh empty) state ledger and confirm `conversations_to_import == 0`.
+8. Run `continue` (or Step 6–7 in the web console) with an explicit workspace path and Git checkpoint to create a separate executable native session (or export a `#216` task submission draft). Confirm no historical action is replayed.
+
 ## Candidate pilot sequence
 
 Eventual real-data pilot order (only after synthetic acceptance and separate operator authorization):
@@ -103,5 +177,5 @@ Eventual real-data pilot order (only after synthetic acceptance and separate ope
 2. `MushroomProcess`
 3. `OrgWorks`
 4. `SignatureGate`
-5. `SignatureGate-Appsmith`
+5. `SignatureGate-Appsmith` (separate UI repository)
 6. Selected `BookWorks` infrastructure and development conversations only

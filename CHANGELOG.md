@@ -5,7 +5,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 ## [Unreleased]
 
 - Add opt-in Omnigent v0.24.0 production Compose integration (`omnigent` profile) with Authentik OIDC, registry-verified immutable image digests, fail-closed configuration validation, NGINX WebSocket vhosts, pinned native host registration helper, platform-independent AI resource capability registry, and optional backup/TestN-isolated recovery hooks.
-- Add local-first, zero-fork ChatGPT export migration and cross-agent continuation CLI (`integrations/omnigent_migration/`, `scripts/omnigent_chatgpt_migrate.py`) with safe archive inspection, split-JSON and branch-tree normalization, default-deny manifests, local secret scanning/redaction, idempotent Omnigent v0.24.0 REST import, reviewed memory staging, and synthetic acceptance tests.
+- Add local-first, zero-fork ChatGPT export migration and cross-agent continuation tooling (`integrations/omnigent_migration/`, `scripts/omnigent_chatgpt_migrate.py`) with safe archive inspection, split-JSON and branch-tree normalization, default-deny manifests, local secret scanning/redaction, idempotent Omnigent v0.24.0 REST import (verified against a disposable v0.24.0 server with exact pagination/title/label bounds and attachment deduplication), loopback-only web operator console (`serve`), `#216`-compatible task draft export, five project continuity templates, and synthetic acceptance tests.
 
 ## [1.7.0] - 2026-12-03
 

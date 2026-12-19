@@ -16,6 +16,11 @@ from typing import Any
 
 from . import SCHEMA_VERSION
 from .chatgpt import ExportInventory
+from .client import (
+    MAX_MEMORY_CONTENT_BYTES,
+    MAX_MEMORY_DESCRIPTION_LENGTH,
+    MAX_MEMORY_PATH_LENGTH,
+)
 from .redaction import RedactionRule, verify_private_regular_file
 
 VALID_MEMORY_PREFIXES: tuple[str, ...] = ("/user/", "/feedback/", "/projects/", "/reference/")
@@ -42,10 +47,22 @@ class MemoryEntrySpec:
             raise ManifestValidationError(
                 f"Memory path {self.path!r} must use Omnigent's /user, /feedback, /projects, or /reference namespace"
             )
+        if len(self.path) > MAX_MEMORY_PATH_LENGTH:
+            raise ManifestValidationError(
+                f"Memory path {self.path!r} exceeds Omnigent v0.24.0 limit ({MAX_MEMORY_PATH_LENGTH} chars)"
+            )
         if not self.description.strip():
             raise ManifestValidationError(f"Memory entry {self.path!r} requires a non-empty description")
+        if len(self.description) > MAX_MEMORY_DESCRIPTION_LENGTH:
+            raise ManifestValidationError(
+                f"Memory entry {self.path!r} description exceeds {MAX_MEMORY_DESCRIPTION_LENGTH} chars"
+            )
         if not self.content.strip():
             raise ManifestValidationError(f"Memory entry {self.path!r} requires non-empty content")
+        if len(self.content.encode("utf-8")) > MAX_MEMORY_CONTENT_BYTES:
+            raise ManifestValidationError(
+                f"Memory entry {self.path!r} content exceeds Omnigent v0.24.0 limit ({MAX_MEMORY_CONTENT_BYTES} bytes)"
+            )
 
 
 @dataclass(frozen=True)

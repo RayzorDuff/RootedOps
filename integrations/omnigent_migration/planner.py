@@ -20,7 +20,13 @@ from typing import Any
 from . import SCHEMA_VERSION
 from .archive import ExportArchive
 from .chatgpt import ExportInventory, NormalizedConversation, NormalizedMessageNode
-from .client import OmnigentAPIError, OmnigentClient
+from .client import (
+    MAX_LABEL_KEY_LEN,
+    MAX_LABEL_VALUE_LEN,
+    MAX_SESSION_TITLE_CHARS,
+    OmnigentAPIError,
+    OmnigentClient,
+)
 from .manifests import MemoryEntrySpec, MigrationManifest, ProjectContextSpec
 from .redaction import (
     RedactionRule,
@@ -68,6 +74,7 @@ class PlannedConversation:
     secret_findings: dict[str, int] = field(default_factory=dict)
     bundled_attachments_to_upload: tuple[str, ...] = ()
     external_pointer_attachments: int = 0
+    content_changed: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -78,6 +85,7 @@ class PlannedConversation:
             "action": self.action,
             "reason": self.reason,
             "existing_session_id": self.existing_session_id,
+            "content_changed": self.content_changed,
             "source_created_at": self.conversation.create_time_iso,
             "source_updated_at": self.conversation.update_time_iso,
             "is_archived_in_source": self.conversation.is_archived,
@@ -484,29 +492,32 @@ def build_session_labels(conv: NormalizedConversation) -> dict[str, str]:
     """
     labels = {
         IMPORT_SOURCE_LABEL_KEY: "chatgpt",
-        IMPORT_EXTERNAL_SESSION_ID_LABEL_KEY: conv.conversation_id,
-        LABEL_MIGRATION_SCHEMA: SCHEMA_VERSION,
-        LABEL_MIGRATION_DEDUP_KEY: conv.dedup_key,
+        IMPORT_EXTERNAL_SESSION_ID_LABEL_KEY: conv.conversation_id[:MAX_LABEL_VALUE_LEN],
+        LABEL_MIGRATION_SCHEMA: SCHEMA_VERSION[:MAX_LABEL_VALUE_LEN],
+        LABEL_MIGRATION_DEDUP_KEY: conv.dedup_key[:MAX_LABEL_VALUE_LEN],
         LABEL_MIGRATION_RECORD_KIND: "historical_archive",
         LABEL_MIGRATION_SOURCE_ARCHIVED: "true" if conv.is_archived else "false",
         LABEL_MIGRATION_BRANCH_POINTS: str(conv.branch_points),
         LABEL_MIGRATION_CONTENT_HASH: conv.content_hash[:32],
     }
     if conv.gizmo_id:
-        labels[LABEL_MIGRATION_SOURCE_PROJECT_ID] = conv.gizmo_id
+        labels[LABEL_MIGRATION_SOURCE_PROJECT_ID] = conv.gizmo_id[:MAX_LABEL_VALUE_LEN]
     if conv.create_time_iso:
-        labels[LABEL_MIGRATION_SOURCE_CREATED_AT] = conv.create_time_iso
+        labels[LABEL_MIGRATION_SOURCE_CREATED_AT] = conv.create_time_iso[:MAX_LABEL_VALUE_LEN]
     if conv.update_time_iso:
-        labels[LABEL_MIGRATION_SOURCE_UPDATED_AT] = conv.update_time_iso
-    return labels
+        labels[LABEL_MIGRATION_SOURCE_UPDATED_AT] = conv.update_time_iso[:MAX_LABEL_VALUE_LEN]
+    return {
+        k[:MAX_LABEL_KEY_LEN]: str(v)[:MAX_LABEL_VALUE_LEN]
+        for k, v in labels.items()
+    }
 
 
 def _collect_server_state(
     client: OmnigentClient | None,
-) -> tuple[dict[str, str], dict[str, str], dict[str, str], bool | None, list[str]]:
-    """Query Omnigent for existing projects, imported ChatGPT dedup keys, and memory entries."""
+) -> tuple[dict[str, str], dict[str, str], dict[str, str], dict[str, str], bool | None, list[str]]:
+    """Query Omnigent for existing projects, imported ChatGPT dedup keys, content hashes, and memory entries."""
     if client is None:
-        return {}, {}, {}, None, []
+        return {}, {}, {}, {}, None, []
 
     warnings: list[str] = []
     projects_by_name: dict[str, str] = {}
@@ -517,6 +528,7 @@ def _collect_server_state(
             projects_by_name[name] = pid
 
     sessions_by_dedup: dict[str, str] = {}
+    session_hashes: dict[str, str] = {}
     for sess in client.list_sessions(include_archived=True):
         sid = sess.get("id")
         labels = sess.get("labels") or {}
@@ -526,10 +538,15 @@ def _collect_server_state(
             continue
         dkey = labels.get(LABEL_MIGRATION_DEDUP_KEY)
         ext_id = labels.get(IMPORT_EXTERNAL_SESSION_ID_LABEL_KEY)
+        chash = labels.get(LABEL_MIGRATION_CONTENT_HASH)
         if isinstance(dkey, str) and dkey:
             sessions_by_dedup[dkey] = sid
+            if isinstance(chash, str) and chash:
+                session_hashes[dkey] = chash
         if isinstance(ext_id, str) and ext_id:
             sessions_by_dedup[ext_id] = sid
+            if isinstance(chash, str) and chash:
+                session_hashes[ext_id] = chash
 
     memory_hashes: dict[str, str] = {}
     mem_available = client.memory_enabled()
@@ -547,7 +564,7 @@ def _collect_server_state(
             "until OMNIGENT_FEATURES=memory is explicitly enabled by the operator."
         )
 
-    return projects_by_name, sessions_by_dedup, memory_hashes, mem_available, warnings
+    return projects_by_name, sessions_by_dedup, session_hashes, memory_hashes, mem_available, warnings
 
 
 def build_migration_plan(
@@ -560,7 +577,7 @@ def build_migration_plan(
     only_conversation_ids: tuple[str, ...] = (),
 ) -> MigrationPlan:
     """Evaluate selection, exclusions, redactions, secrets, and deduplication without mutating Omnigent."""
-    server_projects, server_sessions, server_memories, mem_available, warnings = _collect_server_state(
+    server_projects, server_sessions, server_hashes, server_memories, mem_available, warnings = _collect_server_state(
         client
     )
     exclude_conv_ids = set(manifest.exclude_conversation_ids)
@@ -659,21 +676,36 @@ def build_migration_plan(
 
         # Check deduplication across server + local ledger.
         existing_sid = server_sessions.get(conv.dedup_key) or server_sessions.get(conv.conversation_id)
+        prior_hash = server_hashes.get(conv.dedup_key) or server_hashes.get(conv.conversation_id)
         dedup_source = "Omnigent server"
         if existing_sid is None and ledger is not None:
             rec = ledger.get_conversation_record(conv.dedup_key)
             if rec is not None and isinstance(rec.get("session_id"), str):
                 existing_sid = rec["session_id"]
                 dedup_source = "local state ledger"
+                if isinstance(rec.get("content_hash"), str):
+                    prior_hash = rec["content_hash"]
 
         if existing_sid is not None:
+            changed = bool(
+                prior_hash and not conv.content_hash.startswith(prior_hash) and prior_hash != conv.content_hash
+            )
+            reason = f"already imported on {dedup_source} as {existing_sid}"
+            if changed:
+                reason += " (source content changed since prior import; existing archive preserved unchanged)"
+                warnings.append(
+                    f"Conversation {conv.conversation_id!r} ({conv.title!r}) already exists as {existing_sid} "
+                    "but has a newer content hash in this export. Preserving the existing archive unchanged; "
+                    "create a reviewed continuation summary if newer messages matter."
+                )
             planned_convs.append(
                 PlannedConversation(
                     conversation=conv,
                     target_project_name=matched_spec.omnigent_project_name,
                     action="skip_duplicate",
-                    reason=f"already imported on {dedup_source} as {existing_sid}",
+                    reason=reason,
                     existing_session_id=existing_sid,
+                    content_changed=changed,
                 )
             )
             continue
@@ -682,11 +714,14 @@ def build_migration_plan(
         _, redaction_counts, secret_findings = _apply_redaction_to_conversation_text(
             conv, manifest.redaction_rules
         )
-        bundled = tuple(
-            att.archive_member
-            for att in conv.attachments
-            if manifest.include_bundled_attachments and att.archive_member
-        )
+        seen_members: set[str] = set()
+        deduped_bundled: list[str] = []
+        if manifest.include_bundled_attachments:
+            for att in conv.attachments:
+                if att.archive_member and att.archive_member not in seen_members:
+                    seen_members.add(att.archive_member)
+                    deduped_bundled.append(att.archive_member)
+        bundled = tuple(deduped_bundled)
         external_only = sum(1 for att in conv.attachments if att.availability != "bundled_in_export")
 
         if secret_findings and manifest.block_on_probable_secrets:
@@ -917,7 +952,7 @@ def execute_migration_plan(
                 redaction_rules=manifest.redaction_rules,
             )
             labels = build_session_labels(conv)
-            safe_title = f"[ChatGPT Archive] {conv.title}"[:240]
+            safe_title = f"[ChatGPT Archive] {conv.title}"[:MAX_SESSION_TITLE_CHARS]
 
             try:
                 created_session = client.create_session(

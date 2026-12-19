@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import SCHEMA_VERSION
-from .client import OmnigentClient
+from .client import MAX_LABEL_KEY_LEN, MAX_LABEL_VALUE_LEN, MAX_SESSION_TITLE_CHARS, OmnigentClient
 
 HARNESS_TO_BUILTIN_AGENT_NAME: dict[str, str] = {
     "antigravity": "antigravity-native-ui",
@@ -129,20 +129,109 @@ def render_continuation_prompt(spec: ContinuationSpec) -> str:
     return "\n".join(lines)
 
 
+def _bounded_csv(values: tuple[str, ...], limit: int = MAX_LABEL_VALUE_LEN) -> str:
+    """Join IDs with commas without exceeding Omnigent's label length limit."""
+    out: list[str] = []
+    length = 0
+    for val in values:
+        item = val.strip()
+        if not item:
+            continue
+        added = len(item) + (1 if out else 0)
+        if length + added > limit:
+            if not out:
+                return item[:limit]
+            break
+        out.append(item)
+        length += added
+    return ",".join(out)
+
+
 def build_continuation_labels(spec: ContinuationSpec) -> dict[str, str]:
     """Build explicit provenance labels linking the continuation session back to historical archives."""
     labels = {
-        LABEL_CONTINUATION_SCHEMA: SCHEMA_VERSION,
-        LABEL_CONTINUATION_SOURCE_SESSIONS: ",".join(spec.source_session_ids)[:500],
-        LABEL_CONTINUATION_TARGET_HARNESS: spec.target_harness.lower(),
-        LABEL_CONTINUATION_WORKSPACE: spec.workspace[:500],
+        LABEL_CONTINUATION_SCHEMA: SCHEMA_VERSION[:MAX_LABEL_VALUE_LEN],
+        LABEL_CONTINUATION_SOURCE_SESSIONS: _bounded_csv(spec.source_session_ids, MAX_LABEL_VALUE_LEN),
+        LABEL_CONTINUATION_TARGET_HARNESS: spec.target_harness.lower()[:MAX_LABEL_VALUE_LEN],
+        LABEL_CONTINUATION_WORKSPACE: spec.workspace[:MAX_LABEL_VALUE_LEN],
     }
     if spec.source_chatgpt_ids:
-        labels[LABEL_CONTINUATION_SOURCE_CHATGPT_IDS] = ",".join(spec.source_chatgpt_ids)[:500]
+        labels[LABEL_CONTINUATION_SOURCE_CHATGPT_IDS] = _bounded_csv(
+            spec.source_chatgpt_ids, MAX_LABEL_VALUE_LEN
+        )
     if spec.git_branch or spec.git_commit:
         ref = f"{spec.git_branch or ''}@{spec.git_commit or ''}".strip("@")
-        labels[LABEL_CONTINUATION_GIT_REF] = ref[:200]
-    return labels
+        labels[LABEL_CONTINUATION_GIT_REF] = ref[: min(200, MAX_LABEL_VALUE_LEN)]
+    return {
+        k[:MAX_LABEL_KEY_LEN]: str(v)[:MAX_LABEL_VALUE_LEN]
+        for k, v in labels.items()
+    }
+
+
+def build_issue_216_task_submission(
+    spec: ContinuationSpec,
+    *,
+    repository: str | None = None,
+    issue: int | None = None,
+    acceptance_criteria: tuple[str, ...] = (),
+    priority: str = "normal",
+    deadline: str | None = None,
+    idempotency_key: str | None = None,
+    routing: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build a draft task submission JSON compatible with RootedOps #216 orchestration.
+
+    Does not invoke or modify #216 orchestration code; produces a reviewed payload
+    the operator can submit separately via `ai_worker_orchestration.py submit`.
+    """
+    spec.validate()
+    import hashlib
+    import re
+
+    repo_val = repository.strip() if isinstance(repository, str) and repository.strip() else None
+    if repo_val is not None:
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo_val):
+            raise ValueError(f"repository must be OWNER/NAME (got {repo_val!r})")
+        if not spec.git_commit or not re.fullmatch(r"[0-9a-fA-F]{40}", spec.git_commit.strip()):
+            raise ValueError(
+                "repository tasks for #216 require an exact 40-character git_commit source_revision"
+            )
+        if not spec.git_branch or not spec.git_branch.strip():
+            raise ValueError("repository tasks for #216 require an explicit git_branch task_branch")
+    if issue is not None and (isinstance(issue, bool) or issue <= 0):
+        raise ValueError("issue must be a positive GitHub issue number")
+    if priority not in ("low", "normal", "high", "urgent"):
+        raise ValueError(f"priority must be low, normal, high, or urgent (got {priority!r})")
+
+    default_key = (
+        f"chatgpt-cont-{hashlib.sha256(('|'.join(spec.source_session_ids) + '|' + spec.objective).encode('utf-8')).hexdigest()[:20]}"
+    )
+    submission: dict[str, Any] = {
+        "idempotency_key": (idempotency_key or default_key)[:200],
+        "objectives": [spec.objective.strip()],
+        "acceptance_criteria": [c.strip() for c in acceptance_criteria if c.strip()],
+        "priority": priority,
+        "provenance": {
+            "schema_version": SCHEMA_VERSION,
+            "source_kind": "reviewed_chatgpt_migration_continuation",
+            "untrusted_historical_inputs_reviewed": True,
+            "source_session_ids": list(spec.source_session_ids),
+            "source_chatgpt_ids": list(spec.source_chatgpt_ids),
+            "memory_paths": list(spec.memory_paths),
+            "target_project_name": spec.project_name,
+        },
+    }
+    if repo_val is not None:
+        submission["repository"] = repo_val
+        submission["source_revision"] = spec.git_commit.strip().lower()  # type: ignore[union-attr]
+        submission["task_branch"] = spec.git_branch.strip()  # type: ignore[union-attr]
+    if issue is not None:
+        submission["issue"] = issue
+    if deadline:
+        submission["deadline"] = deadline
+    if routing:
+        submission["routing"] = dict(routing)
+    return submission
 
 
 def _resolve_target_agent_id(client: OmnigentClient, spec: ContinuationSpec) -> str:
@@ -180,7 +269,7 @@ def plan_or_create_continuation(
     spec.validate()
     prompt_text = render_continuation_prompt(spec)
     labels = build_continuation_labels(spec)
-    title = (spec.title or f"Continue {spec.project_name} ({spec.target_harness})")[:240]
+    title = (spec.title or f"Continue {spec.project_name} ({spec.target_harness})")[:MAX_SESSION_TITLE_CHARS]
 
     preview: dict[str, Any] = {
         "mode": "dry_run",
