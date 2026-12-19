@@ -115,6 +115,56 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(inv.domain("codex", "fixture-id"), inv.domain("codex", "fixture-id"))
         self.assertIsNone(inv.domain("codex", None))
 
+    def write_key(self, home, data=b"k" * 64, mode=0o600):
+        import os
+        path = Path(home, inv.QUOTA_DOMAIN_KEY)
+        path.parent.mkdir(parents=True)
+        path.write_bytes(data)
+        os.chmod(path, mode)
+        return path
+
+    def key_for(self, home):
+        import os
+        import pwd
+        me = pwd.getpwuid(os.geteuid()).pw_name
+        return inv.quota_domain_key(me, home)
+
+    def test_keyed_quota_domain_resists_guessing_and_still_correlates(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            self.assertEqual(self.key_for(a), (None, inv.UNKEYED_SCHEME))
+            self.write_key(a)
+            self.write_key(b)
+            key_a, scheme_a = self.key_for(a)
+            key_b, scheme_b = self.key_for(b)
+        self.assertTrue(scheme_a.startswith("hmac-sha256:"))
+        self.assertEqual(scheme_a, scheme_b)
+        keyed = inv.domain("antigravity", "user@example.org", key=key_a)
+        # One shared key: the same account correlates across worker accounts.
+        self.assertEqual(keyed, inv.domain("antigravity", "user@example.org", key=key_b))
+        # A guesser without the key cannot reproduce the identifier.
+        self.assertNotEqual(keyed, inv.domain("antigravity", "user@example.org"))
+        self.assertNotIn(key_a.decode(), scheme_a)
+
+    def test_unsafe_key_disables_quota_domain(self):
+        import os
+        import tempfile
+        for data, mode in ((b"k" * 64, 0o644), (b"short", 0o600)):
+            with self.subTest(mode=oct(mode)), tempfile.TemporaryDirectory() as home:
+                self.write_key(home, data, mode)
+                self.assertEqual(self.key_for(home), (None, inv.INVALID_KEY_SCHEME))
+        with tempfile.TemporaryDirectory() as home:
+            real = Path(home, "real")
+            real.write_bytes(b"k" * 64)
+            os.chmod(real, 0o600)
+            Path(home, inv.QUOTA_DOMAIN_KEY).parent.mkdir(parents=True)
+            Path(home, inv.QUOTA_DOMAIN_KEY).symlink_to(real)
+            self.assertEqual(self.key_for(home), (None, inv.INVALID_KEY_SCHEME))
+
+    def test_routing_projection_carries_domain_scheme(self):
+        row = dict(inv.base_record("ai-rooted", "codex"), quota_domain_scheme=inv.UNKEYED_SCHEME)
+        self.assertEqual(inv.routing_snapshot([row])["resources"][0]["quota_domain_scheme"], inv.UNKEYED_SCHEME)
+
     def test_bad_reset(self):
         self.assertIsNone(inv.utc_reset("not-a-date"))
         self.assertIsNone(inv.utc_reset("2026-12-18T11:20:00"))
