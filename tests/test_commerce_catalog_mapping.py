@@ -112,59 +112,7 @@ class CatalogMappingUnitTests(unittest.TestCase):
         self.assertEqual(sent["action"], "bootstrap_cohort")
         self.assertEqual(len(sent["mappings"]), 24)
 
-    def test_new_product_creation_erp_first_uncertain_recovery_and_no_duplicate_woo(self):
-        db = MagicMock()
-        mp = SimpleNamespace(connect=MagicMock())
-        mp.connect.return_value.__enter__.return_value = db
-
-        erp_calls = []
-
-        def fake_erp(url, auth, method, body):
-            erp_calls.append(url)
-            if url.endswith("create_or_link_product"):
-                return {"message": {
-                    "erp_item_code": "ERP-NEW-25", "erp_content_name": "ERP-NEW-25",
-                    "erp_public_title": "New Substrate Bag", "erp_publication_status": "Draft",
-                    "erp_editorial_hash": "hash-erp-25", "source_key": "rootedops:catalog:k1",
-                }}
-            return {"message": {"name": "CCM-NEW-25", "item": "ERP-NEW-25", "sync_enabled": False, "sync_status": "Pending"}}
-
-        erp = SimpleNamespace(base="https://erp.danks.store", authorization="tok", request=fake_erp)
-        req = {
-            "request_id": "00000000-0000-0000-0000-000000000025",
-            "claim_token": "00000000-0000-0000-0000-000000000099",
-            "idempotency_key": "k1",
-            "ecommerce_id": 86,
-            "provider": "woocommerce",
-            "site_key": "danks.store",
-            "payload": {
-                "public_title": "New Substrate Bag", "sku": "SKU-NEW-25", "erp_item_code": "ERP-NEW-25",
-                "uom": "Nos", "category": "Substrates", "price": "19.99", "currency": "USD",
-                "tax_class": "taxable_physical", "product_type": "simple", "weight_oz": 80,
-            },
-        }
-
-        # 1. Timeout during Woo POST marks request uncertain without completing
-        woo_timeout = SimpleNamespace(
-            find_by_source_or_sku=Mock(return_value=None),
-            create_simple_draft=Mock(side_effect=TimeoutError("network timeout")),
-        )
-        with self.assertRaises(TimeoutError):
-            cm.execute_new_product_request(mp, erp, woo_timeout, req)
-        mark_arg = json.loads(db.execute.call_args.args[1][0])
-        self.assertEqual(mark_arg["action"], "mark_uncertain")
-
-        # 2. Retry finds existing Woo draft by source_key/SKU -> zero duplicate Woo creation!
-        woo_recover = SimpleNamespace(
-            find_by_source_or_sku=Mock(return_value={"id": 3025, "name": "New Substrate Bag", "status": "draft", "meta_data": []}),
-            create_simple_draft=Mock(side_effect=AssertionError("Must not create duplicate Woo product on retry")),
-        )
-        done = cm.execute_new_product_request(mp, erp, woo_recover, req)
-        self.assertEqual(done["external_product_id"], "3025")
-        self.assertEqual(done["woo_status"], "draft")
-        self.assertEqual(done["erp_item_code"], "ERP-NEW-25")
-        complete_arg = json.loads(db.execute.call_args.args[1][0])
-        self.assertEqual(complete_arg["action"], "complete_request")
+    # Creation, reconciliation and link verification: tests/test_commerce_catalog_requests.py
 
     def test_erp_create_or_link_requires_positive_price_and_allows_pending_tax_review(self):
         class FakePermissionError(Exception):

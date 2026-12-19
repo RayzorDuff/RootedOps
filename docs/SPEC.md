@@ -4,6 +4,7 @@ These maintained specifications define boundaries and invariants. Operational co
 
 | Contract | Specification | Implementation authority |
 | --- | --- | --- |
+| Cross-application orchestration, execution placement and portability | [Integration architecture](engineering/specifications/integration-architecture.md) | n8n workflows, owning domain services and approved worker exceptions |
 | Recovery bundle, image identity and isolated orchestration | [Recovery](engineering/specifications/recovery.md) | `backup/`, `scripts/recovery_bundle.py`, `scripts/full_restore.py`, recovery/orchestration helpers |
 | Provider-neutral commerce and accounting synchronization | [Commerce](engineering/specifications/commerce.md) | `integrations/commerce/`, `erpnext/apps/rootedops_commerce/`, owning application schemas |
 | Payroll, settlement, bank profiles and operator utilities | [ERPNext](engineering/specifications/erpnext.md) | `erpnext/apps/rootedops_payroll/`, `erpnext/scripts/` |

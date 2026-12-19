@@ -21,6 +21,27 @@ runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
 
 
+def _any_worker(fake):
+    """Let a FakeMP answer both catalog worker RPCs (creation also reports visibility)."""
+    def connect():
+        class Conn:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def execute(self, sql, params):
+                payload = json.loads(params[0])
+                fake.calls.append(payload)
+                return SimpleNamespace(fetchone=lambda: ({"ok": True},))
+
+            def commit(self):
+                pass
+        return Conn()
+    return connect
+
+
 class FakeMP:
     """Records mp_catalog_visibility_worker payloads and answers them in order."""
 
@@ -149,9 +170,8 @@ class VisibilityRequestTests(unittest.TestCase):
 
 class CreationAndPublicationTests(unittest.TestCase):
     def creation(self, visibility, product_type="simple"):
-        db = MagicMock()
-        mp = SimpleNamespace(connect=MagicMock())
-        mp.connect.return_value.__enter__.return_value = db
+        mp = FakeMP()
+        mp.connect = _any_worker(mp)
 
         def fake_erp(url, auth, method, data):
             if url.endswith("create_or_link_product"):
@@ -162,14 +182,16 @@ class CreationAndPublicationTests(unittest.TestCase):
         erp = SimpleNamespace(base="https://erp.example.test", authorization="tok", request=fake_erp)
         created = {}
 
-        def create(*args):
-            body = args[-1]
+        def create(body):
             created["body"] = body
-            return {"id": 3005, "status": "draft", "catalog_visibility": body.get("catalog_visibility"), "meta_data": []}
+            created["doc"] = {"id": 3005, "sku": body["sku"], "status": "draft", "name": body["name"],
+                              "catalog_visibility": body.get("catalog_visibility"), "meta_data": body["meta_data"]}
+            return created["doc"]
 
         woo = SimpleNamespace(find_by_source_or_sku=Mock(return_value=None), create_simple_draft=Mock(side_effect=create),
-                              create_variation_draft=Mock(side_effect=create))
-        payload = {"public_title": "Vis", "sku": "VIS-NEW", "uom": "Nos", "category": "Grain", "price": "12.00",
+                              get_product=Mock(side_effect=lambda pid: created["doc"]))
+        payload = {"public_title": "Vis", "sku": "VIS-NEW", "erp_item_code": "ERP-V", "source_key": "mushroomprocess:t:ecommerce:5",
+                   "uom": "Nos", "category": "Grain", "price": "12.00",
                    "currency": "USD", "tax_class": "pending_erp_review", "product_type": product_type}
         if product_type == "variation":
             payload["parent_woo_id"] = "3100"
@@ -177,19 +199,23 @@ class CreationAndPublicationTests(unittest.TestCase):
             payload["catalog_visibility"] = visibility
         req = {"request_id": "r", "claim_token": "t", "idempotency_key": "k", "ecommerce_id": 5, "payload": payload}
         result = cm.execute_new_product_request(mp, erp, woo, req)
-        return created["body"], result
+        return created.get("body"), result, mp
 
     def test_declared_visibility_is_carried_into_the_draft(self):
-        body, result = self.creation("search")
+        body, result, mp = self.creation("search")
         self.assertEqual((body["status"], body["catalog_visibility"]), ("draft", "search"))
-        self.assertEqual(result["woo_catalog_visibility"], "search")
-        body, _ = self.creation(None)
+        self.assertEqual(result["result"]["woo_catalog_visibility"], "search")
+        readback = [c for c in mp.calls if c.get("source") == "product_creation"]
+        self.assertEqual(readback[0]["results"][0]["catalog_visibility"], "search")
+        body, _, _ = self.creation(None)
         self.assertEqual(body["catalog_visibility"], "hidden")
-        body, result = self.creation("hidden", "variation")
-        self.assertNotIn("catalog_visibility", body)
-        self.assertIsNone(result["woo_catalog_visibility"])
-        with self.assertRaises(ValueError):
-            self.creation("private")
+        body, result, _ = self.creation("hidden", "variation")
+        self.assertIsNone(body)
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("link verification", result["error"])
+        body, result, _ = self.creation("private")
+        self.assertIsNone(body)
+        self.assertEqual(result["status"], "failed")
 
     def test_stock_readback_reports_visibility_and_never_fails_stock(self):
         active = [{"ecommerce_id": 101, "woo_id": 3001}, {"ecommerce_id": 102, "woo_id": 3101, "parent_woo_id": 3100}]
