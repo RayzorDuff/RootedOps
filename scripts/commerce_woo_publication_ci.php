@@ -42,7 +42,8 @@ $snapshot = array('revision' => 1, 'products' => array(array('woo_id' => $id, 's
     'source_key' => 'synthetic:mp', 'available' => 8, 'represented' => array($order->get_id() . ':' . $line => 2))));
 $receipt = rootedops_mp_stock(mp_request($snapshot));
 mp_expect($receipt['revision'] === 1 && $receipt['products'] === array(array(
-    'woo_id' => $id, 'sku' => 'MP-CI-PUBLISHED', 'quantity' => 8, 'woo_status' => 'publish')),
+    'woo_id' => $id, 'sku' => 'MP-CI-PUBLISHED', 'quantity' => 8, 'woo_status' => 'publish',
+    'type' => 'simple', 'purchasable' => true, 'catalog_visibility' => 'visible')),
     'Stock response missing verified destination identity');
 mp_expect(wc_get_product($id)->get_stock_quantity() === 8, 'MP hold double deducted');
 $late = wc_create_order();
