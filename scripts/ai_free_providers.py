@@ -46,7 +46,9 @@ ALLOWED_OPENCODE_PACKAGES = frozenset({
     "@opencode/ai/providers/google",
     "@opencode/ai/providers/openrouter",
     "@opencode/ai/providers/openai-compatible",
+    "@opencode/ai/providers/groq",
 })
+ENV_PLACEHOLDER = re.compile(r"\{env:[A-Z][A-Z0-9_]*\}|\$\{[A-Z][A-Z0-9_]*\}")
 SECRET_KEY_NAMES = frozenset({"apiKey", "api_key", "token", "bearer", "authorization", "secret", "password"})
 SECRET_VALUE_RE = re.compile(
     r"(?:sk-or-v1-[A-Za-z0-9]{16,}|gsk_[A-Za-z0-9]{16,}|nvapi-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,})"
@@ -137,8 +139,46 @@ def detect_opencode_cli() -> dict:
         return {"installed": True, "path": exe, "version": None, "target_version": TARGET_OPENCODE_VERSION}
 
 
-def credential_presence(provider: dict, env: dict | None = None) -> dict:
-    """Check whether required env vars are present and non-empty. Never returns values."""
+def stored_opencode_provider_ids(home: Path | None = None) -> set[str]:
+    """Provider IDs in this account's OpenCode credential store (names only, values never read out).
+
+    Omnigent 0.24.0 seeds this store into every per-session OpenCode server, so a
+    key saved with ``opencode auth login`` reaches native sessions without env
+    passthrough. The legacy ``auth.json`` and the v2 ``opencode.db`` are checked.
+    """
+    base = Path(os.environ.get("XDG_DATA_HOME") or (home or Path.home()) / ".local" / "share") / "opencode"
+    ids: set[str] = set()
+    try:
+        data = json.loads((base / "auth.json").read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            ids |= {str(k) for k, v in data.items() if v}
+    except (OSError, ValueError):
+        pass
+    db = base / "opencode.db"
+    if db.is_file():
+        import sqlite3
+        try:
+            con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
+            try:
+                tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                for table in ("credential", "credentials", "auth"):
+                    if table in tables:
+                        cols = [r[1] for r in con.execute(f"PRAGMA table_info({table})")]
+                        col = next((c for c in ("provider_id", "providerID", "provider", "id") if c in cols), None)
+                        if col:
+                            ids |= {str(r[0]) for r in con.execute(f"SELECT {col} FROM {table}") if r[0]}
+            finally:
+                con.close()
+        except sqlite3.Error:
+            pass
+    return ids
+
+
+def credential_presence(provider: dict, env: dict | None = None, stored: set[str] | None = None) -> dict:
+    """Check env vars or the account's OpenCode credential store. Never returns values."""
+    if stored is not None and provider["provider_id"] in stored:
+        return {"required_env_vars": list(provider.get("env_vars") or []), "env_var_present": {},
+                "credential_available": True, "credential_source": "opencode_credential_store"}
     source = os.environ if env is None else env
     vars_required = list(provider.get("env_vars") or [])
     present = {}
@@ -198,7 +238,7 @@ def _scan_for_secrets(obj, path: str = "$") -> list[str]:
         for k, v in obj.items():
             if k in SECRET_KEY_NAMES and isinstance(v, str) and v.strip():
                 # Allow pure env placeholders like ${VAR_NAME}.
-                if not re.fullmatch(r"\$\{[A-Z][A-Z0-9_]*\}", v.strip()):
+                if not ENV_PLACEHOLDER.fullmatch(v.strip()):
                     issues.append(f"{path}.{k}: hardcoded secret-like key rejected")
             issues.extend(_scan_for_secrets(v, f"{path}.{k}"))
     elif isinstance(obj, list):
@@ -214,7 +254,7 @@ def validate_base_url(url: str) -> None:
     if not isinstance(url, str) or not url:
         raise ProviderConfigError("base_url_invalid", "baseURL must be a non-empty string")
     # Allow ${ENV_VAR} placeholder in path segments (e.g. Cloudflare account ID).
-    sanitized = re.sub(r"\$\{[A-Z][A-Z0-9_]*\}", "placeholder", url)
+    sanitized = ENV_PLACEHOLDER.sub("placeholder", url)
     parts = urllib.parse.urlsplit(sanitized)
     if parts.scheme == "https" and parts.netloc:
         return
@@ -306,7 +346,7 @@ def validate_opencode_config(config: dict, catalog: dict | None = None) -> list[
                 if not isinstance(rule, dict):
                     errors.append(f"policies[{idx}] must be an object")
                     continue
-                if rule.get("effect") not in ("allow", "deny", "ask"):
+                if rule.get("effect") not in ("allow", "deny"):  # the OpenCode schema has no "ask"
                     errors.append(f"policies[{idx}].effect invalid: {rule.get('effect')!r}")
                 if not isinstance(rule.get("action"), str) or not isinstance(rule.get("resource"), str):
                     errors.append(f"policies[{idx}] requires string action and resource")
@@ -539,8 +579,9 @@ def status_report(catalog: dict, config_path: Path, env: dict | None = None) -> 
     if config_path.exists() and not config_path.is_symlink():
         file_mode = oct(stat.S_IMODE(config_path.stat().st_mode))
     providers_out = []
+    stored = stored_opencode_provider_ids() if env is None else set()
     for prov in catalog["providers"]:
-        creds = credential_presence(prov, env)
+        creds = credential_presence(prov, env, stored)
         providers_out.append({
             "provider_id": prov["provider_id"],
             "registry_id": prov["registry_id"],
@@ -554,6 +595,19 @@ def status_report(catalog: dict, config_path: Path, env: dict | None = None) -> 
             "free_model_count": len(prov.get("free_models", [])),
             "configured_in_opencode": bool(existing and prov["provider_id"] in (existing.get("providers") or {})),
             "qualification": prov.get("qualification", "not_evaluated"),
+            # Independent properties: none implies another.
+            "properties": {
+                "authentication": "credential_present" if creds["credential_available"] else "credential_absent",
+                "availability": "not_probed",
+                "quota": {"scope": prov["quota_scope"], "state": "unknown_until_observed",
+                          "zero_cost_rule": prov.get("zero_cost_rule")},
+                "model_qualification": prov.get("qualification", "not_evaluated"),
+                "privacy_authorization": {
+                    "max_data_classification": prov["privacy"]["max_data_classification"],
+                    "trains_on_data": prov["privacy"].get("trains_on_data"),
+                    "terms_review_required": bool(prov.get("terms_review_required")),
+                    "operator_authorization": "required"},
+            },
         })
     return {
         "observed_at": utc_now(),

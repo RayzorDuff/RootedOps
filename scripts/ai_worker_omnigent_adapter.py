@@ -99,8 +99,8 @@ def is_paid_model_violation(worker, model):
     if "openrouter" in provider and isinstance(model, str):
         return model not in DYNAMIC_MODEL_ROUTERS and not model.endswith(":free")
     allowlist = worker.get("free_model_allowlist")
-    if worker.get("zero_cost_enforced") and isinstance(allowlist, list) and isinstance(model, str):
-        return model not in allowlist
+    if worker.get("zero_cost_enforced"):
+        return not (isinstance(allowlist, list) and model in allowlist)  # fail closed without an allowlist
     return False
 
 

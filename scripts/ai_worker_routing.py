@@ -911,7 +911,7 @@ def evaluate_worker(worker, task, policy, state, now, ledger, failures, sponsor,
                                        model=model_id, provider=provider_id))
         elif worker.get("zero_cost_enforced"):
             allowlist = worker.get("free_model_allowlist")
-            if isinstance(allowlist, list) and model_id not in allowlist:
+            if not isinstance(allowlist, list) or model_id not in allowlist:  # fail closed without an allowlist
                 problems.append(reason("paid_model_rejected",
                                        "free worker model is outside the verified zero-cost allowlist",
                                        model=model_id, provider=provider_id))

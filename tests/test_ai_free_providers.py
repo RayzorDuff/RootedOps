@@ -30,7 +30,7 @@ class FreeProviderConfigTests(unittest.TestCase):
 
     def test_catalog_has_five_priority_providers_disabled_by_default(self):
         ids = {p["provider_id"] for p in self.catalog["providers"]}
-        self.assertEqual(ids, {"google", "groq", "openrouter", "cloudflare-workers-ai", "nvidia-nim"})
+        self.assertEqual(ids, {"google", "groq", "openrouter", "cloudflare-workers-ai", "nvidia"})
         for prov in self.catalog["providers"]:
             self.assertFalse(prov["enabled_default"])
             self.assertEqual(prov["privacy"]["max_data_classification"], "public")
@@ -63,7 +63,7 @@ class FreeProviderConfigTests(unittest.TestCase):
         self.assertIn("groq", merged["providers"])
         self.assertIn("google", merged["providers"])
         self.assertIn("cloudflare-workers-ai", merged["providers"])
-        self.assertIn("nvidia-nim", merged["providers"])
+        self.assertIn("nvidia", merged["providers"])
         # All catalog providers stay denied without credentials & explicit enable.
         cat_policies = {
             r["resource"]: r["effect"]
@@ -181,7 +181,7 @@ class FreeProviderConfigTests(unittest.TestCase):
     def test_inventory_api_providers_separate_and_no_secrets(self):
         records = inv.collect_api_providers(
             env={"GROQ_API_KEY": "secret-value-never-emit"},
-            rate_limits={"nvidia-nim": {"cooldown_until": "2026-12-20T00:00:00Z", "retry_after_seconds": 30,
+            rate_limits={"nvidia": {"cooldown_until": "2026-12-20T00:00:00Z", "retry_after_seconds": 30,
                                         "reachability": "unreachable"}},
         )
         self.assertEqual(len(records), 5)
@@ -193,9 +193,9 @@ class FreeProviderConfigTests(unittest.TestCase):
         self.assertEqual(by_p["groq"]["tokens_consumed"], 0)
         self.assertFalse(by_p["google"]["credential_available"])
         self.assertEqual(by_p["google"]["status"], "missing_credentials")
-        self.assertEqual(by_p["nvidia-nim"]["quota_state"], "rate_limited")
-        self.assertEqual(by_p["nvidia-nim"]["reachability"], "unreachable")
-        self.assertEqual(by_p["nvidia-nim"]["rate_limit"]["retry_after_seconds"], 30)
+        self.assertEqual(by_p["nvidia"]["quota_state"], "rate_limited")
+        self.assertEqual(by_p["nvidia"]["reachability"], "unreachable")
+        self.assertEqual(by_p["nvidia"]["rate_limit"]["retry_after_seconds"], 30)
 
         snap = inv.routing_snapshot([], api_resources=records)
         self.assertEqual(snap["resources"], [])
@@ -205,7 +205,7 @@ class FreeProviderConfigTests(unittest.TestCase):
         policy = routing.load_policy()
         # All 5 priority providers exist in policy.
         providers = {w["provider"] for w in policy["workers"]}
-        for expected in ("openrouter-free", "groq-free", "gemini-api", "cloudflare-workers-ai", "nvidia-nim"):
+        for expected in ("openrouter-free", "groq-free", "gemini-api", "cloudflare-workers-ai", "nvidia"):
             self.assertIn(expected, providers)
 
         # Synthetic worker with paid model on mixed free OpenRouter provider must fail.
@@ -268,6 +268,55 @@ class FreeProviderConfigTests(unittest.TestCase):
         self.assertFalse(spec["dynamic_router"])
         self.assertFalse(spec["dispatch"]["authorized"])
 
+
+
+class CredentialStoreAndZeroCostTests(unittest.TestCase):
+    def test_opencode_store_names_count_as_credentials_without_reading_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Path(tmp) / ".local" / "share" / "opencode"
+            store.mkdir(parents=True)
+            (store / "auth.json").write_text(json.dumps({"groq": {"type": "api", "key": "placeholder-value"}}))
+            old = os.environ.pop("XDG_DATA_HOME", None)
+            try:
+                ids = fp.stored_opencode_provider_ids(Path(tmp))
+            finally:
+                if old is not None:
+                    os.environ["XDG_DATA_HOME"] = old
+            self.assertEqual(ids, {"groq"})
+            catalog = fp.load_catalog()
+            groq = next(p for p in catalog["providers"] if p["provider_id"] == "groq")
+            out = fp.credential_presence(groq, {}, ids)
+            self.assertEqual(out["credential_source"], "opencode_credential_store")
+            self.assertNotIn("placeholder-value", json.dumps(out))
+
+    def test_zero_cost_enforcement_fails_closed_without_allowlist(self):
+        worker = {"cost_tier": "free", "paid_models_present": True, "zero_cost_enforced": True,
+                  "provider": "groq-free"}
+        self.assertTrue(adapter.is_paid_model_violation(worker, "groq/openai/gpt-oss-120b"))
+        worker["free_model_allowlist"] = ["groq/openai/gpt-oss-120b"]
+        self.assertFalse(adapter.is_paid_model_violation(worker, "groq/openai/gpt-oss-120b"))
+        self.assertTrue(adapter.is_paid_model_violation(worker, "groq/llama-paid-70b"))
+
+    def test_catalog_matches_verified_identifiers(self):
+        catalog = fp.load_catalog()
+        by_id = {p["provider_id"]: p for p in catalog["providers"]}
+        self.assertEqual(list(by_id), ["google", "groq", "openrouter", "cloudflare-workers-ai", "nvidia"])
+        models = {p: {m["id"] for m in v["free_models"]} for p, v in by_id.items()}
+        self.assertNotIn("gemini-2.5-flash", models["google"])
+        self.assertIn("nvidia/nemotron-3.5-super-vl-120b-a12b", models["nvidia"])
+        self.assertNotIn("@cf/meta/llama-3.1-8b-instruct", models["cloudflare-workers-ai"])
+        self.assertEqual(by_id["cloudflare-workers-ai"]["env_vars"], ["CLOUDFLARE_API_KEY", "CLOUDFLARE_ACCOUNT_ID"])
+        self.assertIn("{env:CLOUDFLARE_ACCOUNT_ID}", by_id["cloudflare-workers-ai"]["base_url"])
+        self.assertTrue(by_id["nvidia"]["privacy"]["trains_on_data"])
+        self.assertTrue(all(p["privacy"]["max_data_classification"] == "public" for p in by_id.values()))
+        self.assertTrue(all(not p["enabled_default"] for p in by_id.values()))
+        block = fp.build_provider_block(by_id["cloudflare-workers-ai"])
+        self.assertEqual(fp.validate_opencode_config({"providers": {"cloudflare-workers-ai": block}}), [])
+
+    def test_policy_effect_ask_is_rejected(self):
+        errors = fp.validate_opencode_config({"policies": [{"action": "provider.use", "resource": "*",
+                                                            "effect": "ask"}]})
+        self.assertTrue(errors)
 
 if __name__ == "__main__":
     unittest.main()

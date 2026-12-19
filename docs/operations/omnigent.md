@@ -515,10 +515,22 @@ python3 scripts/ai_free_providers.py rollback --backup ~/.config/opencode/backup
 Key constraints:
 
 - **OpenCode 2.x schema:** Use top-level `providers` (not legacy `provider`), `settings.baseURL`, `env` variable references, explicit `limit.{context,output}`, `capabilities.{tools,input,output}`, and `policies` with `action: "provider.use"`.
-- **Omnigent v0.24.0 env-passthrough gap:** `omnigent/harnesses/opencode_native/app_server.py` (`_ENV_PASSTHROUGH_PREFIXES`) forwards `OPENAI_`, `ANTHROPIC_`, `OPENCODE_`, `DATABRICKS_`, `GEMINI_`, and `GOOGLE_`, but drops `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and `NVIDIA_API_KEY` unless listed in `OMNIGENT_RUNNER_ENV_PASSTHROUGH` on the runner (or stored in OpenCode's account-local auth store).
+- **Credentials reach native sessions through the account's OpenCode store:** Omnigent v0.24.0 runs each OpenCode session with its own `XDG_DATA_HOME` and seeds it from the worker account's OpenCode credential store (`opencode auth login`), and merges that account's `~/.config/opencode` configuration. Its environment passthrough (`_ENV_PASSTHROUGH_PREFIXES`) forwards only `OPENAI_`, `ANTHROPIC_`, `OPENCODE_`, `DATABRICKS_`, `GEMINI_`, `GOOGLE_` and proxy variables, so `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `CLOUDFLARE_API_KEY`, `CLOUDFLARE_ACCOUNT_ID` and `NVIDIA_API_KEY` set only in the environment are dropped unless their names are listed in `OMNIGENT_RUNNER_ENV_PASSTHROUGH` on that runner. `status` reports a credential as present when it is in either place, without reading its value.
 - **Zero-cost enforcement & mixed providers:** The operator holds purchased OpenRouter credits, so free workers enforce `:free` suffixes (or verified zero pricing) and reject paid models with `paid_model_rejected`. `openrouter/free` is a dynamic router, not an exact pinned model; inspect the response `model` field and do not treat it as pinned without verification.
 - **Data handling:** Free API tiers default to `max_data_classification: "public"` (Google Gemini Developer API free tier and Gemini CLI free tier may use prompts/outputs for product improvement). Do not send private or confidential tasks to free API endpoints.
 - **Routine inventory:** `python3 scripts/ai_worker_inventory.py --self --routing --include-api-providers` emits API-backed inference records separately (`api_resources`, `resource_kind: "api_inference"`) without consuming inference tokens or exposing credentials. Unknown allowances remain `unknown`.
+
+Operator prerequisites before any free provider is used, per worker account (never copy a key between accounts):
+
+| Provider | Account and key | Zero-cost condition | Data limit |
+| --- | --- | --- | --- |
+| Gemini Developer API | AI Studio key in a Google Cloud project | The project has no Cloud Billing account | Public: free-tier prompts may be used for training |
+| Groq | Free-plan key (`GROQ_API_KEY`) | No payment method on the organization | Public until the training policy is reviewed |
+| OpenRouter | Existing key (`OPENROUTER_API_KEY`) | Only `:free` model IDs; the account holds purchased credits, so paid models are rejected | Public; per-endpoint policies vary |
+| Cloudflare Workers AI | API token and account ID | The account stays on the Workers Free plan | Public until reviewed |
+| NVIDIA API catalog | Developer Program key | Trial credits only | Terms review first: evaluation use only, submitted content may be used for training |
+
+After a key is stored, run `status`, then `apply --enable <provider>` and `validate`. Each provider then needs a synthetic, public model qualification and explicit operator privacy authorization before it is eligible for a task; authentication, availability, quota, model qualification and privacy authorization are reported and checked separately.
 
 ### Pre-prompt model selection in Omnigent web workflows
 
@@ -551,25 +563,14 @@ Guardrails and recovery:
 - Applies `agentMode: "auto"` only when `agy >= 1.3.5` and unprivileged user namespaces / terminal sandbox are usable; otherwise reports `unavailable` explicitly with reasons instead of claiming Auto mode is active.
 - Always keeps `enableTerminalSandbox: true`, adds `~/omnigent-workspaces` to `trustedWorkspaces` for isolated task worktrees, and layers `Deny > Ask > Allow` rules (denying `sudo`, `rm -rf`, force pushes, AppArmor changes, and `~/.ssh` / `/etc` writes; asking for external/publishing commands such as `git push`, `gh pr`, `ssh`, `docker compose`).
 - Never globally disables AppArmor, never sets `agentMode: "turbo"`, never passes `--dangerously-skip-permissions`, and rejects blanket `command(*)` / `unsandboxed(*)` allow rules.
+- Antigravity stores an approval chosen during a session as a rule for that exact command string, so a command that differs only in arguments prompts again. Prefer the managed prefix rules above to one-off session approvals, and run `diagnose` to list rules that exist only in a session (`session_only_allow_rules`) so they can be reviewed and added to the account's settings.
+- Omnigent v0.24.0 appends `--dangerously-skip-permissions` when an Antigravity launch has no terminal attached (`should_skip_permissions` in `antigravity_native/launch.py`). Do not launch Antigravity workers detached or headless until that behavior is changed or gated; attended sessions keep the approval prompts.
 - Coordinate with the Phase 3 `apparmor-userns-antigravity` host prerequisite above on hosts where AppArmor blocks `userns` for `agy`.
 - On bare-metal recovery or new worker setup, re-run `scripts/ai_antigravity_config.py diagnose` and `apply` after restoring the worker home and verifying `agy --version` and sandbox availability; verify persistence across separate Omnigent sessions, distinct isolated worktrees, runner restarts, and reboots.
 
-### Dell diagnostic and qualification plan
+### Dell diagnostic and qualification
 
-Phase 3 provides the read-only availability probe (`scripts/ai_dell_availability_probe.py`). Keep the Dell ineligible for automatic coding assignments (`shared_resources` qualifications remain `failed` / `pending`) until qualification passes. Do not alter the active Dell installation, tunnel, systemd service, or installed model inventory during diagnostics.
-
-Known operator observations explain the poor coding benchmark: Ollama reported a 32,768-token context and only ~2.18 GB VRAM allocated for a ~14.13 GB runtime (severe CPU/system-RAM spill), driving ~0.5 tok/s, 4m41s arithmetic latency, and 9m32s coding latency with an irrelevant reply; Omnigent's pre-turn UI reported ~18,000 tokens as 9% utilization because Omnigent's pre-turn context limit is a default estimate rather than Ollama's runtime `context_length`.
-
-Reproducible comparison steps using `scripts/ai_dell_benchmark.py` (default mode performs zero inference):
-
-```bash
-python3 scripts/ai_dell_benchmark.py --url "$ROOTEDOPS_DELL_OLLAMA_URL"  # read-only /api/tags & /api/ps
-# Explicit opt-in synthetic latency comparison (direct Ollama vs OpenAI-compatible):
-python3 scripts/ai_dell_benchmark.py --url "$ROOTEDOPS_DELL_OLLAMA_URL" \
-  --model "<installed-model>" --run-synthetic --num-predict 32
-```
-
-Record and compare: (1) direct Ollama `/api/generate`, (2) OpenAI-compatible `/v1/chat/completions`, (3) OpenCode CLI against the same private endpoint, and (4) native Omnigent session with explicit `provider/model` pin and RootedOps-recorded `context_window`. Verify VRAM offload ratio, `context_length`, tokens/sec, and exact tool-calling correctness on synthetic fixtures before proposing any change to `shared_resources` qualifications.
+Phase 3 provides the read-only availability probe (`scripts/ai_dell_availability_probe.py`). Keep the Dell ineligible for automatic coding assignments until the measured qualification suite passes. Benchmarking and qualification use the dedicated Dell inference qualification tooling and its operating guide (`docs/operations/dell-inference-qualification.md`, delivered separately); do not add a second benchmark framework. Do not alter the active Dell installation, tunnel, service or installed model inventory during diagnostics.
 
 ## Current acceptance boundary
 
