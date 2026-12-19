@@ -877,6 +877,36 @@ def _summary(req, mode, outcome=None):
     return row
 
 
+MAX_ITEM_GROUPS = 500
+
+
+def refresh_item_groups(mp, erp, *, site, provider="woocommerce", actor="catalog-request-worker"):
+    """Record ERPNext's leaf Item Groups for the product-creation dropdown.
+
+    Reads ERPNext only (GET); the snapshot is appended to MushroomProcess, where
+    Appsmith reads it without ERP credentials. A missing, empty or possibly
+    truncated list is refused so the previous snapshot stays in use.
+    """
+    rows = erp.list_leaf_item_groups(limit=MAX_ITEM_GROUPS + 1)
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("ERPNext returned no leaf Item Groups; the previous snapshot is kept")
+    if len(rows) > MAX_ITEM_GROUPS:
+        raise ValueError(f"ERPNext returned more than {MAX_ITEM_GROUPS} leaf Item Groups; refusing a possibly truncated list")
+    groups = []
+    for row in rows:
+        name = row.get("name") if isinstance(row, dict) else None
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("ERPNext returned an Item Group without a name")
+        if row.get("is_group") not in (None, 0, False, "0"):
+            raise ValueError(f"ERPNext returned group Item Group {name!r} for a leaf query")
+        parent = row.get("parent_item_group")
+        groups.append({"name": name.strip(), "parent": parent.strip() if isinstance(parent, str) and parent.strip() else None})
+    result = _catalog_worker(mp, {"action": "record_item_groups", "provider": provider, "site_key": site,
+                                  "actor": actor, "item_groups": groups})
+    return {"snapshot_id": result.get("snapshot_id"), "group_count": result.get("group_count"),
+            "groups": sorted(g["name"] for g in groups)}
+
+
 def preview_catalog_requests(mp, *, site, provider="woocommerce", limit=10, stale_minutes=15):
     """List the work a live run would take, without keeping any change.
 

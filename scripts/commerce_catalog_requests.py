@@ -17,6 +17,12 @@ other than writing a confirmed missing source key.
 Without --confirm-live-writes it lists the work a live run would take and
 keeps no change.
 
+--refresh-item-groups instead reads ERPNext's leaf Item Groups (a read-only
+GET; the ERP user needs read access to Item Group) and records them in
+MushroomProcess for the product-creation dropdown. It processes no request and
+writes nothing to ERPNext or WooCommerce. Run it after installation and
+whenever Item Groups change; the page marks the list stale after 24 hours.
+
 Private configuration (mode 0600 or a systemd credential named catalog.json):
   mp_dsn             libpq DSN of the restricted mp_catalog_worker login
   woo_origin         HTTPS storefront origin
@@ -33,7 +39,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'integrations/commerce'))
-from catalog_mapping import preview_catalog_requests, process_catalog_requests
+from catalog_mapping import preview_catalog_requests, process_catalog_requests, refresh_item_groups
 from private_config import read_private_json
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -121,6 +127,15 @@ class ErpCatalog:
     def get_content(self, item_code):
         return self._resource('Commercial Product Content', item_code)
 
+    def list_leaf_item_groups(self, limit):
+        query = urlencode({
+            'filters': json.dumps([['is_group', '=', 0]]),
+            'fields': json.dumps(['name', 'parent_item_group', 'is_group']),
+            'order_by': 'name asc',
+            'limit_page_length': int(limit),
+        })
+        return self._request(self.base, self.authorization, f'/api/resource/Item%20Group?{query}')['data']
+
 
 class Database:
     def __init__(self, dsn):
@@ -138,11 +153,18 @@ def main(argv=None):
                         help='Most requests to process in this run (default 5)')
     parser.add_argument('--stale-minutes', type=int, default=15, choices=range(5, 1441), metavar='5-1440',
                         help='Age after which an interrupted claim is reconciled (default 15)')
-    parser.add_argument('--confirm-live-writes', action='store_true',
-                        help='Required to claim requests and write to ERPNext and WooCommerce')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--confirm-live-writes', action='store_true',
+                      help='Required to claim requests and write to ERPNext and WooCommerce')
+    mode.add_argument('--refresh-item-groups', action='store_true',
+                      help='Read ERPNext leaf Item Groups and record them in MushroomProcess; processes no request')
     args = parser.parse_args(argv)
     config = read_private_json(args.config, expected_credential_names={'catalog.json'})
     mp = Database(config['mp_dsn'])
+    if args.refresh_item_groups:
+        result = refresh_item_groups(mp, ErpCatalog(config), site=config['site_key'])
+        print(json.dumps(dict(result, status='item_groups_recorded'), sort_keys=True))
+        return 0
     if not args.confirm_live_writes:
         peek = preview_catalog_requests(mp, site=config['site_key'], limit=args.limit,
                                         stale_minutes=args.stale_minutes)

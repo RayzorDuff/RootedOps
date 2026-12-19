@@ -66,6 +66,8 @@ class FakeMP:
                     response = queue.pop(0) if queue else {}
                 elif act == "recover_stale":
                     response = {"ok": True, "recovered": mp.recovered}
+                elif act == "record_item_groups":
+                    response = {"ok": True, "snapshot_id": 7, "group_count": len(payload["item_groups"])}
                 elif act == "complete_request" and mp.refuse_complete:
                     raise RuntimeError(mp.refuse_complete)
                 else:
@@ -411,6 +413,69 @@ class RunTests(unittest.TestCase):
             erp.request("https://elsewhere.example.test/api/method/x", "t", "POST", {})
 
 
+class ItemGroupTests(unittest.TestCase):
+    class Erp:
+        def __init__(self, rows):
+            self.rows, self.limits = rows, []
+
+        def list_leaf_item_groups(self, limit):
+            self.limits.append(limit)
+            return self.rows
+
+    def test_refresh_records_leaf_groups_only(self):
+        mp = FakeMP()
+        erp = self.Erp([{"name": "Products", "parent_item_group": "All Item Groups", "is_group": 0},
+                        {"name": " Consumable ", "parent_item_group": "", "is_group": 0}])
+        result = cm.refresh_item_groups(mp, erp, site=SITE)
+        self.assertEqual(result, {"snapshot_id": 7, "group_count": 2, "groups": ["Consumable", "Products"]})
+        self.assertEqual(erp.limits, [cm.MAX_ITEM_GROUPS + 1])
+        self.assertEqual(mp.actions(), ["record_item_groups"])
+        self.assertEqual(mp.calls[0]["item_groups"],
+                         [{"name": "Products", "parent": "All Item Groups"}, {"name": "Consumable", "parent": None}])
+        self.assertEqual((mp.calls[0]["provider"], mp.calls[0]["site_key"]), ("woocommerce", SITE))
+
+    def test_refresh_refuses_empty_truncated_or_malformed_lists(self):
+        for rows in ([], None, [{"name": ""}], [{"parent_item_group": "x"}], [{"name": "Group", "is_group": 1}],
+                     [{"name": f"G{i}"} for i in range(cm.MAX_ITEM_GROUPS + 1)]):
+            mp = FakeMP()
+            with self.assertRaises(ValueError, msg=str(rows)[:40]):
+                cm.refresh_item_groups(mp, self.Erp(rows), site=SITE)
+            self.assertEqual(mp.calls, [], "nothing is recorded")
+
+    def test_erp_query_is_a_read_only_leaf_filter(self):
+        calls = []
+
+        def fake(base, auth, path, method="GET", body=None):
+            calls.append((path, method, body))
+            return {"data": [{"name": "Products"}]}
+
+        erp = cli.ErpCatalog({"erp_origin": "https://erp.example.test", "erp_authorization": "token x"}, call=fake)
+        self.assertEqual(erp.list_leaf_item_groups(limit=501), [{"name": "Products"}])
+        path, method, body = calls[0]
+        self.assertEqual((method, body), ("GET", None))
+        self.assertTrue(path.startswith("/api/resource/Item%20Group?"))
+        from urllib.parse import parse_qs, urlsplit
+        query = parse_qs(urlsplit(path).query)
+        self.assertEqual(json.loads(query["filters"][0]), [["is_group", "=", 0]])
+        self.assertEqual(query["limit_page_length"], ["501"])
+
+    def test_cli_refresh_processes_no_request(self):
+        config = {"mp_dsn": "dbname=x", "woo_origin": "https://woo.example.test", "woo_authorization": "Basic x",
+                  "erp_origin": "https://erp.example.test", "erp_authorization": "token x", "site_key": SITE}
+        with patch.object(cli, "read_private_json", return_value=config), \
+                patch.object(cli, "refresh_item_groups", return_value={"snapshot_id": 3, "group_count": 6, "groups": []}) as refresh, \
+                patch.object(cli, "process_catalog_requests") as process, \
+                patch.object(cli, "preview_catalog_requests") as preview, \
+                patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(cli.main(["--config", "/nonexistent", "--refresh-item-groups"]), 0)
+        refresh.assert_called_once()
+        process.assert_not_called()
+        preview.assert_not_called()
+        self.assertEqual(json.loads(out.getvalue())["status"], "item_groups_recorded")
+        with patch("sys.stderr", new_callable=io.StringIO), self.assertRaises(SystemExit):
+            cli.main(["--config", "/nonexistent", "--refresh-item-groups", "--confirm-live-writes"])
+
+
 class PsqlMP:
     """Runs each worker call through psql as the restricted mp_catalog_worker role."""
 
@@ -456,6 +521,10 @@ class LostResponseIntegrationTest(unittest.TestCase):
         if self.db.sql("SELECT to_regprocedure('public.mp_catalog_worker_074(jsonb)') IS NOT NULL") != "t":
             self.skipTest("migration 096 is not installed")
         tag = os.urandom(4).hex().upper()
+        if self.db.sql("SELECT to_regprocedure('public.mp_catalog_worker_096(jsonb)') IS NOT NULL") == "t":
+            # Migration 097: creation requests need the Item Group in the latest ERPNext snapshot.
+            cm.refresh_item_groups(self.db, ItemGroupTests.Erp([{"name": "Grain Spawn", "parent_item_group": "Products"}]),
+                                   site=SITE)
         self.ec = int(self.db.sql(f"""
             WITH loc AS (INSERT INTO public.locations(name, active, type) VALUES ('Worker Test {tag}', true, 'Storage') RETURNING nocopk),
                  st AS (INSERT INTO public.strains(strain_id, species_strain, active) VALUES ('STR-W-{tag}', 'Lions Mane (synthetic)', true) RETURNING nocopk),
@@ -492,6 +561,21 @@ class LostResponseIntegrationTest(unittest.TestCase):
         readiness = json.loads(self.db.sql(f"SELECT public.mp_catalog_readiness({self.ec})"))
         self.assertTrue(readiness["identity"]["verified"])
         self.assertNotIn("request_open", [b["code"] for b in readiness["blockers"]])
+
+    def test_worker_never_claims_a_remote_shutdown(self):
+        if self.db.sql("SELECT to_regprocedure('public.mp_catalog_worker_096(jsonb)') IS NOT NULL") != "t":
+            self.skipTest("migration 097 is not installed")
+        self.db.sql(f"SELECT public.mp_catalog_operator(jsonb_build_object('action', 'cancel_request', 'operator', 'worker-test', "
+                    f"'reason', 'test', 'expected_revision', (SELECT revision FROM public.mp_catalog_mappings WHERE ecommerce_id = {self.ec}), "
+                    f"'request_id', (SELECT request_id FROM public.mp_catalog_requests WHERE ecommerce_id = {self.ec})))")
+        # Reproduce the pre-097 disable of a never-linked draft (test database only), which queues a remote shutdown.
+        self.db.sql(f"SELECT public.mp_catalog_operator_074(jsonb_build_object('action', 'disable', 'operator', 'worker-test', "
+                    f"'reason', 'Stop', 'confirmed_live_impact', true, 'ecommerce_id', {self.ec}, "
+                    f"'expected_revision', (SELECT revision FROM public.mp_catalog_mappings WHERE ecommerce_id = {self.ec})))", role=None)
+        summary = cm.process_catalog_requests(self.db, FakeErp(), FakeWoo(), site=SITE, limit=25)
+        self.assertNotIn(self.ec, [r["ecommerce_id"] for r in summary["processed"]])
+        self.assertEqual(self.db.sql(f"SELECT status FROM public.mp_catalog_requests WHERE ecommerce_id = {self.ec} "
+                                     "AND request_kind = 'disable_remote'"), "pending")
 
 
 if __name__ == "__main__":
