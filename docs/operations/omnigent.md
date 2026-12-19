@@ -948,3 +948,36 @@ The previous revision cannot set `OMNIGENT_SEEDED_AGENTS`. Rows seeded during th
 ## Current acceptance boundary
 
 Prior native acceptance demonstrated authenticated AGY 1.5.25 ACP session exchange and explicit one-time approval of `wc -l fixture.txt` on `ai-dank`. Production server deployment, browser/mobile OIDC verification, native host service reconnect, filesystem/network containment, Dell Ollama inference checks, and end-to-end Omnigent backup/restore acceptance remain explicit operator acceptance steps on the target hosts.
+
+## Operator device authorization
+
+Operator device authorization is disabled by default.
+
+To enable it on an approved OIDC deployment, configure
+the following in the private deployment `.env`:
+
+- `OMNIGENT_DEVICE_GRANT_ENABLED=true`
+- `OMNIGENT_DEVICE_CLIENT_SECRET` set to a separately
+  generated random secret of at least 32 characters.
+
+Never commit the secret or include it in diagnostic output.
+The device authorization client must supply the matching
+`X-Omnigent-Client-Secret` header.
+
+Validate the configuration before recreating only the
+Omnigent application container. Confirm application health,
+device-grant route activation and client-secret enforcement.
+
+Operator access tokens are short-lived. Keep them in a
+dedicated private file with mode 0600, separate from worker
+credentials. The discovery client's GET-only restrictions
+are client-side controls, not server-side token scopes.
+
+TestN recovery disables device authorization and clears
+the production device client secret. Enabling it in an
+isolated environment requires separate authorization.
+
+When migrating from a temporary Compose override, preserve
+the existing private secret in the deployment environment
+before removing the override. Do not overwrite unrelated
+deployment settings.

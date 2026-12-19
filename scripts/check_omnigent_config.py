@@ -52,6 +52,13 @@ def validate(values: dict[str, str]) -> None:
         raise ValueError("OMNIGENT_AUTH_ENABLED must remain enabled")
     if values.get("OMNIGENT_AUTH_PROVIDER") not in (None, "", "oidc"):
         raise ValueError("OMNIGENT_AUTH_PROVIDER must remain oidc")
+    device_enabled = values.get("OMNIGENT_DEVICE_GRANT_ENABLED", "false").lower()
+    if device_enabled not in ("true", "false"):
+        raise ValueError("OMNIGENT_DEVICE_GRANT_ENABLED must be true or false")
+    if device_enabled == "true":
+        secret = values.get("OMNIGENT_DEVICE_CLIENT_SECRET", "")
+        if len(secret) < 32:
+            raise ValueError("Enabled device authorization requires a private client secret of at least 32 characters")
     issuer = urlsplit(values["OMNIGENT_OIDC_ISSUER"])
     if issuer.scheme != "https" or not issuer.hostname or issuer.username or issuer.password or issuer.query or issuer.fragment or issuer.port not in (None, 443):
         raise ValueError("OIDC issuer must use HTTPS on the local origin port 443")
