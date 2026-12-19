@@ -167,6 +167,190 @@ For #216, bind each observation to an authenticated, known Omnigent host/account
 
 Claude Team allowance: official [Team plan documentation](https://support.claude.com/en/articles/9266767-what-is-the-team-plan) describes member-specific session and weekly windows; the [status-line interface](https://code.claude.com/docs/en/statusline#rate-limit-usage) documents subscription quota fields for Pro, Max and Ultra, not Team, and only after a model response. The inventory therefore returns `quota_unknown` with reason `team_allowance_query_not_supported`. Do not infer remaining fraction from authentication, seat price, token usage or the Messages API's rate limits. The launcher should capture documented native rate-limit failures (see [StopFailure](https://code.claude.com/docs/en/hooks#stopfailure)) during genuinely requested work; a failure can establish a cooldown, not a remaining percentage. Qualify any future officially supported Team preflight query before adding it. No additional Claude login or paid credits are needed for this increment.
 
+### Dry-run worker recommendation
+
+`scripts/ai_worker_routing.py` recommends a worker for a task from bound inventory observations and the reviewed [worker routing policy](../ai/worker-routing-policy.json). It never launches a session, provisions a workspace or calls the Omnigent server; every result reports `"dispatch": {"authorized": false}`. Rationale and contract: [Omnigent worker routing decision](../engineering/decisions/omnigent-worker-routing.md).
+
+Collect one bound observation per runner. `observe` runs the reviewed probe as the worker itself (no sudo) and binds the result to that runner's Omnigent host identity and the probe source digest. Transfer only `scripts/ai_worker_routing.py` and `scripts/ai_worker_inventory.py` from the approved revision into a worker-owned directory (verify both SHA-256 values, as for the host installer). Run it with the Omnigent runtime Python, which provides YAML parsing. Keep outputs private (mode 0600, outside Git):
+
+```bash
+# Within each approved native account's login shell:
+umask 077
+"$HOME/.local/opt/omnigent-v0.24.0/bin/python" "$HOME/rootedops-routing/ai_worker_routing.py" observe \
+  > "$HOME/rootedops-routing/observation.json"
+```
+
+Retrieve each observation yourself over your own authenticated connection to that account (noninteractive sudo or SSH as the account). Do not accept a file a worker pushed or an arbitrary task's output. Do not grant workers access to the production checkout. The host ID and probe digest inside an observation are self-reported consistency checks; they are not proof of origin. Declare the account you retrieved each file from with `--attested-observation ACCOUNT=FILE`. An observation passed with `--observation` is treated as self-reported and cannot make a worker eligible.
+
+Pin each runner's Omnigent host ID in a private mode-0600 JSON file (`{"ai-rooted": "<32-hex host_id>"}`), then validate and recommend:
+
+```bash
+HOSTS="$HOME/.config/rootedops/omnigent-hosts.json"
+python3 scripts/ai_worker_routing.py ingest --hosts-file "$HOSTS" \
+  --attested-observation "ai-edanks=$OBS_DIR/ai-edanks.json" \
+  --attested-observation "ai-dank=$OBS_DIR/ai-dank.json" \
+  --attested-observation "ai-rooted=$OBS_DIR/ai-rooted.json"
+python3 scripts/ai_worker_routing.py recommend --hosts-file "$HOSTS" \
+  --attested-observation "ai-rooted=$OBS_DIR/ai-rooted.json" --request task.json
+```
+
+A request names `task_id`, `beneficiary` (the organization the work serves), `capabilities`, `complexity` (`trivial`, `routine`, `complex`, `critical`), `urgency` (`low`, `normal`, `high`), `supervision`, `expected_minutes`, `context_tokens`, `data_classification` (`public`, `internal` (default) or `confidential`) and optionally `repository`, `base_ref`, `preferred_sponsor` and `allow_bounded_probe`. Pass a JSON list to evaluate a batch: each selection reserves its estimated allowance from the shared pool before the next task is evaluated. Supply `--failures` with events from `classify-failure` (structured native codes only), `--local-health` for local inference capacity and, if needed, `--premium-reserve` to override the policy's premium reserve for this run.
+
+Read the result as follows:
+
+- `recommendation.omnigent_session` drafts the fields of the existing Omnigent `POST /v1/sessions` request (`host_id`, `harness_override`, `model_override`, `git`, `labels`). `workspace` stays null until #212 provisioning supplies the host-local repository path. Omnigent creates the worktree from `git`. This draft is informational. Omnigent refuses `harness_override` for native wrapper agents, so launch requests are built by the orchestration adapter below, which binds the harness's wrapper `agent_id` instead.
+- `rejected` lists every reason for every excluded worker, for example `allowance_unknown`, `observation_provenance_insufficient`, `observation_stale`, `unqualified`, `repository_not_authorized`, `data_classification_not_permitted`, `beneficiary_not_entitled`, `quota_domain_scheme_mixed`, `premium_reserve_protected` or `context_limit_observed`.
+- `recommendation.provisional_inputs` names the policy ratings (context window, strength, speed, consumption estimate) the choice relied on that have not yet been empirically validated. Treat them as estimates.
+- `sponsorship` reports the sponsor associated with the beneficiary. Sponsorship is metadata only: it does not filter eligibility and carries zero weight until the sponsorship routing policy is accepted.
+- `no_eligible_worker` is a normal outcome. Do not respond by loosening the policy, rotating identities or enabling paid fallback.
+
+Unknown allowance (including Claude Team until #281) is never treated as unlimited. Where no allowance telemetry exists, the only exception is a bounded supervised probe that the operator has approved in the policy (`bounded_probe`) and the request explicitly requests. Its result is `recommended_bounded_probe`, its allowance is still reported as unknown, and it must stay within the approved minutes and context. A context-limit failure narrows the model's usable context and does not mark the subscription exhausted; a subscription-exhaustion failure blocks every worker on that quota pool until a newer probe shows allowance. Update `accepted_probe_sha256` in the policy whenever the reviewed probe changes, and back native acceptance claims with the capability registry.
+
+#### Private quota-domain key
+
+The quota-domain identifier links observations of the same allowance across hosts. Without a key it is an unkeyed digest of an account identifier, which a guesser can test. To replace it with a keyed identifier, coordinate the change across every worker account at once:
+
+1. Generate one key privately, for example `openssl rand -hex 32`. Do not commit it or place it in a task workspace.
+2. As each worker account, install the same key at `~/.config/rootedops/quota-domain.key`, owned by that account with mode 0600. Do not symlink it.
+3. Run the inventory once on any worker to read its `quota_domain_scheme` (`hmac-sha256:<key id>`). Add that value to `accepted_quota_domain_schemes` in the policy, keeping `sha256-unkeyed` for now.
+4. Re-probe every host. Until all observations of a provider use the same scheme, its workers report `quota_domain_scheme_mixed`; this is expected and prevents counting one allowance twice.
+5. After every host reports the keyed scheme, remove `sha256-unkeyed` and the earlier probe digest from the policy.
+
+A key file with unsafe ownership or permissions disables the identifier instead of falling back to the unkeyed form. Keep the key with the operator's private worker configuration backups.
+
+### Durable task orchestration and handoff
+
+`scripts/ai_worker_orchestration.py` keeps a task record that outlives any one Omnigent conversation, worker or harness. It reserves shared quota durably, provisions each attempt's workspace as the worker account, verifies the effective model before releasing the task prompt and prepares handoffs to replacement workers. Session dispatch is disabled: no command launches a session, sends a prompt, changes permissions or calls a provider. Rationale and contracts: [Omnigent task orchestration](../engineering/decisions/omnigent-task-orchestration.md).
+
+State is a private SQLite database, by default `~/.local/state/rootedops/orchestration.sqlite3` (directory 0700, file 0600; override with `--db` or `ROOTEDOPS_ORCHESTRATION_DB`). Keep it outside Git and outside worker accounts. Workers report through the operator's orchestration account and never write to it directly. Every command prints JSON. A refusal exits with status 3 and prints a machine-readable `error` code on standard error. Pass `--now` to reproduce an evaluation. Commands that need allowance (`recommend`, `reserve`, `prepare-handoff`, `authorize-handoff`) take the same `--policy`, `--hosts-file` and `--attested-observation ACCOUNT=FILE` inputs as the dry-run recommender.
+
+```bash
+O="python3 scripts/ai_worker_orchestration.py"
+$O classify task.json                   # deterministic requirements and priority; changes nothing
+$O submit task.json --classify          # idempotent; a repeat returns the same task
+$O queue                                # open tasks by priority, deadline, age
+$O recommend TASK --hosts-file "$HOSTS" --attested-observation ai-rooted=obs/ai-rooted.json
+$O reserve TASK --worker ai-rooted/codex-native/default --hosts-file "$HOSTS" \
+   --attested-observation ai-rooted=obs/ai-rooted.json
+$O approve TASK --approval "https://github.com/RayzorDuff/RootedOps/issues/216#issuecomment-..."
+$O provision TASK                       # clone/worktree as the worker; records the receipt
+$O prepare-dispatch TASK --discover --token-file "$OMNIGENT_TOKEN"   # validated request; nothing is sent
+$O observe TASK --discover --token-file "$OMNIGENT_TOKEN"            # record the labelled session
+$O verify-model TASK --discover --token-file "$OMNIGENT_TOKEN"       # effective model before any prompt
+$O release-prompt TASK                  # the exact task prompt, once; nothing is sent
+$O status TASK
+$O history TASK
+```
+
+A task submission names `objectives`, `acceptance_criteria`, the routing request fields (`capabilities`, `complexity`, `expected_minutes`, `context_tokens`, `beneficiary`, `data_classification`), `priority` and an optional `deadline`. Repository tasks also give `repository`, `issue`, the exact 40-character `source_revision` and `task_branch`. An optional `idempotency_key` reuses one task across resubmissions. Reusing a key with different content is refused.
+
+Reserve only the worker that was recommended, or one you choose deliberately. `reserve` re-checks that worker inside the write transaction against every other active reservation. If another task already holds the remaining allowance of a shared pool, it refuses with `reservation_conflict` and reserves nothing else: there is no fallback. A reservation lapses after 15 minutes without approval and never outlives the freshness of the observation behind it. `approve` refuses with `reservation_observation_stale` once that observation is stale; observe again and reserve again. Use `release TASK` to give allowance back. Before dispatch it also retires the planned attempt and returns the task to `recommended` (or `awaiting_handoff` if an earlier session ran); this is the way out after an approval hold lapses. A worker with unknown allowance (for example Claude Team until #281) can be reserved only as an explicitly authorized bounded manual execution, which is supervised, lasts at most 60 minutes and is limited to one per worker. Its allowance stays reported as unknown:
+
+```bash
+$O reserve TASK --worker ai-dank/opencode-native/opencode-big-pickle \
+   --bounded-manual-approval "ISSUE-COMMENT-URL" --bounded-manual-minutes 30 ...
+```
+
+While work runs, record what workers report:
+
+- `prepare-dispatch` needs discovered capabilities no older than 15 minutes (`discovered_at`) and the exact model identifier. Pin `model` in the routing policy for workers that currently rely on a harness default, such as the codex workers. `--feature auto-mode` requests Antigravity Auto mode, which needs the host prerequisite below.
+- `record-session TASK session.json` records an Omnigent session snapshot (synthetic until dispatch is enabled). A pending approval moves the task to `approval_blocked`. A failed session is classified from its structured `last_task_error.code`. An offline host that can resume pauses the task; an unreachable one leads to handoff.
+- `record-checkpoint TASK checkpoint.json [--verify-remote REMOTE]` records completed items, test results, outstanding work, known failures, dependencies and satisfied criteria with a #212 checkpoint receipt. The checkpoint is verified only when the remote branch resolves to the commit and the workspace reports no dirty, untracked, stashed or unpublished state. `--verify-remote` adds an independent read-only `git ls-remote`.
+- `record-failure TASK event.json` records a structured failure. Native codes (`usage_limit_reached`, `authentication_failed`, `context_length_exceeded` and others) are classified as in Phase 1. `worker_disconnected`, `wrong_harness_selected` and `publication_failed` are orchestration codes. Set `"external_effects": "uncertain"` when the worker may have pushed, commented, mailed or paid without confirmation.
+- `record-effect TASK effect.json` declares an external effect (`kind`, `idempotency_key`) before performing it. `resolve-effect TASK EFFECT --outcome confirmed|applied|not_applied` closes it. An effect still open when its attempt ends becomes uncertain.
+- `set-state TASK paused|running|submitted`, `complete TASK` and `cancel TASK` cover the remaining transitions. `complete` requires every acceptance criterion satisfied, no unresolved effect and, for repository tasks, a verified checkpoint with no newer unverified one.
+
+To move a task to another worker, prepare a handoff and authorize it:
+
+```bash
+$O prepare-handoff TASK --reason quota_exhausted --hosts-file "$HOSTS" --attested-observation ...
+$O authorize-handoff TASK HANDOFF_ID --worker ai-dank/antigravity-native/gemini-4-hydrogen-high \
+   --hosts-file "$HOSTS" --attested-observation ...
+```
+
+Reasons are `quota_exhausted`, `auth_failed`, `context_exhausted`, `wrong_harness`, `wrong_model`, `worker_disconnected`, `session_ended` and `operator_request`. A handoff cannot start while the previous session is live (`session_active`): first record its end with `record-session` (closed or failed) or `record-failure`. The handoff transfers the task, not the conversation. The replacement starts a new session in a new workspace from the published checkpoint. The previous worktree is never assumed to be reachable. The same checks run inside `reserve` for every task an earlier session worked on, whichever path leads there: `authorize-handoff`, or `recommend` followed by `reserve` from `quota_blocked` or `checkpointed`. A refusal is `handoff_blocked` or `replacement_excluded`. The blockers are:
+
+- `checkpoint_unverified`: publish the work and record a verified receipt.
+- `unpublished_state_unknown`: no checkpoint receipt was verified (`verified_at`) after the previous attempt ended. Obtain a #212 inventory of that workspace, for example after a disconnection, and record it with `record-checkpoint`.
+- `checkpoint_workspace_mismatch`: the receipt describes a different workspace from the previous attempt's #212 workspace. A clean checkout elsewhere does not prove that the previous worktree held nothing unpublished.
+- `effects_unresolved`: establish from the provider or remote whether each effect happened, then `resolve-effect`. Nothing is replayed automatically.
+- `replacement_excluded`: the previous worker is always excluded, `wrong_harness` excludes that harness and `auth_failed` excludes that provider on that host. Never rotate to another identity of the same account.
+
+After a restart, run `reconcile --discover --token-file "$OMNIGENT_TOKEN"`. The client pages the complete session list and reads each RootedOps-labelled session (Omnigent has no label filter). If any page fails, reconciliation runs without a listing rather than on a partial one, so a missing session is never taken as proof that nothing was dispatched. A saved listing (`--sessions listing.json`) is still accepted. Reconciliation expires lapsed reservations and applies observed session status. It never relaunches. A dispatch that was prepared but not confirmed becomes `dispatch_uncertain` after five minutes and needs `resolve-dispatch TASK --outcome not_dispatched|dispatched --evidence "..."`. Two sessions with one dispatch key, missing session status and uncertain effects are listed under `operator_required`.
+
+#### Workspace provisioning
+
+`provision TASK` sends the attempt's workspace request to the worker account and records the receipt it returns. With `--transport sudo` the orchestration account runs `ai_workspace_cleanup.py provision-task` as the worker through a sudo rule the operator has authorized; the script travels on standard input, so the worker needs no RootedOps checkout. `--transport local` is for an account that is itself the worker. No sudo rule is created by RootedOps. Run as the worker, provisioning:
+
+1. Verifies the request digest, then confirms the Linux account and the runner's Omnigent host name (`host.name` in `~/.omnigent/config.yaml`; no other key is read).
+2. Clones the repository into `~/omnigent-workspaces/repos/` if this worker has no base clone, or fetches the existing one. Nobody needs to clone RootedOps into a worker's home by hand.
+3. Starts a new worktree at the exact requested commit, which must be published on `origin`. On handoff it resumes the task branch only if `origin` still points at the verified checkpoint (`handoff_branch_moved` otherwise). A new task branch that already exists on `origin` is refused.
+4. Verifies read access (the fetch) and, for write tasks, push permission with `git push --dry-run`, which sends nothing.
+5. Registers the worktree and returns a receipt with the start commit, clean-state counts and the provisioner's content digest.
+
+Provisioning for one account is serialized by a lock, so concurrent tasks share one base clone safely. Nothing is reset, overwritten or removed; a conflicting path or branch is refused. Tasks without a repository get an isolated 0700 scratch directory under `~/omnigent-workspaces/scratch/`. Every launch needs a receipt. The logical project ID is derived from the repository, so it is the same on every worker. A refusal is recorded in the task history (`workspace_provision_failed`) and the task stays in `provisioning` to retry or release. To provision by hand instead, emit the request with `workspace-request TASK`, run `ai_workspace_cleanup.py provision-task --request FILE` as the worker and record the receipt with `record-workspace TASK receipt.json`.
+
+#### Omnigent discovery
+
+`scripts/ai_worker_omnigent_client.py` reads the deployed server so that capability files and session listings are no longer assembled by hand:
+
+```bash
+C="python3 scripts/ai_worker_omnigent_client.py --token-file $OMNIGENT_TOKEN"
+python3 scripts/ai_worker_omnigent_client.py version      # unauthenticated /api/version
+$C discover                                                # hosts, runners, agents, models, projects, sessions
+$C capabilities --host-id HOST_ID                          # adapter capabilities for one host
+$C sessions                                                # complete RootedOps-labelled listing
+```
+
+Omnigent 0.24.0 has no read-only credential scope. The client therefore issues only `GET` requests to a fixed allowlist of endpoints. Its credential is an access token issued to this client through Omnigent's device authorization grant, approved by the operator in the browser and stored in a private 0600 file. Enabling the device grant is a server configuration change for the operator. The client refuses to read Omnigent's own token stores under `~/.omnigent`. Omnigent does not report a host's Linux account, so the account comes from the routing policy and discovery only verifies the pinned host ID and name.
+
+#### Model selection before the first turn
+
+The launch request pins `model_override` and carries no prompt. The session starts idle on the pinned model. The task prompt is released only after `verify-model` confirms the effective model, and `release-prompt` releases it once per attempt (`prompt_already_released` afterwards). No prompt is ever spent to initialize model selection. How the model is verified depends on the harness:
+
+| Harness | Verification | Before the task prompt |
+|---|---|---|
+| codex-native, claude-native | Host model catalog | Model must be in the discovered catalog |
+| opencode-native | Per-session catalog after launch | Model must be `provider/model`; OpenCode silently drops an unprefixed ID and runs its own default, which may be paid |
+| antigravity-native | Reported after a turn | Launch needs `--accept-first-turn-model-check`; run `verify-model` after the first task turn |
+
+The effective context limit comes from the routing policy (`context_window`), not from Omnigent's pre-turn estimate. Intended host, account, harness, provider, model and context limit are recorded on the attempt before launch. A mismatch is a `model_mismatch` failure: the attempt ends, the conversation and workspace are kept, and the task waits for an explicit handoff (reason `wrong_model`). There is no fallback to another provider or a paid model. After a quota failure, reassign the task with `prepare-handoff` and `authorize-handoff`; the earlier conversation is neither deleted nor needed.
+
+#### Web task submission
+
+The operator works in Omnigent's web UI with an orchestration agent in the project. Each workflow step is one of the commands above, run through that agent's terminal on the orchestration host:
+
+1. Submit: describe the task in the project; the agent writes the submission and runs `classify`, then `submit`.
+2. Classify: missing capabilities, complexity, duration, context and priority are inferred by fixed rules and listed; explicit fields win. Unattended supervision is refused.
+3. Recommend: `recommend` ranks eligible workers with reasons for every rejection.
+4. Approve or override: the operator approves the recommendation or names another eligible worker; `reserve` re-checks it within policy and `approve` records the approval reference.
+5. Provision: `provision` prepares the workspace on the selected worker.
+6. Launch: `prepare-dispatch --discover` builds the verified request for the pinned host and model. Sending it remains a supervised operator step in this increment (see the acceptance procedure).
+7. Monitor, checkpoint and reassign: `observe`, `verify-model`, `record-checkpoint`, `record-failure`, `prepare-handoff` and `authorize-handoff`.
+
+#### Shared Dell resource
+
+The Dell is one inference resource shared by every account that reaches it (`shared_resources` in the routing policy). Reservations from all accounts count against one pool of `max_concurrent_sessions`. Its capability qualifications are reviewed policy, not inferred from health: the initial coding qualification failed, so it is never eligible for coding work automatically. `scripts/ai_dell_availability_probe.py --url "$ROOTEDOPS_DELL_OLLAMA_URL" --routing-state` lists available and loaded models over the private network (it calls no inference endpoint) and produces the `local_health` input for `--local-health`.
+
+### Antigravity Auto mode prerequisite
+
+Antigravity's Auto mode starts a sandbox that needs unprivileged user namespaces. Ubuntu 24.04 restricts them through AppArmor (`kernel.apparmor_restrict_unprivileged_userns = 1`), so Auto mode fails unless a profile grants `userns` to the Antigravity binary. Omnigent does not expose Auto mode as a permission mode: its antigravity-native modes are `default` and `skip`, and RootedOps never requests `skip`. The orchestration adapter treats Auto mode as a host feature that stays refused (`host_prerequisite_unqualified`) until the operator records `apparmor-userns-antigravity: qualified` for that host.
+
+Do not disable the restriction system-wide, edit the shipped `unprivileged_userns` or `bwrap-userns-restrict` profiles, or change production runners as part of development. A qualifying configuration is narrow and application-specific:
+
+- The binary is installed at a root-owned, version-pinned path that worker accounts cannot write, for example `/opt/antigravity/<version>/agy`, with its SHA-256 recorded. Currently `agy` is installed in each worker's own `~/.local/bin`. A profile attached to a path the worker can write would let that account place any program there and obtain user namespaces, so it does not qualify.
+- One AppArmor profile, attached to that exact path, grants `userns,`. Prefer a confined profile that also lists the file and network access Antigravity needs over `flags=(unconfined)`. The unconfined form is simpler but drops AppArmor mediation for the process.
+- The worker's `agy` resolves to the pinned binary, and other programs in the worker account still fail to create user namespaces.
+
+Qualify it on an evaluation host first, then on each production host under a reviewed change:
+
+1. Record the kernel setting, the profile text and digest, `aa-status` showing it in enforce mode, and the binary path, owner, mode and digest.
+2. Show that an unrelated binary run by the worker account (for example `unshare -U true`) is still denied, and that Auto mode starts under the profile.
+3. Run a supervised Auto-mode canary in a synthetic workspace. Confirm that writes outside the workspace and access to other accounts' homes are denied.
+4. Record the evidence in the capability registry. Only then record the prerequisite as qualified for that host.
+
+Repeat the qualification after every Antigravity update, because the digest and path change. Qualifying the prerequisite does not qualify unattended execution, which still needs the containment review.
+
 ### Production free-worker acceptance (before additional provider installs)
 
 Use the already authenticated native Antigravity Starter profiles as the initial free execution candidates, subject to entitlement and repository policy. In the authenticated UI explicitly select the appropriate dedicated production host and native Antigravity harness, then verify actual account and a fresh quota observation. Use a synthetic isolated workspace first; demonstrate read, scoped edit and test with approvals, denial of unauthorized access, session reconnection and retained result. Do not run against a production checkout or automatically substitute a different identity after an allowance limit. This is supervised acceptance, not unattended dispatch authorization.
@@ -189,6 +373,72 @@ opencode models
 Use the UI's native OpenCode harness on that host, explicitly select a currently free signed-out model (check the live catalog and [pricing/data terms](https://opencode.ai/docs/console/models)), and supervise a synthetic fixture-only canary. Do not sign in or configure payment/API credentials for this pilot; do not allow model fallback. Upstream's example is `opencode/big-pickle`, but free pricing is temporary and must be rechecked. If the harness is unavailable, use the pinned CLI's setup diagnostics and confirm host service PATH before any planned idle runner restart; do not bypass version checks. Successful installation or text inference alone does not qualify edit/test containment. OpenCode's native harness requests tool permissions, but documented token snapshot limitations make unattended execution inappropriate pending review.
 
 Next qualify independently authorized free API/model paths from the existing Mac AI registry (#194, #195); check actual deployed harness support, current zero-cost model pricing, provider data policy, quota and credential scope before installing or enabling. Use separate scoped credentials under the intended native worker, not copied operator/Mac credentials; no paid fallback. Prefer a supported pinned native harness or an upstream-compatible restricted runner mechanism. Dell connectivity remains #196; its context-limit handling remains #192, separate from provider allowance. No need to wait for the Dell before the existing Starter workers are qualified.
+
+## Workspace inventory, provisioning, and guarded cleanup
+
+`scripts/ai_workspace_cleanup.py` provides deterministic, provider-independent workspace lifecycle management without LLM inference. Default operation is strictly read-only, unattended deletion is disabled (`auto_delete_enabled: false`), and age alone never authorizes deletion (`allow_age_only_deletion: false`).
+
+### Per-account read-only inventory
+
+From the RootedOps checkout, a trusted non-root operator with existing sudo authorization to the dedicated native worker accounts can run:
+
+```bash
+sudo -v
+python3 scripts/ai_workspace_cleanup.py inventory --format text
+# Narrow to one account or emit JSON:
+python3 scripts/ai_workspace_cleanup.py inventory --account ai-rooted --format json
+```
+
+As with `scripts/ai_worker_inventory.py`, the operator streams the reviewed Python source over noninteractive sudo so worker accounts do not need sudo privileges or read access to the production checkout. Run inside a single worker account without sudo using `--self`:
+
+```bash
+python3 scripts/ai_workspace_cleanup.py inventory --self --format text
+```
+
+Inventory reports managed workspace roots, legacy checkouts discovered read-only (including worker-owned Git directories under `/tmp`), Git kind (linked worktree or standalone clone), repository, branch, current and base revisions, active or interrupted Omnigent sessions and process references, dirty/untracked/unique ignored artifacts, stash count, remote publication status, size, age, retention state, and explicit reasons explaining every classification. Conversation history, authentication stores, and configuration under `~/.omnigent`, `~/.config`, `~/.ssh`, `~/.codex`, `~/.claude`, and `~/.gemini` are never read for content or marked eligible for deletion.
+
+### Idempotent repository provisioning
+
+Retain one logical Omnigent project across workers with per-worker managed base clones under `~/omnigent-workspaces/repos/` and optional isolated task worktrees under `~/omnigent-workspaces/worktrees/`. `provision` accepts either explicit flags or a routing `workspace_request` JSON file:
+
+```bash
+# Preview provisioning without cloning or updating the registry:
+python3 scripts/ai_workspace_cleanup.py provision \
+  --repository RayzorDuff/RootedOps --base-ref main --dry-run
+# Provision (or reuse) a managed base clone registered as protected role=base_repo:
+python3 scripts/ai_workspace_cleanup.py provision \
+  --repository RayzorDuff/RootedOps --base-ref main --fetch
+```
+
+Re-running `provision` reuses an existing registered `base_repo` clone for the same normalized repository identity, validates ownership, symlink safety, and exact `origin` remote match, and never resets or overwrites existing checkouts. Base clones remain registered with `role: "base_repo"` and are protected from cleanup. Pass `--create-worktree --branch <name> --task-id <id>` when a pre-created isolated task worktree is required; otherwise `session_workspace` points to the base clone so Omnigent creates its own worktree. Every provisioning result includes `permission_contract` with `mode: "supervised_approval"` and `unattended_execution_authorized: false`; provisioning never upgrades effective native harness permission modes or enables unattended execution.
+
+### Legacy adoption, planning, and guarded cleanup
+
+Legacy checkouts outside managed roots report `legacy_candidate_requires_adoption` even when clean, published, and past retention. Register only reviewed directories explicitly in `~/.config/rootedops/workspace-registry.json` (mode `0600`):
+
+```bash
+python3 scripts/ai_workspace_cleanup.py adopt \
+  --path /home/ai-edanks/RootedOps-project --role base_repo --note "Project base checkout"
+```
+
+Cleanup separates inventory, planning, and guarded execution:
+
+```bash
+# Inspect default policy (fail-closed):
+python3 scripts/ai_workspace_cleanup.py policy --show-default
+# Generate a reviewed cleanup plan:
+python3 scripts/ai_workspace_cleanup.py plan --output ~/.config/rootedops/cleanup-plan.json
+# Dry-run revalidation (default; removes nothing):
+python3 scripts/ai_workspace_cleanup.py apply --plan ~/.config/rootedops/cleanup-plan.json
+# Execute only after operator review, supplying the exact plan_id:
+python3 scripts/ai_workspace_cleanup.py apply \
+  --plan ~/.config/rootedops/cleanup-plan.json \
+  --execute \
+  --approve-plan-id plan-0000000000000000 \
+  --receipt ~/.config/rootedops/cleanup-receipt.json
+```
+
+Before removing each candidate, `apply --execute` revalidates account ownership, symlink/traversal safety, device and inode identity, active processes, session state, Git cleanliness, unique ignored artifacts, stashes, remote branch verification, and the full snapshot digest. Linked worktrees are removed with native `git worktree remove` without `--force`; standalone clones use symlink-safe, device-bounded removal. Receipts are written atomically with mode `0600` before and after each entry so interrupted runs resume idempotently and already-removed workspaces report `already_absent`.
 
 ## Backup, TestN restore, and validation boundary
 
@@ -222,6 +472,32 @@ curl --fail --silent --show-error http://127.0.0.1:18080/health
 ```
 
 If an upstream schema migration already ran, do not point an older server image at the migrated database without explicit backward-compatibility evidence. Stop both containers and restore the matching database and `/data` snapshot onto a separate recovery target before replacing production state.
+
+### Supervised native dispatch acceptance
+
+This procedure is separately gated. Run it only with explicit operator authorization for the named worker, under operator supervision, once. It does not enable unattended dispatch, change billing or grant permissions. Stop at the first unexpected result and keep every workspace, session and record for review.
+
+Prerequisites, each an operator decision:
+
+- One qualified worker with a pinned host ID, an exact model, a recorded context limit and fresh attested allowance. Prefer a free or subscription worker whose model is verifiable before the prompt (codex-native, or opencode-native with a `provider/model` pin).
+- The Omnigent device authorization grant enabled, and a token issued to this client stored in a private 0600 file outside `~/.omnigent`.
+- For cross-account provisioning, a reviewed sudo rule that lets the orchestration account run only `/usr/bin/python3 - provision-task ...` as that worker. Otherwise run `provision --transport local` in the worker's own login shell.
+- A synthetic repository task on a throwaway branch, or a scratch task.
+
+Steps:
+
+1. `client version`, then `client discover`; confirm the host is online, the bindings match (`verify_host_bindings`) and the harness is ready.
+2. `classify`, `submit`, `recommend`; record why the chosen worker is eligible and why others are not.
+3. `reserve` and `approve` with the authorization reference.
+4. `provision`; confirm the worktree starts at the source revision, the base clone was created if missing, and the receipt shows verified authorization.
+5. `prepare-dispatch --discover`; review the body: host, agent, model, workspace, labels and no `initial_items`.
+6. Operator sends exactly this body to `POST /v1/sessions` through an authenticated, supervised channel. This is the only write to Omnigent in the procedure.
+7. `observe --discover`, then `verify-model --discover`. If the status is not `verified`, stop: the session stays idle and no prompt was sent.
+8. `release-prompt`; the operator sends the message once, through the Omnigent UI or session API, and supervises the session.
+9. Record a checkpoint with `--verify-remote`, then `complete` or exercise `record-failure` and `prepare-handoff` with a deliberately ineligible replacement to confirm refusal.
+10. Restart the orchestration host process and run `reconcile --discover`; confirm the attempt is adopted, nothing is relaunched and no duplicate session exists.
+
+Record the starting and ending revisions, the request digests, the session ID, `history TASK` and any refusals in the issue.
 
 ## Current acceptance boundary
 
