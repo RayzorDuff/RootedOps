@@ -311,6 +311,72 @@ The authorization is an operator-issued JSON document scoped to one task and wor
 
 One recovery per task runs at a time (`recovery_in_progress`). Repeating a request for the same attempt and workspace state returns the earlier receipt. A failed recovery can be retried.
 
+#### Recovering a manually launched task
+
+A task started by hand in Omnigent has no task record, so `ai_task_recovery.py` cannot adopt it. Use `scripts/ai_manual_task_recovery.py` instead. It reuses the same inventory, quiescence, authorization and publication code, and carries a machine-readable receipt between separately authorized stages:
+
+| Stage | Account | Writes |
+| --- | --- | --- |
+| `inspect`, `plan` | source | nothing |
+| `checkpoint --apply` | source | restricted directory (0700) with receipt, snapshot patch, sanitized artifacts and `SHA256SUMS`; a local commit under `refs/rootedops/manual-recovery/` |
+| `publish --apply` | source | the new `recovery/...` branch on `origin` (fast-forward only); continuation handoff |
+| `provision --apply` | destination | a new clone or a resumed matching one, on a new continuation branch |
+| `status` | either | nothing |
+
+Without `--apply`, each mutating stage prints what it would do. The source workspace's files, index and branches are never modified, and the source conversation is left as it is. Run the first three stages in the **source account's own login shell**, from a reviewed RootedOps checkout. Another account, including the operator's, cannot read a private worker home, and the utility does not try (`source_not_accessible`).
+
+```bash
+# Source account (for example ai-dank):
+M="python3 scripts/ai_manual_task_recovery.py"
+WS="$HOME/RootedOps-216"                         # absolute after shell expansion
+BR=recovery/216-agy-20261219T195137Z               # new branch, written out in full
+$M inspect --workspace "$WS"
+$M plan --workspace "$WS" --task-id issue-216 --harness antigravity-native --session-id SESSION_ID_VALUE \
+  --session-status idle --recovery-branch "$BR" --include-untracked tests/fixtures/omnigent_seeding_probe.py \
+  --objective "Complete F1-F3" --remaining "Run focused tests and make validate"
+$M checkpoint ...same arguments... --apply            # prints receipt_path
+$M publish --receipt RECEIPT_PATH --authorization AUTH_FILE --apply
+```
+
+Replace `SESSION_ID_VALUE`, `RECEIPT_PATH` and `AUTH_FILE` with real values. The utility rejects text that still looks like a placeholder before it writes anything. That includes `<...>`, `{...}`, `$NAME`, quoted or whitespace-containing values, `...` and all-capitals words such as `STAMP` or `WORKSPACE`. Paths must be absolute: nothing depends on the current directory, so a failed `cd` cannot redirect the work.
+
+`checkpoint` refuses in these cases:
+
+- the workspace has an unfinished merge, rebase or cherry-pick, or a stash (resolve these by hand);
+- the session is not ended or idle and no `attest_quiescent` authorization is given;
+- a process of the account holds the workspace, or two inventories `--settle-seconds` apart disagree;
+- an untracked file is neither `--include-untracked` nor `--leave-untracked`.
+
+A committed but unpublished merge is preserved like any other commit. A sensitive-looking file is never included. A changed tracked file that looks sensitive must be named with `--leave-tracked`, and the commit then keeps its committed version.
+
+`--artifact /abs/file` copies one explicitly selected session-local text file, such as a review report, into the restricted directory. It strips control codes and redacts e-mail addresses. It refuses secrets, links, files over 1 MiB, credential and key directories, authentication stores and session databases. Native session directories are never copied whole. The snapshot commit uses the recovery identity `RootedOps Recovery <account@localhost>`, so no Git identity needs to be configured in the source account.
+
+The authorization is the same document as for task recovery, with `publish`, `provision` and optionally `attest_quiescent`, scoped to the task and the **source** account. For provisioning it also names the destination: `"destination_account": "ai-rooted"`. If a repository-local Git identity is wanted, it names that too: `"local_git_identity": "Name <email>"`.
+
+The operator transfers only the receipt file, and optionally the sanitized artifacts, to the destination account. Then, in the destination account's login shell:
+
+```bash
+M="python3 scripts/ai_manual_task_recovery.py"
+R="$HOME/recovery"                                 # receipt, authorization and artifacts copied here
+$M provision --receipt "$R/receipt.json" \
+  --destination "$HOME/omnigent-workspaces/worktrees/issue-216-recovery" \
+  --branch continuation/216-agy-recovery --authorization "$R/auth.json" \
+  --git-identity "RootedOps Claude Worker <ai-rooted@localhost>" --artifacts-dir "$R/artifacts" --apply
+$M status --receipt "$R/receipt.json" --verify-remote
+```
+
+`provision` refuses, before it changes anything, when:
+
+- the receipt was edited;
+- the authorization does not name this account (`unauthorized_account_transition`);
+- the recovery branch is missing on the remote or no longer points at the published revision;
+- no Git author identity would be available;
+- the destination belongs to another repository, is dirty, is a non-empty non-repository directory, or has the continuation branch at a revision that does not contain the checkpoint.
+
+It never deletes a destination. If an earlier attempt cloned but did not finish (for example the fetch failed), rerun the same command: a matching, clean clone is resumed. A receipt provisions one destination. Repeating any stage with the same inputs returns the earlier result. The continuation handoff (`continuation.md`) records objectives, provenance, remaining work, files left in the source and uncertain external effects. The destination writes it next to its receipt copy. Start the continuation session in the destination workspace from a pinned agent, and verify it with `check-session`.
+
+The receipt records what a later orchestration task would need to adopt the recovered work: the repository, the recovery branch, the verified commit, the source session and the destination. Adopting it into the orchestration store is not implemented yet. Acceptance evidence is in [Omnigent manual task recovery](../engineering/acceptance/omnigent-manual-task-recovery.md).
+
 #### Workspace provisioning
 
 `provision TASK` sends the attempt's workspace request to the worker account and records the receipt it returns. With `--transport sudo` the orchestration account runs `ai_workspace_cleanup.py provision-task` as the worker through a sudo rule the operator has authorized; the script travels on standard input, so the worker needs no RootedOps checkout. `--transport local` is for an account that is itself the worker. No sudo rule is created by RootedOps. Run as the worker, provisioning:

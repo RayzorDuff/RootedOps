@@ -16,5 +16,6 @@ Additional focused acceptance records:
 - [Commerce tax hardening](commerce-tax-hardening.md) covers the installation baseline, finance retry checks and outstanding checkout gates.
 - [Inventory & Commerce Mapping acceptance (Assignment A)](inventory-commerce-mapping.md)
 - [Recurring Commercial Catalog Publication acceptance & capacity benchmarks (Work Package B)](recurring-catalog-publication.md)
+- [Omnigent manual task recovery](omnigent-manual-task-recovery.md) separates the observed cross-account recovery from synthetic coverage.
 
 See the [coordinated release rehearsal](commerce-release.md) for prerequisites and rollback.
