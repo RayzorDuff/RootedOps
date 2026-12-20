@@ -328,10 +328,11 @@ explicitly reviewed mapping lifecycle shared consistently by stock publication
   `Commerce Channel Mapping`, and tax classification.
 - **WordPress/WooCommerce** (`https://dankmushrooms.net`, ledger site key
   `danks.store`) projects ERPNext content and MushroomProcess stock and retains
-  primary public media, storefront layout and media library presentation. Editorial projection remains
-  staging draft-only (`editorial_projection.py`); mapping activation never writes
-  live WooCommerce descriptions or images and never reverse-syncs WooCommerce
-  into ERPNext.
+  primary public media, storefront layout and media library presentation. Mapping
+  activation never writes WooCommerce descriptions or images and nothing
+  reverse-syncs WooCommerce into ERPNext. A draft receives ERPNext's content only
+  through a reviewed publication request (below); the recurring publisher keeps
+  active products' content in line afterwards.
 
 ### Cohort bootstrap, dynamic publication, and rollback
 
@@ -502,9 +503,62 @@ A lost response never produces a duplicate. Every attempt searches before it
 creates, reconciliation never creates, and WooCommerce rejects a second product
 with the same SKU. The worker creates simple products only. For a variation,
 create it under its reviewed parent in ERPNext and WooCommerce, then use link
-verification. New products remain drafts. Content review and publication in
-ERPNext, tax readiness (the reviewed catalog tax procedure) and activation in
+verification. New products remain drafts. Content review in ERPNext, reviewed
+publication, tax readiness (the reviewed catalog tax procedure) and activation in
 MushroomProcess are separate reviewed steps.
+
+### Editorial content and reviewed publication (MushroomProcess `098`)
+
+Each system owns one part of a product. Edit each part only where it is owned:
+
+| What | Where to edit |
+| --- | --- |
+| Public title, short and full description | ERPNext Item, **Commerce > Edit Commerce Content**, or the **Commercial Product Content** form |
+| SEO title and SEO description | The same ERPNext dialog or form |
+| ERPNext publication status (Draft, Published, Retired) | The same ERPNext dialog or form. *Published* approves the content; it does not publish WooCommerce |
+| Images, gallery and page layout | WooCommerce product editor (**Woo Admin** link in MushroomProcess) |
+| Price | ERPNext Item Price on the reviewed price list. Publication checks that WooCommerce shows the same regular price and never changes it |
+| Tax classification | ERPNext Item **Commerce > Tax Classification** (reviewed tax procedure) |
+| Storefront visibility, mapping, sellability and stock | MushroomProcess Inventory & Commerce Mapping |
+| WooCommerce publication | MushroomProcess **Request Publication**, executed by this worker |
+
+The Item dialog and the Commercial Product Content form save through the same
+controller: either updates the Item's name and description to match. ERPNext
+stores a cleaned copy of formatted descriptions (Stock Settings *Clean Description
+HTML*) and the item name when the description is empty; the Item guard compares
+in that stored form, so it accepts the content projection and still refuses a
+direct edit of the Item description.
+
+**Where SEO appears.** Publication writes the SEO fields to the WooCommerce
+product metadata `_rootedops_seo_title` and `_rootedops_seo_description`. The
+**RootedOps Commerce SEO** WordPress plugin
+(`wordpress/rootedops-commerce/rootedops-commerce.php`) outputs them as the product
+page's document title and meta description. When Yoast SEO is active, the plugin
+supplies them to Yoast's title and description instead of printing its own tag.
+WooCommerce's product editor does not show these fields; view them with the page
+source or the SEO plugin's preview. No other SEO plugin is required.
+
+**Publication requests.** The same worker run processes MushroomProcess publication
+and editorial-check requests after creation and link requests:
+
+- **Publication** reads the ERPNext Commercial Product Content, the ERPNext Item
+  Price rows for the Item on `Standard Selling`, and the WooCommerce product. It
+  refuses, changing nothing, when the content is not *Published*, the source key,
+  SKU, product ID or type differs from the verified mapping, or there is not exactly
+  one ERPNext selling price equal to the WooCommerce regular price. Otherwise it
+  writes only the title, descriptions, the two SEO metadata keys, status `publish`
+  and the declared catalog visibility, reads the product back and requires price,
+  tax, stock, images and categories to be unchanged. It never activates the mapping
+  or publishes stock.
+- **Editorial check** reads the same records and records the comparison without
+  writing.
+- A lost response leaves the request *uncertain*. The next run repeats the same
+  checks; the write sets absolute values, so repeating it has no further effect.
+  A run that finds the product already published with the reviewed values
+  completes without writing.
+
+The ERP user additionally needs read access to Item Price. Publication of a
+variation is refused; publish its parent product in WooCommerce.
 
 ## Recurring Commercial Catalog Publication (`#86`)
 
