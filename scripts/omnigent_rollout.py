@@ -277,6 +277,10 @@ def set_env_key(path, key, value):
     os.replace(tmp, path)
 
 
+def omnigent_env(values):
+    return {k: v for k, v in values.items() if k.startswith("OMNIGENT_")}
+
+
 def env_fingerprint(values):
     """Non-secret summary: tracked keys by value, every other key by presence only."""
     return {"tracked": {k: values.get(k) for k in TRACKED_ENV_KEYS},
@@ -403,6 +407,36 @@ class Rollout:
     def applied(self):
         p = self.state / "applied.json"
         return json.loads(p.read_text()) if p.exists() else None
+
+    @property
+    def snapshot_path(self):
+        return self.state / "applied-env.private"  # secret-bearing; mode 0600; never copied into receipts
+
+    def load_snapshot(self):
+        return json.loads(self.snapshot_path.read_text()) if self.snapshot_path.exists() else None
+
+    def save_snapshot(self):
+        write_private_json(self.snapshot_path, omnigent_env(read_env(self.cfg.env_file)))
+
+    def rollback_data_path(self, rid):
+        return private_dir(self.state / "rollback-data") / f"{rid}.json"
+
+    def revert_to_snapshot(self, env_start, env_prev, info):
+        """Revert OMNIGENT_* keys the operator edited before this apply back to the last applied values,
+        but only where .env still holds what the apply started with (never overwrite a newer edit)."""
+        if env_prev is None:
+            info["steps"].append("no earlier applied snapshot; only tracked keys can be reverted")
+            return
+        now_env = read_env(self.cfg.env_file)
+        for key in sorted(set(env_prev) | set(env_start)):
+            if key not in env_prev or env_start.get(key) == env_prev.get(key):
+                continue
+            if now_env.get(key) == env_start.get(key):
+                set_env_key(self.cfg.env_file, key, env_prev[key])
+                info["steps"].append(f"reverted {key} to the last applied value")
+            else:
+                info["steps"].append(f"left {key}: changed since the rollout started")
+                info.setdefault("conflicts", []).append(key)
 
     # ---- agents
     def evidence(self):
@@ -728,6 +762,8 @@ class Rollout:
         require(plan["ok"], "plan_refused", "the plan has problems; nothing was changed", problems=plan["problems"])
         rid = f"{now().strftime('%Y%m%dT%H%M%SZ')}-{os.urandom(3).hex()}"
         if not plan["mutates"]:
+            if self.load_snapshot() is None:
+                self.save_snapshot()  # adopt the verified current state as the rollback baseline
             r = self.receipt(rid, "apply", "no_change", plan, journal=None, extra={"note": "already at the approved state"})
             return r
         env_before = read_env(self.cfg.env_file)
@@ -738,6 +774,9 @@ class Rollout:
                        "agents": self.agents_state() if self.cfg.agents else None,
                        "applied": self.applied()},
                    "env_changes": {}, "backup_dir": None}
+        env_start, env_prev = omnigent_env(env_before), self.load_snapshot()
+        write_private_json(self.rollback_data_path(rid), {"env_start": env_start, "env_prev": env_prev})
+        journal["rollback_data_file"] = str(self.rollback_data_path(rid))
         # Image pins are edited by the operator before apply. Record the refs that are actually running so a
         # configuration rollback can restore them (and only if .env still holds what this apply used).
         for key, svc in (("OMNIGENT_SERVER_IMAGE", APP), ("OMNIGENT_POSTGRES_IMAGE", DB)):
@@ -803,6 +842,7 @@ class Rollout:
                    "hashes": self.desired_hashes(), "images": {s: self.observe()[s]["image_id"] for s in SERVICES},
                    "agents": self.agents_state(), "receipt": rid}
         write_private_json(self.state / "applied.json", applied)
+        self.save_snapshot()
         r = self.receipt(rid, "apply", outcome, plan, journal=journal, checks=checks,
                          backup=bmanifest and {"dir": str(bdir), "manifest_digest": bmanifest["digest"],
                                                "consistency": bmanifest["consistency"],
@@ -865,6 +905,10 @@ class Rollout:
                 else:
                     info["steps"].append(f"left {key}: changed by someone else since the rollout")
                     info.setdefault("conflicts", []).append(key)
+            rd = journal.get("rollback_data_file")
+            if rd and Path(rd).exists():
+                data = json.loads(Path(rd).read_text())
+                self.revert_to_snapshot(data["env_start"], data["env_prev"], info)
             ag = journal.get("agents") or {}
             if self.cfg.agents and ag:
                 active = Path(self.cfg.agents["active"])
@@ -914,6 +958,8 @@ class Rollout:
         applied = self.applied()
         if applied and applied.get("receipt") == receipt_id:
             (self.state / "applied.json").unlink(missing_ok=True)
+        if info.get("healthy_after"):
+            self.save_snapshot()
         return out
 
     def recover(self):
@@ -1029,7 +1075,8 @@ class Rollout:
                "phase_history": (journal or {}).get("phase_history"),
                "rollback_data": journal and {"env_changes": journal.get("env_changes"), "agents": journal.get("agents"),
                                              "first_install": journal.get("first_install"),
-                                             "backup_dir": journal.get("backup_dir")}}
+                                             "backup_dir": journal.get("backup_dir"),
+                                             "rollback_data_file": journal.get("rollback_data_file")}}
         if extra:
             doc.update(extra)
         write_private_json(self.receipts / f"{rid}.json", seal(doc))

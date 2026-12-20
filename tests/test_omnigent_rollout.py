@@ -398,6 +398,28 @@ class FailureTests(Base):
         self.assert_old_state_restored(r)
         self.assertEqual(r["backup"]["consistency"], "app-quiesced")
 
+    def test_failed_startup_reverts_other_operator_edited_omnigent_keys(self):
+        text = self.env_text().replace("OMNIGENT_OIDC_CLIENT_ID=omnigent", "OMNIGENT_OIDC_CLIENT_ID=typo-client")
+        self.env_file.write_text(text + "UNRELATED_NEW=added-concurrently\n")
+        self.fake(fail_start_count=1)
+        r = self.apply()
+        self.assert_old_state_restored(r)
+        self.assertIn("OMNIGENT_OIDC_CLIENT_ID=omnigent\n", self.env_text())
+        self.assertIn("UNRELATED_NEW=added-concurrently", self.env_text())
+        self.assertTrue(any("OMNIGENT_OIDC_CLIENT_ID" in s for s in r["rollback"]["steps"]))
+
+    def test_rollback_never_overwrites_a_newer_edit_made_during_the_apply(self):
+        # Simulate someone changing a key after the rollout started: the snapshot revert must leave it.
+        r = self.rollout()
+        info = {"steps": []}
+        start = ro.omnigent_env(ro.read_env(self.env_file))
+        prev = dict(start, OMNIGENT_OIDC_CLIENT_ID="old-client")
+        set_to = "someone-elses-newer-value"
+        ro.set_env_key(self.env_file, "OMNIGENT_OIDC_CLIENT_ID", set_to)
+        r.revert_to_snapshot(start, prev, info)
+        self.assertIn(f"OMNIGENT_OIDC_CLIENT_ID={set_to}", self.env_text())
+        self.assertEqual(info["conflicts"], ["OMNIGENT_OIDC_CLIENT_ID"])
+
     def test_authentication_not_enforced_is_a_failure(self):
         self.fake(auth_open=True)
         r = self.apply()
