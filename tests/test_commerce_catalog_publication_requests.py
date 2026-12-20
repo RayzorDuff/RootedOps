@@ -320,6 +320,7 @@ class PublicationWorkflowIntegrationTest(unittest.TestCase):
         self.assertEqual([("pending", "uncertain")],
                          self.mine(cm.process_catalog_requests(self.db, erp_pub, woo, site=SITE, limit=1), ec))
         woo.lose_update = False
+        self.db.next_scheduled_run()
         self.assertEqual([("reconcile", "completed")],
                          self.mine(cm.process_catalog_requests(self.db, erp_pub, woo, site=SITE, limit=5), ec))
         self.assertEqual(1, len(woo.updates))
