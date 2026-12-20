@@ -160,6 +160,8 @@ class Config:
         self.docker = list(data.get("docker") or ["sudo", "-n", "docker"])
         self.env_file = Path(data.get("env_file") or self.repo / ".env")
         self.compose_file = Path(data.get("compose_file") or self.repo / "docker" / "docker-compose.yml")
+        # Private overrides (for example a test-only TLS trust file) are listed explicitly, never discovered.
+        self.compose_overrides = [Path(x) for x in data.get("compose_override_files", [])]
         self.state = Path(data.get("state_dir") or Path.home() / ".local/state/rootedops/omnigent-rollout")
         self.health_url = data.get("health_url")  # derived from .env when absent
         self.auth_path = data.get("auth_probe_path", "/v1/sessions")
@@ -192,8 +194,9 @@ class Docker:
         return proc
 
     def compose(self, *args, **kw):
+        files = [x for f in (self.cfg.compose_file, *self.cfg.compose_overrides) for x in ("-f", str(f))]
         base = ["compose", "--project-name", self.cfg.project, "--env-file", str(self.cfg.env_file),
-                "-f", str(self.cfg.compose_file), "--profile", "omnigent"]
+                *files, "--profile", "omnigent"]
         return self.run(*base, *args, **kw)
 
     def inspect(self, name):
@@ -674,6 +677,8 @@ class Rollout:
         shutil.copy2(self.cfg.env_file, bdir / "env.private")
         os.chmod(bdir / "env.private", 0o600)
         shutil.copy2(self.cfg.compose_file, bdir / "docker-compose.yml")
+        for n, extra in enumerate(self.cfg.compose_overrides):
+            shutil.copy2(extra, bdir / f"compose-override-{n}.yml")
         (bdir / "revision").write_text(self.git("rev-parse", "HEAD")[1] + "\n")
         write_private_json(bdir / "conversations.json", conv)
         manifest = seal({"kind": BACKUP_KIND, "schema_version": SCHEMA_VERSION, "created_at": iso(),

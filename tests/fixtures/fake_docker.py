@@ -74,6 +74,7 @@ S.setdefault("restore", {})
 cmd = args[0] if args else ""
 
 if cmd == "compose":
+    assert args.count("-f") >= 1
     i = args.index("--profile") + 2
     project = args[args.index("--project-name") + 1]
     env_file = args[args.index("--env-file") + 1]

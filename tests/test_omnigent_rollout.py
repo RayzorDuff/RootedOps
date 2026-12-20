@@ -159,6 +159,31 @@ class Base(unittest.TestCase):
         return self.env_file.read_text()
 
 
+class ComposeOverrideTests(Base):
+    def test_overrides_are_passed_explicitly_and_backed_up(self):
+        override = self.tmp / "override.yml"
+        override.write_text("services: {}\n")
+        self.write_config(compose_override_files=[str(override)])
+        seen = []
+        r = self.rollout()
+        real = r.dk.run
+        r.dk.run = lambda *a, **k: (seen.append(a), real(*a, **k))[1]
+        self.assertTrue(r.plan(self.sha, allow_first_install=True)["ok"])
+        cfgs = [a for a in seen if a and a[0] == "compose"]
+        self.assertTrue(cfgs)
+        for a in cfgs:
+            fs = [a[i + 1] for i, v in enumerate(a) if v == "-f"]
+            self.assertEqual(fs, [str(self.repo / "docker" / "docker-compose.yml"), str(override)])
+        self.install_with(r)
+        self.write_env(SERVER_V2, extra=f"OMNIGENT_AGENT_SPEC_DIR={self.agents_dir}")
+        out = self.apply()
+        self.assertTrue((Path(out["backup"]["dir"]) / "compose-override-0.yml").exists())
+
+    def install_with(self, r):
+        with r.lock():
+            self.assertEqual(r.apply(self.sha, allow_first_install=True)["outcome"], "applied")
+
+
 class PlanTests(Base):
     def test_plan_never_mutates(self):
         before = (self.env_text(), self.fstate()["db"])
