@@ -196,8 +196,7 @@ class PlanTests(Base):
         self.assertFalse(after.get("events"))  # no pull, stop, create, recreate or backup call
         self.assertFalse(after.get("containers"))
         self.assertFalse(after.get("images"))
-        self.assertFalse(list((self.state_dir / "receipts").iterdir()))
-        self.assertFalse((self.state_dir / "journal.json").exists())
+        self.assertFalse(self.state_dir.exists())  # planning creates nothing, not even the state directory
         self.assertFalse(self.agents_dir.exists())
         self.assertFalse(self.tmp.joinpath("agents.staged").exists())
 
@@ -451,6 +450,7 @@ class FailureTests(Base):
         self.assertEqual(blocked.returncode, ro.EXIT["interrupted"])
         self.assertEqual(json.loads(blocked.stdout)["error"], "interrupted_deployment")
         self.assertEqual(self.cli("verify").returncode, ro.EXIT["interrupted"])
+        self.assertFalse((self.state_dir / "journal.json").stat().st_mode & 0o077)
         rec = self.cli("recover")
         self.assertEqual(rec.returncode, 0, rec.stdout + rec.stderr)
         out = json.loads(rec.stdout)

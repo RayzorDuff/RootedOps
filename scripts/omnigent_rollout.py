@@ -295,9 +295,11 @@ class Rollout:
         self.cfg = cfg
         self.dk = Docker(cfg)
         self.fault = fault  # (phase, "raise"|"kill")
-        self.state = private_dir(cfg.state)
-        self.receipts = private_dir(self.state / "receipts")
-        self.backups = private_dir(self.state / "backups")
+        # Paths only: read-only commands (plan, verify) must not create anything. Mutating commands call
+        # ensure_state() first.
+        self.state = Path(cfg.state)
+        self.receipts = self.state / "receipts"
+        self.backups = self.state / "backups"
         self.agents_mod = _load_module("ai_omnigent_agents", "ai_omnigent_agents.py") if cfg.agents else None
 
     # ---- repository / revision
@@ -326,6 +328,11 @@ class Rollout:
                 os._exit(137)
             raise RolloutError("injected_fault", f"fault injected after phase {phase}")
 
+    def ensure_state(self):
+        private_dir(self.state)
+        private_dir(self.receipts)
+        private_dir(self.backups)
+
     # ---- journal / lock
     @property
     def journal_path(self):
@@ -341,6 +348,7 @@ class Rollout:
 
     @contextlib.contextmanager
     def lock(self):
+        self.ensure_state()
         fd = os.open(self.state / "rollout.lock", os.O_RDWR | os.O_CREAT, 0o600)
         try:
             try:
@@ -535,7 +543,10 @@ class Rollout:
         known = [v for v in est.values() if v is not None]
         est["known"] = len(known) == 2
         est["required_free_bytes"] = int(sum(known) * self.cfg.headroom) + self.cfg.min_free_margin
-        est["free_bytes"] = shutil.disk_usage(self.backups).free
+        probe = self.backups
+        while not probe.exists() and probe != probe.parent:
+            probe = probe.parent
+        est["free_bytes"] = shutil.disk_usage(probe).free
         est["sufficient"] = est["known"] and est["free_bytes"] >= est["required_free_bytes"]
         return est
 
