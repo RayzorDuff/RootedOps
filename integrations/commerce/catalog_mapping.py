@@ -859,6 +859,186 @@ def execute_link_request(mp, erp, woo, req, *, actor="catalog-worker"):
     return outcome
 
 
+PUBLICATION_KINDS = ("publish_product", "editorial_check")
+SEO_KEYS = tuple(SEO)
+# Fields a publication may write. Everything else WooCommerce owns (images,
+# layout, categories) or another reviewed path owns (price, tax, stock).
+PUBLICATION_WRITABLE = ("name", "description", "short_description", "status", "catalog_visibility")
+PUBLICATION_UNCHANGED = tuple(f for f in PROTECTED if f not in ("status", "catalog_visibility"))
+
+
+def _publication_settle(mp, req, action, actor, **fields):
+    return _catalog_worker(mp, dict(action=action, request_id=str(req["request_id"]),
+                                    claim_token=str(req["claim_token"]), actor=actor, **fields))
+
+
+def _publication_fail(mp, req, actor, message, result=None):
+    extra = {"result": result} if result else {}
+    _publication_settle(mp, req, "fail_publication", actor, error=message[:500], **extra)
+    return {"request_id": str(req["request_id"]), "status": "failed", "error": message[:500]}
+
+
+def _publication_uncertain(mp, req, actor, message):
+    _publication_settle(mp, req, "mark_publication_uncertain", actor, error=message[:500])
+    return {"request_id": str(req["request_id"]), "status": "uncertain", "error": message[:500]}
+
+
+def _money(value):
+    try:
+        amount = Decimal(str(value))
+    except (TypeError, InvalidOperation):
+        return None
+    return amount.quantize(Decimal("0.01")) if amount.is_finite() and amount > 0 else None
+
+
+def _editorial_target(content):
+    return {
+        "name": (content.get("public_title") or "").strip(),
+        "description": content.get("full_description") or "",
+        "short_description": content.get("short_description") or "",
+        "_rootedops_seo_title": content.get("seo_title") or "",
+        "_rootedops_seo_description": content.get("seo_description") or "",
+    }
+
+
+def publication_observation(req, content, product, variation, erp_price):
+    """Read-only comparison of ERPNext content and price with the Woo product."""
+    owner = variation if variation is not None else product
+    woo_price = _money(owner.get("regular_price"))
+    drift = detect_editorial_drift(content, product)
+    return {
+        "external_product_id": str(product.get("id")), "sku": owner.get("sku") or "",
+        "erp_publication_status": content.get("publication_status") or "Draft",
+        "erp_public_title": content.get("public_title") or "",
+        "erp_editorial_hash": drift["erp_editorial_hash"],
+        "woo_title": product.get("name") or "", "woo_status": product.get("status") or "",
+        "woo_editorial_hash": drift["woo_editorial_hash"],
+        "editorial_drift_status": drift["editorial_drift_status"],
+        "editorial_drift_detail": drift["editorial_drift_detail"],
+        "changed_fields": drift["changed_fields"],
+        "catalog_visibility": product.get("catalog_visibility"),
+        "erp_price": format(erp_price, ".2f") if erp_price is not None else None,
+        "woo_price": format(woo_price, ".2f") if woo_price is not None else None,
+        "price_matches": erp_price is not None and erp_price == woo_price,
+        "visibility_readback": {k: v for k, v in visibility_readback(req["ecommerce_id"], product, variation).items()
+                                if k != "ecommerce_id"},
+    }
+
+
+def execute_publication_request(mp, erp, woo, req, *, actor="catalog-worker", price_list="Standard Selling"):
+    """Execute one claimed MP 098 publication or editorial-check request.
+
+    ``editorial_check`` only reads ERPNext and WooCommerce and records what it
+    observed. ``publish_product`` requires ERPNext Commercial Product Content
+    marked Published and an ERPNext Item Price equal to the Woo regular price,
+    then writes only the canonical title, descriptions, SEO metadata, status
+    ``publish`` and the operator's declared catalog visibility. Price, tax,
+    stock, images, categories and identity are never written, and the readback
+    must show them unchanged. The write is idempotent (absolute values), so an
+    uncertain request is reconciled by repeating the same checks and readback.
+    Publication never activates the mapping or publishes stock.
+    """
+    kind = req.get("request_kind")
+    if kind not in PUBLICATION_KINDS:
+        return _publication_fail(mp, req, actor, f"Unsupported publication request kind {kind!r}")
+    item_code, sku = req.get("erp_item_code") or "", req.get("sku") or ""
+    source_key, product_id = req.get("source_key") or "", str(req.get("target_product_id") or "")
+    variation_id = req.get("target_variation_id") or None
+    intended = req.get("intended_visibility")
+
+    try:
+        content = erp.get_content(item_code)
+        prices = erp.get_item_prices(item_code, price_list)
+        product = woo.get_product(product_id)
+        variation = woo.get_variation(product_id, variation_id) if variation_id else None
+    except Exception as exc:
+        if _definite_rejection(exc):
+            return _publication_fail(mp, req, actor, f"Read refused ({_describe(exc)}); nothing was changed")
+        return _publication_uncertain(mp, req, actor, f"Read failed ({_describe(exc)}); nothing was changed, "
+                                                      "the worker will retry")
+    if not content or content.get("item") != item_code or content.get("source_key") != source_key:
+        return _publication_fail(mp, req, actor, f"ERPNext Commercial Product Content for {item_code} is missing or "
+                                                 "has a different source key; nothing was changed")
+    owner = variation if variation is not None else product
+    if (str(product.get("id")) != product_id or owner.get("sku") != sku
+            or not _owned_by(product, source_key)
+            or (variation is None and product.get("type") != "simple")
+            or (variation is not None and str(variation.get("id")) != str(variation_id))):
+        return _publication_fail(mp, req, actor, "WooCommerce identity differs from the verified mapping "
+                                                 "(ID, SKU, source key or product type); nothing was changed")
+    rates = {_money(row.get("price_list_rate")) for row in prices or []}
+    erp_price = rates.pop() if len(rates) == 1 else None
+    observed = publication_observation(req, content, product, variation, erp_price)
+
+    if kind == "editorial_check":
+        observed["woo_written"] = False
+        _publication_settle(mp, req, "complete_publication", actor, result=observed)
+        return {"request_id": str(req["request_id"]), "status": "completed", "result": observed}
+
+    if variation is not None:
+        return _publication_fail(mp, req, actor, "Publish variations from their parent product in WooCommerce")
+    if content.get("publication_status") != "Published":
+        return _publication_fail(mp, req, actor, f"ERPNext content is {content.get('publication_status') or 'Draft'}; "
+                                                 "set Publication Status to Published in ERPNext after review, then "
+                                                 "request publication again. Nothing was changed", observed)
+    target = _editorial_target(content)
+    if not target["name"]:
+        return _publication_fail(mp, req, actor, "ERPNext public title is empty; nothing was changed", observed)
+    if not observed["price_matches"]:
+        reason = ("no single ERPNext selling price" if erp_price is None
+                  else f"ERPNext Item Price {observed['erp_price']}")
+        return _publication_fail(mp, req, actor, f"Price review failed: {reason} ({price_list}) does not match the "
+                                                 f"WooCommerce regular price {observed['woo_price']}. Correct the "
+                                                 "price, then request publication again. Nothing was changed",
+                                 observed)
+    if intended not in CATALOG_VISIBILITIES:
+        return _publication_fail(mp, req, actor, "Declare the intended storefront visibility first")
+
+    body = {k: target[k] for k in ("name", "description", "short_description")
+            if (product.get(k) or "") != target[k]}
+    meta = [{"key": k, "value": target[k]} for k in SEO_KEYS
+            if (woo_meta_value(product, k) or "") != target[k]]
+    if meta:
+        body["meta_data"] = meta
+    if product.get("status") != "publish":
+        body["status"] = "publish"
+    if product.get("catalog_visibility") != intended:
+        body["catalog_visibility"] = intended
+    before = {k: product.get(k) for k in PUBLICATION_UNCHANGED}
+    if body:
+        try:
+            woo.update_publication(product_id, body)
+        except Exception as exc:
+            if _definite_rejection(exc) and not isinstance(exc, ValueError):
+                return _publication_fail(mp, req, actor, f"WooCommerce refused the publication ({_describe(exc)}); "
+                                                         "nothing was changed")
+            return _publication_uncertain(mp, req, actor, f"WooCommerce publication outcome unknown "
+                                                          f"({_describe(exc)}); the worker will read back and repeat")
+        try:
+            product = woo.get_product(product_id)
+        except Exception as exc:
+            return _publication_uncertain(mp, req, actor, f"Readback after publication failed ({_describe(exc)}); "
+                                                          "the worker will reconcile")
+    after = {k: product.get(k) for k in PUBLICATION_UNCHANGED}
+    observed = publication_observation(req, content, product, None, erp_price)
+    observed.update(woo_written=bool(body), written_fields=sorted(set(body) - {"meta_data"}) +
+                    sorted(m["key"] for m in body.get("meta_data", [])))
+    if after != before:
+        changed = sorted(k for k in before if before[k] != after[k])
+        return _publication_fail(mp, req, actor, "WooCommerce changed fields this worker does not own during "
+                                                 f"publication ({', '.join(changed)}); review the product in "
+                                                 "WooCommerce before retrying", observed)
+    if (observed["woo_status"] != "publish" or observed["catalog_visibility"] != intended
+            or observed["editorial_drift_status"] != "in_sync" or not observed["price_matches"]):
+        return _publication_uncertain(mp, req, actor, "Publication readback does not yet match (status "
+                                                      f"{observed['woo_status']}, visibility "
+                                                      f"{observed['catalog_visibility']}, content "
+                                                      f"{observed['editorial_drift_status']} "
+                                                      f"{', '.join(observed['changed_fields'])}); reconcile")
+    _publication_settle(mp, req, "complete_publication", actor, result=observed)
+    return {"request_id": str(req["request_id"]), "status": "completed", "result": observed}
+
+
 EXECUTORS = {"create_new_product": execute_new_product_request, "link_existing": execute_link_request}
 
 
@@ -913,7 +1093,7 @@ def preview_catalog_requests(mp, *, site, provider="woocommerce", limit=10, stal
     The worker RPC exposes no read-only listing, so recovery and claims run in
     one transaction that is always rolled back.
     """
-    peek = {"would_recover": 0, "pending": [], "reconcile": []}
+    peek = {"would_recover": 0, "pending": [], "reconcile": [], "publication": []}
     with mp.connect() as db:
         try:
             def call(body):
@@ -927,6 +1107,14 @@ def preview_catalog_requests(mp, *, site, provider="woocommerce", limit=10, stal
                     if not req:
                         break
                     peek[key].append(_summary(req, mode))
+            peek["would_recover"] += call(dict(base, action="recover_publication",
+                                               stale_minutes=stale_minutes)).get("recovered", 0)
+            for mode in ("pending", "reconcile"):
+                while len(peek["publication"]) < limit:
+                    req = call(dict(base, action="claim_publication", mode=mode))
+                    if not req:
+                        break
+                    peek["publication"].append(_summary(req, mode))
         finally:
             db.rollback()
     return peek
@@ -934,7 +1122,11 @@ def preview_catalog_requests(mp, *, site, provider="woocommerce", limit=10, stal
 
 def process_catalog_requests(mp, erp, woo, *, site, provider="woocommerce", limit=5, stale_minutes=15,
                              actor="catalog-request-worker"):
-    """Recover stale claims, then process pending and reconcile-only requests."""
+    """Recover stale claims, then process pending and reconcile-only requests.
+
+    Creation and link requests (MP 096) run first, then publication and
+    editorial-check requests (MP 098); ``limit`` bounds the total.
+    """
     recovered = _catalog_worker(mp, {"action": "recover_stale", "provider": provider, "site_key": site,
                                      "actor": actor, "stale_minutes": stale_minutes}).get("recovered", 0)
     processed = []
@@ -946,6 +1138,20 @@ def process_catalog_requests(mp, erp, woo, *, site, provider="woocommerce", limi
                 break
             try:
                 outcome = _dispatch(mp, erp, woo, req, actor)
+            except Exception as exc:  # MP itself failed: the claim recovers as uncertain later
+                outcome = {"status": "error", "error": f"MushroomProcess call failed ({_describe(exc)}); "
+                                                      "the claim is recovered as uncertain after the stale interval"}
+            processed.append(_summary(req, mode, outcome))
+    recovered += _catalog_worker(mp, {"action": "recover_publication", "provider": provider, "site_key": site,
+                                      "actor": actor, "stale_minutes": stale_minutes}).get("recovered", 0)
+    for mode in ("pending", "reconcile"):
+        while len(processed) < limit:
+            req = _catalog_worker(mp, {"action": "claim_publication", "mode": mode, "provider": provider,
+                                       "site_key": site, "actor": actor})
+            if not req:
+                break
+            try:
+                outcome = execute_publication_request(mp, erp, woo, req, actor=actor)
             except Exception as exc:  # MP itself failed: the claim recovers as uncertain later
                 outcome = {"status": "error", "error": f"MushroomProcess call failed ({_describe(exc)}); "
                                                       "the claim is recovered as uncertain after the stale interval"}
