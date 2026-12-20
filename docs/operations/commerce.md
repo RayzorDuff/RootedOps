@@ -555,7 +555,9 @@ and editorial-check requests after creation and link requests:
 - A lost response leaves the request *uncertain*. The next run repeats the same
   checks; the write sets absolute values, so repeating it has no further effect.
   A run that finds the product already published with the reviewed values
-  completes without writing.
+  completes without writing. After five reconcile attempts the request is no
+  longer claimed; MushroomProcess asks the operator to check the product and
+  cancel it with confirmation.
 
 The ERP user additionally needs read access to Item Price. Publication of a
 variation is refused; publish its parent product in WooCommerce.
