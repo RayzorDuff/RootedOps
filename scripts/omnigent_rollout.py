@@ -396,6 +396,12 @@ class Rollout:
         ids = [x for x in proc.stdout.decode().splitlines() if x]
         return {"count": len(ids), "ids": ids, "digest": canonical_digest(ids)}
 
+    def log_tail(self, lines=12):
+        """Last log lines of the application container for diagnosis, scrubbed of credential-like text."""
+        proc = self.dk.run("logs", "--tail", str(lines), APP, check=False)
+        text = (proc.stdout + proc.stderr).decode(errors="replace")
+        return [_scrub(line)[:300] for line in text.splitlines()[-lines:]]
+
     def agent_names(self):
         proc = self.dk.psql(AGENT_NAMES_SQL, check=False)
         return None if proc.returncode else [x for x in proc.stdout.decode().splitlines() if x]
@@ -863,8 +869,10 @@ class Rollout:
 
     def post_checks(self, plan, journal):
         health = self.health()
-        require(health["healthy"], "health_check_failed", "Omnigent did not become healthy in time",
-                last_status=health["last_status"])
+        if not health["healthy"]:
+            raise RolloutError("health_check_failed", "Omnigent did not become healthy in time",
+                               last_status=health["last_status"], container=self.observe()[APP],
+                               log_tail=self.log_tail())
         require(health["authentication"]["enforced"], "authentication_not_enforced",
                 "unauthenticated probe was not rejected", status=health["authentication"]["unauthenticated_status"])
         obs = self.observe()

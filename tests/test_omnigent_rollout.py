@@ -31,7 +31,7 @@ SERVER_V1 = "ghcr.io/omnigent-ai/omnigent-server:v0.24.0@sha256:" + "a" * 64
 SERVER_V2 = "ghcr.io/omnigent-ai/omnigent-server:v0.24.1@sha256:" + "b" * 64
 PG = "postgres:16.14-alpine3.22@sha256:" + "c" * 64
 SECRET_PW = "DBPASSWORD" + "x" * 30
-SECRET_COOKIE = "COOKIESECRET" + "y" * 30
+SECRET_COOKIE = "5ec2e7" * 11
 SECRET_OIDC = "OIDCSECRET" + "z" * 30
 
 
@@ -396,6 +396,9 @@ class FailureTests(Base):
         self.assertEqual(r["failure"]["code"], "health_check_failed")
         self.assert_old_state_restored(r)
         self.assertEqual(r["backup"]["consistency"], "app-quiesced")
+        tail = " ".join(r["failure"]["log_tail"])
+        self.assertIn("startup failed", tail)
+        self.assertNotIn("hunter2", tail)  # credential-like text is scrubbed from diagnostics
 
     def test_failed_startup_reverts_other_operator_edited_omnigent_keys(self):
         text = self.env_text().replace("OMNIGENT_OIDC_CLIENT_ID=omnigent", "OMNIGENT_OIDC_CLIENT_ID=typo-client")

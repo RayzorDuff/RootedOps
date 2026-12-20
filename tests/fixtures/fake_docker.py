@@ -139,6 +139,10 @@ if cmd == "inspect":
     OUT.write(json.dumps([j]).encode())
     sys.exit(0)
 
+if cmd == "logs":
+    sys.stderr.write("RuntimeError: startup failed password=hunter2\n")
+    sys.exit(0)
+
 if cmd == "image" and args[1] == "inspect":
     ref = args[-1]
     if ref in S["images"]:
