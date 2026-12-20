@@ -31,6 +31,11 @@ commerce_systemctl() {{
     show:dank-usps-tracking@production.timer:--property=LoadState) echo "${{tracking_load:-not-found}}" ;;
     show:dank-usps-tracking@production.service:--property=LoadState) echo not-found ;;
     show:dank-usps-tracking@production.timer:--property=ActiveState) echo active ;;
+    show:rootedops-catalog-requests.socket:--property=LoadState) echo "${{endpoint_load:-not-found}}" ;;
+    show:rootedops-catalog-metadata.socket:--property=LoadState) echo "${{endpoint_load:-not-found}}" ;;
+    show:rootedops-catalog-requests.socket:--property=ActiveState) echo "${{endpoint_state:-active}}" ;;
+    show:rootedops-catalog-metadata.socket:--property=ActiveState) echo inactive ;;
+    list-units:*:*) echo "${{endpoint_runs:-}}" ;;
     show:*.timer:--property=LoadState) echo loaded ;;
     show:dank-customer-sync.timer:--property=ActiveState) echo active ;;
     show:dank-woo-stock.timer:--property=ActiveState) echo "${{stock_state:-inactive}}" ;;
@@ -57,6 +62,25 @@ commerce_systemctl() {{
         self.assertIn('start rootedops-postage-reconciliation.timer', result.stdout)
         self.assertIn('start rootedops-commerce-notifications.timer', result.stdout)
         self.assertIn('start dank-usps-tracking@production.timer', result.stdout)
+
+    def test_catalog_endpoint_socket_stops_and_runs_drain_before_capture(self):
+        result = self.run_fence(
+            'endpoint_load=loaded\nendpoint_runs="rootedops-catalog-requests@1-10.0.0.1:8104-10.0.0.2:5000.service"\n'
+            'sleep() { endpoint_runs=; echo drained; }',
+            'fence_commerce_timers; echo captured; resume_commerce_timers')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            'stop dank-customer-sync.timer', 'stop rootedops-catalog-requests.socket', 'drained', 'captured',
+            'start dank-customer-sync.timer', 'start rootedops-catalog-requests.socket',
+        ])
+
+    def test_catalog_endpoint_run_that_never_drains_blocks_capture(self):
+        result = self.run_fence(
+            'endpoint_load=loaded\nendpoint_runs=running\nBACKUP_COMMERCE_DRAIN_SECONDS=1\nsleep() { SECONDS=$((SECONDS+2)); }',
+            'fence_commerce_timers && echo captured')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('captured', result.stdout)
+        self.assertIn('Catalog endpoint run did not drain', result.stderr)
 
     def test_only_previously_active_timer_restored(self):
         result = self.run_fence('', 'fence_commerce_timers; resume_commerce_timers')

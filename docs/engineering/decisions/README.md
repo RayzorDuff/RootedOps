@@ -2,6 +2,7 @@
 
 Durable decisions describe context, alternatives, the choice and consequences. They do not duplicate operator instructions or become a chronological task log.
 
+- [Catalog request execution](catalog-request-execution.md) runs operator-authorized catalog requests from n8n through socket-activated, token- and marker-gated host endpoints instead of terminal commands, daemons or shell access.
 - [Commerce tax determination](commerce-tax-determination.md) compares provider options and identifies checkout verification and rollout gates.
 - [Documentation authority and preservation](documentation-authority.md) defines the maintained documentation surface and indexed historical context.
 - [Omnigent worker routing](omnigent-worker-routing.md) defines dry-run worker recommendation: attested observation provenance, shared quota pools, keyed quota-domain migration, hard authorization boundaries, deferred sponsorship routing and bounded probes for unknown allowance.
