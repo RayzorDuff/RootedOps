@@ -386,6 +386,22 @@ class Rollout:
         require(set(out) >= set(SERVICES), "hash_unavailable", "Compose did not report service config hashes")
         return out
 
+    def service_current(self, svc, state, hashes):
+        """Is this container the one built from the current configuration?
+
+        A container made by plain ``compose up`` carries a label equal to ``config --hash``. One made with
+        ``--no-deps`` (this tool's recreate, and the documented upgrade command) carries a different label for a
+        service with dependencies, so it is also current when it is the exact container recorded by the last
+        successful apply and the configuration hash recorded then still equals the current one.
+        """
+        if not state.get("present"):
+            return False
+        if state.get("config_hash") == hashes[svc]:
+            return True
+        applied = self.applied() or {}
+        return (applied.get("hashes", {}).get(svc) == hashes[svc]
+                and applied.get("containers", {}).get(svc) == state.get("id"))
+
     def observe(self):
         return {name: container_state(self.dk.inspect(name)) for name in SERVICES}
 
@@ -605,7 +621,7 @@ class Rollout:
             elif o["project"] != self.cfg.project:
                 problems.append({"code": "project_mismatch", "service": svc, "found": o["project"]})
                 actions[svc] = "refuse"
-            elif o["config_hash"] != hashes[svc] or (want_ids[svc] and o["image_id"] != want_ids[svc]):
+            elif not self.service_current(svc, o, hashes) or (want_ids[svc] and o["image_id"] != want_ids[svc]):
                 actions[svc] = "recreate"
             elif o["status"] != "running":
                 actions[svc] = "start"  # same configuration and image, just not running
@@ -895,8 +911,10 @@ class Rollout:
                                                    "consistency": bmanifest["consistency"]})
             self.journal_path.unlink(missing_ok=True)
             return r
+        final = self.observe()
         applied = {"revision": plan["source"]["revision"], "at": iso(), "project": self.cfg.project,
-                   "hashes": self.desired_hashes(), "images": {s: self.observe()[s]["image_id"] for s in SERVICES},
+                   "hashes": self.desired_hashes(), "images": {s: final[s]["image_id"] for s in SERVICES},
+                   "containers": {s: final[s]["id"] for s in SERVICES},
                    "agents": self.agents_state(), "receipt": rid}
         write_private_json(self.state / "applied.json", applied)
         self.save_snapshot()
@@ -919,9 +937,16 @@ class Rollout:
         for svc in SERVICES:
             require(obs[svc]["status"] == "running", "service_not_running", f"{svc} is not running", service=svc)
         hashes = self.desired_hashes()
+        recreated = [s for s in SERVICES if plan["actions"][s] in ("create", "recreate")]
         for svc in SERVICES:
-            require(obs[svc]["config_hash"] == hashes[svc], "config_drift", f"{svc} does not match its configuration",
-                    service=svc)
+            if svc in recreated:
+                # Just built from this configuration; check the image it actually runs.
+                want = plan["images"][svc]["local_id"] or self.dk.image_id(plan["images"][svc]["ref"])
+                require(want is not None and obs[svc]["image_id"] == want, "image_mismatch",
+                        f"{svc} runs a different image than the pinned one", service=svc)
+            else:
+                require(self.service_current(svc, obs[svc], hashes), "config_drift",
+                        f"{svc} does not match its configuration", service=svc)
         conv_after = self.conversations()
         checks = {"health": health, "containers": obs}
         if not plan["first_install"]:
@@ -1045,7 +1070,7 @@ class Rollout:
             o = obs[svc]
             if not o["present"] or o["status"] != "running":
                 problems.append({"code": "service_not_running", "service": svc})
-            elif o["config_hash"] != hashes[svc]:
+            elif not self.service_current(svc, o, hashes):
                 problems.append({"code": "config_drift", "service": svc})
         health = self.health()
         if not health["healthy"]:

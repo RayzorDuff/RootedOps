@@ -110,10 +110,11 @@ if cmd == "compose":
             if ref not in S["images"]:
                 fail("image not present locally")
             cur = S["containers"].get(svc)
-            if cur and cur["hash"] == h and cur["status"] == "running" and not force:
+            same = cur and cur["hash"] in (h, hashlib.sha256((h + "|no-deps").encode()).hexdigest())
+            if same and cur["status"] == "running" and not force:
                 log("noop", service=svc)
                 continue
-            if cur and cur["hash"] == h and not force:
+            if same and not force:
                 cur["status"] = "running"
                 log("start", service=svc)
                 continue
@@ -125,8 +126,12 @@ if cmd == "compose":
             if svc == "omnigent" and S.get("drop_conversation_on_up") and S["db"]["conversations"]:
                 S["db"]["conversations"].pop()
                 S["drop_conversation_on_up"] = False
+            # Real Compose drops depends_on before hashing under --no-deps, so the label of a service that has
+            # dependencies (omnigent) differs from `config --hash`; a service without any (postgres) does not.
+            label = hashlib.sha256((h + "|no-deps").encode()).hexdigest() if (
+                "--no-deps" in rest and svc == "omnigent") else h
             S["containers"][svc] = {"id": hashlib.sha256((svc + str(len(S["events"]))).encode()).hexdigest()[:12],
-                                    "status": status, "hash": h, "ref": ref, "image_id": image_id(ref),
+                                    "status": status, "hash": label, "ref": ref, "image_id": image_id(ref),
                                     "project": project, "started": "t%d" % len(S["events"])}
             if svc == "omnigent" and status == "running":
                 spec = env.get("OMNIGENT_AGENT_SPEC_DIR")
