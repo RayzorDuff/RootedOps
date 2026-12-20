@@ -52,8 +52,9 @@ frappe.ui.form.on("Item", {
         });
         html += '<p><strong>' + esc(__("Source key")) + ':</strong> ' + esc(d.source_key) + '</p>';
         html += '<p class="text-muted">' +
-          esc(__("Use Open Full Commerce Record to edit galleries, per-channel overrides, and publication status. " +
-                 "Storefront synchronization remains a separate reviewed operation.")) +
+          esc(__("ERPNext owns this text and SEO. Images and page layout are edited in WooCommerce; stock, " +
+                 "mapping and sellability in MushroomProcess. Use Open Full Commerce Record for channel overrides. " +
+                 "Storefront publication remains a separate reviewed request.")) +
           '</p></div>';
         wrapper.$wrapper.html(html);
         frm.add_custom_button(__("Open Full Commerce Record"), () => {
@@ -65,6 +66,10 @@ frappe.ui.form.on("Item", {
             const dialog = new frappe.ui.Dialog({
               title: __("Edit authoritative product content"),
               fields: [
+                { fieldname: "publication_status", label: __("ERPNext publication status"), fieldtype: "Select",
+                  options: "Draft\nPublished\nRetired", reqd: 1, default: d.publication_status || "Draft",
+                  description: __("Published marks this content approved for the storefront. It does not publish " +
+                                  "or unhide the WooCommerce product; request publication from Inventory & Commerce Mapping.") },
                 { fieldname: "public_title", label: __("Public title"), fieldtype: "Data",
                   reqd: 1, default: fields.public_title },
                 { fieldname: "short_description", label: __("Short description"),
@@ -74,7 +79,9 @@ frappe.ui.form.on("Item", {
                 { fieldname: "seo_title", label: __("SEO title"),
                   fieldtype: "Data", default: fields.seo_title },
                 { fieldname: "seo_description", label: __("SEO description"),
-                  fieldtype: "Small Text", default: fields.seo_description }
+                  fieldtype: "Small Text", default: fields.seo_description,
+                  description: __("SEO title and description are shown by the RootedOps Commerce SEO WordPress " +
+                                  "plugin (page title and meta description) after projection to WooCommerce.") }
               ],
               primary_action_label: __("Save in ERPNext")
             });
@@ -89,7 +96,7 @@ frappe.ui.form.on("Item", {
                 });
                 dialog.hide();
                 await frm.reload_doc();
-                frappe.show_alert({ message: __("ERPNext content saved. WooCommerce was not changed."),
+                frappe.show_alert({ message: __("ERPNext content saved. WooCommerce was not changed or published."),
                                     indicator: "green" });
               } finally {
                 dialog.get_primary_btn().prop("disabled", false);

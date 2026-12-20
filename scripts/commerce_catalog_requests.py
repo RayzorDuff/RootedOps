@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""Process reviewed MushroomProcess catalog creation and link requests (MP migration 096).
+"""Process reviewed MushroomProcess catalog requests (MP migrations 096 and 098).
 
 Operators queue requests in Inventory & Commerce Mapping: Request New Products
-(create ERPNext and WooCommerce drafts) or Request Link Verification (verify
-existing products). This worker is run manually by an operator; it is not
-scheduled. Each run:
+(create ERPNext and WooCommerce drafts), Request Link Verification (verify
+existing products), Request Publication (publish a reviewed draft) or Check
+Editorial Content (read-only comparison). Each run:
 
   1. returns claims left by an interrupted run to reconcile-only processing,
   2. processes pending requests, and
-  3. reconciles uncertain requests by SKU and source key (never re-creating).
+  3. reconciles uncertain requests by readback (never re-creating).
 
-New WooCommerce products are drafts with zero stock. The worker never
-publishes, activates a mapping, changes stock or edits an existing product
-other than writing a confirmed missing source key.
+New WooCommerce products are drafts with zero stock. Only a reviewed
+publication request publishes a product: it writes the ERPNext title,
+descriptions and SEO, status publish and the declared catalog visibility, after
+checking that ERPNext content is Published and its Item Price matches Woo.
+The worker never activates a mapping, changes stock, price, tax or images, or
+edits an existing product other than writing a confirmed missing source key.
 
 Without --confirm-live-writes it lists the work a live run would take and
 keeps no change.
@@ -28,7 +31,8 @@ Private configuration (mode 0600 or a systemd credential named catalog.json):
   woo_origin         HTTPS storefront origin
   woo_authorization  WooCommerce REST Authorization header value
   erp_origin         HTTPS ERPNext origin
-  erp_authorization  ERPNext API Authorization header value (Sales Manager)
+  erp_authorization  ERPNext API Authorization header value (Sales Manager; needs read
+                     access to Item Price for publication price review)
   site_key           MushroomProcess ledger site key (for example danks.store)
 """
 import argparse
@@ -94,6 +98,16 @@ class WooCatalog:
     def get_variation(self, product_id, variation_id):
         return self._call(f'/{_numeric(product_id)}/variations/{_numeric(variation_id)}?context=edit')
 
+    def update_publication(self, product_id, body):
+        """Write only canonical content, SEO metadata, status publish and catalog visibility."""
+        allowed = {'name', 'description', 'short_description', 'status', 'catalog_visibility', 'meta_data'}
+        if not body or set(body) - allowed or body.get('status', 'publish') != 'publish':
+            raise ValueError('Publication writes only canonical content, SEO, status publish and visibility')
+        if any(m.get('key') not in ('_rootedops_seo_title', '_rootedops_seo_description')
+               for m in body.get('meta_data', [])):
+            raise ValueError('Publication writes only RootedOps SEO metadata')
+        return self._call(f'/{_numeric(product_id)}', 'PUT', body)
+
     def set_source_key(self, product_id, source_key):
         return self._call(f'/{_numeric(product_id)}', 'PUT',
                           {'meta_data': [{'key': SOURCE_META, 'value': source_key}]})
@@ -126,6 +140,16 @@ class ErpCatalog:
 
     def get_content(self, item_code):
         return self._resource('Commercial Product Content', item_code)
+
+    def get_item_prices(self, item_code, price_list):
+        """Selling Item Price rows for one Item on one price list (read-only)."""
+        query = urlencode({
+            'filters': json.dumps([['item_code', '=', item_code], ['price_list', '=', price_list],
+                                   ['selling', '=', 1]]),
+            'fields': json.dumps(['name', 'price_list_rate', 'currency', 'uom']),
+            'limit_page_length': 10,
+        })
+        return self._request(self.base, self.authorization, f'/api/resource/Item%20Price?{query}')['data']
 
     def list_leaf_item_groups(self, limit):
         query = urlencode({

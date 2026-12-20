@@ -1,5 +1,8 @@
 """Catalog creation and link-verification request worker (MushroomProcess migration 096).
 
+Publication requests (migration 098) are tested in test_commerce_catalog_publication.py,
+which reuses these fakes.
+
 Unit tests use fakes. The integration test runs against a disposable
 MushroomProcess PostgreSQL database that has migration 096 when
 ROOTEDOPS_MP_TEST_PGDATABASE names it (psql connection variables apply);
@@ -38,9 +41,12 @@ def http_error(code):
 class FakeMP:
     """Records worker RPC payloads; claim responses are queued per mode."""
 
-    def __init__(self, pending=(), reconcile=(), recovered=0, refuse_complete=None):
+    def __init__(self, pending=(), reconcile=(), recovered=0, refuse_complete=None, publication=(),
+                 publication_reconcile=(), publication_recovered=0):
         self.calls, self.commits, self.rollbacks = [], 0, 0
         self.queues = {"pending": list(pending), "reconcile": list(reconcile)}
+        self.publication = {"pending": list(publication), "reconcile": list(publication_reconcile)}
+        self.publication_recovered = publication_recovered
         self.recovered = recovered
         self.refuse_complete = refuse_complete
 
@@ -64,8 +70,13 @@ class FakeMP:
                 if act == "claim_request":
                     queue = mp.queues[payload.get("mode", "pending")]
                     response = queue.pop(0) if queue else {}
+                elif act == "claim_publication":
+                    queue = mp.publication[payload.get("mode", "pending")]
+                    response = queue.pop(0) if queue else {}
                 elif act == "recover_stale":
                     response = {"ok": True, "recovered": mp.recovered}
+                elif act == "recover_publication":
+                    response = {"ok": True, "recovered": mp.publication_recovered}
                 elif act == "record_item_groups":
                     response = {"ok": True, "snapshot_id": 7, "group_count": len(payload["item_groups"])}
                 elif act == "complete_request" and mp.refuse_complete:
