@@ -630,7 +630,7 @@ class Rollout:
         agents_changed = False
         if self.cfg.agents:
             now_state = self.agents_state()
-            applied_digest = (applied or {}).get("agents", {}).get("manifest_sha256")
+            applied_digest = ((applied or {}).get("agents") or {}).get("manifest_sha256")
             if not now_state["present"] or applied_digest != now_state.get("manifest_sha256") or \
                     now_state.get("problems"):
                 agents_changed = True
@@ -1244,6 +1244,12 @@ def main(argv=None):
         print(json.dumps({"ok": False, "error": exc.code, "detail": exc.detail, **exc.facts}, indent=2, sort_keys=True))
         return EXIT["locked"] if exc.code == "rollout_locked" else EXIT["interrupted"] \
             if exc.code == "interrupted_deployment" else EXIT["refused"]
+    except Exception as exc:  # noqa: BLE001 - never leave an operator with a raw traceback
+        print(json.dumps({"ok": False, "error": "internal_error", "type": type(exc).__name__,
+                          "detail": _scrub(str(exc))[:400],
+                          "hint": "nothing is modified by plan or verify; after apply use 'recover' if a journal exists"},
+                         indent=2, sort_keys=True))
+        return EXIT["failed"]
 
 
 if __name__ == "__main__":

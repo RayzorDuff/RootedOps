@@ -341,6 +341,23 @@ class ApplyTests(Base):
         self.assertEqual(r["backup"]["consistency"], "app-quiesced")
         self.assertEqual(self.fstate()["containers"]["omnigent"]["ref"], SERVER_V2)
 
+    def test_adding_managed_agents_to_an_install_made_without_them(self):
+        agents_cfg = json.loads(self.config_path.read_text())["agents"]
+        self.write_config(agents=None)
+        self.assertEqual(self.install()["outcome"], "applied")
+        self.assertIsNone(self.applied_json()["agents"])
+        self.write_config(agents=agents_cfg)
+        plan = self.rollout().plan(self.sha)
+        self.assertTrue(plan["agents"]["changed"])
+        self.assertEqual(plan["actions"]["omnigent"], "recreate")
+        r = self.apply()
+        self.assertEqual(r["outcome"], "applied", r.get("failure"))
+        self.assertEqual(r["checks"]["agents"]["registered"], ["ro-claude-code"])
+        self.assertEqual(self.apply()["outcome"], "no_change")
+
+    def applied_json(self):
+        return json.loads((self.state_dir / "applied.json").read_text())
+
     def test_receipt_is_sealed_private_and_secret_free(self):
         r = self.install()
         text = Path(r["receipt_file"]).read_text()
@@ -420,6 +437,13 @@ class FailureTests(Base):
             self.apply()
         self.assertEqual(len(self.events()), mark)
         self.assertEqual(self.fstate()["containers"]["omnigent"]["status"], "running")
+
+    def test_unexpected_exceptions_become_structured_errors(self):
+        (self.ev / "inventory.json").write_text("{not json")
+        proc = self.cli("plan", "--approved-sha", self.sha, "--allow-first-install")
+        out = json.loads(proc.stdout)
+        self.assertEqual(proc.returncode, 1 if out["error"] == "internal_error" else ro.EXIT["refused"])
+        self.assertNotIn("Traceback", proc.stdout + proc.stderr)
 
     def test_unknown_size_estimate_fails_closed(self):
         self.fake(size_unknown=True)
