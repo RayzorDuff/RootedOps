@@ -406,7 +406,7 @@ admits its orders.
   product ID, SKU and `_rootedops_source_key`, changes only `catalog_visibility`
   on the parent or simple product and records Woo's readback. A lost response
   leaves the request uncertain; automatic reconciliation reads the product back
-  (up to five attempts) and writes the absolute value again only when the
+  (once per run, up to five attempts) and writes the absolute value again only when the
   readback shows it did not apply. After five attempts the operator checks the
   product and cancels the request from the page.
 - **Drift**: `rootedops_mp_stock` reads back each listing's type, purchasability,
