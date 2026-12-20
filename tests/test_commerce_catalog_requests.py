@@ -501,6 +501,15 @@ class PsqlMP:
             raise RuntimeError(out.stderr.strip())
         return out.stdout.strip().splitlines()[-1] if out.stdout.strip() else ""
 
+    def next_scheduled_run(self):
+        """Disposable test database only: age claims as if the next scheduled run (a minute later) had come.
+
+        Since MushroomProcess 099 a request is reconciled at most once per run.
+        """
+        for table in ("mp_catalog_requests", "mp_catalog_publication_requests", "mp_catalog_visibility_requests"):
+            self.sql(f"UPDATE public.{table} SET claimed_at = claimed_at - interval '1 minute' "
+                     "WHERE status = 'uncertain' AND claimed_at IS NOT NULL", role=None)
+
     def connect(self):
         mp = self
 
@@ -553,14 +562,14 @@ class LostResponseIntegrationTest(unittest.TestCase):
 
     def test_lost_response_then_reconcile(self):
         woo, erp = FakeWoo(lose_create=True), FakeErp()
-        # limit=1 stops after the pending attempt so the persisted state can be checked;
-        # a normal run reconciles in the same invocation.
+        # limit=1 stops after the pending attempt so the persisted state can be checked.
         first = cm.process_catalog_requests(self.db, erp, woo, site=SITE, limit=1)
         mine = [r for r in first["processed"] if r["ecommerce_id"] == self.ec]
         self.assertEqual([r["status"] for r in mine], ["uncertain"])
         status = self.db.sql(f"SELECT status || ':' || reconcile_only FROM public.mp_catalog_requests WHERE ecommerce_id = {self.ec}")
         self.assertEqual(status, "uncertain:true")
         woo.lose_create = False
+        self.db.next_scheduled_run()
         second = cm.process_catalog_requests(self.db, erp, woo, site=SITE, limit=5)
         mine = [r for r in second["processed"] if r["ecommerce_id"] == self.ec]
         self.assertEqual([(r["mode"], r["status"]) for r in mine], [("reconcile", "completed")])

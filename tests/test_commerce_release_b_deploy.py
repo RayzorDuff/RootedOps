@@ -38,6 +38,11 @@ SAMPLE_ENV = dict(
     COMMERCE_CATALOG_PARTICIPANT_WOO_TOKEN='3' * 48,
     COMMERCE_CATALOG_PARTICIPANT_CHECKOUT_TOKEN='4' * 48,
     COMMERCE_CATALOG_PARTICIPANT_TOKEN='5' * 48,
+    COMMERCE_CATALOG_ERP_ORIGIN='https://erp.example.test',
+    COMMERCE_CATALOG_WOO_ORIGIN='https://shop.example.test',
+    COMMERCE_CATALOG_ERP_READ_AUTHORIZATION='token reader:synthetic',
+    COMMERCE_CATALOG_REQUESTS_TOKEN='6' * 48,
+    COMMERCE_CATALOG_METADATA_TOKEN='7' * 48,
 )
 
 
@@ -375,6 +380,8 @@ class ReleaseBDeployTests(unittest.TestCase):
             (runtime / 'scripts').mkdir(parents=True)
             (runtime / 'integrations/commerce/production_order.py').write_text('# stub\n')
             (runtime / 'scripts/commerce_catalog_participant.py').write_text('# stub\n')
+            (runtime / 'scripts/commerce_catalog_endpoint.py').write_text('# stub\n')
+            (runtime / 'integrations/commerce/catalog_automation.py').write_text('# stub\n')
             fake_venv = runtime / '.commerce-venv/bin'
             fake_venv.mkdir(parents=True)
             (fake_venv / 'python').write_text('#!/bin/sh\nexit 0\n')
@@ -395,6 +402,73 @@ class ReleaseBDeployTests(unittest.TestCase):
             blocked = deploy.host_install_plan(ROOT, systemd, run, etc, None, dotenv, ['operator'],
                                                runtime_root=runtime, in_place_upgrade=True)
             self.assertIn('active_authorization_markers', blocked['blockers'])
+
+    def test_catalog_endpoints_project_minimal_roles_and_activate_only_the_exact_projection(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('endpoint', ROOT / 'scripts/commerce_catalog_endpoint.py')
+        endpoint = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(endpoint)
+        roles = deploy.project_roles(self.dotenv, self.run_dir, ['catalog-requests', 'catalog-metadata'])
+        self.assertEqual(2, len(roles))
+        requests_env = self.run_dir / 'commerce-catalog-requests.env'
+        metadata_env = self.run_dir / 'commerce-catalog-metadata.env'
+        self.assertEqual(0o600, stat.S_IMODE(metadata_env.stat().st_mode))
+        metadata = metadata_env.read_text()
+        for absent in ('WOO_AUTHORIZATION', 'ERP_AUTHORIZATION=', 'COMMERCE_CATALOG_REQUESTS_TOKEN', 'CLOVER'):
+            self.assertNotIn(absent, metadata)
+        self.assertNotIn('COMMERCE_CATALOG_METADATA_TOKEN', requests_env.read_text())
+        # A copy of the projection elsewhere is not the reviewed projection.
+        copy = self.etc_dir / 'catalog.env'
+        copy.write_bytes(requests_env.read_bytes())
+        copy.chmod(0o600)
+        sha = hashlib.sha256(requests_env.read_bytes()).hexdigest()
+        with self.assertRaisesRegex(ValueError, 'projected catalog endpoint environment'):
+            deploy.activate_component('catalog-requests', self.run_dir, copy, sha)
+        result = deploy.activate_component('catalog-requests', self.run_dir, requests_env, sha)
+        self.assertEqual(['catalog-requests-authorized'], result['markers'])
+        self.assertEqual(['sudo systemctl start rootedops-catalog-requests.socket'], result['systemd_start_commands'])
+        # The endpoint accepts exactly this marker as systemd passes it (LoadCredential).
+        creds = self.root / 'creds'
+        creds.mkdir()
+        (creds / 'catalog.env').write_bytes(requests_env.read_bytes())
+        (creds / 'authorized').write_bytes((self.run_dir / 'catalog-requests-authorized').read_bytes())
+        self.assertIsNone(endpoint.Endpoint('requests', creds, self.root).authorization_problem)
+        self.assertIsNotNone(endpoint.Endpoint('metadata', creds, self.root).authorization_problem)
+        rb = deploy.rollback_component('catalog-requests', self.run_dir)
+        self.assertEqual([], rb['remaining_markers'])
+
+    def test_catalog_endpoint_bind_dropins_are_private_only(self):
+        for bad in ('0.0.0.0', '8.8.8.8', 'localhost', '::'):
+            with self.assertRaises(ValueError):
+                deploy.install_catalog_bind(self.systemd, bad)
+        binds = deploy.install_catalog_bind(self.systemd, '172.18.0.1')
+        self.assertEqual(['172.18.0.1:8104', '172.18.0.1:8105'], [b['listen'] for b in binds])
+        dropin = self.systemd / 'rootedops-catalog-metadata.socket.d' / 'bind.conf'
+        self.assertEqual('[Socket]\nListenStream=\nListenStream=172.18.0.1:8105\n', dropin.read_text())
+        before = dropin.stat().st_mtime_ns
+        deploy.install_catalog_bind(self.systemd, '172.18.0.1')
+        self.assertEqual(before, dropin.stat().st_mtime_ns)
+
+    def test_in_place_upgrade_keeps_catalog_authorization_only_for_the_same_projection(self):
+        deploy.project_roles(self.dotenv, self.run_dir, ['catalog-metadata'])
+        env = self.run_dir / 'commerce-catalog-metadata.env'
+        deploy.activate_component('catalog-metadata', self.run_dir, env, hashlib.sha256(env.read_bytes()).hexdigest())
+        runtime = self.root / 'runtime'
+        for name in ('integrations/commerce/production_order.py', 'scripts/commerce_catalog_participant.py',
+                     'scripts/commerce_catalog_endpoint.py', 'integrations/commerce/catalog_automation.py'):
+            (runtime / name).parent.mkdir(parents=True, exist_ok=True)
+            (runtime / name).write_text('# stub\n')
+        plan = deploy.host_install_plan(ROOT, self.systemd, self.run_dir, self.etc_dir, None, self.dotenv, [],
+                                        runtime_root=runtime, in_place_upgrade=True)
+        self.assertNotIn('active_authorization_markers', plan['blockers'])
+        self.assertIn('catalog-metadata', plan['role_requirements'].get('roles', ['catalog-metadata']))
+        fresh = deploy.host_install_plan(ROOT, self.systemd, self.run_dir, self.etc_dir, None, self.dotenv, [],
+                                         runtime_root=runtime, in_place_upgrade=False)
+        self.assertIn('active_authorization_markers', fresh['blockers'])
+        env.write_text(env.read_text().replace('token reader:synthetic', 'token rotated:synthetic'))
+        changed = deploy.host_install_plan(ROOT, self.systemd, self.run_dir, self.etc_dir, None, self.dotenv, [],
+                                           runtime_root=runtime, in_place_upgrade=True)
+        self.assertIn('active_authorization_markers', changed['blockers'])
 
 
 if __name__ == '__main__':

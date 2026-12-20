@@ -108,6 +108,12 @@ class WooCatalog:
             raise ValueError('Publication writes only RootedOps SEO metadata')
         return self._call(f'/{_numeric(product_id)}', 'PUT', body)
 
+    def set_catalog_visibility(self, product_id, visibility):
+        """Write only catalog_visibility (reviewed MP 094 visibility request)."""
+        if visibility not in ('visible', 'catalog', 'search', 'hidden'):
+            raise ValueError('Unsupported catalog visibility')
+        return self._call(f'/{_numeric(product_id)}', 'PUT', {'catalog_visibility': visibility})
+
     def set_source_key(self, product_id, source_key):
         return self._call(f'/{_numeric(product_id)}', 'PUT',
                           {'meta_data': [{'key': SOURCE_META, 'value': source_key}]})
