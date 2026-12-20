@@ -77,6 +77,8 @@ After merging the routing fix, validate the private configuration and Compose, t
 
 ## Staged deployment sequence
 
+The supported way to run this sequence is [Repeatable rollout](#repeatable-rollout); the commands below show what it does.
+
 Run only after the approved integration is merged into main, current backups, private `.env` completion, and digest confirmation. Confirm a clean tracked working tree and the exact approved main revision; do not deploy from an unmerged feature branch. Use the same reviewed `DC` array throughout:
 
 ```bash
@@ -650,6 +652,71 @@ During TestN preparation and restore (`scripts/host_recovery.py`, `scripts/full_
 - Restoring production data into TestN does not resume production tasks, reconnect production runners, or activate schedules.
 - TestN remains a parent-controlled validation target without independent AI credentials. Do not grant native worker accounts general Test3 or production SSH keys; keep any automated parent-to-TestN validation bridge as a separate reviewed follow-on component.
 
+## Repeatable rollout
+
+`scripts/omnigent_rollout.sh` (logic in `scripts/omnigent_rollout.py`) is the supported way to install, change, verify and roll back the Omnigent server. It replaces reconstructing the manual command sequences in this guide, which remain as reference for what it does. Run it as the repository operator (never root) from a clean checkout at the exact approved revision. It recreates only `omnigent` (and creates `omnigent-postgres` only on a first install, or recreates it only with `--allow-postgres-recreate`). It names no other Compose service, removes no orphans and never runs `down` or prunes anything.
+
+### Private configuration
+
+A mode-0600 JSON file outside Git, read from `ROOTEDOPS_OMNIGENT_ROLLOUT_CONFIG` (default `~/.config/rootedops/omnigent-rollout.json`):
+
+```json
+{"kind": "rootedops.omnigent_rollout_config", "schema_version": 1,
+ "compose_project": "THE-EXISTING-COMPOSE-PROJECT",
+ "docker": ["sudo", "-n", "docker"],
+ "env_file": "/home/OPERATOR/RootedOps/.env",
+ "state_dir": "/home/OPERATOR/.local/state/rootedops/omnigent-rollout",
+ "compose_override_files": [],
+ "agents": {"staged": "/srv/rootedops/omnigent-agents.staged", "active": "/srv/rootedops/omnigent-agents",
+            "required_agents": ["ro-claude-code"], "max_age_seconds": 3600,
+            "evidence": {"inventory": ["/home/OPERATOR/evidence/inv-ai-rooted.json"],
+                         "provider_status": [], "acceptance": "/home/OPERATOR/evidence/acceptance.json"}}}
+```
+
+`compose_project` must equal the project label of the running containers (a mismatch is refused, never adopted). Omit `agents` to manage the server alone. Add `roster` (output of `ai_omnigent_agents.py roster`) to pin the packaged-agent roster; otherwise the previous active directory's roster is reused, and on the first activation the server's current non-`ro-` agents are read from its database. `operator_token_file` with `require_discovery: true` additionally requires authenticated discovery to succeed; an expired token is reported as `operator_token_expired` rather than ignored.
+
+### Operations
+
+```bash
+export ROOTEDOPS_OMNIGENT_ROLLOUT_CONFIG=~/.config/rootedops/omnigent-rollout.json
+APPROVED_SHA="${APPROVED_SHA:?set to the full 40-character operator-approved merged revision}"
+cd ~/RootedOps && git fetch origin main && git switch main && git merge --ff-only origin/main
+bash scripts/omnigent_rollout.sh plan   --approved-sha "$APPROVED_SHA"          # read-only; creates nothing
+bash scripts/omnigent_rollout.sh apply  --approved-sha "$APPROVED_SHA"
+bash scripts/omnigent_rollout.sh verify                                          # read-only
+bash scripts/omnigent_rollout.sh rollback --receipt RECEIPT_ID                   # configuration only
+bash scripts/omnigent_rollout.sh recover                                         # after an interrupted apply
+bash scripts/omnigent_rollout.sh restore-check --backup BACKUP_DIR               # isolated database restore
+```
+
+Add `--allow-first-install` for a new install and `--allow-postgres-recreate` only after reviewing a plan that shows it. Exit codes: 0 success, 1 failed, 2 usage, 3 another rollout holds the lock, 4 an earlier rollout was interrupted, 5 refused by the plan.
+
+`plan` validates the checkout (full revision equals `--approved-sha`, tracked files clean), runs `check_omnigent_config.py` and Compose's own interpolation, reads the running containers, and reports for each service `create`, `recreate`, `start` (unchanged but stopped) or `unchanged`, the managed-agent state, the backup estimate against free space, and the conversation fingerprint. It fails closed on: missing or stale worker evidence for a required agent, an unknown or insufficient backup size, an invalid configuration, a project mismatch, a dirty tree, or a revision mismatch.
+
+`apply`, when something must change:
+
+1. Pulls missing pinned images, starts a stopped database, and records the conversation identities.
+2. Stops **only** `omnigent`, the sole writer, so the PostgreSQL dump and the `/data` copy are one consistent recovery point (`consistency: app-quiesced` in the backup manifest). A backup taken with the application running is labelled `online-not-atomic` and never authorizes a rollout. The backup is checksummed, `pg_restore --list` and the archive listing are verified, and everything stays private (mode 0700/0600) under `state_dir/backups`.
+3. Renders, verifies and activates the managed agents with `ai_omnigent_agents.py`, sets `OMNIGENT_AGENT_SPEC_DIR` (the only key it writes), re-validates, and recreates only `omnigent`.
+4. Within a bounded time requires health, rejection of an unauthenticated request, every service running on its pinned image, every previously recorded conversation still present, and every required managed agent registered. Any failure triggers an automatic **configuration** rollback.
+5. Writes a sealed, secret-free receipt and the applied-state record.
+
+When nothing differs, `apply` reports `no_change` and touches no container. A container built with `up --no-deps` carries a different Compose hash label than `config --hash` reports for a service with dependencies, so currency is judged by the exact container and hash recorded at the last successful apply (or a matching label for containers created by plain Compose). The first apply after adopting an existing install therefore recreates `omnigent` once, with a backup.
+
+### Rollback is configuration, not database restoration
+
+`rollback --receipt ID` and the automatic rollback on a failed apply revert the managed agent directory, the `.env` keys the apply changed and the `OMNIGENT_*` settings the operator edited before the apply (to the last applied snapshot), then recreate only `omnigent` and re-check health. A key is reverted only if `.env` still holds the value the apply started with; a newer edit is left in place and reported as a conflict. Unrelated settings are never rewritten. Database contents and `/data` are never changed.
+
+Restoring a database is a separate, deliberate act. `restore-check --backup DIR` restores into a throwaway PostgreSQL container with no network, compares the restored conversation identities with the backup record, and removes the container. It refuses any backup whose checksums do not verify, and it reports when live conversations are newer than the backup, in which case an in-place restore would destroy them and is not offered. An in-place restore remains a manual, separately authorized procedure that begins with a fresh backup of the current state.
+
+### Interrupted, concurrent and failed runs
+
+An apply holds an exclusive lock; a second run exits 3 without changing anything. A journal in `state_dir` records the phase, so a killed or crashed apply is detected: `plan`-mutating commands exit 4 until you run `recover`, which restores the recorded configuration and brings the services back. Every outcome is a receipt in `state_dir/receipts` (`applied`, `no_change`, `failed_rolled_back`, `failed_rollback_unverified`, `rolled_back`, `recovered`). Keep `failed_rollback_unverified` receipts and the preserved backup, and do not proceed until `verify` passes.
+
+### Test installation without a real identity provider
+
+The pinned server fetches the OIDC discovery document over verified HTTPS at startup, and `check_omnigent_config.py` requires an HTTPS issuer. A test host with no issuer can run the discovery-only stub `tests/fixtures/omnigent_oidc_stub.py` inside the already-pulled server image on the Docker bridge gateway, with a private CA mounted through a `compose_override_files` entry (`SSL_CERT_FILE`). The stub cannot authenticate anyone, so no session, provider or inference can be started. Use synthetic secrets generated on that host, and make `OMNIGENT_OIDC_COOKIE_SECRET` 64 hexadecimal characters: the validator now rejects shorter or non-hex values, which the server would refuse at startup.
+
 ## Upgrade and rollback
 
 Before upgrading Omnigent or PostgreSQL:
@@ -874,6 +941,8 @@ Until `status` reports `active`, treat detached Antigravity launches as a releas
 Phase 3 provides the read-only availability probe (`scripts/ai_dell_availability_probe.py`). Keep the Dell ineligible for automatic coding assignments until the measured qualification suite passes. Benchmarking and qualification use the dedicated Dell inference qualification tooling and its operating guide (`docs/operations/dell-inference-qualification.md`, delivered separately); do not add a second benchmark framework. Do not alter the active Dell installation, tunnel, service or installed model inventory during diagnostics.
 
 ## Production rollout of pinned picker agents
+
+The supported way to run this procedure is [Repeatable rollout](#repeatable-rollout), which performs the same backup, render, verify, activate, recreate and verification steps with a consistent backup, receipts and a tested rollback. The manual steps below remain as reference.
 
 This increment goes to production directly, without a separate test3 deployment. Start only after these steps are complete: review of the corrections, a passing CI run for the merged revision, and an authorized merge to `main`. Use an idle window: no native worker may be running a task, because the server restart interrupts live streams. The rollout changes only the `omnigent` service, its private `.env` line and the agent directories. Postgres, other services, runner installations, provider configuration and worker accounts are not modified. Run every step as the deployment operator on the primary Linode, in the existing checkout. Record each step's output in the evidence directory.
 

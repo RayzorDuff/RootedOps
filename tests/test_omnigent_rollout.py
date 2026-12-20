@@ -289,6 +289,9 @@ class ApplyTests(Base):
         self.assertEqual(ro.Rollout(ro.Config(self.config_path)).verify_backup(bdir), [])
         self.assertEqual(oct(bdir.stat().st_mode & 0o777), "0o700")
         self.assertEqual(oct((bdir / "env.private").stat().st_mode & 0o777), "0o600")
+        for f in bdir.iterdir():
+            if f.is_file():  # the agents-active copy is a directory the agent tool keeps container-readable
+                self.assertEqual(f.stat().st_mode & 0o077, 0, f"{f.name} must not be group/world accessible")
         self.assertTrue(r["checks"]["conversations"]["preserved"])
         self.assertEqual(r["checks"]["conversations"]["before"], 3)
 

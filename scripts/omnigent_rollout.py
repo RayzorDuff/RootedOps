@@ -778,6 +778,9 @@ class Rollout:
         for n, extra in enumerate(self.cfg.compose_overrides):
             shutil.copy2(extra, bdir / f"compose-override-{n}.yml")
         (bdir / "revision").write_text(self.git("rev-parse", "HEAD")[1] + "\n")
+        for f in bdir.iterdir():  # copies keep the source mode; a private backup is 0600 throughout
+            if f.is_file():
+                os.chmod(f, 0o600)
         write_private_json(bdir / "conversations.json", conv)
         manifest = seal({"kind": BACKUP_KIND, "schema_version": SCHEMA_VERSION, "created_at": iso(),
                          "consistency": "app-quiesced" if quiesce else "online-not-atomic",
