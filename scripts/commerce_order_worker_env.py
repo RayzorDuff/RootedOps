@@ -49,6 +49,7 @@ ROLES = {
             'COMMERCE_ORDER_DECISION_PRINCIPAL',
             'COMMERCE_OPERATOR_IDENTITY_KEY',
             'COMMERCE_ORDER_ACTOR_TOKENS_FILE',
+            'COMMERCE_OPERATOR_CATALOG_RUNTIME',
         },
     },
     # Catalog tax reconciliation coordinator: MP catalog worker role + ERP/Woo readback + participant auth.

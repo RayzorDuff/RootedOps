@@ -140,3 +140,42 @@ class ReconcileTest(unittest.TestCase):
         self.assertEqual(api.revocations[0]['reason'], 'interrupted_rollout')
         self.assertEqual(self.db.execute('SELECT state,attempts FROM jobs WHERE job=?', (job,)).fetchone(),
                          ('recovered', 0))
+
+    def test_rollback_of_committed_job_reconciles_channel_current_and_allows_clean_next_cycle(self):
+        api = self.api
+        seed = policy_digest(api.base)
+        self.assertEqual(cycle(api, self.db, NOW), 'ready')
+        job = self.db.execute('SELECT job FROM jobs').fetchone()[0]
+        committed_digest = self.db.execute('SELECT current FROM channel WHERE id=1').fetchone()[0]
+        self.assertEqual(committed_digest, api.packet['digest'])
+        self.assertNotEqual(committed_digest, seed)
+
+        # Without rollback=True, recovering the already-committed channel policy is blocked.
+        with self.assertRaises(Blocked):
+            recover(api, self.db, job, NOW + 10, rollback=False)
+
+        # With rollback=True, channel.current is restored to seed and a subsequent cycle succeeds.
+        result = recover(api, self.db, job, NOW + 20, rollback=True)
+        self.assertEqual(result['current_digest'], seed)
+        self.assertEqual(self.db.execute('SELECT current FROM channel WHERE id=1').fetchone()[0], seed)
+        self.assertEqual(self.db.execute('SELECT state,attempts,due FROM jobs WHERE job=?', (job,)).fetchone(),
+                         ('recovered', 0, 0))
+        self.assertEqual(len(api.revocations), 1)
+        self.assertEqual(api.revocations[0]['reason'], 'interrupted_rollout')
+
+        # Subsequent cycle uses seed as previous and commits cleanly without wedging.
+        self.assertEqual(cycle(api, self.db, NOW + 30), 'ready')
+        self.assertEqual(api.packet['previous'], seed)
+        self.assertEqual(self.db.execute('SELECT current FROM channel WHERE id=1').fetchone()[0],
+                         api.packet['digest'])
+
+    def test_rollback_clears_uncertain_commit_state(self):
+        api = self.api
+        api.fail = 'ack'
+        self.assertEqual(cycle(api, self.db, NOW), 'policy_pending')
+        job = self.db.execute('SELECT job FROM jobs').fetchone()[0]
+        api.fail = None
+        recover(api, self.db, job, NOW + 10, rollback=True)
+        # Re-running cycle after recovery completes cleanly.
+        self.assertEqual(cycle(api, self.db, NOW + 20), 'ready')
+        self.assertEqual(self.db.execute('SELECT state FROM jobs WHERE job=?', (job,)).fetchone()[0], 'ready')

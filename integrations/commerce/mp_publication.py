@@ -144,6 +144,7 @@ def _stock(mp, config, request, site, mode, outcomes):
                 source_key=drow['source_key'],
                 available=0,
                 represented={},
+                disable_pending=True,
             ))
         if not stock['products']:
             return dict(dispatches=outcomes, inventory={'status': 'no_active_mappings', 'count': 0})

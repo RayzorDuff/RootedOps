@@ -826,13 +826,20 @@ function rootedops_mp_stock($request) {
         $id = (int) $row['woo_id'];
         $product = wc_get_product($id);
         $owner = $product && $product->get_parent_id() ? wc_get_product($product->get_parent_id()) : $product;
-        if (!$product || !$owner || $owner->get_status() !== 'publish' || $product->get_status() !== 'publish'
+        $allow_non_publish_zero = (($row['disable_pending'] ?? false) === true
+            || ($row['allow_non_publish_zero'] ?? false) === true);
+        $is_publish = $product && $owner
+            && $owner->get_status() === 'publish'
+            && $product->get_status() === 'publish';
+        $non_publish_zero = !$is_publish && $allow_non_publish_zero
+            && isset($row['available']) && is_int($row['available']) && $row['available'] === 0;
+        if (!$product || !$owner || (!$is_publish && !$non_publish_zero)
             || $product->get_sku() !== $row['sku'] || !$product->get_manage_stock()
             || $product->get_parent_id() !== (int) ($row['parent_woo_id'] ?? 0)
             || $product->get_stock_managed_by_id() !== $id || $product->get_backorders() !== 'no'
             || $owner->get_meta('_rootedops_source_key', true) !== $row['source_key']
             || isset($products[$id])) throw new InvalidArgumentException('Exact published stock ownership required');
-        $products[$id] = array('product' => $product, 'row' => $row);
+        $products[$id] = array('product' => $product, 'row' => $row, 'non_publish_zero' => $non_publish_zero);
         $reduced[$id] = array();
     }
     $page = 1;
@@ -850,6 +857,9 @@ function rootedops_mp_stock($request) {
     // Validate the whole snapshot before changing the first quantity.
     foreach ($products as $id => &$entry) {
         $entry['quantity'] = rootedops_mp_publish_quantity($entry['row']['available'], $reduced[$id], $entry['row']['represented']);
+        if ($entry['non_publish_zero'] && $entry['quantity'] !== 0) {
+            throw new InvalidArgumentException('Exact published stock ownership required');
+        }
     }
     unset($entry);
     foreach ($products as $entry) {
@@ -861,9 +871,11 @@ function rootedops_mp_stock($request) {
     $readback = array();
     foreach ($products as $id => $entry) {
         $fresh = wc_get_product($id);
+        $status_ok = $fresh && ($fresh->get_status() === 'publish'
+            || ($entry['non_publish_zero'] && $entry['quantity'] === 0 && $fresh->get_status() !== ''));
         if (!$fresh || !is_numeric($fresh->get_stock_quantity())
             || (float)$fresh->get_stock_quantity() !== (float)$entry['quantity']
-            || $fresh->get_sku() !== $entry['row']['sku'] || $fresh->get_status() !== 'publish') {
+            || $fresh->get_sku() !== $entry['row']['sku'] || !$status_ok) {
             throw new RuntimeException('Woo stock readback differs');
         }
         // Read-only storefront visibility evidence (MP 094). Woo stores catalog

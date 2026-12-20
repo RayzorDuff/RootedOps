@@ -232,8 +232,9 @@ def mount_operator_admission(
                             }
                         else:
                             display_actor = verified_read_actor or header_actor
+                            effective_config = config() if callable(config) else config
                             report, *_ = _load_order_state(
-                                inbox, mp, key, summarize, ledger, config, display_actor, erp_origin,
+                                inbox, mp, key, summarize, ledger, effective_config, display_actor, erp_origin,
                             )
                             status, response = '200 OK', report
                     elif (method == 'POST' and match_status_or_retry[2]
@@ -346,8 +347,9 @@ def _handle_decision(environ, body, key, inbox, mp, summarize, ledger, config, e
         }
 
     try:
+        effective_config = config() if callable(config) else config
         report, receipts, _, _, _ = _load_order_state(
-            inbox, mp, key, summarize, ledger, config, actor, erp_origin,
+            inbox, mp, key, summarize, ledger, effective_config, actor, erp_origin,
         )
     except Exception:
         return '503 Service Unavailable', {'error': 'admission_status_unavailable'}
@@ -427,7 +429,7 @@ def _handle_decision(environ, body, key, inbox, mp, summarize, ledger, config, e
             'message': 'The active reviewed policy has changed. Refresh admission before approving.',
         }
 
-    actor_roles = actor_roles_for(actor, config)
+    actor_roles = actor_roles_for(actor, effective_config)
     required_roles = option.get('required_roles') or []
     if not actor_authorized_for(actor_roles, required_roles):
         return '403 Forbidden', {
