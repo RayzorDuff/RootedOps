@@ -406,9 +406,10 @@ class Rollout:
     def wait_database(self, timeout=90):
         deadline = time.monotonic() + timeout
         while self.dk.psql("SELECT 1", check=False).returncode:
-            require(time.monotonic() < deadline, "database_not_ready", "omnigent-postgres did not accept queries",
-                    log_tail=self.log_tail(DB))
-            time.sleep(1)
+            if time.monotonic() >= deadline:  # diagnostics are gathered only on failure
+                raise RolloutError("database_not_ready", "omnigent-postgres did not accept queries",
+                                   log_tail=self.log_tail(service=DB))
+            time.sleep(min(1.0, max(0.02, timeout / 50)))
 
     def log_tail(self, lines=12, service=APP):
         """Last log lines of the application container for diagnosis, scrubbed of credential-like text."""

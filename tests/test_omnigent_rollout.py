@@ -311,6 +311,20 @@ class ApplyTests(Base):
         self.assertEqual(ops, [("start", "omnigent-postgres"), ("start", "omnigent")])
         self.assertEqual(r["checks"]["conversations"]["before"], 3)
 
+    def test_slow_database_startup_is_waited_for_and_a_dead_one_fails_with_diagnostics(self):
+        self.install()
+        self.stop_everything()
+        self.fake(db_not_ready_count=3)
+        r = self.apply()
+        self.assertEqual(r["outcome"], "applied", r.get("failure"))
+        self.stop_everything()
+        self.fake(db_not_ready_count=10 ** 6)
+        ro_ = self.rollout()
+        with self.assertRaises(ro.RolloutError) as cm:
+            ro_.wait_database(timeout=0.2)
+        self.assertEqual(cm.exception.code, "database_not_ready")
+        self.assertIn("log_tail", cm.exception.facts)
+
     def test_interrupted_first_install_with_absent_schema_is_resumable(self):
         self.install()
         self.stop_everything()

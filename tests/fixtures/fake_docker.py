@@ -201,6 +201,9 @@ if cmd == "exec":
             elif "to_regclass" in sql:
                 OUT.write(b"f\n" if S.get("no_tables") else b"t\n")
             elif sql.strip() == "SELECT 1":
+                if S.get("db_not_ready_count", 0) > 0:
+                    S["db_not_ready_count"] -= 1
+                    fail("the database system is starting up")
                 OUT.write(b"1\n")
             elif "FROM conversations" in sql:
                 OUT.write(("\n".join(sorted(S["db"]["conversations"])) + "\n").encode())
