@@ -292,6 +292,41 @@ class ApplyTests(Base):
         self.assertTrue(r["checks"]["conversations"]["preserved"])
         self.assertEqual(r["checks"]["conversations"]["before"], 3)
 
+    def stop_everything(self):
+        s = self.fstate()
+        for c in s["containers"].values():
+            c["status"] = "exited"
+        self.state_file.write_text(json.dumps(s))
+
+    def test_stopped_but_unchanged_services_are_started_not_recreated(self):
+        self.install()
+        self.stop_everything()
+        plan = self.rollout().plan(self.sha)
+        self.assertEqual(plan["actions"], {"omnigent-postgres": "start", "omnigent": "start"})
+        self.assertFalse(plan["backup"]["required"])
+        mark = len(self.events())
+        r = self.apply()
+        self.assertEqual(r["outcome"], "applied", r.get("failure"))
+        ops = [(e["op"], e["service"]) for e in self.events()[mark:]]
+        self.assertEqual(ops, [("start", "omnigent-postgres"), ("start", "omnigent")])
+        self.assertEqual(r["checks"]["conversations"]["before"], 3)
+
+    def test_interrupted_first_install_with_absent_schema_is_resumable(self):
+        self.install()
+        self.stop_everything()
+        self.fake(no_tables=True)
+        s = self.fstate()
+        s["db"]["conversations"] = []
+        self.state_file.write_text(json.dumps(s))
+        self.write_env(SERVER_V2, extra=f"OMNIGENT_AGENT_SPEC_DIR={self.agents_dir}")
+        plan = self.rollout().plan(self.sha)
+        self.assertEqual(plan["actions"], {"omnigent-postgres": "start", "omnigent": "recreate"})
+        self.assertFalse(plan["conversations"]["readable"])
+        r = self.apply()
+        self.assertEqual(r["outcome"], "applied", r.get("failure"))
+        self.assertEqual(r["backup"]["consistency"], "app-quiesced")
+        self.assertEqual(self.fstate()["containers"]["omnigent"]["ref"], SERVER_V2)
+
     def test_receipt_is_sealed_private_and_secret_free(self):
         r = self.install()
         text = Path(r["receipt_file"]).read_text()

@@ -113,6 +113,10 @@ if cmd == "compose":
             if cur and cur["hash"] == h and cur["status"] == "running" and not force:
                 log("noop", service=svc)
                 continue
+            if cur and cur["hash"] == h and not force:
+                cur["status"] = "running"
+                log("start", service=svc)
+                continue
             log("recreate" if cur else "create", service=svc)
             status = "running"
             if svc == "omnigent" and S.get("fail_start_count", 0) > 0:
@@ -194,14 +198,18 @@ if cmd == "exec":
                 if S.get("size_unknown"):
                     fail("size unavailable")
                 OUT.write(f"{S.get('db_size', 1000)}\n".encode())
+            elif "to_regclass" in sql:
+                OUT.write(b"f\n" if S.get("no_tables") else b"t\n")
+            elif sql.strip() == "SELECT 1":
+                OUT.write(b"1\n")
             elif "FROM conversations" in sql:
-                if S.get("no_tables"):
-                    fail("relation does not exist")
                 OUT.write(("\n".join(sorted(S["db"]["conversations"])) + "\n").encode())
             elif "FROM agents" in sql:
                 OUT.write(("\n".join(sorted(S["db"]["agents"])) + "\n").encode())
             sys.exit(0)
     if target == "omnigent" and rest[:2] == ["du", "-sb"]:
+        if S.get("size_unknown"):
+            fail("du failed")
         OUT.write(f"{S.get('data_size', 2000)}\t/data\n".encode())
         sys.exit(0)
     fail("unsupported exec")
@@ -217,6 +225,12 @@ if cmd == "cp":
             info.size = len(b)
             tf.addfile(info, io.BytesIO(b))
     OUT.write(buf.getvalue())
+    sys.exit(0)
+
+if cmd == "run" and "--rm" in args:
+    if S.get("size_unknown"):
+        fail("cannot measure volume")
+    OUT.write(f"{S.get('data_size', 2000)}\t/data\n".encode())
     sys.exit(0)
 
 if cmd == "run":

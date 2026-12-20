@@ -390,15 +390,29 @@ class Rollout:
         return {name: container_state(self.dk.inspect(name)) for name in SERVICES}
 
     def conversations(self):
+        """Conversation identities, or None if the database cannot be read. A database whose schema has not
+        been created yet (an install that never finished starting) holds no conversations."""
+        probe = self.dk.psql("SELECT to_regclass('public.conversations') IS NOT NULL", check=False)
+        if probe.returncode:
+            return None
+        if probe.stdout.decode().strip() != "t":
+            return {"count": 0, "ids": [], "digest": canonical_digest([]), "schema": "absent"}
         proc = self.dk.psql(CONV_IDS_SQL, check=False)
         if proc.returncode:
             return None
         ids = [x for x in proc.stdout.decode().splitlines() if x]
         return {"count": len(ids), "ids": ids, "digest": canonical_digest(ids)}
 
-    def log_tail(self, lines=12):
+    def wait_database(self, timeout=90):
+        deadline = time.monotonic() + timeout
+        while self.dk.psql("SELECT 1", check=False).returncode:
+            require(time.monotonic() < deadline, "database_not_ready", "omnigent-postgres did not accept queries",
+                    log_tail=self.log_tail(DB))
+            time.sleep(1)
+
+    def log_tail(self, lines=12, service=APP):
         """Last log lines of the application container for diagnosis, scrubbed of credential-like text."""
-        proc = self.dk.run("logs", "--tail", str(lines), APP, check=False)
+        proc = self.dk.run("logs", "--tail", str(lines), service, check=False)
         text = (proc.stdout + proc.stderr).decode(errors="replace")
         return [_scrub(line)[:300] for line in text.splitlines()[-lines:]]
 
@@ -540,12 +554,24 @@ class Rollout:
                 "observed_at": iso(), "server": "database", "names": names}
 
     # ---- sizes / disk
+    def volume_bytes(self, volume):
+        """On-disk size of a Docker volume, measured read-only from a throwaway network-less container."""
+        env = read_env(self.cfg.env_file)
+        proc = self.dk.run("run", "--rm", "--network", "none", "--read-only", "--entrypoint", "du",
+                           "-v", f"{self.cfg.project}_{volume}:/mnt:ro", env["OMNIGENT_SERVER_IMAGE"], "-sb", "/mnt",
+                           check=False)
+        return int(proc.stdout.split()[0]) if proc.returncode == 0 and proc.stdout.strip() else None
+
     def size_estimate(self):
         est = {}
         proc = self.dk.psql("SELECT pg_database_size('omnigent')", check=False)
-        est["database_bytes"] = int(proc.stdout.decode().strip()) if proc.returncode == 0 and proc.stdout.strip() else None
+        if proc.returncode == 0 and proc.stdout.strip():
+            est["database_bytes"] = int(proc.stdout.decode().strip())
+        else:  # database stopped: the data directory on disk bounds the size of a dump from above
+            est["database_bytes"] = self.volume_bytes("omnigent_pgdata")
         proc = self.dk.run("exec", APP, "du", "-sb", "/data", check=False)
-        est["data_bytes"] = int(proc.stdout.split()[0]) if proc.returncode == 0 and proc.stdout.strip() else None
+        est["data_bytes"] = int(proc.stdout.split()[0]) if proc.returncode == 0 and proc.stdout.strip() \
+            else self.volume_bytes("omnigent_data")
         known = [v for v in est.values() if v is not None]
         est["known"] = len(known) == 2
         est["required_free_bytes"] = int(sum(known) * self.cfg.headroom) + self.cfg.min_free_margin
@@ -578,9 +604,10 @@ class Rollout:
             elif o["project"] != self.cfg.project:
                 problems.append({"code": "project_mismatch", "service": svc, "found": o["project"]})
                 actions[svc] = "refuse"
-            elif o["config_hash"] != hashes[svc] or o["status"] != "running" or \
-                    (want_ids[svc] and o["image_id"] != want_ids[svc]):
+            elif o["config_hash"] != hashes[svc] or (want_ids[svc] and o["image_id"] != want_ids[svc]):
                 actions[svc] = "recreate"
+            elif o["status"] != "running":
+                actions[svc] = "start"  # same configuration and image, just not running
             else:
                 actions[svc] = "unchanged"
         agents_changed = False
@@ -605,13 +632,13 @@ class Rollout:
             if want_ids[svc] is None and actions[svc] != "unchanged":
                 problems.append({"code": "image_not_present", "service": svc, "detail": "will be pulled by apply"})
         problems = [p for p in problems if p["code"] != "image_not_present"]
-        needs_backup = not first_install and any(v in ("recreate",) for v in actions.values())
+        needs_backup = not first_install and any(v == "recreate" for v in actions.values())
         est = self.size_estimate() if needs_backup else None
         if est is not None and not est["sufficient"]:
             problems.append({"code": "insufficient_backup_storage", "detail": "backup estimate unknown or exceeds free space",
                              **{k: est[k] for k in ("required_free_bytes", "free_bytes", "known")}})
         conv = self.conversations() if not first_install else None
-        mutates = any(v in ("create", "recreate") for v in actions.values())
+        mutates = any(v in ("create", "recreate", "start") for v in actions.values())
         return {"kind": "rootedops.omnigent_rollout_plan", "schema_version": SCHEMA_VERSION, "observed_at": iso(),
                 "source": src, "project": self.cfg.project, "first_install": first_install,
                 "env": env_fingerprint(env), "images": {s: {"ref": refs[s], "local_id": want_ids[s]} for s in SERVICES},
@@ -620,7 +647,10 @@ class Rollout:
                            "state": self.agents_state()} if self.cfg.agents else None,
                 "backup": {"required": needs_backup, "estimate": est,
                            "consistency": "app-quiesced" if needs_backup else None},
-                "conversations": ({"count": conv["count"], "digest": conv["digest"]} if conv else None),
+                "conversations": ({"readable": True, "count": conv["count"], "digest": conv["digest"]} if conv else
+                                  None if first_install else
+                                  {"readable": False, "reason": "database not running or not queryable; "
+                                   "apply starts it and records conversations before any change"}),
                 "problems": problems, "ok": not problems}
 
     def _would_change(self, agents):
@@ -809,14 +839,22 @@ class Rollout:
                          plan["actions"][s] in ("create", "recreate")]
             if need_pull:
                 self.dk.compose("pull", *need_pull, timeout=3600)
+            if plan["actions"][DB] == "start":
+                self.dk.compose("up", "-d", "--no-deps", DB, timeout=300)
+                self.wait_database()
             if not plan["first_install"]:
+                before = self.conversations()
+                require(before is not None, "database_unreadable", "cannot read conversations before the change")
+                journal["conversations_before"] = {"count": before["count"], "ids": before["ids"]}
+                self.write_journal(journal)
+            if not plan["first_install"] and plan["actions"][APP] == "recreate":
                 self.dk.compose("stop", APP)  # the only writer; the database stays up for pg_dump
                 journal["app_stopped"] = True
                 self.write_journal(journal)
                 bdir, bmanifest = self.backup("component", quiesce=True)
                 journal["backup_dir"] = str(bdir)
             else:
-                bdir = private_dir(self.backups / f"first-install-{rid}")
+                bdir = private_dir(self.backups / f"{'first-install' if plan['first_install'] else 'no-backup'}-{rid}")
                 journal["backup_dir"] = str(bdir)
             self.phase(journal, "backup_done")
             if self.cfg.agents:
@@ -829,13 +867,14 @@ class Rollout:
                 self.config_check()
             hashes = self.desired_hashes()
             journal["desired_hashes_after_env"] = hashes
-            svcs = [s for s in SERVICES if plan["actions"][s] in ("create", "recreate")]
-            if plan["actions"][APP] != "unchanged" and APP not in svcs:
-                svcs.append(APP)
-            args = ["up", "-d", "--no-deps"]
-            if APP in svcs and not plan["first_install"]:
-                args.append("--force-recreate")
-            self.dk.compose(*args, *[s for s in SERVICES if s in svcs], timeout=900)
+            # Separate calls: --force-recreate must never reach the database service by accident.
+            if plan["actions"][DB] in ("create", "recreate"):
+                self.dk.compose("up", "-d", "--no-deps", *(["--force-recreate"] if plan["actions"][DB] == "recreate"
+                                                           else []), DB, timeout=900)
+                self.wait_database()
+            if plan["actions"][APP] != "unchanged":
+                force = ["--force-recreate"] if plan["actions"][APP] == "recreate" else []
+                self.dk.compose("up", "-d", "--no-deps", *force, APP, timeout=900)
             self.phase(journal, "recreated")
             checks = self.post_checks(plan, journal)
             self.phase(journal, "verified")
@@ -885,7 +924,7 @@ class Rollout:
         conv_after = self.conversations()
         checks = {"health": health, "containers": obs}
         if not plan["first_install"]:
-            before = json.loads((Path(journal["backup_dir"]) / "conversations.json").read_text())
+            before = journal["conversations_before"]
             require(conv_after is not None, "database_unreadable", "cannot read conversations after the change")
             lost = sorted(set(before["ids"]) - set(conv_after["ids"]))
             require(not lost, "conversations_lost", "conversations present before are missing", missing=len(lost))
