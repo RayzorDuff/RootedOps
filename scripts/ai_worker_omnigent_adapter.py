@@ -344,7 +344,7 @@ def validate_launch_inputs(*, task, attempt, worker, workspace_receipt, capabili
             problems.append(_problem("paid_model_rejected",
                                      "free worker on a mixed provider cannot launch a non-free model",
                                      model=model, provider=worker.get("provider")))
-        elif is_dynamic_model_router(model):
+        elif is_dynamic_model_router(model) and worker.get("free_only_router_qualified") is not True:
             problems.append(_problem("dynamic_router_not_pinned",
                                      "openrouter/free is a dynamic router, not an exact pinned model; "
                                      "pin a verified :free model ID before unattended launch", model=model))

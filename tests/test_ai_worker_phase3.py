@@ -33,6 +33,7 @@ orch, adapter, routing, ws = ot.orch, ot.adapter, ot.routing, lc.ws
 client_mod = _load("ai_worker_omnigent_client", ROOT / "scripts" / "ai_worker_omnigent_client.py")
 probe_mod = _load("ai_dell_availability_probe", ROOT / "scripts" / "ai_dell_availability_probe.py")
 NOW, later = ot.NOW, ot.later
+billing_fixtures = ot.billing_fixtures
 SERVER = "https://omnigent.invalid"
 
 
@@ -402,6 +403,89 @@ class SyntheticLifecycleTests(lc.LifecycleCase):
         session = {"id": "conv_9", "status": "idle", "labels": body["labels"], "host_online": True,
                    "runner_online": True, "pending_elicitations": [], "model_override": ot.CODEX_MODEL}
         return tid, body, session
+
+    # ------------------------------------------------ billing enforcement (launch and prompt release)
+    def provisioned(self):
+        spec = {"repository": ot.REPO, "issue": 299, "source_revision": self.src, "task_branch": "feature/299-test",
+                "objectives": ["Billing check"], "acceptance_criteria": ["Refused or verified"],
+                "beneficiary": "rooted-psyche", "capabilities": ["text"], "context_tokens": 16000}
+        tid = orch.submit(self.store, orch.classify(spec, now=NOW)["submission"], now=NOW)["task_id"]
+        orch.recommend(self.store, tid, ot.rstate(), now=NOW)
+        orch.reserve(self.store, tid, "rooted/codex", ot.rstate(), now=NOW)
+        orch.approve(self.store, tid, "issue-299#approval", now=NOW)
+        orch.provision(self.store, tid, self.rooted.provisioner(self.url), now=NOW)
+        c, _ = client(omnigent_routes())
+        caps = client_mod.host_capabilities(client_mod.discover(c, host_ids={"e" * 32}, now=NOW), "e" * 32)
+        return tid, caps
+
+    def events(self, tid, kind):
+        rows = self.store.db.execute("SELECT payload FROM events WHERE task_id=? AND kind=? ORDER BY seq",
+                                     (tid, kind)).fetchall()
+        return [json.loads(r["payload"]) if r["payload"] else {} for r in rows]
+
+    def refuse(self, tid, caps, billing, code, **kw):
+        with self.assertRaises(orch.OrchestrationError) as ctx:
+            orch.prepare_dispatch(self.store, tid, caps, now=NOW, billing=billing, **kw)
+        self.assertEqual(ctx.exception.code, "billing_refused")
+        self.assertIn(code, [r["code"] for r in ctx.exception.facts["reasons"]])
+        attempt = self.store.active_attempt(tid)
+        self.assertEqual(attempt["state"], "planned")          # no launch request was prepared
+        self.assertIsNone(attempt["launch_request_digest"])
+        return ctx.exception
+
+    def test_launch_without_billing_authorization_is_refused_and_recorded(self):
+        tid, caps = self.provisioned()
+        self.refuse(tid, caps, None, "billing_authorization_missing")
+        self.assertEqual(len(self.events(tid, "billing_refused")), 1)
+
+    def test_conflicting_credentials_unknown_billing_and_other_routes_refuse_the_launch(self):
+        tid, caps = self.provisioned()
+        good = billing_fixtures.billing_for(self.store, tid, now=NOW)
+        self.refuse(tid, caps, dict(good, environment_names=["OPENAI_API_KEY"]), "unexpected_credentials")
+        self.refuse(tid, caps, dict(good, environment_names=["ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"]),
+                    "unexpected_credentials")
+        self.refuse(tid, caps, dict(good, billing_evidence={"status": "unknown"}), "billing_status_unknown")
+        self.refuse(tid, caps, dict(good, billing_evidence=dict(good["billing_evidence"], model="other-model")),
+                    "billing_evidence_mismatch")
+        self.refuse(tid, caps, dict(good, qualified_models={}), "model_not_qualified")
+        self.refuse(tid, caps, dict(good, quota={"state": "exhausted"}), "quota_exhausted_no_fallback")
+        self.refuse(tid, caps, dict(good, restored_environment=True, environment_names=["STRIPE_SECRET_KEY"]),
+                    "production_credentials_in_restored_environment")
+        with self.assertRaises(orch.OrchestrationError) as ctx:  # unknown fields cannot smuggle policy in
+            orch.prepare_dispatch(self.store, tid, caps, now=NOW, billing=dict(good, cost_tier="free"))
+        self.assertEqual(ctx.exception.code, "billing_input_invalid")
+        out = orch.prepare_dispatch(self.store, tid, caps, now=NOW, billing=good)  # the satisfying input works
+        self.assertEqual(out["dispatch"], adapter.DISPATCH_DISABLED)
+        self.assertEqual(self.events(tid, "dispatch_prepared")[-1]["billing_authorized"], True)
+
+    def test_prompt_release_reverifies_billing_and_never_sends_after_a_refusal(self):
+        tid, body, session = self.dispatched()
+        orch.record_session(self.store, tid, session, now=later(1))
+        self.assertEqual(orch.verify_model(self.store, tid, session, now=later(1))["status"], "verified")
+        good = billing_fixtures.billing_for(self.store, tid, now=later(2))
+        for bad, code in ((None, "billing_authorization_missing"),
+                          (dict(good, environment_names=["OPENAI_API_KEY"]), "unexpected_credentials"),
+                          (dict(good, quota={"state": "exhausted"}), "quota_exhausted_no_fallback")):
+            with self.assertRaises(orch.OrchestrationError) as ctx:
+                orch.release_prompt(self.store, tid, now=later(2), billing=bad)
+            self.assertEqual(ctx.exception.code, "billing_refused")
+            self.assertIn(code, [r["code"] for r in ctx.exception.facts["reasons"]])
+            self.assertEqual(self.events(tid, "prompt_released"), [])   # nothing was released
+        out = orch.release_prompt(self.store, tid, now=later(2), billing=good)
+        self.assertIn("Implement Phase 3", out["message"])
+
+    def test_a_dispatch_prepared_before_billing_enforcement_cannot_release_a_prompt(self):
+        tid, body, session = self.dispatched()
+        orch.record_session(self.store, tid, session, now=later(1))
+        orch.verify_model(self.store, tid, session, now=later(1))
+        with self.store.transaction() as db:   # simulate a legacy prepared record without the billing marker
+            for row in db.execute("SELECT seq, payload FROM events WHERE kind='dispatch_prepared'").fetchall():
+                payload = json.loads(row["payload"])
+                payload.pop("billing_authorized", None)
+                db.execute("UPDATE events SET payload=? WHERE seq=?", (json.dumps(payload), row["seq"]))
+        with self.assertRaises(orch.OrchestrationError) as ctx:
+            orch.release_prompt(self.store, tid, now=later(2))
+        self.assertEqual(ctx.exception.code, "billing_not_authorized")
 
     def test_full_synthetic_lifecycle_with_discovered_session(self):
         tid, body, session = self.dispatched()

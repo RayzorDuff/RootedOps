@@ -44,9 +44,48 @@ PROVIDER_CREDENTIALS = {
     "cloudflare-workers-ai": {"CLOUDFLARE_API_KEY", "CLOUDFLARE_ACCOUNT_ID"}, "nvidia": {"NVIDIA_API_KEY"},
 }
 ALL_PROVIDER_CREDENTIALS = set().union(*PROVIDER_CREDENTIALS.values())
-DYNAMIC_ROUTERS = {"openrouter/free", "openrouter/openrouter/free", "openrouter/auto"}
+# OpenRouter's Free Models Router selects only among zero-price models, so it is a verified free-only route
+# (docs/ai/free-inference-providers.json: free_verified, live_public_catalog_zero_price). Every other router
+# (``openrouter/auto``, ``:nitro``, ``:floor``, ``:online`` and any unknown one) can pick a paid model, so
+# free-only behaviour cannot be established and an exact qualified model is required instead.
+FREE_ONLY_ROUTERS = frozenset({"openrouter/free", "openrouter/openrouter/free"})
+ROUTER_SUFFIXES = (":nitro", ":floor", ":online", ":exacto")
+ROUTER_NAMES = frozenset({"openrouter/auto", "openrouter/openrouter/auto", "auto"})
+# Routing-policy provider ids are not catalog ids; map them so evidence and credentials line up.
+PROVIDER_ALIASES = {"openrouter-free": "openrouter", "groq-free": "groq", "gemini-api": "google",
+                    "gemini": "google", "runcrate-free": "runcrate"}
 # Environment names that identify production billing; a restored environment must not carry them.
 PRODUCTION_BILLING_MARKERS = ("STRIPE_", "PAYPAL_", "ECWID_", "WOO_", "ERPNEXT_API", "PRODUCTION_")
+
+
+def canonical_provider(provider):
+    return PROVIDER_ALIASES.get(provider, provider)
+
+
+def route_kind(model):
+    """``exact`` | ``free_only_router`` | ``unrestricted_router`` for a model identifier."""
+    if not isinstance(model, str) or not model:
+        return "unspecified"
+    if model in FREE_ONLY_ROUTERS:
+        return "free_only_router"
+    bare = model.split("/")[-1]
+    if model in ROUTER_NAMES or bare == "auto" or model.endswith(ROUTER_SUFFIXES):
+        return "unrestricted_router"
+    return "exact"
+
+
+def _paid_model(worker, model, kind):
+    """True when a free worker on a mixed provider names a model outside its verified zero-cost set."""
+    if kind == "free_only_router" or worker.get("cost_tier") not in ("free", None) \
+            or not worker.get("paid_models_present"):
+        return False
+    provider = canonical_provider(worker.get("provider"))
+    if provider == "openrouter":
+        return not str(model).endswith(":free")
+    allowlist = worker.get("free_model_allowlist")
+    if worker.get("zero_cost_enforced") or allowlist is not None:
+        return not (isinstance(allowlist, list) and model in allowlist)
+    return False
 
 
 def _now(now):
@@ -75,8 +114,9 @@ def decide_launch(*, worker, model, environment, billing_evidence, qualified_mod
     def refuse(code, detail, **facts):
         reasons.append({"code": code, "detail": detail, **facts})
 
-    harness, provider = worker.get("harness"), worker.get("provider")
+    harness, provider = worker.get("harness"), canonical_provider(worker.get("provider"))
     route = f"{provider}/{model}" if provider else str(model)
+    kind = route_kind(model)
     # 1. billing status must be verified, fresh and about this exact route
     ev = billing_evidence if isinstance(billing_evidence, dict) else {}
     status, checked = ev.get("status"), _parse(ev.get("verified_at"))
@@ -86,20 +126,29 @@ def decide_launch(*, worker, model, environment, billing_evidence, qualified_mod
         refuse("billing_status_not_free", "the route is not verified free or subscription-included", status=status)
     elif checked is None or (now - checked).total_seconds() > EVIDENCE_MAX_AGE_SECONDS or checked > now:
         refuse("billing_evidence_stale", "billing evidence is missing a time, in the future, or older than 24 hours")
-    if ev and (ev.get("provider") != provider or ev.get("model") != model):
+    if ev and (canonical_provider(ev.get("provider")) != provider or ev.get("model") != model):
         refuse("billing_evidence_mismatch", "evidence is for another provider or model",
                evidence_provider=ev.get("provider"), evidence_model=ev.get("model"))
     # 2. exact, qualified model
     if not isinstance(model, str) or not model:
         refuse("model_unspecified", "an exact model is required; the harness default is never used")
-    elif model in DYNAMIC_ROUTERS or model.endswith(("/auto", ":floor", ":nitro")):
-        refuse("dynamic_router_refused", "a router that picks the model is not an exact pinned model", model=model)
+    elif kind == "unrestricted_router":
+        refuse("unrestricted_router_refused", "this router can select a paid model, so free-only behaviour "
+               "cannot be established; pin an exact qualified model", model=model)
     elif (qualified_models or {}).get(f"{harness}:{model}", {}).get("status") != "qualified":
-        refuse("model_not_qualified", "the exact model is not qualified for this harness and cannot be "
-               "auto-dispatched", model=model, harness=harness)
+        refuse("model_not_qualified", "the exact model (or free-only router) is not qualified for this harness "
+               "and cannot be auto-dispatched", model=model, harness=harness)
+    elif _paid_model(worker, model, kind):
+        refuse("paid_model_rejected", "a free worker on a mixed provider may only run its verified free models",
+               model=model, provider=provider)
+    elif kind == "free_only_router" and status != "verified_free":
+        refuse("free_only_router_needs_verified_free", "a router is dispatched only on verified free billing",
+               model=model, status=status)
     # 3. credentials that would change the billing route
     names = set(present_names(environment))
     allowed = set(PROVIDER_CREDENTIALS.get(provider, ())) if status == "verified_free" else set()
+    if not (provider and harness):
+        refuse("route_incomplete", "the worker's provider and harness must be known")
     unexpected = sorted((names & (METERED_CREDENTIALS.get(harness, set()) | ALL_PROVIDER_CREDENTIALS)) - allowed)
     if unexpected:
         refuse("unexpected_credentials", "credentials for another or metered route are present in the launch "
@@ -116,8 +165,34 @@ def decide_launch(*, worker, model, environment, billing_evidence, qualified_mod
         if prod:
             refuse("production_credentials_in_restored_environment",
                    "a restored environment must not hold production billing credentials", names=prod)
-    return {"kind": DECISION_KIND, "allowed": not reasons, "route": route, "reasons": reasons,
+    return {"kind": DECISION_KIND, "allowed": not reasons, "route": route, "route_kind": kind,
+            "billing_status": status, "reasons": reasons,
             "checked_at": now.replace(microsecond=0).isoformat()}
+
+
+# ------------------------------------------------ launch-environment collection
+
+def relevant_name(name):
+    return (name in ALL_PROVIDER_CREDENTIALS or any(name in v for v in METERED_CREDENTIALS.values())
+            or name.startswith(PRODUCTION_BILLING_MARKERS) or name.startswith(("ANTHROPIC_", "OPENAI_", "OPENCODE_")))
+
+
+def environment_names_of_process(pid, *, proc_root="/proc"):
+    """Names (never values) of billing-relevant variables set for a process of this same account.
+
+    Reads ``/proc/PID/environ``, which the kernel only permits for the same user; a process of another account
+    raises ``PermissionError`` and the caller must treat the environment as unknown (the guard then refuses
+    nothing by itself, so the orchestrator must not authorize without this evidence).
+    """
+    raw = Path(proc_root, str(int(pid)), "environ").read_bytes()
+    names = set()
+    for item in raw.split(b"\0"):
+        key, sep, value = item.partition(b"=")
+        if sep and value.strip():
+            name = key.decode("ascii", "replace")
+            if relevant_name(name):
+                names.add(name)
+    return sorted(names)
 
 
 # ------------------------------------------------------------ usage telemetry
@@ -248,6 +323,8 @@ def main(argv=None):
     d = sub.add_parser("decide", help="evaluate one launch from a JSON request on stdin (no network)")
     d.add_argument("--env-names-from-environ", action="store_true",
                    help="use this process's environment (names only) instead of the request's environment_names")
+    e = sub.add_parser("environment", help="names of billing-relevant variables in a same-account process")
+    e.add_argument("--pid", type=int, required=True, help="the Omnigent runner or harness process")
     o = sub.add_parser("openrouter-usage", help="read-only credit/usage collection (operator only)")
     o.add_argument("--live", action="store_true", required=True)
     c = sub.add_parser("coexistence")
@@ -263,6 +340,9 @@ def main(argv=None):
                             restored_environment=bool(req.get("restored_environment")))
         print(json.dumps(out, indent=2, sort_keys=True))
         return 0 if out["allowed"] else 5
+    if args.cmd == "environment":
+        print(json.dumps({"pid": args.pid, "environment_names": environment_names_of_process(args.pid)}, indent=2))
+        return 0
     if args.cmd == "openrouter-usage":
         print(json.dumps(collect_openrouter(os.environ), indent=2, sort_keys=True))
         return 0

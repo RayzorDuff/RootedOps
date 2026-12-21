@@ -61,8 +61,10 @@ class LaunchDecisionTests(unittest.TestCase):
     def test_unqualified_dynamic_and_unspecified_models_are_never_dispatched(self):
         self.assertIn("model_not_qualified", codes(decide(model="unqualified/model")))
         self.assertIn("model_not_qualified", codes(decide(model="never/seen")))
-        self.assertIn("dynamic_router_refused", codes(decide(FREE, "openrouter/free",
-                                                             ev=evidence("groq", "openrouter/free"))))
+        auto = decide(FREE, "openrouter/auto", ev=evidence("groq", "openrouter/auto"))
+        self.assertIn("unrestricted_router_refused", codes(auto))
+        self.assertIn("unrestricted_router_refused", codes(decide(FREE, "openai/gpt-oss-20b:nitro",
+                                                                  ev=evidence("groq", "openai/gpt-oss-20b:nitro"))))
         self.assertIn("model_unspecified", codes(decide(model=None, ev=evidence("groq", None))))
 
     def test_unexpected_api_credentials_reject_the_launch(self):
@@ -89,6 +91,104 @@ class LaunchDecisionTests(unittest.TestCase):
                      restored_environment=True)
         self.assertIn("production_credentials_in_restored_environment", codes(out))
         self.assertTrue(decide(env={"STRIPE_SECRET_KEY": "x"}, restored_environment=False)["allowed"])
+
+
+OR_FREE = {"worker_id": "oc/openrouter-free", "harness": "opencode-native", "provider": "openrouter-free",
+           "cost_tier": "free", "paid_models_present": True, "zero_cost_enforced": True}
+OR_QUALIFIED = {"opencode-native:openrouter/openrouter/free": {"status": "qualified"},
+                "opencode-native:google/gemma-4-31b-it:free": {"status": "qualified"},
+                "opencode-native:openrouter/openrouter/auto": {"status": "qualified"},
+                "opencode-native:anthropic/claude-sonnet-4.5": {"status": "qualified"}}
+
+
+class DynamicRouterTests(unittest.TestCase):
+    """The qualified OpenRouter Free route stays usable; routers that can pick paid models never are."""
+
+    def run_guard(self, model, status="verified_free", env=None, provider="openrouter"):
+        return bg.decide_launch(worker=OR_FREE, model=model, environment=env or {"OPENROUTER_API_KEY": "k"},
+                                billing_evidence=evidence(provider, model, status), qualified_models=OR_QUALIFIED,
+                                now=NOW)
+
+    def test_existing_qualified_free_router_is_allowed_under_both_spellings(self):
+        for model in ("openrouter/openrouter/free", "openrouter/free"):
+            qualified = {**OR_QUALIFIED, f"opencode-native:{model}": {"status": "qualified"}}
+            out = bg.decide_launch(worker=OR_FREE, model=model, environment={"OPENROUTER_API_KEY": "k"},
+                                   billing_evidence=evidence("openrouter-free", model), qualified_models=qualified,
+                                   now=NOW)
+            self.assertTrue(out["allowed"], out)
+            self.assertEqual(out["route_kind"], "free_only_router")
+
+    def test_free_router_still_needs_qualification_and_verified_free_billing(self):
+        unqualified = bg.decide_launch(worker=OR_FREE, model="openrouter/openrouter/free",
+                                       environment={}, billing_evidence=evidence("openrouter", "openrouter/openrouter/free"),
+                                       qualified_models={}, now=NOW)
+        self.assertIn("model_not_qualified", codes(unqualified))
+        self.assertIn("billing_status_unknown", codes(self.run_guard("openrouter/openrouter/free", status="unknown")))
+        self.assertIn("billing_status_not_free", codes(self.run_guard("openrouter/openrouter/free", status="paid")))
+
+    def test_routers_that_can_choose_paid_models_are_refused_even_if_listed_qualified(self):
+        for model in ("openrouter/openrouter/auto", "openrouter/auto", "google/gemma-4-31b-it:free:nitro"):
+            self.assertIn("unrestricted_router_refused", codes(self.run_guard(model)), model)
+
+    def test_exact_free_model_allowed_and_paid_model_on_a_mixed_provider_rejected(self):
+        self.assertTrue(self.run_guard("google/gemma-4-31b-it:free")["allowed"])
+        self.assertIn("paid_model_rejected", codes(self.run_guard("anthropic/claude-sonnet-4.5")))
+
+    def test_credentials_for_other_routes_still_reject_the_free_router(self):
+        out = self.run_guard("openrouter/openrouter/free", env={"OPENROUTER_API_KEY": "k", "ANTHROPIC_API_KEY": "x"})
+        self.assertIn("unexpected_credentials", codes(out))
+
+
+class LaunchEnvironmentCollectionTests(unittest.TestCase):
+    def test_only_names_of_relevant_non_empty_variables_are_returned(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp) / "4242"
+            d.mkdir()
+            (d / "environ").write_bytes(b"PATH=/usr/bin\0ANTHROPIC_API_KEY=sk-ant-secret\0OPENAI_API_KEY=\0"
+                                        b"GROQ_API_KEY=gsk_secretvalue\0STRIPE_SECRET_KEY=x\0HOME=/h\0")
+            names = bg.environment_names_of_process(4242, proc_root=tmp)
+        self.assertEqual(names, ["ANTHROPIC_API_KEY", "GROQ_API_KEY", "STRIPE_SECRET_KEY"])
+        self.assertNotIn("secret", json.dumps(names))
+
+    def test_a_missing_or_foreign_process_is_an_error_not_an_empty_environment(self):
+        with self.assertRaises(OSError):
+            bg.environment_names_of_process(999999999, proc_root="/proc")
+
+
+class ManagedAgentCatalogTests(unittest.TestCase):
+    """The browser/picker path is gated at registration: existing agents stay, unsafe routes cannot be added."""
+
+    def setUp(self):
+        self.agents = json.loads((ROOT / "docs" / "ai" / "omnigent-agent-catalog.json").read_text())["agents"]
+
+    def test_every_existing_free_agent_is_an_exact_model_or_the_free_only_router(self):
+        kinds = {a["agent_name"]: bg.route_kind(a["model"]) for a in self.agents
+                 if a.get("billing") == "free" and a.get("model")}
+        self.assertEqual(kinds["ro-opencode-openrouter-free"], "free_only_router")
+        self.assertNotIn("unrestricted_router", kinds.values())
+
+    def test_registration_withholds_an_unrestricted_router_but_keeps_the_free_router(self):
+        spec = importlib.util.spec_from_file_location("ai_omnigent_agents_for_billing", ROOT / "scripts" / "ai_omnigent_agents.py")
+        agents = importlib.util.module_from_spec(spec)
+        import sys
+        sys.modules[spec.name] = agents
+        spec.loader.exec_module(agents)
+        catalog = json.loads((ROOT / "docs" / "ai" / "omnigent-agent-catalog.json").read_text())
+        policy = json.loads((ROOT / "docs" / "ai" / "worker-routing-policy.json").read_text())
+        providers = json.loads((ROOT / "docs" / "ai" / "free-inference-providers.json").read_text())
+        plan = agents.plan(catalog, policy, providers, agents.Evidence(), now=NOW)
+        rows = {r["agent_name"]: r for r in plan["register"] + plan["withheld"]}
+        self.assertIn("ro-opencode-openrouter-free", rows)          # still part of the plan, never newly blocked
+        self.assertNotIn("unrestricted_router", rows["ro-opencode-openrouter-free"].get("reasons", []))
+        mutated = json.loads(json.dumps(catalog))
+        free = next(a for a in mutated["agents"] if a["agent_name"] == "ro-opencode-openrouter-free")
+        mutated["agents"].append(dict(json.loads(json.dumps(free)), agent_name="ro-opencode-openrouter-auto",
+                                      display_name="OpenRouter Auto", model="openrouter/openrouter/auto",
+                                      workers=[]))
+        with self.assertRaises(agents.RegistrationError) as ctx:   # catalog validation refuses it outright
+            agents.plan(mutated, policy, providers, agents.Evidence(), now=NOW)
+        self.assertIn("paid_model_rejected", json.dumps(ctx.exception.facts))
 
 
 class UsageTelemetryTests(unittest.TestCase):
