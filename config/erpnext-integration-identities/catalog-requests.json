@@ -90,10 +90,6 @@
         "ptype": "read"
       },
       {
-        "doctype": "User",
-        "ptype": "read"
-      },
-      {
         "doctype": "Item",
         "ptype": "delete"
       },
@@ -106,10 +102,6 @@
         "ptype": "delete"
       },
       {
-        "doctype": "Item",
-        "ptype": "export"
-      },
-      {
         "doctype": "Item Price",
         "ptype": "export"
       },
@@ -120,6 +112,14 @@
       {
         "doctype": "Commerce External Receipt",
         "ptype": "export"
+      },
+      {
+        "doctype": "User",
+        "ptype": "create"
+      },
+      {
+        "doctype": "User",
+        "ptype": "delete"
       }
     ]
   },
@@ -251,7 +251,8 @@
     "Price List read": "create_or_link_product reads the selling Price List and calls check_permission(\"read\").",
     "Sales Manager": "rootedops_commerce.catalog_mapping and catalog_publication call _require_catalog_manager(), which accepts only System Manager or Sales Manager from frappe.get_roles(); Sales Manager is the smaller of the two. Its standard permissions also supply Commercial Product Content and Commerce Channel Mapping read/write/create (their doctype JSON grants Sales Manager), so the dedicated role does not repeat them. Sales Manager also carries ERPNext standard selling permissions (for example Customer and Sales Order); removing it requires the ERP role check to accept the dedicated role.",
     "System User": "Sales Manager has desk access, so Frappe derives System User for this identity.",
-    "export 0": "Every grant sets export to 0 explicitly; Custom DocPerm defaults it to 1."
+    "export 0": "Every grant sets export to 0 explicitly; Custom DocPerm defaults it to 1.",
+    "frappe_16_desk_user": "Frappe 16 gives every System User the standard Desk User role. It grants select on User and select+export on Item, so a doctype-level User read check passes on the user's own record and Item export is allowed. Neither is granted by this profile, and changing the standard Desk User rows would change every desk user. The record-level HTTP probe /api/resource/User/Administrator must still be denied; User create and delete stay denied (Frappe lets every user read and write their own User record); Item export exposes only catalog data the role already reads."
   },
   "role": {
     "desk_access": 0,
