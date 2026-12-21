@@ -713,6 +713,21 @@ python3 scripts/ai_free_worker_activation.py commands --target big-pickle --acco
 
 Targets: `gemini-free`, `big-pickle`, `openrouter-router`, `openrouter-gemma-4-31b`, `openrouter-gemma-4-26b`, `groq-free`. The report names each blocker (worker unassigned or not active, missing provider status or acceptance on a host, missing qualification or billing evidence, a model that is priced or tool-less in the public catalog, a catalog that needs a key) and who can resolve it. A worker is activated only by the operator: assign it a host, supply the evidence, record the single supervised canary in `acceptance.json`, and re-run `ai_omnigent_agents.py` registration. Exact OpenRouter free models are separate pinned agents, withheld until their own acceptance exists; they share the router's account-wide free pool. [Observations and blockers](../engineering/acceptance/omnigent-free-worker-activation.md) are recorded separately.
 
+### Retaining worker observations
+
+`scripts/ai_worker_observations.py` keeps every individual observation the moment it is made, whether or not enough exist to classify a worker:
+
+```bash
+O=scripts/ai_worker_observations.py; STORE=~/.local/state/rootedops/worker-observations   # private, outside Git
+python3 $O --store $STORE observe RECORD.json                 # one performance record, kept immediately
+python3 $O --store $STORE ingest HISTORY.json                 # intake documents (ChatGPT, Mac-AI, GitHub, operator)
+python3 $O --store $STORE ingest --omnigent-attempts ATTEMPTS.json   # orchestrator attempt summaries
+python3 $O --store $STORE verify                              # re-walk the hash chains
+python3 $O --store $STORE summary                             # counts per ledger and per exact cell
+```
+
+Records go to separate append-only, hash-chained ledgers: `positive` (success), `negative` (failure, abandoned), `other` (partial, unknown) and `incomplete` (fails the contract: unknown model, missing metric, no evidence reference). Incomplete records are retained with their problems and never classified. Re-ingesting an identical record changes nothing; a different record reusing an identifier is refused and logged in `conflicts`. Anything that looks like a credential is refused and not stored. Intake documents (`rootedops.worker_observation_intake`) state only what is known; unmeasured metrics stay `"unknown"`, a missing model stays `"unknown"` (and is quarantined), and a result is `verified` only when a named verifier other than the worker and a verification method are supplied. A completion report from the worker or the orchestrator state is `worker_reported`. Classification remains `ai_worker_performance_evidence.classify`: five independently verified results in one exact task-type, model and harness cell, descriptive only.
+
 ### Historical worker performance evidence
 
 `scripts/ai_worker_performance_evidence.py` defines the record contract for results gathered in GitHub issues: exact worker, harness, model and provider; task type; whether the result was `verified` (by someone other than the worker) or `worker_reported`; the outcome; every metric present or `"unknown"`; recovery events; and an issue/PR URL or private-file digest. A worker is never classified from one result: `classify` needs at least five verified records in the same task type, model and harness, never mixes cells, and its output is descriptive, not a qualification.
@@ -778,6 +793,16 @@ Add `--allow-first-install` for a new install and `--allow-postgres-recreate` on
 5. Writes a sealed, secret-free receipt and the applied-state record.
 
 When nothing differs, `apply` reports `no_change` and touches no container. A container built with `up --no-deps` carries a different Compose hash label than `config --hash` reports for a service with dependencies, so currency is judged by the exact container and hash recorded at the last successful apply (or a matching label for containers created by plain Compose). The first apply after adopting an existing install therefore recreates `omnigent` once, with a backup.
+
+### Storage inventory, backup forecast and retention plan
+
+```bash
+bash scripts/omnigent_rollout.sh storage [--keep 3] [--min-age-days 14] [--protect-receipts 5] [--verify-hashes]
+```
+
+`storage` is read-only: it takes no lock, creates nothing, changes nothing and deletes nothing. It reports the filesystem holding the backup root, every directory under `state_dir/backups` (size, manifest seal, consistency, conversation count; `--verify-hashes` also re-hashes every file, which reads all data), the receipts, and Docker's own `system df` and container counts per Compose project as **information only**. The forecast gives the size of the next backup (the larger of the newest intact backup and the live database plus `/data`), how many fit above the configured margin, whether the next `apply` has its required free space (estimate times `backup_headroom_factor` plus `min_free_margin_bytes`), and a growth rate only when two or more intact backups at least an hour apart exist; otherwise growth is reported as unknown, not zero.
+
+The retention plan lists what is protected and why, and the older backups that no rule protects, with their sizes. Protected: the newest `--keep` intact backups; any backup named by the unfinished rollout journal or by the newest `--protect-receipts` sealed receipts (rollback and recovery still need them); anything newer than `--min-age-days`. A directory with an unreadable or altered manifest, a missing file or a foreign layout goes under `needs_operator_attention` and is never offered. Defaults may be set under `retention` in the private configuration (`keep_intact_backups`, `min_age_days`, `protect_receipts`). The tool never deletes: after reviewing a candidate, confirming a newer backup passed `restore-check`, and copying anything you want off-host, remove it yourself. It never touches Docker images, volumes, containers or build cache, other Compose projects or test environments, the applied-state snapshot, rollback data or the journal, and it owns no development work. Docker's reclaimable figures are shown so an operator can decide separately, with the owners of those environments.
 
 ### Rollback is configuration, not database restoration
 
