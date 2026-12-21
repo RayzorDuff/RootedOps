@@ -45,6 +45,51 @@ def same_receipt(stored, incoming):
     return stored == incoming
 
 
+# Checkout-quote fields derived from the receipt identity itself. ERP already
+# excludes them from the approved commercial fingerprint.
+RECEIPT_DERIVED_QUOTE_KEYS = ('source_event', 'quote_id')
+
+
+def business_basis(event):
+    """Normalized order event without fields derived from its own receipt identity."""
+    basis = {key: value for key, value in event.items() if key != 'event_id'}
+
+    def strip(quote):
+        if not isinstance(quote, dict):
+            return quote
+        return {key: value for key, value in quote.items() if key not in RECEIPT_DERIVED_QUOTE_KEYS}
+
+    for key in ('channel_tax_evidence', 'tax_quote'):
+        if key in basis:
+            basis[key] = strip(basis[key])
+    if isinstance(basis.get('compiled_draft'), dict) and 'quote' in basis['compiled_draft']:
+        basis['compiled_draft'] = dict(basis['compiled_draft'], quote=strip(basis['compiled_draft']['quote']))
+    return basis
+
+
+def equivalent_receipt(db, event):
+    """Earlier receipt of the same Woo revision whose normalized business event is identical.
+
+    Woo can re-render an unchanged order revision with a different body, for example
+    after its log cleanup removes internal meta. The authenticated body differs, but
+    nothing the order path reads has changed, so the earlier receipt stays authoritative.
+    """
+    if (event.get('provider') != 'woocommerce' or 'external_order_id' not in event
+            or 'revision' not in event or event.get('order_intake_mode') == 'unpaid_pilot_pending'):
+        return None
+    basis = business_basis(event)
+    rows = db.execute('''SELECT event_id,payload FROM commerce_inbox
+        WHERE provider=%s AND site_key=%s AND external_order_id=%s AND revision=%s AND event_id<>%s
+        ORDER BY received_at,event_id''',
+        (event['provider'], event['site_key'], event['external_order_id'], event['revision'],
+         event['event_id'])).fetchall()
+    for event_id, payload in rows:
+        stored = payload if isinstance(payload, dict) else json.loads(payload)
+        if stored.get('order_intake_mode') != 'unpaid_pilot_pending' and business_basis(stored) == basis:
+            return event_id
+    return None
+
+
 class Inbox:
     def __init__(self, connect):
         self.connect = connect
@@ -73,6 +118,13 @@ class Inbox:
                 if not same_receipt(old[0], event):
                     raise ValueError('Event identity/configuration drift')
                 return {'event_id': event['event_id'], 'duplicate': True}
+            # Serialize receipts of one order so two equivalent bodies cannot both insert.
+            if 'external_order_id' in event:
+                db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))',
+                           (json.dumps([event['provider'], event['site_key'], event['external_order_id']]),))
+            equivalent = equivalent_receipt(db, event)
+            if equivalent is not None:
+                return {'event_id': event['event_id'], 'duplicate': True, 'equivalent_event_id': equivalent}
             inserted = db.execute('''INSERT INTO commerce_inbox(provider,site_key,event_id,external_order_id,revision,payload,raw_body)
                 VALUES(%s,%s,%s,%s,%s,%s::jsonb,%s) ON CONFLICT DO NOTHING RETURNING event_id''',
                 (*key,event['external_order_id'],event['revision'],json.dumps(event),raw)).fetchone()
@@ -142,6 +194,40 @@ class Inbox:
                 AND lease_token=%s AND lease_until>=now() RETURNING event_id''',
                 (json.dumps(receipt),*claim['key'],claim['token'])).fetchone()
             if not row:raise ValueError('Delivery lease lost')
+
+    def finish_equivalent(self, claim, event=None):
+        """Complete a leased receipt already represented by an earlier, finished equivalent receipt.
+
+        Production receipts are stored raw and normalized by the worker, so equivalence
+        is decided on the normalized event before any MP or ERP write. No MP, ERP or
+        financial call is made; the earlier receipts are copied with their source.
+        """
+        event = claim['payload'] if event is None else event
+        with self.connect() as db:
+            earlier = equivalent_receipt(db, event)
+            if earlier is None:
+                return None
+            row = db.execute('''SELECT mp_receipt,erp_receipt,financial_completed_at FROM commerce_delivery
+                WHERE provider=%s AND site_key=%s AND event_id=%s AND state='done'
+                  AND mp_receipt IS NOT NULL AND erp_receipt IS NOT NULL''',
+                (*claim['key'][:2], earlier)).fetchone()
+            if not row:
+                return None
+
+            def tagged(receipt):
+                receipt = receipt if isinstance(receipt, dict) else json.loads(receipt)
+                return json.dumps(dict(receipt, equivalent_event_id=earlier))
+
+            # An MP receipt already recorded for this receipt (an equal-revision duplicate) is kept.
+            done = db.execute('''UPDATE commerce_delivery SET state='done',mp_receipt=coalesce(mp_receipt,%s::jsonb),
+                    erp_receipt=%s::jsonb,financial_completed_at=%s,last_error=NULL,lease_token=NULL,lease_until=NULL
+                WHERE provider=%s AND site_key=%s AND event_id=%s AND state='leased'
+                  AND lease_token=%s AND lease_until>=now() AND erp_receipt IS NULL
+                RETURNING event_id''',
+                (tagged(row[0]), tagged(row[1]), row[2], *claim['key'], claim['token'])).fetchone()
+            if not done:
+                raise ValueError('Delivery lease lost')
+        return earlier
 
     def finish(self, claim):
         with self.connect() as db:
@@ -467,6 +553,8 @@ def deliver_one(inbox, mp_target, erp_target, *, max_attempts=5, retry_seconds=3
     if not claim:
         return False
     event = claim['payload']
+    if isinstance(inbox, Inbox) and claim.get('erp_receipt') is None and inbox.finish_equivalent(claim):
+        return True
     production = getattr(erp_target, 'production', False) is True
     validated = False
     target = 'erp_preflight'
@@ -559,6 +647,9 @@ def deliver_one(inbox, mp_target, erp_target, *, max_attempts=5, retry_seconds=3
                     erp_target.validate_production(event)
                     validated = True
                 inbox.materialize_order(claim, event)
+                if (isinstance(inbox, Inbox) and claim.get('erp_receipt') is None
+                        and inbox.finish_equivalent(claim, event)):
+                    return True
         elif tax_policies is not None:
             from tax_policy import require_approved_item
             policy = tax_policies.get(event['site_key'])
