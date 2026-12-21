@@ -601,15 +601,17 @@ services:
     command:
       - |
         set -e
-        if [ ! -d /out-apps/frappe ] || [ ! -d /out-apps/erpnext ] || [ ! -d /out-apps/rootedops_payroll ]; then
+        if [ ! -d /out-apps/frappe ] || [ ! -d /out-apps/erpnext ] || [ ! -d /out-apps/hrms ] || [ ! -d /out-apps/employee_self_service ] || [ ! -d /out-apps/rootedops_payroll ]; then
           echo 'Initializing ERPNext apps volume from container image...'
           cp -a /home/frappe/frappe-bench/apps/. /out-apps/
         else
           echo 'ERPNext apps volume already initialized.'
         fi
-        if [ ! -d /out-apps/rootedops_commerce ]; then
-          cp -a /home/frappe/frappe-bench/apps/rootedops_commerce /out-apps/
-        fi
+        for app in hrms employee_self_service rootedops_payroll rootedops_commerce; do
+          if [ ! -d "/out-apps/$app" ]; then
+            cp -a "/home/frappe/frappe-bench/apps/$app" /out-apps/
+          fi
+        done
     volumes:
       - erpnext_apps:/out-apps
     restart: "no"
@@ -644,9 +646,11 @@ services:
         bench set-config -g redis_socketio redis://${ERPNEXT_REDIS_QUEUE_HOST}:${ERPNEXT_REDIS_QUEUE_PORT}
         bench set-config -gp socketio_port ${ERPNEXT_SOCKETIO_PORT:-9000}
         ln -sfn ../../apps/rootedops_payroll/rootedops_payroll/public sites/assets/rootedops_payroll
+        ln -sfn ../../apps/rootedops_commerce/rootedops_commerce/public sites/assets/rootedops_commerce
     volumes:
       - erpnext_apps:/home/frappe/frappe-bench/apps
       - erpnext_sites:/home/frappe/frappe-bench/sites
+      - erpnext_assets:/home/frappe/frappe-bench/sites/assets
       - erpnext_logs:/home/frappe/frappe-bench/logs
     restart: "no"
 
@@ -658,6 +662,7 @@ services:
     volumes:
       - erpnext_apps:/home/frappe/frappe-bench/apps
       - erpnext_sites:/home/frappe/frappe-bench/sites
+      - erpnext_assets:/home/frappe/frappe-bench/sites/assets
       - erpnext_logs:/home/frappe/frappe-bench/logs
     environment:
       FRAPPE_REDIS_CACHE: redis://${ERPNEXT_REDIS_CACHE_HOST}:${ERPNEXT_REDIS_CACHE_PORT}
@@ -675,6 +680,7 @@ services:
     volumes:
       - erpnext_apps:/home/frappe/frappe-bench/apps
       - erpnext_sites:/home/frappe/frappe-bench/sites
+      - erpnext_assets:/home/frappe/frappe-bench/sites/assets
       - erpnext_logs:/home/frappe/frappe-bench/logs
     environment:
       FRAPPE_SITE_NAME_HEADER: ${ERPNEXT_SITE_NAME}
@@ -694,6 +700,7 @@ services:
     volumes:
       - erpnext_apps:/home/frappe/frappe-bench/apps
       - erpnext_sites:/home/frappe/frappe-bench/sites
+      - erpnext_assets:/home/frappe/frappe-bench/sites/assets
       - erpnext_logs:/home/frappe/frappe-bench/logs
     environment:
       FRAPPE_REDIS_CACHE: redis://${ERPNEXT_REDIS_CACHE_HOST}:${ERPNEXT_REDIS_CACHE_PORT}
@@ -713,6 +720,7 @@ services:
     volumes:
       - erpnext_apps:/home/frappe/frappe-bench/apps
       - erpnext_sites:/home/frappe/frappe-bench/sites
+      - erpnext_assets:/home/frappe/frappe-bench/sites/assets
       - erpnext_logs:/home/frappe/frappe-bench/logs
     environment:
       FRAPPE_REDIS_CACHE: redis://${ERPNEXT_REDIS_CACHE_HOST}:${ERPNEXT_REDIS_CACHE_PORT}
@@ -730,6 +738,7 @@ services:
     volumes:
       - erpnext_apps:/home/frappe/frappe-bench/apps
       - erpnext_sites:/home/frappe/frappe-bench/sites
+      - erpnext_assets:/home/frappe/frappe-bench/sites/assets
       - erpnext_logs:/home/frappe/frappe-bench/logs
     environment:
       FRAPPE_REDIS_CACHE: redis://${ERPNEXT_REDIS_CACHE_HOST}:${ERPNEXT_REDIS_CACHE_PORT}
@@ -758,6 +767,7 @@ services:
     volumes:
       - erpnext_apps:/home/frappe/frappe-bench/apps:ro
       - erpnext_sites:/home/frappe/frappe-bench/sites
+      - erpnext_assets:/home/frappe/frappe-bench/sites/assets:ro
       - erpnext_logs:/home/frappe/frappe-bench/logs
     restart: unless-stopped
 
@@ -795,6 +805,7 @@ services:
       - ./erpnext-bootstrap.sh:/bootstrap/erpnext-bootstrap.sh:ro
       - erpnext_apps:/home/frappe/frappe-bench/apps
       - erpnext_sites:/home/frappe/frappe-bench/sites
+      - erpnext_assets:/home/frappe/frappe-bench/sites/assets
       - erpnext_logs:/home/frappe/frappe-bench/logs
     restart: "no"
 
@@ -905,6 +916,7 @@ volumes:
   erpnext_redis_cache_data:
   erpnext_redis_queue_data:
   erpnext_sites:
+  erpnext_assets:
   erpnext_logs:
   erpnext_apps:
 

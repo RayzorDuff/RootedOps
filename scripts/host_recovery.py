@@ -378,7 +378,7 @@ def start(output):
     else:raise RuntimeError('ERP MariaDB readiness failed; applications were not started')
     for service in ('erpnext-apps-init','erpnext-configurator'):
         subprocess.run(core+['run','--rm','--no-deps',service],check=True)
-    subprocess.run(core+['--profile','erpnext-init','run','--rm','erpnext-bootstrap'],check=True)
+    subprocess.run(core+['--profile','erpnext-init','run','--rm','--no-deps','erpnext-bootstrap'],check=True)
     for env,path,profiles in projects(output):
         subprocess.run(command(env,path,profiles)+['up','-d'],check=True)
     status(output)

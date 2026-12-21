@@ -60,6 +60,14 @@ class HostRecoveryTests(unittest.TestCase):
         self.assertTrue(script.startswith('set -e\n'))
         self.assertIn('rootedops_commerce',script)
         subprocess.run(['bash','-n','-c',script],check=True)
+    self.assertIn('erpnext_assets',config['volumes'])
+    for name in ('erpnext-configurator','erpnext-bootstrap','erpnext-backend','erpnext-websocket','erpnext-queue-short','erpnext-queue-long','erpnext-scheduler'):
+        self.assertIn('erpnext_assets:/home/frappe/frappe-bench/sites/assets',config['services'][name]['volumes'])
+    self.assertIn('erpnext_assets:/home/frappe/frappe-bench/sites/assets:ro',config['services']['erpnext-frontend']['volumes'])
+    cfg_script=config['services']['erpnext-configurator']['command'][0]
+    self.assertIn('sites/assets/rootedops_payroll',cfg_script)
+    self.assertIn('sites/assets/rootedops_commerce',cfg_script)
+    subprocess.run(['bash','-n',str(ROOT/'docker/erpnext-bootstrap.sh')],check=True)
 
  def test_app_fetch_supports_exact_commit_and_tag_without_overwriting(self):
     import subprocess
