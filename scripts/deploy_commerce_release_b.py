@@ -33,6 +33,7 @@ PRODUCTION_ROOT = Path('/home/dankmushrooms/RootedOps')
 PRODUCTION_USER = 'dankmushrooms'
 sys.path.insert(0, str(ROOT / 'scripts'))
 from commerce_order_worker_env import ROLES, project as project_env  # noqa: E402
+import commerce_component_deploy as scoped  # noqa: E402
 
 SYSTEMD_UNITS = (
     'rootedops-order-receiver.service',
@@ -732,6 +733,10 @@ def main():
     plan.add_argument('--in-place-upgrade', action='store_true')
     plan.add_argument('--dotenv', type=Path, required=True)
     plan.add_argument('--roles', nargs='*', default=[], choices=sorted(ROLES))
+    plan.add_argument('--components', nargs='+', choices=sorted(scoped.COMPONENT_UNIT_FILES),
+                      help='Additive, component-scoped plan: only these units, projections and binds')
+    plan.add_argument('--catalog-bind', help='Private address for the selected catalog endpoint sockets')
+    plan.add_argument('--n8n-source', help='n8n container network (CIDR) that must reach the catalog endpoints')
 
     inst = sub.add_parser('install', help='Install units and project role .env files without activating writers')
     inst.add_argument('--dotenv', type=Path, help='Private RootedOps .env file')
@@ -743,6 +748,20 @@ def main():
     inst.add_argument('--inbox-config', type=Path, help='Reviewed receiver configuration for inbox schema preparation')
     inst.add_argument('--inbox-operator-env', type=Path, help='Existing separate read-only operator projection')
     inst.add_argument('--catalog-bind', help='Private bridge address n8n uses to reach the catalog endpoints')
+    inst.add_argument('--components', nargs='+', choices=sorted(scoped.COMPONENT_UNIT_FILES),
+                      help='Additive, component-scoped install: writes only these units, projections and binds; '
+                           'other services keep running')
+    inst.add_argument('--n8n-source', help='n8n container network (CIDR) that must reach the catalog endpoints')
+
+    en = sub.add_parser('enable-catalog', help='Verify, authorize, start and health-check one catalog endpoint')
+    en.add_argument('--component', required=True, choices=sorted(scoped.CATALOG_PORTS))
+    en.add_argument('--confirm-projection-sha256', required=True)
+
+    dis = sub.add_parser('disable-catalog', help='Stop one catalog endpoint, drain running calls, remove its authorization')
+    dis.add_argument('--component', required=True, choices=sorted(scoped.CATALOG_PORTS))
+
+    cst = sub.add_parser('catalog-status', help='Read-only state of the catalog endpoints')
+    cst.add_argument('--component', choices=sorted(scoped.CATALOG_PORTS))
 
     mig = sub.add_parser('migrate-config', help='Upgrade legacy commerce-order.json to Release B schema')
     mig.add_argument('source', type=Path)
@@ -774,6 +793,39 @@ def main():
                                etc_dir=args.etc_dir, standalone_root=args.standalone_root)
         print(json.dumps(res, indent=2, sort_keys=True))
         sys.exit(0 if res['ok'] else 1)
+    elif args.command in ('plan', 'install') and args.components:
+        render = lambda path: render_unit(path, args.runtime_root, args.runtime_user)  # noqa: E731
+        plan = scoped.scoped_plan(
+            repo=args.repo, systemd_dir=args.systemd_dir, run_dir=args.run_dir, dotenv=args.dotenv,
+            components=args.components, render=render, project=project_env, validate_roles=validate_dotenv_for_roles,
+            runtime_root=args.runtime_root, check_runtime=check_venv_psycopg,
+            catalog_bind=args.catalog_bind, n8n_source=args.n8n_source)
+        if args.command == 'install' and not args.dry_run and plan['ok']:
+            plan['applied'] = scoped.scoped_install(
+                plan, repo=args.repo, systemd_dir=args.systemd_dir, run_dir=args.run_dir, dotenv=args.dotenv,
+                project=project_env, atomic_write=atomic_write_private, render=render,
+                catalog_bind=args.catalog_bind)
+        elif args.command == 'install':
+            plan['applied'] = None
+        print(json.dumps(plan, indent=2, sort_keys=True))
+        sys.exit(0 if plan['ok'] else 1)
+    elif args.command == 'enable-catalog':
+        render = lambda path: render_unit(path, args.runtime_root, args.runtime_user)  # noqa: E731
+        res = scoped.enable_catalog(args.component, repo=args.repo, systemd_dir=args.systemd_dir,
+                                    run_dir=args.run_dir, confirm_sha256=args.confirm_projection_sha256,
+                                    render=render, activate=activate_component, rollback=rollback_component)
+        print(json.dumps(res, indent=2, sort_keys=True))
+        sys.exit(0 if res['enabled'] else 1)
+    elif args.command == 'disable-catalog':
+        res = scoped.disable_catalog(args.component, run_dir=args.run_dir, rollback=rollback_component)
+        print(json.dumps(res, indent=2, sort_keys=True))
+        sys.exit(0 if res['writers_fenced'] and res['drained'] else 1)
+    elif args.command == 'catalog-status':
+        render = lambda path: render_unit(path, args.runtime_root, args.runtime_user)  # noqa: E731
+        components = [args.component] if args.component else sorted(scoped.CATALOG_PORTS)
+        print(json.dumps([scoped.catalog_status(c, repo=args.repo, systemd_dir=args.systemd_dir,
+                                                run_dir=args.run_dir, render=render) for c in components],
+                         indent=2, sort_keys=True))
     elif args.command == 'plan':
         result = host_install_plan(args.repo, args.systemd_dir, args.run_dir,
                                    args.etc_dir, args.standalone_root, args.dotenv, args.roles,
@@ -787,10 +839,13 @@ def main():
                                  in_place_upgrade=args.in_place_upgrade)
         install_units(args.repo, args.systemd_dir, dry_run=True, preserve_operator=plan['preserve_operator'],
                       runtime_root=args.runtime_root, runtime_user=args.runtime_user)
-        if args.in_place_upgrade and not args.dry_run and any(
-                name not in DAEMONS for name in plan['active_services']):
+        # A full install rewrites every unit, so running scheduled workers must be drained
+        # first. The dry run reports the same blocker the real install enforces.
+        if args.in_place_upgrade and any(name not in DAEMONS for name in plan['active_services']):
             plan['blockers'].append('drain_scheduled_workers_before_install')
             plan['ok'] = False
+            plan['hint'] = ('Use --components to install only the selected components without draining '
+                            'unrelated services')
         if args.dry_run or not plan['ok']:
             print(json.dumps(plan, indent=2, sort_keys=True))
             sys.exit(0 if plan['ok'] else 1)
