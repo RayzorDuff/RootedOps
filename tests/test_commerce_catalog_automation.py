@@ -283,8 +283,13 @@ class AutomaticProcessingIntegrationTest(unittest.TestCase):
         self.assertFalse(state["available"])
         self.assertIn("timed out", state["last_failure"]["error"])
         self.assertEqual("failing", state["automation"]["state"])
-        backoff = ca.run_metadata_refresh(self.db, Groups(), site=self.site)
-        self.assertEqual(("idle", True), (backoff["status"], backoff["backoff"]))
+        backoff = ca.run_metadata_refresh(self.db, Groups(), site=self.site, correlation_id="n8n-it-3")
+        self.assertEqual(("backoff", True), (backoff["status"], backoff["backoff"]))
+        # A backoff run keeps the component reported as failing until a retry succeeds.
+        state = self.operator({"action": "metadata_status", "site_key": self.site})
+        self.assertEqual("failing", state["automation"]["state"])
+        self.assertIn("retried automatically", state["automation"]["label"])
+        self.assertIn("timed out", state["last_failure"]["error"])
 
     def test_catalog_run_records_heartbeat_for_the_page(self):
         result = ca.run_catalog_requests(self.db, fx.FakeErp(), VisWoo({}), site=self.site, correlation_id="n8n-it-2")
