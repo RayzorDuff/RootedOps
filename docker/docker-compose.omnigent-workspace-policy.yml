@@ -1,0 +1,11 @@
+# Optional Compose override: require every Omnigent session workspace to be a provisioned RootedOps session workspace.
+# List it in the rollout configuration's compose_override_files. ROOTEDOPS_WORKSPACE_POLICY: off | audit | enforce.
+# Start with audit, read the warnings, then enforce. See docs/operations/omnigent.md ("Workspace policy").
+services:
+  omnigent:
+    environment:
+      PYTHONPATH: /opt/rootedops/workspace-policy
+      ROOTEDOPS_WORKSPACE_POLICY: ${ROOTEDOPS_WORKSPACE_POLICY:-audit}
+      ROOTEDOPS_WORKSPACE_ROOTS: ${ROOTEDOPS_WORKSPACE_ROOTS:-~/omnigent-workspaces/sessions}
+    volumes:
+      - ./omnigent/workspace_policy:/opt/rootedops/workspace-policy:ro
