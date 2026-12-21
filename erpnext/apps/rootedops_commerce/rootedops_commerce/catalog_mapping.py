@@ -25,9 +25,17 @@ def editorial_hash(title="", short_description="", full_description="", seo_titl
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+# The dedicated catalog request integration role (RootedOps
+# config/erpnext-integration-identities/catalog-requests.json). Its doctype
+# permissions are granted explicitly, so it needs no ERPNext selling role.
+CATALOG_REQUESTS_ROLE = "RootedOps Catalog Requests"
+CATALOG_MANAGER_ROLES = {"System Manager", "Sales Manager", CATALOG_REQUESTS_ROLE}
+
+
 def _require_catalog_manager():
-    if not ({"System Manager", "Sales Manager"} & set(frappe.get_roles())):
-        frappe.throw("Commerce catalog management requires Sales Manager", frappe.PermissionError)
+    if not (CATALOG_MANAGER_ROLES & set(frappe.get_roles())):
+        frappe.throw("Commerce catalog management requires Sales Manager or the catalog requests role",
+                     frappe.PermissionError)
 
 
 @frappe.whitelist(methods=["GET"])

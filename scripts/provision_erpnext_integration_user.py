@@ -79,6 +79,9 @@ USER_TYPES = ('Website User', 'System User')
 MANDATORY_FORBIDDEN = {'Administrator', 'System Manager'}
 PROFILE_KEYS = {'schema_version', 'profile', 'description', 'user', 'role', 'assign_roles', 'forbidden_roles',
                 'grants', 'frappe_probes', 'http_probes', 'dotenv_key', 'runtime_markers', 'rationale'}
+# Optional: roles an earlier profile version assigned. provision removes them from this integration
+# user only; afterwards they are treated as forbidden.
+OPTIONAL_PROFILE_KEYS = {'retired_roles'}
 EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_ACTION = 0, 1, 2, 3
 
 
@@ -106,7 +109,7 @@ def validate_profile(data, expected_name=None):
     problems = []
     if not isinstance(data, dict):
         return ['profile must be a JSON object']
-    unknown, absent = set(data) - PROFILE_KEYS, PROFILE_KEYS - set(data)
+    unknown, absent = set(data) - PROFILE_KEYS - OPTIONAL_PROFILE_KEYS, PROFILE_KEYS - set(data)
     problems += [f'unknown key {k}' for k in sorted(unknown)] + [f'missing key {k}' for k in sorted(absent)]
     if absent:
         return problems
@@ -156,6 +159,12 @@ def validate_profile(data, expected_name=None):
         problems.append('forbidden_roles must include Administrator and System Manager')
     if set(forbidden) & set(roles):
         problems.append('a role cannot be both assigned and forbidden')
+    retired = data.get('retired_roles', [])
+    if not isinstance(retired, list) or not all(isinstance(r, str) and NAME_RE['role'].match(r) for r in retired):
+        problems.append('retired_roles must be a list of role names')
+        retired = []
+    if set(retired) & (set(roles) | set(forbidden) | MANDATORY_FORBIDDEN):
+        problems.append('a retired role cannot also be assigned, forbidden, Administrator or System Manager')
     granted = set()
     grants = data['grants']
     if not isinstance(grants, list) or not grants:
@@ -515,6 +524,10 @@ def assess(profile, facts, dotenv_present):
                 findings.append({'code': 'effective_role_missing', 'role': role})
         for role in sorted(set(profile['forbidden_roles']) & effective):
             findings.append({'code': 'forbidden_role', 'role': role})
+        for role in sorted(set(profile.get('retired_roles', [])) & effective):
+            # Assigned by an earlier profile version; provision removes it from this user.
+            findings.append({'code': 'retired_role_present', 'role': role,
+                             'direct': role in user['roles']})
     role = facts.get('role')
     if not role:
         findings.append({'code': 'role_missing', 'role': role_name})
@@ -788,7 +801,7 @@ def next_steps_for(ctx, findings):
     if codes & {'user_missing', 'credential_missing'}:
         steps.append(ctx.command_line('provision'))
     elif codes & {'role_missing', 'role_desk_access_mismatch', 'grant_missing', 'grant_flags_differ',
-                  'role_not_assigned'}:
+                  'role_not_assigned', 'retired_role_present'}:
         steps.append(ctx.command_line('reconcile'))
     return steps
 

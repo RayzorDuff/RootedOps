@@ -161,6 +161,10 @@ class FakeFrappe:
         self._write('add_user_roles')
         self.state['users'][name]['roles'] += list(roles)
 
+    def remove_user_roles(self, name, roles):
+        self._write('remove_user_roles')
+        self.state['users'][name]['roles'] = [r for r in self.state['users'][name]['roles'] if r not in roles]
+
     def set_credential(self, name, key, secret):
         self._write('set_credential')
         self.state['users'][name].update(api_key=key, api_secret=secret)
@@ -400,15 +404,39 @@ class ProvisionTest(Harness):
         user = 'catalog-requests@erp.example.test'
         code, out = self.cli('provision', profile='catalog-requests', user=user)
         self.assertEqual(code, 0, out)
-        self.assertEqual(out['user']['user_type'], 'System User')
-        self.assertIn('Sales Manager', out['effective_roles'])
-        for doctype in ('Item', 'Item Price', 'Price List', 'Commerce External Receipt'):
+        self.assertEqual(out['user']['user_type'], 'Website User')
+        self.assertNotIn('Sales Manager', out['effective_roles'])
+        for doctype in ('Item', 'Item Price', 'Price List', 'Commerce External Receipt',
+                        'Commercial Product Content', 'Commerce Channel Mapping'):
             row = [r for r in self.fake.state['custom'][doctype] if r['role'] == 'RootedOps Catalog Requests'][0]
             self.assertEqual(row['export'], 0, doctype)
             self.assertEqual(row['delete'], 0, doctype)
-        self.assertNotIn('Commercial Product Content', self.fake.state['custom'])
         self.assertIn('COMMERCE_CATALOG_ERP_AUTHORIZATION=token ', self.dotenv.read_text())
         self.assertIn('ERP_AUTHORIZATION=token shared:unchanged', self.dotenv.read_text())
+
+
+    def test_catalog_requests_retires_sales_manager_from_an_earlier_profile(self):
+        user = 'catalog-requests@erp.example.test'
+        self.fake.state['roles']['RootedOps Catalog Requests'] = {'desk_access': 0, 'disabled': 0}
+        self.fake.state['users'][user] = {'full_name': 'RootedOps Catalog Requests', 'enabled': 1, 'api_key': '',
+                                          'api_secret': '',
+                                          'roles': ['RootedOps Catalog Requests', 'Sales Manager', 'Blogger']}
+        code, out = self.cli('plan', profile='catalog-requests', user=user)
+        self.assertEqual(code, 0, out)
+        self.assertIn({'code': 'retired_role_present', 'role': 'Sales Manager', 'direct': True}, out['findings'])
+        code, out = self.cli('provision', profile='catalog-requests', user=user)
+        self.assertEqual(code, 0, out)
+        roles = self.fake.state['users'][user]['roles']
+        self.assertNotIn('Sales Manager', roles)
+        self.assertIn('Blogger', roles)  # roles the profile does not name are left alone
+        self.assertEqual(out['user']['user_type'], 'Website User')
+
+    def test_retired_role_cannot_also_be_assigned_or_mandatory(self):
+        import provision_erpnext_integration_user as tool
+        profile = json.loads((ROOT / 'config/erpnext-integration-identities/catalog-requests.json').read_text())
+        for retired in (['RootedOps Catalog Requests'], ['System Manager'], 'Sales Manager'):
+            bad = dict(profile, retired_roles=retired)
+            self.assertTrue(tool.validate_profile(bad), retired)
 
 
 class PendingRecoveryTest(Harness):
