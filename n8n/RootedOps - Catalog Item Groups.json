@@ -31,7 +31,7 @@
       "typeVersion": 1.2,
       "position": [
         0,
-        200
+        220
       ]
     },
     {
@@ -71,14 +71,14 @@
       "typeVersion": 4.2,
       "position": [
         260,
-        100
+        110
       ],
       "onError": "continueRegularOutput",
       "retryOnFail": false
     },
     {
       "parameters": {
-        "jsCode": "// Classify one endpoint response without exposing credentials.\n// 200 idle, 409 busy and 503 disabled (environment not authorized) end quietly;\n// a run that did work goes to the outcome workflow; anything else fails visibly.\nconst item = $input.first().json;\nconst component = 'metadata';\nif (item.error) {\n  const message = typeof item.error === 'string' ? item.error : (item.error.message || 'connection failed');\n  throw new Error(`Catalog ${component} endpoint unreachable: ${String(message).slice(0, 200)}`);\n}\nconst code = Number(item.statusCode);\nconst body = item.body && typeof item.body === 'object' ? item.body : {};\nif (code === 200 && body.status === 'idle') return [];\nif (code === 409 || code === 503) return [];\nif (code === 200 && ['ok', 'attention'].includes(body.status)) {\n  return [{ json: { ...body, http_status: code, correlation_id: `n8n-${$execution.id}` } }];\n}\nconst detail = body.error || body.detail || body.status || 'no detail';\nthrow new Error(`Catalog ${component} run failed (HTTP ${code}): ${String(detail).slice(0, 300)}`);\n"
+        "jsCode": "// Classify one endpoint response into exactly one outcome (no credentials are read or stored).\nconst item = $input.first().json;\nconst component = 'metadata';\nconst setOutcome = (outcome, extra = {}) => {\n  try {\n    $execution.customData.set('outcome', outcome);\n    for (const [k, v] of Object.entries(extra)) $execution.customData.set(k, String(v).slice(0, 255));\n  } catch (e) { /* custom execution data unavailable: the terminal node still names the outcome */ }\n};\nif (item.error) {\n  const message = typeof item.error === 'string' ? item.error : (item.error.message || 'connection failed');\n  setOutcome('failed', { reason: 'unreachable' });\n  throw new Error(`Catalog ${component} endpoint unreachable: ${String(message).slice(0, 200)}. ` +\n    'Check that its socket is started (catalog-status) and the n8n firewall rule exists.');\n}\nconst code = Number(item.statusCode);\nconst body = item.body && typeof item.body === 'object' ? item.body : {};\nconst correlation_id = `n8n-${$execution.id}`;\nif (code === 200 && body.status === 'idle') {\n  setOutcome('idle');\n  return [{ json: { outcome: 'idle', component, correlation_id } }];\n}\nif (code === 200 && body.status === 'backoff') {\n  setOutcome('backoff');\n  return [{ json: { outcome: 'backoff', component, correlation_id, observed_at: body.observed_at || null } }];\n}\nif (code === 200 && ['ok', 'attention'].includes(body.status)) {\n  const count = Array.isArray(body.processed) ? body.processed.length : (body.refreshed ? 1 : 0);\n  setOutcome('processed', { settled: count, status: body.status });\n  return [{ json: { ...body, outcome: 'processed', http_status: code, correlation_id } }];\n}\nif (code === 409) {\n  setOutcome('busy');\n  return [{ json: { outcome: 'busy', component, correlation_id } }];\n}\nif (code === 503) {\n  setOutcome('disabled');\n  throw new Error(`Catalog ${component} endpoint is disabled: ${String(body.detail || 'not authorized').slice(0, 200)}. ` +\n    'An administrator must authorize it (deploy_commerce_release_b.py enable-catalog) or unpublish this workflow.');\n}\nif (code === 401) {\n  setOutcome('failed', { reason: 'unauthorized' });\n  throw new Error(`Catalog ${component} endpoint rejected the n8n token (HTTP 401); ` +\n    'the n8n environment and the endpoint projection hold different tokens.');\n}\nsetOutcome('failed', { reason: `http_${code}` });\nconst detail = body.error || body.detail || body.status || 'no detail';\nthrow new Error(`Catalog ${component} run failed (HTTP ${code}): ${String(detail).slice(0, 300)}`);\n"
       },
       "id": "rcm-classify",
       "name": "Code - Classify Run",
@@ -86,7 +86,53 @@
       "typeVersion": 2,
       "position": [
         520,
-        100
+        110
+      ]
+    },
+    {
+      "parameters": {
+        "dataType": "string",
+        "value1": "={{ $json.outcome }}",
+        "rules": {
+          "rules": [
+            {
+              "value2": "idle",
+              "output": 0
+            },
+            {
+              "value2": "processed",
+              "output": 1
+            },
+            {
+              "value2": "busy",
+              "output": 2
+            },
+            {
+              "value2": "backoff",
+              "output": 3
+            }
+          ]
+        },
+        "fallbackOutput": -1
+      },
+      "id": "rcm-route",
+      "name": "Switch - Route Outcome",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 1,
+      "position": [
+        780,
+        110
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "rcm-idle",
+      "name": "Idle - Nothing Queued",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1040,
+        0
       ]
     },
     {
@@ -103,8 +149,30 @@
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1,
       "position": [
-        780,
-        100
+        1040,
+        180
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "rcm-busy",
+      "name": "Busy - Previous Run Still Active",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1040,
+        360
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "rcm-backoff",
+      "name": "Backoff - Refresh Retry Not Due",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1040,
+        540
       ]
     }
   ],
@@ -146,7 +214,39 @@
       "main": [
         [
           {
+            "node": "Switch - Route Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch - Route Outcome": {
+      "main": [
+        [
+          {
+            "node": "Idle - Nothing Queued",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
             "node": "Execute - Record Run Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Busy - Previous Run Still Active",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Backoff - Refresh Retry Not Due",
             "type": "main",
             "index": 0
           }
@@ -156,16 +256,20 @@
   },
   "settings": {
     "executionOrder": "v1",
-    "saveDataSuccessExecution": "none",
+    "saveDataSuccessExecution": "all",
     "saveDataErrorExecution": "all",
     "saveManualExecutions": true,
-    "executionTimeout": 300,
-    "callerPolicy": "workflowsFromSameOwner"
+    "saveExecutionProgress": false,
+    "callerPolicy": "workflowsFromSameOwner",
+    "timezone": "UTC",
+    "executionTimeout": 300
   },
   "pinData": {},
   "tags": [],
   "meta": {
     "rootedops_owner": "RootedOps",
-    "rootedops_contract": "docs/engineering/decisions/catalog-request-execution.md"
+    "rootedops_contract": "docs/engineering/decisions/catalog-request-execution.md",
+    "rootedops_generator": "scripts/render_catalog_n8n_workflows.py",
+    "rootedops_source_sha256": "1550239510ee5d3fa1ac72371df0a03729412af4e25d539f63604e31628d4c88"
   }
 }
