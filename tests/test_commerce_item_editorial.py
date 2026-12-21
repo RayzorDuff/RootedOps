@@ -10,6 +10,7 @@ Native Frappe browser/database acceptance is still required on an isolated site.
 from pathlib import Path
 import contextlib
 import importlib
+import json
 import re
 import subprocess
 import sys
@@ -330,6 +331,29 @@ class ItemEditorialStaticTests(unittest.TestCase):
         hook = (APP / "hooks.py").read_text()
         self.assertIn('doctype_js = {"Item": "public/js/item_commerce.js"}', hook)
         self.assertIn("enforce_canonical_item_display", hook)
+
+    def test_dialog_sends_every_editorial_field_even_when_blank(self):
+        # Frappe's FieldGroup.get_values() omits empty optional fields, but the server
+        # requires all five editorial keys (test3 finding: a blank field made saving fail).
+        js = APP / "public/js/item_commerce.js"
+        harness = (
+            "const vm=require('vm');const ctx={frappe:{ui:{form:{on(){}}}}};vm.createContext(ctx);"
+            f"vm.runInContext(require('fs').readFileSync({json.dumps(str(js))},'utf8')+"
+            "';this.f=rootedops_editorial_values;',ctx);"
+            "const raw={publication_status:'Published',public_title:'Bronze Reishi Block',short_description:'',"
+            "full_description:null,seo_title:'Bronze Reishi',seo_description:undefined};"
+            "const dialog={get_values(){const r={};for(const[k,v]of Object.entries(raw))if(v!==''&&v!=null)r[k]=v;return r;},"
+            "get_value(k){return raw[k];}};"
+            "process.stdout.write(JSON.stringify(ctx.f(dialog)));"
+        )
+        try:
+            result = subprocess.run(["node", "-e", harness], capture_output=True, text=True)
+        except FileNotFoundError:
+            self.skipTest("Node.js unavailable")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {
+            "publication_status": "Published", "public_title": "Bronze Reishi Block", "short_description": "",
+            "full_description": "", "seo_title": "Bronze Reishi", "seo_description": ""})
 
     def test_ui_has_edit_status_and_full_content_actions(self):
         js = (APP / "public/js/item_commerce.js").read_text()
