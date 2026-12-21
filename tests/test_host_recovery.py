@@ -99,8 +99,78 @@ class HostRecoveryTests(unittest.TestCase):
     self.assertNotEqual(a['N8N_ENCRYPTION_KEY'],b['N8N_ENCRYPTION_KEY'])
     self.assertEqual(len(bytes.fromhex(a['LIBRECHAT_CREDS_IV'])),16)
     self.assertEqual(len(base64.b64decode(a['TYMESLOT_DATA_ENCRYPTION_KEY'])),32)
-    for key in ('ECWID_SECRET_TOKEN','CLOVER_ACCESS_TOKEN','OPENROUTER_KEY','ERPNEXT_API_SECRET'):
-        self.assertEqual(a[key],'')
+    for key in ('ECWID_SECRET_TOKEN','CLOVER_ACCESS_TOKEN','OPENROUTER_KEY','ERPNEXT_API_SECRET',
+                'MP_SHIPPING_USPS_CLIENT_SECRET','WOO_CATALOG_CONSUMER_SECRET',
+                'COMMERCE_CATALOG_REQUESTS_TOKEN','COMMERCE_CATALOG_METADATA_TOKEN',
+                'COMMERCE_ORDER_OPERATOR_TOKEN','COMMERCE_ORDER_DECISION_TOKEN',
+                'OMNIGENT_DEVICE_CLIENT_SECRET','MAILFLOW_GOOGLE_CLIENT_SECRET',
+                'RCLONE_REMOTE','REMOTE_BACKUP_ROOT','RCLONE_CONFIG_FILE'):
+        self.assertEqual(a[key],'',key)
+    for key,expected in {
+        'MP_SYNC_ECWID_ENABLED':'false','MP_SYNC_SNAPSHOT_ENABLED':'false',
+        'MP_SYNC_ERP_ENABLED':'false','MP_SYNC_WOO_ENABLED':'false',
+        'MP_WOO_RECURRING_CLI_ENABLED':'false','MP_SHIPPING_USPS_ENABLED':'false',
+        'MP_SHIPPING_USPS_PRODUCTION_AUTHORIZED':'false','COMMERCE_POSTAGE_ENABLED':'false',
+        'DANK_WP_CUSTOMER_WEBHOOK_ENABLED':'0','DANK_MP_WOO_ENABLED':'0',
+        'DANK_MP_CASH_ENABLED':'0','OMNIGENT_DEVICE_GRANT_ENABLED':'false',
+    }.items():
+        self.assertEqual(a[key],expected,key)
+
+ def test_board_mounts_forbid_fallback_dir_creation_and_prepare_uses_isolated_fixtures(self):
+    import json,yaml
+    from unittest.mock import patch
+    wp=yaml.safe_load((ROOT/'docker/docker-compose.wordpress.yml').read_text())
+    binds=[m for m in wp['services']['rootedpsyche-wordpress']['volumes'] if isinstance(m,dict) and m.get('type')=='bind']
+    self.assertEqual(len(binds),2)
+    for mount in binds:
+        self.assertTrue(mount['read_only'])
+        self.assertFalse(mount['bind']['create_host_path'])
+    with tempfile.TemporaryDirectory() as d:
+        root=Path(d);output=root/'test-deploy';rallly=root/'rallly'
+        rallly.mkdir()
+        (rallly/'docker-compose.yml').write_text(yaml.safe_dump({
+            'services':{'web':{'image':'lukevella/rallly:fixture','ports':['3000:3000']}},
+            'volumes':{'acme-data':None},
+        }))
+        with patch.object(recovery,'upstream'), \
+             patch.object(recovery.subprocess,'check_output',return_value='0'*40+'\n'):
+            recovery.prepare(output,rallly_path=rallly,hostname_suffix='-test3',link_env=False)
+        env=dict(line.split('=',1) for line in (output/'.env').read_text().splitlines() if '=' in line)
+        self.assertEqual(env['ROOTEDPSYCHE_BOARD_MEETINGS_HOST_PATH'],str(output/'board-fixtures/meetings'))
+        self.assertEqual(env['ROOTEDPSYCHE_BOARD_SUPPLEMENTS_HOST_PATH'],str(output/'board-fixtures/supplements'))
+        self.assertTrue((output/'board-fixtures/meetings/README.txt').is_file())
+        self.assertTrue((output/'listmonk-uploads').is_dir())
+        self.assertEqual(env['MP_SYNC_WOO_BASE_URL'],'https://shop-test3.dankmushrooms.net')
+        self.assertEqual(env['MP_REGULATED_BUSINESS_URL'],'https://www-test3.rootedpsyche.org')
+        receipt=json.loads((output/'receipt.json').read_text())
+        self.assertEqual(receipt['credential_isolation']['rclone_and_gdrive'],'absent-disabled')
+        self.assertEqual(receipt['credential_isolation']['payments_and_usps'],'absent-disabled')
+
+ def test_start_refuses_restored_target_and_records_failure_diagnostics(self):
+    import json,subprocess
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as d:
+        output=Path(d)/'deploy';output.mkdir()
+        (output/'TEST_ENVIRONMENT').write_text('rootedops-full-test\n')
+        (output/'DOCUMENSO_CERT_READY').write_text('ready\n')
+        (output/'RESTORE_STARTED').write_text('started\n')
+        with self.assertRaisesRegex(ValueError,'Refusing empty-install start'):
+            recovery.start(output)
+        (output/'RESTORE_STARTED').unlink()
+        with patch.object(recovery,'validate'), \
+             patch.object(recovery.subprocess,'run',side_effect=subprocess.CalledProcessError(2,['docker','compose'])):
+            with self.assertRaisesRegex(RuntimeError,'startup-failure.json'):
+                recovery.start(output)
+        diag=json.loads((output/'startup-failure.json').read_text())
+        self.assertEqual(diag['status'],'failed')
+        self.assertEqual(diag['step'],'dank-wordpress-mu-preflight')
+        self.assertEqual((output/'startup-failure.json').stat().st_mode&0o777,0o600)
+
+ def test_linode_bootstrap_syntax_and_help(self):
+    import subprocess
+    subprocess.run(['bash','-n',str(ROOT/'linode_bootstrap.sh')],check=True)
+    help_out=subprocess.check_output(['bash',str(ROOT/'linode_bootstrap.sh'),'--help'],text=True)
+    self.assertIn('--hostname-suffix=-test3',help_out)
  def test_hostname_suffix_generation(self):
     default=recovery.hosts_for_suffix('-test')
     second=recovery.hosts_for_suffix('-test2')

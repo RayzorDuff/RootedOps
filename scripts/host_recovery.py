@@ -51,7 +51,12 @@ def deployment_hosts(output):
 
 EXTERNAL=('ECWID_','CLOVER_','AIRTABLE_','REPORT_','GIVEBUTTER_','ERPNEXT_API_',
  'DOCUMENSO_API_TOKEN','NOCODB_API_TOKEN','LISTMONK_API_TOKEN','OPENROUTER_KEY','GITHUB_MCP_TOKEN',
- 'TYMESLOT_GOOGLE_','SIGNATUREGATE_PAPER_DRIVE_FOLDER_ID')
+ 'TYMESLOT_GOOGLE_','SIGNATUREGATE_PAPER_DRIVE_FOLDER_ID',
+ 'MP_SHIPPING_USPS_','WOO_CATALOG_','WOO_AUTHORIZATION','COMMERCE_WOO_',
+ 'COMMERCE_CATALOG_','COMMERCE_ORDER_','COMMERCE_POSTAGE_','COMMERCE_LIVE_',
+ 'ERP_AUTHORIZATION','MP_SYNC_ERP_AUTHORIZATION','MP_SYNC_WOO_AUTHORIZATION',
+ 'OMNIGENT_DEVICE_CLIENT_SECRET','MAILFLOW_GOOGLE_',
+ 'RCLONE_REMOTE','REMOTE_BACKUP_ROOT','RCLONE_CONFIG_FILE')
 
 
 def private_write(path,text):
@@ -82,6 +87,7 @@ def environment():
        LIBRECHAT_KIDS_PUBLIC_URL='https://'+HOSTS['kids-ai'],
        MP_APP_LOTS_URL='https://'+HOSTS['appsmith']+'/app/mushroomprocess/your-lots-page-id',
        MP_APP_PRODUCTS_URL='https://'+HOSTS['appsmith']+'/app/mushroomprocess/products',
+       MP_REGULATED_BUSINESS_URL='https://'+HOSTS['rootedpsyche-wordpress'],
        MINECRAFT_BEDWARS_HOST=HOSTS['erpnext'].replace('erp','minecraft',1),
        MP_BRIDGE_DB_NAME='mushroomprocess_test',MP_BRIDGE_DB_USER='mushroomprocess_test',
        ERPNEXT_SITE_NAME=HOSTS['erpnext'],ERPNEXT_PUBLIC_URL='https://'+HOSTS['erpnext'],
@@ -93,9 +99,23 @@ def environment():
        OMNIGENT_OIDC_ISSUER='https://'+HOSTS['authentik']+'/application/o/omnigent/',
        OMNIGENT_OIDC_ORIGIN_HOST=HOSTS['authentik'],
        OMNIGENT_OIDC_CLIENT_ID='',OMNIGENT_OIDC_CLIENT_SECRET='',
+       OMNIGENT_OIDC_ALLOWED_DOMAINS='',
        OMNIGENT_DEVICE_GRANT_ENABLED='false',OMNIGENT_DEVICE_CLIENT_SECRET='',
        MAILFLOW_APP_URL='https://'+HOSTS['mailflow'],
        MAILFLOW_GOOGLE_CLIENT_ID='',MAILFLOW_GOOGLE_CLIENT_SECRET='',MAILFLOW_GOOGLE_REDIRECT_URI='',
+       MP_SYNC_ECWID_ENABLED='false',MP_SYNC_SNAPSHOT_ENABLED='false',
+       MP_SYNC_ERP_ENABLED='false',MP_SYNC_WOO_ENABLED='false',
+       MP_WOO_RECURRING_CLI_ENABLED='false',
+       MP_SYNC_WOO_BASE_URL='https://'+HOSTS['dank-wordpress'],
+       MP_SHIPPING_USPS_ENABLED='false',MP_SHIPPING_USPS_PRODUCTION_AUTHORIZED='false',
+       MP_SHIPPING_USPS_TRACKING_ENABLED='false',MP_SHIPPING_USPS_PICKUP_ENABLED='false',
+       MP_SHIPPING_USPS_PICKUP_PRODUCTION_AUTHORIZED='false',
+       MP_SHIPPING_USPS_ADDRESS_VALIDATION_ENABLED='false',
+       COMMERCE_EDITORIAL_ENABLED='0',COMMERCE_POSTAGE_ENABLED='false',
+       COMMERCE_POSTAGE_AUTO_SUBMIT='false',
+       DANK_WP_CUSTOMER_WEBHOOK_ENABLED='0',DANK_MP_WOO_ENABLED='0',
+       DANK_MP_CASH_ENABLED='0',DANK_MP_WOO_CUTOFF='',
+       BACKUP_PREFIX='rootedops-test',
        SCHEDULING_SMTP_USER='test@example.invalid',SCHEDULING_SMTP_PASSWORD=secrets.token_hex(16),
        DOCUMENSO_SMTP_HOST='mailpit',DOCUMENSO_SMTP_PORT='1025',DOCUMENSO_SMTP_USERNAME='',
        DOCUMENSO_SMTP_PASSWORD='',DOCUMENSO_SMTP_FROM_ADDRESS='test@example.invalid')
@@ -189,6 +209,23 @@ def prepare(output,rallly_path=None,hostname_suffix="-test",link_env=True):
     upstream(rallly_path)
     env=environment()
     output.mkdir(parents=True,mode=0o700)
+    # Credential-free test installations never mount production Google Drive paths
+    # or let Docker create fallback directories under /mnt/ (#148).
+    board_fixtures=output/'board-fixtures'
+    board_meetings=board_fixtures/'meetings'
+    board_supplements=board_fixtures/'supplements'
+    for directory in (board_fixtures,board_meetings,board_supplements):
+        directory.mkdir(mode=0o755,exist_ok=True)
+        directory.chmod(0o755)
+    for directory in (board_meetings,board_supplements):
+        marker=directory/'README.txt'
+        marker.write_text('Google Drive / rclone remote storage is intentionally disabled in credential-free test environments (#148).\n')
+        marker.chmod(0o644)
+    listmonk_uploads=output/'listmonk-uploads'
+    listmonk_uploads.mkdir(mode=0o755)
+    listmonk_uploads.chmod(0o755)
+    env['ROOTEDPSYCHE_BOARD_MEETINGS_HOST_PATH']=str(board_meetings)
+    env['ROOTEDPSYCHE_BOARD_SUPPLEMENTS_HOST_PATH']=str(board_supplements)
     private_write(output/'.env','\n'.join(k+'='+str(v) for k,v in env.items())+'\n')
     private_write(output/'TEST_ENVIRONMENT','rootedops-full-test\n')
     certs=output/'certs';certs.mkdir(mode=0o700)
@@ -211,6 +248,7 @@ def prepare(output,rallly_path=None,hostname_suffix="-test",link_env=True):
             config['services']['documenso'].pop('build',None)
             config['services']['documenso']['image']='ghcr.io/documenso/documenso:v2.20.0'
             config['services']['documenso']['volumes'][0]=str(output/'certs/cert.p12')+':/opt/documenso/cert.p12:ro'
+            config['services']['listmonk']['volumes']=[str(listmonk_uploads)+':/listmonk/uploads:rw']
             config['services'].pop('minecraft-bedwars',None) # explicit off; no automatic world creation
             config['services']['mailpit']={'image':'axllent/mailpit:v1.27','restart':'unless-stopped'}
         if name=='core':
@@ -239,6 +277,15 @@ def prepare(output,rallly_path=None,hostname_suffix="-test",link_env=True):
     receipt={'schema_version':1,'source_commit':subprocess.check_output(['git','-C',str(ROOT),'rev-parse','HEAD'],text=True).strip(),
        'mode':'isolated-full-test','hostname_suffix':hostname_suffix,'hosts':HOSTS,'rallly_revision':RALLLY_REV,'minecraft':'disabled',
        'outbound':'internal Docker networks; no production SMTP/OAuth/payment credentials',
+       'credential_isolation':{
+           'local_secrets':'generated',
+           'external_oauth':'absent-disabled',
+           'payments_and_usps':'absent-disabled',
+           'rclone_and_gdrive':'absent-disabled',
+           'external_email':'mailpit-sink-only',
+           'ai_providers':'absent-disabled',
+           'board_storage_mode':'isolated-empty-readonly-fixture',
+       },
        'acceptance':'pending operator clean-host startup, restore and reboot validation'}
     private_write(output/'receipt.json',json.dumps(receipt,indent=2)+'\n')
     private_write(output/'README.txt','Issue #22 full-stack TEST configuration.\nNo services started. Credentials are private.\nRun: python3 scripts/host_recovery.py validate '+str(output)+'\nThen: python3 scripts/host_recovery.py start '+str(output)+'\nExternal integrations require operator configuration; see docs/operations/backup-and-recovery.md.\n')
@@ -356,31 +403,54 @@ def validate(output):
             for mount in service.get('volumes',[]):
                 if mount['type']=='bind':
                     source=Path(mount['source'])
-                    # Explicit setup paths; don't let Docker create a directory in place of cert/config files.
-                    if not source.exists() and (source.suffix or source.name.endswith('certs')):
+                    no_create=isinstance(mount.get('bind'),dict) and mount['bind'].get('create_host_path') is False
+                    # Explicit setup paths and create_host_path:false/remote mounts must exist;
+                    # never let Docker invent fallback directories for certs, plugins or rclone mounts (#148).
+                    if not source.exists() and (no_create or source.suffix or source.name.endswith('certs') or str(source).startswith('/mnt/')):
                         raise ValueError('Missing bind source: '+str(source))
     print('Compose interpolation, isolation, unique/available ports and bind sources validated.')
 
 
+def _write_failure_diagnostic(output,step,detail,returncode=None):
+    diag={'status':'failed','step':step,'detail':detail,'returncode':returncode,
+          'timestamp_utc':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()),
+          'next_action':'Inspect failed service logs; preserve partial state and volumes rather than deleting or rerunning prepare blindly.'}
+    path=output/'startup-failure.json'
+    temporary=path.with_suffix('.new')
+    if temporary.exists():temporary.unlink()
+    private_write(temporary,json.dumps(diag,indent=2)+'\n')
+    temporary.replace(path)
+
+
 def start(output):
+    if (output/'RESTORE_STARTED').exists():
+        raise ValueError('Refusing empty-install start on a restored environment; use the reviewed service-by-service restore plan instead')
     validate(output)
-    subprocess.run(['bash',str(ROOT/'scripts/dank-wordpress-mu-preflight.sh'),'--prepare'],check=True)
+    def run_step(step,cmd):
+        try:
+            subprocess.run(cmd,check=True)
+        except subprocess.CalledProcessError as exc:
+            _write_failure_diagnostic(output,step,f'Step {step!r} exited with status {exc.returncode}',exc.returncode)
+            raise RuntimeError(f'Clean-install step {step!r} failed (exit {exc.returncode}); diagnostics written to {output / "startup-failure.json"}') from None
+    run_step('dank-wordpress-mu-preflight',['bash',str(ROOT/'scripts/dank-wordpress-mu-preflight.sh'),'--prepare'])
     if not (output/'DOCUMENSO_CERT_READY').exists():raise ValueError('Generate the test signing certificate before startup; see runbook')
     # Builds occur before any application initialization. Heavy full-stack builds need capacity.
     env,path,profiles=next(projects(output))
-    subprocess.run(command(env,path,profiles)+['build'],check=True)
     core=command(env,path,profiles)
-    subprocess.run(core+['up','-d','erpnext-db','erpnext-redis-cache','erpnext-redis-queue'],check=True)
+    run_step('core-build',core+['build'])
+    run_step('erpnext-dependencies-up',core+['up','-d','erpnext-db','erpnext-redis-cache','erpnext-redis-queue'])
     for _ in range(120):
         cid=subprocess.check_output(core+['ps','-q','erpnext-db'],text=True).strip()
         if cid and subprocess.check_output(['docker','inspect','-f','{{.State.Health.Status}}',cid],text=True).strip()=='healthy':break
         time.sleep(2)
-    else:raise RuntimeError('ERP MariaDB readiness failed; applications were not started')
+    else:
+        _write_failure_diagnostic(output,'erpnext-db-ready','Timed out waiting for erpnext-db healthy status')
+        raise RuntimeError('ERP MariaDB readiness failed; applications were not started')
     for service in ('erpnext-apps-init','erpnext-configurator'):
-        subprocess.run(core+['run','--rm','--no-deps',service],check=True)
-    subprocess.run(core+['--profile','erpnext-init','run','--rm','--no-deps','erpnext-bootstrap'],check=True)
+        run_step(service,core+['run','--rm','--no-deps',service])
+    run_step('erpnext-bootstrap',core+['--profile','erpnext-init','run','--rm','--no-deps','erpnext-bootstrap'])
     for env,path,profiles in projects(output):
-        subprocess.run(command(env,path,profiles)+['up','-d'],check=True)
+        run_step('project-up-'+path.stem,command(env,path,profiles)+['up','-d'])
     status(output)
     print('Startup commands completed. Verify application setup, health and reboot receipt before acceptance.')
 
@@ -482,10 +552,12 @@ if __name__=='__main__':
     q=s.add_parser('publish');q.add_argument('output',type=Path);q.add_argument('--expected-ip',required=True);q.add_argument('--email',required=True);q.add_argument('--accounts-configured',action='store_true')
     q.add_argument('--private-upstreams',type=Path,help='Optional JSON service-to-loopback relay addresses; every HTTP upstream is probed before publication')
     s.choices['prepare'].add_argument('--hostname-suffix',default='-test')
+    s.choices['prepare'].add_argument('--rallly-path',type=Path,default=None)
     s.choices['regenerate'].add_argument('--hostname-suffix',required=True)
+    s.choices['regenerate'].add_argument('--rallly-path',type=Path,default=None)
     a=p.parse_args()
     if a.action=='dns':raise SystemExit(0 if dns(a.expected_ip,a.exports,a.live,hosts=deployment_hosts(a.deployment.resolve())) else 1)
     if a.action=='publish':publish(a.output.resolve(),a.expected_ip,a.email,a.accounts_configured,json.loads(a.private_upstreams.read_text()) if a.private_upstreams else None)
-    elif a.action=='prepare':prepare(a.output.resolve(),hostname_suffix=a.hostname_suffix)
-    elif a.action=='regenerate':regenerate(a.output.absolute(),hostname_suffix=a.hostname_suffix)
+    elif a.action=='prepare':prepare(a.output.resolve(),rallly_path=a.rallly_path,hostname_suffix=a.hostname_suffix)
+    elif a.action=='regenerate':regenerate(a.output.absolute(),hostname_suffix=a.hostname_suffix,rallly_path=a.rallly_path)
     else:globals()[a.action](a.output.resolve())
