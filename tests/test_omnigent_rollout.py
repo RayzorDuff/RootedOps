@@ -792,6 +792,17 @@ class StorageTests(Base):
         for secret in (SECRET_PW, SECRET_COOKIE, SECRET_OIDC):
             self.assertNotIn(secret, proc.stdout)
 
+    def test_the_operator_wrapper_accepts_storage_and_stays_read_only(self):
+        wrapper = ROOT / "scripts" / "omnigent_rollout.sh"
+        before = self.tree() if self.state_dir.exists() else []
+        proc = subprocess.run(["bash", str(wrapper), "storage"], capture_output=True, text=True,
+                              env={**os.environ, "ROOTEDOPS_OMNIGENT_ROLLOUT_CONFIG": str(self.config_path)})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(json.loads(proc.stdout)["read_only"])
+        self.assertEqual(self.tree() if self.state_dir.exists() else [], before)
+        usage = subprocess.run(["bash", str(wrapper), "frobnicate"], capture_output=True, text=True)
+        self.assertEqual(usage.returncode, 2)
+
     def test_invalid_retention_values_are_refused(self):
         self.install()
         for kw in ({"keep": 0}, {"min_age_days": -1}, {"protect_receipts": -1}):
