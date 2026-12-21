@@ -218,21 +218,54 @@ class UsageTelemetryTests(unittest.TestCase):
         self.assertIsNone(unknown["remaining_credits"])
         self.assertIn("remaining_credits", unknown["unresolved"])
 
-    def test_collection_is_two_read_only_gets_and_never_echoes_the_key(self):
+    def test_collection_is_read_only_gets_with_per_endpoint_status_and_never_echoes_the_key(self):
         calls = []
 
         class Resp(io.BytesIO):
             def __enter__(self): return self
             def __exit__(self, *a): return False
 
+        bodies = {"/api/v1/credits": {"data": {"total_credits": 10, "total_usage": 4.09}},
+                  "/api/v1/key": {"data": {"label": "k", "usage": 0.0, "usage_daily": 0.0, "is_free_tier": False}},
+                  "/api/v1/activity": {"data": [
+                      {"date": "2026-12-01", "model": "google/gemma-4-31b-it:free", "usage": 0, "requests": 100},
+                      {"date": "2026-12-02", "model": "openrouter/free", "usage": 0, "requests": 54},
+                      {"date": "2026-11-20", "model": "vendor/paid-model", "usage": 4.09, "requests": 3}]}}
+
         def opener(req, timeout):
-            calls.append((req.get_method(), req.full_url))
-            return Resp(json.dumps({"data": {"total_credits": 10, "total_usage": 1}}).encode())
+            calls.append((req.get_method(), req.full_url.replace("https://openrouter.ai", "")))
+            return Resp(json.dumps(bodies[calls[-1][1]]).encode())
 
         out = bg.collect_openrouter({"OPENROUTER_API_KEY": "sk-or-v1-secretsecretsecret"}, opener=opener)
-        self.assertEqual(calls, [("GET", "https://openrouter.ai/api/v1/credits"),
-                                 ("GET", "https://openrouter.ai/api/v1/key")])
+        self.assertEqual(calls, [("GET", "/api/v1/credits"), ("GET", "/api/v1/key"), ("GET", "/api/v1/activity")])
         self.assertNotIn("secretsecret", json.dumps(out))
+        self.assertEqual((out["remaining_credits"], out["free_requests_per_day_cap"]), (5.91, 1000))
+        self.assertEqual(out["activity"]["free_model_requests"], 154)       # the operator's dashboard figure
+        self.assertEqual(out["activity"]["spend_usd"], 4.09)
+        self.assertEqual(out["activity"]["models_with_spend"], ["vendor/paid-model"])
+        self.assertIsNone(out["activity"]["unattributed_account_usage_usd"])
+        self.assertEqual((out["inference_requests"], out["purchases"]), (0, 0))
+        self.assertEqual(out["unresolved"], [] if out["key"]["usage"] is not None else ["key_usage"])
+
+    def test_missing_management_key_degrades_to_balance_only_and_flags_unattributed_spend(self):
+        class Resp(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        def opener(req, timeout):
+            if req.full_url.endswith("/activity"):
+                raise urllib.error.HTTPError(req.full_url, 403, "forbidden", {}, None)
+            return Resp(json.dumps({"data": {"total_credits": 10, "total_usage": 6.0, "usage": 0.0}}).encode())
+
+        out = bg.collect_openrouter({"OPENROUTER_API_KEY": "k"}, opener=opener)
+        self.assertEqual(out["endpoints"]["activity"], "requires_management_key")
+        self.assertIsNone(out["activity"])
+        self.assertIn("historical_consumption", out["unresolved"])
+        s = bg.summarize_openrouter({"data": {"total_credits": 10, "total_usage": 6.0}}, {},
+                                    {"data": [{"date": "d", "model": "x", "usage": 4.09, "requests": 1}]})
+        self.assertEqual(s["activity"]["unattributed_account_usage_usd"], 1.91)  # balance not explained by activity
+
+    def test_every_endpoint_failing_and_missing_keys_are_errors(self):
         with self.assertRaises(ValueError):
             bg.collect_openrouter({})
 
@@ -241,6 +274,23 @@ class UsageTelemetryTests(unittest.TestCase):
         with self.assertRaises(ValueError) as ctx:
             bg.collect_openrouter({"OPENROUTER_API_KEY": "k"}, opener=failing)
         self.assertNotIn("secretsecret", str(ctx.exception))
+
+    def test_key_files_must_be_private_regular_files(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            good = Path(tmp) / "good"
+            good.write_text("sk-or-v1-abc\n")
+            good.chmod(0o600)
+            self.assertEqual(bg.read_key_file(good), "sk-or-v1-abc")
+            loose = Path(tmp) / "loose"
+            loose.write_text("x")
+            loose.chmod(0o644)
+            link = Path(tmp) / "link"
+            link.symlink_to(good)
+            for bad in (loose, link):
+                with self.assertRaises(ValueError):
+                    bg.read_key_file(bad)
 
 
 class CoexistenceTests(unittest.TestCase):

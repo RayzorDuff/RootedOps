@@ -22,6 +22,7 @@ import datetime as dt
 import json
 import os
 from pathlib import Path
+import stat
 import sys
 import urllib.error
 import urllib.request
@@ -220,43 +221,95 @@ def normalize_claude_usage(obs):
     return out
 
 
-def summarize_openrouter(credits, key, *, usage_scope_note=None):
-    """Interpret ``GET /api/v1/credits`` and ``GET /api/v1/key`` payloads; unknowns stay ``None``."""
+def _num(value):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def summarize_openrouter(credits, key, activity=None, *, usage_scope_note=None):
+    """Interpret the read-only OpenRouter payloads; anything not returned stays ``None`` or is listed unresolved.
+
+    ``activity`` is ``GET /api/v1/activity`` (needs a management key): daily rows with ``usage`` in USD and
+    ``requests`` per model. Without it, historical consumption and free-request counts are reported as unknown.
+    """
     c = (credits or {}).get("data") or {}
     k = (key or {}).get("data") or {}
-    total, used = c.get("total_credits"), c.get("total_usage")
-    num = lambda v: v if isinstance(v, (int, float)) and not isinstance(v, bool) else None  # noqa: E731
-    total, used = num(total), num(used)
+    total, used = _num(c.get("total_credits")), _num(c.get("total_usage"))
     remaining = round(total - used, 6) if total is not None and used is not None else None
+    # Free models: 20 requests/minute; 50/day until at least 10 credits were ever purchased, then 1,000/day.
     free_daily = None if total is None else (1000 if total >= 10 else 50)
+    rows = [r for r in (activity or {}).get("data") or [] if isinstance(r, dict)]
+    spend = round(sum(_num(r.get("usage")) or 0 for r in rows), 6) if rows else None
+    free_requests = sum(int(_num(r.get("requests")) or 0) for r in rows
+                        if str(r.get("model", "")).endswith(":free") or str(r.get("model", "")).endswith("/free")
+                        ) if rows else None
+    paid_rows = sorted({r.get("model") for r in rows if (_num(r.get("usage")) or 0) > 0}) if rows else None
+    unattributed = (round(used - spend, 6) if used is not None and spend is not None and abs(used - spend) > 0.01
+                    else None)
     return {
         "purchased_credits_total": total, "usage_total": used, "remaining_credits": remaining,
         "negative_balance_blocks_free_models": None if remaining is None else remaining < 0,
-        "free_requests_per_day_cap": free_daily,
-        "key": {"label_present": bool(k.get("label")), "usage": num(k.get("usage")), "limit": num(k.get("limit")),
-                "limit_remaining": num(k.get("limit_remaining")), "is_free_tier": k.get("is_free_tier")},
-        "quota_scope": "account-wide: extra keys share the free-model pool",
-        "unresolved": [n for n, v in (("remaining_credits", remaining), ("key_usage", num(k.get("usage"))))
+        "free_requests_per_day_cap": free_daily, "free_requests_per_minute_cap": 20,
+        "key": {"label_present": bool(k.get("label")), "usage": _num(k.get("usage")),
+                "usage_daily": _num(k.get("usage_daily")), "usage_monthly": _num(k.get("usage_monthly")),
+                "limit": _num(k.get("limit")), "limit_remaining": _num(k.get("limit_remaining")),
+                "is_free_tier": k.get("is_free_tier")},
+        "activity": None if not rows else {"days_covered": len({r.get("date") for r in rows}),
+                                           "spend_usd": spend, "free_model_requests": free_requests,
+                                           "models_with_spend": paid_rows,
+                                           "unattributed_account_usage_usd": unattributed},
+        "quota_scope": "account-wide: extra keys share the free-model pool and the credit balance",
+        "unresolved": [n for n, v in (("remaining_credits", remaining), ("key_usage", _num(k.get("usage"))),
+                                      ("historical_consumption", spend), ("free_request_count", free_requests))
                        if v is None],
         "note": usage_scope_note,
     }
 
 
-def collect_openrouter(env, *, opener=urllib.request.urlopen, timeout=15):
-    """Two read-only GETs with the key from ``OPENROUTER_API_KEY``. Operator-run only; spends no inference."""
-    token = (env or {}).get("OPENROUTER_API_KEY", "").strip()
+def read_key_file(path, *, uid=None):
+    """Read an account-local key file (0600, same owner, regular, small). The value is never logged."""
+    st = os.lstat(path)
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != (os.getuid() if uid is None else uid) \
+            or st.st_mode & 0o077 or st.st_size > 4096:
+        raise ValueError("key file must be a private regular file owned by this account")
+    return Path(path).read_text().strip()
+
+
+def _get_json(path, token, opener, timeout):
+    req = urllib.request.Request("https://openrouter.ai" + path, method="GET",
+                                 headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
+    try:
+        with opener(req, timeout=timeout) as resp:
+            return "ok", json.loads(resp.read(1 << 20).decode())
+    except urllib.error.HTTPError as exc:
+        return {401: "key_rejected", 402: "payment_required", 403: "requires_management_key",
+                404: "not_found", 429: "rate_limited"}.get(exc.code, f"http_{exc.code}"), None
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        return f"failed_{type(exc).__name__}", None
+
+
+def collect_openrouter(env, *, opener=urllib.request.urlopen, timeout=15, key_file=None):
+    """Read-only GETs (credits, key, activity); never an inference or a purchase.
+
+    The key comes from ``key_file`` (an OpenCode ``{file:}`` key) or ``OPENROUTER_API_KEY``; a separate
+    ``OPENROUTER_MANAGEMENT_KEY`` enables the activity history. Each endpoint reports its own status so a 403 on
+    activity still yields the balance. Run as the worker account that holds the key; the key is never output.
+    """
+    token = read_key_file(key_file) if key_file else (env or {}).get("OPENROUTER_API_KEY", "").strip()
     if not token:
-        raise ValueError("OPENROUTER_API_KEY is not set for this read-only collection")
-    out = []
-    for path in ("/api/v1/credits", "/api/v1/key"):
-        req = urllib.request.Request("https://openrouter.ai" + path, method="GET",
-                                     headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
-        try:
-            with opener(req, timeout=timeout) as resp:
-                out.append(json.loads(resp.read(1 << 20).decode()))
-        except (urllib.error.URLError, OSError, ValueError) as exc:
-            raise ValueError(f"read-only collection failed for {path}: {type(exc).__name__}") from None
-    return summarize_openrouter(*out)
+        raise ValueError("no OpenRouter key: give --key-file or set OPENROUTER_API_KEY for this read-only collection")
+    manager = (env or {}).get("OPENROUTER_MANAGEMENT_KEY", "").strip() or token
+    plan = (("credits", "/api/v1/credits", manager), ("key", "/api/v1/key", token),
+            ("activity", "/api/v1/activity", manager))
+    status, payload = {}, {}
+    for name, path, secret in plan:
+        status[name], payload[name] = _get_json(path, secret, opener, timeout)
+    if all(v != "ok" for v in status.values()):
+        raise ValueError("read-only collection failed for every endpoint: " + json.dumps(status, sort_keys=True))
+    out = summarize_openrouter(payload["credits"], payload["key"], payload["activity"])
+    out.update(kind="rootedops.openrouter_usage_observation", source="read_only_api",
+               collected_at=dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat(),
+               endpoints=status, inference_requests=0, purchases=0)
+    return out
 
 
 # ------------------------------------------------ provider coexistence
@@ -327,6 +380,7 @@ def main(argv=None):
     e.add_argument("--pid", type=int, required=True, help="the Omnigent runner or harness process")
     o = sub.add_parser("openrouter-usage", help="read-only credit/usage collection (operator only)")
     o.add_argument("--live", action="store_true", required=True)
+    o.add_argument("--key-file", help="account-local key file (for example ~/.config/opencode-secrets/NAME)")
     c = sub.add_parser("coexistence")
     c.add_argument("--catalog", default=str(Path(__file__).resolve().parents[1] / "docs/ai/free-inference-providers.json"))
     c.add_argument("providers", nargs="+")
@@ -344,7 +398,7 @@ def main(argv=None):
         print(json.dumps({"pid": args.pid, "environment_names": environment_names_of_process(args.pid)}, indent=2))
         return 0
     if args.cmd == "openrouter-usage":
-        print(json.dumps(collect_openrouter(os.environ), indent=2, sort_keys=True))
+        print(json.dumps(collect_openrouter(os.environ, key_file=args.key_file), indent=2, sort_keys=True))
         return 0
     cat = json.loads(Path(args.catalog).read_text())
     print(json.dumps(coexistence_report(cat, args.providers), indent=2, sort_keys=True))
