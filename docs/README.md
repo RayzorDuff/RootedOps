@@ -8,6 +8,7 @@ Choose the task you want to complete. Current instructions live here; historical
 | --- | --- |
 | Understand RootedOps and its related projects | [Project overview](../README.md) |
 | Evaluate an empty installation | [Getting started](../GETTING_STARTED.md) |
+| Rebuild a clean isolated Test3 host | [Test3 clean bare-metal reinstallation](operations/test3-clean-rebuild.md) |
 | Install a new production environment | [Install](../INSTALL.md) |
 | Understand settings and where they are stored | [Configuration](CONFIGURATION.md) |
 | Find a routine operating procedure | [Operations](OPERATIONS.md) |
