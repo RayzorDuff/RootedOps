@@ -72,7 +72,8 @@ ROLES = {
         'required': {'COMMERCE_CATALOG_MP_DSN', 'ERP_AUTHORIZATION', 'WOO_AUTHORIZATION',
                      'COMMERCE_CATALOG_ERP_ORIGIN', 'COMMERCE_CATALOG_WOO_ORIGIN',
                      'COMMERCE_CATALOG_REQUESTS_TOKEN'},
-        'optional': {'COMMERCE_CATALOG_SITE_KEY'},
+        # Dedicated least-privilege ERPNext identity (profile catalog-requests); preferred when set.
+        'optional': {'COMMERCE_CATALOG_SITE_KEY', 'COMMERCE_CATALOG_ERP_AUTHORIZATION'},
     },
     # On-demand ERPNext Item Group refresh for n8n: read-only ERP credential, no WooCommerce credential.
     'catalog-metadata': {
