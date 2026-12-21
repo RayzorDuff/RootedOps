@@ -608,8 +608,8 @@ services:
           echo 'ERPNext apps volume already initialized.'
         fi
         for app in hrms employee_self_service rootedops_payroll rootedops_commerce; do
-          if [ ! -d "/out-apps/$app" ]; then
-            cp -a "/home/frappe/frappe-bench/apps/$app" /out-apps/
+          if [ ! -d "/out-apps/$$app" ]; then
+            cp -a "/home/frappe/frappe-bench/apps/$$app" /out-apps/
           fi
         done
     volumes:

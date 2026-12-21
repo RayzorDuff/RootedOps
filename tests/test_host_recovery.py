@@ -64,6 +64,9 @@ class HostRecoveryTests(unittest.TestCase):
     for name in ('erpnext-configurator','erpnext-bootstrap','erpnext-backend','erpnext-websocket','erpnext-queue-short','erpnext-queue-long','erpnext-scheduler'):
         self.assertIn('erpnext_assets:/home/frappe/frappe-bench/sites/assets',config['services'][name]['volumes'])
     self.assertIn('erpnext_assets:/home/frappe/frappe-bench/sites/assets:ro',config['services']['erpnext-frontend']['volumes'])
+    apps_init_script=config['services']['erpnext-apps-init']['command'][0]
+    self.assertIn('/out-apps/$$app',apps_init_script)
+    self.assertNotIn('/out-apps/$app',apps_init_script)
     cfg_script=config['services']['erpnext-configurator']['command'][0]
     self.assertIn('sites/assets/rootedops_payroll',cfg_script)
     self.assertIn('sites/assets/rootedops_commerce',cfg_script)
