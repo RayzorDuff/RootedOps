@@ -585,7 +585,12 @@ deployment procedure; it is not part of product management.
 1. Apply MushroomProcess migration `099` (MushroomProcess `docs/UPGRADING.md`).
 2. Add to the private `.env` (see `.env.example`): `COMMERCE_CATALOG_ERP_ORIGIN`,
    `COMMERCE_CATALOG_WOO_ORIGIN`, `COMMERCE_CATALOG_ERP_READ_AUTHORIZATION` (an
-   ERPNext API key with read access to Item Group only), two independent tokens
+   ERPNext API key with read access to Item Group only, created and verified
+   with the `catalog-metadata` profile of the
+   [ERPNext integration identity tool](identity-and-access.md#erpnext-integration-identities)),
+   optionally `COMMERCE_CATALOG_ERP_AUTHORIZATION` (the least-privilege
+   `catalog-requests` identity, which then replaces `ERP_AUTHORIZATION` for
+   catalog requests only), two independent tokens
    `COMMERCE_CATALOG_REQUESTS_TOKEN` and `COMMERCE_CATALOG_METADATA_TOKEN`
    (`openssl rand -base64 48`), and the two URLs n8n uses,
    `COMMERCE_CATALOG_REQUESTS_URL=http://<bridge>:8104` and

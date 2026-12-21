@@ -1,9 +1,9 @@
 name: Commerce foundation
 on:
   push:
-    paths: ['erpnext/apps/rootedops_commerce/**', 'integrations/commerce/**', 'wordpress/rootedops-commerce/**', 'wordpress/dank-mu-plugins/**', 'scripts/commerce*', 'linode_bootstrap.sh', 'nginx/**', 'tests/test_commerce*.py', 'backup/**', 'docker/**', '.github/workflows/commerce-foundation.yml']
+    paths: ['erpnext/apps/rootedops_commerce/**', 'integrations/commerce/**', 'wordpress/rootedops-commerce/**', 'wordpress/dank-mu-plugins/**', 'scripts/commerce*', 'scripts/provision_erpnext_integration_user.py', 'scripts/erpnext_identity_frappe.py', 'config/erpnext-integration-identities/**', 'tests/test_provision_erpnext_integration_user.py', 'linode_bootstrap.sh', 'nginx/**', 'tests/test_commerce*.py', 'backup/**', 'docker/**', '.github/workflows/commerce-foundation.yml']
   pull_request:
-    paths: ['erpnext/apps/rootedops_commerce/**', 'integrations/commerce/**', 'wordpress/rootedops-commerce/**', 'wordpress/dank-mu-plugins/**', 'scripts/commerce*', 'linode_bootstrap.sh', 'nginx/**', 'tests/test_commerce*.py', 'backup/**', 'docker/**', '.github/workflows/commerce-foundation.yml']
+    paths: ['erpnext/apps/rootedops_commerce/**', 'integrations/commerce/**', 'wordpress/rootedops-commerce/**', 'wordpress/dank-mu-plugins/**', 'scripts/commerce*', 'scripts/provision_erpnext_integration_user.py', 'scripts/erpnext_identity_frappe.py', 'config/erpnext-integration-identities/**', 'tests/test_provision_erpnext_integration_user.py', 'linode_bootstrap.sh', 'nginx/**', 'tests/test_commerce*.py', 'backup/**', 'docker/**', '.github/workflows/commerce-foundation.yml']
 permissions:
   contents: read
 jobs:
@@ -28,6 +28,7 @@ jobs:
       - run: php -l scripts/commerce_usps_readiness.php
       - run: php tests/php/usps-readiness.php
       - run: make commerce-test
+      - run: python -m unittest discover -s tests -p 'test_provision_erpnext_integration_user.py' -v
   native-restore:
     runs-on: ubuntu-latest
     steps:

@@ -1,0 +1,147 @@
+{
+  "assign_roles": [
+    "RootedOps Catalog Metadata"
+  ],
+  "description": "Read-only ERPNext Item Group access for the catalog metadata endpoint (rootedops-catalog-metadata). No desk access, no export.",
+  "dotenv_key": "COMMERCE_CATALOG_ERP_READ_AUTHORIZATION",
+  "forbidden_roles": [
+    "Administrator",
+    "System Manager",
+    "Accounts Manager",
+    "Accounts User",
+    "Sales Master Manager",
+    "Item Manager",
+    "Stock Manager",
+    "Purchase Manager",
+    "HR Manager",
+    "Website Manager",
+    "Sales Manager",
+    "Sales User",
+    "Stock User",
+    "Purchase User",
+    "Desk User"
+  ],
+  "frappe_probes": {
+    "allowed": [
+      {
+        "doctype": "Item Group",
+        "ptype": "read"
+      }
+    ],
+    "denied": [
+      {
+        "doctype": "Item Group",
+        "ptype": "write"
+      },
+      {
+        "doctype": "Item Group",
+        "ptype": "create"
+      },
+      {
+        "doctype": "Item Group",
+        "ptype": "delete"
+      },
+      {
+        "doctype": "Item Group",
+        "ptype": "export"
+      },
+      {
+        "doctype": "Item",
+        "ptype": "read"
+      },
+      {
+        "doctype": "Item Price",
+        "ptype": "read"
+      },
+      {
+        "doctype": "Sales Order",
+        "ptype": "read"
+      },
+      {
+        "doctype": "Sales Invoice",
+        "ptype": "read"
+      },
+      {
+        "doctype": "Payment Entry",
+        "ptype": "read"
+      },
+      {
+        "doctype": "Customer",
+        "ptype": "read"
+      }
+    ]
+  },
+  "grants": [
+    {
+      "amend": 0,
+      "cancel": 0,
+      "create": 0,
+      "delete": 0,
+      "doctype": "Item Group",
+      "email": 0,
+      "export": 0,
+      "import": 0,
+      "permlevel": 0,
+      "print": 0,
+      "read": 1,
+      "report": 0,
+      "select": 0,
+      "share": 0,
+      "submit": 0,
+      "write": 0
+    }
+  ],
+  "http_probes": {
+    "allowed": [
+      {
+        "label": "Item Group list",
+        "path": "/api/resource/Item%20Group?limit_page_length=1"
+      }
+    ],
+    "denied": [
+      {
+        "label": "Item list",
+        "path": "/api/resource/Item?limit_page_length=1"
+      },
+      {
+        "label": "Item Price list",
+        "path": "/api/resource/Item%20Price?limit_page_length=1"
+      },
+      {
+        "label": "Sales Order list",
+        "path": "/api/resource/Sales%20Order?limit_page_length=1"
+      },
+      {
+        "label": "Sales Invoice list",
+        "path": "/api/resource/Sales%20Invoice?limit_page_length=1"
+      },
+      {
+        "label": "Payment Entry list",
+        "path": "/api/resource/Payment%20Entry?limit_page_length=1"
+      },
+      {
+        "label": "Customer list",
+        "path": "/api/resource/Customer?limit_page_length=1"
+      }
+    ]
+  },
+  "profile": "catalog-metadata",
+  "rationale": {
+    "Item Group read": "refresh_item_groups lists leaf Item Groups through /api/resource/Item Group (scripts/commerce_catalog_requests.py ErpCatalog.list_leaf_item_groups).",
+    "Website User": "The dedicated role has no desk access, so Frappe derives Website User; API keys still authenticate REST reads.",
+    "export 0": "Custom DocPerm defaults export to 1; the grant sets it to 0 explicitly so the key cannot bulk-export."
+  },
+  "role": {
+    "desk_access": 0,
+    "name": "RootedOps Catalog Metadata"
+  },
+  "runtime_markers": [
+    "catalog-metadata-authorized"
+  ],
+  "schema_version": 1,
+  "user": {
+    "full_name": "RootedOps Catalog Metadata",
+    "pattern": "^catalog-metadata(\\+[a-z0-9-]+)?@[a-z0-9.-]+\\.[a-z]{2,}$",
+    "user_type": "Website User"
+  }
+}

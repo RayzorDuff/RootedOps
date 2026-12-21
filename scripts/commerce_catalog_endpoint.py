@@ -39,7 +39,8 @@ Settings in the projected role environment
 (``commerce_order_worker_env.py catalog-requests|catalog-metadata``):
 COMMERCE_CATALOG_MP_DSN (restricted mp_catalog_worker login),
 COMMERCE_CATALOG_ERP_ORIGIN, COMMERCE_CATALOG_WOO_ORIGIN (requests only),
-ERP_AUTHORIZATION and WOO_AUTHORIZATION (requests) or
+ERP_AUTHORIZATION and WOO_AUTHORIZATION (requests; the dedicated
+COMMERCE_CATALOG_ERP_AUTHORIZATION replaces ERP_AUTHORIZATION for ERPNext when set) or
 COMMERCE_CATALOG_ERP_READ_AUTHORIZATION (metadata), the service token and
 optional COMMERCE_CATALOG_SITE_KEY (default danks.store).
 """
@@ -93,6 +94,7 @@ def read_projection(credentials_dir, component):
                 'ERP_AUTHORIZATION',
                 'WOO_AUTHORIZATION',
                 'COMMERCE_CATALOG_ERP_READ_AUTHORIZATION',
+                'COMMERCE_CATALOG_ERP_AUTHORIZATION',
             )
             settings[key] = dotenv_dsn(value) if normalize else value.strip()
     marker = directory / 'authorized'
@@ -227,7 +229,8 @@ class Endpoint:
                                         interval_seconds=options['interval_seconds'],
                                         correlation_id=options['correlation_id'], processor=processor)
         config = {'erp_origin': env['COMMERCE_CATALOG_ERP_ORIGIN'].strip(),
-                  'erp_authorization': env['ERP_AUTHORIZATION'].strip(),
+                  'erp_authorization': (env.get('COMMERCE_CATALOG_ERP_AUTHORIZATION')
+                                        or env['ERP_AUTHORIZATION']).strip(),
                   'woo_origin': env['COMMERCE_CATALOG_WOO_ORIGIN'].strip(),
                   'woo_authorization': env['WOO_AUTHORIZATION'].strip()}
         return run_catalog_requests(mp, ErpCatalog(config), WooCatalog(config), site=self.site(),
