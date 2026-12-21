@@ -118,7 +118,12 @@ class CatalogValidationTests(RegistrationTestBase):
     def test_initial_rollout_is_claude_code_and_verified_free_opencode(self):
         initial = {a["agent_name"] for a in self.catalog["agents"] if a["picker_rollout"] == "initial"}
         self.assertEqual(initial, {"ro-claude-code", "ro-opencode-openrouter-free", "ro-opencode-gemini-free",
-                                   "ro-opencode-free"})
+                                   "ro-opencode-free", "ro-opencode-openrouter-gemma-4-31b",
+                                   "ro-opencode-openrouter-gemma-4-26b"})
+        exact = [a for a in self.catalog["agents"] if a["agent_name"].startswith("ro-opencode-openrouter-gemma")]
+        for entry in exact:  # exact pinned free models: never routers, and withheld until an acceptance exists
+            self.assertFalse(entry.get("dynamic_router"))
+            self.assertTrue(entry["model"].endswith(":free") and entry["requires_acceptance"])
         for entry in self.catalog["agents"]:
             if entry["agent_name"] in initial and entry["billing"] == "free":
                 self.assertTrue(entry["requires_acceptance"], entry["agent_name"])

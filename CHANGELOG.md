@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Enforce billing policy in orchestration (`prepare-dispatch` and `release-prompt` require verified billing authorization), classify OpenRouter routers so the free-only router stays usable while routers that can choose paid models are refused, collect Claude 5-hour/weekly usage from the native `/usage` screen without inference, complete the read-only OpenRouter usage collector, and add a free-worker activation report with exact exact-model OpenRouter free agents and account-specific operator commands.
+
 - Wire per-session workspaces into the Omnigent launch path: `ai_session_workspace.py provision-task` is an orchestration provisioner producing independent-clone receipts, the launch adapter can require them and binds the absolute directory without a git option, and the live session's working directory is verified before any prompt. Add a fail-closed billing guard (`scripts/ai_billing_guard.py`) with provider coexistence reporting, bounded free-provider acceptance plans and read-only Claude/OpenRouter usage normalization, and a worker performance evidence contract (`scripts/ai_worker_performance_evidence.py`).
 
 - Replace the backup-only Omnigent rollout scaffold with a tested plan/apply/verify/rollback/recover/restore-check tool (`scripts/omnigent_rollout.sh`): consistent app-quiesced backups, sealed private receipts, agent render/verify/activate, Omnigent-only recreation, configuration-only rollback, interrupted-run recovery, and a stricter cookie-secret check. See `docs/operations/omnigent.md` and `docs/engineering/acceptance/omnigent-repeatable-rollout.md`.

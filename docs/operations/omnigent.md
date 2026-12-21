@@ -678,6 +678,17 @@ python3 scripts/ai_claude_usage.py merge --inventory inv.json --observation clau
 
 OpenRouter collection (`ai_billing_guard.py openrouter-usage --live [--key-file ~/.config/opencode-secrets/NAME]`, run as the account that holds the key) makes read-only GETs to `/api/v1/credits`, `/api/v1/key` and `/api/v1/activity` and reports each endpoint's status. It returns purchased credits, usage, remaining balance (a negative balance blocks free models), the daily free cap (50, or 1,000 once at least 10 credits were purchased), per-key usage and, with `OPENROUTER_MANAGEMENT_KEY` set, daily activity: spend by model, free-model request counts and any account usage that activity does not explain. Without a management key the activity step reports `requires_management_key` and those fields stay unresolved. The collector never purchases credits and never runs inference; the free-model pool and credit balance are account-wide, so a second key adds no capacity.
 
+### Activating free workers
+
+```bash
+python3 scripts/ai_free_worker_activation.py evidence --live > public-evidence.json      # public catalogs only
+python3 scripts/ai_free_worker_activation.py report --public public-evidence.json \
+  --provider-status status-ai-dank.json --acceptance acceptance.json                      # exact blockers per provider
+python3 scripts/ai_free_worker_activation.py commands --target big-pickle --account ai-dank
+```
+
+Targets: `gemini-free`, `big-pickle`, `openrouter-router`, `openrouter-gemma-4-31b`, `openrouter-gemma-4-26b`, `groq-free`. The report names each blocker (worker unassigned or not active, missing provider status or acceptance on a host, missing qualification or billing evidence, a model that is priced or tool-less in the public catalog, a catalog that needs a key) and who can resolve it. A worker is activated only by the operator: assign it a host, supply the evidence, record the single supervised canary in `acceptance.json`, and re-run `ai_omnigent_agents.py` registration. Exact OpenRouter free models are separate pinned agents, withheld until their own acceptance exists; they share the router's account-wide free pool. [Observations and blockers](../engineering/acceptance/omnigent-free-worker-activation.md) are recorded separately.
+
 ### Historical worker performance evidence
 
 `scripts/ai_worker_performance_evidence.py` defines the record contract for results gathered in GitHub issues: exact worker, harness, model and provider; task type; whether the result was `verified` (by someone other than the worker) or `worker_reported`; the outcome; every metric present or `"unknown"`; recovery events; and an issue/PR URL or private-file digest. A worker is never classified from one result: `classify` needs at least five verified records in the same task type, model and harness, never mixes cells, and its output is descriptive, not a qualification.
