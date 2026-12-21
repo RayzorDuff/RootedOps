@@ -26,6 +26,7 @@ def install(orch):
     real_prepare, real_release = orch.prepare_dispatch, orch.release_prompt
 
     def prepare(store, task_id, capabilities, *args, billing="auto", **kw):
+        kw.setdefault("require_session_workspace", False)  # legacy tests provision plain worktree receipts
         if billing == "auto":
             billing = billing_for(store, task_id, now=kw.get("now"))
         return real_prepare(store, task_id, capabilities, *args, billing=billing, **kw)
@@ -36,4 +37,5 @@ def install(orch):
         return real_release(store, task_id, *args, billing=billing, **kw)
 
     orch.prepare_dispatch, orch.release_prompt = prepare, release
+    orch.production_prepare_dispatch = real_prepare  # the unwrapped function, with production defaults
     orch._billing_fixture_installed = True

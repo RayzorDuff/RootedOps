@@ -1069,12 +1069,15 @@ def authorize_billing(store, task_id, billing, *, now, actor, stage):
 
 
 def prepare_dispatch(store, task_id, capabilities, *, now=None, actor="operator", permission_mode=None,
-                     features=(), accept_first_turn_model_check=False, billing=None):
+                     features=(), accept_first_turn_model_check=False, billing=None,
+                     require_session_workspace=True):
     """Build and validate the Omnigent launch request; record it once per attempt.
 
     Idempotent for the same request. A second, different request for the same
     attempt, or any request after a session exists, is refused. Nothing is sent.
-    Billing eligibility (``billing``) is required and checked first.
+    Billing eligibility (``billing``) is required and checked first. A repository task must carry an independent
+    session-workspace receipt (``require_session_workspace``); a shared or linked worktree is refused, never used as a
+    silent fallback. Only deliberately legacy callers (tests) pass ``False``.
     """
     now = now or utc_now()
     authorize_billing(store, task_id, billing, now=now, actor=actor, stage="prepare_dispatch")
@@ -1097,6 +1100,7 @@ def prepare_dispatch(store, task_id, capabilities, *, now=None, actor="operator"
                                 "number": attempt["number"]},
             worker=worker, workspace_receipt=receipt, capabilities=capabilities, permission_mode=permission_mode,
             features=tuple(features), now=now, accept_first_turn_model_check=accept_first_turn_model_check,
+            require_session_workspace=require_session_workspace,
             bounded_minutes=(json.loads(res["observation"]).get("bounded_manual") or {}).get("max_minutes")
             if res["observation"] else None)
         request_digest = digest(request)

@@ -433,6 +433,20 @@ class SyntheticLifecycleTests(lc.LifecycleCase):
         self.assertIsNone(attempt["launch_request_digest"])
         return ctx.exception
 
+    def test_a_legacy_worktree_receipt_is_refused_by_default_with_no_fallback(self):
+        tid, caps = self.provisioned()
+        good = billing_fixtures.billing_for(self.store, tid, now=NOW)
+        with self.assertRaises(adapter.AdapterError) as ctx:
+            orch.production_prepare_dispatch(self.store, tid, caps, now=NOW, billing=good)  # production defaults
+        self.assertEqual(ctx.exception.code, "launch_request_invalid")
+        self.assertIn("session", json.dumps(ctx.exception.facts, default=str).lower())
+        attempt = self.store.active_attempt(tid)
+        self.assertEqual(attempt["state"], "planned")
+        self.assertIsNone(attempt["launch_request_digest"])
+        # only an explicit, deliberate opt-out reaches the legacy path
+        orch.production_prepare_dispatch(self.store, tid, caps, now=NOW, billing=good,
+                                         require_session_workspace=False)
+
     def test_launch_without_billing_authorization_is_refused_and_recorded(self):
         tid, caps = self.provisioned()
         self.refuse(tid, caps, None, "billing_authorization_missing")
