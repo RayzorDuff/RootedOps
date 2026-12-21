@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""Fail-closed billing protection for Omnigent worker launches (no inference, no network by default).
+
+A launch is allowed only when every check below passes; anything unknown is a refusal, never a pass:
+
+* the route's billing status is *verified* (fresh, for this provider and exact model), never merely absent;
+* the exact model is pinned and qualified (no dynamic router such as ``openrouter/free``, no catalog default);
+* no credential that would move the harness onto a metered API is present in the launch environment, and a
+  free route carries only its own provider's credential;
+* an exhausted worker stays exhausted: no automatic switch to another route or to a paid one;
+* a restored (non-production) environment holds no production billing credential.
+
+Only environment-variable *names* and whether they are non-empty are ever read; values are never stored or
+returned. ``collect_openrouter`` is the single network helper (two read-only GETs) and is called only by an
+operator with ``--live``; tests inject an opener.
+
+Estimated API-equivalent cost is telemetry. It is never treated as a subscription charge or as spend.
+"""
+
+import argparse
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import sys
+import urllib.error
+import urllib.request
+
+DECISION_KIND = "rootedops.billing_guard_decision"
+EVIDENCE_MAX_AGE_SECONDS = 24 * 3600
+VERIFIED_STATUSES = {"verified_free", "subscription_included"}
+
+# Credentials that turn a subscription or free harness into a metered one if it merely exists in the environment.
+METERED_CREDENTIALS = {
+    "claude-native": {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK",
+                      "CLAUDE_CODE_USE_VERTEX", "AWS_BEARER_TOKEN_BEDROCK"},
+    "codex-native": {"OPENAI_API_KEY", "OPENAI_BASE_URL", "AZURE_OPENAI_API_KEY"},
+    "antigravity-native": {"GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS"},
+    # OpenCode forwards OPENAI_/ANTHROPIC_ variables to its harness (Omnigent 0.24.0); a free worker carries none.
+    "opencode-native": {"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_BASE_URL", "ANTHROPIC_BASE_URL"},
+}
+PROVIDER_CREDENTIALS = {
+    "google": {"GEMINI_API_KEY"}, "groq": {"GROQ_API_KEY"}, "openrouter": {"OPENROUTER_API_KEY"},
+    "cloudflare-workers-ai": {"CLOUDFLARE_API_KEY", "CLOUDFLARE_ACCOUNT_ID"}, "nvidia": {"NVIDIA_API_KEY"},
+}
+ALL_PROVIDER_CREDENTIALS = set().union(*PROVIDER_CREDENTIALS.values())
+DYNAMIC_ROUTERS = {"openrouter/free", "openrouter/openrouter/free", "openrouter/auto"}
+# Environment names that identify production billing; a restored environment must not carry them.
+PRODUCTION_BILLING_MARKERS = ("STRIPE_", "PAYPAL_", "ECWID_", "WOO_", "ERPNEXT_API", "PRODUCTION_")
+
+
+def _now(now):
+    return now or dt.datetime.now(dt.timezone.utc)
+
+
+def _parse(value):
+    try:
+        parsed = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else None
+
+
+def present_names(env):
+    """Names of variables that hold a non-empty value; values are discarded here."""
+    return sorted(k for k, v in (env or {}).items() if isinstance(v, str) and v.strip())
+
+
+def decide_launch(*, worker, model, environment, billing_evidence, qualified_models, quota=None,
+                  requested_route=None, restored_environment=False, now=None):
+    """Return ``{"allowed": bool, "reasons": [...], ...}``; reasons are machine codes with details."""
+    now = _now(now)
+    reasons = []
+
+    def refuse(code, detail, **facts):
+        reasons.append({"code": code, "detail": detail, **facts})
+
+    harness, provider = worker.get("harness"), worker.get("provider")
+    route = f"{provider}/{model}" if provider else str(model)
+    # 1. billing status must be verified, fresh and about this exact route
+    ev = billing_evidence if isinstance(billing_evidence, dict) else {}
+    status, checked = ev.get("status"), _parse(ev.get("verified_at"))
+    if status is None or status == "unknown":
+        refuse("billing_status_unknown", "billing status is unknown; unknown is never treated as free")
+    elif status not in VERIFIED_STATUSES:
+        refuse("billing_status_not_free", "the route is not verified free or subscription-included", status=status)
+    elif checked is None or (now - checked).total_seconds() > EVIDENCE_MAX_AGE_SECONDS or checked > now:
+        refuse("billing_evidence_stale", "billing evidence is missing a time, in the future, or older than 24 hours")
+    if ev and (ev.get("provider") != provider or ev.get("model") != model):
+        refuse("billing_evidence_mismatch", "evidence is for another provider or model",
+               evidence_provider=ev.get("provider"), evidence_model=ev.get("model"))
+    # 2. exact, qualified model
+    if not isinstance(model, str) or not model:
+        refuse("model_unspecified", "an exact model is required; the harness default is never used")
+    elif model in DYNAMIC_ROUTERS or model.endswith(("/auto", ":floor", ":nitro")):
+        refuse("dynamic_router_refused", "a router that picks the model is not an exact pinned model", model=model)
+    elif (qualified_models or {}).get(f"{harness}:{model}", {}).get("status") != "qualified":
+        refuse("model_not_qualified", "the exact model is not qualified for this harness and cannot be "
+               "auto-dispatched", model=model, harness=harness)
+    # 3. credentials that would change the billing route
+    names = set(present_names(environment))
+    allowed = set(PROVIDER_CREDENTIALS.get(provider, ())) if status == "verified_free" else set()
+    unexpected = sorted((names & (METERED_CREDENTIALS.get(harness, set()) | ALL_PROVIDER_CREDENTIALS)) - allowed)
+    if unexpected:
+        refuse("unexpected_credentials", "credentials for another or metered route are present in the launch "
+               "environment", names=unexpected)
+    # 4. no silent route change or paid fallback
+    if requested_route is not None and requested_route != route:
+        refuse("route_change_refused", "a different route was requested than the verified one",
+               verified=route, requested=requested_route)
+    if (quota or {}).get("state") == "exhausted":
+        refuse("quota_exhausted_no_fallback", "the worker's allowance is exhausted; there is no automatic fallback")
+    # 5. restored environments
+    if restored_environment:
+        prod = sorted(n for n in names if n.startswith(PRODUCTION_BILLING_MARKERS))
+        if prod:
+            refuse("production_credentials_in_restored_environment",
+                   "a restored environment must not hold production billing credentials", names=prod)
+    return {"kind": DECISION_KIND, "allowed": not reasons, "route": route, "reasons": reasons,
+            "checked_at": now.replace(microsecond=0).isoformat()}
+
+
+# ------------------------------------------------------------ usage telemetry
+
+def normalize_claude_usage(obs):
+    """Validate an operator- or collector-supplied Claude usage observation (window percentages only).
+
+    Any window that is not reported stays ``None`` (unknown); nothing is estimated. ``api_equivalent_cost_usd``
+    is carried as informational telemetry and is explicitly not a charge.
+    """
+    if not isinstance(obs, dict) or obs.get("source") not in ("cli_json", "read_only_api", "local_telemetry",
+                                                              "native_usage_screen"):
+        raise ValueError("usage observation needs a supported source")
+    out = {"source": obs["source"], "observed_at": obs.get("observed_at"), "windows": {}}
+    for name in ("five_hour", "weekly"):
+        w = (obs.get("windows") or {}).get(name)
+        pct = w.get("used_percent") if isinstance(w, dict) else None
+        valid = isinstance(pct, (int, float)) and not isinstance(pct, bool) and 0 <= pct <= 100
+        out["windows"][name] = {"used_percent": pct if valid else None, "resets_at": (w or {}).get("resets_at")
+                                if valid else None}
+    out["billing_basis"] = "subscription"
+    out["extra_usage_credits"] = "disabled" if obs.get("extra_usage") in (False, "disabled") else "unknown"
+    out["api_equivalent_cost_usd"] = obs.get("api_equivalent_cost_usd")
+    out["api_equivalent_cost_note"] = "estimate of API list price; not a subscription charge and not spend"
+    return out
+
+
+def summarize_openrouter(credits, key, *, usage_scope_note=None):
+    """Interpret ``GET /api/v1/credits`` and ``GET /api/v1/key`` payloads; unknowns stay ``None``."""
+    c = (credits or {}).get("data") or {}
+    k = (key or {}).get("data") or {}
+    total, used = c.get("total_credits"), c.get("total_usage")
+    num = lambda v: v if isinstance(v, (int, float)) and not isinstance(v, bool) else None  # noqa: E731
+    total, used = num(total), num(used)
+    remaining = round(total - used, 6) if total is not None and used is not None else None
+    free_daily = None if total is None else (1000 if total >= 10 else 50)
+    return {
+        "purchased_credits_total": total, "usage_total": used, "remaining_credits": remaining,
+        "negative_balance_blocks_free_models": None if remaining is None else remaining < 0,
+        "free_requests_per_day_cap": free_daily,
+        "key": {"label_present": bool(k.get("label")), "usage": num(k.get("usage")), "limit": num(k.get("limit")),
+                "limit_remaining": num(k.get("limit_remaining")), "is_free_tier": k.get("is_free_tier")},
+        "quota_scope": "account-wide: extra keys share the free-model pool",
+        "unresolved": [n for n, v in (("remaining_credits", remaining), ("key_usage", num(k.get("usage"))))
+                       if v is None],
+        "note": usage_scope_note,
+    }
+
+
+def collect_openrouter(env, *, opener=urllib.request.urlopen, timeout=15):
+    """Two read-only GETs with the key from ``OPENROUTER_API_KEY``. Operator-run only; spends no inference."""
+    token = (env or {}).get("OPENROUTER_API_KEY", "").strip()
+    if not token:
+        raise ValueError("OPENROUTER_API_KEY is not set for this read-only collection")
+    out = []
+    for path in ("/api/v1/credits", "/api/v1/key"):
+        req = urllib.request.Request("https://openrouter.ai" + path, method="GET",
+                                     headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
+        try:
+            with opener(req, timeout=timeout) as resp:
+                out.append(json.loads(resp.read(1 << 20).decode()))
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            raise ValueError(f"read-only collection failed for {path}: {type(exc).__name__}") from None
+    return summarize_openrouter(*out)
+
+
+# ------------------------------------------------ provider coexistence
+
+def coexistence_report(catalog, enabled):
+    """Can these free providers be enabled together without a paid fallback or a shared hidden pool?"""
+    by_id = {p["provider_id"]: p for p in catalog["providers"]}
+    problems, pools = [], {}
+    for pid in enabled:
+        p = by_id.get(pid)
+        if p is None:
+            problems.append({"code": "provider_unknown", "provider": pid})
+            continue
+        if not p.get("zero_cost_rule"):
+            problems.append({"code": "zero_cost_rule_missing", "provider": pid})
+        pinned = [m for m in p.get("free_models", []) if not m.get("dynamic_router")]
+        if p.get("paid_models_present") and not pinned:
+            problems.append({"code": "no_pinned_free_model", "provider": pid,
+                             "detail": "a mixed provider needs an exact free allowlist"})
+        if any(m.get("dynamic_router") for m in p.get("free_models", [])):
+            problems.append({"code": "dynamic_router_present", "provider": pid, "severity": "info",
+                             "detail": "the router entry is never dispatched; only pinned models are"})
+        pools.setdefault(p.get("quota_scope"), []).append(pid)
+    return {"enabled": list(enabled), "fallback_policy": "none: a worker is bound to one provider/model; "
+            "exhaustion stops it and the orchestrator reassigns by explicit approval, never by provider switch",
+            "problems": [x for x in problems if x.get("severity") != "info"],
+            "info": [x for x in problems if x.get("severity") == "info"],
+            "shared_quota_pools": {k: v for k, v in pools.items() if len(v) > 1}}
+
+
+def acceptance_plan(catalog, provider_id):
+    """Bounded operator commands for one provider; each states the allowance it consumes. Printed, never run."""
+    p = next(x for x in catalog["providers"] if x["provider_id"] == provider_id)
+    cfg = "python3 scripts/ai_free_providers.py"
+    steps = [
+        {"command": f"{cfg} status", "inference_requests": 0, "purpose": "CLI, config and credential presence only"},
+        {"command": f"{cfg} validate", "inference_requests": 0, "purpose": "existing opencode.json against the "
+         "v2 schema and the zero-cost policy"},
+        {"command": f"{cfg} apply --enable {provider_id} --only-verified-free --dry-run", "inference_requests": 0,
+         "purpose": "show the exact configuration change; nothing written"},
+    ]
+    if provider_id == "openrouter":
+        steps.append({"command": f"{cfg} probe-models --provider openrouter", "inference_requests": 0,
+                      "purpose": "public catalog: confirm the pinned :free model is still zero-priced"})
+        steps.append({"command": "python3 scripts/ai_billing_guard.py openrouter-usage --live",
+                      "inference_requests": 0, "purpose": "read-only credit/usage balance (operator, one key)"})
+    steps += [
+        {"command": f"{cfg} apply --enable {provider_id} --only-verified-free", "inference_requests": 0,
+         "purpose": "write the provider (still disabled unless the credential exists); backup is automatic"},
+        {"command": None, "manual": "one Omnigent OpenCode session on a pinned model of this provider that "
+         "answers a fixed one-line prompt", "inference_requests": 1,
+         "requires": [p["zero_cost_rule"], "billing evidence status verified_free for this provider and model "
+                      "recorded first (decide must allow the launch)", "operator present"]},
+    ]
+    return {"provider": provider_id, "steps": steps,
+            "stop_if": ["any step reports a charge, a paid model, or an unexpected credential"]}
+
+
+# ------------------------------------------------------------------ CLI
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    d = sub.add_parser("decide", help="evaluate one launch from a JSON request on stdin (no network)")
+    d.add_argument("--env-names-from-environ", action="store_true",
+                   help="use this process's environment (names only) instead of the request's environment_names")
+    o = sub.add_parser("openrouter-usage", help="read-only credit/usage collection (operator only)")
+    o.add_argument("--live", action="store_true", required=True)
+    c = sub.add_parser("coexistence")
+    c.add_argument("--catalog", default=str(Path(__file__).resolve().parents[1] / "docs/ai/free-inference-providers.json"))
+    c.add_argument("providers", nargs="+")
+    args = ap.parse_args(argv)
+    if args.cmd == "decide":
+        req = json.load(sys.stdin)
+        env = os.environ if args.env_names_from_environ else {n: "x" for n in req.get("environment_names", [])}
+        out = decide_launch(worker=req["worker"], model=req.get("model"), environment=env,
+                            billing_evidence=req.get("billing_evidence"), qualified_models=req.get("qualified_models"),
+                            quota=req.get("quota"), requested_route=req.get("requested_route"),
+                            restored_environment=bool(req.get("restored_environment")))
+        print(json.dumps(out, indent=2, sort_keys=True))
+        return 0 if out["allowed"] else 5
+    if args.cmd == "openrouter-usage":
+        print(json.dumps(collect_openrouter(os.environ), indent=2, sort_keys=True))
+        return 0
+    cat = json.loads(Path(args.catalog).read_text())
+    print(json.dumps(coexistence_report(cat, args.providers), indent=2, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

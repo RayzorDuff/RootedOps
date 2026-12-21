@@ -427,6 +427,98 @@ class Manager:
                 raise
             return self._launch_result(self.load(session_id), reused=False)
 
+    # --------------------------------------------- orchestration bridge
+    def _repo_for_request(self, requested, project=None):
+        """Map the orchestration's repository identifier (policy name or ``slug``) to (project, repository)."""
+        names = [n for n, spec in self.policy["repositories"].items()
+                 if requested in (n, spec.get("slug"))]
+        _require(len(names) == 1, "repository_not_authorized",
+                 "the repository is not defined by the workspace policy", repository=requested)
+        repo = names[0]
+        projects = [n for n, p in self.policy["projects"].items() if repo in p["repositories"]
+                    and (project is None or n == project)]
+        _require(len(projects) == 1, "project_ambiguous" if projects else "repository_not_authorized",
+                 "the repository must belong to exactly one policy project (or name the project in the request)",
+                 repository=requested, projects=projects)
+        return projects[0], repo
+
+    def provision_task(self, request, *, observed_host_name=None, source_digest=None):
+        """Provision an orchestration attempt's workspace and return a ``rootedops.workspace_receipt``.
+
+        Takes the request produced by ``ai_worker_orchestration.workspace_request`` and returns the receipt shape
+        ``validate_workspace_receipt`` checks, so this manager is a drop-in provisioner: the session gets an
+        independent clone (never a linked worktree or a shared checkout) at the exact requested commit, on a new
+        task branch, verified before any inference. Refuses what it cannot guarantee: scratch tasks, resuming an
+        existing remote task branch (use the recovery import path), another account, an unverified runner host.
+        """
+        for key in ("task_id", "attempt_id", "dispatch_key", "owner_linux_account", "omnigent_host_name",
+                    "request_digest"):
+            _require(isinstance(request.get(key), str) and request[key], "request_invalid",
+                     f"the workspace request lacks {key}")
+        _require(request["owner_linux_account"] == self.account, "execution_identity_mismatch",
+                 "the request targets another Linux account", expected=request["owner_linux_account"],
+                 observed=self.account)
+        _require(observed_host_name is not None, "host_identity_unverified",
+                 "the runner's Omnigent host name could not be read; refusing to provision for an unknown runner")
+        _require(observed_host_name == request["omnigent_host_name"], "host_identity_mismatch",
+                 "this account's Omnigent runner is another host", expected=request["omnigent_host_name"],
+                 observed=observed_host_name)
+        _require(request.get("workspace_type", "repository") == "repository", "scratch_unsupported",
+                 "this provisioner manages repository workspaces; scratch tasks use the legacy provisioner")
+        _require(not request.get("existing_branch"), "checkpoint_resume_unsupported",
+                 "resuming an existing task branch needs the recovery import path, not a fresh clone")
+        _require(FULL_SHA.fullmatch(request.get("base_sha") or ""), "request_invalid",
+                 "base_sha must be a full commit id")
+        project, repo = self._repo_for_request(request.get("repository"), request.get("project"))
+        branch, base = request["branch"], request["base_sha"]
+        cache = self.ensure_cache(repo)
+        authorization = {"read": "verified_fetch", "write": "not_required"}
+        if request.get("write_access"):
+            # Contacts receive-pack (where the host enforces write permission) and sends nothing.
+            _require(git(cache, "cat-file", "-e", f"{base}^{{commit}}", check=False).returncode == 0,
+                     "revision_not_found", "the base commit is not in the authorized remote", revision=base)
+            dry = git(cache, "push", "--dry-run", "--porcelain", "origin", f"{base}:refs/heads/{branch}",
+                      check=False)
+            _require(dry.returncode == 0, "repository_write_unauthorized",
+                     "this account cannot push to the task branch on the authorized remote",
+                     stderr=_scrub(dry.stderr.decode(errors="replace"))[-300:])
+            authorization["write"] = "verified_push_dry_run"
+        digest8 = hashlib.sha256(request["attempt_id"].encode()).hexdigest()[:10]
+        session_id = request["attempt_id"] if NAME.fullmatch(request["attempt_id"]) \
+            and len(request["attempt_id"]) <= 52 else f"attempt-{digest8}"
+        launch = self.provision(
+            session_id, project, revisions={repo: base}, repositories=[repo], branch=branch,
+            worker={"account": self.account, "host": observed_host_name},
+            assignment=f"task {request['task_id']} attempt {request['attempt_id']}\n")
+        _require(launch["launch_permitted"], "workspace_unverified",
+                 "the provisioned workspace failed verification", verification=launch["verification"])
+        path = os.path.realpath(launch["launch_directory"])
+        head = gtext(path, "rev-parse", "HEAD")
+        dirty = [line for line in gtext(path, "status", "--porcelain=v1", "--untracked-files=all").splitlines() if line]
+        untracked = sum(1 for line in dirty if line.startswith("??"))
+        stash = len([x for x in gtext(path, "stash", "list").splitlines() if x])
+        ahead = int(gtext(path, "rev-list", "--count", f"{base}..HEAD") or 0)
+        receipt = {
+            "schema_version": SCHEMA_VERSION, "kind": "rootedops.workspace_receipt",
+            "workspace_type": "repository", "request_digest": request["request_digest"],
+            "task_id": request["task_id"], "attempt_id": request["attempt_id"],
+            "dispatch_key": request["dispatch_key"], "linux_account": self.account,
+            "omnigent_host_name": observed_host_name, "repository": request["repository"], "branch": branch,
+            "base_rev": base, "head_rev": head, "start_verified": head == base,
+            "workspace_id": "ws-" + hashlib.sha256(f"{self.account}:{path}".encode()).hexdigest()[:16],
+            "path": path, "session_workspace": launch["workspace"], "workspace_manager": "session-workspace",
+            "session_id": session_id, "independent_clone": True,
+            "worktree_status": "already_exists" if launch["reused"] else "created",
+            "dirty_count": len(dirty) - untracked, "untracked_count": untracked, "stash_count": stash,
+            "unpublished_commits": ahead, "authorization": authorization,
+            "provisioned_at": iso(),
+            "provisioner": {"name": "ai_session_workspace",
+                            "revision": source_digest or "sha256:" + hashlib.sha256(
+                                Path(__file__).read_bytes()).hexdigest()},
+            "permission_contract": {"mode": "supervised_approval", "unattended_execution_authorized": False},
+        }
+        return receipt
+
     def _fetch_checkpoint(self, dest, repo, entry, fork):
         src = fork["source_repo_paths"][repo]
         sha = fork["checkpoints"][repo]
@@ -1183,6 +1275,9 @@ def build_parser():
         (("--revision",), {"action": "append", "default": [], "help": "REPO=REV (branch, tag or full commit)"}),
         (("--branch",), {}), (("--assignment",), {"help": "assignment markdown file"}),
         (("--worker-host",), {}), (("--harness",), {}), (("--model",), {}))
+    add("provision-task", (("--request-json",), {"required": True}), (("--observed-host-name",), {}),
+        (("--omnigent-config",), {}), (("--source-digest",), {}),
+        help="provision for an orchestration attempt and print a rootedops.workspace_receipt")
     add("add-repo", (("--session-id",), {}), (("--repository",), {"required": True}), (("--revision",), {}),
         (("--cwd",), {"help": "infer the session from a path inside it"}))
     add("verify", sid, (("--cwd",), {}), (("--pid",), {"type": int}), (("--session-json",), {}))
@@ -1233,6 +1328,17 @@ def run(args, manager=None):
         assignment = Path(args.assignment).read_text() if args.assignment else ""
         return manager.provision(args.session_id, args.project, revisions=_pairs(args.revision, "--revision"),
                                  repositories=args.repository, branch=args.branch, worker=worker, assignment=assignment)
+    if c == "provision-task":
+        try:
+            request = json.loads(args.request_json)
+        except ValueError:
+            raise SessionWorkspaceError("request_invalid", "--request-json is not valid JSON") from None
+        _require(isinstance(request, dict), "request_invalid", "the request must be a JSON object")
+        host = args.observed_host_name
+        if host is None:
+            cleanup = _load("ai_workspace_cleanup", "ai_workspace_cleanup.py")
+            host = cleanup.read_omnigent_host_name(str(Path.home()), args.omnigent_config)
+        return manager.provision_task(request, observed_host_name=host, source_digest=args.source_digest)
     if c == "add-repo":
         sid = args.session_id or session_from_cwd(manager, args.cwd or os.getcwd())
         return manager.add_repository(sid, args.repository, args.revision)

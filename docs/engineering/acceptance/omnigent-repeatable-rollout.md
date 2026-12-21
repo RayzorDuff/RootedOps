@@ -40,6 +40,6 @@ All 38 rollout tests and 40 workspace tests run against a fake Docker CLI in CI;
 ## Not established
 
 - Test3 has no `ai-rooted`, `ai-edanks` or `ai-dank` accounts, so cross-account recovery between real worker accounts was not run; the workspace manager has only been exercised by its unit suite, locally and on Test3 as the deploy user.
-- The workspace manager is not yet wired into the Omnigent session launch path.
-- Database restoration in place was deliberately not run. Billing-route checks, free-worker activation and usage telemetry were not started.
+- The workspace manager is wired into the orchestration launch path and verified only against synthetic local remotes; no Omnigent session was created through it, and session dispatch remains disabled.
+- Database restoration in place was deliberately not run. The billing guard and free-provider acceptance plans are unit-tested with mocks only; no free worker was activated, no live provider or usage collection ran.
 - No production deployment, live login, provider canary or credential transfer occurred.

@@ -641,6 +641,36 @@ Existing sessions keep their directories; nothing is moved. For each live sessio
 
 The unit tests (`tests/test_ai_session_workspace.py`) use synthetic local repositories. A contract check of the pinned v0.24.0 package confirmed the integration points above, but a full Omnigent server and runner acceptance has not been run.
 
+### Orchestrated launch path
+
+The orchestrator no longer has to trust a shared or linked checkout. `ai_session_workspace.py provision-task` takes the request from `ai_worker_orchestration.workspace_request` and prints the `rootedops.workspace_receipt` that `validate_workspace_receipt` checks, so it is a drop-in provisioner for `provision(store, task_id, provisioner)`:
+
+```bash
+python3 scripts/ai_session_workspace.py provision-task --request-json "$REQUEST_JSON"   # as the worker account
+```
+
+It confirms the Linux account and the runner's Omnigent host name (read from the runner configuration; an unreadable name is a refusal), resolves the repository through the workspace policy (policy name or `slug`), verifies write access to the task branch with a push dry-run only when the task needs it, and creates an independent clone at the exact `base_sha` on the new task branch. It refuses scratch tasks and the resume of an existing remote task branch (use the recovery import path), and it reports a reused directory's dirty, untracked, stash and unpublished-commit counts so a launch never silently reuses unsaved work.
+
+`build_launch_request(..., require_session_workspace=True)` accepts only such a receipt for a repository task. It binds the absolute directory with no `git` option, so Omnigent neither creates a worktree from it nor adopts it, and labels the session `rootedops.workspace_manager`. A legacy worktree receipt, a path outside the session workspace, or a receipt that does not attest an independent clone is refused. After the session exists and before any prompt, `verify_session_workspace(snapshot, request, receipt)` must report `verified` (`pending` waits; `mismatch` stops the launch); `ai_session_workspace.py verify --session-json` performs the same check against the live process. Session dispatch itself is still disabled in `ai_worker_omnigent_adapter.py`; this wiring makes every dispatchable request carry the verified workspace and is exercised by `tests/test_ai_session_launch_integration.py`.
+
+### Billing protection and free workers
+
+`scripts/ai_billing_guard.py` makes the launch decision fail closed, using environment-variable names only. A launch is refused unless the route's billing status is verified (`verified_free` or `subscription_included`), fresh (24 hours) and about the same provider and exact model; the model is pinned and qualified for the harness (no dynamic router, no harness default); and no credential for another or metered route is present (for example `ANTHROPIC_API_KEY` on a Claude subscription worker, or any other provider's key on a free route). An exhausted worker is not moved to another route, and a restored environment may not hold production billing credentials. Unknown billing is never treated as free.
+
+```bash
+python3 scripts/ai_billing_guard.py coexistence google groq openrouter     # can these be enabled together?
+python3 scripts/ai_billing_guard.py decide < launch-request.json            # exit 5 = refused; no network
+python3 scripts/ai_billing_guard.py openrouter-usage --live                 # operator only: two read-only GETs
+```
+
+Free providers coexist because a worker is bound to one provider and exact model: there is no cross-provider fallback, and exhaustion stops the worker until the operator reassigns it. Quota pools are reported (OpenRouter's free pool is account-wide, so extra keys add no capacity; Gemini limits are per Google Cloud project, and a project with an active billing account is billed). The bounded acceptance commands for a provider come from `ai_billing_guard.acceptance_plan` and use only `ai_free_providers.py status`, `validate`, `apply --dry-run` and, for OpenRouter, the catalog probe, which spend no inference; the single live canary stays a manual, operator-present step.
+
+Claude usage is recorded from a supported source (CLI JSON, a read-only API, local telemetry or the native usage screen) as five-hour and weekly percentages; unreported windows stay unknown. An API-equivalent cost estimate is informational and is never presented as a subscription charge or as spend. OpenRouter collection reports purchased credits, usage, remaining balance (negative balance blocks free models), the daily free cap (50, or 1,000 once at least 10 credits were purchased) and per-key usage, leaving anything the API does not return as unresolved.
+
+### Historical worker performance evidence
+
+`scripts/ai_worker_performance_evidence.py` defines the record contract for results gathered in GitHub issues: exact worker, harness, model and provider; task type; whether the result was `verified` (by someone other than the worker) or `worker_reported`; the outcome; every metric present or `"unknown"`; recovery events; and an issue/PR URL or private-file digest. A worker is never classified from one result: `classify` needs at least five verified records in the same task type, model and harness, never mixes cells, and its output is descriptive, not a qualification.
+
 ## Backup, TestN restore, and validation boundary
 
 When the `omnigent` group is installed, `scripts/recovery_bundle.py` and `backup/backup-stack.sh` capture `db/omnigent-postgres.sql.gz` and `volumes/omnigent_data.tgz` in both global and grouped (`chat` snapshot group) nightly backups.
