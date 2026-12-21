@@ -62,6 +62,10 @@ def request_erp_customer(url, authorization, method, payload):
         # Preserve the canonical TLS name and certificate verification at the origin.
         local_origin = ['--resolve', 'erp.danks.store:443:127.0.0.1',
                         '--noproxy', 'erp.danks.store']
+    ca_file = os.environ.get('COMMERCE_ISOLATED_CA_FILE', '')
+    if ca_file and (parsed.hostname or '').endswith('.test'):
+        # Isolated acceptance target (isolated_target.py): its private CA, never for production names.
+        local_origin += ['--cacert', ca_file]
     result = subprocess.run(
         ['curl', '--disable', '--config', '-', '--silent', '--max-time', '60',
          '--proto', '=https', *local_origin, '--header', 'Content-Type: application/json',

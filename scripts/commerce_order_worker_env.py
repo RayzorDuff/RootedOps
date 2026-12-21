@@ -31,6 +31,11 @@ ROLES = {
         'optional': {'COMMERCE_JURISDICTION_EVIDENCE_KEY', 'COMMERCE_CHECKOUT_RESOLVER_TOKEN',
                      'COMMERCE_CO_TTR_API_TOKEN', 'COMMERCE_CHECKOUT_CATALOG_RUNTIME'},
     },
+    # Reviewed stock publication (scripts/commerce_stock_publish_local.py): restricted MP DSN only.
+    'stock': {
+        'required': {'COMMERCE_STOCK_MP_DSN'},
+        'optional': set(),
+    },
     'gift-worker': {
         'required': {'COMMERCE_LIVE_INBOX_DSN', 'COMMERCE_LIVE_MP_DSN', 'ERP_AUTHORIZATION',
                      'COMMERCE_CHANNEL_TAX_EVIDENCE_KEY'},

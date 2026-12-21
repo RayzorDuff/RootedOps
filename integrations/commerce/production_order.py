@@ -18,8 +18,12 @@ from orders import TAX_REVIEW_ACTIONS, normalize_order
 from shipment_reconciliation import reconcile_shipment
 from zero_balance_reconciliation import reconcile_zero_balance
 from mp_publication import publish
+from isolated_target import PRODUCTION, resolve as resolve_destination
 
 SITE, ERP = 'danks.store', 'https://erp.danks.store'
+# Reviewed destination for this process: the production pin unless main() resolves a
+# host-declared isolated acceptance target (isolated_target.py). SITE is the logical channel.
+DEST = PRODUCTION
 STAMP = '%Y-%m-%dT%H:%M:%S'
 
 
@@ -261,8 +265,8 @@ def cycle(inbox, mp, config):
         if quote.get('source_order') != order_id:
             raise ValueError('Reviewed quote differs from its numeric filename')
         policy = dict(base_policy, tax_quotes={**base_policy.get('tax_quotes', {}), order_id: quote})
-        erp = ReviewedERP(ERP, os.environ['ERP_AUTHORIZATION'], {}, request_erp_customer,
-                          mapping_policy=policy, production=True)
+        erp = ReviewedERP(DEST.erp_origin, os.environ['ERP_AUTHORIZATION'], {}, request_erp_customer,
+                          mapping_policy=policy, production=True, destination=DEST)
         worked = deliver_one(inbox, mp, erp, site=SITE, order_id=order_id,
                              pilot_configs={SITE: pilot_config(config, mp=mp, order_id=order_id)})
         outcome = dict(order_id=order_id, worked=worked)
@@ -314,8 +318,8 @@ def routine_cycle(inbox, mp, config):
     policies = dict(config['draft_policy'], routine=True, gift_only=gift_only)
     if policies.get('allow_zero_tax_fixture'):
         raise ValueError('Routine production admission requires channel tax evidence')
-    erp = ReviewedERP(ERP, os.environ['ERP_AUTHORIZATION'], {}, request_erp_customer,
-                      mapping_policy=policies, production=True)
+    erp = ReviewedERP(DEST.erp_origin, os.environ['ERP_AUTHORIZATION'], {}, request_erp_customer,
+                      mapping_policy=policies, production=True, destination=DEST)
     if not gift_only:
         clover = CloverSandboxEvidence(
             site_key=SITE, merchant_id=os.environ['CLOVER_LIVE_MERCHANT_ID'],
@@ -493,6 +497,14 @@ def main():
         parser.error('Explicit production opt-in and private config required')
     if config.get('catalog_mode', 'legacy_24') not in SUPPORTED_CATALOG_MODES:
         parser.error('Unsupported catalog_mode')
+    global DEST
+    try:
+        DEST = resolve_destination(config)
+    except ValueError as exc:
+        parser.error(f'Reviewed destination required: {exc}')
+    if DEST.isolated and DEST.ca_file:
+        # Private acceptance CA, honoured by the ERP transport for .test origins only.
+        os.environ['COMMERCE_ISOLATED_CA_FILE'] = DEST.ca_file
     if args.event_id and (args.command not in ('replay', 'work-once')
                           or not re.fullmatch(r'[a-f0-9]{64}', args.event_id)):
         parser.error('Choose an exact authenticated receipt digest for replay or recovery')
@@ -520,10 +532,10 @@ def main():
             if not dsn:
                 parser.error('COMMERCE_LIVE_MP_DSN required for review in dynamic_reviewed mode')
             review_mp = PostgresInventory(connector(dsn, config['mp_database']),
-                                          erp_site='erp.danks.store', production=True)
+                                          erp_site=DEST.erp_site, production=True, destination=DEST)
         elif os.environ.get('COMMERCE_LIVE_MP_DSN', '').strip():
             review_mp = PostgresInventory(connector(os.environ['COMMERCE_LIVE_MP_DSN'], config['mp_database']),
-                                          erp_site='erp.danks.store', production=True)
+                                          erp_site=DEST.erp_site, production=True, destination=DEST)
         print(json.dumps(review_order(inbox, key, config, cutoff, mp=review_mp)))
         return
     if command == 'status':
@@ -545,10 +557,10 @@ def main():
         if config.get('operator_admission_enabled') is True:
             from operator_admission import mount_operator_admission
             reader = PostgresInventory(connector(os.environ['COMMERCE_LIVE_MP_DSN'], config['mp_database']),
-                                       erp_site='erp.danks.store', production=True)
+                                       erp_site=DEST.erp_site, production=True, destination=DEST)
             handler = mount_operator_admission(handler, inbox, reader, SITE,
                                                os.environ['COMMERCE_ORDER_OPERATOR_TOKEN'],
-                                               admission_status, order_ledger, erp_origin=ERP,
+                                               admission_status, order_ledger, erp_origin=DEST.erp_origin,
                                                config=config,
                                                decision_token=_proxy_decision_token(),
                                                actor_tokens=_load_operator_actor_tokens(),
@@ -566,10 +578,10 @@ def main():
             return [b'']
 
         reader = PostgresInventory(connector(os.environ['COMMERCE_LIVE_MP_DSN'], config['mp_database']),
-                                   erp_site='erp.danks.store', production=True)
+                                   erp_site=DEST.erp_site, production=True, destination=DEST)
         handler = mount_operator_admission(not_found, inbox, reader, SITE,
                                            os.environ['COMMERCE_ORDER_OPERATOR_TOKEN'],
-                                           admission_status, order_ledger, erp_origin=ERP,
+                                           admission_status, order_ledger, erp_origin=DEST.erp_origin,
                                            config=config,
                                            decision_token=_proxy_decision_token(),
                                            actor_tokens=_load_operator_actor_tokens(),
@@ -578,7 +590,7 @@ def main():
             server.serve_forever()
         return
     mp = PostgresInventory(connector(os.environ['COMMERCE_LIVE_MP_DSN'], config['mp_database']),
-                           erp_site='erp.danks.store', production=True)
+                           erp_site=DEST.erp_site, production=True, destination=DEST)
     if command == 'catalog-observed':
         from destination_jurisdiction import policy_digest
         if config.get('catalog_mode') != 'dynamic_reviewed':
@@ -605,14 +617,16 @@ def main():
     if command == 'cycle':
         result = {'orders': cycle(inbox, mp, config)}
         if config.get('publication_enabled') is True:
-            erp = ReviewedERP(ERP, os.environ['ERP_AUTHORIZATION'], {}, request_erp_customer, production=True)
+            erp = ReviewedERP(DEST.erp_origin, os.environ['ERP_AUTHORIZATION'], {}, request_erp_customer, production=True,
+                              destination=DEST)
             result['publication'] = publish(mp, erp, config)
         print(json.dumps(result))
         return
     if command == 'publish':
         if config.get('publication_enabled') is not True:
             parser.error('Explicit MP publication opt-in required')
-        erp = ReviewedERP(ERP, os.environ['ERP_AUTHORIZATION'], {}, request_erp_customer, production=True)
+        erp = ReviewedERP(DEST.erp_origin, os.environ['ERP_AUTHORIZATION'], {}, request_erp_customer, production=True,
+                              destination=DEST)
         print(json.dumps(publish(mp, erp, config)))
         return
     policy = config['draft_policy']
@@ -625,8 +639,8 @@ def main():
         policy = dict(policy, tax_quotes={**policy.get('tax_quotes', {}), order_id: quote})
     if policy.get('allow_zero_tax_fixture'):
         parser.error('Use a reviewed production destination tax quote')
-    erp = ReviewedERP(ERP, os.environ['ERP_AUTHORIZATION'], {}, request_erp_customer,
-                      mapping_policy=policy, production=True)
+    erp = ReviewedERP(DEST.erp_origin, os.environ['ERP_AUTHORIZATION'], {}, request_erp_customer,
+                      mapping_policy=policy, production=True, destination=DEST)
     if command == 'work-once':
         row = pilot_config(config, mp=mp, order_id=order_id)
         if args.tax_quote is None and config.get('channel_tax_policy', {}).get('enabled') is True:

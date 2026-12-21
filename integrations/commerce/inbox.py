@@ -611,11 +611,18 @@ def deliver_one(inbox, mp_target, erp_target, *, max_attempts=5, retry_seconds=3
 
 
 class PostgresInventory:
-    def __init__(self,connect,erp_site='erp-test.danks.store', *, production=False):
+    def __init__(self,connect,erp_site='erp-test.danks.store', *, production=False, destination=None):
         from staging_origin import staging_origin
         from urllib.parse import urlsplit
-        self.erp_site = (erp_site if production and erp_site == 'erp.danks.store'
-                         else urlsplit(staging_origin('https://'+erp_site,'erp')).hostname)
+        from isolated_target import accepts_erp
+        if production and destination is not None:
+            # Production code path: the production pin or a validated isolated target (isolated_target.py).
+            if not accepts_erp(destination, site=erp_site):
+                raise ValueError('ERP site differs from the reviewed destination')
+            self.erp_site = erp_site
+        else:
+            self.erp_site = (erp_site if production and erp_site == 'erp.danks.store'
+                             else urlsplit(staging_origin('https://'+erp_site,'erp')).hostname)
         self.connect=connect
         self.production = production
 
@@ -728,12 +735,20 @@ class PostgresInventory:
 
 class ReviewedERP:
     """Transport adapter: order-specific commercial draft must be reviewed first."""
-    def __init__(self,base,authorization,approved,request, *, mapping_policy=None, production=False):
+    def __init__(self,base,authorization,approved,request, *, mapping_policy=None, production=False,
+                 destination=None):
         from staging_origin import staging_origin
-        self.base = base if production and base == 'https://erp.danks.store' else staging_origin(base, 'erp')
+        from isolated_target import accepts_erp
+        if production and destination is not None:
+            if not accepts_erp(destination, base=base):
+                raise ValueError('ERP origin differs from the reviewed destination')
+            self.base = base
+        else:
+            self.base = base if production and base == 'https://erp.danks.store' else staging_origin(base, 'erp')
         self.authorization, self.approved, self.request = authorization, approved, request
         self.production = production
         self.mapping_policy = mapping_policy
+        self.destination = destination if production else None
     def draft_for(self, event):
         key = '|'.join(event[field] for field in ('provider', 'site_key', 'external_order_id'))
         draft = self.approved.get(key)

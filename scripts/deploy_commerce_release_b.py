@@ -52,6 +52,8 @@ SYSTEMD_UNITS = (
     'rootedops-postage-reconciliation.timer',
     'rootedops-commerce-notifications.service',
     'rootedops-commerce-notifications.timer',
+    'rootedops-stock-publisher.service',
+    'rootedops-stock-publisher.timer',
 )
 
 COMPONENT_MARKERS = {
@@ -71,6 +73,7 @@ COMPONENT_MARKERS = {
     'gift-admission': ('commerce-order-worker-authorized',),
     'postage': ('commerce-postage-authorized',),
     'notifications': ('commerce-notifications-authorized',),
+    'stock': ('commerce-stock-authorized',),
 }
 
 COMPONENT_UNITS = {
@@ -90,6 +93,7 @@ COMPONENT_UNITS = {
     'gift-admission': ('rootedops-order-admission.timer', 'rootedops-order-admission.service'),
     'postage': ('rootedops-postage-reconciliation.timer', 'rootedops-postage-reconciliation.service'),
     'notifications': ('rootedops-commerce-notifications.timer', 'rootedops-commerce-notifications.service'),
+    'stock': ('rootedops-stock-publisher.timer', 'rootedops-stock-publisher.service'),
 }
 
 
@@ -170,6 +174,7 @@ def project_roles(dotenv: Path, run_dir: Path, roles: list, *, dry_run: bool = F
         'catalog-metadata': 'commerce-catalog-metadata.env',
         'postage': 'commerce-postage.env',
         'notifications': 'commerce-notifications.env',
+        'stock': 'commerce-stock.env',
     }
     for role in roles:
         if role not in ROLES:
@@ -300,6 +305,7 @@ def detect_interrupted_activation(run_dir: Path) -> dict:
         'commerce-checkout-tax-authorized': 'commerce-checkout-tax.env',
         'commerce-postage-authorized': 'commerce-postage.env',
         'commerce-notifications-authorized': 'commerce-notifications.env',
+        'commerce-stock-authorized': 'commerce-stock.env',
         'catalog-requests-authorized': 'commerce-catalog-requests.env',
         'catalog-metadata-authorized': 'commerce-catalog-metadata.env',
     }
@@ -421,6 +427,15 @@ def activate_component(component: str, run_dir: Path, config_path: Path, confirm
                     or cfg.get('automation_enabled') is not True
                     or (not gift and tax.get('prepayment_required') is not True)):
                 raise ValueError('Worker requires a matching enabled ordinary or gift policy')
+    if component == 'stock':
+        # The same destination and cohort checks the publisher applies at every run.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('commerce_stock_publish_local',
+                                                      Path(__file__).with_name('commerce_stock_publish_local.py'))
+        stock = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(stock)
+        cfg = json.loads(config_path.read_text())
+        stock.reviewed_config(cfg, stock.destination(cfg))
     run_dir.mkdir(parents=True, exist_ok=True)
     written = []
     for marker in COMPONENT_MARKERS[component]:

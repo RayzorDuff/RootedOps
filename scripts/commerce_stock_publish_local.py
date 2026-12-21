@@ -18,7 +18,7 @@ PHP = r'''<?php
 $input = json_decode(base64_decode('__INPUT__'), true, 512, JSON_THROW_ON_ERROR);
 require 'wp-load.php';
 wp_set_current_user(1);
-if (untrailingslashit(get_option('home')) !== 'https://dankmushrooms.net'
+if (untrailingslashit(get_option('home')) !== $input['home']
     || !current_user_can('manage_woocommerce')
     || !function_exists('rootedops_mp_enabled') || !rootedops_mp_enabled()
     || !defined('ROOTEDOPS_MP_WOO_CUTOFF') || ROOTEDOPS_MP_WOO_CUTOFF !== $input['cutoff']) {
@@ -112,10 +112,21 @@ echo wp_json_encode(array('publication' => $result, 'products' => $readback)), P
 '''
 
 
-def reviewed_config(config):
+def destination(config):
+    """The production pin, or a host-declared isolated acceptance target (integrations/commerce/isolated_target.py)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'integrations/commerce'))
+    from isolated_target import resolve
+    dest = resolve(config)
+    if dest.isolated and not dest.wordpress_container:
+        raise ValueError('Isolated target declares no WordPress container')
+    return dest
+
+
+def reviewed_config(config, dest=None):
     from datetime import datetime, timezone
-    if (config.get('mode') != 'review' or config.get('woo_origin') != 'https://dankmushrooms.net'
-            or config.get('mp_database') != 'mushroomprocess_bridge'):
+    dest = dest or destination(config)
+    if (config.get('mode') != 'review' or config.get('woo_origin') != dest.woo_origin
+            or config.get('mp_database') != dest.mp_database):
         raise ValueError('Exact installed Woo/MP review configuration required')
     cutoff = int(datetime.strptime(config['not_before_gmt'], '%Y-%m-%dT%H:%M:%S')
                  .replace(tzinfo=timezone.utc).timestamp())
@@ -140,9 +151,10 @@ def publish(config, worker, state, *, run=subprocess.run):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'integrations/commerce'))
     from catalog_mapping import load_reviewed_cohort
     from mp_publication import inventory_snapshot
-    cutoff, legacy_mappings = reviewed_config(config)
+    dest = destination(config)
+    cutoff, legacy_mappings = reviewed_config(config, dest)
     dsn = worker['COMMERCE_LIVE_MP_DSN']
-    if conninfo_to_dict(dsn).get('dbname') != 'mushroomprocess_bridge':
+    if conninfo_to_dict(dsn).get('dbname') != dest.mp_database:
         raise ValueError('Unexpected MP database')
 
     def connect():
@@ -151,10 +163,10 @@ def publish(config, worker, state, *, run=subprocess.run):
     mp = SimpleNamespace(connect=connect)
     from catalog_mapping import publication_guard
     with publication_guard(mp):
-        return _locked(mp, config, state, run, legacy_mappings, cutoff)
+        return _locked(mp, config, state, run, legacy_mappings, cutoff, dest)
 
 
-def _locked(mp, config, state, run, legacy_mappings, cutoff):
+def _locked(mp, config, state, run, legacy_mappings, cutoff, dest=None):
     from mp_publication import inventory_snapshot
     from catalog_mapping import confirm_stock, load_reviewed_cohort, record_stock_visibility
     connect = mp.connect
@@ -188,13 +200,16 @@ def _locked(mp, config, state, run, legacy_mappings, cutoff):
         'disable_pending': disable_pending,
     }, indent=2) + '\n')
 
+    if dest is None:
+        dest = destination(config)
     encoded = base64.b64encode(json.dumps(dict(
+        home=dest.woo_origin,
         cutoff=cutoff,
         snapshot=snapshot,
         disable_pending=disable_pending,
     )).encode()).decode()
     result = run(['docker', 'exec', '-i', '-w', '/var/www/html',
-                  'dank-store-test-dank-wordpress-1', 'php'],
+                  dest.wordpress_container, 'php'],
                  input=PHP.replace('__INPUT__', encoded), text=True, capture_output=True)
     if result.returncode:
         # Configuration/identity errors only; never log connection strings or private environment.
@@ -215,12 +230,14 @@ def _locked(mp, config, state, run, legacy_mappings, cutoff):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', required=True, type=Path)
-    parser.add_argument('--worker-env', required=True, type=Path)
+    parser.add_argument('--worker-env', type=Path,
+                        help='Private JSON with COMMERCE_LIVE_MP_DSN; without it COMMERCE_STOCK_MP_DSN is read from the environment '
+                             '(rootedops-stock-publisher.service projection)')
     parser.add_argument('--state-dir', required=True, type=Path)
     args = parser.parse_args()
     os.umask(0o077)
     for path in (args.config, args.worker_env):
-        if path.stat().st_mode & 0o077:
+        if path is not None and path.stat().st_mode & 0o077:
             raise ValueError('Private configuration files required')
     args.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     if args.state_dir.stat().st_mode & 0o077:
@@ -231,7 +248,13 @@ def main():
         except BlockingIOError:
             print('Stock publication already running')
             return
-        receipt = publish(json.loads(args.config.read_text()), json.loads(args.worker_env.read_text()), args.state_dir)
+        if args.worker_env is not None:
+            worker = json.loads(args.worker_env.read_text())
+        elif os.environ.get('COMMERCE_STOCK_MP_DSN'):
+            worker = {'COMMERCE_LIVE_MP_DSN': os.environ['COMMERCE_STOCK_MP_DSN']}
+        else:
+            raise ValueError('Restricted stock DSN required')
+        receipt = publish(json.loads(args.config.read_text()), worker, args.state_dir)
         print(json.dumps(receipt))
 
 

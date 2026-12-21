@@ -219,6 +219,17 @@ class ScopedPlanTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.install(plan)
 
+    def test_stock_component_is_refused_while_the_legacy_publisher_runs(self):
+        for name in ('rootedops-stock-publisher.service', 'rootedops-stock-publisher.timer'):
+            (self.repo / 'config/systemd' / name).write_text(f'# {name}\n[Service]\nUser=root\n')
+        plan = self.plan(components=('stock',))
+        self.assertTrue(plan['ok'], plan['blockers'])
+        self.assertEqual(['commerce-stock.env'], [p['target'] for p in plan['projections']])
+        legacy = self.plan(FakeHost(active={'dank-woo-stock.timer'}), components=('stock',))
+        self.assertIn('legacy_stock_publisher_active:dank-woo-stock.timer', legacy['blockers'])
+        with self.assertRaises(RuntimeError):
+            self.install(legacy)
+
     def test_projection_changed_after_planning_is_refused_and_restored(self):
         plan = self.plan()
         self.env_value = 'changed-after-review'

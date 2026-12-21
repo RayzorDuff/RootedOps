@@ -9,7 +9,7 @@ from staging_origin import order_pair, staging_pair
 def reconcile_shipment(inventory, erp, key, reference, secret, *, production=False):
     provider, site, order_id = key
     if production:
-        order_pair(erp.base, 'https://' + site, production=True)
+        order_pair(erp.base, 'https://' + site, production=True, destination=getattr(erp, 'destination', None))
     else:
         staging_pair(erp.base, 'https://' + site)
     if provider != 'woocommerce' or not reference or not isinstance(secret, str) or len(secret) < 32:

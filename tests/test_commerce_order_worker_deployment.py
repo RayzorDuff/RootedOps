@@ -150,7 +150,21 @@ class OrderUnitContractTests(unittest.TestCase):
         self.assertIs(config['channel_tax_policy']['enabled'], False)
         self.assertEqual(set(ROLES), {'receiver', 'worker', 'gift-worker', 'operator', 'checkout-tax',
                                       'catalog-tax', 'catalog-participant', 'catalog-requests', 'catalog-metadata',
-                                      'postage', 'notifications'})
+                                      'postage', 'notifications', 'stock'})
+
+    def test_stock_publisher_unit_is_gated_and_holds_only_the_stock_dsn(self):
+        service = self.unit('rootedops-stock-publisher.service')
+        timer = self.unit('rootedops-stock-publisher.timer')
+        for setting in ('ConditionPathExists=/run/rootedops/commerce-stock-authorized',
+                        'ConditionPathExists=/run/rootedops/commerce-stock.env',
+                        'EnvironmentFile=/run/rootedops/commerce-stock.env',
+                        'LoadCredential=commerce-stock.json:/etc/rootedops/commerce-stock.json',
+                        'NoNewPrivileges=yes', 'ProtectSystem=strict', 'commerce_stock_publish_local.py --config'):
+            self.assertIn(setting, service)
+        self.assertNotIn('--worker-env', service)
+        self.assertIn('OnUnitInactiveSec=60s', timer)
+        self.assertNotIn('WantedBy', service + timer)
+        self.assertEqual(ROLES['stock'], {'required': {'COMMERCE_STOCK_MP_DSN'}, 'optional': set()})
 
     def test_catalog_participant_unit_is_gated_and_hardened(self):
         service = self.unit('rootedops-catalog-participant@.service')

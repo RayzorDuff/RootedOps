@@ -38,19 +38,21 @@ COMPONENT_UNIT_FILES = {
     'gift-admission': ('rootedops-order-admission.service', 'rootedops-order-admission.timer'),
     'postage': ('rootedops-postage-reconciliation.service', 'rootedops-postage-reconciliation.timer'),
     'notifications': ('rootedops-commerce-notifications.service', 'rootedops-commerce-notifications.timer'),
+    'stock': ('rootedops-stock-publisher.service', 'rootedops-stock-publisher.timer'),
 }
 COMPONENT_ROLES = {
     'operator': ('operator',), 'receiver': ('receiver',), 'checkout-tax': ('checkout-tax',),
     'catalog-participants': ('catalog-participant',), 'catalog-tax': ('catalog-tax',),
     'catalog-requests': ('catalog-requests',), 'catalog-metadata': ('catalog-metadata',),
     'admission': ('worker',), 'gift-admission': ('gift-worker',), 'postage': ('postage',),
-    'notifications': ('notifications',),
+    'notifications': ('notifications',), 'stock': ('stock',),
 }
 # Units whose activity means the component is running (instances are matched by prefix).
 COMPONENT_RUNTIME = {
     'catalog-requests': ('rootedops-catalog-requests.socket', 'rootedops-catalog-requests@'),
     'catalog-metadata': ('rootedops-catalog-metadata.socket', 'rootedops-catalog-metadata@'),
 }
+LEGACY_STOCK_UNITS = ('dank-woo-stock.timer', 'dank-woo-stock.service')
 CATALOG_PORTS = {'catalog-requests': 8104, 'catalog-metadata': 8105}
 CATALOG_PROJECTIONS = {'catalog-requests': 'commerce-catalog-requests.env',
                        'catalog-metadata': 'commerce-catalog-metadata.env'}
@@ -353,7 +355,7 @@ def scoped_plan(*, repo, systemd_dir, run_dir, dotenv, components, render, proje
                       'catalog-participant': 'commerce-catalog-participant.env', 'operator': 'commerce-order-operator.env',
                       'receiver': 'commerce-order-receiver.env', 'worker': 'commerce-order-worker.env',
                       'gift-worker': 'commerce-order-worker.env', 'postage': 'commerce-postage.env',
-                      'notifications': 'commerce-notifications.env'}
+                      'notifications': 'commerce-notifications.env', 'stock': 'commerce-stock.env'}
         for role in roles:
             state, digest = projection_change(dotenv, run_dir, role_files[role], role, project)
             if state == 'unsafe':
@@ -385,6 +387,12 @@ def scoped_plan(*, repo, systemd_dir, run_dir, dotenv, components, render, proje
             blockers.append('firewall_state_unknown')
     elif any(not b['listen'].startswith('127.') for b in binds):
         warnings.append('firewall_not_validated: pass --n8n-source <n8n network CIDR>')
+    if 'stock' in components:
+        # One stock publisher per host: the legacy cutover unit and this component would double-publish.
+        for legacy in LEGACY_STOCK_UNITS:
+            load, active_state = unit_state(legacy, run)
+            if load == 'loaded' and active_state in ('active', 'activating', 'reloading'):
+                blockers.append('legacy_stock_publisher_active:' + legacy)
     changes = {}
     for component in components:
         names = set(COMPONENT_UNIT_FILES[component])
