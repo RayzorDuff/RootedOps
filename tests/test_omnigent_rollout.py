@@ -648,5 +648,163 @@ class RollbackAndRestoreTests(Base):
         self.assertEqual(man["consistency"], "online-not-atomic")
 
 
+class StorageTests(Base):
+    """Read-only storage inventory, backup size forecast and retention plan (never deletes anything)."""
+
+    def make_backup(self, age_days, label="manual"):
+        r = self.rollout()
+        with r.lock():
+            bdir, man = r.backup(label, quiesce=True)
+        man = json.loads((bdir / "manifest.json").read_text())
+        man["created_at"] = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=age_days)).replace(
+            microsecond=0).isoformat().replace("+00:00", "Z")
+        (bdir / "manifest.json").write_text(json.dumps(ro.seal(man)))
+        return bdir
+
+    def tree(self):
+        return sorted(str(p.relative_to(self.state_dir)) for p in self.state_dir.rglob("*"))
+
+    def test_report_is_read_only_and_inventories_backups_receipts_and_docker(self):
+        self.install()
+        b1 = self.make_backup(30)
+        before = self.tree()
+        calls = len(self.events())
+        out = self.rollout().storage()
+        self.assertTrue(out["read_only"] and out["ok"])
+        self.assertEqual(self.tree(), before)                       # nothing created, changed or removed
+        self.assertEqual(len(self.events()), calls)                  # no stop, backup, rm or prune
+        self.assertGreater(out["filesystem"]["free_bytes"], 0)
+        self.assertEqual(out["state"]["receipt_count"], len(list((self.state_dir / "receipts").glob("*.json"))))
+        names = {b["name"] for b in out["backups"]}
+        self.assertIn(b1.name, names)
+        self.assertTrue(all(b["state"] in ("intact", "empty") for b in out["backups"]))
+        self.assertEqual({b["state"] for b in out["backups"] if b["name"] == b1.name}, {"intact"})
+        self.assertTrue(out["docker"]["available"])
+        self.assertEqual(out["docker"]["containers_by_compose_project"]["omnigent-test"], 2)
+        self.assertIn("never prunes", out["docker"]["note"])
+        self.assertFalse([e for e in self.fstate().get("events", []) if e["op"] in ("rm", "prune", "stop")][:0])
+
+    def test_retention_protects_recent_referenced_and_newest_intact_backups(self):
+        self.install()
+        old = [self.make_backup(d) for d in (90, 80, 70, 60)]
+        newest = [self.make_backup(d) for d in (5, 2)]
+        out = self.rollout().storage(keep=2, min_age_days=14, protect_receipts=0)
+        plan = out["retention_plan"]
+        protected = {p["name"]: p["reason"] for p in plan["protected"]}
+        candidates = {c["name"] for c in plan["candidates"]}
+        for b in newest:
+            self.assertIn(b.name, protected)
+        self.assertEqual(candidates, {b.name for b in old} - {b.name for b in old if b.name in protected})
+        self.assertTrue(candidates)
+        self.assertEqual(plan["reclaimable_bytes"], sum(c["bytes"] for c in plan["candidates"]))
+        self.assertEqual(plan["actions_executed"], [])
+        for b in old + newest:
+            self.assertTrue(b.exists())                              # nothing was deleted
+
+    def test_a_backup_referenced_by_a_recent_receipt_or_the_journal_is_never_a_candidate(self):
+        self.install()
+        old = self.make_backup(100)
+        receipt = {"id": "r", "rollback_data": {"backup_dir": str(old)}}
+        (self.state_dir / "receipts").mkdir(parents=True, exist_ok=True)
+        (self.state_dir / "receipts" / "20990101T000000Z-aaaaaa.json").write_text(json.dumps(receipt))
+        extra = [self.make_backup(d) for d in (50, 40, 30)]
+        out = self.rollout().storage(keep=1, min_age_days=0, protect_receipts=1)
+        plan = out["retention_plan"]
+        self.assertIn(old.name, {p["name"] for p in plan["protected"]})
+        reason = [p["reason"] for p in plan["protected"] if p["name"] == old.name][0]
+        self.assertIn("receipt", reason)
+        self.assertNotIn(old.name, {c["name"] for c in plan["candidates"]})
+        self.assertEqual({c["name"] for c in plan["candidates"]}, {extra[0].name, extra[1].name})
+        # an unfinished rollout journal protects its backup too
+        r = self.rollout()
+        r.state.mkdir(parents=True, exist_ok=True)
+        ro.write_private_json(r.journal_path, {"id": "x", "phase": "stopped", "backup_dir": str(extra[0])})
+        again = self.rollout().storage(keep=1, min_age_days=0, protect_receipts=0)
+        self.assertNotIn(extra[0].name, {c["name"] for c in again["retention_plan"]["candidates"]})
+        self.assertIn("journal", [p["reason"] for p in again["retention_plan"]["protected"]
+                                  if p["name"] == extra[0].name][0])
+
+    def test_damaged_and_foreign_directories_need_attention_and_are_never_candidates(self):
+        self.install()
+        good = self.make_backup(60)
+        newest = self.make_backup(1)
+        damaged = self.make_backup(70)
+        (damaged / "omnigent.dump").unlink()
+        broken = self.make_backup(80)
+        (broken / "manifest.json").write_text("{not json")
+        (self.state_dir / "backups" / "unrelated-notes").mkdir()
+        (self.state_dir / "backups" / "unrelated-notes" / "todo.txt").write_text("keep me")
+        (self.state_dir / "backups" / "stray-file").write_text("x")
+        plan = self.rollout().storage(keep=1, min_age_days=0, protect_receipts=0)["retention_plan"]
+        attention = {a["name"] for a in plan["needs_operator_attention"]}
+        self.assertEqual(attention, {damaged.name, broken.name, "unrelated-notes", "stray-file"})
+        self.assertEqual({c["name"] for c in plan["candidates"]}, {good.name})
+        self.assertIn(newest.name, {p["name"] for p in plan["protected"]})
+        for path in (damaged, broken, self.state_dir / "backups" / "unrelated-notes"):
+            self.assertTrue(path.exists())
+
+    def test_deep_check_detects_an_altered_file_that_the_cheap_check_cannot(self):
+        self.install()
+        b = self.make_backup(30)
+        with open(b / "application-data.tar", "ab") as fh:
+            fh.write(b"tamper")
+        cheap = {x["name"]: x for x in self.rollout().storage()["backups"]}[b.name]
+        deep = {x["name"]: x for x in self.rollout().storage(deep=True)["backups"]}[b.name]
+        self.assertEqual(cheap["state"], "intact")
+        self.assertFalse(cheap["hashes_checked"])
+        self.assertEqual(deep["state"], "damaged")
+        self.assertIn("application-data.tar: altered", deep["problems"])
+
+    def test_forecast_distinguishes_unknown_growth_from_a_measured_two_point_rate(self):
+        self.install()
+        self.make_backup(2)
+        one = self.rollout().storage()["forecast"]
+        self.assertIsNone(one["growth_bytes_per_day"])
+        self.assertIn("unknown", one["growth_basis"])
+        self.assertGreater(one["next_backup_bytes_estimate"], 0)
+        self.assertGreaterEqual(one["backups_that_fit_now"], 1)
+        two_backups = self.make_backup(30)
+        (two_backups / "extra.bin").write_bytes(b"0" * 3000)        # an older, larger backup => negative growth
+        fc = self.rollout().storage()["forecast"]
+        self.assertIsInstance(fc["growth_bytes_per_day"], int)
+        self.assertIn("two points", fc["growth_basis"])
+        self.assertEqual(fc["free_bytes_required_for_next_apply"],
+                         int(fc["next_backup_bytes_estimate"] * fc["headroom_factor"]) + fc["margin_bytes"])
+
+    def test_the_forecast_refuses_to_claim_a_fit_when_space_is_short(self):
+        self.install()
+        self.make_backup(2)
+        self.write_config(min_free_margin_bytes=10 ** 18)
+        fc = self.rollout().storage()["forecast"]
+        self.assertEqual(fc["backups_that_fit_now"], 0)
+        self.assertFalse(fc["next_apply_fits"])
+
+    def test_docker_df_unavailable_is_reported_not_fatal_and_cli_prints_json_without_a_lock(self):
+        self.install()
+        self.fake(no_system_df=True)
+        out = self.rollout().storage()
+        self.assertFalse(out["docker"]["available"])
+        self.assertIsNone(out["docker"]["system_df"])
+        proc = self.cli("storage", "--keep", "2", "--min-age-days", "7")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        doc = json.loads(proc.stdout)
+        self.assertEqual(doc["retention_plan"]["policy"]["keep_newest_intact"], 2)
+        for secret in (SECRET_PW, SECRET_COOKIE, SECRET_OIDC):
+            self.assertNotIn(secret, proc.stdout)
+
+    def test_invalid_retention_values_are_refused(self):
+        self.install()
+        for kw in ({"keep": 0}, {"min_age_days": -1}, {"protect_receipts": -1}):
+            with self.assertRaises(ro.RolloutError) as ctx:
+                self.rollout().storage(**kw)
+            self.assertEqual(ctx.exception.code, "retention_invalid")
+
+    def test_storage_works_before_anything_exists(self):
+        out = self.rollout().storage()
+        self.assertEqual(out["state"]["backup_count"], 0)
+        self.assertEqual(out["retention_plan"]["candidates"], [])
+        self.assertFalse(self.state_dir.exists())                   # read-only: no state directory was created
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -222,6 +222,21 @@ if cmd == "exec":
         sys.exit(0)
     fail("unsupported exec")
 
+if cmd == "system" and args[1:2] == ["df"]:
+    if S.get("no_system_df"):
+        fail("system df unavailable")
+    for row in S.get("system_df", [{"Type": "Images", "TotalCount": "4", "Active": "2", "Size": "1.2GB",
+                                    "Reclaimable": "300MB (25%)"},
+                                   {"Type": "Local Volumes", "TotalCount": "3", "Active": "3", "Size": "900MB",
+                                    "Reclaimable": "0B (0%)"}]):
+        OUT.write((json.dumps(row) + "\n").encode())
+    sys.exit(0)
+
+if cmd == "ps":
+    for name in S.get("ps_projects", ["omnigent-test", "omnigent-test", "mp-c5", ""]):
+        OUT.write((name + "\n").encode())
+    sys.exit(0)
+
 if cmd == "cp":
     if S["containers"].get("omnigent") is None:
         fail("no such container")

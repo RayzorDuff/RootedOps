@@ -599,6 +599,191 @@ class Rollout:
         est["sufficient"] = est["known"] and est["free_bytes"] >= est["required_free_bytes"]
         return est
 
+    # ---- storage (read-only inventory, forecast and retention plan; nothing is ever deleted by this tool)
+    @staticmethod
+    def _tree_bytes(path):
+        total = 0
+        for dirpath, _dirs, files in os.walk(path, followlinks=False):
+            for name in files:
+                try:
+                    total += os.lstat(os.path.join(dirpath, name)).st_size
+                except OSError:
+                    pass
+        return total
+
+    def _docker_json_lines(self, *args):
+        proc = self.dk.run(*args, check=False, timeout=60)
+        if proc.returncode:
+            return None
+        rows = []
+        for line in proc.stdout.decode(errors="replace").splitlines():
+            try:
+                rows.append(json.loads(line))
+            except ValueError:
+                return None
+        return rows
+
+    def backup_inventory(self, deep=False):
+        """Every directory under the backup root, described without touching Docker. A directory whose manifest is
+        unreadable is reported as ``unverifiable`` and is never offered for removal."""
+        rows = []
+        if not self.backups.is_dir():
+            return rows
+        for entry in sorted(self.backups.iterdir()):
+            if entry.is_symlink() or not entry.is_dir():
+                rows.append({"name": entry.name, "path": str(entry), "state": "unverifiable",
+                             "note": "not a plain backup directory", "bytes": 0})
+                continue
+            row = {"name": entry.name, "path": str(entry), "bytes": self._tree_bytes(entry)}
+            if not any(entry.iterdir()):  # a first install makes the directory before there is anything to back up
+                row.update(state="empty", note="no files; holds no recovery point")
+                rows.append(row)
+                continue
+            try:
+                man = check_seal(json.loads((entry / "manifest.json").read_text()), "backup manifest")
+                require(man.get("kind") == BACKUP_KIND, "manifest_kind", "not a component backup")
+                missing = [n for n in man["files"] if not (entry / n).is_file()]
+                altered = [n for n in man["files"] if deep and not missing and sha256_file(entry / n) != man["files"][n]]
+                row.update(created_at=man.get("created_at"), consistency=man.get("consistency"),
+                           conversations=(man.get("conversations") or {}).get("count"),
+                           state="intact" if not missing and not altered else "damaged",
+                           hashes_checked=bool(deep and not missing))
+                if missing or altered:
+                    row["problems"] = [f"{n}: missing" for n in missing] + [f"{n}: altered" for n in altered]
+            except (OSError, ValueError, RolloutError, KeyError) as exc:
+                row.update(state="unverifiable", note=f"manifest: {_scrub(str(exc))[:120]}")
+            rows.append(row)
+        return rows
+
+    def referenced_backups(self, receipts_to_protect):
+        """Backups still needed to roll back or recover: the live journal and the newest sealed receipts."""
+        refs = {}
+        journal = self.journal()
+        if journal and journal.get("backup_dir"):
+            refs[str(journal["backup_dir"])] = "referenced by the unfinished rollout journal"
+        if self.receipts.is_dir():
+            files = sorted(self.receipts.glob("*.json"), key=lambda f: f.stat().st_mtime, reverse=True)
+            for f in files[:receipts_to_protect]:
+                try:
+                    data = json.loads(f.read_text())
+                except (OSError, ValueError):
+                    continue
+                bdir = (data.get("rollback_data") or {}).get("backup_dir") or ((data.get("backup") or {}).get("dir")
+                                                                                  if isinstance(data.get("backup"), dict) else None)
+                if bdir:
+                    refs.setdefault(str(bdir), f"referenced by recent receipt {f.name}")
+        return refs
+
+    def storage(self, *, keep=None, min_age_days=None, protect_receipts=None, deep=False):
+        """Read-only storage inventory, backup size forecast and retention plan. It never deletes or prunes."""
+        policy = (self.cfg.data.get("retention") or {})
+        keep = int(keep if keep is not None else policy.get("keep_intact_backups", 3))
+        min_age = float(min_age_days if min_age_days is not None else policy.get("min_age_days", 14))
+        protect_receipts = int(protect_receipts if protect_receipts is not None else policy.get("protect_receipts", 5))
+        require(keep >= 1 and min_age >= 0 and protect_receipts >= 0, "retention_invalid",
+                "keep must be at least 1; ages and counts cannot be negative")
+        probe = self.backups
+        while not probe.exists() and probe != probe.parent:
+            probe = probe.parent
+        usage = shutil.disk_usage(probe)
+        report = {"kind": "rootedops.omnigent_storage_report", "schema_version": 1, "observed_at": iso(),
+                  "project": self.cfg.project, "read_only": True,
+                  "filesystem": {"path": str(probe), "total_bytes": usage.total, "used_bytes": usage.used,
+                                 "free_bytes": usage.free, "used_percent": round(100 * usage.used / usage.total, 1)}}
+        # ---- inventory
+        backups = self.backup_inventory(deep=deep)
+        receipts = sorted(self.receipts.glob("*.json")) if self.receipts.is_dir() else []
+        report["state"] = {"path": str(self.state), "backup_count": len(backups),
+                           "backup_bytes": sum(b["bytes"] for b in backups),
+                           "receipt_count": len(receipts), "receipt_bytes": sum(f.stat().st_size for f in receipts),
+                           "state_bytes": self._tree_bytes(self.state) if self.state.is_dir() else 0}
+        report["backups"] = backups
+        df = self._docker_json_lines("system", "df", "--format", "{{json .}}")
+        report["docker"] = {"available": df is not None,
+                            "system_df": df, "note": "informational only; this tool never prunes images, volumes or "
+                                                    "containers, and other Compose projects are not its to touch"}
+        projects = None
+        proc = self.dk.run("ps", "-a", "--format", '{{.Label "com.docker.compose.project"}}', check=False, timeout=60)
+        if proc.returncode == 0:
+            projects = {}
+            for name in proc.stdout.decode(errors="replace").splitlines():
+                projects[name or "(not compose)"] = projects.get(name or "(not compose)", 0) + 1
+        report["docker"]["containers_by_compose_project"] = projects
+        report["docker"]["this_project"] = self.cfg.project
+        # ---- forecast
+        intact = sorted((b for b in backups if b.get("state") == "intact"), key=lambda b: b.get("created_at") or "")
+        est = None
+        try:
+            est = self.size_estimate()
+        except (RolloutError, ValueError, OSError):
+            est = None
+        latest = intact[-1]["bytes"] if intact else None
+        current = ((est["database_bytes"] or 0) + (est["data_bytes"] or 0)) if est and est.get("known") else None
+        next_backup = max(x for x in (latest, current) if x is not None) if (latest or current) else None
+        forecast = {"intact_backups_sampled": len(intact), "latest_backup_bytes": latest,
+                    "current_database_plus_data_bytes": current, "next_backup_bytes_estimate": next_backup,
+                    "margin_bytes": self.cfg.min_free_margin, "headroom_factor": self.cfg.headroom}
+        if next_backup:
+            usable = max(0, usage.free - self.cfg.min_free_margin)
+            forecast["backups_that_fit_now"] = usable // next_backup
+            forecast["free_bytes_required_for_next_apply"] = int(next_backup * self.cfg.headroom) + self.cfg.min_free_margin
+            forecast["next_apply_fits"] = usage.free >= forecast["free_bytes_required_for_next_apply"]
+        if len(intact) >= 2:
+            first, last = intact[0], intact[-1]
+            span = (dt.datetime.fromisoformat(last["created_at"].replace("Z", "+00:00"))
+                    - dt.datetime.fromisoformat(first["created_at"].replace("Z", "+00:00"))).total_seconds()
+            if span >= 3600:
+                forecast["growth_bytes_per_day"] = int((last["bytes"] - first["bytes"]) / (span / 86400))
+                forecast["growth_basis"] = f"{first['name']} .. {last['name']} (two points; not a trend)" \
+                    if len(intact) == 2 else f"{len(intact)} backups, first to last"
+        else:
+            forecast["growth_bytes_per_day"] = None
+            forecast["growth_basis"] = "fewer than two intact backups; growth is unknown, not zero"
+        report["forecast"] = forecast
+        # ---- retention plan (plan only)
+        refs = self.referenced_backups(protect_receipts)
+        keep_names = {b["name"] for b in intact[-keep:]}
+        newest_cutoff = now() - dt.timedelta(days=min_age)
+        plan = {"policy": {"keep_newest_intact": keep, "min_age_days": min_age,
+                           "protect_newest_receipts": protect_receipts}, "protected": [], "candidates": [],
+                "needs_operator_attention": []}
+        for b in backups:
+            why = None
+            if b.get("state") == "empty":
+                continue
+            if b.get("state") != "intact":
+                plan["needs_operator_attention"].append({"name": b["name"], "bytes": b["bytes"], "state": b["state"],
+                                                         "reason": b.get("note") or "; ".join(b.get("problems", []))
+                                                         or "cannot be verified; never offered for removal"})
+                continue
+            if b["name"] in keep_names:
+                why = f"one of the newest {keep} intact backups"
+            elif str(Path(b["path"])) in refs or str(Path(b["path"]).resolve()) in refs:
+                why = refs.get(str(Path(b["path"]))) or refs.get(str(Path(b["path"]).resolve()))
+            else:
+                created = dt.datetime.fromisoformat(b["created_at"].replace("Z", "+00:00")) if b.get("created_at") else None
+                if created is None or created > newest_cutoff:
+                    why = f"newer than the {min_age:g}-day minimum age"
+            if why:
+                plan["protected"].append({"name": b["name"], "bytes": b["bytes"], "reason": why})
+            else:
+                plan["candidates"].append({"name": b["name"], "path": b["path"], "bytes": b["bytes"],
+                                           "created_at": b.get("created_at"), "consistency": b.get("consistency"),
+                                           "reason": "older than every protection rule"})
+        plan["reclaimable_bytes"] = sum(c["bytes"] for c in plan["candidates"])
+        plan["free_bytes_if_all_candidates_removed"] = usage.free + plan["reclaimable_bytes"]
+        plan["actions_executed"] = []
+        plan["never_touched"] = ["Docker images, volumes and containers (any project)", "other test environments",
+                                 "the live database and application data", "the applied-state snapshot, the rollback "
+                                 "data and the journal", "unpublished development work (this tool owns none)",
+                                 "anything under the state directory that is not a backup directory"]
+        plan["how_to_apply"] = ("Review the candidates, confirm a newer verified backup exists and that "
+                                "'restore-check' passed on it, then remove a candidate yourself. This tool performs no "
+                                "deletion.")
+        report["retention_plan"] = plan
+        report["ok"] = True
+        return report
+
     # ---- planning
     def plan(self, approved_sha, *, allow_first_install=False, allow_postgres_recreate=False, require_approved=False):
         require(os.geteuid() != 0, "refuse_root", "run as the repository operator, not root")
@@ -1197,6 +1382,11 @@ def build_parser():
     bk.add_argument("--online", action="store_true", help="do not stop omnigent; the result is NOT a consistent point")
     rc = sub.add_parser("restore-check")
     rc.add_argument("--backup", required=True)
+    st = sub.add_parser("storage", help="read-only storage inventory, backup size forecast and retention plan")
+    st.add_argument("--keep", type=int, help="newest intact backups always kept (default 3)")
+    st.add_argument("--min-age-days", type=float, help="never offer a backup younger than this (default 14)")
+    st.add_argument("--protect-receipts", type=int, help="backups used by this many newest receipts are kept (default 5)")
+    st.add_argument("--verify-hashes", action="store_true", help="also re-hash every backup file (reads all data)")
     return p
 
 
@@ -1217,6 +1407,11 @@ def main(argv=None):
                           allow_postgres_recreate=args.allow_postgres_recreate)
             print(json.dumps(out, indent=2, sort_keys=True))
             return EXIT["ok"] if out["ok"] else EXIT["refused"]
+        if args.cmd == "storage":
+            out = ro.storage(keep=args.keep, min_age_days=args.min_age_days, protect_receipts=args.protect_receipts,
+                             deep=args.verify_hashes)
+            print(json.dumps(out, indent=2, sort_keys=True, default=str))
+            return EXIT["ok"]
         if args.cmd == "verify":
             out = ro.verify()
             print(json.dumps(out, indent=2, sort_keys=True))
