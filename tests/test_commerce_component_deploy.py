@@ -205,6 +205,15 @@ class ScopedPlanTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.install(plan)
 
+    def test_timer_component_step_stops_its_timer_instead_of_naming_a_catalog_command(self):
+        steps = scoped._next_steps(['stock'], ['selected_component_active:stock'], {})
+        self.assertEqual(1, len(steps))
+        self.assertIn('systemctl stop rootedops-stock-publisher.timer', steps[0])
+        self.assertIn('/run/rootedops/commerce-stock-authorized', steps[0])
+        self.assertIn('activate --component stock', steps[0])
+        self.assertNotIn('disable-catalog', steps[0])
+        self.assertNotIn('rootedops-stock-publisher.service', steps[0])
+
     def test_unchanged_active_component_is_not_blocked(self):
         self.install(self.plan())
         (self.run_dir / 'catalog-metadata-authorized').write_text('x')

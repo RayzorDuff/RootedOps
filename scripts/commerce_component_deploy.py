@@ -427,8 +427,16 @@ def _next_steps(components, blockers, changes, projections=()):
     for blocker in blockers:
         if blocker.startswith(('selected_component_active:', 'selected_component_authorized:')):
             component = blocker.split(':', 1)[1]
-            steps.append(f'Disable {component} first: sudo python3 scripts/deploy_commerce_release_b.py '
-                         f'disable-catalog --component {component} (then install, then enable-catalog again)')
+            if component in CATALOG_PORTS:
+                steps.append(f'Disable {component} first: sudo python3 scripts/deploy_commerce_release_b.py '
+                             f'disable-catalog --component {component} (then install, then enable-catalog again)')
+            else:
+                units = ' '.join(u for u in COMPONENT_UNIT_FILES[component] if u.endswith(('.timer', '.service'))
+                                 and not (u.endswith('.service') and u[:-8] + '.timer' in COMPONENT_UNIT_FILES[component]))
+                markers = ' '.join('/run/rootedops/' + m for m in _component_markers(component))
+                steps.append(f'Stop {component} first: sudo systemctl stop {units}; sudo rm -f {markers} '
+                             f'(then install, then activate --component {component} with the reviewed policy hash '
+                             'and start it again)')
         elif blocker == 'firewall_rule_missing':
             steps.append('Add the reported ufw rule(s), then re-run plan')
         elif blocker.startswith('port_in_use:'):
