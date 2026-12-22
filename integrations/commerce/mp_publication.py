@@ -4,14 +4,22 @@ import os
 from shipment_reconciliation import reconcile_shipment
 
 
-def woo_request(origin, authorization, method, path, payload=None):
+def woo_request(origin, authorization, method, path, payload=None, destination=None):
+    """POST to the installed Woo projection. A host-declared isolated destination (isolated_target.resolve)
+    replaces the production allow-list with its single declared .test shop and private CA."""
     import subprocess
-    if origin not in ('https://shop-test.danks.store', 'https://danks.store', 'https://dankmushrooms.net'):
+    isolated = destination is not None and getattr(destination, 'isolated', False)
+    if isolated:
+        if origin != destination.woo_origin:
+            raise ValueError('Exact declared isolated Woo origin required')
+    elif origin not in ('https://shop-test.danks.store', 'https://danks.store', 'https://dankmushrooms.net'):
         raise ValueError('Exact installed Woo origin required')
     if any(ord(c) < 32 for c in authorization):
         raise ValueError('Invalid authorization header')
     argv = ['curl', '--disable', '--config', '-', '--silent', '--max-time', '60',
             '--proto', '=https', '--header', 'Content-Type: application/json', '-X', method]
+    if isolated and destination.ca_file:
+        argv += ['--cacert', destination.ca_file]
     if payload is not None:
         argv += ['--data-binary', json.dumps(payload)]
     argv += ['--write-out', '\n%{http_code}', origin + '/wp-json/rootedops/v1' + path]

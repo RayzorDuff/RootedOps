@@ -17,7 +17,8 @@ from payment_reconciliation import reconcile_capture
 from orders import TAX_REVIEW_ACTIONS, normalize_order
 from shipment_reconciliation import reconcile_shipment
 from zero_balance_reconciliation import reconcile_zero_balance
-from mp_publication import publish
+from functools import partial
+from mp_publication import publish, woo_request
 from isolated_target import PRODUCTION, resolve as resolve_destination
 
 SITE, ERP = 'danks.store', 'https://erp.danks.store'
@@ -619,7 +620,7 @@ def main():
         if config.get('publication_enabled') is True:
             erp = ReviewedERP(DEST.erp_origin, os.environ['ERP_AUTHORIZATION'], {}, request_erp_customer, production=True,
                               destination=DEST)
-            result['publication'] = publish(mp, erp, config)
+            result['publication'] = publish(mp, erp, config, partial(woo_request, destination=DEST))
         print(json.dumps(result))
         return
     if command == 'publish':
@@ -627,7 +628,7 @@ def main():
             parser.error('Explicit MP publication opt-in required')
         erp = ReviewedERP(DEST.erp_origin, os.environ['ERP_AUTHORIZATION'], {}, request_erp_customer, production=True,
                               destination=DEST)
-        print(json.dumps(publish(mp, erp, config)))
+        print(json.dumps(publish(mp, erp, config, partial(woo_request, destination=DEST))))
         return
     policy = config['draft_policy']
     if args.tax_quote is not None:

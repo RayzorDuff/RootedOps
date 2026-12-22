@@ -265,3 +265,36 @@ class NotificationWorkerTests(Targets, unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ProjectionRequestTests(Targets, unittest.TestCase):
+    """The Woo shipment/inventory projection (mp_publication.woo_request) follows the resolved destination."""
+
+    def run_request(self, origin, destination=None):
+        import mp_publication
+        done = SimpleNamespace(returncode=0, stdout='{"ok": true}\n200')
+        with patch('subprocess.run', return_value=done) as run:
+            result = mp_publication.woo_request(origin, 'Basic synthetic', 'POST', '/orders/43/shipments',
+                                                {'reference': 'r'}, destination=destination)
+        return result, run.call_args.args[0]
+
+    def test_production_allow_list_is_unchanged(self):
+        import mp_publication
+        result, argv = self.run_request('https://danks.store')
+        self.assertEqual(result, {'ok': True})
+        self.assertNotIn('--cacert', argv)
+        self.assertEqual(argv[-1], 'https://danks.store/wp-json/rootedops/v1/orders/43/shipments')
+        with self.assertRaises(ValueError):
+            mp_publication.woo_request('https://shop.c5.test', 'Basic synthetic', 'POST', '/x')
+        with self.assertRaises(ValueError):
+            mp_publication.woo_request('https://shop.c5.test', 'Basic synthetic', 'POST', '/x', destination=it.PRODUCTION)
+
+    def test_isolated_destination_accepts_only_its_declared_shop_with_its_ca(self):
+        import mp_publication
+        dest = it.destination_from_declaration(self.declare())
+        result, argv = self.run_request('https://shop.c5.test', dest)
+        self.assertEqual(argv[argv.index('--cacert') + 1], DECLARATION['ca_file'])
+        self.assertEqual(argv[-1], 'https://shop.c5.test/wp-json/rootedops/v1/orders/43/shipments')
+        for origin in ('https://danks.store', 'https://dankmushrooms.net', 'https://other.c5.test'):
+            with self.assertRaises(ValueError):
+                mp_publication.woo_request(origin, 'Basic synthetic', 'POST', '/x', destination=dest)
