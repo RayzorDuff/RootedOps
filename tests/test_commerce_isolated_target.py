@@ -191,5 +191,77 @@ class StockPublisherTests(Targets, unittest.TestCase):
         self.assertEqual(dest.wordpress_container, 'dank-store-test-dank-wordpress-1')
 
 
+class NotificationWorkerTests(Targets, unittest.TestCase):
+    """shipment_notifications keeps its production allow-list unless a declared isolated target is resolved."""
+
+    def setUp(self):
+        super().setUp()
+        import shipment_notifications
+        self.sn = shipment_notifications
+        self.declare()
+        self.dest = self.resolve({'isolated_target': 'c5', 'woo_origin': 'https://shop.c5.test'})
+
+    def run_curl(self, origin, destination):
+        calls = []
+
+        def run(argv, **kwargs):
+            calls.append(argv)
+            return SimpleNamespace(returncode=0, stdout='{"order_lines": []}\n200', stderr='')
+
+        with patch.object(self.sn.subprocess, 'run', run):
+            self.sn._woo_rootedops_request(origin, 'Basic c3ludGhldGlj', 'GET', '/orders/43/fulfillment-events',
+                                           destination=destination)
+        return calls[0]
+
+    def test_production_allow_list_is_unchanged(self):
+        for destination in (None, it.PRODUCTION):
+            self.assertEqual(self.sn._validate_woo_origin('https://dankmushrooms.net', destination=destination),
+                             'https://dankmushrooms.net')
+            with self.assertRaisesRegex(ValueError, 'reviewed WooCommerce origin'):
+                self.sn._validate_woo_origin('https://shop.c5.test', destination=destination)
+        argv = self.run_curl('https://dankmushrooms.net', it.PRODUCTION)
+        self.assertNotIn('--cacert', argv)
+
+    def test_isolated_destination_accepts_only_its_declared_shop(self):
+        self.assertEqual(self.sn._validate_woo_origin('https://shop.c5.test/', destination=self.dest),
+                         'https://shop.c5.test')
+        for origin in ('https://dankmushrooms.net', 'https://danks.store', 'https://other.c5.test',
+                       'http://127.0.0.1:8080', ''):
+            with self.assertRaisesRegex(ValueError, 'declared isolated WooCommerce origin'):
+                self.sn._validate_woo_origin(origin, allow_http_loopback=True, destination=self.dest)
+        with self.assertRaises(ValueError):
+            self.sn.woo_event_transport('https://dankmushrooms.net', 'Basic c3ludGhldGlj', destination=self.dest)
+        argv = self.run_curl('https://shop.c5.test', self.dest)
+        self.assertEqual(argv[argv.index('--cacert') + 1], DECLARATION['ca_file'])
+        self.assertEqual(argv[-1], 'https://shop.c5.test/wp-json/rootedops/v1/orders/43/fulfillment-events')
+
+    def main(self, config, command='verify-config'):
+        import private_config
+        out = []
+        with patch.object(sys, 'argv', ['shipment_notifications.py', command, '--config', '/c/commerce-notifications.json']), \
+                patch.object(private_config, 'read_private_json', lambda *a, **k: dict(config)), \
+                patch.object(self.sn, 'resolve_destination', lambda c: REAL_RESOLVE(c, root=self.root, ownership=False)), \
+                patch('builtins.print', lambda value: out.append(json.loads(value))):
+            self.sn._main()
+        return out[0]
+
+    def base_config(self, **changes):
+        return dict(dict(enabled=True, woo_origin='https://shop.c5.test', site_key='danks.store',
+                         cutoff_iso='2026-12-21T00:00:00+00:00', isolated_target='c5'), **changes)
+
+    def test_worker_resolves_the_declared_target_and_refuses_mismatches(self):
+        self.assertEqual(self.main(self.base_config())['destination'], 'isolated:c5')
+        production = self.main(self.base_config(woo_origin='https://dankmushrooms.net', isolated_target=None))
+        self.assertEqual((production['destination'], production['woo_origin']), ('production', 'https://dankmushrooms.net'))
+        with self.assertRaisesRegex(it.IsolatedTargetError, 'woo_origin differs'):
+            self.main(self.base_config(woo_origin='https://dankmushrooms.net'))
+        with self.assertRaises(SystemExit):
+            self.main({k: v for k, v in self.base_config().items() if k != 'woo_origin'})
+        with self.assertRaisesRegex(it.IsolatedTargetError, 'No isolated target declaration'):
+            self.main(self.base_config(isolated_target='c6'))
+        with self.assertRaisesRegex(ValueError, 'reviewed WooCommerce origin'):
+            self.main(self.base_config(woo_origin='https://shop.c5.test', isolated_target=None))
+
+
 if __name__ == '__main__':
     unittest.main()

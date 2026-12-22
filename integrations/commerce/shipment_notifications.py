@@ -31,6 +31,8 @@ import sqlite3
 import subprocess
 from urllib.parse import quote
 
+from isolated_target import resolve as resolve_destination
+
 MILESTONES = (
     'order_received',
     'preparing',
@@ -712,8 +714,20 @@ def build_fulfillment_event(evidence: dict, *, cutoff_iso: str) -> dict:
     return payload
 
 
-def _validate_woo_origin(origin: str, *, allow_http_loopback: bool = False) -> str:
+def _isolated(destination):
+    """The validated isolated destination (isolated_target.resolve), or None for the production pin."""
+    return destination if destination is not None and getattr(destination, 'isolated', False) else None
+
+
+def _validate_woo_origin(origin: str, *, allow_http_loopback: bool = False, destination=None) -> str:
     cleaned = (origin or '').strip().rstrip('/')
+    isolated = _isolated(destination)
+    if isolated is not None:
+        # A host-declared isolated acceptance target accepts only its own declared .test shop,
+        # never a production origin or loopback; the production allow-list below is unchanged.
+        if cleaned and cleaned == isolated.woo_origin:
+            return cleaned
+        raise ValueError('Exact declared isolated WooCommerce origin required')
     if cleaned in ALLOWED_WOO_ORIGINS:
         return cleaned
     if allow_http_loopback and LOOPBACK_HTTP_RE.fullmatch(cleaned):
@@ -723,8 +737,8 @@ def _validate_woo_origin(origin: str, *, allow_http_loopback: bool = False) -> s
 
 def _woo_rootedops_request(origin: str, authorization: str, method: str, path: str,
                            payload: dict = None, *, allow_http_loopback: bool = False,
-                           timeout: int = 30) -> dict:
-    base = _validate_woo_origin(origin, allow_http_loopback=allow_http_loopback)
+                           timeout: int = 30, destination=None) -> dict:
+    base = _validate_woo_origin(origin, allow_http_loopback=allow_http_loopback, destination=destination)
     if not authorization or any(ord(c) < 32 for c in authorization):
         raise ValueError('Invalid WooCommerce authorization header')
     proto = '=http' if base.startswith('http://') else '=https'
@@ -732,6 +746,9 @@ def _woo_rootedops_request(origin: str, authorization: str, method: str, path: s
         'curl', '--disable', '--config', '-', '--silent', '--max-time', str(int(timeout)),
         '--proto', proto, '--header', 'Content-Type: application/json', '-X', method,
     ]
+    isolated = _isolated(destination)
+    if isolated is not None and isolated.ca_file:
+        argv += ['--cacert', isolated.ca_file]
     private_data = ''
     if payload is not None and 'clearance' in payload:
         private_data = 'data-binary = ' + json.dumps(json.dumps(payload, sort_keys=True)) + '\n'
@@ -766,22 +783,22 @@ def _woo_rootedops_request(origin: str, authorization: str, method: str, path: s
 
 
 def woo_event_transport(origin: str, authorization: str, *, allow_http_loopback: bool = False,
-                        timeout: int = 30):
+                        timeout: int = 30, destination=None):
     """Return `(deliver, reconcile)` callables targeting `rootedops-fulfillment.php` REST endpoints."""
-    base = _validate_woo_origin(origin, allow_http_loopback=allow_http_loopback)
+    base = _validate_woo_origin(origin, allow_http_loopback=allow_http_loopback, destination=destination)
 
     def deliver(order_id: str, event: dict) -> dict:
         return _woo_rootedops_request(
             base, authorization, 'POST',
             f'/orders/{quote(str(order_id), safe="")}/fulfillment-events',
-            event, allow_http_loopback=allow_http_loopback, timeout=timeout,
+            event, allow_http_loopback=allow_http_loopback, timeout=timeout, destination=destination,
         )
 
     def reconcile(order_id: str, event_key: str) -> dict:
         data = _woo_rootedops_request(
             base, authorization, 'GET',
             f'/orders/{quote(str(order_id), safe="")}/fulfillment-events',
-            allow_http_loopback=allow_http_loopback, timeout=timeout,
+            allow_http_loopback=allow_http_loopback, timeout=timeout, destination=destination,
         )
         events = data.get('events') or {}
         if event_key.endswith(':order_completed') and data.get('completion_state') != 'pending':
@@ -1111,7 +1128,7 @@ def named_items(line_quantities, woo_lines):
 
 
 def _load_order_snapshots(pg, cfg: dict, woo_origin: str, woo_auth: str, *, order_ids=None,
-                          allow_http_loopback: bool = False):
+                          allow_http_loopback: bool = False, destination=None):
     """Load post-cutoff, active order snapshots from MushroomProcess paired with WooCommerce remote state."""
     site = cfg.get('site_key', 'danks.store')
     params = [site]
@@ -1156,7 +1173,7 @@ def _load_order_snapshots(pg, cfg: dict, woo_origin: str, woo_auth: str, *, orde
             remote = _woo_rootedops_request(
                 woo_origin, woo_auth, 'GET',
                 f'/orders/{quote(str(order_id), safe="")}/fulfillment-events',
-                allow_http_loopback=allow_http_loopback,
+                allow_http_loopback=allow_http_loopback, destination=destination,
             )
             if not isinstance(remote, dict) or not isinstance(remote.get('order_lines'), list):
                 raise NotificationBlocked('Malformed Woo fulfillment-events order_lines response')
@@ -1421,12 +1438,18 @@ def _main():
             parser.error('completion_start_iso must include timezone and respect notification cutoff')
     if args.command != 'reconcile-completions' and (args.apply or args.order_ids):
         parser.error('Recovery options require reconcile-completions')
+    # Production pin unless the config names isolated_target and the host carries the root-owned declaration.
+    destination = resolve_destination(cfg)
+    isolated = _isolated(destination)
+    if isolated is not None and cfg.get('woo_origin') != isolated.woo_origin:
+        parser.error('Isolated target configuration must name its declared woo_origin')
     if args.command == 'verify-config':
-        woo_origin = _validate_woo_origin(cfg.get('woo_origin', ''))
+        woo_origin = _validate_woo_origin(cfg.get('woo_origin', ''), destination=destination)
         print(json.dumps({
             'ok': True,
             'enabled': bool(cfg.get('enabled')),
             'transport': 'woocommerce_native',
+            'destination': destination.name,
             'woo_origin': woo_origin,
             'cutoff_iso': cfg.get('cutoff_iso'),
             'site_key': cfg.get('site_key'),
@@ -1445,9 +1468,9 @@ def _main():
         if args.apply and cfg.get('enabled') is not True:
             print(json.dumps({'ok': True, 'enabled': False, 'apply': True, 'plan': []}))
             return
-        woo_origin = _validate_woo_origin(cfg.get('woo_origin', ''))
+        woo_origin = _validate_woo_origin(cfg.get('woo_origin', ''), destination=destination)
         woo_auth = os.environ['WOO_AUTHORIZATION']
-        deliver, reconcile = woo_event_transport(woo_origin, woo_auth)
+        deliver, reconcile = woo_event_transport(woo_origin, woo_auth, destination=destination)
         import psycopg
         if args.ledger:
             mode = 'rw' if args.apply else 'ro'
@@ -1461,12 +1484,13 @@ def _main():
                 conn.execute('SELECT idempotency_key,state,evidence_sha256 FROM shipment_notifications LIMIT 0')
             with psycopg.connect(os.environ['COMMERCE_LIVE_MP_DSN']) as pg:
                 pg.read_only = True
-                loaded = _load_order_snapshots(pg, cfg, woo_origin, woo_auth, order_ids=args.order_ids)
+                loaded = _load_order_snapshots(pg, cfg, woo_origin, woo_auth, order_ids=args.order_ids,
+                                               destination=destination)
                 if len(loaded) != 1:
                     raise NotificationBlocked('Target unavailable or ineligible. Inspect source records.')
                 def clearance(event, sent):
                     from completion_clearance import authorize, unique_fields
-                    if (not args.completion_review or cfg.get('site_key') != 'danks.store'
+                    if (isolated is not None or not args.completion_review or cfg.get('site_key') != 'danks.store'
                             or event['order_id'] != args.order_ids[0]):
                         raise NotificationBlocked('Independent payment and dispute review required')
                     try:
@@ -1492,9 +1516,9 @@ def _main():
         return
     if not args.ledger:
         parser.error('--ledger is required for sync')
-    woo_origin = _validate_woo_origin(cfg.get('woo_origin', ''))
+    woo_origin = _validate_woo_origin(cfg.get('woo_origin', ''), destination=destination)
     woo_auth = os.environ['WOO_AUTHORIZATION']
-    deliver, reconcile = woo_event_transport(woo_origin, woo_auth)
+    deliver, reconcile = woo_event_transport(woo_origin, woo_auth, destination=destination)
 
     import psycopg
     conn = sqlite3.connect(str(args.ledger))
@@ -1502,7 +1526,7 @@ def _main():
         init_ledger(conn)
         dispatched = []
         with psycopg.connect(os.environ['COMMERCE_LIVE_MP_DSN']) as pg:
-            loaded = _load_order_snapshots(pg, cfg, woo_origin, woo_auth)
+            loaded = _load_order_snapshots(pg, cfg, woo_origin, woo_auth, destination=destination)
             for snap, _remote in loaded:
                 try:
                     if complete_orders and datetime.fromisoformat(snap['order_created_at']) >= activation:
