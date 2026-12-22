@@ -13,6 +13,8 @@ import shlex
 import subprocess
 import time
 
+from commerce_link_origins import LINK_ORIGIN_FENCE
+
 ROOT = Path(__file__).resolve().parents[1]
 COMPONENTS = {'mushroomprocess', 'n8n', 'appsmith', 'erpnext'}
 
@@ -200,6 +202,10 @@ class Restore:
             self.dc('exec', '-T', 'mushroomprocess-bridge-postgres', 'psql', '-v',
                     'ON_ERROR_STOP=1', '-U', self.env['MP_BRIDGE_DB_USER'], '-d',
                     self.env['MP_BRIDGE_DB_NAME'], '-c', CARRIER_RESTORE_FENCE)
+            # Restored production link origins would send operators to production.
+            self.dc('exec', '-T', 'mushroomprocess-bridge-postgres', 'psql', '-v',
+                    'ON_ERROR_STOP=1', '-U', self.env['MP_BRIDGE_DB_USER'], '-d',
+                    self.env['MP_BRIDGE_DB_NAME'], '-c', LINK_ORIGIN_FENCE)
             for table, count in expected.items():
                 actual = self.dc('exec', '-T', 'mushroomprocess-bridge-postgres', 'psql', '-v',
                                  'ON_ERROR_STOP=1', '-U', self.env['MP_BRIDGE_DB_USER'], '-d',
