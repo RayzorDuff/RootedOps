@@ -29,6 +29,8 @@ Every ERPNext user that a RootedOps integration authenticates as is created, che
 | `catalog-metadata` | Catalog Item Group refresh (read Item Group only, Website User) | `COMMERCE_CATALOG_ERP_READ_AUTHORIZATION` |
 | `catalog-requests` | Catalog request processing (reviewed creation, linking and publication checks) | `COMMERCE_CATALOG_ERP_AUTHORIZATION` |
 
+The `catalog-requests` user is a Website User that holds only its own role, without desk access. The role creates and reads Item and Item Price, reads Price List, and creates, reads and writes Commerce External Receipt, Commercial Product Content and Commerce Channel Mapping. It never writes or deletes an existing Item or price, and it never submits, cancels or exports. Earlier installations also gave this user Sales Manager. The profile lists that role under `retired_roles`: `verify` reports it, and `reconcile` removes it without touching any other role or permission. Sales Manager is also refused if anything assigns it again, along with the other broad roles listed under `forbidden_roles`.
+
 A new integration needs a new reviewed profile with a rationale for each permission. Run the tool from the RootedOps checkout as root, so it can run Frappe as the bench user and keep the `.env` owner. It runs Frappe in the bench `sites` directory and sends secrets only on standard input. It never prints a secret, puts one in a command line or writes one to a receipt.
 
 Set the bench and identity once:

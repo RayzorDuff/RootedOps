@@ -1117,6 +1117,31 @@ Follow the [Release B activation procedure](commerce-release-b.md) for the
 specific admission credential digest and activation marker.
 Receipts and idempotency stay in the inbox and ERP. Before activation, enable and verify commerce timer fencing on the backup host. For a same-host restore, stop the admission timer, remove its authorization marker, and verify the oneshot has drained before replacing any inbox, MP or ERP data. Keep runtime authorization and environment projections out of restored state.
 
+### Scoped stock publisher
+
+The `stock` component installs `rootedops-stock-publisher.{service,timer}`, which run `scripts/commerce_stock_publish_local.py` under the `stock` role projection and the `commerce-stock-authorized` marker. It replaces the hand-made `dank-woo-stock` units. The installer refuses while `dank-woo-stock.timer` is still active, so the two publishers never run together. Migrate one host at a time: stop and disable the old timer, then install and activate the new component.
+
+```bash
+sudo python3 scripts/deploy_commerce_release_b.py plan --components stock --roles stock --dotenv "$PWD/.env"
+sudo python3 scripts/deploy_commerce_release_b.py install --components stock --roles stock --dotenv "$PWD/.env"
+SHA=$(sudo sha256sum /etc/rootedops/commerce-stock.json | cut -d' ' -f1)
+sudo python3 scripts/deploy_commerce_release_b.py activate --component stock \
+  --config /etc/rootedops/commerce-stock.json --confirm-policy-sha256 "$SHA"
+sudo systemctl start rootedops-stock-publisher.timer
+```
+
+The worker's MushroomProcess login needs only the read grants in MushroomProcess `schema/pgsql/ops/commerce_stock_read_grants.sql`. The backup writer fence stops and drains this timer like the other commerce writers.
+
+**After a reboot or restore**, the role projection and marker in `/run/rootedops` are gone, and the timer's runs are skipped (`ConditionPathExists`). The same applies to the admission worker. To reauthorize either one, stop its timer and remove any leftover marker, because `install` refuses to change an active or authorized component and prints this step. Then run `install` and `activate` with the reviewed policy hash, and start the timer again. An activation with a different hash is refused.
+
+### Isolated acceptance targets
+
+The order, stock and notification workers and the Woo shipment projection target production by default, and their production allow-lists are unchanged. To point an evaluation stack at its own synthetic ERPNext and WooCommerce, the host administrator writes a root-owned declaration at `/etc/rootedops/isolated-commerce-targets/<id>.json`. It contains `erp_origin`, `erp_site`, `woo_origin`, `wordpress_container`, `inbox_database`, `mp_database` and an optional `ca_file` under `/etc/rootedops`. The private worker configuration then names `"isolated_target": "<id>"`. Every origin must be a `.test` host. A production host, a declaration that root does not own, or a configuration naming different origins is refused. A configuration alone can never redirect a worker. An isolated notifications worker refuses the Clover completion path, so it cannot complete a WooCommerce order.
+
+### Equivalent re-rendered receipts
+
+WooCommerce can deliver the same order revision twice with a body that differs only in rendering details. If the business content of a receipt matches an earlier receipt for the same site, order and revision, ignoring the event identifier and receipt-derived quote keys, it is stored as a duplicate and finishes from the first receipt's results. It records `equivalent_event_id` and makes no new MushroomProcess or ERPNext request. A receipt already stored in a dead state is completed the same way after an administrator replays it. A change to any business field is still a new receipt.
+
 ### Routine financial retry and diagnosis
 
 A lost ERP response or retryable ERP or Clover HTTP failure schedules a new
