@@ -23,6 +23,8 @@ try {
   for(const sql of [
     'SELECT auth_pass,smtp_auth_pass,oauth_access_token,oauth_refresh_token FROM email_accounts',
     'SELECT client_secret FROM oidc_providers',
+    "SELECT app->>'clientSecret' AS secret FROM jsonb_array_elements(COALESCE((SELECT value::jsonb FROM system_settings WHERE key='google_oauth_additional_clients'), '[]'::jsonb)) app",
+    "SELECT config->>'clientSecret' AS secret FROM integration_config WHERE provider='google'",
   ]) {
     for(const row of (await client.query(sql)).rows)for(const value of Object.values(row)) {
       if(value===null || value==='')continue;

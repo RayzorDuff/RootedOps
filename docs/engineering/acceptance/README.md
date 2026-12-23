@@ -9,3 +9,4 @@ Start with the archived [merge/readiness record](../archive/source/doc/test3-mer
 Preserve remaining functional limits: complete commerce/payment/settlement/refund/reconciliation, delivery/carrier, optional document storage, QR continuity, broader routing and application-specific security matrices are not implied by infrastructure health. Keep original private logs/records out of Git; sanitized acceptance should link exact source identities and limitations.
 
 - [OrgWorks](orgworks.md) records native browser, credential and recovery acceptance.
+- [MailFlow custom images](mailflow-images.md) records native build, upgrade and recovery evidence.
