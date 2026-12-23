@@ -310,6 +310,8 @@ class FullRestoreGuards(unittest.TestCase):
             ('core','up','-d','--no-deps','mushroomprocess-bridge-postgres'),
             ('core','exec','-T','mushroomprocess-bridge-postgres','psql','-v','ON_ERROR_STOP=1',
              '-U','tester','-d','mushroomprocess_test','-c',full_restore.CARRIER_RESTORE_FENCE),
+            ('core','exec','-T','mushroomprocess-bridge-postgres','psql','-v','ON_ERROR_STOP=1',
+             '-U','tester','-d','mushroomprocess_test','-c',full_restore.LINK_ORIGIN_FENCE),
         ])
         values=full_restore.read_env(env/'.env')
         self.assertEqual(values['MP_BRIDGE_DB_PASSWORD'],'generated-test-password')
@@ -319,6 +321,7 @@ class FullRestoreGuards(unittest.TestCase):
         report=json.loads((env/'restore-receipt.json').read_text())
         self.assertEqual(report['selected_components'],['appsmith','mushroomprocess','n8n'])
         self.assertFalse(report['apps_started'])
+        self.assertIn('commerce_link_origins.py', report['link_origins'])
 
  def test_existing_host_is_refused_before_any_restore_mutation(self):
     from unittest.mock import patch

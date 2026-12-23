@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import sqlite3
@@ -66,6 +67,51 @@ class Clearance(unittest.TestCase):
                      dict(payment={'refunds':{'elements':[{'amount':1}]}}), dict(payment={'voided':True})]:
             with self.subTest(case=case), self.assertRaises((ValueError, RuntimeError)):
                 clearance(payload(), False, **case)
+
+
+ZERO = hashlib.sha256(b'|USD|0.00').hexdigest()
+POLICY = 'c5-synthetic-zero-balance'
+
+
+def zero_payload():
+    proof = sn.build_order_completion_evidence(dict(sample(), payment_digest=ZERO, payment_mode='zero_balance'),
+                                               cutoff_iso=CUTOFF)
+    return sn.build_fulfillment_event(sn.validate_milestone_evidence(
+        proof, 'order_completed', cutoff_iso=CUTOFF), cutoff_iso=CUTOFF)
+
+
+def zero_clearance(event, sent, policy=POLICY, origin='https://dankmushrooms.net', **changes):
+    import completion_clearance as cc
+    import time
+    review = dict(order_id='99', number='99', policy=POLICY, total='0.00', currency='USD',
+                  checked_at=int(time.time()), source='verified_zero_balance_receipt', reviewer='fixture',
+                  reference='case-log', evidence_sha256=event['evidence_sha256'], terminal_email_sent=sent)
+    review.update(changes)
+    with patch.dict('os.environ', {'ROOTEDOPS_ZERO_BALANCE_KEY': 'b' * 64, 'ROOTEDOPS_COMPLETION_KEY': 'a' * 64}, clear=True), \
+            patch.object(cc, 'get_charge', side_effect=AssertionError('No payment lookup')), \
+            patch.object(cc, 'get_payment', side_effect=AssertionError('No payment lookup')):
+        return cc.authorize_zero_balance(event, review, origin, sent, policy=policy)
+
+
+class ZeroBalanceClearance(unittest.TestCase):
+    def test_policy_review_and_total_are_required(self):
+        claims = json.loads(zero_clearance(zero_payload(), False)['body'])
+        self.assertEqual((claims['scope'], claims['policy']), ('zero-balance-v1', POLICY))
+        self.assertNotIn('merchant', claims)
+        self.assertNotIn('payment_id', json.dumps(claims))
+        for case in [dict(policy=None), dict(policy='another-policy-1'), dict(checked_at=1), dict(total='1.00'),
+                     dict(order_id='100'), dict(source='acquirer_dispute_manager'), dict(reviewer=' '),
+                     dict(terminal_email_sent=True), dict(evidence_sha256='0' * 64), dict(payment_id='invented')]:
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                zero_clearance(zero_payload(), False, **case)
+
+    def test_a_paid_order_cannot_use_the_zero_balance_scope(self):
+        with self.assertRaises(ValueError):
+            zero_clearance(payload(), False)
+
+    def test_clover_scope_still_refuses_a_zero_total(self):
+        with self.assertRaises((ValueError, RuntimeError)):
+            clearance(zero_payload(), False, total='0.00', payment_id='')
 
 
 class Completion(unittest.TestCase):
@@ -213,6 +259,13 @@ class Completion(unittest.TestCase):
     def test_plugin(self):
         subprocess.run(['php', '-n'], input=harness(), text=True, check=True)
 
+    @unittest.skipUnless(shutil.which('php'), 'PHP CLI required')
+    def test_plugin_zero_balance(self):
+        subprocess.run(['php', '-n'], input=zero_harness(), text=True, check=True)
+        result = subprocess.run(['php', '-n'], input=zero_harness(), text=True, check=True, capture_output=True,
+                                env={**os.environ, 'EQUAL_KEYS': '1'})
+        self.assertIn('Equal keys refused', result.stdout)
+
 
 def harness():
     plugin = (ROOT / 'wordpress/dank-mu-plugins/rootedops-fulfillment.php').read_text()
@@ -221,5 +274,15 @@ def harness():
     return fixture.replace('/* plugin */', plugin.removeprefix('<?php')).replace('PAYLOAD_JSON', json.dumps(payload(), sort_keys=True))
 
 
+def zero_harness():
+    plugin = (ROOT / 'wordpress/dank-mu-plugins/rootedops-fulfillment.php').read_text()
+    fixture = Path(__file__).with_name('test_commerce_zero_balance_completion.php').read_text()
+    fixture = fixture.replace('SIGNED_FIXTURE', json.dumps(zero_clearance(zero_payload(), False)))
+    from completion_policy import site_check
+    fixture = fixture.replace('SITE_CHECK', site_check(POLICY, 'b' * 64))
+    return fixture.replace('/* plugin */', plugin.removeprefix('<?php')).replace(
+        'PAYLOAD_JSON', json.dumps(zero_payload(), sort_keys=True))
+
+
 if __name__ == '__main__':
-    print(harness())
+    print(zero_harness() if sys.argv[1:] == ['zero'] else harness())

@@ -1,0 +1,35 @@
+[Unit]
+Description=RootedOps reviewed MushroomProcess stock publication to WooCommerce
+Wants=network-online.target
+After=docker.service network-online.target
+Requires=docker.service
+# Explicit activation gate. /run is tmpfs, so reboot or restore leaves this disabled.
+# Never run together with the legacy dank-woo-stock.timer: install, activation and every run refuse that.
+ConditionPathExists=/run/rootedops/commerce-stock-authorized
+ConditionPathExists=/run/rootedops/commerce-stock.env
+
+[Service]
+Type=oneshot
+# docker exec into the reviewed WordPress container requires root. MushroomProcess access
+# uses only the restricted stock DSN (COMMERCE_STOCK_MP_DSN); no ERP, Woo REST or payment secret.
+User=root
+# All three are copied at each start. The publisher compares the copies with the authorization, so a
+# policy, DSN or target changed after activation stops publication before any connection or write.
+LoadCredential=commerce-stock.json:/etc/rootedops/commerce-stock.json
+LoadCredential=commerce-stock.env:/run/rootedops/commerce-stock.env
+LoadCredential=authorized:/run/rootedops/commerce-stock-authorized
+WorkingDirectory=/home/dankmushrooms/RootedOps
+Environment=PYTHONDONTWRITEBYTECODE=1
+StateDirectory=rootedops-stock
+StateDirectoryMode=0700
+ExecStart=/home/dankmushrooms/RootedOps/.commerce-venv/bin/python -B /home/dankmushrooms/RootedOps/scripts/commerce_stock_publish_local.py --credentials-dir %d --state-dir /var/lib/rootedops-stock
+TimeoutStartSec=180
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+UMask=0077

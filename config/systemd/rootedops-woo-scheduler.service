@@ -1,0 +1,32 @@
+[Unit]
+Description=Run due WooCommerce actions and redeliver missed order webhooks
+Wants=network-online.target
+After=docker.service network-online.target
+Requires=docker.service
+# Explicit activation gate. /run is tmpfs, so reboot or restore leaves this disabled.
+ConditionPathExists=/run/rootedops/commerce-woo-scheduler-authorized
+ConditionPathExists=/run/rootedops/commerce-woo-scheduler.env
+
+[Service]
+Type=oneshot
+# docker exec into the reviewed WordPress container requires root. PHP itself runs as www-data.
+# The only credential is the read-only order inbox DSN.
+User=root
+LoadCredential=commerce-woo-scheduler.json:/etc/rootedops/commerce-woo-scheduler.json
+LoadCredential=authorized:/run/rootedops/commerce-woo-scheduler-authorized
+EnvironmentFile=/run/rootedops/commerce-woo-scheduler.env
+WorkingDirectory=/home/dankmushrooms/RootedOps
+Environment=PYTHONDONTWRITEBYTECODE=1
+StateDirectory=rootedops-woo-scheduler
+StateDirectoryMode=0700
+ExecStart=/home/dankmushrooms/RootedOps/.commerce-venv/bin/python -B /home/dankmushrooms/RootedOps/scripts/commerce_woo_scheduler.py run --config %d/commerce-woo-scheduler.json --authorization %d/authorized --state-dir /var/lib/rootedops-woo-scheduler
+TimeoutStartSec=240
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+UMask=0077

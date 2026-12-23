@@ -16,7 +16,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// One item per request the run settled; MushroomProcess holds the durable state.\nconst run = $input.first().json;\nconst rows = (run.processed || []).map(r => ({ json: {\n  component: run.component, correlation_id: run.correlation_id, request_id: r.request_id,\n  request_kind: r.request_kind, ecommerce_id: r.ecommerce_id, mode: r.mode, status: r.status,\n  error: r.error || null } }));\nif (run.component === 'catalog_metadata') {\n  return [{ json: { component: run.component, correlation_id: run.correlation_id, status: run.status,\n    trigger: run.trigger, group_count: run.group_count, snapshot_id: run.snapshot_id } }];\n}\nreturn rows.length ? rows : [{ json: { component: run.component, correlation_id: run.correlation_id,\n  status: run.status, recovered: run.recovered } }];\n"
+        "jsCode": "// One item per request the run settled; MushroomProcess holds the durable state.\nconst run = $input.first().json;\nif (run.component === 'catalog_metadata') {\n  return [{ json: { component: run.component, correlation_id: run.correlation_id, status: run.status,\n    trigger: run.trigger, group_count: run.group_count, snapshot_id: run.snapshot_id } }];\n}\nconst rows = (run.processed || []).map(r => ({ json: {\n  component: run.component, correlation_id: run.correlation_id, request_id: r.request_id,\n  request_kind: r.request_kind, ecommerce_id: r.ecommerce_id, mode: r.mode, status: r.status,\n  error: r.error || null } }));\nreturn rows.length ? rows : [{ json: { component: run.component, correlation_id: run.correlation_id,\n  status: run.status, recovered: run.recovered } }];\n"
       },
       "id": "rco-list",
       "name": "Code - List Settled Requests",
@@ -70,12 +70,16 @@
     "saveDataSuccessExecution": "all",
     "saveDataErrorExecution": "all",
     "saveManualExecutions": true,
-    "callerPolicy": "workflowsFromSameOwner"
+    "saveExecutionProgress": false,
+    "callerPolicy": "workflowsFromSameOwner",
+    "timezone": "UTC"
   },
   "pinData": {},
   "tags": [],
   "meta": {
     "rootedops_owner": "RootedOps",
-    "rootedops_contract": "docs/engineering/decisions/catalog-request-execution.md"
+    "rootedops_contract": "docs/engineering/decisions/catalog-request-execution.md",
+    "rootedops_generator": "scripts/render_catalog_n8n_workflows.py",
+    "rootedops_source_sha256": "aef2edb93deec28bea029f6c0b6129ba1b642e1cb1a0e0532389008dd2f4d51f"
   }
 }

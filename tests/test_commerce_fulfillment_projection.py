@@ -47,3 +47,14 @@ class FulfillmentProjection(unittest.TestCase):
         db.execute.return_value.fetchall.return_value = [('SO', '1', 'ITEM', 1)]
         erp.request.return_value = {'message': {'status': 'fulfilled'}}
         self.assertEqual(reconcile_shipment(*args, production=True)['status'], 'fulfilled')
+
+    def test_isolated_shipment_matches_the_recorded_erp_site_not_the_host_name(self):
+        import isolated_target
+        target = isolated_target.Destination(**dict(vars(isolated_target.PRODUCTION), name='isolated:c5',
+                                                    erp_origin='https://erp.c5.test', erp_site='erp-test.example'))
+        db = MagicMock()
+        db.connect.return_value.__enter__.return_value.execute.return_value.fetchall.return_value = [('SO', '1', 'ITEM', 1)]
+        erp = MagicMock(base='https://erp.c5.test', destination=target)
+        reconcile_shipment(db, erp, ('woocommerce', 'danks.store', '43'), 'ref', 's' * 32, production=True)
+        query = db.connect.return_value.__enter__.return_value.execute.call_args
+        self.assertEqual(query[0][1][-1], 'erp-test.example')

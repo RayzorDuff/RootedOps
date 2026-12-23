@@ -6,6 +6,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -402,6 +403,46 @@ class ReleaseBDeployTests(unittest.TestCase):
             blocked = deploy.host_install_plan(ROOT, systemd, run, etc, None, dotenv, ['operator'],
                                                runtime_root=runtime, in_place_upgrade=True)
             self.assertIn('active_authorization_markers', blocked['blockers'])
+
+    def test_in_place_upgrade_accepts_the_stock_marker_only_for_the_installed_policy_and_projection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, etc = Path(tmp) / 'run', Path(tmp) / 'etc'
+            run.mkdir(); etc.mkdir()
+            def write(path, text):
+                path.write_text(text); path.chmod(0o600)
+            write(etc / 'commerce-stock.json', '{}'); write(run / 'commerce-stock.env', 'X=1\n')
+            marker = run / 'commerce-stock-authorized'
+            write(marker, f"stock:{deploy.sha256_file(etc / 'commerce-stock.json')}\n"
+                          f"projection:{deploy.sha256_file(run / 'commerce-stock.env')}\ntarget:{'a' * 64}\n")
+            blockers = []
+            self.assertEqual(deploy.upgrade_authorizations(run, etc, [marker.name], blockers), {'stock'})
+            self.assertEqual(blockers, [])
+            for path in (etc / 'commerce-stock.json', run / 'commerce-stock.env'):
+                keep = path.read_text(); write(path, keep + ' '); blockers = []
+                deploy.upgrade_authorizations(run, etc, [marker.name], blockers)
+                self.assertEqual(blockers, ['active_authorization_markers']); write(path, keep)
+            marker.unlink(); write(run / 'commerce-order.json', '{}'); write(run / 'commerce-order-receiver-authorized', 'receiver:x\n')
+            write(run / 'commerce-order-receiver.env', ''); write(run / 'commerce-order-worker.env', '')
+            digest = deploy.sha256_file(run / 'commerce-order.json')
+            for component, role in (('admission', 'worker'), ('gift-admission', 'gift-worker')):
+                write(run / 'commerce-order-worker-authorized', f'{component}:{digest}\n'); blockers = []
+                roles = deploy.upgrade_authorizations(run, etc, ['commerce-order-worker-authorized', 'commerce-order-receiver-authorized'], blockers)
+                self.assertEqual((roles, blockers), ({role, 'receiver'}, []))
+            write(run / 'commerce-order-worker-authorized', f'gift-admission:{"0" * 64}\n'); blockers = []
+            deploy.upgrade_authorizations(run, etc, ['commerce-order-worker-authorized'], blockers)
+            self.assertEqual(blockers, ['active_authorization_markers'])
+        self.assertLessEqual({'rootedops-stock-publisher', 'rootedops-commerce-notifications', 'rootedops-woo-scheduler'}, set(deploy.SCHEDULED))
+
+    def test_only_the_preflight_of_a_draining_caller_accepts_running_workers(self):
+        plan = dict(ok=True, blockers=[], active_services=['rootedops-order-admission.timer'], preserve_operator=False)
+        for extra, code in ((['--dry-run', '--caller-drains-workers'], 0), (['--dry-run'], 1), (['--caller-drains-workers'], 1)):
+            with self.subTest(extra), patch.object(deploy, 'host_install_plan', lambda *a, **k: json.loads(json.dumps(plan))), \
+                    patch.object(deploy, 'install_units') as units, patch('builtins.print') as shown, \
+                    patch.object(sys, 'argv', ['x', 'install', '--in-place-upgrade', *extra]), self.assertRaises(SystemExit) as stopped:
+                deploy.main()
+            self.assertEqual(stopped.exception.code, code)
+            self.assertEqual('drain_scheduled_workers_before_install' in shown.call_args[0][0], code == 1)
+            self.assertTrue(units.call_args.kwargs['dry_run'])
 
     def test_catalog_endpoints_project_minimal_roles_and_activate_only_the_exact_projection(self):
         import importlib.util

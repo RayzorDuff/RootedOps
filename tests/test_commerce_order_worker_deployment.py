@@ -66,6 +66,17 @@ class OrderWorkerEnvTests(unittest.TestCase):
                          {'COMMERCE_LIVE_INBOX_DSN', 'COMMERCE_LIVE_MP_DSN', 'ERP_AUTHORIZATION',
                           'COMMERCE_CHANNEL_TAX_EVIDENCE_KEY', 'COMMERCE_PRODUCTION_ORDER_PILOT'})
 
+    def test_order_worker_identity_replaces_the_shared_erp_key_for_workers_only(self):
+        self.write(extra='COMMERCE_ORDER_ERP_AUTHORIZATION=token dedicated:worker\n')
+        for role in ('worker', 'gift-worker'):
+            projected = self.projected(role)
+            self.assertEqual(projected['ERP_AUTHORIZATION'], 'token dedicated:worker')
+            self.assertNotIn('COMMERCE_ORDER_ERP_AUTHORIZATION', projected)
+        self.assertNotIn('dedicated', json.dumps(self.projected('operator')))
+        self.write({k: v for k, v in VALUES.items() if k != 'ERP_AUTHORIZATION'},
+                   extra='COMMERCE_ORDER_ERP_AUTHORIZATION=token dedicated:worker\n')
+        self.assertEqual(self.projected('worker')['ERP_AUTHORIZATION'], 'token dedicated:worker')
+
     def test_notifications_role_uses_woo_api_only_without_smtp_credentials(self):
         self.write(extra='WOO_AUTHORIZATION=Basic d2NfY29uc3VtZXI6d2Nfc2VjcmV0\n'
                          'COMMERCE_WOO_FULFILLMENT_AUTHORIZATION=Basic d3BfYXBwX3VzZXI6d3BfYXBwX3Bhc3M=\n'
@@ -81,6 +92,12 @@ class OrderWorkerEnvTests(unittest.TestCase):
         self.assertNotIn('COMMERCE_LIVE_INBOX_DSN', projected)
         self.assertNotIn('COMMERCE_ORDER_OPERATOR_TOKEN', projected)
         self.assertTrue(all('SMTP' not in k and 'FROM' not in k for k in projected))
+
+    def test_notifications_login_replaces_the_shared_one_when_set(self):
+        self.write(extra='COMMERCE_WOO_FULFILLMENT_AUTHORIZATION=Basic d3BfYXBwX3VzZXI6d3BfYXBwX3Bhc3M=\n'
+                         'COMMERCE_NOTIFICATIONS_MP_DSN=host=db user=notices\n')
+        self.assertEqual(self.projected('notifications')['COMMERCE_LIVE_MP_DSN'], 'host=db user=notices')
+        self.assertNotEqual(self.projected('worker')['COMMERCE_LIVE_MP_DSN'], 'host=db user=notices')
 
     def test_notifications_role_rejects_missing_or_placeholder_fulfillment_auth(self):
         # WooCommerce wc/v3 consumer key alone must NOT satisfy the WordPress fulfillment endpoint role.
@@ -144,13 +161,41 @@ class OrderUnitContractTests(unittest.TestCase):
     def test_example_config_is_inert(self):
         config = json.loads((ROOT / 'config' / 'commerce-order.example.json').read_text())
         for key in ('enabled', 'automation_enabled', 'automatic_capture', 'operator_admission_enabled',
-                    'publication_enabled'):
+                    'publication_enabled', 'shipment_delivery_enabled'):
             self.assertIs(config[key], False, key)
         self.assertIs(config['routine_order_policy']['enabled'], False)
         self.assertIs(config['channel_tax_policy']['enabled'], False)
         self.assertEqual(set(ROLES), {'receiver', 'worker', 'gift-worker', 'operator', 'checkout-tax',
                                       'catalog-tax', 'catalog-participant', 'catalog-requests', 'catalog-metadata',
-                                      'postage', 'notifications'})
+                                      'postage', 'notifications', 'stock', 'woo-scheduler'})
+
+    def test_unattended_units_compare_the_policy_with_its_activation(self):
+        for unit, marker in (('rootedops-commerce-notifications', 'commerce-notifications-authorized'),
+                             ('rootedops-order-admission', 'commerce-order-worker-authorized'),
+                             ('rootedops-woo-scheduler', 'commerce-woo-scheduler-authorized')):
+            service, timer = self.unit(unit + '.service'), self.unit(unit + '.timer')
+            self.assertIn(f'LoadCredential=authorized:/run/rootedops/{marker}\n', service)
+            self.assertIn(f'ConditionPathExists=/run/rootedops/{marker}\n', service)
+            self.assertIn('--authorization %d/authorized', service)
+            self.assertNotIn('WantedBy', service + timer)
+        # The scheduler can read the order inbox and nothing else.
+        self.assertEqual(ROLES['woo-scheduler'], {'required': {'COMMERCE_OPERATOR_INBOX_DSN'}, 'optional': set()})
+
+    def test_stock_publisher_unit_is_gated_and_holds_only_the_stock_dsn(self):
+        service = self.unit('rootedops-stock-publisher.service')
+        timer = self.unit('rootedops-stock-publisher.timer')
+        for setting in ('ConditionPathExists=/run/rootedops/commerce-stock-authorized',
+                        'ConditionPathExists=/run/rootedops/commerce-stock.env',
+                        'LoadCredential=commerce-stock.env:/run/rootedops/commerce-stock.env',
+                        'LoadCredential=authorized:/run/rootedops/commerce-stock-authorized',
+                        'LoadCredential=commerce-stock.json:/etc/rootedops/commerce-stock.json',
+                        'NoNewPrivileges=yes', 'ProtectSystem=strict', 'commerce_stock_publish_local.py --credentials-dir %d'):
+            self.assertIn(setting, service)
+        self.assertNotIn('EnvironmentFile', service)
+        self.assertNotIn('--worker-env', service)
+        self.assertIn('OnUnitInactiveSec=60s', timer)
+        self.assertNotIn('WantedBy', service + timer)
+        self.assertEqual(ROLES['stock'], {'required': {'COMMERCE_STOCK_MP_DSN'}, 'optional': set()})
 
     def test_catalog_participant_unit_is_gated_and_hardened(self):
         service = self.unit('rootedops-catalog-participant@.service')

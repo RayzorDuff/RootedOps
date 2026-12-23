@@ -8,6 +8,7 @@ and the operator API never holds payment or ERP posting credentials.
 import argparse
 import os
 from pathlib import Path
+import re
 import stat
 import tempfile
 
@@ -24,17 +25,23 @@ ROLES = {
                      'CLOVER_LIVE_MERCHANT_ID', 'CLOVER_LIVE_PRIVATE_KEY'},
         'optional': {'CLOVER_LIVE_PLATFORM_TOKEN', 'COMMERCE_JURISDICTION_EVIDENCE_KEY',
                      'COMMERCE_SHIPMENT_EVIDENCE_KEY', 'COMMERCE_CHECKOUT_TAX_EVIDENCE_KEY',
-                     'COMMERCE_ERP_LOCAL_TLS'},
+                     'COMMERCE_ERP_LOCAL_TLS', 'COMMERCE_ORDER_ERP_AUTHORIZATION', 'WOO_MP_AUTHORIZATION'},
     },
     'checkout-tax': {
         'required': {'COMMERCE_CHECKOUT_TAX_TOKEN', 'COMMERCE_CHECKOUT_TAX_EVIDENCE_KEY'},
         'optional': {'COMMERCE_JURISDICTION_EVIDENCE_KEY', 'COMMERCE_CHECKOUT_RESOLVER_TOKEN',
                      'COMMERCE_CO_TTR_API_TOKEN', 'COMMERCE_CHECKOUT_CATALOG_RUNTIME'},
     },
+    # Reviewed stock publication (scripts/commerce_stock_publish_local.py): restricted MP DSN only.
+    'stock': {
+        'required': {'COMMERCE_STOCK_MP_DSN'},
+        'optional': set(),
+    },
     'gift-worker': {
         'required': {'COMMERCE_LIVE_INBOX_DSN', 'COMMERCE_LIVE_MP_DSN', 'ERP_AUTHORIZATION',
                      'COMMERCE_CHANNEL_TAX_EVIDENCE_KEY'},
-        'optional': set(),
+        # The last two are used only with shipment_delivery_enabled.
+        'optional': {'COMMERCE_ORDER_ERP_AUTHORIZATION', 'COMMERCE_SHIPMENT_EVIDENCE_KEY', 'WOO_MP_AUTHORIZATION'},
     },
     # Appsmith-facing status, guided decisions, and bounded requeue. No payment or ERP posting credential.
     'operator': {
@@ -72,7 +79,8 @@ ROLES = {
         'required': {'COMMERCE_CATALOG_MP_DSN', 'ERP_AUTHORIZATION', 'WOO_AUTHORIZATION',
                      'COMMERCE_CATALOG_ERP_ORIGIN', 'COMMERCE_CATALOG_WOO_ORIGIN',
                      'COMMERCE_CATALOG_REQUESTS_TOKEN'},
-        'optional': {'COMMERCE_CATALOG_SITE_KEY'},
+        # Dedicated least-privilege ERPNext identity (profile catalog-requests); preferred when set.
+        'optional': {'COMMERCE_CATALOG_SITE_KEY', 'COMMERCE_CATALOG_ERP_AUTHORIZATION'},
     },
     # On-demand ERPNext Item Group refresh for n8n: read-only ERP credential, no WooCommerce credential.
     'catalog-metadata': {
@@ -89,6 +97,13 @@ ROLES = {
     # WooCommerce and its existing WordPress mailer own customer email transport and sender identity.
     'notifications': {
         'required': {'COMMERCE_LIVE_MP_DSN', 'COMMERCE_WOO_FULFILLMENT_AUTHORIZATION'},
+        # The key signs completion of orders that need no payment and can never sign a paid order.
+        # The DSN is a login of its own; without it this role shares the order worker's login.
+        'optional': {'DANK_MP_ZERO_BALANCE_KEY', 'COMMERCE_NOTIFICATIONS_MP_DSN'},
+    },
+    # WordPress background work and missed order webhooks: read-only inbox login, no API credential.
+    'woo-scheduler': {
+        'required': {'COMMERCE_OPERATOR_INBOX_DSN'},
         'optional': set(),
     },
 }
@@ -163,6 +178,9 @@ def project(source, destination, role):
                 dotenv_dsn(value)
                 value = systemd_dsn(value)
             seen[name] = value
+    # Dedicated order worker identity (profile order-worker); it replaces the shared ERPNext key for this role only.
+    if 'COMMERCE_ORDER_ERP_AUTHORIZATION' in seen:
+        seen['ERP_AUTHORIZATION'] = seen.pop('COMMERCE_ORDER_ERP_AUTHORIZATION')
     missing = sorted(spec['required'] - set(seen))
     if missing:
         raise MissingSetting('Missing order worker settings: ' + ', '.join(missing))
@@ -180,6 +198,12 @@ def project(source, destination, role):
             raise ValueError('Catalog endpoint token must be high entropy')
     if role == 'notifications':
         seen['WOO_AUTHORIZATION'] = seen.pop('COMMERCE_WOO_FULFILLMENT_AUTHORIZATION')
+        if 'COMMERCE_NOTIFICATIONS_MP_DSN' in seen:
+            seen['COMMERCE_LIVE_MP_DSN'] = seen.pop('COMMERCE_NOTIFICATIONS_MP_DSN')
+        if 'DANK_MP_ZERO_BALANCE_KEY' in seen:
+            seen['ROOTEDOPS_ZERO_BALANCE_KEY'] = seen.pop('DANK_MP_ZERO_BALANCE_KEY')
+            if not re.fullmatch('[0-9a-f]{64}', seen['ROOTEDOPS_ZERO_BALANCE_KEY']):
+                raise ValueError('The zero-balance completion key must be 64 hexadecimal characters')
     if role == 'receiver' and len(seen['COMMERCE_LIVE_WEBHOOK_SECRET']) < 32:
         raise ValueError('Webhook secret must be at least 32 characters')
     seen['COMMERCE_PRODUCTION_ORDER_PILOT'] = '1'

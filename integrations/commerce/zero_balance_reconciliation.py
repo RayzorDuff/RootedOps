@@ -7,7 +7,7 @@ from staging_origin import order_pair
 
 def reconcile_zero_balance(inbox, inventory, erp, key, *, production=False, routine_policy_id=None,
                            operator_decision=None):
-    order_pair(erp.base, 'https://' + key[1], production=production)
+    order_pair(erp.base, 'https://' + key[1], production=production, destination=getattr(erp, 'destination', None))
     event = inbox.completed_order(key)
     if (event.get('payment_processor') != 'no_payment_required'
             or event['status'] not in ('processing', 'completed')):

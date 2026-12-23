@@ -26,6 +26,7 @@ ProtectHome=tmpfs
 BindReadOnlyPaths=/home/dankmushrooms/RootedOps/integrations/commerce
 BindReadOnlyPaths=/home/dankmushrooms/RootedOps/.commerce-venv
 BindReadOnlyPaths=/home/dankmushrooms/RootedOps/scripts
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/erpnext/apps/rootedops_commerce
 PrivateTmp=yes
 PrivateDevices=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

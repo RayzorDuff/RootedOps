@@ -59,7 +59,8 @@ def _verify_result(result, data, account):
 
 @frappe.whitelist(methods=['POST'])
 def reconcile_receipt(payload, signature):
-    _authorized(financial=True)
+    # Cash receipts have their own worker and reviewed approval, not the order worker's role.
+    _authorized(financial=True, worker=False)
     data = frappe.parse_json(payload)
     config, approval = authorize(data, signature)
     values = deepcopy(approval['reviewed_draft'])

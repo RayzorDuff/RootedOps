@@ -102,6 +102,27 @@ available for controlled cutover and rollback:
 - **Google Shopping & Meta commerce feed migration (`#155`)**: `integrations/commerce/channel_feeds.py` and `scripts/commerce_channel_feeds.py` generate validated Google Merchant Center RSS 2.0 XML (`g:` namespace) and Meta Commerce Manager CSV feeds grounded in ERPNext commercial authority, MushroomProcess-derived availability (with stale-stock drift exclusion), WordPress public media (`https://dankmushrooms.net`), and reviewed external offer/retailer ID crosswalks with legacy Ecwid diff verification. See [Google Shopping & Meta Commerce Migration Plan](../../operations/google-meta-commerce-migration.md).
 
 
+### Publish and activate authorization (MushroomProcess 105)
+
+- `mp_catalog_publish_authorizations` holds one row per submission; at most one per mapping is open. States: `accepted`, `processing`, `waiting`, `needs_decision`, `failed`, `completed` (outcome `available` or `active_no_stock`), `cancelled`, `expired`. Stages: `products`, `content`, `compliance`, `publication`, `activation`, `storefront`.
+- `mp_catalog_publish_plan` derives the first unfinished step from the existing request ledgers and readbacks. `advance_publish_authorization` queues that step through the unchanged 099 operator functions in the operator's name. The authorization is not a second request ledger.
+- `request_key` identifies a submission. The same key and inputs return the same authorization; the same key with other inputs is refused.
+- `execute_catalog_requests` repeats advance, requests and classifications for up to seven rounds per run, until nothing is left.
+- The classification contract is `tax_classification_options()`, `catalog_item_classification(item)` and `record_catalog_classification(item, category, operator, request_id, mapping, expected_prior)`. Outcomes are `recorded`, `unchanged` or `refused` with a code. MushroomProcess accepts a completed save only with a readback that shows the chosen category.
+- `editorial_html.compare_html` returns `identical`, `serialization` or `content`. MushroomProcess stores the pair of ERPNext and WooCommerce hashes that a content comparison verified, so the stock publisher's hash-only readback does not report the same pair as drift.
+
+### Publication authorization and completion scopes
+
+- The stock marker holds `stock:<policy sha256>`, `projection:<DSN file sha256>` and `target:<sha256 of the reached target>`. The publisher recomputes the first two from its own systemd credentials before connecting and the third from the open connection. A marker of any other shape is refused.
+- The stock login may execute only MushroomProcess `mp_stock_publisher(jsonb)` (actions `active_cohort`, `inventory`, `confirm_stock`, `record_visibility`). Activation tests effective rights as that login, including inherited and `PUBLIC` ones. A maintained unit never falls back to direct table reads.
+- WordPress settings are compared with the proposed stock policy (`shop_check`) before any previous publisher stops: origin, integration switch, required functions, and an integer cutoff equal to the policy's.
+- An isolated target is identified by the declared database host and PostgreSQL system identifier in addition to its database name.
+- WooCommerce order completion accepts two signed scopes with separate keys: the Clover clearance (`ROOTEDOPS_COMPLETION_KEY`) and `zero-balance-v1` (`ROOTEDOPS_ZERO_BALANCE_KEY`). Equal keys disable the second scope. It requires the same policy ID in the worker's `zero_balance_completion` block and in `ROOTEDOPS_ZERO_BALANCE_POLICY`, a 0.00 total, and no payment method, transaction or refund.
+- Automatic completion is authorized per order by MushroomProcess migration 103. `mp_commerce_completion_evidence` returns ready or the first unmet reason; `mp_commerce_record_completion` records `authorized` with the evidence and policy digests before WooCommerce is asked, and `completed` or `review` after. `completed` is final. The audit table is append-only.
+- A refused completion is held until its evidence or policy digest changes. A lost reply is settled from the WooCommerce receipt and never by a second request with different evidence.
+- The notifications, admission and scheduler units receive a copy of their activation marker (`<component>:<policy sha256>`) as a systemd credential and exit before any connection when the policy differs.
+- The scheduler reads the order inbox and uses WooCommerce's own webhook object for redelivery. It does not sign, build or change an order payload. The receiver answers WooCommerce's unsigned connection ping (`webhook_id=N`) with 200 and stores nothing.
+
 ## Checkout tax policy v2
 
 ERP policy approval must cover the exact collector, storefront, effective
@@ -142,3 +163,21 @@ municipal decisions or retailer fee exemption. Operator approval is still
 required for the jurisdiction/method cohorts, exemptions, retailer status,
 liability accounts and Woo parity. See the
 [operator contract](../../operations/commerce.md#address-resolution-contract).
+
+### Release and recovery interface
+
+`scripts/commerce_release.py` is the one entry point for bringing commerce software up to date. Bare-metal recovery (RootedOps #306) calls it instead of keeping a second procedure. It answers the version 1 deployment component protocol, so the recovery orchestrator registers it as one `CliComponentAdapter` (`commerce-c6-suite`) with this fixed command prefix:
+
+```text
+python3 -B scripts/commerce_release.py --component-interface --mp-repo PATH --dotenv PATH --profile PATH
+```
+
+`preflight`, `apply` and `verify` run the steps below for exactly the planned RootedOps and MushroomProcess revisions. `activate` installs and activates only the scoped stock publisher for a reviewed policy digest, and is refused while a previous publisher is active; a populated production host uses the cutover instead. `rollback_or_fence` removes every commerce authorization and stops the commerce timers.
+
+
+- Fresh installation, restore and upgrade differ only in what already exists. Each step reports `current`, `pending`, `unconfigured`, `manual` or `blocked`; a missing container or credential is `unconfigured` and never stops unrelated steps.
+- Host differences are data: `--profile` names containers, databases, the ERPNext site and an isolated target. A null value leaves that part unmanaged.
+- `apply` accepts only the SHA-256 of a stored plan, which covers both revisions, the profile and the pending steps. It is resumable, and exit status 0 means that every step ended `current`, `unconfigured` or `manual`.
+- It writes no authorization marker, enables no timer and does not run the stock and catalog cutover. A recovery therefore ends with writers off. Enabling them is a later reviewed step on that host, with new activations; markers and projections are never restored.
+- After a restore, `provision_stock_publisher.py provision` reconciles the login with the credential in the restored `.env`.
+- It never builds or promotes an ERPNext image and never changes the WordPress image.

@@ -1,6 +1,21 @@
 /* ERP Item form: canonical product content from Commercial Product Content.
  * This preview stores no duplicate Item fields and never publishes to Woo.
  */
+// The editorial save requires every reviewed field. Frappe's dialog.get_values()
+// leaves out empty optional fields, so send each one explicitly ("" when blank).
+const ROOTEDOPS_EDITORIAL_FIELDS = ["public_title", "short_description", "full_description",
+                                    "seo_title", "seo_description"];
+function rootedops_editorial_values(dialog) {
+  const checked = dialog.get_values();
+  if (!checked) return null;
+  const values = { publication_status: checked.publication_status };
+  ROOTEDOPS_EDITORIAL_FIELDS.forEach((name) => {
+    const value = dialog.get_value(name);
+    values[name] = value == null ? "" : String(value);
+  });
+  return values;
+}
+
 frappe.ui.form.on("Item", {
   refresh(frm) {
     const wrapper = frm.fields_dict.rootedops_commerce_preview;
@@ -86,7 +101,7 @@ frappe.ui.form.on("Item", {
               primary_action_label: __("Save in ERPNext")
             });
             dialog.set_primary_action(__("Save in ERPNext"), async () => {
-              const values = dialog.get_values();
+              const values = rootedops_editorial_values(dialog);
               if (!values) return;
               dialog.get_primary_btn().prop("disabled", true);
               try {
@@ -115,47 +130,78 @@ frappe.ui.form.on("Item", {
 
 // Enter from the Inventory & Commerce Mapping page's verified ERP Item link.
 // The ERP session supplies the reviewer identity and enforces accounting access.
+// Saved reviews are immutable, so the form below always proposes a new one; what is
+// already recorded is shown above it.
+function rootedops_tax_review_html(status) {
+  const esc = (value) => $("<div>").text(String(value == null ? "" : value)).html();
+  const line = (review) => esc(status.options[review.category] || review.category) + " — " +
+    esc(__("Colorado GIS {0}", [review.gis_classification])) + " — " + esc(__("effective {0}", [review.effective_from])) +
+    '<br><span class="text-muted">' + esc(__("Reviewed by {0}", [review.reviewer])) + ": " +
+    esc(review.review_reference) + "</span>";
+  let html = "<p><strong>" + esc(__("Current classification")) + "</strong><br>" +
+    (status.current ? line(status.current) : esc(__("Not classified. A tax review is required."))) + "</p>";
+  if (status.latest && status.latest.name !== status.current?.name) {
+    html += "<p><strong>" + esc(__("Recorded for a later date")) + "</strong><br>" + line(status.latest) + "</p>";
+  }
+  const earlier = (status.history || []).filter(
+    (review) => ![status.current?.name, status.latest?.name].includes(review.name));
+  if (earlier.length) {
+    html += "<details><summary>" + esc(__("Earlier reviews ({0})", [earlier.length])) + "</summary>" +
+      earlier.map((review) => "<p>" + line(review) + "</p>").join("") + "</details>";
+  }
+  return html;
+}
+
+async function rootedops_tax_dialog(frm, item) {
+  const read = async () => (await frappe.call({
+    method: "rootedops_commerce.item_tax_review.item_tax_status", type: "GET", args: { item }
+  })).message;
+  const status = await read();
+  if (frm.doc.name !== item || !status) return;
+  const recorded = { fieldname: "recorded", fieldtype: "HTML", options: rootedops_tax_review_html(status) };
+  if (!status.can_review) {
+    new frappe.ui.Dialog({ title: __("Tax Classification"), fields: [recorded] }).show();
+    return;
+  }
+  const dialog = new frappe.ui.Dialog({
+    title: __("Tax Classification"),
+    fields: [
+      recorded,
+      { fieldname: "new_review", label: __("Record a new review"), fieldtype: "Section Break",
+        description: __("Leave this empty to keep the current classification.") },
+      { fieldname: "classification", label: __("New classification"), fieldtype: "Select",
+        options: ["", ...Object.values(status.options)].join("\n"), reqd: 1 },
+      { fieldname: "effective_from", label: __("Effective From (UTC)"), fieldtype: "Date", default: status.day, reqd: 1 },
+      { fieldname: "review_reference", label: __("Review Reference"), fieldtype: "Small Text", reqd: 1 }
+    ],
+    primary_action_label: __("Record Review"),
+    async primary_action(values) {
+      const category = Object.keys(status.options).find(key => status.options[key] === values.classification);
+      dialog.get_primary_btn().prop("disabled", true);
+      try {
+        await frappe.call({
+          method: "rootedops_commerce.item_tax_review.approve_item_tax",
+          args: { item, category, effective_from: values.effective_from,
+            review_reference: values.review_reference, expected_prior: status.latest?.name || "" }
+        });
+      } finally {
+        dialog.get_primary_btn().prop("disabled", false);
+      }
+      dialog.hide();
+      // Show what ERPNext now has, not what was typed.
+      const saved = await read();
+      frappe.msgprint({ title: __("Tax classification recorded in ERPNext"), indicator: "green",
+        message: rootedops_tax_review_html(saved) });
+    }
+  });
+  dialog.show();
+}
+
 frappe.ui.form.on("Item", {
   refresh(frm) {
     if (frm.is_new()) return;
     const item = frm.doc.name;
-    frappe.call({
-      method: "rootedops_commerce.item_tax_review.item_tax_status",
-      type: "GET",
-      args: { item },
-      callback(response) {
-        if (frm.doc.name !== item || !response.message) return;
-        const status = response.message;
-        frm.add_custom_button(__("Tax Classification"), () => {
-          const current = status.current;
-          const summary = current
-            ? __("{0} — Colorado GIS {1} — effective {2}", [
-                status.options[current.category], current.gis_classification, current.effective_from])
-            : __("ERP tax review required");
-          if (!status.can_review) {
-            frappe.msgprint(summary);
-            return;
-          }
-          const options = Object.values(status.options);
-          frappe.prompt([
-            { fieldname: "classification", label: __("Classification"), fieldtype: "Select",
-              options: ["", ...options].join("\n"), reqd: 1 },
-            { fieldname: "effective_from", label: __("Effective From (UTC)"), fieldtype: "Date",
-              default: status.day, reqd: 1 },
-            { fieldname: "review_reference", label: __("Review Reference"), fieldtype: "Small Text", reqd: 1 }
-          ], async values => {
-            const category = Object.keys(status.options).find(key => status.options[key] === values.classification);
-            await frappe.call({
-              method: "rootedops_commerce.item_tax_review.approve_item_tax",
-              args: { item, category, effective_from: values.effective_from,
-                review_reference: values.review_reference, expected_prior: status.latest?.name || "" }
-            });
-            frappe.show_alert({ message: __("Tax classification recorded in ERPNext"), indicator: "green" });
-            await frm.reload_doc();
-          }, summary, __("Record Review"));
-        }, __("Commerce"));
-      }
-    });
+    frm.add_custom_button(__("Tax Classification"), () => rootedops_tax_dialog(frm, item), __("Commerce"));
   }
 });
 

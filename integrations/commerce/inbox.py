@@ -4,6 +4,7 @@ HTTP receipt only acknowledges durable storage. Cross-system effects are at-leas
 once: downstream operations MUST use the event/order identities idempotently.
 """
 import json
+import re
 from pathlib import Path
 from random import randint
 import uuid
@@ -45,6 +46,51 @@ def same_receipt(stored, incoming):
     return stored == incoming
 
 
+# Checkout-quote fields derived from the receipt identity itself. ERP already
+# excludes them from the approved commercial fingerprint.
+RECEIPT_DERIVED_QUOTE_KEYS = ('source_event', 'quote_id')
+
+
+def business_basis(event):
+    """Normalized order event without fields derived from its own receipt identity."""
+    basis = {key: value for key, value in event.items() if key != 'event_id'}
+
+    def strip(quote):
+        if not isinstance(quote, dict):
+            return quote
+        return {key: value for key, value in quote.items() if key not in RECEIPT_DERIVED_QUOTE_KEYS}
+
+    for key in ('channel_tax_evidence', 'tax_quote'):
+        if key in basis:
+            basis[key] = strip(basis[key])
+    if isinstance(basis.get('compiled_draft'), dict) and 'quote' in basis['compiled_draft']:
+        basis['compiled_draft'] = dict(basis['compiled_draft'], quote=strip(basis['compiled_draft']['quote']))
+    return basis
+
+
+def equivalent_receipt(db, event):
+    """Earlier receipt of the same Woo revision whose normalized business event is identical.
+
+    Woo can re-render an unchanged order revision with a different body, for example
+    after its log cleanup removes internal meta. The authenticated body differs, but
+    nothing the order path reads has changed, so the earlier receipt stays authoritative.
+    """
+    if (event.get('provider') != 'woocommerce' or 'external_order_id' not in event
+            or 'revision' not in event or event.get('order_intake_mode') == 'unpaid_pilot_pending'):
+        return None
+    basis = business_basis(event)
+    rows = db.execute('''SELECT event_id,payload FROM commerce_inbox
+        WHERE provider=%s AND site_key=%s AND external_order_id=%s AND revision=%s AND event_id<>%s
+        ORDER BY received_at,event_id''',
+        (event['provider'], event['site_key'], event['external_order_id'], event['revision'],
+         event['event_id'])).fetchall()
+    for event_id, payload in rows:
+        stored = payload if isinstance(payload, dict) else json.loads(payload)
+        if stored.get('order_intake_mode') != 'unpaid_pilot_pending' and business_basis(stored) == basis:
+            return event_id
+    return None
+
+
 class Inbox:
     def __init__(self, connect):
         self.connect = connect
@@ -73,6 +119,13 @@ class Inbox:
                 if not same_receipt(old[0], event):
                     raise ValueError('Event identity/configuration drift')
                 return {'event_id': event['event_id'], 'duplicate': True}
+            # Serialize receipts of one order so two equivalent bodies cannot both insert.
+            if 'external_order_id' in event:
+                db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))',
+                           (json.dumps([event['provider'], event['site_key'], event['external_order_id']]),))
+            equivalent = equivalent_receipt(db, event)
+            if equivalent is not None:
+                return {'event_id': event['event_id'], 'duplicate': True, 'equivalent_event_id': equivalent}
             inserted = db.execute('''INSERT INTO commerce_inbox(provider,site_key,event_id,external_order_id,revision,payload,raw_body)
                 VALUES(%s,%s,%s,%s,%s,%s::jsonb,%s) ON CONFLICT DO NOTHING RETURNING event_id''',
                 (*key,event['external_order_id'],event['revision'],json.dumps(event),raw)).fetchone()
@@ -142,6 +195,40 @@ class Inbox:
                 AND lease_token=%s AND lease_until>=now() RETURNING event_id''',
                 (json.dumps(receipt),*claim['key'],claim['token'])).fetchone()
             if not row:raise ValueError('Delivery lease lost')
+
+    def finish_equivalent(self, claim, event=None):
+        """Complete a leased receipt already represented by an earlier, finished equivalent receipt.
+
+        Production receipts are stored raw and normalized by the worker, so equivalence
+        is decided on the normalized event before any MP or ERP write. No MP, ERP or
+        financial call is made; the earlier receipts are copied with their source.
+        """
+        event = claim['payload'] if event is None else event
+        with self.connect() as db:
+            earlier = equivalent_receipt(db, event)
+            if earlier is None:
+                return None
+            row = db.execute('''SELECT mp_receipt,erp_receipt,financial_completed_at FROM commerce_delivery
+                WHERE provider=%s AND site_key=%s AND event_id=%s AND state='done'
+                  AND mp_receipt IS NOT NULL AND erp_receipt IS NOT NULL''',
+                (*claim['key'][:2], earlier)).fetchone()
+            if not row:
+                return None
+
+            def tagged(receipt):
+                receipt = receipt if isinstance(receipt, dict) else json.loads(receipt)
+                return json.dumps(dict(receipt, equivalent_event_id=earlier))
+
+            # An MP receipt already recorded for this receipt (an equal-revision duplicate) is kept.
+            done = db.execute('''UPDATE commerce_delivery SET state='done',mp_receipt=coalesce(mp_receipt,%s::jsonb),
+                    erp_receipt=%s::jsonb,financial_completed_at=%s,last_error=NULL,lease_token=NULL,lease_until=NULL
+                WHERE provider=%s AND site_key=%s AND event_id=%s AND state='leased'
+                  AND lease_token=%s AND lease_until>=now() AND erp_receipt IS NULL
+                RETURNING event_id''',
+                (tagged(row[0]), tagged(row[1]), row[2], *claim['key'], claim['token'])).fetchone()
+            if not done:
+                raise ValueError('Delivery lease lost')
+        return earlier
 
     def finish(self, claim):
         with self.connect() as db:
@@ -467,6 +554,8 @@ def deliver_one(inbox, mp_target, erp_target, *, max_attempts=5, retry_seconds=3
     if not claim:
         return False
     event = claim['payload']
+    if isinstance(inbox, Inbox) and claim.get('erp_receipt') is None and inbox.finish_equivalent(claim):
+        return True
     production = getattr(erp_target, 'production', False) is True
     validated = False
     target = 'erp_preflight'
@@ -559,6 +648,9 @@ def deliver_one(inbox, mp_target, erp_target, *, max_attempts=5, retry_seconds=3
                     erp_target.validate_production(event)
                     validated = True
                 inbox.materialize_order(claim, event)
+                if (isinstance(inbox, Inbox) and claim.get('erp_receipt') is None
+                        and inbox.finish_equivalent(claim, event)):
+                    return True
         elif tax_policies is not None:
             from tax_policy import require_approved_item
             policy = tax_policies.get(event['site_key'])
@@ -611,11 +703,18 @@ def deliver_one(inbox, mp_target, erp_target, *, max_attempts=5, retry_seconds=3
 
 
 class PostgresInventory:
-    def __init__(self,connect,erp_site='erp-test.danks.store', *, production=False):
+    def __init__(self,connect,erp_site='erp-test.danks.store', *, production=False, destination=None):
         from staging_origin import staging_origin
         from urllib.parse import urlsplit
-        self.erp_site = (erp_site if production and erp_site == 'erp.danks.store'
-                         else urlsplit(staging_origin('https://'+erp_site,'erp')).hostname)
+        from isolated_target import accepts_erp
+        if production and destination is not None:
+            # Production code path: the production pin or a validated isolated target (isolated_target.py).
+            if not accepts_erp(destination, site=erp_site):
+                raise ValueError('ERP site differs from the reviewed destination')
+            self.erp_site = erp_site
+        else:
+            self.erp_site = (erp_site if production and erp_site == 'erp.danks.store'
+                             else urlsplit(staging_origin('https://'+erp_site,'erp')).hostname)
         self.connect=connect
         self.production = production
 
@@ -728,12 +827,20 @@ class PostgresInventory:
 
 class ReviewedERP:
     """Transport adapter: order-specific commercial draft must be reviewed first."""
-    def __init__(self,base,authorization,approved,request, *, mapping_policy=None, production=False):
+    def __init__(self,base,authorization,approved,request, *, mapping_policy=None, production=False,
+                 destination=None):
         from staging_origin import staging_origin
-        self.base = base if production and base == 'https://erp.danks.store' else staging_origin(base, 'erp')
+        from isolated_target import accepts_erp
+        if production and destination is not None:
+            if not accepts_erp(destination, base=base):
+                raise ValueError('ERP origin differs from the reviewed destination')
+            self.base = base
+        else:
+            self.base = base if production and base == 'https://erp.danks.store' else staging_origin(base, 'erp')
         self.authorization, self.approved, self.request = authorization, approved, request
         self.production = production
         self.mapping_policy = mapping_policy
+        self.destination = destination if production else None
     def draft_for(self, event):
         key = '|'.join(event[field] for field in ('provider', 'site_key', 'external_order_id'))
         draft = self.approved.get(key)
@@ -816,6 +923,12 @@ def application(inbox,sites,customer_sites=None):
                 raise ValueError('route')
             size=int(environ.get('CONTENT_LENGTH',''))
             if not 0<size<=2*1024*1024:raise ValueError('size')
+            if environ.get('CONTENT_TYPE','').split(';')[0]=='application/x-www-form-urlencoded' and size<=32:
+                # Woo checks a delivery URL with an unsigned ping, and repeats it after every delivery until it
+                # gets a 200. A ping carries no order: nothing is read from it or stored.
+                if not re.fullmatch(rb'webhook_id=[0-9]{1,20}',environ['wsgi.input'].read(size)):raise ValueError('ping')
+                start_response('200 OK',[('Content-Type','application/json'),('Content-Length','2')])
+                return [b'{}']
             if environ.get('CONTENT_TYPE','').split(';')[0]!='application/json':raise ValueError('content type')
             raw=environ['wsgi.input'].read(size)
             if len(raw)!=size:raise ValueError('truncated')

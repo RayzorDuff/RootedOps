@@ -10,6 +10,7 @@
   "automatic_capture": false,
   "operator_admission_enabled": false,
   "publication_enabled": false,
+  "shipment_delivery_enabled": false,
   "draft_policy": {
     "currency": "USD",
     "company": "REQUIRED_APPROVED_ERP_COMPANY",

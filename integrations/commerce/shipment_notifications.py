@@ -31,6 +31,8 @@ import sqlite3
 import subprocess
 from urllib.parse import quote
 
+from isolated_target import resolve as resolve_destination
+
 MILESTONES = (
     'order_received',
     'preparing',
@@ -70,6 +72,10 @@ LOOPBACK_HTTP_RE = re.compile(r'^http://(127\.0\.0\.1|localhost)(:[0-9]{1,5})?$'
 
 class NotificationBlocked(ValueError):
     """Raised when an order or shipment milestone is ineligible or unsafe to notify."""
+
+
+class WooConflict(RuntimeError):
+    """WooCommerce refused the event itself, so sending the same event again cannot help."""
 
 
 def normalize_milestone(milestone: str) -> str:
@@ -618,7 +624,7 @@ def validate_milestone_evidence(shipment: dict, milestone: str, *, cutoff_iso: s
             pickup_confirmation=pickup_confirmation,
             dropoff_planned=dropoff_planned,
             event_at=event_at,
-            send_email=True,
+            send_email=not shipment.get('ready_announced'),
         )
 
     if canonical == 'carrier_handover':
@@ -712,8 +718,20 @@ def build_fulfillment_event(evidence: dict, *, cutoff_iso: str) -> dict:
     return payload
 
 
-def _validate_woo_origin(origin: str, *, allow_http_loopback: bool = False) -> str:
+def _isolated(destination):
+    """The validated isolated destination (isolated_target.resolve), or None for the production pin."""
+    return destination if destination is not None and getattr(destination, 'isolated', False) else None
+
+
+def _validate_woo_origin(origin: str, *, allow_http_loopback: bool = False, destination=None) -> str:
     cleaned = (origin or '').strip().rstrip('/')
+    isolated = _isolated(destination)
+    if isolated is not None:
+        # A host-declared isolated acceptance target accepts only its own declared .test shop,
+        # never a production origin or loopback; the production allow-list below is unchanged.
+        if cleaned and cleaned == isolated.woo_origin:
+            return cleaned
+        raise ValueError('Exact declared isolated WooCommerce origin required')
     if cleaned in ALLOWED_WOO_ORIGINS:
         return cleaned
     if allow_http_loopback and LOOPBACK_HTTP_RE.fullmatch(cleaned):
@@ -723,8 +741,8 @@ def _validate_woo_origin(origin: str, *, allow_http_loopback: bool = False) -> s
 
 def _woo_rootedops_request(origin: str, authorization: str, method: str, path: str,
                            payload: dict = None, *, allow_http_loopback: bool = False,
-                           timeout: int = 30) -> dict:
-    base = _validate_woo_origin(origin, allow_http_loopback=allow_http_loopback)
+                           timeout: int = 30, destination=None) -> dict:
+    base = _validate_woo_origin(origin, allow_http_loopback=allow_http_loopback, destination=destination)
     if not authorization or any(ord(c) < 32 for c in authorization):
         raise ValueError('Invalid WooCommerce authorization header')
     proto = '=http' if base.startswith('http://') else '=https'
@@ -732,6 +750,9 @@ def _woo_rootedops_request(origin: str, authorization: str, method: str, path: s
         'curl', '--disable', '--config', '-', '--silent', '--max-time', str(int(timeout)),
         '--proto', proto, '--header', 'Content-Type: application/json', '-X', method,
     ]
+    isolated = _isolated(destination)
+    if isolated is not None and isolated.ca_file:
+        argv += ['--cacert', isolated.ca_file]
     private_data = ''
     if payload is not None and 'clearance' in payload:
         private_data = 'data-binary = ' + json.dumps(json.dumps(payload, sort_keys=True)) + '\n'
@@ -758,7 +779,9 @@ def _woo_rootedops_request(origin: str, authorization: str, method: str, path: s
         msg = str(parsed.get('message') or 'WooCommerce rejected fulfillment event')
         if any(tok in msg for tok in ('Historical', 'Cancelled', 'refunded', 'ineligible', 'incomplete', 'review')):
             raise NotificationBlocked(msg)
-        raise RuntimeError(f'WooCommerce fulfillment event conflict (HTTP 409): {msg}')
+        if 'busy' in msg:
+            raise RuntimeError(f'WooCommerce is busy (HTTP 409): {msg}')
+        raise WooConflict(f'WooCommerce fulfillment event conflict (HTTP 409): {msg}')
     if code not in ('200', '201'):
         msg = str(parsed.get('message') or f'HTTP {code or "net"}')
         raise RuntimeError(f'WooCommerce fulfillment event failed (HTTP {code or "net"}): {msg}')
@@ -766,22 +789,22 @@ def _woo_rootedops_request(origin: str, authorization: str, method: str, path: s
 
 
 def woo_event_transport(origin: str, authorization: str, *, allow_http_loopback: bool = False,
-                        timeout: int = 30):
+                        timeout: int = 30, destination=None):
     """Return `(deliver, reconcile)` callables targeting `rootedops-fulfillment.php` REST endpoints."""
-    base = _validate_woo_origin(origin, allow_http_loopback=allow_http_loopback)
+    base = _validate_woo_origin(origin, allow_http_loopback=allow_http_loopback, destination=destination)
 
     def deliver(order_id: str, event: dict) -> dict:
         return _woo_rootedops_request(
             base, authorization, 'POST',
             f'/orders/{quote(str(order_id), safe="")}/fulfillment-events',
-            event, allow_http_loopback=allow_http_loopback, timeout=timeout,
+            event, allow_http_loopback=allow_http_loopback, timeout=timeout, destination=destination,
         )
 
     def reconcile(order_id: str, event_key: str) -> dict:
         data = _woo_rootedops_request(
             base, authorization, 'GET',
             f'/orders/{quote(str(order_id), safe="")}/fulfillment-events',
-            allow_http_loopback=allow_http_loopback, timeout=timeout,
+            allow_http_loopback=allow_http_loopback, timeout=timeout, destination=destination,
         )
         events = data.get('events') or {}
         if event_key.endswith(':order_completed') and data.get('completion_state') != 'pending':
@@ -904,7 +927,8 @@ def dispatch_notification(db: sqlite3.Connection, shipment: dict, milestone: str
             """INSERT INTO shipment_notifications
                (idempotency_key, shipment_id, order_id, milestone, tracking_number, evidence_sha256, state, updated_at)
                VALUES (?, ?, ?, ?, ?, ?, 'sending', ?)
-               ON CONFLICT(idempotency_key) DO UPDATE SET state='sending', updated_at=excluded.updated_at""",
+               ON CONFLICT(idempotency_key) DO UPDATE SET state='sending', updated_at=excluded.updated_at,
+                 evidence_sha256=excluded.evidence_sha256""",
             (key, evidence['shipment_id'], evidence['order_id'], evidence['milestone'],
              evidence.get('tracking_number', ''), event['evidence_sha256'], now),
         )
@@ -994,6 +1018,7 @@ def sync_order_notifications(db: sqlite3.Connection, order_snapshot: dict, *,
             snapshot=order_snapshot,
         )
     order_ctx = dict(order_snapshot, fulfillment_method=effective_method)
+    init_ledger(db)
     if order_ctx.get('order_created_at') and order_ctx.get('payment_mode') in ('paid', 'zero_balance'):
         if order_ctx.get('order_items') or order_ctx.get('assigned_contents'):
             results.append(dispatch_notification(
@@ -1058,6 +1083,12 @@ def sync_order_notifications(db: sqlite3.Connection, order_snapshot: dict, *,
                 ))
             continue
         # Commercial carrier shipping lifecycle
+        # After a tracking correction, the handover email carries the new number. Do not also tell the customer
+        # again that a package already with the carrier is waiting for pickup.
+        merged['ready_announced'] = bool(merged.get('handoff_at')) and db.execute(
+            """SELECT 1 FROM shipment_notifications WHERE shipment_id=? AND milestone='ready_for_pickup'
+               AND tracking_number<>? AND state IN ('sent','recorded')""",
+            (str(merged.get('shipment_id')), str(merged.get('tracking_number') or '').strip().upper())).fetchone() is not None
         if merged.get('preparation') == 'ready' and merged.get('packaged_at'):
             results.append(dispatch_notification(
                 db, merged, 'packaged',
@@ -1086,7 +1117,8 @@ def sync_order_notifications(db: sqlite3.Connection, order_snapshot: dict, *,
                 require_order_created_at=require_order_created_at,
             ))
 
-    if complete_orders and order_ctx.get('order_status') == 'processing':
+    # An order that needs no payment is completed only under its own policy (zero_balance_completion).
+    if complete_orders and order_ctx.get('payment_mode') == 'paid' and order_ctx.get('order_status') == 'processing':
         # Woo selects the email policy from durable terminal receipts.
         completion = build_order_completion_evidence(order_ctx, cutoff_iso=cutoff_iso)
         if completion is not None:
@@ -1111,7 +1143,7 @@ def named_items(line_quantities, woo_lines):
 
 
 def _load_order_snapshots(pg, cfg: dict, woo_origin: str, woo_auth: str, *, order_ids=None,
-                          allow_http_loopback: bool = False):
+                          allow_http_loopback: bool = False, destination=None):
     """Load post-cutoff, active order snapshots from MushroomProcess paired with WooCommerce remote state."""
     site = cfg.get('site_key', 'danks.store')
     params = [site]
@@ -1156,7 +1188,7 @@ def _load_order_snapshots(pg, cfg: dict, woo_origin: str, woo_auth: str, *, orde
             remote = _woo_rootedops_request(
                 woo_origin, woo_auth, 'GET',
                 f'/orders/{quote(str(order_id), safe="")}/fulfillment-events',
-                allow_http_loopback=allow_http_loopback,
+                allow_http_loopback=allow_http_loopback, destination=destination,
             )
             if not isinstance(remote, dict) or not isinstance(remote.get('order_lines'), list):
                 raise NotificationBlocked('Malformed Woo fulfillment-events order_lines response')
@@ -1337,6 +1369,28 @@ def saved_completion(db, order_id, remote, apply):
     return 'local_claim_repaired' if result.rowcount == 1 else 'completion_conflict'
 
 
+def ready_completion(snap, remote, cutoff_iso):
+    """The exact completion event, once Woo holds a terminal receipt for every package.
+
+    Returns ``(event, terminal_email_sent, completion)``; the event is None while something is missing.
+    """
+    completion = build_order_completion_evidence(snap, cutoff_iso=cutoff_iso)
+    receipts = remote.get('events') or {}
+    if completion is None or not isinstance(receipts, dict):
+        return None, False, completion
+    stages = {'shipping': 'delivered', 'local_delivery': 'local_delivery_completed', 'pickup': 'customer_collected'}
+    sent = False
+    for box in completion['completed_shipments']:
+        stage = stages[box['fulfillment_method']]
+        receipt = receipts.get(event_idempotency_key(dict(box, milestone=stage, **box['tracking'])), {})
+        if (receipt.get('status') not in ('sent', 'recorded') or receipt.get('milestone') != stage
+                or receipt.get('shipment_id') != box['shipment_id'] or receipt.get('event_at') != box['completed_at']):
+            return None, False, completion
+        sent |= receipt['status'] == 'sent'
+    return build_fulfillment_event(validate_milestone_evidence(
+        completion, 'order_completed', cutoff_iso=cutoff_iso), cutoff_iso=cutoff_iso), sent, completion
+
+
 def reconcile_order_completions(db, loaded_orders, *, cutoff_iso, deliver, reconcile, apply=False, clearance=None):
     """Never replay package notifications. Require existing terminal receipts."""
     plan = []
@@ -1357,22 +1411,10 @@ def reconcile_order_completions(db, loaded_orders, *, cutoff_iso, deliver, recon
         if not isinstance(receipts, dict) or f"order:{snap['order_id']}:order_completed" in receipts:
             continue
         entry['reason'] = 'check_terminal_package_receipts'
-        stages = {'shipping': 'delivered', 'local_delivery': 'local_delivery_completed', 'pickup': 'customer_collected'}
-        sent = False
-        for box in completion['completed_shipments']:
-            stage = stages[box['fulfillment_method']]
-            key = event_idempotency_key(dict(box, milestone=stage, **box['tracking']))
-            receipt = receipts.get(key, {})
-            if (receipt.get('status') not in ('sent', 'recorded') or receipt.get('milestone') != stage
-                    or receipt.get('shipment_id') != box['shipment_id']
-                    or receipt.get('event_at') != box['completed_at']):
-                break
-            sent |= receipt['status'] == 'sent'
-        else:
+        event, sent, _ = ready_completion(snap, remote, cutoff_iso)
+        if event is not None:
             entry.pop('reason', None)
             entry['action'] = 'complete_order'
-            event = build_fulfillment_event(validate_milestone_evidence(
-                completion, 'order_completed', cutoff_iso=cutoff_iso), cutoff_iso=cutoff_iso)
             entry.update(evidence_sha256=event['evidence_sha256'], terminal_email_sent=sent)
             if apply:
                 if clearance is None:
@@ -1391,6 +1433,14 @@ def reconcile_order_completions(db, loaded_orders, *, cutoff_iso, deliver, recon
     return plan
 
 
+def _audit_connection():
+    """Records completion checks through granted functions only. The login itself may default to read only."""
+    import os
+    import psycopg
+    return psycopg.connect(os.environ['COMMERCE_LIVE_MP_DSN'], autocommit=True,
+                           options='-c default_transaction_read_only=off')
+
+
 def _main():
     import argparse
     import os
@@ -1401,6 +1451,8 @@ def _main():
     parser.add_argument('command', choices=('sync', 'verify-config', 'reconcile-completions'))
     parser.add_argument('--config', required=True, type=Path)
     parser.add_argument('--ledger', type=Path)
+    parser.add_argument('--authorization', type=Path,
+                        help='Copy of the activation marker; the configuration must match it')
     parser.add_argument('--order-id', action='append', dest='order_ids', default=None,
                         help='Limit reconcile-completions to specific WooCommerce order ID(s)')
     parser.add_argument('--completion-review', type=Path)
@@ -1414,6 +1466,14 @@ def _main():
     send_collected = cfg.get('send_collected_email')
     if send_collected is not None:
         send_collected = bool(send_collected)
+    if args.authorization:
+        from runtime_authorization import require as require_authorization
+        require_authorization(args.authorization, args.config, ('notifications',))
+    from completion_policy import load as load_completion_policy, require_current
+    try:
+        zero_balance = load_completion_policy(cfg)
+    except ValueError as exc:
+        parser.error(str(exc))
     complete_orders = cfg.get('complete_orders') is True
     if complete_orders:
         activation = datetime.fromisoformat(cfg['completion_start_iso'].replace('Z', '+00:00'))
@@ -1421,12 +1481,18 @@ def _main():
             parser.error('completion_start_iso must include timezone and respect notification cutoff')
     if args.command != 'reconcile-completions' and (args.apply or args.order_ids):
         parser.error('Recovery options require reconcile-completions')
+    # Production pin unless the config names isolated_target and the host carries the root-owned declaration.
+    destination = resolve_destination(cfg)
+    isolated = _isolated(destination)
+    if isolated is not None and cfg.get('woo_origin') != isolated.woo_origin:
+        parser.error('Isolated target configuration must name its declared woo_origin')
     if args.command == 'verify-config':
-        woo_origin = _validate_woo_origin(cfg.get('woo_origin', ''))
+        woo_origin = _validate_woo_origin(cfg.get('woo_origin', ''), destination=destination)
         print(json.dumps({
             'ok': True,
             'enabled': bool(cfg.get('enabled')),
             'transport': 'woocommerce_native',
+            'destination': destination.name,
             'woo_origin': woo_origin,
             'cutoff_iso': cfg.get('cutoff_iso'),
             'site_key': cfg.get('site_key'),
@@ -1435,6 +1501,8 @@ def _main():
             'send_collected_email': send_delivered if send_collected is None else send_collected,
             'complete_orders': complete_orders,
             'completion_start_iso': cfg.get('completion_start_iso'),
+            'zero_balance_completion': zero_balance and {
+                k: zero_balance[k] for k in ('policy_id', 'sha256', 'treatments', 'valid_from', 'valid_through')},
         }))
         return
     if args.command == 'reconcile-completions':
@@ -1445,9 +1513,9 @@ def _main():
         if args.apply and cfg.get('enabled') is not True:
             print(json.dumps({'ok': True, 'enabled': False, 'apply': True, 'plan': []}))
             return
-        woo_origin = _validate_woo_origin(cfg.get('woo_origin', ''))
+        woo_origin = _validate_woo_origin(cfg.get('woo_origin', ''), destination=destination)
         woo_auth = os.environ['WOO_AUTHORIZATION']
-        deliver, reconcile = woo_event_transport(woo_origin, woo_auth)
+        deliver, reconcile = woo_event_transport(woo_origin, woo_auth, destination=destination)
         import psycopg
         if args.ledger:
             mode = 'rw' if args.apply else 'ro'
@@ -1459,14 +1527,33 @@ def _main():
                 init_ledger(conn)
             else:
                 conn.execute('SELECT idempotency_key,state,evidence_sha256 FROM shipment_notifications LIMIT 0')
-            with psycopg.connect(os.environ['COMMERCE_LIVE_MP_DSN']) as pg:
+            from zero_balance_completion import Records
+            with psycopg.connect(os.environ['COMMERCE_LIVE_MP_DSN']) as pg, \
+                    _audit_connection() as audit:
                 pg.read_only = True
-                loaded = _load_order_snapshots(pg, cfg, woo_origin, woo_auth, order_ids=args.order_ids)
+                records = Records(audit, cfg.get('site_key', 'danks.store'))
+                loaded = _load_order_snapshots(pg, cfg, woo_origin, woo_auth, order_ids=args.order_ids,
+                                               destination=destination)
                 if len(loaded) != 1:
                     raise NotificationBlocked('Target unavailable or ineligible. Inspect source records.')
                 def clearance(event, sent):
-                    from completion_clearance import authorize, unique_fields
-                    if (not args.completion_review or cfg.get('site_key') != 'danks.store'
+                    from completion_clearance import authorize, authorize_zero_balance, unique_fields
+                    if loaded[0][0].get('payment_mode') == 'zero_balance':
+                        # No payment exists, so there is no Clover evidence to ask for. A reviewed exception
+                        # still needs the active policy and complete MushroomProcess evidence.
+                        if zero_balance is None or not args.completion_review or event['order_id'] != args.order_ids[0]:
+                            raise NotificationBlocked('Zero-balance completion is not authorized for this target')
+                        try:
+                            require_current(zero_balance)
+                            review = read_private_json(args.completion_review, object_pairs_hook=unique_fields)
+                            signed = authorize_zero_balance(event, review, woo_origin, sent, policy=zero_balance['policy_id'])
+                        except Exception:
+                            raise NotificationBlocked('Current zero-balance clearance unavailable') from None
+                        records.save(event['order_id'], 'authorized', policy=zero_balance,
+                                     evidence_sha256=event['evidence_sha256'],
+                                     reviewer=review['reviewer'], reference=review['reference'])
+                        return signed
+                    if (isolated is not None or not args.completion_review or cfg.get('site_key') != 'danks.store'
                             or event['order_id'] != args.order_ids[0]):
                         raise NotificationBlocked('Independent payment and dispute review required')
                     try:
@@ -1477,6 +1564,10 @@ def _main():
 
                 plan = reconcile_order_completions(conn, loaded, cutoff_iso=cfg['cutoff_iso'],
                                                    deliver=deliver, reconcile=reconcile, apply=args.apply, clearance=clearance)
+                if (zero_balance and loaded[0][0].get('payment_mode') == 'zero_balance'
+                        and plan[0].get('result') in ('recorded', 'duplicate', 'reconciled_delivered')):
+                    records.save(plan[0]['order_id'], 'completed', policy=zero_balance,
+                                 evidence_sha256=plan[0]['evidence_sha256'])
             print(json.dumps({
                 'ok': True,
                 'enabled': bool(cfg.get('enabled')),
@@ -1492,20 +1583,32 @@ def _main():
         return
     if not args.ledger:
         parser.error('--ledger is required for sync')
-    woo_origin = _validate_woo_origin(cfg.get('woo_origin', ''))
+    woo_origin = _validate_woo_origin(cfg.get('woo_origin', ''), destination=destination)
     woo_auth = os.environ['WOO_AUTHORIZATION']
-    deliver, reconcile = woo_event_transport(woo_origin, woo_auth)
+    deliver, reconcile = woo_event_transport(woo_origin, woo_auth, destination=destination)
 
     import psycopg
+    from zero_balance_completion import Records, complete
     conn = sqlite3.connect(str(args.ledger))
     try:
         init_ledger(conn)
         dispatched = []
-        with psycopg.connect(os.environ['COMMERCE_LIVE_MP_DSN']) as pg:
-            loaded = _load_order_snapshots(pg, cfg, woo_origin, woo_auth)
+        with psycopg.connect(os.environ['COMMERCE_LIVE_MP_DSN']) as pg, \
+                _audit_connection() as audit:
+            records = None
+            if zero_balance:
+                # Every missing requirement leaves notifications running and completion off.
+                if not args.authorization:
+                    dispatched.append(dict(completion='off', reason='activation_not_verified'))
+                elif not Records(audit, cfg.get('site_key', 'danks.store')).available():
+                    dispatched.append(dict(completion='off', reason='mushroomprocess_migration_103_or_grants_missing'))
+                else:
+                    records = Records(audit, cfg.get('site_key', 'danks.store'))
+            loaded = _load_order_snapshots(pg, cfg, woo_origin, woo_auth, destination=destination)
             for snap, _remote in loaded:
                 try:
-                    if complete_orders and datetime.fromisoformat(snap['order_created_at']) >= activation:
+                    if (complete_orders and snap['payment_mode'] == 'paid'
+                            and datetime.fromisoformat(snap['order_created_at']) >= activation):
                         if _remote.get('order_status') == 'completed':
                             review = saved_completion(conn, snap['order_id'], _remote, True)
                             if review != 'already_completed':
@@ -1526,12 +1629,21 @@ def _main():
                     ))
                 except (NotificationBlocked, KeyError, TypeError, ValueError, OSError, RuntimeError) as exc:
                     dispatched.append(dict(order_id=snap['order_id'], review=type(exc).__name__))
+                if records is None or snap['payment_mode'] != 'zero_balance':
+                    continue
+                try:
+                    dispatched.append(complete(conn, records, snap, _remote, policy=zero_balance, origin=woo_origin,
+                                               cutoff_iso=cfg['cutoff_iso'], deliver=deliver, reconcile=reconcile))
+                except (KeyError, TypeError, ValueError, OSError, RuntimeError, psycopg.Error) as exc:
+                    dispatched.append(dict(order_id=snap['order_id'], completion='review', reason=type(exc).__name__))
         # Keep names, payment digests and package tracking out of service journals.
-        summary = [{k: v for k, v in result.items() if k in ('order_id', 'review', 'status', 'milestone', 'email_sent')} for result in dispatched]
+        summary = [{k: v for k, v in result.items() if k in ('order_id', 'review', 'status', 'milestone', 'email_sent', 'completion', 'reason')} for result in dispatched]
         print(json.dumps({'ok': True, 'enabled': True, 'transport': 'woocommerce_native', 'dispatched': summary}, default=str))
     finally:
         conn.close()
 
 
 if __name__ == '__main__':
-    _main()
+    # Run the importable module, so zero_balance_completion shares its exception classes.
+    from shipment_notifications import _main as run
+    run()
