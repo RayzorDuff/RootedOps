@@ -1,263 +1,591 @@
 # Test3 clean bare-metal reinstallation
 
-Use this runbook to reconstruct an isolated, credential-free RootedOps development and testing environment on the Test3 Linode (`appsmith-test3.dankmushrooms.net`) from Git-managed source, generated local secrets, application schemas, and published application artifacts.
+Use this operator runbook to reconstruct an isolated, credential-free RootedOps development and testing environment on the Test3 Linode (`appsmith-test3.dankmushrooms.net`) from reviewed Git source, generated local secrets, application schemas, and published application artifacts.
 
 **Restoring production data instead?** Follow [Backup and recovery](backup-and-recovery.md) and do not run `host_recovery.py start` on a restored target.
 
-## Scope and baseline components
+## Scope, component status, and estimates
 
-| Layer | Components | Fresh-install status |
+| Layer | Components | Status on clean Test3 |
 | --- | --- | --- |
-| Required baseline infrastructure | Ubuntu 24.04 LTS, Docker Engine & Compose v2, Nginx, UFW, fail2ban, Appsmith, PostgreSQL, NocoDB, n8n, ERPNext/HRMS/ESS + `rootedops_payroll` + `rootedops_commerce`, Documenso, Listmonk, Tymeslot, Rallly, local Mailpit SMTP sink | Installed and validated via `linode_bootstrap.sh` and `scripts/host_recovery.py` |
-| Required application schemas & artifacts | MushroomProcess PostgreSQL schema (`scripts/migration_manifest.py`) & Appsmith export; SignatureGate PostgreSQL schema (`db/schema.sql`), seeds & packaged Appsmith export; Dank Mushrooms & Rooted Psyche WordPress stacks; inactive-by-default Git-managed n8n workflows | Installed from owning repositories after baseline services are healthy |
-| Optional infrastructure profiles | Authentik (`identity`), MailFlow (`mail`), LibreChat / LibreChat Kids (core images, external AI keys blank), Omnigent (`omnigent`) | Remain disabled by default (`COMPOSE_PROFILES=""`) unless explicitly enabled for a test scope |
-| External-credential-dependent features | Google OAuth, Clover/payment gateways, USPS shipping/postage, Google Drive/rclone board mounts, external SMTP, OpenRouter/AI APIs, Dell inference tunnel, remote backups | Absent and disabled by default; board mounts use isolated read-only empty fixtures |
-| Separate development initiatives | OrgWorks, unmerged MailFlow custom images, unmerged Omnigent rollout/GitHub-access PRs, dynamic catalog PRs | Not required for baseline; evaluate separately on topic branches |
+| Required baseline infrastructure | Ubuntu 24.04 LTS, Docker Engine & Compose v2, Nginx, UFW, fail2ban, Appsmith (`v2.4.2`), PostgreSQL (`16` / `17-alpine`), NocoDB, n8n, ERPNext/HRMS/ESS + `rootedops_payroll` + `rootedops_commerce` (pinned base digest & app commits, shared `erpnext_assets` volume), Documenso (`ghcr.io/documenso/documenso:v2.20.0` + test-only P12), Listmonk (isolated uploads dir), Tymeslot (`1.48.1`), Rallly (pinned `26927f47`), internal Mailpit SMTP sink | Locally functional with generated secrets |
+| Required application schemas & artifacts | MushroomProcess PostgreSQL schema (`scripts/migration_manifest.py`), restricted roles (`066`/`074`), synthetic recipe fixture & Appsmith export; SignatureGate PostgreSQL schema (`db/schema.sql`), seeds, initial Directory Manager & packaged Appsmith export; Dank Mushrooms & Rooted Psyche WordPress stacks (synthetic data + offline reviewed WooCommerce ZIP); approved Git-managed n8n workflows imported inactive | Locally functional on synthetic fixtures |
+| Optional profiles (disabled by default) | Authentik (`identity`), MailFlow (`mail`), LibreChat / LibreChat Kids (external AI keys blank), Omnigent (`omnigent`) | `COMPOSE_PROFILES=""`; enable only when specifically testing that profile |
+| Intentionally unavailable external integrations | Google OAuth, Clover/payments, USPS shipping/postage, Google Drive/rclone board mounts (isolated read-only empty fixtures), external SMTP, OpenRouter/AI APIs, Dell inference tunnel, remote rclone backups | Absent and disabled; never copy production credentials |
+| Deferred / separate workstreams | OrgWorks, custom MailFlow images, repeatable Omnigent rollout, repository-specific worker GitHub access, dynamic catalog completion | Not required for baseline; evaluate separately |
 
-## Resource requirements and expected duration
+**Capacity and duration estimates (unmeasured full bare-metal estimates unless labeled measured):**
 
-- **Target host**: Fresh Ubuntu 24.04 LTS Linode, 6 vCPU / 16 GiB RAM (15 GiB usable) / 315 GiB disk recommended (at least 60 GiB free for Docker images, ERPNext build, and synthetic data).
-- **Expected duration**: 35–60 minutes end-to-end (5 min host bootstrap & packages, 15–25 min image pulls + ERPNext custom image build, 5–10 min ERPNext site creation & migrations, 10–20 min application schemas, Appsmith/n8n imports, and verification).
-- **Operator intervention points**: Maintenance announcement and pre-rebuild audit (Steps 1–3), Linode rebuild & SSH key confirmation (Steps 5–6), first-run admin account claims over SSH tunnels (Step 10), optional Nginx/DNS verification (Step 11), and return to worker pool (Step 15).
+- **Target Linode**: Ubuntu 24.04 LTS, 6 vCPU / 16 GiB RAM (15 GiB usable) / 315 GiB disk (estimate: at least 60 GiB free for Docker images, ERPNext build, and local test backup validation).
+- **Estimated end-to-end operator time**: ~45–90 minutes (unmeasured full bare-metal estimate: ~10 min pre-reimage preservation audit, ~10 min Linode reimage & SSH verification, ~20–40 min packages + image pulls + ERPNext custom build + site bootstrap, ~20–30 min application schemas, Appsmith/WordPress/n8n setup, and verification).
 
-## 1. Announce the maintenance window
+## Pre-reimage checklist
 
-Notify operators and active development workers before quiescing Test3. Confirm no in-progress acceptance run requires the existing Test3 filesystem or containers.
+- [ ] Maintenance window announced; no active worker or acceptance run needs the existing Test3 host.
+- [ ] All active holds (such as `C5-CATALOG-ACCEPTANCE-IN-USE.txt` and `omnigent-test3`) signed off by the operator.
+- [ ] Owner-aware checkout/worktree/bundle audit (`clean_install_apps.py audit-host`) completed with zero unreviewed errors.
+- [ ] Every needed dirty checkout, unpushed commit, linked worktree, `.bundle` file, and compact acceptance receipt preserved off-host and verified by SHA-256 and `git bundle verify` / `tar -tzf`.
+- [ ] Approved SSH public keys saved off-host (obsolete one-off keys removed).
+- [ ] Exact 40-character approved Git commits recorded for all four repositories.
 
-## 2. Identify and quiesce active Test3 development
+---
 
-On the existing Test3 host (read-only audit first, then stop approved test workloads):
+## Stage 1 — Pre-reimage preparation and preservation of active development
 
-```bash
-who
-sudo docker compose ls -a
-sudo docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Label \"com.docker.compose.project\"}}"
-systemctl list-units --type=service,timer --state=active --no-pager | grep -E "rootedops|dank|omnigent" || true
-ls -la "$HOME"/*IN-USE* 2>/dev/null || true
-```
-
-Confirm any active acceptance holds (for example `C5-CATALOG-ACCEPTANCE-IN-USE.txt` or `omnigent-test3`) have been reviewed and signed off before stopping services.
-
-## 3. Preserve unpublished work and required evidence
-
-Audit every Git checkout on Test3 for uncommitted changes or unpushed commits, and collect compact acceptance receipts off-host before reimaging:
+Record these session values once on the **operator workstation** before starting Stage 1:
 
 ```bash
-for d in $(sudo find /home -maxdepth 3 -name .git -type d 2>/dev/null | sort); do
-  repo=$(dirname "$d")
-  dirty=$(sudo git -C "$repo" status --porcelain 2>/dev/null | wc -l)
-  branch=$(sudo git -C "$repo" rev-parse --abbrev-ref HEAD 2>/dev/null || echo detached)
-  sha=$(sudo git -C "$repo" rev-parse --short HEAD 2>/dev/null || echo unknown)
-  printf '%s | %s | %s | dirty=%s\n' "$repo" "$branch" "$sha" "$dirty"
-done
+export TEST3_HOST="appsmith-test3.dankmushrooms.net"
+export TEST3_USER="rootedops"
+export WORKSTATION_ROOTEDOPS="$HOME/RootedOps"
+export PRESERVE_DIR="$HOME/test3-pre-reimage-$(date -u +%Y%m%dT%H%M%SZ)"
+umask 077
+mkdir -p "$PRESERVE_DIR"
 ```
 
-Also run a read-only recovery artifact inventory to verify no required evidence or rollback bundle remains unarchived:
+### 1.1 Inspect active workloads, sessions, and holds
+
+- **Where / As whom**: Operator workstation → SSH to existing Test3 as `rootedops`.
+- **Command**:
 
 ```bash
-sudo python3 "$HOME/RootedOps/scripts/recovery_artifact_cleanup.py" inventory --scan-root /home/rootedops
+ssh "${TEST3_USER}@${TEST3_HOST}" '
+  who
+  sudo docker compose ls -a
+  sudo docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Label \"com.docker.compose.project\"}}"
+  systemctl list-units --type=service,timer --state=active --no-pager | grep -E "rootedops|dank|omnigent" || true
+  ls -la /home/rootedops/*IN-USE* 2>/dev/null || true
+'
 ```
 
-Push any needed branches or copy verified Git bundles and compact JSON evidence off Test3. Never copy production credentials or customer data off Test3 for reuse in the clean install.
+- **Expected result**: Complete list of active SSH sessions, running Compose projects, active timers, and any `*-IN-USE*` marker files.
+- **Stop condition**: Any active session or unsigned hold (such as `C5-CATALOG-ACCEPTANCE-IN-USE.txt` or active `omnigent-test3` work) is present.
+- **Safe continuation**: Coordinate sign-off with the owning operator before proceeding. Do not kill active worker sessions without approval.
 
-## 4. Confirm approved repository revisions
+### 1.2 Run owner-aware checkout, linked-worktree, and bundle audit (read-only)
 
-Record the reviewed commit SHA for each repository before cloning onto the rebuilt host:
+Do not replace Test3's existing checkout to obtain the new audit script. Stream a reviewed read-only copy from your workstation checkout:
 
-- `RayzorDuff/RootedOps` — approved `main` commit (or reviewed release tag)
-- `RayzorDuff/MushroomProcess` — approved `main` commit
-- `RayzorDuff/SignatureGate` — approved `main` commit
-- `RayzorDuff/SignatureGate-Appsmith` — approved `master` commit (for Appsmith provenance verification)
+- **Where / As whom**: Operator workstation (reviewed RootedOps checkout) → SSH to existing Test3 as `rootedops`.
+- **Command**:
 
-## 5. Establish a clean Ubuntu 24.04 environment
+```bash
+ssh "${TEST3_USER}@${TEST3_HOST}" 'sudo python3 - audit-host --home-root /home --bundle-dir /tmp --bundle-dir /home' \
+  < "$WORKSTATION_ROOTEDOPS/scripts/clean_install_apps.py" \
+  > "$PRESERVE_DIR/test3-host-audit.json"
+python3 - "$PRESERVE_DIR/test3-host-audit.json" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1]))
+print(f"ok={data['ok']} errors={data['errors']} checkouts={data['checkout_count']} needs_preservation={data['needs_preservation_count']} bundles={len(data['bundles'])}")
+for row in data["checkouts"]:
+    if row["needs_preservation"] or row["status"] != "ok":
+        print(f"  [{row['status']}] {row['kind']} owner={row['owner']} dirty={row.get('dirty_count')} unpushed_branches={row.get('unpushed_branch_commits')} unpushed_head={row.get('unpushed_head_commits')} :: {row['path']}")
+for b in data["bundles"]:
+    print(f"  [bundle] {b.get('size_bytes', '?')} B sha256={b.get('sha256', 'ERR')[:16]} :: {b['path']}")
+PY
+```
 
-Reimage the Test3 Linode to a fresh **Ubuntu 24.04 LTS** image using the Linode console/API with only the operator's initial SSH public key. Create the sudo-enabled `rootedops` operator account (or another approved non-root operator account) and verify OS identity:
+- **Expected result**: JSON saved to `$PRESERVE_DIR/test3-host-audit.json` enumerating every `.git` directory and linked worktree (`.git` file) across `/home/*`, plus all `*.bundle` files.
+- **Stop condition**: `errors > 0` or any unreviewed item listed under `needs_preservation`.
+- **Safe continuation**: Inspect every flagged checkout as its owning user on Test3, push branches to origin or create verified bundles, and re-run until every needed commit/file is accounted for off-host.
+
+### 1.3 Capture read-only recovery artifact disk inventory
+
+- **Where / As whom**: Operator workstation → SSH to existing Test3 as `rootedops`.
+- **Command**:
+
+```bash
+ssh "${TEST3_USER}@${TEST3_HOST}" 'sudo python3 - --registry /tmp/nonexistent-reg.json inventory --scan-root /home/rootedops' \
+  < "$WORKSTATION_ROOTEDOPS/scripts/recovery_artifact_cleanup.py" \
+  > "$PRESERVE_DIR/test3-artifact-inventory.json"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps(d["summary_by_disposition"], indent=2))' \
+  "$PRESERVE_DIR/test3-artifact-inventory.json"
+```
+
+- **Expected result**: Allocated vs apparent byte totals recorded in `$PRESERVE_DIR/test3-artifact-inventory.json` without modifying Test3.
+- **Stop condition**: Unexpected active mount listed under `active_mounts` in any directory.
+- **Safe continuation**: Inspect and preserve any compact acceptance receipts (for example under `test3-evidence-*` or `test3-orchestration-*-verified`) before reimaging.
+
+### 1.4 Preserve needed bundles/evidence off-host and prove restore readability
+
+- **Where / As whom**: Operator workstation.
+- **Command**:
+
+```bash
+scp "${TEST3_USER}@${TEST3_HOST}:/tmp/*.bundle" "$PRESERVE_DIR/" 2>/dev/null || true
+(
+  cd "$PRESERVE_DIR"
+  for bundle in *.bundle; do
+    [[ -f "$bundle" ]] || continue
+    git bundle verify "$bundle"
+  done
+  sha256sum *.json *.bundle 2>/dev/null > SHA256SUMS
+  sha256sum --check SHA256SUMS
+)
+```
+
+- **Expected result**: Every copied `.bundle` passes `git bundle verify` and `SHA256SUMS` verifies cleanly. Never copy `.env`, production backup archives, or customer data for reuse in the clean install.
+- **Stop condition**: Any `git bundle verify` or checksum failure.
+- **Safe continuation**: Re-transfer the failed file from Test3 and re-verify before reimaging.
+
+### 1.5 Collect approved SSH public keys off-host
+
+- **Where / As whom**: Operator workstation → SSH to existing Test3 as `rootedops`.
+- **Command**:
+
+```bash
+ssh "${TEST3_USER}@${TEST3_HOST}" 'cat /home/rootedops/.ssh/authorized_keys' > "$PRESERVE_DIR/existing-authorized-keys.pub"
+# Exclude obsolete one-off recovery keys unless explicitly re-approved.
+grep -Ev 'codex-test3-recovery-2026-12-01' "$PRESERVE_DIR/existing-authorized-keys.pub" > "$PRESERVE_DIR/approved-authorized-keys.pub"
+awk '{print $1, substr($2,1,16)"...", $3}' "$PRESERVE_DIR/approved-authorized-keys.pub"
+```
+
+- **Expected result**: Only explicitly approved public keys appear (operator key `ray@edanks.com` and approved native worker keys `omnigent-ai-dank-*`, `omnigent-ai-edanks-*`, `omnigent-ai-rooted-*`).
+- **Stop condition**: Unknown key present, or your own operator key is missing.
+- **Safe continuation**: Edit `$PRESERVE_DIR/approved-authorized-keys.pub` on the workstation until every line is explicitly approved.
+
+---
+
+## Stage 2 — Clean Ubuntu 24.04 installation and SSH access
+
+Record the exact reviewed 40-character commits for this rebuild:
+
+- `RayzorDuff/RootedOps`: reviewed `main` commit after operator merge of the clean-install changes (record exact 40-char `APPROVED_ROOTEDOPS_SHA`)
+- `RayzorDuff/MushroomProcess`: `dee35e5d916b285de96ffb22459277602a18bd53` (or newer reviewed `main` SHA)
+- `RayzorDuff/SignatureGate`: `794ce97f976add7297fdc32addabafe9670c751a` (or newer reviewed `main` SHA)
+- `RayzorDuff/SignatureGate-Appsmith`: `32053d4fbe4f96bbe80383fec35b76c78e97af57` (for Appsmith provenance verification)
+
+### 2.1 Reimage Test3 to fresh Ubuntu 24.04 LTS and verify via Linode LISH console
+
+- **Where / As whom**: Linode Cloud Manager + Linode LISH console as `root`.
+- **Procedure**:
+  1. Rebuild Test3 with a clean **Ubuntu 24.04 LTS** image and your operator SSH public key only. Keep the Linode LISH console open throughout Stage 2 and Stage 3.1 as an independent recovery channel while UFW activates.
+  2. In the **Linode LISH console as `root`**, verify the OS and record the new SSH host key fingerprint:
 
 ```bash
 source /etc/os-release
-printf '%s %s\n' "$ID" "$VERSION_ID"
+printf 'OS=%s %s\n' "$ID" "$VERSION_ID"
+ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 ```
 
-## 6. Restore approved SSH public-key access
+- **Expected result**: `OS=ubuntu 24.04` and a single `SHA256:...` ed25519 host key fingerprint. Record that exact fingerprint on the workstation.
+- **Stop condition**: OS is not `ubuntu 24.04`.
+- **Safe continuation**: Re-select Ubuntu 24.04 LTS in Linode rebuild before continuing.
 
-Provision only explicitly approved public keys in `/home/rootedops/.ssh/authorized_keys` (mode `0700` on `.ssh`, `0600` on `authorized_keys`). Never copy private SSH keys onto Test3 and never disable SSH host-key checking.
+### 2.2 Create the `rootedops` operator account and install approved SSH public keys
 
-Approved key categories for Test3:
+- **Where / As whom**: Linode LISH console as `root`, then operator workstation.
+- **Commands in LISH console as `root`**:
 
-- Operator administration key (`ray@edanks.com`)
-- Approved native AI worker public keys (`omnigent-ai-dank-*`, `omnigent-ai-edanks-*`, `omnigent-ai-rooted-*`)
-- Remove obsolete one-off keys (such as expired recovery keys) unless explicitly re-approved
+```bash
+adduser --disabled-password --gecos "RootedOps Operator" rootedops
+usermod -aG sudo rootedops
+install -d -m 700 -o rootedops -g rootedops /home/rootedops/.ssh
+install -m 600 -o rootedops -g rootedops /dev/null /home/rootedops/.ssh/authorized_keys
+# Set a strong local sudo password for interactive sudo prompts:
+passwd rootedops
+```
 
-After rebuild, record the new Test3 SSH host key fingerprints from the Linode console (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`), update each workstation and worker `known_hosts` with `ssh-keygen -R appsmith-test3.dankmushrooms.net`, and verify the fingerprint interactively on first connection. Coordinate repository-specific worker GitHub access separately through the approved Omnigent worker credential procedure.
+- **Commands on operator workstation** (install approved public keys without copying any private keys, and verify the exact new host key fingerprint recorded in Step 2.1):
 
-## 7. Execute host bootstrap and configuration preparation
+```bash
+ssh-keygen -R "$TEST3_HOST"
+# On first connection, verify the displayed SHA256 fingerprint matches Step 2.1 verbatim before typing "yes".
+scp "$PRESERVE_DIR/approved-authorized-keys.pub" "root@${TEST3_HOST}:/tmp/approved-authorized-keys.pub"
+ssh "root@${TEST3_HOST}" '
+  install -m 600 -o rootedops -g rootedops /tmp/approved-authorized-keys.pub /home/rootedops/.ssh/authorized_keys
+  rm -f /tmp/approved-authorized-keys.pub
+'
+ssh "${TEST3_USER}@${TEST3_HOST}" 'id && sudo -v && echo "ROOTEDOPS_SSH_AND_SUDO_OK"'
+```
 
-As the `rootedops` operator account, clone the approved repositories and run the isolated bootstrap with the explicit `-test3` suffix:
+- **Expected result**: `ROOTEDOPS_SSH_AND_SUDO_OK` prints using strict host-key checking (`StrictHostKeyChecking` remains enabled; never copy private SSH keys onto Test3).
+- **Stop condition**: Fingerprint mismatch or `rootedops` login/sudo fails.
+- **Safe continuation**: Keep LISH console open, inspect `/home/rootedops/.ssh/authorized_keys` permissions (`0600`) and ownership (`rootedops:rootedops`), and re-test before closing `root` SSH.
+
+---
+
+## Stage 3 — RootedOps infrastructure and application installation
+
+Set these session variables once on the **new Test3 host as `rootedops`**:
+
+```bash
+export APPROVED_ROOTEDOPS_SHA="REPLACE_WITH_REVIEWED_40_CHAR_ROOTEDOPS_SHA"
+export APPROVED_MP_SHA="dee35e5d916b285de96ffb22459277602a18bd53"
+export APPROVED_SG_SHA="794ce97f976add7297fdc32addabafe9670c751a"
+export DEPLOY_DIR="$HOME/RootedOps/.test-deployment"
+```
+
+### 3.1 Clone reviewed RootedOps and run fresh-host bootstrap
+
+- **Where / As whom**: New Test3 host as `rootedops`.
+- **Command**:
 
 ```bash
 cd "$HOME"
-git clone https://github.com/RayzorDuff/RootedOps.git
-git -C "$HOME/RootedOps" checkout --detach APPROVED_ROOTEDOPS_SHA
-sudo bash "$HOME/RootedOps/linode_bootstrap.sh" "$HOME/RootedOps/.test-deployment" --hostname-suffix=-test3
+git clone https://github.com/RayzorDuff/RootedOps.git "$HOME/RootedOps"
+git -C "$HOME/RootedOps" checkout --detach "$APPROVED_ROOTEDOPS_SHA"
+sudo bash "$HOME/RootedOps/linode_bootstrap.sh" "$DEPLOY_DIR" --hostname-suffix=-test3
+sudo python3 "$HOME/RootedOps/scripts/host_recovery.py" validate "$DEPLOY_DIR"
 ```
 
-Preparation installs required Ubuntu packages, enables Docker/Nginx/fail2ban/UFW, pins upstream Rallly, generates unique local database passwords and encryption keys, creates isolated read-only Board fixture directories (preventing missing `/mnt/GoogleDrive-*` fallback creation), creates isolated Listmonk upload storage, generates a test-only Documenso signing certificate, blanks all external OAuth/payment/USPS/rclone/AI credentials, and writes a private `receipt.json`.
+- **Expected result**:
+  - Packages, Docker Engine, Compose v2, Nginx, fail2ban, and UFW installed/enabled.
+  - `$DEPLOY_DIR` created (`0700`) with generated unique local secrets, internal Docker networks, isolated read-only Board fixtures under `$DEPLOY_DIR/board-fixtures/`, isolated `$DEPLOY_DIR/listmonk-uploads`, test-only Documenso P12, pinned ERPNext base digest and HRMS/ESS commits, shared `erpnext_assets` volume in `$DEPLOY_DIR/core.yml`, and `receipt.json`.
+  - `validate` prints `Compose interpolation, isolation, unique/available ports and bind sources validated.`
+- **Stop condition**: `validate` fails, or `prepare` reports an existing `$DEPLOY_DIR` or `.env`.
+- **Safe continuation**: Do not delete credentials blindly. If you need to regenerate configuration before any container/volume exists, run `sudo python3 "$HOME/RootedOps/scripts/host_recovery.py" regenerate "$DEPLOY_DIR" --hostname-suffix=-test3`.
 
-Validate before starting anything:
+### 3.2 Build images, bootstrap ERPNext, and start baseline services
+
+- **Where / As whom**: New Test3 host as `rootedops`.
+- **Command**:
 
 ```bash
-python3 "$HOME/RootedOps/scripts/host_recovery.py" validate "$HOME/RootedOps/.test-deployment"
+sudo python3 "$HOME/RootedOps/scripts/host_recovery.py" start "$DEPLOY_DIR"
+sudo python3 "$HOME/RootedOps/scripts/host_recovery.py" status "$DEPLOY_DIR"
 ```
 
-Repeating `prepare` against an existing directory refuses to overwrite generated secrets. If you must change hostnames before any container or volume is created, use `host_recovery.py regenerate "$HOME/RootedOps/.test-deployment" --hostname-suffix=-test3`.
-
-## 8. Build images, initialize ERPNext, and start baseline services
-
-Start the clean isolated installation:
+- **Expected result**:
+  - MU-plugin preflight succeeds, pinned `rootedops-erpnext:version-16` builds with all 6 apps verified at build time, MariaDB/Redis become healthy, `erpnext-apps-init`, `erpnext-configurator`, and `erpnext-bootstrap` (`--no-deps`) finish cleanly, all 5 Compose projects start, and `$DEPLOY_DIR/startup-receipt.json` is written.
+- **Stop condition**: Any step fails and writes `$DEPLOY_DIR/startup-failure.json`.
+- **Safe continuation after partial failure**:
+  1. Inspect the recorded failed step and logs without deleting volumes:
 
 ```bash
-sudo python3 "$HOME/RootedOps/scripts/host_recovery.py" start "$HOME/RootedOps/.test-deployment"
-sudo python3 "$HOME/RootedOps/scripts/host_recovery.py" status "$HOME/RootedOps/.test-deployment"
+sudo cat "$DEPLOY_DIR/startup-failure.json"
+sudo docker compose --env-file "$DEPLOY_DIR/.env" -f "$DEPLOY_DIR/core.yml" ps --all
 ```
 
-This runs MU-plugin preflight, builds the persistent `rootedops-erpnext` custom image (verifying `frappe`, `erpnext`, `hrms`, `employee_self_service`, `rootedops_payroll`, and `rootedops_commerce` zero-volume imports at build time), starts MariaDB/Redis, initializes the shared `erpnext_apps` and `erpnext_assets` volumes, runs `erpnext-configurator` and `erpnext-bootstrap` (`--no-deps`), and starts all five isolated Compose projects.
-
-**Failure handling and safe continuation**: If any step fails, `host_recovery.py start` writes sanitized diagnostics to `.test-deployment/startup-failure.json` (mode `0600`) and stops without deleting volumes. Inspect `startup-failure.json` and the failing service's logs (`sudo docker compose --env-file .test-deployment/.env -f .test-deployment/core.yml logs <service>`). Resolve the root cause rather than blindly wiping state or rerunning `prepare`.
-
-Verify zero-volume ERPNext imports and all six apps on the created site:
+  2. Fix the root cause (for example transient registry pull error or resource exhaustion).
+  3. Resume safely using `--resume` (validates occupied ports belong strictly to this deployment's own running containers, skips recreating an existing ERPNext site, and archives the resolved failure receipt):
 
 ```bash
-deployment="$HOME/RootedOps/.test-deployment"
-core=(sudo docker compose --env-file "$deployment/.env" -f "$deployment/core.yml")
+sudo python3 "$HOME/RootedOps/scripts/host_recovery.py" start "$DEPLOY_DIR" --resume
+```
+
+### 3.3 Verify ERPNext six-app installation, browser assets, and container recreation
+
+- **Where / As whom**: New Test3 host as `rootedops`.
+- **Command**:
+
+```bash
+core=(sudo docker compose --env-file "$DEPLOY_DIR/.env" -f "$DEPLOY_DIR/core.yml")
 "${core[@]}" exec -T erpnext-backend bench --site erp-test3.dankmushrooms.net list-apps
 "${core[@]}" exec -T erpnext-backend /home/frappe/frappe-bench/env/bin/python -c \
   'import frappe, erpnext, hrms, employee_self_service, rootedops_payroll, rootedops_commerce; print("ALL_SIX_APPS_OK")'
+"${core[@]}" exec -T erpnext-frontend curl -fsSI -H "Host: erp-test3.dankmushrooms.net" \
+  http://127.0.0.1:8080/assets/rootedops_commerce/js/item_commerce.js | head -n 5
+# Prove container recreation works without manual runtime repair:
+"${core[@]}" up -d --force-recreate --no-deps erpnext-backend erpnext-websocket erpnext-queue-short erpnext-queue-long erpnext-scheduler erpnext-frontend
+"${core[@]}" exec -T erpnext-backend /home/frappe/frappe-bench/env/bin/python -c \
+  'import rootedops_commerce.live_order, rootedops_payroll.hooks; print("POST_RECREATE_IMPORTS_OK")'
 ```
 
-## 9. Initialize application schemas and artifacts
+- **Expected result**: All 6 apps listed (`frappe`, `erpnext`, `hrms`, `employee_self_service`, `rootedops_payroll`, `rootedops_commerce`), `ALL_SIX_APPS_OK`, HTTP `200 OK` on `item_commerce.js`, and `POST_RECREATE_IMPORTS_OK` after container recreation.
+- **Stop condition**: Any app missing, HTTP 404 on assets, or import error after recreation.
+- **Safe continuation**: Inspect `erpnext-configurator` and `erpnext-bootstrap` logs and check that `erpnext-backend` and `erpnext-frontend` both mount the single `rootedops-full-test_erpnext_assets` volume (`ro` on frontend).
 
-Clone the approved application repositories at their reviewed commits:
+### 3.4 Clone application repositories and initialize MushroomProcess schema, roles, and fixtures
+
+- **Where / As whom**: New Test3 host as `rootedops`.
+- **Command**:
 
 ```bash
 git clone https://github.com/RayzorDuff/MushroomProcess.git "$HOME/MushroomProcess"
-git -C "$HOME/MushroomProcess" checkout --detach APPROVED_MP_SHA
+git -C "$HOME/MushroomProcess" checkout --detach "$APPROVED_MP_SHA"
 git clone https://github.com/RayzorDuff/SignatureGate.git "$HOME/SignatureGate"
-git -C "$HOME/SignatureGate" checkout --detach APPROVED_SG_SHA
+git -C "$HOME/SignatureGate" checkout --detach "$APPROVED_SG_SHA"
+
+python3 "$HOME/RootedOps/scripts/clean_install_apps.py" mp-init \
+  --deployment "$DEPLOY_DIR" \
+  --mp-repo "$HOME/MushroomProcess" \
+  --provision-roles \
+  --load-example-recipe \
+  --docker-cmd "sudo docker"
 ```
 
-### MushroomProcess schema and restricted roles
+- **Expected result**: JSON output showing `"status": "initialized"`, `"roles_provisioned": true`, `"example_recipe_loaded": true`, and `"output": "MP_INIT_OK tables=150"` (exact table count for `dee35e5d91`). The helper validates `scripts/migration_manifest.py check`, runs `plan rebuild` in manifest order (preserving relative `\ir` includes), applies `066_shipping_provision.sql` and `074_catalog_provision.sql`, configures generated local passwords from `$DEPLOY_DIR/.env` for `mp_shipping_operator`, `mp_shipping_print`, `mp_catalog_operator`, and `mp_catalog_worker` (leaving `mp_shipping_worker` `NOLOGIN`), and verifies role boundaries with `066_shipping_verify_roles.sql` and `074_catalog_verify_roles.sql`.
+- **Stop condition**: Non-zero exit or `MushroomProcess schema already initialized`.
+- **Safe continuation**: Inspect the SQL error before retrying; never renumber migrations or load `100_load.sql` / historical CSV exports. Follow `MushroomProcess/INSTALL.md` to insert any additional synthetic Items/Locations needed for local cultivation testing.
 
-Use MushroomProcess's manifest-driven rebuild plan (`scripts/migration_manifest.py`) rather than inferring numeric ordering or renumbering migrations:
+### 3.5 Initialize SignatureGate schema, seeds, and initial Directory Manager
+
+Choose a synthetic test administrator email that will match the exact Appsmith sign-in email you create in Step 3.8:
+
+- **Where / As whom**: New Test3 host as `rootedops`.
+- **Command**:
 
 ```bash
-cd "$HOME/MushroomProcess"
-python3 scripts/migration_manifest.py check
-mapfile -t mp_rebuild_files < <(python3 scripts/migration_manifest.py plan rebuild)
-deployment="$HOME/RootedOps/.test-deployment"
-core=(sudo docker compose --env-file "$deployment/.env" -f "$deployment/core.yml")
-order_file=$(mktemp)
-printf '%s\n' "${mp_rebuild_files[@]}" > "$order_file"
-tar -cf - -C "$HOME/MushroomProcess" "${mp_rebuild_files[@]}" -C "$(dirname "$order_file")" "$(basename "$order_file")" | \
-  "${core[@]}" exec -T mushroomprocess-bridge-postgres bash -s -- "$(basename "$order_file")" <<'EOS'
-set -euo pipefail
-order_name="$1"
-dir=$(mktemp -d)
-trap 'rm -rf -- "$dir"' EXIT
-tar -xf - -C "$dir"
-psql_cmd=(psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB")
-existing=$("${psql_cmd[@]}" -Atc "SELECT to_regclass('public.lots') IS NOT NULL")
-[[ "$existing" == f ]] || { echo "MushroomProcess already initialized" >&2; exit 1; }
-while IFS= read -r rel; do
-  [[ -n "$rel" ]] || continue
-  "${psql_cmd[@]}" -f "$dir/$rel"
-done < "$dir/$order_name"
-EOS
-rm -f "$order_file"
+export SG_TEST_ADMIN_EMAIL="test3-admin@example.invalid"
+python3 "$HOME/RootedOps/scripts/clean_install_apps.py" sg-init \
+  --deployment "$DEPLOY_DIR" \
+  --sg-repo "$HOME/SignatureGate" \
+  --admin-email "$SG_TEST_ADMIN_EMAIL" \
+  --admin-first-name "Test3" \
+  --admin-last-name "Admin" \
+  --docker-cmd "sudo docker"
 ```
 
-This applies the exact manifest-defined order without inferring ordering from numeric filenames or renumbering existing migrations. Optionally load `schema/pgsql/data/000_example_recipe_seed.sql` for synthetic recipe fixtures; never load `100_load.sql` or historical CSV exports. Provision restricted database roles using MushroomProcess's `schema/pgsql/operations/066_shipping_provision.sql` and `074_catalog_provision.sql` with locally generated passwords, then verify role boundaries with `066_shipping_verify_roles.sql` and `074_catalog_verify_roles.sql`.
+- **Expected result**: JSON output showing `"status": "initialized"`, `"directory_manager_bootstrapped": true`, and `"output": "SG_INIT_OK tables=40"` (for `794ce97f97`).
+- **Stop condition**: Non-zero exit or `SignatureGate schema already initialized`.
+- **Safe continuation**: Inspect the error; never run `db/schema.sql` over an existing database. Refer to `SignatureGate/INSTALL.md` for least-privilege application role grants before creating non-admin test accounts.
 
-### SignatureGate schema, seeds, and initial manager
+### 3.6 Initialize both WordPress sites and offline reviewed WooCommerce
 
-Apply SignatureGate's authoritative empty bootstrap (`db/schema.sql`) and presentation seeds (`db/seeds/organization_terminology.sql`):
+Because `dank-store-test` and `rootedpsyche-test` run on internal Docker networks without outbound Internet access, download and verify the reviewed WooCommerce plugin ZIP on the host first, then install it offline inside the container.
 
-```bash
-cd "$HOME/SignatureGate"
-deployment="$HOME/RootedOps/.test-deployment"
-core=(sudo docker compose --env-file "$deployment/.env" -f "$deployment/core.yml")
-"${core[@]}" exec -T signaturegate-postgres sh -c 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < db/schema.sql
-"${core[@]}" exec -T signaturegate-postgres sh -c 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < db/seeds/organization_terminology.sql
-```
-
-Provision the initial synthetic Directory Manager using `db/bootstrap_directory_manager.sql` with private `psql -v admin_email=... -v admin_first_name=... -v admin_last_name=...` variables and least-privilege application database role grants.
-
-### WordPress and WooCommerce initialization
-
-Verify Dank Mushrooms MU plugins and initialize both WordPress sites with synthetic test administrators only:
+- **Where / As whom**: New Test3 host as `rootedops`.
+- **Command**:
 
 ```bash
-deployment="$HOME/RootedOps/.test-deployment"
-dank=(sudo docker compose --env-file "$deployment/.env" -f "$deployment/dank.yml")
+dank=(sudo docker compose --env-file "$DEPLOY_DIR/.env" -f "$DEPLOY_DIR/dank.yml")
+rp=(sudo docker compose --env-file "$DEPLOY_DIR/.env" -f "$DEPLOY_DIR/rootedpsyche.yml")
 dank_cid=$("${dank[@]}" ps -q dank-wordpress)
 bash "$HOME/RootedOps/scripts/dank-wordpress-mu-preflight.sh" --check "$dank_cid"
+
+# Generate private local WordPress admin passwords (saved to private mode-0600 file):
+umask 077
+DANK_WP_ADMIN_PW=$(openssl rand -hex 20)
+RP_WP_ADMIN_PW=$(openssl rand -hex 20)
+printf 'DANK_WP_ADMIN_PW=%s\nRP_WP_ADMIN_PW=%s\n' "$DANK_WP_ADMIN_PW" "$RP_WP_ADMIN_PW" > "$DEPLOY_DIR/wp-test-admins.env"
+chmod 600 "$DEPLOY_DIR/wp-test-admins.env"
+
+# Initialize Dank Mushrooms WordPress core:
+"${dank[@]}" --profile tools run --rm dank-wordpress-cli core install \
+  --url="https://shop-test3.dankmushrooms.net" \
+  --title="Dank Mushrooms Test3" \
+  --admin_user="test3admin" \
+  --admin_password="$DANK_WP_ADMIN_PW" \
+  --admin_email="test3-wp@example.invalid" \
+  --skip-email
+
+# Download a reviewed WooCommerce release ZIP on the host, record its SHA-256, and install offline:
+WOO_VERSION="9.8.5"
+curl -fsSL -o "/tmp/woocommerce.${WOO_VERSION}.zip" "https://downloads.wordpress.org/plugin/woocommerce.${WOO_VERSION}.zip"
+sha256sum "/tmp/woocommerce.${WOO_VERSION}.zip" | tee "$DEPLOY_DIR/woocommerce-zip.sha256"
+sudo docker cp "/tmp/woocommerce.${WOO_VERSION}.zip" "${dank_cid}:/tmp/woocommerce.zip"
+"${dank[@]}" --profile tools run --rm dank-wordpress-cli plugin install /tmp/woocommerce.zip --activate
+sudo docker exec "$dank_cid" rm -f /tmp/woocommerce.zip
+rm -f "/tmp/woocommerce.${WOO_VERSION}.zip"
+
+# Verify commerce flags stay disabled and MU plugins are active:
+"${dank[@]}" --profile tools run --rm dank-wordpress-cli plugin list --status=must-use,active
+
+# Initialize Rooted Psyche WordPress core (using wp-cli container against rootedpsyche_wordpress_html):
+rp_net=$(sudo docker inspect "$("${rp[@]}" ps -q rootedpsyche-wordpress)" --format '{{range $k,$v := .NetworkSettings.Networks}}{{$k}}{{end}}')
+rp_vol=$(sudo docker inspect "$("${rp[@]}" ps -q rootedpsyche-wordpress)" --format '{{range .Mounts}}{{if eq .Destination "/var/www/html"}}{{.Name}}{{end}}{{end}}')
+rp_db_pw=$(awk -F= '/^ROOTEDPSYCHE_WP_DB_PASSWORD=/{print $2}' "$DEPLOY_DIR/.env")
+sudo docker run --rm --network "$rp_net" --user 33:33 \
+  -e WORDPRESS_DB_HOST=rootedpsyche-wordpress-db:3306 -e WORDPRESS_DB_NAME=wordpress \
+  -e WORDPRESS_DB_USER=wordpress -e WORDPRESS_DB_PASSWORD="$rp_db_pw" \
+  -v "${rp_vol}:/var/www/html" wordpress:cli-php8.3 wp core install \
+  --url="https://www-test3.rootedpsyche.org" \
+  --title="Rooted Psyche Test3" \
+  --admin_user="test3admin" \
+  --admin_password="$RP_WP_ADMIN_PW" \
+  --admin_email="test3-rp@example.invalid" \
+  --skip-email
 ```
 
-Use `dank-wordpress-cli` (`--profile tools`) to complete synthetic WordPress/WooCommerce initialization for `https://shop-test3.dankmushrooms.net` using synthetic products and orders only. Keep payment gateways, stock publication, Ecwid imports, and webhooks disabled (`DANK_WP_CUSTOMER_WEBHOOK_ENABLED=0`, `DANK_MP_WOO_ENABLED=0`, `DANK_MP_CASH_ENABLED=0`).
+- **Expected result**: All 5 tracked Dank MU plugins pass `--check`, WooCommerce activates offline with recorded ZIP SHA-256, both WordPress sites initialize with `DISABLE_WP_CRON`, and payment gateways/Ecwid/stock publication remain off (`DANK_WP_CUSTOMER_WEBHOOK_ENABLED=0`, `DANK_MP_WOO_ENABLED=0`, `DANK_MP_CASH_ENABLED=0`). Create only synthetic test products/orders when testing WooCommerce.
+- **Stop condition**: Any MU-plugin hash mismatch, WooCommerce download failure, or unintended payment/webhook activation.
+- **Safe continuation**: Re-run `dank-wordpress-mu-preflight.sh --prepare` if plugin permissions failed; pin a different reviewed WooCommerce version if upstream changed.
 
-### n8n workflows (inactive by default)
+### 3.7 Inventory and import Git-managed n8n workflows (inactive by default)
 
-Dry-run and import approved workflow exports into the Test3 n8n container, preserving fixed 16-character IDs and keeping all imported workflows **inactive**:
+`scripts/install_n8n_workflows.py` imports **only** the three RootedOps catalog workflows by default (`RoCatOutcomes001`, `RoCatRequests001`, `RoCatMetadata001`) because its validator enforces catalog-only rules (no embedded credentials, `active: false`). Other workflows across repositories have distinct credential requirements:
+
+| Repository | Workflow export | Fixed ID | Source `active` | Credential dependencies | Clean Test3 disposition |
+| --- | --- | --- | --- | --- | --- |
+| RootedOps | `n8n/RootedOps - Catalog Run Outcomes.json` | `RoCatOutcomes001` | `false` | None (env-driven) | Import inactive via `install_n8n_workflows.py` (default) |
+| RootedOps | `n8n/RootedOps - Catalog Requests.json` | `RoCatRequests001` | `false` | None (env-driven) | Import inactive via `install_n8n_workflows.py` (default) |
+| RootedOps | `n8n/RootedOps - Catalog Item Groups.json` | `RoCatMetadata001` | `false` | None (env-driven) | Import inactive via `install_n8n_workflows.py` (default) |
+| RootedOps | `n8n/Bank CSV Upload to ERPNext API (Webhook).json` | `BczEfbmzoNNfek8k` | `false` | None (env-driven) | Optional inactive import via `--workflow` |
+| RootedOps | `n8n/SignatureGate - Cash Deposit to ERPNext.json`, `SignatureGate - ERP Bank Accounts.json` | `0ZuleFnfUSSklwkp`, `RmQPZZokNYbzsyUb` | `true` | Local `postgres` + `httpHeaderAuth` (ERP API key) | Import only after local ERP API key + PG credential created; force `active: false` |
+| MushroomProcess | `n8n/workflows/* - PGSQL.json` (Fulfillment API `vZc252KhBVBv8mY9`, QR Resolver `XiWtTQtQJ9DWNBEH`, Shipping Print `BOYLvXoqCpqse7la`, Woo Pack and Dispatch `jWEBkgUXZbvp5GGf`, Cash Receipts, Commercial Inventory Sync) | Listed per file (some legacy exports have `id: null`) | Mixed | Local `postgres` + `httpHeaderAuth` / `httpBasicAuth` | Stage/import selectively as needed for local dev with local credentials mapped; keep `active: false` until tested; skip Airtable/Ecwid/Clover/SMTP exports |
+| SignatureGate | `n8n/workflows/SignatureGate - PGSQL - *.json` (`0mAHXDGhAjdlllrO`, `s5EiVIoUS5FcdY7w`, `hCgzhnL3CkcmyR44`), Documenso (`GvBLqe22I6SLQW8Y`, `uC1Xix6PE2cGXqc1`, `1xFmF6pEa5y9IJql`, `jA0LU4YYRqWJACRl`), Listmonk (`ZmP43z5LP2bevTbU`, `0Dwi6BRPXxTyTbcI`), NocoDB Upload (`8Z6Ll2LSVBIfLPtk`) | Listed per file | Mostly `true` | Local `postgres` + `httpHeaderAuth` (local Documenso/Listmonk/NocoDB tokens) | Import selectively after local service tokens exist; force `active: false`; skip Airtable, Givebutter (`cX9wkV5IDsNebpTs`), and Google Drive Paper Upload (`w5HM9OQfX69RmM1l`) when external credentials are absent |
+
+- **Where / As whom**: New Test3 host as `rootedops`.
+- **Command** (import the three RootedOps catalog workflows + optional Bank CSV workflow inactive and verify state):
 
 ```bash
-deployment="$HOME/RootedOps/.test-deployment"
-core=(sudo docker compose --env-file "$deployment/.env" -f "$deployment/core.yml")
+core=(sudo docker compose --env-file "$DEPLOY_DIR/.env" -f "$DEPLOY_DIR/core.yml")
 n8n_cid=$("${core[@]}" ps -q n8n)
 sudo python3 "$HOME/RootedOps/scripts/install_n8n_workflows.py" --container "$n8n_cid" --dry-run
 sudo python3 "$HOME/RootedOps/scripts/install_n8n_workflows.py" --container "$n8n_cid"
+# Readback check: confirm all imported workflows remain inactive (active=false):
+for wid in RoCatOutcomes001 RoCatRequests001 RoCatMetadata001; do
+  sudo docker exec "$n8n_cid" n8n export:workflow --id="$wid" | python3 -c '
+import json, sys
+text = sys.stdin.read()
+rows = json.loads(text[text.find("["):])
+assert len(rows) == 1 and rows[0]["active"] is False, rows
+print("VERIFIED_INACTIVE:", rows[0]["id"], rows[0]["name"])
+'
+done
 ```
 
-Review reported missing external credential dependencies; do not activate workflows automatically.
+- **Expected result**: Dry-run and import return `"ok": true`, and all three IDs read back with `active: false`. Never activate imported workflows automatically.
 
-## 10. Claim local administrator accounts and bind Appsmith datasources
+### 3.8 Claim local accounts, pre-provision Appsmith datasources, and import applications
 
-Because all generated networks are internal, connect privately through direct-container SSH tunnels (see [Getting started](../../GETTING_STARTED.md#4-open-appsmith-privately)):
-
-1. **Appsmith**: Complete first-run admin setup. Pre-provision target-specific local datasources (pointing to internal container hostnames `mushroomprocess-bridge-postgres:5432`, `signaturegate-postgres:5432`, `n8n:5678`, with local restricted DB roles) before importing MushroomProcess and SignatureGate packaged Appsmith JSON exports. Verify repeated imports preserve datasource IDs without creating duplicates or placeholders.
-2. **ERPNext**: Sign in as `Administrator` with the generated `ERPNEXT_ADMIN_PASSWORD` from `.test-deployment/.env` and verify the six installed apps and `Item` form commerce assets.
-3. **n8n, NocoDB, Listmonk, Documenso**: Complete local owner/admin setup over SSH tunnels using generated credentials.
-
-## 11. Configure private routes and Test3 hostnames
-
-Keep services on loopback/internal networks for routine SSH-tunnel development. If HTTPS vhosts are explicitly authorized for Test3 browser testing, verify live DNS first and use `host_recovery.py publish` with `--accounts-configured` after all initial accounts are claimed:
+- **Where / As whom**: Operator workstation (SSH tunnel) + browser.
+- **Open private SSH tunnels** (on new Test3 host, look up internal container IPs or use `scripts/private_upstream.py`, then forward from workstation):
 
 ```bash
-python3 "$HOME/RootedOps/scripts/host_recovery.py" dns --deployment "$HOME/RootedOps/.test-deployment" --expected-ip TEST3_PUBLIC_IPV4 --live
+# On new Test3 host as rootedops:
+core=(sudo docker compose --env-file "$DEPLOY_DIR/.env" -f "$DEPLOY_DIR/core.yml")
+for svc in appsmith n8n nocodb erpnext-frontend listmonk documenso; do
+  cid=$("${core[@]}" ps -q "$svc")
+  ip=$(sudo docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$cid")
+  printf '%-18s %s\n' "$svc" "$ip"
+done
 ```
 
-## 12. Verify application health and local development functionality
+From the **operator workstation**, open a private tunnel using the printed container IPs (replace `<APPSMITH_IP>`, `<ERPNEXT_IP>`, `<N8N_IP>`):
 
-Run container status and representative authenticated checks:
+```bash
+ssh -N \
+  -L 127.0.0.1:18081:APPSMITH_IP:80 \
+  -L 127.0.0.1:18086:ERPNEXT_IP:8080 \
+  -L 127.0.0.1:15678:N8N_IP:5678 \
+  "${TEST3_USER}@${TEST3_HOST}"
+```
 
-- ERPNext: authenticated login, `list-apps` shows all 6 apps, zero-volume import check passes, container recreate preserves `rootedops_commerce` and `rootedops_payroll` imports without manual repair, frontend/backend share the single `erpnext_assets` volume.
-- MushroomProcess & SignatureGate: PostgreSQL schema checks, restricted role positive/negative permission probes, Appsmith authenticated read-only queries against local synthetic data.
-- WordPress/WooCommerce: MU-plugin preflight check passes, synthetic storefront loads with `DISABLE_WP_CRON` active.
-- n8n: imported workflows exist with expected fixed IDs and `active: false`.
-- Reboot readiness: reboot Test3 once after baseline verification and confirm Docker services restart cleanly with preserved local encryption keys and internal network isolation.
+1. **Appsmith (`http://127.0.0.1:18081`)**: Complete first-run admin signup using the exact `SG_TEST_ADMIN_EMAIL` configured in Step 3.5.
+2. **Pre-provision MushroomProcess workspace datasources** (from `MushroomProcess/appsmith/datasources.json`) **before** importing `MushroomProcess/appsmith/MushroomProcess.json`:
+   - Required PostgreSQL datasources (host `mushroomprocess-bridge-postgres`, port `5432`, database `mushroomprocess_test`):
+     - `mushroomprocess-postgres` (user `mushroomprocess_test`, password `MP_BRIDGE_DB_PASSWORD` from `$DEPLOY_DIR/.env`)
+     - `mushroomprocess-shipping` (user `mp_shipping_operator`, password `MP_SHIPPING_OPERATOR_PASSWORD`)
+     - `mushroomprocess-catalog` (user `mp_catalog_operator`, password `MP_CATALOG_OPERATOR_PASSWORD`)
+   - Required REST API datasources (local internal endpoints only):
+     - `mushroomprocess-commerce-n8n` (`http://n8n:5678/webhook/...`; local test header auth if configured)
+     - `mushroomprocess-commerce-admission` (local loopback/internal test endpoint when order operator is tested; otherwise unconfigured)
+   - Optional REST API datasources (`mushroomprocess-cash-n8n`, `mushroomprocess-n8n`): leave unconfigured unless testing those legacy flows.
+   - Import `MushroomProcess/appsmith/MushroomProcess.json` into the workspace, then import a **second time** into the same application and confirm no duplicate datasource records are created and saved local bindings survive (MushroomProcess `#159`). Run read-only probes `Lots_qLots`, `Fulfillment_qFulfillmentStage`, and `Inventory - Commerce Mapping_qCatalogList`.
+3. **Import SignatureGate application**:
+   - Pre-provision PostgreSQL datasource `signaturegate-postgres` (host `signaturegate-postgres`, port `5432`, database `signaturegate`, least-privilege or local `SIG_DB_USER`/`SIG_DB_PASSWORD`).
+   - Verify `SignatureGate/appsmith/EXPORT_PROVENANCE.json` matches `sha256sum SignatureGate/appsmith/"Rooted Psyche Membership Ops.json"` (`ee26d58474d845ea295d71379fd4923da45fb8ae80160fc53825d86ef7e41370`), then import `SignatureGate/appsmith/Rooted Psyche Membership Ops.json` and rebind/verify datasources per `SignatureGate/INSTALL.md` (and `SignatureGate/scripts/appsmith-rebind-datasource.mjs` where needed).
+   - Sign in as `SG_TEST_ADMIN_EMAIL`, cold-load an authorized Directory Manager view, and verify an unauthorized Donations Reviewer view denies access.
+4. **ERPNext (`http://127.0.0.1:18086`)**: Sign in as `Administrator` with `ERPNEXT_ADMIN_PASSWORD` from `$DEPLOY_DIR/.env`, complete the setup wizard with synthetic organization details, and open an Item form to confirm `item_commerce.js` loads cleanly.
+5. **n8n (`http://127.0.0.1:15678`)**: Complete owner setup; verify the three imported catalog workflows appear inactive.
 
-## 13. Confirm external integrations remain disabled
+### 3.9 Private routing and optional selected-service HTTPS publication
 
-Verify against `.test-deployment/.env` and `.test-deployment/receipt.json` (without printing secret values):
+- **Default (private-only development, no public exposure)**: Keep using direct SSH tunnels or loopback relays via `python3 "$HOME/RootedOps/scripts/private_upstream.py"`. Do not copy historical manual `/usr/local/lib/rootedops-test3/` scripts.
+- **Optional (explicitly authorized HTTPS for active baseline services only)**: Never call `publish` without `--services` when optional profiles (`authentik`, `mailflow`, `omnigent`) are disabled. Pass only the active baseline services:
 
-- External OAuth (`TYMESLOT_GOOGLE_*`, `MAILFLOW_GOOGLE_*`, `OMNIGENT_OIDC_CLIENT_*`) are blank.
-- Payments, USPS, and live commerce sync (`CLOVER_*`, `ECWID_*`, `MP_SYNC_*_ENABLED`, `MP_SHIPPING_USPS_*`, `COMMERCE_POSTAGE_ENABLED`) are blank/`false`.
-- Remote backups and Google Drive (`RCLONE_REMOTE`, `REMOTE_BACKUP_ROOT`, `ROOTEDPSYCHE_BOARD_*`) are blank or pointed at isolated read-only fixtures, with zero fallback directories created under `/mnt/`.
-- External email routes only to internal `mailpit:1025`.
-- Optional `COMPOSE_PROFILES` is empty; Dell inference tunnel and production timers are not installed.
+```bash
+export TEST3_PUBLIC_IPV4="REPLACE_WITH_TEST3_IPV4"
+export CERTBOT_EMAIL="REPLACE_WITH_OPERATOR_EMAIL"
+ACTIVE_SERVICES=(erpnext appsmith n8n nocodb documenso listmonk dank-wordpress rootedpsyche-wordpress tymeslot rallly)
+sudo python3 "$HOME/RootedOps/scripts/host_recovery.py" dns \
+  --deployment "$DEPLOY_DIR" --expected-ip "$TEST3_PUBLIC_IPV4" --live \
+  --services "${ACTIVE_SERVICES[@]}"
+# Only after ALL initial accounts in Step 3.8 are claimed and DNS matches:
+sudo python3 "$HOME/RootedOps/scripts/host_recovery.py" publish \
+  "$DEPLOY_DIR" --expected-ip "$TEST3_PUBLIC_IPV4" --email "$CERTBOT_EMAIL" \
+  --accounts-configured --services "${ACTIVE_SERVICES[@]}"
+```
 
-## 14. Record installation and acceptance evidence
+- **Expected result**: Selected active services resolve to `TEST3_PUBLIC_IPV4`, pass HTTP preflight, install vhosts, and pass `certbot renew --dry-run`.
 
-Save private receipts (`receipt.json`, `startup-receipt.json`, verified repository commits, and sanitized verification summary) and register the clean deployment in `scripts/recovery_artifact_cleanup.py` so future recovery or test artifacts carry explicit ownership and retention state.
+---
 
-## 15. Return Test3 to the shared development worker pool
+## Stage 4 — Operational acceptance and return to the worker pool
 
-Announce completion, publish the new Test3 SSH host key fingerprint for authorized workers, confirm active worker logins succeed with strict host-key checking, and confirm no temporary holds or stray containers remain.
+### 4.1 Verify external credential isolation
+
+- **Where / As whom**: New Test3 host as `rootedops`.
+- **Command**:
+
+```bash
+python3 "$HOME/RootedOps/scripts/clean_install_apps.py" audit-credentials --deployment "$DEPLOY_DIR"
+ls -la /mnt/GoogleDrive-* 2>/dev/null || echo "NO_FALLBACK_MNT_DIRS_OK"
+```
+
+- **Expected result**: `"ok": true`, `"problems": []`, zero secrets printed, and `NO_FALLBACK_MNT_DIRS_OK`.
+- **Stop condition**: Any non-empty external key, enabled external sync flag, or `/mnt/GoogleDrive-*` fallback directory.
+
+### 4.2 Run local-only synthetic backup validation (zero production backup access)
+
+- **Where / As whom**: New Test3 host as `rootedops`.
+- **Command**:
+
+```bash
+mkdir -p "$HOME/test3-backups"
+chmod 700 "$HOME/test3-backups"
+sudo env \
+  BACKUP_TEST_DEPLOYMENT="$DEPLOY_DIR" \
+  BACKUP_REMOTE_ROOT_OVERRIDE=":local:$HOME/test3-backups" \
+  BACKUP_PREFIX_OVERRIDE="test3-grouped" \
+  SKIP_BACKUP_PRUNE="true" \
+  BACKUP_QUIESCE_MODE="grouped" \
+  bash "$HOME/RootedOps/backup/backup-stack.sh"
+
+LATEST_SNAP=$(readlink -f "$HOME/test3-backups/test3-grouped/latest")
+(cd "$LATEST_SNAP" && sudo sha256sum --check --quiet SHA256SUMS)
+sudo python3 "$HOME/RootedOps/scripts/recovery_bundle.py" validate "$LATEST_SNAP"
+```
+
+- **Expected result**: `Backup complete: :local:.../test3-backups/test3-grouped/<TIMESTAMP>`, `sha256sum --check` exits 0, and `recovery_bundle.py validate` passes with zero errors and zero remote Google Drive traffic.
+
+### 4.3 Reboot acceptance and evidence registration
+
+- **Where / As whom**: New Test3 host as `rootedops`.
+- **Command**:
+
+```bash
+sudo reboot
+```
+
+After Test3 comes back online (reconnect as `rootedops`):
+
+```bash
+export DEPLOY_DIR="$HOME/RootedOps/.test-deployment"
+sudo python3 "$HOME/RootedOps/scripts/host_recovery.py" status "$DEPLOY_DIR"
+python3 "$HOME/RootedOps/scripts/clean_install_apps.py" audit-credentials --deployment "$DEPLOY_DIR"
+# Register the local synthetic backup root in the recovery artifact registry:
+python3 "$HOME/RootedOps/scripts/recovery_artifact_cleanup.py" add-root "$HOME/test3-backups"
+python3 "$HOME/RootedOps/scripts/recovery_artifact_cleanup.py" register \
+  --resource-id "test3-clean-backup-validation" \
+  --owner-run-id "test3-clean-rebuild" \
+  --kind backup_staging \
+  --state completed \
+  --path "$HOME/test3-backups/test3-grouped" \
+  --published --accepted \
+  --notes "Initial clean-install local backup validation snapshot"
+```
+
+- **Expected result**: All baseline containers return to running/healthy state after reboot, local encryption keys and internal network isolation persist, and recovery artifacts carry explicit ownership.
+
+### 4.4 Return Test3 to the shared development worker pool
+
+- **Where / As whom**: Operator workstation and each authorized native AI worker host (`ai-dank`, `ai-edanks`, `ai-rooted`).
+- **Procedure**:
+  1. Share the verified Test3 ed25519 host key fingerprint from Step 2.1.
+  2. On each authorized worker host, clear the old Test3 entry and verify the new host key interactively:
+
+```bash
+ssh-keygen -R appsmith-test3.dankmushrooms.net
+ssh rootedops@appsmith-test3.dankmushrooms.net 'hostname && whoami'
+```
+
+  3. Coordinate repository-specific worker GitHub access separately through the approved Omnigent worker credential procedure.
+  4. Announce that Test3 is back in the shared development pool.
+
+---
+
+## Post-installation acceptance checklist
+
+- [ ] Ubuntu 24.04 LTS, UFW active, only approved SSH public keys installed, strict host-key verification confirmed.
+- [ ] `host_recovery.py validate` and `status` pass; all generated networks remain `internal: true` and all published ports bind `127.0.0.1` only.
+- [ ] ERPNext has all 6 apps installed (`frappe`, `erpnext`, `hrms`, `employee_self_service`, `rootedops_payroll`, `rootedops_commerce`), serves `item_commerce.js` via shared `erpnext_assets`, and survives container recreation without manual repair.
+- [ ] MushroomProcess manifest schema (`clean_install_apps.py mp-init`), restricted roles (`066`/`074`), companion verification scripts, and double-import Appsmith datasource bindings pass.
+- [ ] SignatureGate schema (`clean_install_apps.py sg-init`), terminology seeds, Directory Manager bootstrap, and packaged Appsmith export pass authorized/denied checks.
+- [ ] Both WordPress sites and offline reviewed WooCommerce initialize with 5 tracked MU plugins verified and commerce webhooks/payments/Ecwid disabled.
+- [ ] Approved Git-managed n8n workflows imported with fixed IDs and verified `active: false`.
+- [ ] `clean_install_apps.py audit-credentials` passes with zero external credentials and zero `/mnt/GoogleDrive-*` fallback directories.
+- [ ] Local-only synthetic `backup-stack.sh` snapshot passes `SHA256SUMS` and `recovery_bundle.py validate`.
+- [ ] Post-reboot `status` confirms clean recovery and approved workers connect with verified host keys.
