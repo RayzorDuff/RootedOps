@@ -1,0 +1,252 @@
+"""Server-side enforcement for Omnigent v0.24.0 (version-pinned shim; the installed package is not modified).
+
+Boundaries, all inside the server process where workers cannot alter them:
+
+1. ``HostRegistry.send_text`` - every ``host.launch_runner`` frame (create, relaunch, ``POST /v1/hosts/{id}/runners``).
+2. ``WSTunnelTransport.handle_async_request`` - every state-changing server-to-runner request for a session (prompts,
+   scheduled and agent-sent messages, compaction, terminals, shell, background titles).
+3. Terminal attach WebSocket - keystrokes typed into a native harness.
+4. Loopback direct attach is disabled, so browsers cannot reach a runner terminal around (3).
+
+``ROOTEDOPS_ENFORCEMENT``: ``off`` (default), ``audit`` (log decisions, allow) or ``enforce``. Any patch or
+configuration failure in ``audit``/``enforce`` aborts start-up.
+"""
+
+import asyncio
+import importlib.abc
+import importlib.util
+import inspect
+import json
+import logging
+import os
+import re
+import sys
+
+import rootedops_authz as authz
+
+TARGET = "omnigent.server.app"
+MODES = ("off", "audit", "enforce")
+LOG = logging.getLogger("rootedops.enforcement")
+SESSION_PATH = re.compile(r"^/v1/sessions/([^/]+)(/.*)?$")
+ATTACH_PATH = re.compile(r"/v1/sessions/([^/]+)/resources/terminals/[^/]+/attach$")
+CONTROL_EVENTS = ("interrupt", "stop_session")  # stopping is always allowed
+
+
+def mode_of(env=None):
+    mode = ((os.environ if env is None else env).get("ROOTEDOPS_ENFORCEMENT") or "off").strip().lower()
+    if mode not in MODES:
+        raise ValueError(f"ROOTEDOPS_ENFORCEMENT must be one of {MODES}, not {mode!r}")
+    return mode
+
+
+class Gate:
+    def __init__(self, mode, conversation_store, agent_store, agent_cache, env=None):
+        env = os.environ if env is None else env
+        self.mode = mode
+        self.conversations, self.agents, self.cache = conversation_store, agent_store, agent_cache
+        self.registry = env.get("ROOTEDOPS_AUTHZ_REGISTRY") or authz.DEFAULT_REGISTRY
+        self.state = env.get("ROOTEDOPS_AUTHZ_STATE") or "/data/rootedops-authz"
+        self.uids = authz.trusted_uids(env)
+
+    def _agent(self, conv):
+        agent = self.agents.get(conv.agent_id) if conv.agent_id else None
+        if agent is None:
+            raise authz.Refused("session_unknown", "no agent")
+        spec = self.cache.load(agent.id, agent.bundle_location, expand_env=agent.operator_authored).spec
+        return agent, spec
+
+    def session_facts(self, session_id):
+        """What would run: the root session's host/workspace with this session's harness, model and agent."""
+        conv = self.conversations.get_conversation(session_id)
+        if conv is None:
+            raise authz.Refused("session_unknown")
+        root, seen = conv, {conv.id}
+        while root.parent_conversation_id and root.parent_conversation_id not in seen:
+            seen.add(root.parent_conversation_id)
+            root = self.conversations.get_conversation(root.parent_conversation_id)
+            if root is None:
+                raise authz.Refused("session_unknown", "parent session is missing")
+        agent, spec = self._agent(conv)
+        from omnigent.harness_aliases import canonicalize_harness
+
+        executor = spec.executor
+        harness = canonicalize_harness(conv.harness_override or executor.harness_kind)
+        model = conv.model_override or executor.model or (executor.config or {}).get("model")
+        args = list(conv.terminal_launch_args or [])
+        if conv.workspace and root.workspace and conv.workspace != root.workspace:
+            raise authz.Refused("workspace_not_provisioned", "child session uses another directory")
+        custom = agent.session_id is not None or bool(executor.auth) or bool(executor.connection)
+        return {"root": root.id, "host_id": root.host_id, "workspace": root.workspace, "harness": harness,
+                "model": model, "agent_name": agent.name, "terminal_args": args, "custom_credentials": custom}
+
+    def decide(self, session_id, *, frame=None):
+        """Raise ``authz.Refused`` unless this session may execute now; returns the authorization id."""
+        facts = self.session_facts(session_id)
+        if frame is not None:
+            facts["host_id"] = frame["host_id"]
+            facts["workspace"] = frame["workspace"]
+            if frame["harness"]:
+                facts["harness"] = frame["harness"]
+            if frame["inference_config"] is not None or frame["session_env_handoff_id"]:
+                raise authz.Refused("fallback_prohibited", "the launch carries provider configuration or environment")
+        if facts["custom_credentials"]:
+            raise authz.Refused("fallback_prohibited", "the agent bundle brings its own credentials or connection")
+        authz.check_terminal_args(facts["terminal_args"])
+        record = authz.select(authz.load_registry(self.registry, self.uids), host_id=facts["host_id"],
+                              workspace=facts["workspace"])
+        authz.check_current(record)
+        authz.check_route(record, harness=facts["harness"], model=facts["model"], agent_name=facts["agent_name"])
+        authz.claim(self.state, record, facts["root"])
+        return record["authorization_id"]
+
+    def refusal(self, session_id, boundary, **kw):
+        """The refusal to act on (None = proceed). Audit mode logs and proceeds."""
+        try:
+            auth_id = self.decide(session_id, **kw)
+        except authz.Refused as exc:
+            refused = exc
+        except Exception as exc:  # noqa: BLE001 - an unexpected failure must not authorize execution
+            LOG.exception("authorization check failed")
+            refused = authz.Refused("gate_error", type(exc).__name__)
+        else:
+            LOG.info("authorized %s at %s under %s", session_id, boundary, auth_id)
+            return None
+        LOG.warning("%s session %s at %s: %s", "refused" if self.mode == "enforce" else "audit (would refuse)",
+                    session_id, boundary, refused.message)
+        return refused if self.mode == "enforce" else None
+
+
+def _omnigent_error(message):
+    from omnigent.errors import ErrorCode, OmnigentError
+
+    return OmnigentError(message, code=ErrorCode.FORBIDDEN)
+
+
+def patch_launch(registry_cls, gate_ref):
+    original = registry_cls.send_text
+
+    def send_text(self, conn, data):
+        from omnigent.host.frames import HostLaunchRunnerFrame, decode_host_frame
+
+        frame = decode_host_frame(data)
+        if isinstance(frame, HostLaunchRunnerFrame):
+            refused = gate_ref["gate"].refusal(
+                frame.session_id, "launch",
+                frame={"host_id": conn.host_id, "workspace": frame.workspace, "harness": frame.harness,
+                       "inference_config": frame.inference_config,
+                       "session_env_handoff_id": frame.session_env_handoff_id})
+            if refused:
+                conn.pending_launches.pop(frame.request_id, None)
+                raise _omnigent_error(refused.message)
+        return original(self, conn, data)
+
+    registry_cls.send_text = send_text
+
+
+def patch_transport(transport_cls, gate_ref):
+    original = transport_cls.handle_async_request
+
+    async def handle_async_request(self, request):
+        import httpx
+
+        match = SESSION_PATH.match(request.url.path)
+        if match and request.method not in ("GET", "HEAD", "OPTIONS", "DELETE"):
+            control = False
+            if match.group(2) == "/events":
+                try:
+                    control = json.loads(await request.aread()).get("type") in CONTROL_EVENTS
+                except (ValueError, AttributeError):
+                    control = False
+            if not control:
+                refused = await asyncio.to_thread(gate_ref["gate"].refusal, match.group(1), "dispatch")
+                if refused:
+                    return httpx.Response(403, request=request,
+                                          json={"error": {"code": "forbidden", "message": refused.message}})
+        return await original(self, request)
+
+    transport_cls.handle_async_request = handle_async_request
+
+
+class AttachGate:
+    """ASGI middleware: refuse terminal attach for a session that may not execute."""
+
+    def __init__(self, app, gate_ref):
+        self.app, self.gate_ref = app, gate_ref
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "websocket":
+            match = ATTACH_PATH.search(scope.get("path", ""))
+            if match:
+                refused = await asyncio.to_thread(self.gate_ref["gate"].refusal, match.group(1), "terminal-attach")
+                if refused:
+                    await receive()
+                    await send({"type": "websocket.close", "code": 4403, "reason": refused.message[:120]})
+                    return
+        await self.app(scope, receive, send)
+
+
+def _apply(module, env=None):
+    mode = mode_of(env)
+    if mode == "off":
+        return module
+    from omnigent.runner.transports.ws_tunnel.transport import WSTunnelTransport
+    from omnigent.server import _runner_ws_tunnel
+    from omnigent.server.host_registry import HostRegistry
+    from omnigent.version import VERSION
+
+    if VERSION != "0.24.0":
+        raise RuntimeError(f"unsupported Omnigent {VERSION}: enforcement is verified for 0.24.0 only")
+    for owner, name in ((module, "create_app"), (_runner_ws_tunnel, "make_direct_attach_resolver"),
+                        (HostRegistry, "send_text"), (WSTunnelTransport, "handle_async_request")):
+        if not callable(getattr(owner, name, None)):
+            raise RuntimeError(f"unsupported Omnigent: {name} is missing; enforcement cannot be applied")
+    gate_ref = {}
+    create_app = module.create_app
+    signature = inspect.signature(create_app)
+    patch_launch(HostRegistry, gate_ref)
+    patch_transport(WSTunnelTransport, gate_ref)
+    if mode == "enforce":
+        disabled = lambda *a, **k: (lambda *a2, **k2: None)  # noqa: E731
+        _runner_ws_tunnel.make_direct_attach_resolver = disabled
+        if hasattr(module, "make_direct_attach_resolver"):
+            module.make_direct_attach_resolver = disabled
+
+    def gated_create_app(*args, **kwargs):
+        bound = signature.bind(*args, **kwargs).arguments
+        gate_ref["gate"] = Gate(mode, bound["conversation_store"], bound["agent_store"], bound["agent_cache"], env)
+        app = create_app(*args, **kwargs)
+        app.add_middleware(AttachGate, gate_ref=gate_ref)
+        LOG.warning("RootedOps enforcement active: mode=%s registry=%s", mode, gate_ref["gate"].registry)
+        return app
+
+    gated_create_app.rootedops_mode = mode
+    module.create_app = gated_create_app
+    return module
+
+
+class _Finder(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path, target=None):
+        if name != TARGET:
+            return None
+        sys.meta_path.remove(self)
+        spec = importlib.util.find_spec(name)
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"cannot locate {TARGET}; enforcement cannot be applied")
+        loader, run = spec.loader, spec.loader.exec_module
+
+        def exec_module(module):
+            run(module)
+            _apply(module)
+
+        loader.exec_module = exec_module
+        return spec
+
+
+def install(env=None):
+    mode = mode_of(env)
+    if mode != "off" and not any(isinstance(f, _Finder) for f in sys.meta_path):
+        if TARGET in sys.modules:
+            _apply(sys.modules[TARGET], env)
+        else:
+            sys.meta_path.insert(0, _Finder())
+    return mode

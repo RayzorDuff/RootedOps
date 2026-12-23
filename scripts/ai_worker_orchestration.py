@@ -52,6 +52,7 @@ def _load(name, filename):
 routing = _load("ai_worker_routing", "ai_worker_routing.py")
 adapter = _load("ai_worker_omnigent_adapter", "ai_worker_omnigent_adapter.py")
 guard = _load("ai_billing_guard", "ai_billing_guard.py")
+authz = _load("rootedops_authz", "../docker/omnigent/enforcement/rootedops_authz.py")
 
 SCHEMA_VERSION = 1
 TASK_KIND = "rootedops.task"
@@ -1030,41 +1031,73 @@ def record_workspace(store, task_id, receipt, *, now=None, actor="operator"):
     return {"task_id": task_id, "attempt_id": attempt["attempt_id"], "workspace_id": receipt["workspace_id"]}
 
 
-BILLING_KEYS = ("environment_names", "billing_evidence", "qualified_models", "quota", "restored_environment")
+BILLING_KEYS = ("authorization_id",)
+
+
+def _trusted_authorization(attempt, worker, billing, now):
+    """Resolve ``billing`` to a record in the issuer-owned registry that covers exactly this attempt."""
+    record = None
+    records = authz.load_registry(os.environ.get("ROOTEDOPS_AUTHZ_REGISTRY") or authz.DEFAULT_REGISTRY,
+                                  authz.trusted_uids())
+    record = next((r for r in records if r["authorization_id"] == billing.get("authorization_id")), None)
+    if record is None:
+        raise authz.Refused("workspace_not_provisioned", "no such authorization")
+    if record.get("state") != "active":
+        raise authz.Refused("authorization_revoked")
+    if record.get("linux_account") != worker.get("linux_account"):
+        raise authz.Refused("host_not_eligible", "authorization is for another Linux account")
+    host = record.get("host") or {}
+    if host.get("host_name") != worker.get("host_name") or \
+            (worker.get("omnigent_host_id") and host.get("host_id") != worker["omnigent_host_id"]):
+        raise authz.Refused("host_not_eligible", "authorization is for another host")
+    receipt = json.loads(attempt["workspace_receipt"]) if attempt["workspace_receipt"] else {}
+    if receipt.get("path") != record.get("workspace"):
+        raise authz.Refused("workspace_not_provisioned", "authorization is for another directory")
+    when = authz.parse_time(now) if isinstance(now, str) else now
+    authz.check_current(record, now=when)
+    route = authz.check_route(record, harness=worker.get("harness"), model=worker.get("model"), now=when)
+    if guard.canonical_provider(route.get("provider")) != \
+            guard.canonical_provider(worker.get("provider")):
+        raise authz.Refused("billing_stale", "evidence is for another provider")
+    return record, route
 
 
 def authorize_billing(store, task_id, billing, *, now, actor, stage):
-    """Fail-closed billing authorization for the active attempt; returns the allowed decision.
+    """Fail-closed billing authorization for the active attempt; returns the decision.
 
-    ``billing`` carries what the guard needs and the orchestrator cannot know itself: the *names* of credentials
-    present in the worker's launch environment, fresh verified billing evidence for the exact provider and model,
-    the qualified-model register, and the worker's current allowance state. Without it, or when the guard
-    refuses, no launch request is built and no prompt is released; the refusal is recorded durably.
+    ``billing`` only *names* an authorization (``{"authorization_id": ...}``). The evidence itself - environment,
+    billing status, qualification and allowance - is read from the issuer-owned registry written by
+    ``ai_session_authorize.py``; nothing the caller asserts is evidence. This orchestrator runs as its caller and is
+    not itself a security boundary: the server and host gates are.
     """
     attempt = store.active_attempt(task_id)
     _require(attempt is not None, "attempt_missing", "the task has no planned attempt")
     worker = json.loads(attempt["worker"])
+    record = route = None
     if not isinstance(billing, dict):
-        decision = {"allowed": False, "reasons": [{"code": "billing_authorization_missing",
-                    "detail": "no billing authorization inputs were supplied; unknown billing is never free"}]}
+        reasons = [{"code": "billing_authorization_missing",
+                    "detail": "no authorization was named; unknown billing is never free"}]
     else:
         unknown = sorted(set(billing) - set(BILLING_KEYS))
-        _require(not unknown, "billing_input_invalid", "unknown billing authorization fields", fields=unknown)
-        decision = guard.decide_launch(
-            worker=worker, model=worker.get("model"),
-            environment={n: "x" for n in billing.get("environment_names") or []},
-            billing_evidence=billing.get("billing_evidence"), qualified_models=billing.get("qualified_models"),
-            quota=billing.get("quota"), restored_environment=bool(billing.get("restored_environment")),
-            now=now)
+        _require(not unknown, "billing_input_invalid", "caller-supplied billing evidence is not accepted",
+                 fields=unknown)
+        try:
+            record, route = _trusted_authorization(attempt, worker, billing, now)
+            reasons = []
+        except authz.Refused as exc:
+            reasons = [{"code": exc.code, "detail": exc.message}]
+    decision = {"allowed": not reasons, "reasons": reasons,
+                "authorization_id": record and record["authorization_id"],
+                "billing_status": route and route["billing_status"]}
     event = {"attempt_id": attempt["attempt_id"], "stage": stage, "allowed": decision["allowed"],
-             "route": decision.get("route"), "route_kind": decision.get("route_kind"),
-             "reasons": [r["code"] for r in decision["reasons"]], "decision_digest": digest(decision)}
+             "authorization_id": decision["authorization_id"], "reasons": [r["code"] for r in reasons],
+             "decision_digest": digest(decision)}
     with store.transaction():
         store.note(task_id, "billing_authorized" if decision["allowed"] else "billing_refused", now, actor=actor,
                    payload=event)
     if not decision["allowed"]:
         raise OrchestrationError("billing_refused", "billing eligibility is not verified; nothing was launched",
-                                 stage=stage, reasons=decision["reasons"])
+                                 stage=stage, reasons=reasons)
     return decision
 
 

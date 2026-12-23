@@ -449,6 +449,13 @@ class Rollout:
                 "manifest_sha256": sha256_file(active / "manifest.json") if (active / "manifest.json").exists() else None,
                 "agents": [a["agent_name"] for a in (man or {}).get("agents", [])]}
 
+    def code_digest(self):
+        """Digest of repository code mounted into the server by the configured overrides; None when none is."""
+        if not any("omnigent/enforcement" in f.read_text() for f in self.cfg.compose_overrides if f.is_file()):
+            return None
+        root = self.cfg.repo / "docker" / "omnigent" / "enforcement"
+        return canonical_digest({p.name: sha256_file(p) for p in sorted(root.glob("*.py"))})
+
     def applied(self):
         p = self.state / "applied.json"
         return json.loads(p.read_text()) if p.exists() else None
@@ -548,6 +555,7 @@ class Rollout:
         problems = m.verify_directory(active, role="active")
         require(not problems, "active_agents_invalid", "active agent directory failed verification", problems=problems)
         journal["agents"]["activated"] = {k: act[k] for k in ("changed", "backup_path") if k in act}
+        journal["agents"]["activated_sha"] = self.agents_state().get("manifest_sha256")
         self.phase(journal, "agents_activated")
         return act
 
@@ -824,6 +832,9 @@ class Rollout:
             agents_changed = agents_changed or staged_would_change
             if agents_changed and actions[APP] == "unchanged":
                 actions[APP] = "recreate"
+        # Bind-mounted enforcement code does not change Compose's hash; a new revision must still restart the server.
+        if actions[APP] == "unchanged" and self.code_digest() != (self.applied() or {}).get("code_digest"):
+            actions[APP] = "recreate"
         if actions[DB] == "recreate" and not allow_postgres_recreate:
             problems.append({"code": "postgres_recreate_not_allowed", "detail":
                              "omnigent-postgres configuration differs; rerun with --allow-postgres-recreate after review"})
@@ -1097,12 +1108,13 @@ class Rollout:
             r = self.receipt(rid, "apply", outcome, plan, journal=journal, failure=failure, rollback=rollback_info,
                              backup=bmanifest and {"dir": str(bdir), "manifest_digest": bmanifest["digest"],
                                                    "consistency": bmanifest["consistency"]})
-            self.journal_path.unlink(missing_ok=True)
+            if rollback_info.get("healthy_after"):  # otherwise keep the journal: 'recover' still needs it
+                self.journal_path.unlink(missing_ok=True)
             return r
         final = self.observe()
         applied = {"revision": plan["source"]["revision"], "at": iso(), "project": self.cfg.project,
                    "hashes": self.desired_hashes(), "images": {s: final[s]["image_id"] for s in SERVICES},
-                   "containers": {s: final[s]["id"] for s in SERVICES},
+                   "containers": {s: final[s]["id"] for s in SERVICES}, "code_digest": self.code_digest(),
                    "agents": self.agents_state(), "receipt": rid}
         write_private_json(self.state / "applied.json", applied)
         self.save_snapshot()
@@ -1174,6 +1186,8 @@ class Rollout:
                     else:
                         set_env_key(self.cfg.env_file, key, ch["before"])
                     info["steps"].append(f"restored {key}")
+                elif env_now.get(key) == (ch["before"] or ""):
+                    info["steps"].append(f"{key} already restored")
                 else:
                     info["steps"].append(f"left {key}: changed by someone else since the rollout")
                     info.setdefault("conflicts", []).append(key)
@@ -1185,10 +1199,14 @@ class Rollout:
             if self.cfg.agents and ag:
                 active = Path(self.cfg.agents["active"])
                 keep = ag.get("active_backup")
-                if keep and Path(keep).exists():
-                    if active.exists():
-                        shutil.rmtree(active)
-                    shutil.copytree(keep, active, symlinks=True)
+                current = self.agents_state().get("manifest_sha256") if active.exists() else None
+                before_sha = (ag.get("active_before") or {}).get("manifest_sha256")
+                expected = {x for x in (ag.get("activated_sha"), before_sha) if x}
+                if active.exists() and ag.get("activated_sha") and current not in expected:
+                    info["steps"].append("left the active agent directory: changed since this rollout")
+                    info.setdefault("conflicts", []).append("agent_directory")
+                elif keep and Path(keep).exists():
+                    self.swap_directory(Path(keep), active)
                     info["steps"].append("restored previous active agent directory")
                 elif ag.get("activated") and not keep and active.exists():
                     shutil.rmtree(active)
@@ -1209,7 +1227,23 @@ class Rollout:
         except RolloutError as exc:
             info["error"] = {"code": exc.code, "detail": exc.detail}
             info.setdefault("healthy_after", False)
+        except Exception as exc:  # noqa: BLE001 - a half-done rollback must be reported and stay recoverable
+            info["error"] = {"code": type(exc).__name__, "detail": _scrub(str(exc))[:300]}
+            info["healthy_after"] = False
         return info
+
+    @staticmethod
+    def swap_directory(source, target):
+        """Replace ``target`` with a copy of ``source``; the old target survives until the copy is in place."""
+        staged = target.with_name(f".{target.name}.restore-{os.urandom(3).hex()}")
+        shutil.copytree(source, staged, symlinks=True)
+        old = None
+        if target.exists():
+            old = target.with_name(f".{target.name}.replaced-{os.urandom(3).hex()}")
+            os.rename(target, old)
+        os.rename(staged, target)
+        if old:
+            shutil.rmtree(old, ignore_errors=True)
 
     def rollback(self, receipt_id=None):
         """Configuration rollback to the state recorded by a receipt's rollout (or the unfinished journal)."""
@@ -1221,14 +1255,17 @@ class Rollout:
         require(rec["command"] == "apply" and rec["outcome"] == "applied", "receipt_not_rollbackable",
                 "only a successful apply can be rolled back", outcome=rec["outcome"])
         require(rec.get("rollback_data"), "receipt_incomplete", "receipt holds no rollback data")
+        applied = self.applied()
+        require(applied is not None and applied.get("receipt") == receipt_id, "rollback_superseded",
+                "only the deployment currently recorded as applied can be rolled back; a newer apply or rollback "
+                "has replaced this one", applied_receipt=applied and applied.get("receipt"))
         j = rec["rollback_data"]
         j.setdefault("pre", {"observed": rec["before"]})
         info = self.config_rollback(j, reason="operator_rollback")
         out = self.receipt(f"{now().strftime('%Y%m%dT%H%M%SZ')}-{os.urandom(3).hex()}", "rollback",
                            "rolled_back" if info.get("healthy_after") else "rollback_unverified", None,
                            journal=None, rollback=info, extra={"of_receipt": receipt_id})
-        applied = self.applied()
-        if applied and applied.get("receipt") == receipt_id:
+        if info.get("healthy_after"):
             (self.state / "applied.json").unlink(missing_ok=True)
         if info.get("healthy_after"):
             self.save_snapshot()

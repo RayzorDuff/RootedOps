@@ -452,40 +452,76 @@ class SyntheticLifecycleTests(lc.LifecycleCase):
         self.refuse(tid, caps, None, "billing_authorization_missing")
         self.assertEqual(len(self.events(tid, "billing_refused")), 1)
 
-    def test_conflicting_credentials_unknown_billing_and_other_routes_refuse_the_launch(self):
+    def record_with(self, tid, mutate=None, *, now=NOW):
+        return billing_fixtures.billing_for(self.store, tid, now=now, mutate=mutate)
+
+    def test_caller_supplied_evidence_is_not_accepted(self):
         tid, caps = self.provisioned()
-        good = billing_fixtures.billing_for(self.store, tid, now=NOW)
-        self.refuse(tid, caps, dict(good, environment_names=["OPENAI_API_KEY"]), "unexpected_credentials")
-        self.refuse(tid, caps, dict(good, environment_names=["ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"]),
-                    "unexpected_credentials")
-        self.refuse(tid, caps, dict(good, billing_evidence={"status": "unknown"}), "billing_status_unknown")
-        self.refuse(tid, caps, dict(good, billing_evidence=dict(good["billing_evidence"], model="other-model")),
-                    "billing_evidence_mismatch")
-        self.refuse(tid, caps, dict(good, qualified_models={}), "model_not_qualified")
-        self.refuse(tid, caps, dict(good, quota={"state": "exhausted"}), "quota_exhausted_no_fallback")
-        self.refuse(tid, caps, dict(good, restored_environment=True, environment_names=["STRIPE_SECRET_KEY"]),
-                    "production_credentials_in_restored_environment")
-        with self.assertRaises(orch.OrchestrationError) as ctx:  # unknown fields cannot smuggle policy in
-            orch.prepare_dispatch(self.store, tid, caps, now=NOW, billing=dict(good, cost_tier="free"))
-        self.assertEqual(ctx.exception.code, "billing_input_invalid")
-        out = orch.prepare_dispatch(self.store, tid, caps, now=NOW, billing=good)  # the satisfying input works
+        good = self.record_with(tid)
+        for key in ("environment_names", "billing_evidence", "qualified_models", "quota", "cost_tier"):
+            with self.assertRaises(orch.OrchestrationError) as ctx:
+                orch.prepare_dispatch(self.store, tid, caps, now=NOW, billing=dict(good, **{key: []}))
+            self.assertEqual(ctx.exception.code, "billing_input_invalid")
+        self.refuse(tid, caps, {"authorization_id": "auth-" + "0" * 24}, "workspace_not_provisioned")
+
+    def test_records_for_another_account_host_directory_or_route_refuse_the_launch(self):
+        tid, caps = self.provisioned()
+        route = lambda r: r["routes"][0]  # noqa: E731
+        cases = [
+            (lambda r: r.update(linux_account="someone-else"), "host_not_eligible"),
+            (lambda r: r["host"].update(host_name="other-host"), "host_not_eligible"),
+            (lambda r: r.update(workspace="/somewhere/else"), "workspace_not_provisioned"),
+            (lambda r: r.update(state="revoked"), "authorization_revoked"),
+            (lambda r: r.update(expires_at="2000-01-01T00:00:00Z"), "authorization_expired"),
+            (lambda r: r.update(issued_at="2999-01-01T00:00:00Z"), "authorization_expired"),
+            (lambda r: r.update(environment={"status": "unavailable"}), "unexpected_metered_credential"),
+            (lambda r: route(r).update(model="other-model"), "model_not_qualified"),
+            (lambda r: route(r).update(qualified=False), "model_not_qualified"),
+            (lambda r: route(r).update(billing_status="paid"), "model_not_qualified"),
+            (lambda r: route(r).update(billing_observed_at="2000-01-01T00:00:00Z"), "billing_stale"),
+            (lambda r: route(r).update(provider="other-provider"), "billing_stale"),
+            (lambda r: r.update(quota={"state": "exhausted"}), "quota_exhausted"),
+            (lambda r: r.update(quota={"state": "unknown"}), "quota_unknown"),
+        ]
+        for mutate, code in cases:
+            with self.subTest(code=code):
+                self.refuse(tid, caps, self.record_with(tid, mutate), code)
+        out = orch.prepare_dispatch(self.store, tid, caps, now=NOW, billing=self.record_with(tid))
         self.assertEqual(out["dispatch"], adapter.DISPATCH_DISABLED)
         self.assertEqual(self.events(tid, "dispatch_prepared")[-1]["billing_authorized"], True)
+
+    def test_a_tampered_or_caller_writable_registry_is_not_evidence(self):
+        tid, caps = self.provisioned()
+        good = self.record_with(tid)
+        path = Path(os.environ["ROOTEDOPS_AUTHZ_REGISTRY"]) / f"{good['authorization_id']}.json"
+        record = json.loads(path.read_text())
+        record["routes"][0]["billing_status"] = "verified_free"          # edited without re-sealing
+        path.write_text(json.dumps(record))
+        self.refuse(tid, caps, good, "registry_untrusted")
+        good = self.record_with(tid)
+        os.chmod(path, 0o666)
+        self.addCleanup(lambda: path.exists() and os.chmod(path, 0o644))
+        self.refuse(tid, caps, good, "registry_untrusted")
+        os.chmod(path, 0o644)
+        os.environ["ROOTEDOPS_AUTHZ_ISSUER_UIDS"] = "0"                   # files owned by the caller, not the issuer
+        self.addCleanup(os.environ.__setitem__, "ROOTEDOPS_AUTHZ_ISSUER_UIDS", str(os.getuid()))
+        if os.getuid() != 0:
+            self.refuse(tid, caps, good, "registry_untrusted")
 
     def test_prompt_release_reverifies_billing_and_never_sends_after_a_refusal(self):
         tid, body, session = self.dispatched()
         orch.record_session(self.store, tid, session, now=later(1))
         self.assertEqual(orch.verify_model(self.store, tid, session, now=later(1))["status"], "verified")
-        good = billing_fixtures.billing_for(self.store, tid, now=later(2))
-        for bad, code in ((None, "billing_authorization_missing"),
-                          (dict(good, environment_names=["OPENAI_API_KEY"]), "unexpected_credentials"),
-                          (dict(good, quota={"state": "exhausted"}), "quota_exhausted_no_fallback")):
+        for mutate, code in ((None, "billing_authorization_missing"),
+                             (lambda r: r.update(state="revoked"), "authorization_revoked"),
+                             (lambda r: r.update(quota={"state": "exhausted"}), "quota_exhausted")):
+            ref = None if mutate is None else self.record_with(tid, mutate, now=later(2))
             with self.assertRaises(orch.OrchestrationError) as ctx:
-                orch.release_prompt(self.store, tid, now=later(2), billing=bad)
+                orch.release_prompt(self.store, tid, now=later(2), billing=ref)
             self.assertEqual(ctx.exception.code, "billing_refused")
             self.assertIn(code, [r["code"] for r in ctx.exception.facts["reasons"]])
             self.assertEqual(self.events(tid, "prompt_released"), [])   # nothing was released
-        out = orch.release_prompt(self.store, tid, now=later(2), billing=good)
+        out = orch.release_prompt(self.store, tid, now=later(2), billing=self.record_with(tid, now=later(2)))
         self.assertIn("Implement Phase 3", out["message"])
 
     def test_a_dispatch_prepared_before_billing_enforcement_cannot_release_a_prompt(self):

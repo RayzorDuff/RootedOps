@@ -648,6 +648,74 @@ class RollbackAndRestoreTests(Base):
         self.assertEqual(man["consistency"], "online-not-atomic")
 
 
+class RecoveryEvidenceTests(Base):
+    """Unsuccessful and obsolete rollbacks, concurrent edits, and mounted enforcement code."""
+
+    def upgrade(self):
+        self.write_env(SERVER_V2, extra=f"OMNIGENT_AGENT_SPEC_DIR={self.agents_dir}")
+        return self.apply()
+
+    def test_an_unverified_rollback_keeps_the_journal_and_recover_can_finish_it(self):
+        self.install()
+        self.fake(auth_open=True)       # the upgrade fails its checks, and so does the rolled-back server
+        out = self.upgrade()
+        self.assertEqual(out["outcome"], "failed_rollback_unverified", out.get("failure"))
+        self.assertTrue((self.state_dir / "journal.json").exists(), "recovery state must survive")
+        with self.assertRaises(ro.RolloutError) as ctx:
+            self.apply()
+        self.assertEqual(ctx.exception.code, "interrupted_deployment")
+        self.fake(auth_open=False)
+        with self.rollout().lock():
+            done = self.rollout().recover()
+        self.assertEqual(done["outcome"], "recovered")
+        self.assertFalse((self.state_dir / "journal.json").exists())
+
+    def test_an_obsolete_receipt_cannot_be_rolled_back_over_a_newer_deployment(self):
+        first = self.install()
+        second = self.upgrade()
+        self.assertEqual(second["outcome"], "applied", second.get("failure"))
+        env = self.env_text()
+        with self.rollout().lock(), self.assertRaises(ro.RolloutError) as ctx:
+            self.rollout().rollback(first["id"])
+        self.assertEqual(ctx.exception.code, "rollback_superseded")
+        self.assertEqual(self.env_text(), env)
+        with self.rollout().lock():
+            self.assertEqual(self.rollout().rollback(second["id"])["outcome"], "rolled_back")
+        with self.rollout().lock(), self.assertRaises(ro.RolloutError):
+            self.rollout().rollback(second["id"])        # already rolled back
+
+    def test_an_agent_directory_changed_after_the_rollout_is_left_alone(self):
+        out = self.install()
+        manifest = next(self.agents_dir.glob("*manifest*"))
+        manifest.write_text(manifest.read_text() + "\n")          # someone else edited the active directory
+        with self.rollout().lock():
+            back = self.rollout().rollback(out["id"])
+        self.assertIn("agent_directory", back["rollback"].get("conflicts", []))
+        self.assertTrue(self.agents_dir.exists())
+
+    def test_a_failed_copy_while_restoring_loses_nothing(self):
+        target = self.tmp / "active"
+        target.mkdir()
+        (target / "keep").write_text("x")
+        with self.assertRaises(OSError):
+            ro.Rollout.swap_directory(self.tmp / "does-not-exist", target)
+        self.assertEqual((target / "keep").read_text(), "x")
+
+    def test_new_mounted_enforcement_code_restarts_the_server_once(self):
+        code = self.repo / "docker" / "omnigent" / "enforcement"
+        code.mkdir(parents=True)
+        (code / "gate.py").write_text("v = 1\n")
+        override = self.tmp / "enforcement.yml"
+        override.write_text("# mounts ./omnigent/enforcement\n")
+        self.write_config(compose_override_files=[str(override)])
+        self.assertEqual(self.install()["outcome"], "applied")
+        self.assertEqual(self.apply()["outcome"], "no_change")
+        (code / "gate.py").write_text("v = 2\n")                    # untracked in this fixture: tree stays clean
+        plan = self.rollout().plan(self.sha)
+        self.assertEqual(plan["actions"]["omnigent"], "recreate")
+        self.assertEqual(plan["actions"]["omnigent-postgres"], "unchanged")
+
+
 class StorageTests(Base):
     """Read-only storage inventory, backup size forecast and retention plan (never deletes anything)."""
 

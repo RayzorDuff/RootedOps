@@ -115,6 +115,9 @@ def decide_launch(*, worker, model, environment, billing_evidence, qualified_mod
     def refuse(code, detail, **facts):
         reasons.append({"code": code, "detail": detail, **facts})
 
+    if environment is None:  # not inspected is not the same as verified empty
+        refuse("environment_unobserved", "the launch environment was not inspected")
+        environment = {}
     harness, provider = worker.get("harness"), canonical_provider(worker.get("provider"))
     route = f"{provider}/{model}" if provider else str(model)
     kind = route_kind(model)

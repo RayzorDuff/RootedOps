@@ -1,0 +1,12 @@
+"""Interpreter start-up hook arming the RootedOps gates. Any failure here aborts start-up (fail closed)."""
+import sys
+
+try:
+    import rootedops_host_gate
+    import rootedops_server_gate
+
+    rootedops_server_gate.install()
+    rootedops_host_gate.install()
+except Exception as exc:  # noqa: BLE001 - never run unprotected on a configuration or patch problem
+    sys.stderr.write(f"rootedops enforcement: {type(exc).__name__}: {exc}\n")
+    raise SystemExit(78)
