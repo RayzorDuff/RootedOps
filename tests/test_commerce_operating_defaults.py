@@ -115,6 +115,8 @@ class WebhookHistory(Private):
     def test_rotation_requires_the_old_key_to_fail(self):
         def opener(accepted):
             def call(request, timeout):
+                if request.get_method() != 'POST':
+                    raise HTTPError(request.full_url, 404, 'n8n registers this webhook for POST only', {}, io.BytesIO())
                 if request.get_header('X-key') in accepted:
                     return type('R', (), dict(status=200, __enter__=lambda s: s, __exit__=lambda *a: None))()
                 raise HTTPError(request.full_url, 403, 'no', {}, io.BytesIO())

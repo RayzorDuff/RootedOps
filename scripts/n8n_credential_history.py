@@ -59,7 +59,8 @@ def private_value(path):
 
 def status(url, header, value, *, opener=urlopen):
     try:
-        with opener(Request(url, headers={header: value}), timeout=20) as response:
+        with opener(Request(url, data=b'{}', method='POST',  # the webhook is registered for POST only
+                            headers={header: value, 'Content-Type': 'application/json'}), timeout=20) as response:
             return response.status
     except HTTPError as error:
         return error.code
