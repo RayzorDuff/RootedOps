@@ -9,6 +9,9 @@
 A step without its container or settings is reported as ``unconfigured`` and skipped, so a clean installation needs no
 external credential. No step authorizes, starts or enables a writer: scheduled work that was running before the
 upgrade continues, everything else stays off until it is activated separately. Run as the deployment user, who has sudo.
+
+With ``--component-interface`` the same steps answer the version 1 deployment component protocol of the host recovery
+orchestrator: JSON on standard input and output, with the operation as the last argument.
 """
 import argparse
 from datetime import datetime, timezone
@@ -35,6 +38,8 @@ PROFILE = dict(mp_container='mushroomprocess-bridge-postgres', mp_database='mush
 APP = 'erpnext/apps/rootedops_commerce'
 BENCH = '/home/frappe/frappe-bench/apps/rootedops_commerce'
 GRANTS = "has_function_privilege('{role}', 'public.mp_commerce_record_completion(jsonb)', 'EXECUTE')"
+FENCED = ('rootedops-order-admission', 'rootedops-stock-publisher', 'rootedops-commerce-notifications', 'rootedops-woo-scheduler',
+          'rootedops-catalog-tax', 'rootedops-postage-reconciliation')
 DONE = ('current', 'unconfigured', 'manual')
 
 
@@ -326,6 +331,11 @@ class Release:
         return dict(ok=not blocked, blocked=blocked, pending=pending, steps=report, writers_authorized=False, facts=facts,
                     plan_sha256=hashlib.sha256(json.dumps(facts, sort_keys=True).encode()).hexdigest())
 
+    def store(self, report):
+        folder = self.args.state_dir / report['plan_sha256'][:16]
+        deploy.atomic_write_private(folder / 'plan.json', json.dumps(report, indent=2) + '\n')
+        folder.chmod(0o700)
+
     def apply(self, digest):
         self.evidence = self.args.state_dir / digest[:16]
         stored = self.evidence / 'plan.json'
@@ -371,9 +381,74 @@ class Release:
         return dict(ok=not waiting and bool(writers) and writers['one_stock_writer'], not_current=waiting, steps=report, writers=writers)
 
 
+class Component:
+    """The release as one component of the coordinated deployment. The orchestrator owns the plan and its approval."""
+    def __init__(self, release, request):
+        self.release, self.request, self.args = release, request, release.args
+        if request.get('interface_version') != 1:
+            raise Stopped('Unsupported deployment component interface version')
+        found = release.sources()
+        for name, key in (('RootedOps', 'rootedops'), ('MushroomProcess', 'mushroomprocess')):
+            wanted = (request.get('revisions') or {}).get(name)
+            if found['state'] != 'current' or wanted != found[key]['revision']:
+                raise Stopped(f'The {name} checkout is not at the planned revision')
+
+    def report(self, plan, ok, status, changes=()):
+        states = {name: r['state'] for name, r in plan['steps'].items()}
+        manual = [dict(component=n, action=r['action']) for n, r in plan['steps'].items() if r['state'] == 'manual']
+        blocked = '; '.join(f"{n}: {plan['steps'][n].get('reason', 'blocked')}" for n in plan['blocked'])
+        digest = hashlib.sha256(json.dumps([plan['facts']['sources'], states], sort_keys=True).encode()).hexdigest()
+        return dict(ok=ok, status=status, state_digest=digest, changes=list(changes), readback=dict(steps=states, writers_enabled=False),
+                    manual_actions=manual, evidence={}, next_action='', error=None if ok else blocked or 'Steps are pending: ' + ', '.join(plan['pending']))
+
+    def preflight(self):
+        plan = self.release.plan()
+        return self.report(plan, plan['ok'], 'planned' if plan['pending'] else 'unchanged', plan['pending'])
+
+    def apply(self):
+        plan = self.release.plan()
+        if not plan['ok']:
+            return self.report(plan, False, 'blocked')
+        self.release.store(plan)
+        self.release.apply(plan['plan_sha256'])
+        return self.report(self.release.plan(), True, 'applied' if plan['pending'] else 'unchanged', plan['pending'])
+
+    def verify(self):
+        plan = self.release.plan()
+        ok = plan['ok'] and not plan['pending']
+        return self.report(plan, ok, 'verified' if ok else 'pending')
+
+    def deploy(self, *extra):
+        self.release.must(['sudo', 'python3', '-B', self.args.repo / 'scripts/deploy_commerce_release_b.py', *extra],
+                          f'deploy_commerce_release_b.py {extra[0]} was refused; run it directly to see why')
+
+    def activate(self):
+        """Only the scoped stock publisher on a host without a previous one; a populated host uses the cutover."""
+        authorization = (self.request.get('extra') or {}).get('authorization') or {}
+        digest = authorization.get('policy_sha256', '')
+        if authorization.get('authorized') is not True or not re.fullmatch('[0-9a-f]{64}', digest):
+            raise Stopped('Activation needs an explicit authorization and the reviewed policy SHA-256')
+        self.deploy('install', '--components', 'stock', '--roles', 'stock', '--dotenv', str(self.args.dotenv))
+        self.deploy('activate', '--component', 'stock', '--config', '/etc/rootedops/commerce-stock.json', '--confirm-policy-sha256', digest)
+        self.release.must(['sudo', 'systemctl', 'start', 'rootedops-stock-publisher.timer'], 'The stock publisher timer did not start')
+        return dict(ok=True, status='activated', readback=dict(component='stock', policy_sha256=digest))
+
+    def rollback_or_fence(self):
+        self.deploy('rollback', '--component', 'all')
+        for base in FENCED:
+            for unit in (base + '.timer', base + '.service'):
+                state = self.release.call(['systemctl', 'show', '--value', '-p', 'LoadState', unit]).stdout.strip()
+                if state == 'loaded' and unit.endswith('.timer'):
+                    self.release.must(['sudo', 'systemctl', 'stop', unit], f'{unit} did not stop')
+        return dict(ok=True, status='fenced', readback=dict(stopped_timers=list(FENCED)),
+                    next_action='Runs that had already started finish by themselves')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('command', choices=('plan', 'apply', 'verify'))
+    parser.add_argument('command', choices=('plan', 'apply', 'verify', 'preflight', 'activate', 'rollback_or_fence'),
+                        help='plan, apply or verify. The others belong to --component-interface')
+    parser.add_argument('--component-interface', action='store_true', help='Answer the deployment component protocol on standard input')
     parser.add_argument('--confirm-plan-sha256', help='apply: the SHA-256 of the reviewed plan')
     parser.add_argument('--repo', type=Path, default=ROOT)
     parser.add_argument('--mp-repo', type=Path, default=ROOT.parent / 'mushroomprocess')
@@ -387,7 +462,9 @@ def main():
     args.dotenv = args.dotenv or args.repo / '.env'
     os.umask(0o077)
     release = Release(args)
-    if args.command == 'verify':
+    if not args.component_interface and args.command not in ('plan', 'apply', 'verify'):
+        parser.error('This operation belongs to --component-interface')
+    if args.command == 'verify' and not args.component_interface:
         report = release.verify()
     else:
         args.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -398,11 +475,16 @@ def main():
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise Stopped('Another release run is active') from None
+            if args.component_interface:
+                if args.command == 'plan':
+                    parser.error('plan is not a component operation')
+                report = getattr(Component(release, json.load(sys.stdin)), args.command)()
+                print(json.dumps(report))
+                return  # ok is part of the answer; a failure to answer is a nonzero exit
             if args.command == 'plan':
                 report = release.plan()
                 if report['ok']:
-                    deploy.atomic_write_private(args.state_dir / report['plan_sha256'][:16] / 'plan.json', json.dumps(report, indent=2) + '\n')
-                    (args.state_dir / report['plan_sha256'][:16]).chmod(0o700)
+                    release.store(report)
             else:
                 if not args.confirm_plan_sha256:
                     parser.error('--confirm-plan-sha256 is required')

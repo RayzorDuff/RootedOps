@@ -162,10 +162,53 @@ class ReleaseTests(unittest.TestCase):
         self.host['dirty'] = ''; self.host['branch'] = 'feature'
         self.assertEqual(self.plan()['blocked'], ['erpnext_app'])
 
-    def test_no_step_activates_a_writer(self):
-        text = (ROOT / 'scripts/commerce_release.py').read_text()
+    def test_no_release_step_activates_a_writer(self):
+        import inspect
+        text = inspect.getsource(release.Release)
         for word in ("'activate'", 'enable-catalog', "'systemctl'", '-authorized'):
             self.assertNotIn(word, text)
+
+    def component(self, operation, **extra):
+        request = dict(interface_version=1, operation=operation, revisions=dict(RootedOps='a' * 40, MushroomProcess='a' * 40), extra=extra)
+        with open(os.devnull, 'w') as quiet, patch.object(sys, 'stderr', quiet):
+            return getattr(release.Component(release.Release(self.args, run=self.run_host), request), operation)()
+
+    def test_component_operations(self):
+        plan = self.component('preflight')
+        self.assertTrue(plan['ok']); self.assertIn('wordpress_plugins', plan['changes']); self.assertEqual(self.changes, [])
+        self.assertFalse(self.component('verify')['ok'])
+        applied, verified = self.component('apply'), self.component('verify')
+        self.assertTrue(verified['ok']); self.assertEqual(applied['state_digest'], verified['state_digest'])
+        self.assertEqual(verified['manual_actions'][0]['component'], 'appsmith')
+        count = len(self.changes); self.assertEqual(self.component('apply')['changes'], []); self.assertEqual(len(self.changes), count)
+        for authorization in ({}, dict(authorized=True), dict(authorized=True, policy_sha256='x'), dict(policy_sha256='a' * 64)):
+            with self.assertRaisesRegex(release.Stopped, 'explicit authorization'):
+                self.component('activate', authorization=authorization)
+        self.host['revision'] = 'b' * 40
+        with self.assertRaisesRegex(release.Stopped, 'planned revision'):
+            self.component('verify')
+
+    @unittest.skipUnless((ROOT / 'scripts/deployment_component.py').is_file(), 'needs the deployment component interface')
+    def test_the_deployment_orchestrator_accepts_the_answers(self):
+        import deployment_component as contract
+        def runner(argv, *, input, **_):
+            request = json.loads(input)
+            try:
+                answer = getattr(release.Component(release.Release(self.args, run=self.run_host), request), argv[-1])()
+                return SimpleNamespace(returncode=0, stdout=json.dumps(answer).encode(), stderr=b'')
+            except release.Stopped as exc:
+                return SimpleNamespace(returncode=1, stdout=b'', stderr=str(exc).encode())
+        adapter = contract.CliComponentAdapter(contract.ComponentDescriptor(
+            component_id='commerce-c6-suite', component_version='1', owner='c6-commerce', supported_modes=contract.SUPPORTED_MODES,
+            authorization_required=True), command_prefix=['commerce_release.py', '--component-interface'], runner=runner)
+        ctx = contract.ExecutionContext(mode='in-place-upgrade', plan_sha256='c' * 64, target={}, deployment_dir=self.base, state_dir=self.base,
+                                        revisions=dict(RootedOps='a' * 40, MushroomProcess='a' * 40))
+        self.assertEqual(adapter.reconcile(ctx, None).status, 'pending')
+        with open(os.devnull, 'w') as quiet, patch.object(sys, 'stderr', quiet):
+            self.assertTrue(adapter.apply(ctx).to_dict()['ok'])
+        receipt = dict(status='completed', state_digest=adapter.verify(ctx).to_dict()['state_digest'])
+        self.assertEqual(adapter.reconcile(ctx, receipt).status, 'complete-verified')
+        self.assertFalse(adapter.activate(ctx, {}).ok)
 
 
 class WordPressImageTests(unittest.TestCase):

@@ -157,7 +157,14 @@ liability accounts and Woo parity. See the
 
 ### Release and recovery interface
 
-`scripts/commerce_release.py` is the one entry point for bringing commerce software up to date. Bare-metal recovery calls it instead of keeping a second procedure:
+`scripts/commerce_release.py` is the one entry point for bringing commerce software up to date. Bare-metal recovery (RootedOps #306) calls it instead of keeping a second procedure. It answers the version 1 deployment component protocol, so the recovery orchestrator registers it as one `CliComponentAdapter` (`commerce-c6-suite`) with this fixed command prefix:
+
+```text
+python3 -B scripts/commerce_release.py --component-interface --mp-repo PATH --dotenv PATH --profile PATH
+```
+
+`preflight`, `apply` and `verify` run the steps below for exactly the planned RootedOps and MushroomProcess revisions. `activate` installs and activates only the scoped stock publisher for a reviewed policy digest, and is refused while a previous publisher is active; a populated production host uses the cutover instead. `rollback_or_fence` removes every commerce authorization and stops the commerce timers.
+
 
 - Fresh installation, restore and upgrade differ only in what already exists. Each step reports `current`, `pending`, `unconfigured`, `manual` or `blocked`; a missing container or credential is `unconfigured` and never stops unrelated steps.
 - Host differences are data: `--profile` names containers, databases, the ERPNext site and an isolated target. A null value leaves that part unmanaged.
