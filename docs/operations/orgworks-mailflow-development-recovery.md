@@ -99,6 +99,11 @@ the synthetic upgrade, backup, restore and rollback test against the official
 `SYNTHETIC_UPGRADE_BACKUP_RESTORE_PASSED` and
 `SYNTHETIC_BASELINE_MATCHED_ROLLBACK_PASSED`.
 
+The build does not audit dependencies. Run `scripts/mailflow-dev-audit.sh` with
+`MAILFLOW_REPO="$HOME/.local/share/orgworks-mailflow-dev/mailflow-src"` and
+review the [open findings](../engineering/acceptance/orgworks-mailflow-rehearsal.md#open-findings)
+before any use beyond isolated evaluation.
+
 A rebuild produces new image IDs, and the frontend build installs an unpinned
 Alpine `openssl` package, so it is not bit-for-bit reproducible. The harness
 accepts only the pair named in the receipt or the historical pair

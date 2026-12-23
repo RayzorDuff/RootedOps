@@ -10,3 +10,4 @@ Preserve remaining functional limits: complete commerce/payment/settlement/refun
 
 - [OrgWorks](orgworks.md) records native browser, credential and recovery acceptance.
 - [MailFlow custom images](mailflow-images.md) records native build, upgrade and recovery evidence.
+- [OrgWorks and MailFlow reproduction rehearsal](orgworks-mailflow-rehearsal.md) records the same-host rebuild before the Test3 reinstall.
