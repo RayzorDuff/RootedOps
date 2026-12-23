@@ -19,7 +19,7 @@ RUN chown -R frappe /home/frappe/frappe-bench/apps/rootedops_payroll
 COPY erpnext/apps/rootedops_commerce /home/frappe/frappe-bench/apps/rootedops_commerce
 RUN chown -R frappe /home/frappe/frappe-bench/apps/rootedops_commerce && \
     mkdir -p /home/frappe/frappe-bench/sites/assets && \
-    chown -R frappe:frappe /home/frappe/frappe-bench/sites/assets
+    chown -R frappe /home/frappe/frappe-bench/sites/assets
 COPY docker/fetch-frappe-app.sh /usr/local/bin/fetch-frappe-app.sh
 
 USER frappe
