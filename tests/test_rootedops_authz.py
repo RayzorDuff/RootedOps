@@ -326,6 +326,41 @@ class DecisionTests(Base):
         self.assertEqual(guard.decide_launch(worker={}, model="m", environment=None, billing_evidence=None,
                                              qualified_models=None)["reasons"][0]["code"], "environment_unobserved")
 
+    def test_sub_agents_and_per_message_models_are_judged_by_what_they_would_run(self):
+        NS = types.SimpleNamespace
+        self.issue()
+
+        def spec(name, harness, model, subs=()):
+            return NS(name=name, sub_agents=list(subs),
+                      executor=NS(harness_kind=harness, model=model, config={}, auth=None, connection=None))
+
+        root_spec = spec("root", "claude-native", MODEL, [spec("helper", "codex-native", "gpt-other")])
+
+        def conv(cid, **over):
+            base = dict(id=cid, parent_conversation_id=None, agent_id="a", host_id="h1", workspace=str(self.repo),
+                        harness_override=None, model_override=None, terminal_launch_args=None, sub_agent_name=None)
+            return NS(**{**base, **over})
+
+        convs = {"conv_root": conv("conv_root"),
+                 "conv_child": conv("conv_child", parent_conversation_id="conv_root", sub_agent_name="helper",
+                                    host_id=None, workspace=None),
+                 "conv_lost": conv("conv_lost", parent_conversation_id="conv_root", sub_agent_name="gone")}
+        harness_aliases = NS(canonicalize_harness=lambda h: h)
+        gate = server_gate.Gate(
+            "enforce", NS(get_conversation=convs.get),
+            NS(get=lambda _: NS(id="a", name="root", bundle_location="b", operator_authored=True, session_id=None)),
+            NS(load=lambda *a, **k: NS(spec=root_spec)),
+            env={"ROOTEDOPS_AUTHZ_REGISTRY": str(self.registry), "ROOTEDOPS_AUTHZ_STATE": str(self.tmp / "state"),
+                 "ROOTEDOPS_AUTHZ_ISSUER_UIDS": str(os.getuid())})
+        with mock.patch.dict(sys.modules, {"omnigent": NS(), "omnigent.harness_aliases": harness_aliases}):
+            gate.decide("conv_root")
+            for session, kw, code in (("conv_child", {}, "model_not_qualified"),
+                                      ("conv_lost", {}, "session_unknown"),
+                                      ("conv_root", {"model": "claude-paid"}, "model_not_qualified")):
+                with self.subTest(session=session, kw=kw), self.assertRaises(authz.Refused) as ctx:
+                    gate.decide(session, **kw)
+                self.assertEqual(ctx.exception.code, code)
+
     def test_audit_logs_and_allows_while_enforce_refuses_and_errors_fail_closed(self):
         class Broken:
             def get_conversation(self, _):

@@ -39,6 +39,16 @@ def mode_of(env=None):
     return mode
 
 
+def find_sub_agent(spec, name):
+    pending = list(getattr(spec, "sub_agents", None) or [])
+    while pending:
+        sub = pending.pop(0)
+        if sub.name == name:
+            return sub
+        pending.extend(getattr(sub, "sub_agents", None) or [])
+    return None
+
+
 class Gate:
     def __init__(self, mode, conversation_store, agent_store, agent_cache, env=None):
         env = os.environ if env is None else env
@@ -67,6 +77,10 @@ class Gate:
             if root is None:
                 raise authz.Refused("session_unknown", "parent session is missing")
         agent, spec = self._agent(conv)
+        if conv.sub_agent_name:  # a sub-agent child shares the parent's bundle but runs its own harness and model
+            spec = find_sub_agent(spec, conv.sub_agent_name)
+            if spec is None:
+                raise authz.Refused("session_unknown", "the sub-agent cannot be resolved")
         from omnigent.harness_aliases import canonicalize_harness
 
         executor = spec.executor
@@ -79,7 +93,7 @@ class Gate:
         return {"root": root.id, "host_id": root.host_id, "workspace": root.workspace, "harness": harness,
                 "model": model, "agent_name": agent.name, "terminal_args": args, "custom_credentials": custom}
 
-    def decide(self, session_id, *, frame=None):
+    def decide(self, session_id, *, frame=None, model=None):
         """Raise ``authz.Refused`` unless this session may execute now; returns the authorization id."""
         facts = self.session_facts(session_id)
         if frame is not None:
@@ -89,6 +103,8 @@ class Gate:
                 facts["harness"] = frame["harness"]
             if frame["inference_config"] is not None or frame["session_env_handoff_id"]:
                 raise authz.Refused("fallback_prohibited", "the launch carries provider configuration or environment")
+        if model:  # the model named in the request itself (per-message override, routing or model change)
+            facts["model"] = model
         if facts["custom_credentials"]:
             raise authz.Refused("fallback_prohibited", "the agent bundle brings its own credentials or connection")
         authz.check_terminal_args(facts["terminal_args"])
@@ -151,14 +167,18 @@ def patch_transport(transport_cls, gate_ref):
 
         match = SESSION_PATH.match(request.url.path)
         if match and request.method not in ("GET", "HEAD", "OPTIONS", "DELETE"):
-            control = False
+            control, model = False, None
             if match.group(2) == "/events":
                 try:
-                    control = json.loads(await request.aread()).get("type") in CONTROL_EVENTS
+                    event = json.loads(await request.aread())
+                    control = event.get("type") in CONTROL_EVENTS
+                    model = event.get("model_override") or \
+                        (event.get("model") if event.get("type") == "model_change" else None)
                 except (ValueError, AttributeError):
                     control = False
             if not control:
-                refused = await asyncio.to_thread(gate_ref["gate"].refusal, match.group(1), "dispatch")
+                refused = await asyncio.to_thread(gate_ref["gate"].refusal, match.group(1), "dispatch",
+                                                  model=model if isinstance(model, str) else None)
                 if refused:
                     return httpx.Response(403, request=request,
                                           json={"error": {"code": "forbidden", "message": refused.message}})
