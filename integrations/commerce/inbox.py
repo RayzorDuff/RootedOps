@@ -4,6 +4,7 @@ HTTP receipt only acknowledges durable storage. Cross-system effects are at-leas
 once: downstream operations MUST use the event/order identities idempotently.
 """
 import json
+import re
 from pathlib import Path
 from random import randint
 import uuid
@@ -922,6 +923,12 @@ def application(inbox,sites,customer_sites=None):
                 raise ValueError('route')
             size=int(environ.get('CONTENT_LENGTH',''))
             if not 0<size<=2*1024*1024:raise ValueError('size')
+            if environ.get('CONTENT_TYPE','').split(';')[0]=='application/x-www-form-urlencoded' and size<=32:
+                # Woo checks a delivery URL with an unsigned ping, and repeats it after every delivery until it
+                # gets a 200. A ping carries no order: nothing is read from it or stored.
+                if not re.fullmatch(rb'webhook_id=[0-9]{1,20}',environ['wsgi.input'].read(size)):raise ValueError('ping')
+                start_response('200 OK',[('Content-Type','application/json'),('Content-Length','2')])
+                return [b'{}']
             if environ.get('CONTENT_TYPE','').split(';')[0]!='application/json':raise ValueError('content type')
             raw=environ['wsgi.input'].read(size)
             if len(raw)!=size:raise ValueError('truncated')

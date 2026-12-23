@@ -96,6 +96,10 @@
       {
         "label": "Item Group list",
         "path": "/api/resource/Item%20Group?limit_page_length=1"
+      },
+      {
+        "label": "tax classification choices",
+        "path": "/api/method/rootedops_commerce.item_tax_review.tax_classification_options"
       }
     ],
     "denied": [
@@ -127,6 +131,7 @@
   },
   "profile": "catalog-metadata",
   "rationale": {
+    "Tax classification choices": "The same run reads the names of the ERPNext tax classifications through rootedops_commerce.item_tax_review.tax_classification_options. This user cannot read or record the classification of an Item.",
     "Item Group read": "refresh_item_groups lists leaf Item Groups through /api/resource/Item Group (scripts/commerce_catalog_requests.py ErpCatalog.list_leaf_item_groups).",
     "Website User": "The dedicated role has no desk access, so Frappe derives Website User; API keys still authenticate REST reads.",
     "export 0": "Custom DocPerm defaults export to 1; the grant sets it to 0 explicitly so the key cannot bulk-export."

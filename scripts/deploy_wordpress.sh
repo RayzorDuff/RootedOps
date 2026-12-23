@@ -131,13 +131,24 @@ else
     fi
     compose_args+=(-f "$cf")
   done
+  if [[ -n "$COMPOSE_WORKDIR" && -d "$COMPOSE_WORKDIR" ]]; then
+    cd "$COMPOSE_WORKDIR"
+  fi
+  # A plugin refresh must not also change WordPress itself: same image, never pulled.
+  image_before="$("${DOCKER[@]}" inspect --format '{{.Image}}' "$CONTAINER")"
+  image_name="$("${DOCKER[@]}" compose "${compose_args[@]}" config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["dank-wordpress"]["image"])')"
+  image_next="$("${DOCKER[@]}" image inspect --format '{{.Id}}' "$image_name")"
+  if [[ -z "$image_before" || "$image_next" != "$image_before" ]]; then
+    echo "The Compose configuration names another WordPress image ($image_name) than the running one. Restore the runtime override or review the image change separately." >&2
+    exit 1
+  fi
   echo "==> Refreshing dank-wordpress container with complete Compose configuration"
-  (
-    if [[ -n "$COMPOSE_WORKDIR" && -d "$COMPOSE_WORKDIR" ]]; then
-      cd "$COMPOSE_WORKDIR"
-    fi
-    "${DOCKER[@]}" compose "${compose_args[@]}" up -d --force-recreate --no-deps dank-wordpress
-  )
+  "${DOCKER[@]}" compose "${compose_args[@]}" up -d --force-recreate --no-deps --pull never dank-wordpress
+  if [[ "$("${DOCKER[@]}" inspect --format '{{.Image}}' "$CONTAINER")" != "$image_before" ]]; then
+    echo "ERROR: the WordPress image changed during the refresh" >&2
+    exit 1
+  fi
+  echo "  IMAGE_UNCHANGED: $image_before"
   sleep 3
   bash "$ROOT/scripts/dank-wordpress-mu-preflight.sh" --check "$CONTAINER"
 fi

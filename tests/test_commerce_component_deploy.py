@@ -21,22 +21,34 @@ To                         Action      From
 """
 
 
+def match(protocol, field, right, op='=='):
+    return {'match': {'op': op, 'left': {'payload': {'protocol': protocol, 'field': field}}, 'right': right}}
+
+
 class FakeHost:
     """Answers the fixed command vectors the module runs."""
 
     def __init__(self, *, addresses=('127.0.0.1', '10.205.0.1'), listeners=None, ufw=UFW_ACTIVE,
-                 active=(), ufw_rc=0):
+                 active=(), ufw_rc=0, nft=None):
         self.addresses = addresses
         self.listeners = listeners or {}
         self.ufw = ufw
         self.ufw_rc = ufw_rc
+        self.nft = nft
         self.active = set(active)
         self.calls = []
 
     def __call__(self, command, check=False, **kwargs):
         self.calls.append(command)
         out, rc = '', 0
-        if command[:2] == ['ip', '-j']:
+        if command[0] == 'nft':
+            if self.nft is None:
+                raise FileNotFoundError('nft')
+            import json
+            out = json.dumps({'nftables': self.nft})
+        elif command[:4] == ['ip', '-j', 'route', 'get']:
+            out = '[{"dev": "br-n8n"}]'
+        elif command[:2] == ['ip', '-j']:
             import json
             out = json.dumps([{'addr_info': [{'local': a} for a in self.addresses]}])
         elif command[0] == 'ss':
@@ -89,8 +101,48 @@ class FirewallTests(unittest.TestCase):
                                        run=FakeHost(ufw='Status: active\n'))
         self.assertTrue(report['ok'])
         report = scoped.firewall_check(self.binds(), '10.205.0.0/24', run=FakeHost(ufw='', ufw_rc=1))
-        self.assertEqual('ufw_unavailable', report['state'])
+        self.assertEqual('nft_unavailable', report['state'])
         self.assertFalse(report['ok'])
+
+    def nft_report(self, *rules, policy='accept', chains=(), sets=(), ufw='', **options):
+        ruleset = [{'chain': dict(family='inet', table='t', name='input', hook='input', type='filter', policy=policy)}]
+        ruleset += [{'chain': dict(family='inet', table='t', name=name)} for name, _ in chains]
+        ruleset += [{'set': dict(family='inet', table='t', name=name, elem=elem)} for name, elem in sets]
+        ruleset += [{'rule': dict(family='inet', table='t', chain='input', expr=list(rule))} for rule in rules]
+        ruleset += [{'rule': dict(family='inet', table='t', chain=name, expr=list(rule))} for name, rows in chains for rule in rows]
+        return scoped.firewall_check(self.binds(), '10.205.0.0/24',
+                                     run=FakeHost(ufw=ufw, ufw_rc=0 if ufw else 1, nft=ruleset, **options))
+
+    def test_nftables_only_host_is_evaluated_not_skipped(self):
+        port, source = match('tcp', 'dport', {'set': [8104, 8105]}), match('ip', 'saddr', {'prefix': {'addr': '10.205.0.0', 'len': 24}})
+        admit, block, drop = [port, source, {'accept': None}], [port, {'drop': None}], {'drop': None}
+        established = [{'match': {'op': 'in', 'left': {'ct': {'key': 'state'}}, 'right': ['established', 'related']}}, {'accept': None}]
+        bridge = [{'match': {'op': '==', 'left': {'meta': {'key': 'iifname'}}, 'right': 'br-n8n'}}, {'accept': None}]
+        for name, report in {
+            'guard with default accept': self.nft_report(admit, block),
+            'default drop': self.nft_report(established, admit, policy='drop'),
+            'interface rule': self.nft_report(bridge, policy='drop'),
+            'inactive ufw': self.nft_report(admit, block, ufw='Status: inactive\n'),
+            'jump and named set': self.nft_report([{'jump': {'target': 'sub'}}], [drop],
+                                                  chains=[('sub', [[port, match('ip', 'saddr', '@n8n'), {'accept': None}], [{'return': None}]])],
+                                                  sets=[('n8n', [{'range': ['10.205.0.1', '10.205.0.200']}])]),
+        }.items():
+            with self.subTest(name):
+                self.assertTrue(report['ok'], report)
+        # An open host, also with an inactive ufw, is an exposure with an additive table as remedy.
+        for report in (self.nft_report(), self.nft_report(ufw='Status: inactive\n')):
+            self.assertFalse(report['ok'])
+            self.assertEqual(2, len(report['exposure']))
+            self.assertIn('table inet rootedops_catalog_endpoints', report['commands'][0])
+            self.assertNotIn('flush', report['commands'][0])
+        denied = self.nft_report(established, policy='drop')
+        self.assertEqual(['10.205.0.1:8104', '10.205.0.1:8105'], denied['missing'])
+        # Rules that cannot be interpreted are never read as safe.
+        for expr in ({'xt': {'type': 'match', 'name': 'geoip'}}, {'limit': {'rate': 1}}):
+            unknown = self.nft_report([port, expr, {'drop': None}])
+            self.assertFalse(unknown['ok'])
+            self.assertTrue(unknown['undetermined'])
+        self.assertTrue(self.nft_report(admit, [port, {'xt': {'type': 'target', 'name': 'REJECT'}}])['undetermined'])
 
 
 class BindTests(unittest.TestCase):
@@ -227,6 +279,11 @@ class ScopedPlanTests(unittest.TestCase):
         self.assertEqual(['firewall_rule_missing'], plan['blockers'])
         with self.assertRaises(RuntimeError):
             self.install(plan)
+        unknown = self.plan(FakeHost(ufw='', ufw_rc=1))
+        self.assertEqual(['firewall_state_unknown'], unknown['blockers'])
+        opened = self.plan(FakeHost(ufw='', ufw_rc=1, nft=[]))
+        self.assertEqual(['firewall_public_exposure'], opened['blockers'])
+        self.assertIn('nftables table', opened['next_steps'][0])
 
     def test_stock_component_is_refused_while_the_legacy_publisher_runs(self):
         for name in ('rootedops-stock-publisher.service', 'rootedops-stock-publisher.timer'):
@@ -250,6 +307,18 @@ class ScopedPlanTests(unittest.TestCase):
         plan = self.plan()
         digest = hashlib.sha256(b'catalog-metadata:projection-v1\n').hexdigest()
         self.assertTrue(any(digest in step for step in plan['next_steps']), plan['next_steps'])
+
+    def test_enable_refuses_a_projection_that_no_longer_matches_the_private_env(self):
+        self.install(self.plan())
+        digest = scoped.projection_sha256(self.run_dir, 'catalog-metadata')
+        self.env_value = 'rotated'
+        self.assertEqual(scoped.stale_projections(self.dotenv, self.run_dir, self.project), ['catalog-metadata', 'catalog-requests'])
+        report = scoped.enable_catalog('catalog-metadata', repo=self.repo, systemd_dir=self.systemd, run_dir=self.run_dir, confirm_sha256=digest,
+                                       render=lambda p: p.read_text(), activate=self.fail, rollback=self.fail, dotenv=self.dotenv, project=self.project)
+        self.assertFalse(report['enabled'])
+        self.assertIn('no longer matches .env', report['error'])
+        self.env_value = 'projection-v1'
+        self.assertEqual(scoped.stale_projections(self.dotenv, self.run_dir, self.project), [])
 
     def test_unit_that_would_enable_itself_is_rejected(self):
         (self.repo / 'config/systemd/rootedops-catalog-metadata@.service').write_text(

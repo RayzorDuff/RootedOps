@@ -2,7 +2,7 @@
   "assign_roles": [
     "RootedOps Catalog Requests"
   ],
-  "description": "Least-privilege ERPNext access for the catalog request endpoint (rootedops-catalog-requests): reviewed product creation/linking through rootedops_commerce.catalog_mapping and read-only content and price checks for publication.",
+  "description": "Least-privilege ERPNext access for the catalog request endpoint (rootedops-catalog-requests): reviewed product creation/linking through rootedops_commerce.catalog_mapping content and price checks for publication, publishing draft content an operator approved, and recording the tax classification an operator chose.",
   "dotenv_key": "COMMERCE_CATALOG_ERP_AUTHORIZATION",
   "forbidden_roles": [
     "Administrator",
@@ -270,6 +270,10 @@
       {
         "label": "catalog search role check",
         "path": "/api/method/rootedops_commerce.catalog_mapping.search_catalog?limit=1"
+      },
+      {
+        "label": "tax classification choices",
+        "path": "/api/method/rootedops_commerce.item_tax_review.tax_classification_options"
       }
     ],
     "denied": [
@@ -305,9 +309,10 @@
     "Item Price read, create": "create_or_link_product lists and inserts the reviewed selling Item Price; publication reads /api/resource/Item Price (C.3).",
     "Item read, create": "create_or_link_product inserts a new Item or reads an existing one (check_permission read); the worker reads /api/resource/Item/<code>.",
     "Price List read": "create_or_link_product reads the selling Price List and calls check_permission(\"read\").",
+    "Tax classification": "rootedops_commerce.item_tax_review.record_catalog_classification records a review only for a named, enabled ERPNext user who holds a review role; that user is the reviewer and this user is only the record owner. The role itself cannot review: approve_item_tax refuses it.",
     "export 0": "Every grant sets export to 0 explicitly; Custom DocPerm defaults it to 1.",
     "Website User": "The dedicated role has no desk access and the user holds no other role, so Frappe derives a Website User without desk access.",
-    "Commercial Product Content read, create, write": "create_or_link_product creates or reads the canonical content record (check_permission read); the worker reads /api/resource/Commercial Product Content/<code>.",
+    "Commercial Product Content read, create, write": "create_or_link_product creates or reads the canonical content record (check_permission read); the worker reads /api/resource/Commercial Product Content/<code> and sets publication_status to Published when an operator approved exactly that content (Publish & Activate).",
     "Commerce Channel Mapping read, create, write": "create_or_link_product and sync_channel_mapping create, read and update the channel mapping (check_permission read/write).",
     "retired_roles: Sales Manager": "Earlier profile versions assigned Sales Manager only because rootedops_commerce.catalog_mapping._require_catalog_manager accepted System Manager or Sales Manager; it now accepts the dedicated role. Sales Manager also exposed ERPNext selling records (for example Customer and Sales Order) that catalog requests never use. provision removes it from this user only.",
     "frappe_16_desk_user": "Frappe 16 still includes the standard Desk User role in this user's effective roles (observed on Frappe 16.65.0 for a Website User). It grants select on User and select+export on Item, so a doctype-level User read check passes on the user's own record and Item export is allowed. Neither is granted by this profile, and changing the standard Desk User rows would change every user. The record-level HTTP probe /api/resource/User/Administrator must still be denied; User create and delete stay denied; Item export exposes only catalog data the role already reads."

@@ -23,6 +23,7 @@ import sqlite3
 import time
 
 from catalog_mapping import detect_editorial_drift, editorial_hash
+from editorial_html import compare_html
 from editorial_projection import SEO, _meta
 
 SIMPLE_EDITORIAL_FIELDS = {
@@ -147,7 +148,10 @@ def _fields_equal(field, expected, actual, *, is_variation=False):
         act_s = act.strip()
         if act_s == exp_s or act_s == f"<p>{exp_s}</p>":
             return True
-    return False
+    # WordPress stores its own form of the markup; only a difference in content counts.
+    return field in ("description", "short_description") and compare_html(exp, act)[0] != "content"
+
+
 def _woo_target_key(product_id, variation_id=""):
     pid = str(product_id or "").strip()
     vid = str(variation_id or "").strip()
@@ -1030,12 +1034,15 @@ def publish_catalog(
                             actual_after.get("_rootedops_seo_title", ""),
                             actual_after.get("_rootedops_seo_description", ""),
                         )
+                        sent = {**actual_after, **row["publishable_changes"]}
                         mp_readback_rows.append({
                             "ecommerce_id": int(row["ecommerce_id"]),
                             "woo_title": after_doc.get("name") or "",
                             "woo_status": after_doc.get("status") or "",
                             "woo_editorial_hash": ehash,
-                            "erp_editorial_hash": ehash,
+                            "erp_editorial_hash": editorial_hash(
+                                sent.get("name", ""), sent.get("short_description", ""), sent.get("description", ""),
+                                sent.get("_rootedops_seo_title", ""), sent.get("_rootedops_seo_description", "")),
                             "editorial_drift_status": "in_sync",
                             "editorial_drift_detail": "",
                         })

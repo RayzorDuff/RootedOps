@@ -177,7 +177,7 @@ host=("${SUDO[@]}" "$PYTHON_BIN" -B "$ROOT/scripts/deploy_commerce_release_b.py"
       --systemd-dir "$SYSTEMD_DIR" --run-dir "$RUN_DIR" --etc-dir "$ETC_DIR")
 install_cmd=("${host[@]}" install --dotenv "$ENV_FILE" --in-place-upgrade --roles "${ROLES[@]}")
 if (( ! SKIP_SYSTEMD )); then
-  if ! plan=$("${install_cmd[@]}" --dry-run); then
+  if ! plan=$("${install_cmd[@]}" --dry-run --caller-drains-workers); then
     echo "$plan" >&2
     exit 1
   fi
@@ -234,7 +234,7 @@ if (( ! SKIP_SYSTEMD )) && [[ "$SYSTEMD_DIR" == /etc/systemd/system ]]; then
   trap cleanup EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  workers=(rootedops-order-admission dank-usps-label@production dank-usps-tracking@production)
+  workers=(rootedops-order-admission rootedops-stock-publisher rootedops-commerce-notifications rootedops-woo-scheduler dank-usps-label@production dank-usps-tracking@production)
   for base in "${workers[@]}"; do
     if grep -Fxq "$base.timer" <<<"$active"; then
       paused+=("$base.timer")
@@ -324,7 +324,7 @@ if (( ! SKIP_SYSTEMD )); then
   "${install_cmd[@]}"
   if [[ "$SYSTEMD_DIR" == /etc/systemd/system ]]; then
     "${SUDO[@]}" systemctl daemon-reload
-    for unit in rootedops-order-operator.service rootedops-checkout-tax.service; do
+    for unit in rootedops-order-operator.service rootedops-order-receiver.service rootedops-checkout-tax.service; do
       if grep -Fxq "$unit" <<<"$active"; then
         "${SUDO[@]}" systemctl try-restart "$unit"
         systemctl is-active --quiet "$unit"
@@ -335,13 +335,13 @@ if (( ! SKIP_SYSTEMD )); then
   "${host[@]}" accept --config "$RECEIVER_CONFIG"
   resume_timers
   if [[ "$SYSTEMD_DIR" == /etc/systemd/system ]]; then
-    after=$("${install_cmd[@]}" --dry-run)
+    after=$("${install_cmd[@]}" --dry-run --caller-drains-workers)
     "$PYTHON_BIN" -B -c '
 import json,sys
 before, after = map(json.loads, sys.argv[1:])
 def state(plan):
     return {u for u in plan["active_services"] if u.endswith(".timer") or u in
-            ("rootedops-order-operator.service", "rootedops-checkout-tax.service")}
+            ("rootedops-order-operator.service", "rootedops-order-receiver.service", "rootedops-checkout-tax.service")}
 if state(before) != state(after) or before["authorization_markers"] != after["authorization_markers"]:
     sys.exit("Deployment changed service or authorization state")
 ' "$plan" "$after"

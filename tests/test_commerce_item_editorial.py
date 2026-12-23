@@ -12,6 +12,7 @@ import contextlib
 import importlib
 import json
 import re
+import shutil
 import subprocess
 import sys
 import types
@@ -361,6 +362,43 @@ class ItemEditorialStaticTests(unittest.TestCase):
                      "publication_status", "seo_title", "does not publish"):
             self.assertIn(text, js)
         self.assertNotIn("wc/v3", js)
+
+
+
+@unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+class TaxDialogTests(unittest.TestCase):
+    """The dialog shows what ERPNext has recorded apart from the empty new-review form."""
+
+    def render(self, status):
+        source = (APP / "public/js/item_commerce.js").read_text()
+        program = """
+const __ = (text, values = []) => values.reduce((t, v, i) => t.replace(`{${i}}`, v), text);
+const $ = () => ({ value: '', text(v) { this.value = v.replace(/&/g, '&amp;').replace(/</g, '&lt;'); return this; }, html() { return this.value; } });
+const frappe = { ui: { form: { on() {} } } };
+""" + source + "\nconsole.log(rootedops_tax_review_html(" + json.dumps(status) + "));"
+        done = subprocess.run(["node", "-e", program], capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
+
+    def test_recorded_reviews_are_shown_and_escaped(self):
+        def review(name, category, day, reference="Reviewed"):
+            return dict(name=name, category=category, effective_from=day, gis_classification=1,
+                        reviewer="reviewer@example.test", review_reference=reference)
+        options = {"cultivation_supply": "Cultivation supplies", "culinary_food": "Culinary food"}
+        first = review("TAX-1", "culinary_food", "2026-12-01")
+        now = review("TAX-2", "cultivation_supply", "2026-12-23", "<b>Grow blocks</b>")
+        later = review("TAX-3", "culinary_food", "2027-01-01")
+        html = self.render(dict(options=options, current=now, latest=later, history=[later, now, first]))
+        self.assertIn("<strong>Current classification</strong><br>Cultivation supplies", html)
+        self.assertIn("&lt;b>Grow blocks", html)
+        self.assertIn("Recorded for a later date", html)
+        self.assertIn("Earlier reviews (1)", html)
+        self.assertIn("Not classified", self.render(dict(options=options, current=None, latest=None, history=[])))
+
+    def test_the_form_is_a_new_review_and_the_result_is_read_back(self):
+        source = (APP / "public/js/item_commerce.js").read_text()
+        self.assertIn('label: __("Record a new review")', source)
+        self.assertLess(source.index("item_tax_review.approve_item_tax"), source.index("const saved = await read()"))
 
 
 if __name__ == "__main__":

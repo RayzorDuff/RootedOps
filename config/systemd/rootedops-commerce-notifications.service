@@ -14,9 +14,11 @@ StateDirectory=rootedops-commerce-notifications
 StateDirectoryMode=0700
 EnvironmentFile=/run/rootedops/commerce-notifications.env
 LoadCredential=commerce-notifications.json:/etc/rootedops/commerce-notifications.json
+# Compared at each start, so a policy edited after activation stops the worker until it is reviewed.
+LoadCredential=authorized:/run/rootedops/commerce-notifications-authorized
 WorkingDirectory=/home/dankmushrooms/RootedOps/integrations/commerce
 Environment=PYTHONPATH=/home/dankmushrooms/RootedOps/integrations/commerce
-ExecStart=/home/dankmushrooms/RootedOps/.commerce-venv/bin/python -B /home/dankmushrooms/RootedOps/integrations/commerce/shipment_notifications.py sync --config %d/commerce-notifications.json --ledger /var/lib/rootedops-commerce-notifications/ledger.sqlite3
+ExecStart=/home/dankmushrooms/RootedOps/.commerce-venv/bin/python -B /home/dankmushrooms/RootedOps/integrations/commerce/shipment_notifications.py sync --config %d/commerce-notifications.json --ledger /var/lib/rootedops-commerce-notifications/ledger.sqlite3 --authorization %d/authorized
 TimeoutStartSec=120
 NoNewPrivileges=yes
 ProtectSystem=strict

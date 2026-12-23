@@ -12,9 +12,11 @@ User=dankmushrooms
 Group=dankmushrooms
 EnvironmentFile=/run/rootedops/commerce-order-worker.env
 LoadCredential=commerce-order.json:/run/rootedops/commerce-order.json
+# Compared at each start, so a policy edited after activation stops the worker until it is reviewed.
+LoadCredential=authorized:/run/rootedops/commerce-order-worker-authorized
 WorkingDirectory=/home/dankmushrooms/RootedOps/integrations/commerce
 Environment=PYTHONPATH=/home/dankmushrooms/RootedOps/integrations/commerce
-ExecStart=/home/dankmushrooms/RootedOps/.commerce-venv/bin/python -B /home/dankmushrooms/RootedOps/integrations/commerce/production_order.py cycle --config %d/commerce-order.json
+ExecStart=/home/dankmushrooms/RootedOps/.commerce-venv/bin/python -B /home/dankmushrooms/RootedOps/integrations/commerce/production_order.py cycle --config %d/commerce-order.json --authorization %d/authorized
 TimeoutStartSec=240
 NoNewPrivileges=yes
 ProtectSystem=strict
