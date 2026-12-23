@@ -477,7 +477,7 @@ revisions, this host profile and these steps. A blocked step says why.
 | Step | What it runs |
 | --- | --- |
 | `internal_credentials` | generates missing internal keys of components whose external credentials are all present |
-| `mushroomprocess_migrations` | verified private dump, then `deploy_latest_migrations.sh` |
+| `mushroomprocess_migrations` | verified private dump, then `deploy_latest_migrations.sh` with its role checks; a failed check runs again on the next apply |
 | `stock_publisher_identity` | `provision_stock_publisher.py provision` |
 | `completion_grants` | completion grants for the notifications login |
 | `erpnext_app` | `erpnext/deploy.sh` for the commerce app only |

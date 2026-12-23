@@ -149,6 +149,19 @@ class ReleaseTests(unittest.TestCase):
         plan = self.plan(); self.assertEqual(plan['pending'], ['mushroomprocess_migrations'])
         self.apply(plan['plan_sha256']); self.assertEqual(self.changes, ['backup', 'migrations'])
 
+    def test_a_failed_role_check_is_repeated_although_the_schema_is_current(self):
+        plan = self.plan(); self.failing = 'migrations'
+        with self.assertRaisesRegex(release.Stopped, 'role check failed'):
+            self.apply(plan['plan_sha256'])
+        self.host['migrations'] = 0  # the migrations were committed before the role check failed
+        with self.assertRaises(release.Stopped):
+            self.apply(plan['plan_sha256'])
+        self.assertEqual(self.plan()['steps']['mushroomprocess_migrations']['state'], 'pending')
+        self.failing = None
+        self.apply(plan['plan_sha256'])
+        self.assertEqual(self.changes[:4], ['backup', 'migrations', 'migrations', 'migrations'])
+        self.assertEqual(self.plan()['steps']['mushroomprocess_migrations']['state'], 'current')
+
     def test_what_was_not_reviewed_is_not_applied(self):
         digest = self.plan()['plan_sha256']
         with self.assertRaisesRegex(release.Stopped, 'No stored plan'):

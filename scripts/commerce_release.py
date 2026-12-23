@@ -32,6 +32,7 @@ from commerce_order_worker_env import ROLES, dotenv_dsn  # noqa: E402
 
 # Container and database names, not secrets. A profile file replaces single values; null leaves a part unmanaged.
 PROFILE = dict(mp_container='mushroomprocess-bridge-postgres', mp_database='mushroomprocess_bridge', mp_owner='',
+               mp_shipping_worker_login='reviewed_direct_login',
                erp_backend='erpnext-backend', erp_site='erp.danks.store', wordpress_container='dank-store-test-dank-wordpress-1',
                wordpress_url='https://dankmushrooms.net/', inbox_container='rootedops-customer-pilot-db', inbox_database='commerce_test',
                receiver_config='/etc/rootedops/commerce-order-operator.json', n8n_container='n8n', isolated_target='', mp_host='')
@@ -139,7 +140,7 @@ class Release:
     def migration_command(self, *extra):
         owner = ['--user', self.profile['mp_owner']] if self.profile['mp_owner'] else []
         return ['bash', self.args.mp_repo / 'scripts/deploy_latest_migrations.sh', '--container', self.profile['mp_container'],
-                '--database', self.profile['mp_database'], *owner, *extra]
+                '--database', self.profile['mp_database'], *owner, '--reviewed-direct-login', self.profile['mp_shipping_worker_login'], *extra]
 
     def migrations(self):
         if not self.running(self.profile['mp_container']):
@@ -148,7 +149,10 @@ class Release:
         count = re.search(r'DEPLOY_LATEST_MIGRATIONS_PLAN_OK: pending_first=(\d+)', result.stdout)
         if result.returncode or not count:
             return done('blocked', reason='The MushroomProcess migration plan failed; run it with --dry-run to see why')
-        return done('pending' if int(count[1]) else 'current', pending=int(count[1]))
+        # The role checks run after the migrations. If they failed, an unchanged schema is not a finished step.
+        unchecked = bool(self.state().get('migration_roles_unchecked'))
+        return done('pending' if int(count[1]) or unchecked else 'current', pending=int(count[1]),
+                    **(dict(role_check='failed or interrupted; it runs again') if unchecked else {}))
 
     def apply_migrations(self):
         dump = self.evidence / 'mushroomprocess.dump'
@@ -165,7 +169,9 @@ class Release:
             if result.returncode or listed.returncode or not partial.stat().st_size:
                 raise Stopped('The MushroomProcess backup could not be verified; no migration was applied')
             partial.rename(dump)
+        self.save_state(migration_roles_unchecked=True)
         self.must(self.migration_command(), 'A MushroomProcess migration or role check failed')
+        self.save_state(migration_roles_unchecked=False)
 
     def identity_command(self, action):
         extra = [x for name, option in (('isolated_target', '--isolated-target'), ('mp_owner', '--owner'), ('mp_host', '--host'))
