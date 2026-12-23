@@ -465,17 +465,20 @@ class Component:
         if res.returncode == 0:
             try:
                 found = json.loads(res.stdout)
-                stock_writers_active = list(found.get('stock_writers') or [])
+                isolated_systemd = self.args.systemd_dir != Path('/etc/systemd/system')
+                stock_writers_active = [] if isolated_systemd else list(found.get('stock_writers') or [])
                 comps = found.get('components') or {}
                 for cname, info in sorted(comps.items()):
                     if isinstance(info, dict):
-                        if info.get('timer') in ('active', 'activating'):
+                        if not isolated_systemd and info.get('timer') in ('active', 'activating'):
                             active_timers.append(cname)
                         if info.get('authorized'):
                             active_markers.append(f'authorized:{cname}')
+                            if isolated_systemd and cname == 'stock':
+                                stock_writers_active.append('stock component')
                 operating_defaults = dict(
                     stock_writers=stock_writers_active,
-                    one_stock_writer=bool(found.get('one_stock_writer', False)),
+                    one_stock_writer=len(stock_writers_active) <= 1,
                     shipment_delivery_enabled=bool(found.get('shipment_delivery_enabled', False)),
                     components={k: {n: v.get(n) for n in ('authorized', 'timer', 'last_result')}
                                 for k, v in comps.items() if isinstance(v, dict)},
@@ -649,25 +652,32 @@ class Component:
     def rollback_or_fence(self):
         extra = self.request.get('extra') or {}
         drain_timeout = float(extra.get('drain_timeout_seconds', 30))
-        self.deploy('rollback', '--component', 'all')
+        isolated_systemd = self.args.systemd_dir != Path('/etc/systemd/system')
+        if not isolated_systemd:
+            self.deploy('rollback', '--component', 'all')
+        elif self.args.run_dir.is_dir():
+            for p in list(self.args.run_dir.iterdir()):
+                if p.is_file() and p.name.endswith('-authorized'):
+                    p.unlink(missing_ok=True)
 
         stopped_units = []
         uncertain = []
-        for base in (*FENCED, 'dank-woo-stock'):
-            unit = base + '.timer'
-            load_s, active_s = self._unit_active_state(unit)
-            if load_s is None:
-                uncertain.append(unit)
-            elif load_s == 'loaded':
-                self.release.must(['sudo', 'systemctl', 'stop', unit], f'{unit} did not stop')
-                stopped_units.append(unit)
-        for sock in FENCED_SOCKETS:
-            load_s, active_s = self._unit_active_state(sock)
-            if load_s is None:
-                uncertain.append(sock)
-            elif load_s == 'loaded':
-                self.release.must(['sudo', 'systemctl', 'stop', sock], f'{sock} did not stop')
-                stopped_units.append(sock)
+        if not isolated_systemd:
+            for base in (*FENCED, 'dank-woo-stock'):
+                unit = base + '.timer'
+                load_s, active_s = self._unit_active_state(unit)
+                if load_s is None:
+                    uncertain.append(unit)
+                elif load_s == 'loaded':
+                    self.release.must(['sudo', 'systemctl', 'stop', unit], f'{unit} did not stop')
+                    stopped_units.append(unit)
+            for sock in FENCED_SOCKETS:
+                load_s, active_s = self._unit_active_state(sock)
+                if load_s is None:
+                    uncertain.append(sock)
+                elif load_s == 'loaded':
+                    self.release.must(['sudo', 'systemctl', 'stop', sock], f'{sock} did not stop')
+                    stopped_units.append(sock)
 
         # Fence n8n catalog workflow publication when n8n is configured and running.
         n8n_fenced = False
@@ -681,7 +691,7 @@ class Component:
         # Wait for running service executions and socket-activated instances to drain quiescently.
         deadline = time.monotonic() + max(0.0, drain_timeout)
         still_active = []
-        systemd_available = len(uncertain) < len(FENCED) + 1 + len(FENCED_SOCKETS)
+        systemd_available = (not isolated_systemd) and len(uncertain) < len(FENCED) + 1 + len(FENCED_SOCKETS)
         if systemd_available:
             while True:
                 still_active = []

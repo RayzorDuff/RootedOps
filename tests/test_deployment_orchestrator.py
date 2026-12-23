@@ -922,24 +922,30 @@ class DeploymentOrchestratorTests(unittest.TestCase):
                     crel.Component(crel.Release(ns, run=fake_run), req_upg_drift).apply()
                 host["migrations"] = 0
 
-                # 5. Live readback must reflect real active writers (NEVER hardcoded False!) and refuse active stock on fresh-install.
+                # 5. Live host-systemd readback must reflect real active writers (NEVER hardcoded False!)
+                #    and refuse active stock on fresh-install.
+                ns_host = SimpleNamespace(**{**ns.__dict__, "systemd_dir": Path("/etc/systemd/system")})
                 host["stock_writers"] = ["scoped:rootedops-stock-publisher"]
-                ver_active = crel.Component(crel.Release(ns, run=fake_run), req_verify_strict).verify()
+                ver_active = crel.Component(crel.Release(ns_host, run=fake_run), req_verify_strict).verify()
                 self.assertFalse(ver_active["ok"])
                 self.assertTrue(ver_active["readback"]["writers_enabled"])
                 self.assertEqual(ver_active["status"], "unexpected_active_stock_writer")
+                # Isolated non-host systemd_dir must not pick up unrelated host systemd timers.
+                ver_iso = crel.Component(crel.Release(ns, run=fake_run), req_verify_strict).verify()
+                self.assertTrue(ver_iso["ok"])
+                self.assertFalse(ver_iso["readback"]["writers_enabled"])
                 host["stock_writers"] = []
 
                 # 6. Fence unpublishes n8n workflows and waits for drain; fails closed if a writer stays active past timeout.
                 host["svc_active"] = "active"
                 req_fence_timeout = dict(req_fresh, extra={"profile_sha256": p_sha, "drain_timeout_seconds": 0})
-                f_fail = crel.Component(crel.Release(ns, run=fake_run), req_fence_timeout).rollback_or_fence()
+                f_fail = crel.Component(crel.Release(ns_host, run=fake_run), req_fence_timeout).rollback_or_fence()
                 self.assertFalse(f_fail["ok"])
                 self.assertEqual(f_fail["status"], "drain_timeout")
                 self.assertTrue(host["n8n_unpublished_called"])
 
                 host["svc_active"] = "inactive"
-                f_ok = crel.Component(crel.Release(ns, run=fake_run), req_fence_timeout).rollback_or_fence()
+                f_ok = crel.Component(crel.Release(ns_host, run=fake_run), req_fence_timeout).rollback_or_fence()
                 self.assertTrue(f_ok["ok"])
                 self.assertTrue(f_ok["readback"]["drained"])
                 self.assertTrue(f_ok["readback"]["n8n_fenced"])
