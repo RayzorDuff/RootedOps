@@ -13,7 +13,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 
-DEFAULT_HOST = "rootedops@172.234.222.160"
+DEFAULT_HOST = "rootedops@appsmith-test3.dankmushrooms.net"
 
 
 def mountain(value):

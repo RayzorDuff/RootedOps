@@ -201,7 +201,8 @@ validate_prerequisites() {
         missing=1
     fi
 
-    infra_candidate=${ORGWORKS_MAILFLOW_INFRA:-"$root/../RootedOps-MailFlow"}
+    local dev_state=${ORGWORKS_DEV_STATE:-$HOME/.local/share/orgworks-mailflow-dev}
+    infra_candidate=${ORGWORKS_MAILFLOW_INFRA:-$root}
     if [[ ! -d "$infra_candidate" || ! -x "$infra_candidate/tests/mailflow/native-oidc.sh" ]]; then
         printf 'Prerequisite missing: MailFlow evaluation repo/script not found at %s\n' "$infra_candidate" >&2
         missing=1
@@ -209,9 +210,9 @@ validate_prerequisites() {
         infra=$(realpath "$infra_candidate")
     fi
 
-    python_bin=${ORGWORKS_PYTHON:-/tmp/orgworks-178-venv/bin/python}
-    node_bin=${ORGWORKS_NODE_BIN:-$HOME/test3-tools/node-v22.16.0-linux-x64/bin/node}
-    playwright=${ORGWORKS_PLAYWRIGHT:-$HOME/SignatureGate/e2e/node_modules/playwright}
+    python_bin=${ORGWORKS_PYTHON:-$dev_state/venv/bin/python}
+    node_bin=${ORGWORKS_NODE_BIN:-$dev_state/node-v22.16.0-linux-x64/bin/node}
+    playwright=${ORGWORKS_PLAYWRIGHT:-$dev_state/playwright/node_modules/playwright}
 
     if [[ ! -x "$python_bin" ]]; then
         printf 'Prerequisite missing: ORGWORKS_PYTHON not executable at %s\n' "$python_bin" >&2
@@ -239,19 +240,25 @@ validate_prerequisites() {
         fi
     done
 
+    local backend_id= frontend_id= label
     for item in backend frontend; do
-        case "$item" in
-            backend) expected=sha256:a2fae229253c61cff176331ba8fb245b4bc506ed1811611395d6b51958a36836 ;;
-            frontend) expected=sha256:b1fb19666a6c24507064b5611d6693ecbaa5c07f66208c612d48793d256ff2d4 ;;
-        esac
-        actual=$(sudo -n docker inspect --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}' \
-            "rootedops/mailflow-$item:dev-${revision:0:12}" 2>/dev/null || true)
-        if [[ "$actual" != "$expected $revision" ]]; then
-            printf 'Prerequisite mismatch: rootedops/mailflow-%s:dev-%s expected "%s %s", got "%s"\n' \
-                "$item" "${revision:0:12}" "$expected" "$revision" "${actual:-missing}" >&2
+        read -r actual label < <(sudo -n docker inspect --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}' \
+            "rootedops/mailflow-$item:dev-${revision:0:12}" 2>/dev/null || echo 'missing missing') || true
+        if [[ "$label" != "$revision" ]]; then
+            printf 'Prerequisite mismatch: rootedops/mailflow-%s:dev-%s is %s\n' "$item" "${revision:0:12}" "$actual" >&2
             missing=1
         fi
+        case "$item" in
+            backend) backend_id=$actual ;;
+            frontend) frontend_id=$actual ;;
+        esac
     done
+    if ! python3 "$root/tests/orgworks/mailflow_qualification.py" check "$revision" "$backend_id" "$frontend_id" \
+        "${ORGWORKS_MAILFLOW_RECEIPT:-$dev_state/mailflow-qualification.json}" >/dev/null; then
+        printf 'Prerequisite mismatch: MailFlow pair %s %s is neither the accepted pair nor a qualified local build\n' \
+            "$backend_id" "$frontend_id" >&2
+        missing=1
+    fi
 
     if [[ $missing -ne 0 ]]; then
         printf 'Prerequisite validation failed. Resolve the items above before starting.\n' >&2

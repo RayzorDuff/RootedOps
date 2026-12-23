@@ -14,7 +14,8 @@ if [[ ${MAILFLOW_RELEASE_BUILD:-0} == 1 ]]; then
 fi
 tag="dev-$SHORT"
 log="$DEV/logs/build-$tag-$mode-$(date +%s).log"
-builder=mailflow-dev-builder
+builder="${MAILFLOW_BUILDER:-mailflow-dev-builder}"
+[[ $builder =~ ^[a-z0-9][a-z0-9-]*$ ]] || exit 2
 cleanup() {
     docker buildx stop "$builder" >/dev/null 2>&1 || true
     kill "$KEEPALIVE" 2>/dev/null || true

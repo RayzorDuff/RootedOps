@@ -1,0 +1,15 @@
+# Full resolution of integrations/orgworks/gateway/requirements.txt (CPython 3.12).
+blinker==1.9.0
+cffi==2.1.1
+click==8.5.1
+cryptography==51.0.1
+Flask==3.1.2
+itsdangerous==2.2.0
+Jinja2==3.1.6
+MarkupSafe==3.0.4
+psycopg==3.2.13
+psycopg-binary==3.2.13
+pycparser==3.12
+PyJWT==2.10.1
+typing_extensions==4.16.0
+Werkzeug==3.1.9

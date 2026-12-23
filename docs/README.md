@@ -22,6 +22,7 @@ Choose the task you want to complete. Current instructions live here; historical
 - [Websites and approved publication](operations/websites-and-publication.md)
 - [Identity and access](operations/identity-and-access.md)
 - [OrgWorks provisioning](operations/orgworks.md)
+- [OrgWorks and MailFlow development environment recovery](operations/orgworks-mailflow-development-recovery.md)
 - [MailFlow custom images](operations/mailflow-images.md)
 - [Optional and separately deployed services](operations/optional-services.md)
 

@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Add an opt-in development profile that rebuilds the OrgWorks and downstream MailFlow evaluation environment on a clean isolated host from pinned sources and images.
+
 - Add OrgWorks email and authentication provisioning with organization-scoped approvals, a private Authentik panel, credential delivery controls and encrypted recovery for isolated evaluation. The operator workspace includes service planning, existing-member lookup, request history and entitlement review.
 
 - Add a browser-only OrgWorks gateway mode that checks Authentik token revocation and terminates application sessions independently.

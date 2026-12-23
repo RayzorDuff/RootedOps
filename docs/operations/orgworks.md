@@ -42,21 +42,16 @@ leaves the original encrypted snapshot and release artifacts intact.
 
 ## Isolated Test3 evaluation
 
-Run on Test3 as `rootedops` from the OrgWorks checkout. This procedure requires
-Docker with the cached images used by the harness, Nginx, the Python gateway
-dependencies, and a local Node and Playwright installation. Use the provided
-synthetic credentials file only with the disposable deployment. The harness
-creates an internal Docker network and runs browser acceptance before making
-owner-only Unix sockets available. It retains the evaluation for at most
-one hour. A stop marker releases the resources earlier.
+Install and start the integrated OrgWorks and MailFlow evaluation with
+[development environment recovery](orgworks-mailflow-development-recovery.md).
+The commands below describe the OrgWorks-only harness that the integrated
+procedure drives.
 
 ```sh
-python3 -m venv /tmp/orgworks-178-venv
-/tmp/orgworks-178-venv/bin/pip install -r integrations/orgworks/gateway/requirements.txt
 ORGWORKS_EVALUATION_SECONDS=14820 \
-  ORGWORKS_PYTHON=/tmp/orgworks-178-venv/bin/python \
-  ORGWORKS_NODE_BIN=/home/rootedops/test3-tools/node-v22.16.0-linux-x64/bin/node \
-  ORGWORKS_PLAYWRIGHT=/home/rootedops/SignatureGate/e2e/node_modules/playwright \
+  ORGWORKS_PYTHON="$HOME/.local/share/orgworks-mailflow-dev/venv/bin/python" \
+  ORGWORKS_NODE_BIN="$HOME/.local/share/orgworks-mailflow-dev/node-v22.16.0-linux-x64/bin/node" \
+  ORGWORKS_PLAYWRIGHT="$HOME/.local/share/orgworks-mailflow-dev/playwright/node_modules/playwright" \
   tests/orgworks/native-browser-worker.sh
 ```
 
