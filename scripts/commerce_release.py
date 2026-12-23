@@ -275,12 +275,18 @@ class Release:
         """Components that still run with an earlier credential. Renewing one needs its own reviewed activation."""
         if not self.args.dotenv.is_file() or not os.access(self.args.run_dir, os.R_OK | os.X_OK):
             return {}
-        if deploy.scoped.refresh_checkout_catalog(self.args.dotenv, self.args.run_dir, deploy.project_env,
-                                                  dry_run=True) == 'catalog_settings_missing':
+        checkout = deploy.scoped.refresh_checkout_catalog(self.args.dotenv, self.args.run_dir, deploy.project_env, dry_run=True)
+        if checkout == 'catalog_settings_missing':
             return dict(state='blocked', reason='Checkout cannot read products from ERPNext. Set '
                         + ' and '.join(deploy.scoped.CHECKOUT_CATALOG_SETTINGS) + ' in .env')
         stale = deploy.scoped.stale_projections(self.args.dotenv, self.args.run_dir, deploy.project_env)
-        return dict(credentials_to_renew=stale, renew_note='.env changed after these components were installed. Install and activate each one again') if stale else {}
+        report = {}
+        if checkout == 'pending':
+            stale.remove('checkout-tax')
+            report.update(state='pending', checkout_products='apply lets checkout read products and classifications from ERPNext')
+        if stale:
+            report.update(credentials_to_renew=stale, renew_note='.env changed after these components were installed. Install and activate each one again')
+        return report
 
     def service_command(self, *extra):
         return ['bash', self.args.repo / 'scripts/deploy_commerce.sh', '--dotenv', self.args.dotenv, '--python', self.python,
