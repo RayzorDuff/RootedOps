@@ -149,7 +149,12 @@ regressions() {
     cd "$root"
     PYTHONPATH="$root/integrations/orgworks/providers:$root/integrations/orgworks/gateway:$root/tests/orgworks" \
         "$python" -m unittest discover -s tests/orgworks -p 'test_*.py'
-    for suite in native-postgres native-n8n native-gateway-worker native-broker; do
+    # The ledger suite needs PostgreSQL server binaries; use the pinned image
+    # without a network instead of adding a host PostgreSQL installation.
+    printf '== native-postgres\n'
+    docker_ run --rm --pull never --network none --user postgres -v "$root:/src:ro" -w /src \
+        -e ORGWORKS_PG_BIN=/usr/lib/postgresql/16/bin postgres:16 sh tests/orgworks/native-postgres.sh
+    for suite in native-n8n native-gateway-worker native-broker; do
         printf '== %s\n' "$suite"
         ORGWORKS_PYTHON="$python" "$root/tests/orgworks/$suite.sh"
     done
