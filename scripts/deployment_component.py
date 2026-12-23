@@ -422,7 +422,7 @@ def build_commerce_profile(
             "mp_container": "rootedops-full-test-mushroomprocess-bridge-postgres-1",
             "mp_database": env.get("MP_BRIDGE_DB_NAME") or "mushroomprocess_test",
             "mp_owner": env.get("MP_BRIDGE_DB_USER") or "mushroomprocess_test",
-            "mp_shipping_worker_login": "reviewed_direct_login",
+            "mp_shipping_worker_login": "nologin",
             "erp_backend": "rootedops-full-test-erpnext-backend-1",
             "erp_site": erp_site,
             "wordpress_container": "dank-store-test-dank-wordpress-1",
