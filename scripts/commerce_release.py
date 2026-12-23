@@ -163,6 +163,12 @@ class Release:
         result = self.call(self.migration_command('--dry-run'))
         count = re.search(r'DEPLOY_LATEST_MIGRATIONS_PLAN_OK: pending_first=(\d+)', result.stdout)
         if result.returncode or not count:
+            # On a fresh empty DB awaiting baseline mp-init, report unconfigured rather than blocked.
+            try:
+                if self.psql("SELECT count(*) FROM pg_tables WHERE schemaname = 'public'") == '0':
+                    return done('unconfigured', reason='MushroomProcess schema is empty; awaiting baseline initialization')
+            except Stopped:
+                pass
             return done('blocked', reason='The MushroomProcess migration plan failed; run it with --dry-run to see why')
         # The role checks run after the migrations. If they failed, an unchanged schema is not a finished step.
         unchecked = bool(self.state().get('migration_roles_unchecked'))

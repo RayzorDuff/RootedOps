@@ -461,10 +461,19 @@ class DeploymentOrchestrator:
         expected_profile_sha = rb.get("commerce_profile_sha256")
         if profile_path_str and expected_profile_sha:
             p_path = Path(profile_path_str)
-            if not p_path.is_file() or sha256_file(p_path) != expected_profile_sha:
+            if not p_path.is_file():
                 raise OrchestratorError(
                     "target_or_config_drift",
-                    f"Commerce profile {profile_path_str} missing or drifted from sealed plan",
+                    f"Commerce profile {profile_path_str} missing from sealed plan",
+                )
+            try:
+                live_prof_sha = canonical_digest(json.loads(p_path.read_text(encoding="utf-8")))
+            except (OSError, ValueError) as exc:
+                raise OrchestratorError("target_or_config_drift", f"Unreadable commerce profile {profile_path_str}: {exc}") from None
+            if live_prof_sha != expected_profile_sha:
+                raise OrchestratorError(
+                    "target_or_config_drift",
+                    f"Commerce profile {profile_path_str} drifted from sealed plan",
                 )
         woo_zip_str = rb.get("woo_zip")
         expected_woo_sha = rb.get("woo_sha256")
@@ -1161,14 +1170,13 @@ def _prepare_runtime_binding(
         prof_path = commerce_profile.resolve()
         if not prof_path.is_file():
             raise OrchestratorError("missing_commerce_profile", f"Commerce profile file missing: {prof_path}")
-        # Validate JSON readability.
-        json.loads(prof_path.read_text(encoding="utf-8"))
+        prof_obj = json.loads(prof_path.read_text(encoding="utf-8"))
     else:
-        prof_data = build_commerce_profile(dep, mode=mode, isolated_target=isolated_target)
+        prof_obj = build_commerce_profile(dep, mode=mode, isolated_target=isolated_target)
         prof_path = (state_dir / "commerce-profile.json").resolve()
-        atomic_write_json(prof_path, prof_data)
+        atomic_write_json(prof_path, prof_obj)
 
-    prof_sha = sha256_file(prof_path)
+    prof_sha = canonical_digest(prof_obj)
     eff_python = (commerce_python or (ro_repo / ".commerce-venv/bin/python"))
     eff_user = runtime_user or os.environ.get("SUDO_USER") or os.environ.get("USER") or "rootedops"
     eff_systemd = (systemd_dir or Path("/etc/systemd/system")).resolve()
