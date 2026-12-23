@@ -84,10 +84,13 @@ class Release:
         return credentials.settings(credentials.read(self.args.dotenv)[0]) if self.args.dotenv.is_file() else {}
 
     def git(self, repo, *argv):
-        result = self.call(['git', '-C', repo, *argv])
+        result = self.call(['git', '--no-optional-locks', '-C', repo, *argv])  # never rewrites the owner's index
         if result.returncode:
             raise Stopped(f'{repo} is not a usable Git checkout')
         return result.stdout.strip()
+
+    def absent(self, container, what):
+        return done('unconfigured', reason=f'{what} is not running on this host' if container else f'The host profile leaves {what} unmanaged')
 
     def psql(self, sql, *options, stdin=None):
         result = self.call(['sudo', 'docker', 'exec', '-i', self.profile['mp_container'], 'sh', '-c',
@@ -136,7 +139,7 @@ class Release:
 
     def migrations(self):
         if not self.running(self.profile['mp_container']):
-            return done('unconfigured', reason='MushroomProcess PostgreSQL is not running on this host')
+            return self.absent(self.profile['mp_container'], 'MushroomProcess PostgreSQL')
         result = self.call(self.migration_command('--dry-run'))
         count = re.search(r'DEPLOY_LATEST_MIGRATIONS_PLAN_OK: pending_first=(\d+)', result.stdout)
         if result.returncode or not count:
@@ -212,7 +215,7 @@ class Release:
     def erpnext(self):
         backend = self.profile['erp_backend']
         if not self.running(backend):
-            return done('unconfigured', reason='ERPNext is not running on this host')
+            return self.absent(backend, 'ERPNext')
         changed = self.differing(['sudo', 'docker', 'exec', '-i', backend, 'sh'])
         image = self.call(['sudo', 'docker', 'inspect', '--format', '{{.Image}}', backend]).stdout.strip()
         in_image = self.differing(['sudo', 'docker', 'run', '--rm', '-i', '--pull', 'never', '--network', 'none', '--entrypoint', 'sh', image])
@@ -233,7 +236,7 @@ class Release:
 
     def wordpress(self):
         if not self.running(self.profile['wordpress_container']):
-            return done('unconfigured', reason='WordPress is not running on this host')
+            return self.absent(self.profile['wordpress_container'], 'WordPress')
         result = self.call(self.wordpress_command('--dry-run', '--skip-http'))
         if result.returncode and 'DRY_RUN: bind-mount refresh would recreate' not in result.stderr:
             return done('blocked', reason='The WordPress preflight failed; run deploy_wordpress.sh --dry-run to see why')
@@ -271,7 +274,7 @@ class Release:
 
     def n8n(self):
         if not self.running(self.profile['n8n_container']):
-            return done('unconfigured', reason='n8n is not running on this host')
+            return self.absent(self.profile['n8n_container'], 'n8n')
         try:
             report = json.loads(self.call(self.n8n_command('plan')).stdout)
         except ValueError:

@@ -666,6 +666,7 @@ SCHEDULED = {
 }
 DAEMONS = {
     'rootedops-order-operator.service': 'commerce-order-operator-authorized',
+    'rootedops-order-receiver.service': 'commerce-order-receiver-authorized',
     'rootedops-checkout-tax.service': 'commerce-checkout-tax-authorized',
     # Listening sockets; each connection starts one short-lived run.
     'rootedops-catalog-requests.socket': 'catalog-requests-authorized',
@@ -692,6 +693,8 @@ def upgrade_authorizations(run_dir, etc_dir, markers, blockers):
             continue
         if marker in policies:
             component, policy, role = policies[marker]
+            if component == 'admission' and path.read_bytes().startswith(b'gift-admission:'):
+                component, role = 'gift-admission', 'gift-worker'
             if (_safe_stat_file(policy) != (True, True)
                     or path.read_bytes().strip() != f'{component}:{sha256_file(policy)}'.encode()):
                 blockers.append('active_authorization_markers')
@@ -705,6 +708,8 @@ def upgrade_authorizations(run_dir, etc_dir, markers, blockers):
             roles.add('stock')
         elif marker == DAEMONS['rootedops-order-operator.service']:
             roles.add('operator')
+        elif marker == DAEMONS['rootedops-order-receiver.service']:
+            roles.add('receiver')
         elif marker in SCHEDULED.values():
             if _safe_stat_file(run_dir / 'mp-shipping.env') != (True, True):
                 blockers.append('missing_private_shipping_projection')

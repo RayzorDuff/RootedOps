@@ -420,6 +420,16 @@ class ReleaseBDeployTests(unittest.TestCase):
                 keep = path.read_text(); write(path, keep + ' '); blockers = []
                 deploy.upgrade_authorizations(run, etc, [marker.name], blockers)
                 self.assertEqual(blockers, ['active_authorization_markers']); write(path, keep)
+            marker.unlink(); write(run / 'commerce-order.json', '{}'); write(run / 'commerce-order-receiver-authorized', 'receiver:x\n')
+            write(run / 'commerce-order-receiver.env', ''); write(run / 'commerce-order-worker.env', '')
+            digest = deploy.sha256_file(run / 'commerce-order.json')
+            for component, role in (('admission', 'worker'), ('gift-admission', 'gift-worker')):
+                write(run / 'commerce-order-worker-authorized', f'{component}:{digest}\n'); blockers = []
+                roles = deploy.upgrade_authorizations(run, etc, ['commerce-order-worker-authorized', 'commerce-order-receiver-authorized'], blockers)
+                self.assertEqual((roles, blockers), ({role, 'receiver'}, []))
+            write(run / 'commerce-order-worker-authorized', f'gift-admission:{"0" * 64}\n'); blockers = []
+            deploy.upgrade_authorizations(run, etc, ['commerce-order-worker-authorized'], blockers)
+            self.assertEqual(blockers, ['active_authorization_markers'])
         self.assertLessEqual({'rootedops-stock-publisher', 'rootedops-commerce-notifications', 'rootedops-woo-scheduler'}, set(deploy.SCHEDULED))
 
     def test_catalog_endpoints_project_minimal_roles_and_activate_only_the_exact_projection(self):

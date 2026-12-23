@@ -324,7 +324,7 @@ if (( ! SKIP_SYSTEMD )); then
   "${install_cmd[@]}"
   if [[ "$SYSTEMD_DIR" == /etc/systemd/system ]]; then
     "${SUDO[@]}" systemctl daemon-reload
-    for unit in rootedops-order-operator.service rootedops-checkout-tax.service; do
+    for unit in rootedops-order-operator.service rootedops-order-receiver.service rootedops-checkout-tax.service; do
       if grep -Fxq "$unit" <<<"$active"; then
         "${SUDO[@]}" systemctl try-restart "$unit"
         systemctl is-active --quiet "$unit"

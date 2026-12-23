@@ -52,7 +52,8 @@ class ReleaseTests(unittest.TestCase):
         h, text = self.host, ' '.join(argv)
         ok = lambda out='', code=0: SimpleNamespace(returncode=code, stdout=out, stderr='')  # noqa: E731
         if argv[0] == 'git':
-            return ok({'rev-parse': h['revision'], 'branch': h['branch'], 'status': h['dirty'], 'ls-files': release.APP + '/hooks.py'}[argv[3]] + '\n')
+            self.assertEqual(argv[1], '--no-optional-locks')
+            return ok({'rev-parse': h['revision'], 'branch': h['branch'], 'status': h['dirty'], 'ls-files': release.APP + '/hooks.py'}[argv[4]] + '\n')
         if 'inspect' in argv:
             return ok('true\n' if h['running'] and 'State' in text else 'sha256:img\n' if h['running'] else '', 0 if h['running'] else 1)
         if 'pg_dump' in text:
