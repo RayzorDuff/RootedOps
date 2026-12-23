@@ -35,7 +35,7 @@ class FakeHost(cut.Host):
     def command(self, argv, **_):
         if argv[:2] == ['systemctl', 'show']:
             unit, prop = argv[-1], argv[-2]
-            default = dict(LoadState='loaded', ActiveState='inactive', UnitFileState='', Result='success', ConditionResult='yes')
+            default = dict(LoadState='loaded', ActiveState='inactive', UnitFileState='', Result='success', ConditionResult='no')  # systemd has forgotten a finished unit
             return SimpleNamespace(returncode=0, stdout=self.units.get(unit, default).get(prop, default[prop]) + '\n', stderr='')
         if argv[0] == 'systemctl':
             self.point()
@@ -44,7 +44,10 @@ class FakeHost(cut.Host):
                 self.units[unit].update({'stop': dict(ActiveState='inactive'), 'start': dict(ActiveState='active'),
                                          'disable': dict(UnitFileState='disabled'), 'enable': dict(UnitFileState='enabled')}[action])
             if (action, unit) == ('start', cut.STOCK + '.service'):
-                self.case.publish()
+                if self.case.stock_run_fails:
+                    return SimpleNamespace(returncode=1, stdout='', stderr='')
+                if not self.case.stock_run_silent:
+                    self.case.publish()
             self.case.one_publisher()
             return SimpleNamespace(returncode=0, stdout='', stderr='')
         raise AssertionError(argv)
@@ -97,12 +100,17 @@ class CutoverTests(unittest.TestCase):
         self.write_order(self.order)
         self.write(self.args.run_dir / 'commerce-order-worker-authorized', 'admission:x\n')
         self.write(self.args.systemd_dir / LEGACY, 'legacy')
+        self.stock_run_fails = self.stock_run_silent = False
+        for unit in (cut.STOCK, cut.ADMISSION):
+            self.write(self.args.systemd_dir / (unit + '.service'), (ROOT / 'config/systemd' / (unit + '.service')).read_text())
+        self.projections = ('commerce-stock.env', 'commerce-order-worker.env')  # what the installer writes
         self.shop = dict(home='https://dankmushrooms.net', enabled=True, manager=True, cutoff=1797811200, cutoff_type='integer', missing=[])
         self.shop_products, self.erp_missing, self.login_problems, self.admission_error = [], set(), [], None
         self.component_blockers, self.legacy_checks = [], 0
         self.host = FakeHost(self)
         for target, name, value in (
                 (cut.scoped, 'scoped_plan', lambda **k: dict(ok=not self.component_blockers, blockers=list(self.component_blockers), changes={}, units=[], projections=[], binds=[])),
+                (cut.scoped, 'scoped_install', lambda *a, **k: [self.write(self.args.run_dir / name, '') for name in self.projections]),
                 (cut.catalog_mapping, 'read_cohort', lambda *a: copy.deepcopy(self.cohort)),
                 (cut.deploy, 'activate_component', self.activate)):
             p = patch.object(target, name, value); p.start(); self.addCleanup(p.stop)
@@ -122,8 +130,8 @@ class CutoverTests(unittest.TestCase):
         for name in cut.deploy.COMPONENT_MARKERS[component]:
             self.write(run_dir / name, f'{component}:{digest}\n')
 
-    def publish(self):
-        self.assertTrue((self.args.run_dir / 'commerce-stock-authorized').exists())
+    def publish(self, authorized=True):
+        self.assertTrue(not authorized or (self.args.run_dir / 'commerce-stock-authorized').exists())
         self.write(self.args.stock_state / 'last-readback.json', json.dumps(dict(
             publication=dict(status='published', revision=9), products=[dict(woo_id=m['woo_id']) for m in self.cohort['active_mappings']])))
 
@@ -300,6 +308,19 @@ class CutoverTests(unittest.TestCase):
         with self.assertRaisesRegex(cut.Stopped, 'does not cover'):
             self.cli('apply')
         self.assertEqual({v['ActiveState'] for v in self.host.units.values()}, {'inactive'})
+
+    def test_a_stock_run_that_failed_or_did_nothing_is_not_accepted(self):
+        self.planned(); self.publish(authorized=False)  # an old readback must not count
+        for change, reason in (('stock_run_fails', 'did not succeed'), ('stock_run_silent', 'no new readback')):
+            setattr(self, change, True)
+            with self.subTest(change), self.assertRaisesRegex(cut.Stopped, reason):
+                self.cli('apply')
+            setattr(self, change, False)
+        (self.args.run_dir / 'commerce-stock.env').unlink(); self.projections = ()
+        with self.assertRaisesRegex(cut.Stopped, 'commerce-stock.env is missing'):
+            self.cli('apply')
+        self.projections = ('commerce-stock.env', 'commerce-order-worker.env')
+        self.assertEqual(self.cli('apply')[0], 0)
 
     def test_admission_that_was_off_stays_off(self):
         (self.args.run_dir / 'commerce-order-worker-authorized').unlink(); self.host.units[ADMISSION]['ActiveState'] = 'inactive'

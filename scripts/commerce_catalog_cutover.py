@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -356,11 +357,18 @@ def revoke(args, component):
         (args.run_dir / name).unlink(missing_ok=True)
 
 
-def run_once(host, unit):
-    """Run the one-shot now and require success. The caller starts its timer afterwards."""
-    host.run(['systemctl', 'start', unit + '.service'], text=True, capture_output=True)
+def run_once(args, host, unit):
+    """Run the one-shot now and require success. The caller starts its timer afterwards.
+
+    While its timer is stopped, systemd forgets a finished unit, so its ConditionResult cannot be read back.
+    A start whose conditions are not met also returns 0, therefore the conditions are checked here.
+    """
+    for path in re.findall(r'^ConditionPathExists=/run/rootedops/(\S+)$', (args.systemd_dir / (unit + '.service')).read_text(), re.M):
+        if not (args.run_dir / path).exists():
+            raise Stopped(f'{unit}.service would not run: {args.run_dir / path} is missing')
+    started = host.run(['systemctl', 'start', unit + '.service'], text=True, capture_output=True)
     host.drain(unit + '.service')
-    if host.show(unit + '.service', 'Result') != 'success' or host.show(unit + '.service', 'ConditionResult') != 'yes':
+    if started.returncode or host.show(unit + '.service', 'Result') != 'success':
         raise Stopped(f'{unit}.service did not succeed; see journalctl -u {unit}.service')
 
 
@@ -462,7 +470,11 @@ def apply(args, host):
     installed = args.etc_dir / 'commerce-stock.json'
     deploy.activate_component('stock', args.run_dir, installed, facts['stock_after'], etc_dir=args.etc_dir, runtime_root=args.runtime_root, run=host.run)
     journal.step('stock_authorized', policy_sha256=facts['stock_after'])
-    run_once(host, STOCK)
+    readback = args.stock_state / 'last-readback.json'
+    earlier = readback.stat().st_mtime_ns if readback.exists() else None
+    run_once(args, host, STOCK)
+    if readback.stat().st_mtime_ns == earlier:
+        raise Stopped('The stock publisher recorded no new readback')
     receipt = stock_receipt(args, cohort)
     host.systemctl('start', STOCK + '.timer')
     journal.step('stock_published', **receipt)
@@ -471,7 +483,7 @@ def apply(args, host):
         host.admission_config(order, host.connection('COMMERCE_LIVE_MP_DSN', dest))
         deploy.activate_component(component, args.run_dir, args.run_dir / 'commerce-order.json', facts['order_after'],
                                   etc_dir=args.etc_dir, runtime_root=args.runtime_root, run=host.run)
-        run_once(host, ADMISSION)
+        run_once(args, host, ADMISSION)
         host.systemctl('start', ADMISSION + '.timer')
     journal.step('order_admission_ready', component=component)
     problems = healthy(args, host, facts)
