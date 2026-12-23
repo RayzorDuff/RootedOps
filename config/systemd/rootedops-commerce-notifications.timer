@@ -1,0 +1,9 @@
+[Unit]
+Description=Schedule RootedOps customer fulfillment and shipment notifications
+ConditionPathExists=/run/rootedops/commerce-notifications-authorized
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=1min
+RandomizedDelaySec=10s
+Unit=rootedops-commerce-notifications.service

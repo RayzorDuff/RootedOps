@@ -8,17 +8,29 @@ import hashlib
 import json
 from decimal import Decimal
 import frappe
+
+from rootedops_commerce.diagnostics import commerce_rpc
 from rootedops_commerce.contract import mapping_key
-from rootedops_commerce import live_order
+from rootedops_commerce import live_order, native_pricing
 
 
-def _authorized(financial=False):
+# Dedicated order worker integration role (RootedOps config/erpnext-integration-identities/order-worker.json).
+# Its document permissions are granted explicitly, so the worker needs no ERPNext sales or accounting role.
+ORDER_WORKER_ROLE = 'RootedOps Order Worker'
+
+
+def _authorized(financial=False, *, worker=True):
     if not frappe.conf.get('commerce_order_integration_enabled'):raise ValueError('Order integration disabled')
     roles={'System Manager','Accounts Manager'} if financial else {'System Manager','Sales Manager'}
+    if worker:roles.add(ORDER_WORKER_ROLE)
     if not roles & set(frappe.get_roles()):frappe.throw('Commerce role required',frappe.PermissionError)
 
 
-def validate_draft(values,event):
+class CommerceTaxClassError(ValueError):
+    """An authoritative item class needs operator review."""
+
+
+def validate_draft(values,event, *, source_event=None, shipping_exception_method=None):
     allowed={'customer','company','currency','conversion_rate','transaction_date','delivery_date',
              'selling_price_list','items','taxes','ignore_pricing_rule','remarks','docstatus'}
     if set(values)-allowed or values.get('docstatus')!=0:raise ValueError('Only reviewed draft fields accepted')
@@ -39,6 +51,32 @@ def validate_draft(values,event):
     if quote is None:
         if getattr(frappe, 'conf', {}).get('commerce_tax_quote_required'):
             raise ValueError('Approved jurisdiction tax quote required')
+    elif isinstance(quote, dict) and quote.get('schema_version') == 2:
+        from rootedops_commerce.tax_contract import channel_policy_for_quote, validate_channel_evidence, validate_erp_taxes
+
+        policy = channel_policy_for_quote(quote, frappe.conf.get('commerce_channel_tax_policy') or {},
+                                          frappe.conf.get('commerce_channel_tax_policy_history'))
+        class_map = dict(frappe.conf.get('commerce_tax_item_class_map') or {})
+        channel_event = source_event or event
+        taxable_items = {line['erp_item_code'] for line in channel_event['lines']}
+        if 'item_reviews' in policy.get('co_gis', {}):
+            from rootedops_commerce.item_tax_review import validate_policy_review
+
+            for item in taxable_items:
+                class_map[item] = validate_policy_review(policy, item, values['transaction_date'])
+        if Decimal(str(channel_event['commercial']['shipping'])):
+            taxable_items.add(frappe.conf.get('commerce_order_shipping_item'))
+        if any(class_map.get(line.get('item_code')) != line.get('tax_class')
+               for line in quote.get('lines', []) if line.get('item_code') in taxable_items):
+            raise CommerceTaxClassError('Missing or mismatched authoritative Item classification')
+        expected_taxes = validate_channel_evidence(
+            quote, channel_event, values, policy, class_map,
+            checkout_key=frappe.conf.get('commerce_checkout_tax_evidence_key'),
+            shipping_exception_method=shipping_exception_method,
+        )
+        validate_erp_taxes(expected_taxes, values.get('taxes', []))
+        for component in expected_taxes:
+            validate_liability_account(component['account_head'], values['company'])
     else:
         from rootedops_commerce.tax_contract import validate_quote, validate_erp_taxes
         if not isinstance(quote, dict):
@@ -55,9 +93,9 @@ def validate_draft(values,event):
             raise ValueError('Approved item tax classifications required')
         for line in quote.get('lines', []):
             if not isinstance(line, dict) or class_map.get(line.get('item_code')) != line.get('tax_class'):
-                raise ValueError('Missing or mismatched authoritative item tax class')
+                raise CommerceTaxClassError('Missing or mismatched authoritative item tax class')
         expected_taxes = validate_quote(quote, values['items'], values['currency'],
-                                        event['total'])
+                                        event['total'], shipping_item=frappe.conf.get('commerce_order_shipping_item'))
         validate_erp_taxes(expected_taxes, values.get('taxes', []))
         # Providers are responsible for determining jurisdiction, nexus and
         # taxability, NOT for choosing our ledger accounts. Exact account
@@ -70,27 +108,32 @@ def validate_draft(values,event):
             account = component['account_head']
             if accounts.get(key) != account:
                 raise ValueError('Unapproved jurisdiction-to-liability-account mapping')
-            ledger = frappe.get_doc('Account', account)
-            if (ledger.company != values['company'] or ledger.is_group or ledger.disabled or
-                ledger.root_type != 'Liability' or
-                ledger.account_type not in ('Tax', 'Current Liability') or
-                'payroll' in (ledger.account_name or '').lower()):
-                raise ValueError('Invalid tax liability account for order company')
+            validate_liability_account(account, values['company'])
     net=sum(Decimal(str(x['qty']))*Decimal(str(x['rate'])) for x in values['items'])
     net+=sum(Decimal(str(x['tax_amount'])) for x in values.get('taxes',[]))
     if not net.is_finite() or net!=Decimal(event['total']):raise ValueError('Reviewed order total mismatch')
 
 
-def _pilot_customer(event, values):
+
+def validate_liability_account(account, company):
+    ledger = frappe.get_doc('Account', account)
+    if (ledger.company != company or ledger.is_group or ledger.disabled or
+            ledger.root_type != 'Liability' or ledger.account_type not in ('Tax', 'Current Liability') or
+            'payroll' in (ledger.account_name or '').lower()):
+        raise ValueError('Invalid tax liability account for order company')
+
+
+def _pilot_customer(event, values, *, live=None, routine=False):
     allowed = {'erp-test.danks.store': 'shop-test.danks.store',
                'erp-test2.danks.store': 'shop-test2.danks.store'}
-    live = live_order.authorize(event) if frappe.local.site == live_order.ERP_SITE else False
+    if live is None:
+        live = live_order.authorize(event) if frappe.local.site == live_order.ERP_SITE else False
     if live and (not event.get('source_created_gmt') or event.get('order_intake_mode') != 'reviewed_mapping'):
         raise ValueError('Production order needs the signed launch timestamp and reviewed mapping')
-    if (event['provider'] != 'woocommerce' or not live and allowed.get(frappe.local.site) != event['site_key']
+    if (event['provider'] != 'woocommerce' or not (live or routine) and allowed.get(frappe.local.site) != event['site_key']
             or 'external_customer_id' not in event):
         raise ValueError('Unpaid Woo pilot requires the matching staging ERP site and customer identity')
-    capture_enabled = live or (frappe.conf.get('commerce_clover_capture_pilot') or {}).get('enabled') is True
+    capture_enabled = live or routine or (frappe.conf.get('commerce_clover_capture_pilot') or {}).get('enabled') is True
     clover = (event.get('order_intake_mode') == 'reviewed_mapping'
               and event.get('payment_processor') == 'clover' and capture_enabled)
     cash = (event.get('order_intake_mode') == 'reviewed_mapping'
@@ -98,7 +141,11 @@ def _pilot_customer(event, values):
             and (frappe.conf.get('commerce_cash_accounting') or {}).get('enabled') is True
             and event['status'] in ('pending', 'on-hold', 'processing', 'completed', 'cancelled')
             and not event.get('processor_payment_id') and not event.get('refunds'))
-    if not clover and not cash and (event['status'] not in ('pending', 'on-hold', 'cancelled')
+    zero_balance = event.get('payment_processor') == 'no_payment_required'
+    if zero_balance and not routine:
+        from rootedops_commerce.zero_balance import reviewed_zero_balance
+        reviewed_zero_balance(event)
+    if not clover and not cash and not zero_balance and (event['status'] not in ('pending', 'on-hold', 'cancelled')
                        or event.get('payment_processor') != 'manual_unpaid'
                        or event.get('processor_payment_id') or event.get('refunds')):
         raise ValueError('Only approved unpaid or Clover sandbox fixture orders can use the staging pilot')
@@ -158,16 +205,43 @@ def _validate_mapped_commercial(values, event):
 
 
 @frappe.whitelist(methods=['POST'])
+@commerce_rpc
 def stage_order(payload):
     _authorized();data=frappe.parse_json(payload);event=data['event'];values=deepcopy(data['reviewed_draft'])
     customer_sync = frappe.conf.get('commerce_customer_sync') or {}
     mode = event.get('order_intake_mode')
     pilot = mode in ('unpaid_pilot', 'reviewed_mapping')
-    live = live_order.authorize(event)
+    quote = event.get('tax_quote')
+    if isinstance(quote, dict) and quote.get('schema_version') == 2:
+        import hmac
+        from rootedops_commerce.external_receipt import canonical
+        secret = frappe.conf.get('commerce_channel_tax_evidence_key') or ''
+        signature = data.get('channel_tax_signature')
+        if (not isinstance(secret, str) or len(secret) < 32 or not isinstance(signature, str)
+                or not hmac.compare_digest(hmac.digest(secret.encode(), canonical(quote), 'sha256').hex(), signature)):
+            raise ValueError('Authenticated channel tax evidence required')
+    routine = data.get('routine') is True
+    operator_decision = data.get('operator_decision')
+    shipping_exception_method = None
+    if routine:
+        _authorized(financial=True)
+        from rootedops_commerce.routine_order import stage_scope
+        if not isinstance(quote, dict) or quote.get('schema_version') != 2:
+            raise ValueError('Routine order requires authenticated checkout evidence')
+        routine_policy = stage_scope(event, values, operator_decision=operator_decision)
+        if (data.get('gift_only') is True) != (routine_policy.get('gift_only') is True):
+            raise ValueError('Worker and ERP routine gift scope differ')
+        if operator_decision is not None and (operator_decision.get('decision') or {}).get('treatment') == 'shipping_policy_exception':
+            shipping_exception_method = quote.get('shipping_method')
+    elif operator_decision is not None:
+        raise ValueError('Guided operator decisions require routine policy validation')
+    live = live_order.authorize(event) if not routine else frappe.local.site == live_order.ERP_SITE
+    if event.get('payment_processor') == 'no_payment_required':
+        _authorized(financial=True)
     if live and not pilot:
         raise ValueError('Production order requires reviewed mapping')
     if pilot:
-        _pilot_customer(event, values)
+        _pilot_customer(event, values, live=live, routine=routine)
     if pilot or (customer_sync.get('enabled') and customer_sync.get('production_erp_pilot') is not True
                  and event['provider'] == 'woocommerce'
                  and event['site_key'] == customer_sync.get('woo_site')):
@@ -180,27 +254,42 @@ def stage_order(payload):
                 raise ValueError('Reviewed order customer differs from registered Woo link')
             values['customer'] = customer
     validation_event = _validate_mapped_commercial(values, event) if mode == 'reviewed_mapping' else event
-    validate_draft(values, validation_event)
+    validate_draft(values, validation_event, source_event=event, shipping_exception_method=shipping_exception_method)
     if mode == 'unpaid_pilot':
         _validate_pilot_commercial(values, event)
-    if data.get('preflight') is True:
-        if not live:
-            raise ValueError('Production-only order validation')
-        check_draft_records(values)
-        return {'status': 'validated'}
     key=mapping_key(event['provider'],event['site_key'],event['external_order_id'])
     # Preserve pre-existing order fingerprints when no tax quote was supplied.
     # Once a quote is supplied, its immutable identity binds every replay.
-    hash_input = values if event.get('tax_quote') is None else {
-        'draft':values, 'tax_quote':event['tax_quote']}
+    quote = event.get('tax_quote')
+    if quote and quote.get('schema_version') == 2:
+        # Lifecycle-only webhook revisions must not change the approved commercial basis.
+        quote = {key: value for key, value in quote.items() if key not in ('revision', 'source_event', 'quote_id', 'resolution')}
+    hash_input = values if quote is None else {'draft': values, 'tax_quote': quote}
     fingerprint=hashlib.sha256(json.dumps(
         hash_input,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+    if event.get('payment_processor') == 'no_payment_required':
+        hash_input = {'reviewed': hash_input, 'commercial_sha256': event['commercial_sha256']}
+        fingerprint = hashlib.sha256(json.dumps(
+            hash_input, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     fulfillment_map = None
     if pilot:
         fulfillment_map = {line['line_id']: {'item_code': line['erp_item_code'],
                            'quantity': line['quantity']} for line in event['lines']}
         if len(fulfillment_map) != len(event['lines']):
             raise ValueError('Duplicate fulfillment line IDs')
+    preflight = data.get('preflight') is True
+    if preflight and not (live or routine):
+        raise ValueError('Production-only order validation')
+    rows = native_pricing.item_rows(values, event) if mode == 'reviewed_mapping' else None
+    native_values = dict(values, items=rows) if rows is not None else values
+    if preflight and not frappe.db.exists('Commerce Order State', key):
+        check_draft_records(values)
+        candidate = frappe.get_doc(dict(native_values, doctype='Sales Order'))
+        candidate.check_permission('create')
+        candidate.set_missing_values(for_validate=True)
+        candidate.calculate_taxes_and_totals()
+        native_pricing.check_order(candidate, values, event, rows)
+        return {'status': 'validated'}
     if frappe.db.exists('Commerce Order State',key):
         # Lock state before checking revision and writing ERP status/identities.
         frappe.db.sql('SELECT name FROM `tabCommerce Order State` WHERE name=%s FOR UPDATE',(key,))
@@ -211,7 +300,9 @@ def stage_order(payload):
             raise ValueError('Same-revision status conflict')
         order=frappe.get_doc('Sales Order',state.sales_order);order.check_permission('read')
         if order.docstatus==2:raise ValueError('Cancelled ERP order requires explicit reconciliation')
-        if Decimal(str(order.grand_total))!=Decimal(event['total']):raise ValueError('ERP order total drift requires review')
+        native_pricing.check_order(order, values, event, rows)
+        if preflight:
+            return {'status': 'validated'}
         if fulfillment_map is not None:
             if state.fulfillment_line_map and json.loads(state.fulfillment_line_map) != fulfillment_map:
                 raise ValueError('Fulfillment line identity drift')
@@ -225,15 +316,39 @@ def stage_order(payload):
             'status':event['status'],'draft_hash':fingerprint}).insert()
         if event['status'] in ('cancelled','failed','refunded'):
             raise ValueError('Unseen terminal order requires review, not new demand')
-        order=frappe.get_doc(dict(values,doctype='Sales Order')).insert()
-        if Decimal(str(order.grand_total))!=Decimal(event['total']):raise ValueError('ERP calculated total mismatch')
+        order = frappe.get_doc(dict(native_values, doctype='Sales Order')).insert()
+        native_pricing.check_order(order, values, event, rows)
         if fulfillment_map is not None:
             state.fulfillment_line_map = json.dumps(fulfillment_map, sort_keys=True)
         state.sales_order=order.name;state.save()
-    return {'status':'staged','source_key':key,'sales_order':state.sales_order,
-            'sales_invoice':state.sales_invoice,'payment_entry':state.payment_entry,
-            'accounting_posted':False,'physical_fulfillment':False,
-            'reconciliation_required':order.docstatus==1 and event['status'] in ('cancelled','failed','refunded')}
+    evidence = event.get('tax_quote')
+    if evidence and evidence.get('schema_version') == 2:
+        from rootedops_commerce.external_receipt import finish, lock_receipt
+        receipt = lock_receipt('channel_tax', [key, event['revision']], evidence)
+        if not receipt.result:
+            receipt_data = dict(sales_order=order.name, checkout=evidence,
+                                routine_policy_id=routine_policy['policy_id'] if routine else None)
+            if operator_decision is not None:
+                dec = operator_decision['decision']
+                receipt_data['operator_decision'] = {
+                    'decision_id': dec['decision_id'],
+                    'policy_id': dec['policy_id'],
+                    'treatment': dec['treatment'],
+                    'actor': dec['actor'],
+                }
+            finish(receipt, receipt_data)
+        elif routine and json.loads(receipt.result).get('routine_policy_id') != routine_policy['policy_id']:
+            raise ValueError('Checkout receipt requires explicit policy transition review')
+    if event.get('payment_processor') == 'no_payment_required':
+        from rootedops_commerce.zero_balance import record_staged_digest
+        record_staged_digest(state.name, event['commercial_sha256'])
+    response = {'status':'staged','source_key':key,'sales_order':state.sales_order,
+                'sales_invoice':state.sales_invoice,'payment_entry':state.payment_entry,
+                'accounting_posted':False,'physical_fulfillment':False,
+                'reconciliation_required':order.docstatus==1 and event['status'] in ('cancelled','failed','refunded')}
+    if evidence and evidence.get('schema_version') == 2:
+        response['tax_evidence'] = 'channel_checkout_validated'
+    return response
 
 
 def check_draft_records(values):
@@ -249,6 +364,7 @@ def check_draft_records(values):
 
 
 @frappe.whitelist(methods=['POST'])
+@commerce_rpc
 def resolve_order(payload):
     """Read current durable references after an explicit accounting link, without replay."""
     _authorized();data=frappe.parse_json(payload)
@@ -262,6 +378,7 @@ def resolve_order(payload):
 
 
 @frappe.whitelist(methods=['POST'])
+@commerce_rpc
 def attach_financial_documents(payload):
     """Accounts Manager links already submitted ERP documents; creates none."""
     _authorized(financial=True);data=frappe.parse_json(payload)
@@ -280,7 +397,7 @@ def _attach_financial_documents(data):
     payment=frappe.get_doc('Payment Entry',data['payment_entry']);payment.check_permission('read')
     if invoice.docstatus!=1 or invoice.is_return or payment.docstatus!=1 or payment.payment_type!='Receive':
         raise ValueError('Submitted non-return invoice and receipt required')
-    if Decimal(str(invoice.grand_total))!=Decimal(str(order.grand_total)):
+    if Decimal(str(order.grand_total)) <= 0 or Decimal(str(invoice.grand_total))!=Decimal(str(order.grand_total)):
         raise ValueError('Partial invoice needs separate explicit reconciliation')
     if invoice.customer!=order.customer or invoice.company!=order.company or invoice.currency!=order.currency:
         raise ValueError('Invoice party/company/currency mismatch')
@@ -295,17 +412,23 @@ def _attach_financial_documents(data):
         raise ValueError('Net/foreign-currency receipts require separate settlement reconciliation')
     if state.sales_invoice and state.sales_invoice!=invoice.name or state.payment_entry and state.payment_entry!=payment.name:
         raise ValueError('Financial identity already linked')
-    for field,value in [('sales_invoice',invoice.name),('payment_entry',payment.name)]:
-        kind={'sales_invoice':'Sales Invoice','payment_entry':'Payment Entry'}[field]
-        reference_key=hashlib.sha256(json.dumps([kind,value]).encode()).hexdigest()
-        if frappe.db.exists('Commerce Financial Link',reference_key):
-            link=frappe.get_doc('Commerce Financial Link',reference_key);link.check_permission('read')
-            if link.source_order!=key:raise ValueError('Financial document belongs to another source order')
-        else:
-            frappe.get_doc({'doctype':'Commerce Financial Link','reference_key':reference_key,
-                'source_order':key,'reference_doctype':kind,'reference_name':value}).insert()
+    link_financial_document(key, 'Sales Invoice', invoice.name)
+    link_financial_document(key, 'Payment Entry', payment.name)
     state.sales_invoice=invoice.name;state.payment_entry=payment.name;state.save()
     return {'source_key':key,'sales_order':order.name,'sales_invoice':invoice.name,'payment_entry':payment.name,'created':False}
+
+
+def link_financial_document(source_key, doctype, name):
+    reference_key = hashlib.sha256(json.dumps([doctype, name]).encode()).hexdigest()
+    if frappe.db.exists('Commerce Financial Link', reference_key):
+        link = frappe.get_doc('Commerce Financial Link', reference_key)
+        link.check_permission('read')
+        if link.source_order != source_key:
+            raise ValueError('Financial document belongs to another source order')
+    else:
+        frappe.get_doc({'doctype': 'Commerce Financial Link', 'reference_key': reference_key,
+                        'source_order': source_key, 'reference_doctype': doctype,
+                        'reference_name': name}).insert()
 
 
 def protect_order_submission(doc,method=None):

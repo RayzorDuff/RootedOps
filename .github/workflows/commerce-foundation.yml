@@ -1,9 +1,9 @@
 name: Commerce foundation
 on:
   push:
-    paths: ['erpnext/apps/rootedops_commerce/**', 'integrations/commerce/**', 'wordpress/rootedops-commerce/**', 'wordpress/dank-mu-plugins/**', 'scripts/commerce*', 'linode_bootstrap.sh', 'nginx/**', 'tests/test_commerce*.py', 'backup/**', 'docker/**', '.github/workflows/commerce-foundation.yml']
+    paths: ['erpnext/apps/rootedops_commerce/**', 'integrations/commerce/**', 'wordpress/rootedops-commerce/**', 'wordpress/dank-mu-plugins/**', 'scripts/commerce*', 'scripts/provision_erpnext_integration_user.py', 'scripts/erpnext_identity_frappe.py', 'config/erpnext-integration-identities/**', 'tests/test_provision_erpnext_integration_user.py', 'linode_bootstrap.sh', 'nginx/**', 'tests/test_commerce*.py', 'backup/**', 'docker/**', 'scripts/deploy_commerce_release_b.py', 'scripts/install_n8n_workflows.py', 'scripts/render_catalog_n8n_workflows.py', 'n8n/RootedOps - Catalog*.json', 'config/systemd/**', 'tests/test_n8n_catalog_workflows.py', 'tests/test_catalog_projection_authorization.py', '.github/workflows/commerce-foundation.yml']
   pull_request:
-    paths: ['erpnext/apps/rootedops_commerce/**', 'integrations/commerce/**', 'wordpress/rootedops-commerce/**', 'wordpress/dank-mu-plugins/**', 'scripts/commerce*', 'linode_bootstrap.sh', 'nginx/**', 'tests/test_commerce*.py', 'backup/**', 'docker/**', '.github/workflows/commerce-foundation.yml']
+    paths: ['erpnext/apps/rootedops_commerce/**', 'integrations/commerce/**', 'wordpress/rootedops-commerce/**', 'wordpress/dank-mu-plugins/**', 'scripts/commerce*', 'scripts/provision_erpnext_integration_user.py', 'scripts/erpnext_identity_frappe.py', 'config/erpnext-integration-identities/**', 'tests/test_provision_erpnext_integration_user.py', 'linode_bootstrap.sh', 'nginx/**', 'tests/test_commerce*.py', 'backup/**', 'docker/**', 'scripts/deploy_commerce_release_b.py', 'scripts/install_n8n_workflows.py', 'scripts/render_catalog_n8n_workflows.py', 'n8n/RootedOps - Catalog*.json', 'config/systemd/**', 'tests/test_n8n_catalog_workflows.py', 'tests/test_catalog_projection_authorization.py', '.github/workflows/commerce-foundation.yml']
 permissions:
   contents: read
 jobs:
@@ -24,7 +24,15 @@ jobs:
       - run: php -l scripts/commerce_history_woo.php
       - run: php -l scripts/commerce_history_woo_ci.php
       - run: php tests/php/woo-customer-admin-sync.php
+      - run: php tests/php/dank-shipping-default.php
+      - run: php -l scripts/commerce_usps_readiness.php
+      - run: php tests/php/usps-readiness.php
       - run: make commerce-test
+      - run: python -m unittest discover -s tests -p 'test_provision_erpnext_integration_user.py' -v
+      # Catalog n8n exports are generated; the committed JSON must match its generator.
+      - run: python scripts/render_catalog_n8n_workflows.py --check
+      - run: python -m unittest discover -s tests -p 'test_n8n_catalog_workflows.py' -v
+      - run: python -m unittest discover -s tests -p 'test_catalog_projection_authorization.py' -v
   native-restore:
     runs-on: ubuntu-latest
     steps:
@@ -34,3 +42,49 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install PyYAML==6.0.2
       - run: bash scripts/commerce_restore_smoke.sh
+  systemd-loadcredential:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify DynamicUser + LoadCredential private config boundary and production_order startup
+        run: |
+          set -euo pipefail
+          probe_dir=$(sudo mktemp -d /run/rootedops-cred-probe.XXXXXX)
+          trap 'sudo rm -rf -- "$probe_dir"' EXIT
+          sudo chmod 0755 "$probe_dir"
+          sudo cp -r integrations/commerce "$probe_dir/commerce"
+          printf '{"enabled":true,"mode":"review","site_key":"danks.store","inbox_database":"inbox","mp_database":"mp","operator_admission_enabled":true,"draft_policy":{},"mappings":{}}\n' \
+            | sudo install -m 0600 /dev/stdin "$probe_dir/commerce-order.json"
+          printf '{"unsafe":true}\n' | sudo install -m 0644 /dev/stdin "$probe_dir/unsafe-0644.json"
+          sudo systemd-run --unit=rootedops-order-operator-probe --pipe --wait --collect \
+            -p DynamicUser=yes -p ProtectSystem=strict -p ProtectHome=yes -p PrivateNetwork=yes \
+            -p "LoadCredential=commerce-order.json:$probe_dir/commerce-order.json" \
+            -p "WorkingDirectory=$probe_dir/commerce" \
+            -p "Environment=PYTHONPATH=$probe_dir/commerce" \
+            -p "Environment=COMMERCE_PRODUCTION_ORDER_PILOT=1" \
+            /usr/bin/python3 -B -c '
+          import os, stat, subprocess, sys
+          from pathlib import Path
+          from private_config import read_private_json
+          cred = Path(os.environ["CREDENTIALS_DIRECTORY"]) / "commerce-order.json"
+          dir_mode = stat.S_IMODE(cred.parent.stat().st_mode)
+          file_mode = stat.S_IMODE(cred.stat().st_mode)
+          assert dir_mode in (0o500, 0o550), f"unexpected dir mode {oct(dir_mode)}"
+          assert file_mode in (0o400, 0o440), f"unexpected file mode {oct(file_mode)}"
+          data = read_private_json(cred, expected_credential_names={"commerce-order.json"})
+          assert data["site_key"] == "danks.store"
+          # Ordinary readable file outside /run/credentials MUST still be rejected.
+          try:
+              read_private_json(Path("../unsafe-0644.json"), expected_credential_names={"unsafe-0644.json"})
+              raise AssertionError("0644 file outside CREDENTIALS_DIRECTORY must fail")
+          except ValueError:
+              pass
+          # Invoke production_order.py directly against %d/commerce-order.json: must pass
+          # private-config validation (fails later only on missing DSN, never exit 2 private config).
+          res = subprocess.run(
+              [sys.executable, "-B", "production_order.py", "operator", "--config", str(cred)],
+              capture_output=True, text=True,
+          )
+          assert "Explicit production opt-in and private config required" not in res.stderr, res.stderr
+          print("SYSTEMD_LOADCREDENTIAL_PRODUCTION_ORDER_VERIFIED")
+          '

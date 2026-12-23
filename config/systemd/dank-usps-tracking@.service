@@ -1,0 +1,33 @@
+[Unit]
+Description=Dank MushroomProcess USPS tracking poller (%i)
+Wants=network-online.target
+After=network-online.target
+# Independent of postage purchase authorization (/run/rootedops/usps-%i-authorized).
+ConditionPathExists=/run/rootedops/usps-tracking-%i-authorized
+
+[Service]
+Type=oneshot
+DynamicUser=no
+User=dankmushrooms
+Group=dankmushrooms
+CacheDirectory=dank-usps-tracking-%i
+CacheDirectoryMode=0700
+Environment=XDG_CACHE_HOME=/var/cache/dank-usps-tracking-%i
+LoadCredential=shipping.env:/run/rootedops/mp-shipping.env
+WorkingDirectory=/home/dankmushrooms/mushroomprocess
+ExecStart=/home/dankmushrooms/mushroomprocess/.shipping-venv/bin/python /home/dankmushrooms/mushroomprocess/integrations/shipping/worker.py --track --environment %i --env-file %d/shipping.env
+TimeoutStartSec=180
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindReadOnlyPaths=/home/dankmushrooms/mushroomprocess/integrations/shipping
+BindReadOnlyPaths=/home/dankmushrooms/mushroomprocess/.shipping-venv
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+UMask=0077

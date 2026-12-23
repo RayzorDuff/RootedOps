@@ -1,0 +1,21 @@
+{
+  "enabled": false,
+  "complete_orders": false,
+  "completion_start_iso": null,
+  "site_key": "danks.store",
+  "woo_origin": "https://dankmushrooms.net",
+  "cutoff_iso": "2026-12-15T00:00:00Z",
+  "require_pickup_scheduled": true,
+  "send_delivered_email": false,
+  "zero_balance_completion": {
+    "enabled": false,
+    "version": 1,
+    "policy_id": "REPLACE-with-reviewed-policy-id",
+    "treatments": [],
+    "reviewer": "REPLACE",
+    "review_reference": "REPLACE",
+    "valid_from": "REPLACE",
+    "valid_through": "REPLACE"
+  },
+  "_note": "Fail-closed template. RootedOps synchronizes validated MushroomProcess fulfillment events to WooCommerce (/wp-json/rootedops/v1/orders/{id}/fulfillment-events); WooCommerce and its existing configured WordPress mailer own all customer emails, templates, branding, and sender identity. Set cutoff_iso after historical pre-activation orders so historical orders never emit retrospective emails."
+}

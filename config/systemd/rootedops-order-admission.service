@@ -1,0 +1,35 @@
+[Unit]
+Description=RootedOps routine Woo order admission cycle
+Wants=network-online.target
+After=network-online.target
+# Explicit activation gate. /run is tmpfs, so reboot or restore leaves this disabled.
+ConditionPathExists=/run/rootedops/commerce-order-worker-authorized
+ConditionPathExists=/run/rootedops/commerce-order-worker.env
+
+[Service]
+Type=oneshot
+User=dankmushrooms
+Group=dankmushrooms
+EnvironmentFile=/run/rootedops/commerce-order-worker.env
+LoadCredential=commerce-order.json:/run/rootedops/commerce-order.json
+# Compared at each start, so a policy edited after activation stops the worker until it is reviewed.
+LoadCredential=authorized:/run/rootedops/commerce-order-worker-authorized
+WorkingDirectory=/home/dankmushrooms/RootedOps/integrations/commerce
+Environment=PYTHONPATH=/home/dankmushrooms/RootedOps/integrations/commerce
+ExecStart=/home/dankmushrooms/RootedOps/.commerce-venv/bin/python -B /home/dankmushrooms/RootedOps/integrations/commerce/production_order.py cycle --config %d/commerce-order.json --authorization %d/authorized
+TimeoutStartSec=240
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/integrations/commerce
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/.commerce-venv
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/erpnext/apps/rootedops_commerce
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+UMask=0077

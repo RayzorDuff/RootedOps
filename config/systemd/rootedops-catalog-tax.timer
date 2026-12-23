@@ -1,0 +1,10 @@
+[Unit]
+Description=Reconcile ERP catalog tax reviews
+ConditionPathExists=/run/rootedops/catalog-tax-authorized
+
+[Timer]
+OnActiveSec=15s
+# Measured from completion of the previous oneshot, so cycles cannot overlap.
+OnUnitInactiveSec=60s
+AccuracySec=5s
+Unit=rootedops-catalog-tax.service

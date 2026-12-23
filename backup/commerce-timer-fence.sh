@@ -6,23 +6,36 @@ commerce_systemctl() { sudo systemctl "$@"; }
 resume_commerce_timers() {
   local timer failed=0
   local -a remaining=()
-  for timer in "${FENCED_COMMERCE_TIMERS[@]}"; do
+  for timer in ${FENCED_COMMERCE_TIMERS[@]+"${FENCED_COMMERCE_TIMERS[@]}"}; do
     if ! commerce_systemctl start "$timer"; then
       remaining+=("$timer"); failed=1
     fi
   done
-  FENCED_COMMERCE_TIMERS=("${remaining[@]}")
+  FENCED_COMMERCE_TIMERS=(${remaining[@]+"${remaining[@]}"})
   return "$failed"
 }
 fence_commerce_timers() {
-  local timer service state result deadline
+  local timer service state result deadline socket
+  local -a services=() catalog_endpoints=()
   [[ "${BACKUP_FENCE_COMMERCE_TIMERS:-false}" == true ]] || return 0
   [[ -z "${TEST_DEPLOYMENT:-}" ]] || { echo 'Host timer fencing forbidden in test profile' >&2; return 1; }
   [[ "${BACKUP_COMMERCE_DRAIN_SECONDS:-300}" =~ ^[1-9][0-9]*$ ]] || return 1
-  # Fixed reviewed service set. Additional external writers need separate review.
-  for timer in dank-customer-sync.timer dank-woo-stock.timer; do
+  # Admission, stock, catalog, postage, notification, WooCommerce scheduler, label, and tracking timers may be absent on hosts that precede installation.
+  for timer in dank-customer-sync.timer dank-woo-stock.timer rootedops-stock-publisher.timer rootedops-order-admission.timer rootedops-catalog-tax.timer rootedops-postage-reconciliation.timer rootedops-commerce-notifications.timer rootedops-woo-scheduler.timer dank-usps-label@production.timer dank-usps-tracking@production.timer; do
     state=$(commerce_systemctl show "$timer" --property=LoadState --value) || return 1
+    if [[ ( "$timer" == rootedops-stock-publisher.timer || "$timer" == rootedops-order-admission.timer || "$timer" == rootedops-catalog-tax.timer || "$timer" == rootedops-postage-reconciliation.timer || "$timer" == rootedops-commerce-notifications.timer || "$timer" == rootedops-woo-scheduler.timer || "$timer" == dank-usps-label@production.timer || "$timer" == dank-usps-tracking@production.timer ) && "$state" == not-found ]]; then
+      state=$(commerce_systemctl show "${timer%.timer}.service" --property=LoadState --value) || return 1
+      [[ "$state" == not-found ]] && continue
+      [[ "$state" == loaded ]] || return 1
+      services+=("${timer%.timer}.service")
+      continue
+    fi
+    if [[ "$timer" == dank-woo-stock.timer && "$state" == not-found ]]; then
+      # Replaced by the scoped publisher; a clean installation never had it.
+      [[ $(commerce_systemctl show rootedops-stock-publisher.timer --property=LoadState --value) == loaded ]] && continue
+    fi
     [[ "$state" == loaded ]] || { echo "Missing commerce timer: $timer" >&2; return 1; }
+    services+=("${timer%.timer}.service")
     state=$(commerce_systemctl show "$timer" --property=ActiveState --value) || return 1
     case "$state" in
       active) FENCED_COMMERCE_TIMERS+=("$timer"); commerce_systemctl stop "$timer" || return 1 ;;
@@ -30,8 +43,29 @@ fence_commerce_timers() {
       *) echo "Unexpected timer state: $timer $state" >&2; return 1 ;;
     esac
   done
+  # Socket-activated catalog endpoints for n8n: refuse new runs, then drain running ones.
+  for socket in rootedops-catalog-requests.socket rootedops-catalog-metadata.socket; do
+    state=$(commerce_systemctl show "$socket" --property=LoadState --value) || return 1
+    [[ "$state" == not-found ]] && continue
+    [[ "$state" == loaded ]] || return 1
+    state=$(commerce_systemctl show "$socket" --property=ActiveState --value) || return 1
+    case "$state" in
+      active) FENCED_COMMERCE_TIMERS+=("$socket"); commerce_systemctl stop "$socket" || return 1 ;;
+      inactive) ;;
+      *) echo "Unexpected endpoint socket state: $socket $state" >&2; return 1 ;;
+    esac
+    catalog_endpoints+=("${socket%.socket}")
+  done
   deadline=$((SECONDS + ${BACKUP_COMMERCE_DRAIN_SECONDS:-300}))
-  for service in dank-customer-sync.service dank-woo-stock.service; do
+  for socket in ${catalog_endpoints[@]+"${catalog_endpoints[@]}"}; do
+    while :; do
+      state=$(commerce_systemctl list-units --plain --no-legend --state=active,activating,deactivating "$socket@*.service") || return 1
+      [[ -z "$state" ]] && break
+      (( SECONDS < deadline )) || { echo "Catalog endpoint run did not drain: $socket" >&2; return 1; }
+      sleep 1
+    done
+  done
+  for service in "${services[@]}"; do
     while :; do
       state=$(commerce_systemctl show "$service" --property=ActiveState --value) || return 1
       case "$state" in

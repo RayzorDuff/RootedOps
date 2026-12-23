@@ -29,8 +29,14 @@ def customer_pair(erp, shop, production_erp_pilot=False):
     return staging_pair(erp, shop)
 
 
-def order_pair(erp, shop, *, production=False):
+def order_pair(erp, shop, *, production=False, destination=None):
     if production:
+        from isolated_target import accepts_erp
+        if (destination is not None and destination.isolated and shop == 'https://danks.store'
+                and accepts_erp(destination, base=erp)):
+            # Validated isolated acceptance target: production code path, its own ERPNext;
+            # 'danks.store' is the logical channel identity, not a destination.
+            return erp, shop
         if (erp, shop) != ('https://erp.danks.store', 'https://danks.store'):
             raise ValueError('Exact production order pilot pair required')
         return erp, shop

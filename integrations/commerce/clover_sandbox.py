@@ -7,11 +7,18 @@ must never be passed as transport responses by the receiver.
 import json
 import re
 from decimal import Decimal
+from urllib.error import HTTPError, URLError
 from urllib.request import Request,build_opener,HTTPRedirectHandler
 from orders import reconcile_clover
 
 BASE='https://scl-sandbox.dev.clover.com/v1/charges/'
 PRODUCTION_BASE='https://scl.clover.com/v1/charges/'
+
+
+class CloverUnavailable(RuntimeError):
+    def __init__(self, retryable):
+        self.retryable = retryable
+        super().__init__('Clover lookup failed; reconciliation remains unverified')
 
 
 def get_charge(charge_id, private_key, *, production=False):
@@ -49,9 +56,12 @@ def _get_json(url, key):
                 result[key]=value
             return result
         return json.loads(body,object_pairs_hook=unique)
-    except Exception:
-        # Never include keys, charge data/card details or provider response bodies.
-        raise RuntimeError('Clover charge lookup failed; reconciliation remains unverified') from None
+    except HTTPError as error:
+        raise CloverUnavailable(error.code in (408, 429) or error.code >= 500) from None
+    except (URLError, TimeoutError, OSError):
+        raise CloverUnavailable(True) from None
+    except ValueError:
+        raise CloverUnavailable(False) from None
 
 
 def cents(value):
@@ -92,6 +102,8 @@ class CloverSandboxEvidence:
             raise ValueError('Reviewed Woo display-number crosswalk required')
         if order['currency'] not in ('USD','CAD'):raise ValueError('Reviewed two-minor-unit currency required')
         try:charge=self._get(charge_id,self._key)
+        except CloverUnavailable:
+            raise
         except Exception:
             raise RuntimeError('Clover charge lookup failed; reconciliation remains unverified') from None
         corroborated = self.production and self._platform_token is not None
@@ -125,6 +137,8 @@ class CloverSandboxEvidence:
     def _closed_payment(self, charge, order_number):
         try:
             payment = self._payment_get(charge['id'], self.merchant, self._platform_token)
+        except CloverUnavailable:
+            raise
         except Exception:
             raise RuntimeError('Clover merchant payment lookup failed; reconciliation remains unverified') from None
         if not isinstance(payment, dict):

@@ -17,7 +17,7 @@ class TestCatalog(IntegrationTestCase):
             frappe.get_doc({'doctype':'UOM','uom_name':'Nos','must_be_whole_number':1}).insert()
 
     def test_guest_cannot_read_catalog(self):
-        item = frappe.get_doc({'doctype':'Item','item_code':'_Test Commerce Permission',
+        item = frappe.get_doc({'doctype':'Item','item_code':'_Test Commerce Permission ' + frappe.generate_hash(length=8),
                               'item_name':'Permission test','item_group':'_Test Commerce Group',
                               'stock_uom':'Nos','is_stock_item':0}).insert()
         frappe.get_doc({'doctype':'Commercial Product Content','item':item.name,
@@ -30,7 +30,7 @@ class TestCatalog(IntegrationTestCase):
             frappe.set_user('Administrator')
 
     def test_duplicate_override_rejected(self):
-        item = frappe.get_doc({'doctype':'Item','item_code':'_Test Commerce Overrides',
+        item = frappe.get_doc({'doctype':'Item','item_code':'_Test Commerce Overrides ' + frappe.generate_hash(length=8),
                               'item_name':'Overrides test','item_group':'_Test Commerce Group',
                               'stock_uom':'Nos','is_stock_item':0}).insert()
         doc=frappe.get_doc({'doctype':'Commercial Product Content','item':item.name,
@@ -141,9 +141,17 @@ class TestCatalog(IntegrationTestCase):
             autoname=frappe.get_meta('Warehouse Type').autoname or ''
             if autoname.startswith('field:'):values[autoname.split(':',1)[1]]='Transit'
             frappe.get_doc(values).insert()
-        company='_Test Commerce Company'
+        year = today()[:4]
+        if not frappe.db.exists('Fiscal Year', {'year_start_date': year + '-01-01',
+                                               'year_end_date': year + '-12-31'}):
+            frappe.get_doc(dict(doctype='Fiscal Year', year='Commerce ' + year,
+                                year_start_date=year + '-01-01', year_end_date=year + '-12-31')).insert()
+        if not frappe.db.exists('Party Type', 'Customer'):
+            frappe.get_doc(dict(doctype='Party Type', party_type='Customer', account_type='Receivable')).insert()
+        run_id = frappe.generate_hash(length=5)
+        company='_Test Commerce Company ' + run_id
         if not frappe.db.exists('Company',company):
-            frappe.get_doc({'doctype':'Company','company_name':company,'abbr':'TCC',
+            frappe.get_doc({'doctype':'Company','company_name':company,'abbr':run_id.upper(),
                 'default_currency':'USD','country':'United States','chart_of_accounts':'Standard'}).insert()
         if not frappe.db.exists('Price List','_Test Commerce USD'):
             frappe.get_doc({'doctype':'Price List','price_list_name':'_Test Commerce USD','currency':'USD','selling':1,'enabled':1}).insert()
@@ -220,11 +228,6 @@ class TestCatalog(IntegrationTestCase):
         from rootedops_commerce.external_receipt import canonical
         from rootedops_commerce.order_service import stage_order
 
-        year = draft['transaction_date'][:4]
-        if not frappe.db.exists('Fiscal Year', {'year_start_date': year + '-01-01',
-                                               'year_end_date': year + '-12-31'}):
-            frappe.get_doc(dict(doctype='Fiscal Year', year='Commerce ' + year,
-                                year_start_date=year + '-01-01', year_end_date=year + '-12-31')).insert()
         parent = frappe.db.get_value('Account', {'company': company, 'root_type': 'Asset', 'is_group': 1})
         account_name = 'Fixture Clover Clearing'
         clearing = frappe.get_doc(dict(doctype='Account', account_name=account_name, parent_account=parent,
@@ -263,7 +266,127 @@ class TestCatalog(IntegrationTestCase):
             self.assertEqual((invoice.docstatus, invoice.update_stock, payment.docstatus), (1, 0, 1))
             self.assertEqual(payment.paid_to, clearing.name)
 
-            from rootedops_commerce.fulfillment import acknowledge_shipment
+            from rootedops_commerce.clover_settlement import draft_settlement
+            bank = frappe.get_doc(dict(doctype='Account', account_name='Funding Fixture Bank',
+                parent_account=parent, company=company, account_type='Bank', account_currency='USD')).insert()
+            expense_parent = frappe.db.get_value('Account', {'company': company, 'root_type': 'Expense',
+                                                             'is_group': 1})
+            fees = frappe.get_doc(dict(doctype='Account', account_name='Funding Fixture Fees',
+                parent_account=expense_parent, company=company, account_currency='USD')).insert()
+            cfg = dict(enabled=True, merchant='SYNTHETIC', environment='sandbox', currency='USD',
+                       company=company, bank=bank.name, fees=fees.name,
+                       clearing_by_channel={'woo': clearing.name})
+            funding = dict(merchant='SYNTHETIC', environment='sandbox', reference='FUND-NATIVE',
+                           currency='USD', source='funding_report', source_sha256='1' * 64,
+                           bank=dict(reference='BANK-NATIVE', date=draft['transaction_date'],
+                                     amount='9.50', kind='deposit'),
+                           gross='10.00', net='9.50', kind='deposit',
+                           records=[dict(kind='capture', reference='CHARGE-NATIVE', channel='woo',
+                                         amount='10.00', erp_reference='Payment Entry:' + payment.name),
+                                    dict(kind='processing_fee', reference='FEE-NATIVE', amount='0.50')])
+            from rootedops_commerce.settlement_contract import approval, settlement_plan
+            cfg['review_sha256'] = approval(funding, settlement_plan(funding, cfg))
+            with patch.dict(frappe.conf, {'commerce_clover_settlement_pilot': cfg}):
+                before = frappe.db.count('Journal Entry')
+                frappe.db.savepoint('funding_failure')
+                with patch('rootedops_commerce.clover_settlement.finish', side_effect=TimeoutError):
+                    with self.assertRaises(TimeoutError):
+                        draft_settlement(funding)
+                frappe.db.rollback(save_point='funding_failure')
+                self.assertEqual(before, frappe.db.count('Journal Entry'))
+                settled = draft_settlement(funding)
+                self.assertEqual(before + 1, frappe.db.count('Journal Entry'))
+                self.assertEqual(settled, draft_settlement(funding))
+                journal = frappe.get_doc('Journal Entry', settled['journal_entry'])
+                self.assertEqual(journal.docstatus, 0)
+                self.assertEqual(len(journal.accounts), 3)
+                self.assertEqual({r.account: float(r.debit) - float(r.credit) for r in journal.accounts},
+                                 {bank.name: 9.5, fees.name: 0.5, clearing.name: -10.0})
+                alternative = dict(funding, reference='DIFFERENT-FUNDING')
+                with self.assertRaisesRegex(ValueError, 'review changed'):
+                    draft_settlement(alternative)
+                cfg['review_sha256'] = approval(alternative, settlement_plan(alternative, cfg))
+                with self.assertRaisesRegex(ValueError, 'requires reconciliation'):
+                    draft_settlement(alternative)
+                # Distinct batch, bank and detail IDs cannot consume the same posted voucher.
+                alternative.update(bank=dict(funding['bank'], reference='SECOND-BANK'),
+                                   records=[dict(r, reference='SECOND-' + r['reference'])
+                                            for r in funding['records']])
+                cfg['review_sha256'] = approval(alternative, settlement_plan(alternative, cfg))
+                with self.assertRaisesRegex(ValueError, 'requires reconciliation'):
+                    draft_settlement(alternative)
+                cfg['review_sha256'] = approval(funding, settlement_plan(funding, cfg))
+                from rootedops_commerce.clover_settlement import _revision, draft_deposit_reversal
+                frappe.db.savepoint('posted_deposit_fixture')
+                # Synthetic posted original exists only inside this disposable test transaction.
+                journal.submit()
+                journal.reload()
+                revision = _revision(journal)
+                returned = dict(posted_revision=revision, existing_matches=[],
+                    bank=dict(reference='RETURN-FIXTURE', kind='returned_deposit',
+                              date=draft['transaction_date'], amount='9.50'))
+                cfg['reversal_sha256'] = approval(returned, dict(batch=funding, plan=settlement_plan(funding, cfg)))
+                reversal = draft_deposit_reversal(funding, returned)
+                self.assertEqual(reversal, draft_deposit_reversal(funding, returned))
+                correction = frappe.get_doc('Journal Entry', reversal['journal_entry'])
+                self.assertEqual(correction.docstatus, 0)
+                self.assertEqual({r.account: float(r.debit) - float(r.credit) for r in correction.accounts},
+                                 {bank.name: -9.5, fees.name: -0.5, clearing.name: 10.0})
+                self.assertEqual(_revision(frappe.get_doc('Journal Entry', journal.name)), revision)
+                frappe.db.rollback(save_point='posted_deposit_fixture')
+                journal.reload()
+                journal.db_set('user_remark', 'changed')
+                with self.assertRaisesRegex(ValueError, 'needs reconciliation'):
+                    draft_settlement(funding)
+
+
+            from rootedops_commerce.fulfillment import acknowledge_shipment, inspect_lifecycle
+            from rootedops_commerce.history_drafts import rehearse
+            import hashlib
+            historical = dict(doctype='Sales Invoice', docstatus=0, company=company,
+                customer=invoice.customer, posting_date=draft['transaction_date'], update_stock=0,
+                ignore_pricing_rule=1, items=[dict(item_code=invoice.items[0].item_code, qty=2, rate=5)])
+            advance = dict(doctype='Payment Entry', docstatus=0, company=company,
+                party_type='Customer', party=invoice.customer, payment_type='Receive',
+                paid_from=payment.paid_from, paid_to=clearing.name, paid_amount=10, received_amount=10,
+                posting_date=draft['transaction_date'], reference_date=draft['transaction_date'],
+                reference_no='synthetic-history-receipt')
+            packet = dict(orders=[dict(erp_key='synthetic-history', total='10.00', drafts=[historical, advance])])
+            approval = hashlib.sha256(canonical(packet)).hexdigest()
+            with patch.dict(frappe.flags, {'mute_emails': True}):
+                result = rehearse(packet, approval)
+                self.assertEqual(result, rehearse(packet, approval))
+                self.assertEqual(len(result[0]['documents']), 2)
+                receipt = frappe.get_doc('Payment Entry', result[0]['documents'][1][1])
+                self.assertEqual((receipt.docstatus, receipt.paid_to, receipt.paid_amount), (0, clearing.name, 10))
+                from rootedops_commerce.history_drafts import fingerprint, rehearse_credit
+                import json
+                existing = frappe.get_doc(dict(json.loads(canonical(draft)), doctype='Sales Order')).insert()
+                existing.reload()
+                frappe.get_doc(dict(doctype='Commerce Migration Identity', source_key='prior-pair',
+                                    payload_hash='a' * 64, source_payload='{}', target_doctype='Sales Order',
+                                    target_name=existing.name)).insert()
+                pair = dict(orders=[dict(erp_key='prior-pair', total='10.00', currency='USD',
+                    erp_customer=invoice.customer, drafts=[], prior=dict(sales_order=existing.name,
+                    payload_hash='a' * 64, draft_hash=fingerprint(existing), woo_id=42))])
+                token = hashlib.sha256(canonical(pair)).hexdigest()
+                count = frappe.db.count('Sales Order')
+                self.assertEqual(rehearse(pair, token), rehearse(pair, token))
+                self.assertEqual(frappe.db.count('Sales Order'), count)
+                invoice.reload()
+                for quantity in (1, 2):
+                    frappe.db.savepoint('return_fixture')
+                    review = dict(invoice=invoice.name, invoice_hash=fingerprint(invoice), company=company,
+                        customer=invoice.customer, currency='USD', source_key='fixture', refund_id='return-test',
+                        existing_matches=[], period_open=True, posting_date=str(invoice.posting_date),
+                        amount=str(quantity * 5), charges='0', quantities={invoice.items[0].name: quantity})
+                    token = hashlib.sha256(canonical(review)).hexdigest()
+                    credit = rehearse_credit(review, token)
+                    self.assertEqual(credit, rehearse_credit(review, token))
+                    note = frappe.get_doc('Sales Invoice', credit['credit'])
+                    self.assertEqual((note.return_against, note.grand_total, note.docstatus),
+                                     (invoice.name, -quantity * 5, 0))
+                    frappe.db.rollback(save_point='return_fixture')
             shipment_key = 'synthetic-shipment-proof-fixture-only'
             with patch.dict(frappe.conf, {'commerce_mp_fulfillment_pilot':
                                          dict(enabled=True, movement_hmac=shipment_key)}):
@@ -276,6 +399,10 @@ class TestCatalog(IntegrationTestCase):
                 deliveries = frappe.db.count('Delivery Note')
                 projected = acknowledge_shipment(shipment, proof)
                 self.assertEqual(projected['status'], 'partial')
+                lifecycle = inspect_lifecycle(paid['site_key'], '453')
+                self.assertEqual(lifecycle['sales_order'], order_id)
+                self.assertFalse(lifecycle['all_movements_acknowledged'])
+                self.assertGreater(sum(lifecycle['unacknowledged_units'].values()), 0)
                 cancelled = dict(paid, revision=paid['revision'] + 1, status='cancelled')
                 stage_order({'event': cancelled, 'reviewed_draft': reviewed})
                 self.assertEqual(projected, acknowledge_shipment(shipment, proof))
@@ -351,3 +478,103 @@ class TestCatalog(IntegrationTestCase):
                 self.assertEqual(frappe.db.count('Sales Invoice'),invoices+2)
                 self.assertEqual(frappe.db.count('Payment Entry'),payments+2)
                 self.assertEqual(frappe.db.count('Stock Ledger Entry'),stock_entries)
+
+    def test_operator_classification_from_mushroomprocess(self):
+        from datetime import date, timedelta
+        from unittest.mock import patch
+        import uuid
+
+        from rootedops_commerce import item_tax_review as tax
+
+        code, request = '_Test Commerce Operator Class', str(uuid.uuid4())
+        frappe.get_doc(dict(doctype='Item', item_code=code, item_name='Synthetic block', item_group='_Test Commerce Group',
+                            stock_uom='Nos', is_stock_item=0)).insert()
+        for email, roles in (('tax-operator@example.test', ['Accounts Manager']), ('grower@example.test', ['Stock User'])):
+            if not frappe.db.exists('User', email):
+                frappe.get_doc(dict(doctype='User', email=email, first_name=email.split('@')[0], send_welcome_email=0,
+                                    roles=[dict(role=role) for role in roles])).insert(ignore_permissions=True)
+        real = frappe.get_roles
+
+        def as_integration(user=None, *args, **kwargs):  # only the caller is the integration identity
+            return real(user, *args, **kwargs) if user else [tax.REQUESTS_ROLE]
+
+        def record(category, operator='tax-operator@example.test', prior='', item=code):
+            return tax.record_catalog_classification(item, category, operator, request, '601', prior)
+
+        # Neither a reviewer nor another role may use the integration call; the metadata role may only list.
+        for roles in (['Accounts Manager'], [tax.METADATA_ROLE], ['Sales Manager']):
+            with patch('frappe.get_roles', return_value=roles), self.assertRaises(frappe.PermissionError):
+                record('cultivation_supply')
+        with patch('frappe.get_roles', return_value=['Sales Manager']), self.assertRaises(frappe.PermissionError):
+            tax.tax_classification_options()
+        with patch('frappe.get_roles', return_value=[tax.METADATA_ROLE]):
+            self.assertEqual([o['value'] for o in tax.tax_classification_options()], list(tax.OPTIONS))
+            with self.assertRaises(frappe.PermissionError):
+                tax.catalog_item_classification(code)
+        with patch('frappe.get_roles', side_effect=as_integration):
+            with self.assertRaises(frappe.PermissionError):  # the integration identity is no reviewer itself
+                tax.approve_item_tax(code, 'cultivation_supply', tax.utc_day(), 'Synthetic')
+            self.assertIsNone(tax.catalog_item_classification(code)['current'])
+            for operator in ('grower@example.test', 'nobody@example.test', ''):
+                self.assertEqual('not_authorized', record('cultivation_supply', operator)['code'])
+            self.assertEqual('invalid_classification', record('made_up')['code'])
+            saved = record('cultivation_supply', 'Tax-Operator@example.test')
+            self.assertEqual(('recorded', 'tax-operator@example.test', tax.utc_day()),
+                             (saved['status'], saved['review']['reviewer'], saved['review']['effective_from']))
+            self.assertIn(request, saved['review']['review_reference'])
+            self.assertEqual('unchanged', record('cultivation_supply')['status'])
+            self.assertEqual(1, frappe.db.count(tax.DOCTYPE, {'item': code}))
+            self.assertEqual('changed_in_erpnext', record('culinary_food', prior='other')['code'])
+            # A correction on the same day keeps the first review and starts the next day.
+            changed = record('culinary_food', prior=saved['review']['review_id'])
+            tomorrow = (date.fromisoformat(tax.utc_day()) + timedelta(days=1)).isoformat()
+            self.assertEqual(('recorded', tomorrow), (changed['status'], changed['review']['effective_from']))
+            evidence = tax.catalog_item_classification(code)
+            self.assertEqual(('cultivation_supply', 'culinary_food'),
+                             (evidence['current']['category'], evidence['scheduled']['category']))
+            self.assertEqual('change_scheduled', record('ordinary_merchandise', prior=changed['review']['review_id'])['code'])
+        self.assertEqual(2, len(tax.item_tax_status(code)['history']))
+
+    def test_native_tax_and_geographic_reviews_authorization_and_reuse(self):
+        from datetime import date, timedelta
+        from unittest.mock import patch
+
+        from rootedops_commerce.catalog_mapping import sync_channel_mapping
+        from rootedops_commerce.geographic_eligibility import ACTIONS, verify_dispatch, evaluate
+        from rootedops_commerce.geographic_review import approve_geographic_review
+        from rootedops_commerce.item_tax_review import (
+            approve_item_tax, channel_item_tax_status, item_tax_status, utc_day, validate_policy_review,
+        )
+
+        code = '_Test Commerce Reviews'
+        frappe.get_doc(dict(doctype='Item', item_code=code, item_name='Synthetic ordinary Item',
+                            item_group='_Test Commerce Group', stock_uom='Nos', is_stock_item=0)).insert()
+        self.assertIsNone(item_tax_status(code)['current'])
+        with patch('frappe.get_roles', return_value=['Sales Manager']):
+            with self.assertRaises(frappe.PermissionError):
+                approve_item_tax(code, 'culinary_food', utc_day(), 'Synthetic reviewed label')
+            with self.assertRaises(frappe.PermissionError):
+                approve_geographic_review(code, utc_day(), 'Synthetic reviewed origin', {})
+        review = approve_item_tax(code, 'culinary_food', utc_day(), 'Synthetic reviewed label')
+        self.assertEqual(review['reviewer'], frappe.session.user)
+        self.assertEqual(review, approve_item_tax(code, 'culinary_food', utc_day(), 'Synthetic reviewed label'))
+        for provider, identity in [('woocommerce', '12345'), ('clover', 'synthetic-12345')]:
+            sync_channel_mapping(dict(item_code=code, provider=provider, site_key='synthetic',
+                                      external_product_id=identity, external_sku=code, ecommerce_id=123))
+            self.assertEqual(channel_item_tax_status(provider, 'synthetic', identity)['review']['name'],
+                             review['name'])
+        tomorrow = (date.fromisoformat(utc_day()) + timedelta(days=1)).isoformat()
+        revised = approve_item_tax(code, 'ordinary_merchandise', tomorrow, 'Synthetic second review', review['name'])
+        self.assertEqual(revised['prior_review'], review['name'])
+        self.assertEqual(item_tax_status(code)['current']['name'], review['name'])
+        self.assertEqual(validate_policy_review(dict(item_classes={code: 'grocery_food'}, co_gis=dict(
+            item_classifications={code: 623}, item_reviews={code: review['name']})), code, tomorrow), 'grocery_food')
+        rules = {action: dict(mode='unrestricted', jurisdictions=[]) for action in ACTIONS}
+        geographic = approve_geographic_review(code, utc_day(), 'Synthetic ordinary-product policy', rules)
+        accepted = evaluate(code, geographic['policy'], 'shipping', 'US', 'CO', utc_day())
+        self.assertEqual(verify_dispatch(code, geographic['policy'], accepted, 'shipping', 'US', 'CO',
+                                         utc_day())['status'], 'eligible')
+        self.assertEqual(verify_dispatch(code, geographic['policy'], accepted, 'shipping', 'US', 'OR',
+                                         utc_day())['reason'], 'fulfillment_destination_changed')
+        self.assertEqual(channel_item_tax_status('woocommerce', 'synthetic', '12345')['geographic']['revision'],
+                         geographic['revision'])

@@ -5,12 +5,12 @@ set -euo pipefail
 fixture="$(mktemp -d)"
 trap 'rm -rf "$fixture"' EXIT
 curl -fsS --retry 2 https://wordpress.org/wordpress-7.1.4.tar.gz -o "$fixture/wp.tar.gz"
-curl -fsS --retry 2 https://downloads.wordpress.org/plugin/woocommerce.11.2.1.zip -o "$fixture/woo.zip"
+curl -fsS --retry 2 https://downloads.wordpress.org/plugin/woocommerce.11.2.3.zip -o "$fixture/woo.zip"
 (
   cd "$fixture"
   sha256sum -c <<'SUM'
 881e53a4681ff2cd911651b11cccdede5ae477ddf0765af5d6a1a8b219a1d835  wp.tar.gz
-5317434cb381b5fdc7c1dd6ee258324f08c390976aaf8d1199f2a0e9a3ab8586  woo.zip
+a09be039f2cc1d756610ce8ef6d7cff7e83825024e10a61d495ff0bee72d4985  woo.zip
 SUM
   tar -xzf wp.tar.gz
 )
@@ -38,7 +38,11 @@ printf '<?php add_filter("pre_wp_mail", "__return_true");\n' > \
 "$COMMERCE_WP_CLI" option update siteurl http://127.0.0.1:8100
 "$COMMERCE_WP_CLI" plugin install /fixture/woo.zip --activate
 cp wordpress/dank-mu-plugins/rootedops-ecwid-history.php "$fixture/wordpress/wp-content/mu-plugins/"
-"$COMMERCE_WP_CLI" eval-file "$GITHUB_WORKSPACE/scripts/commerce_history_woo_ci.php"
+"$COMMERCE_WP_CLI" eval-file "$GITHUB_WORKSPACE/scripts/commerce_history_woo_ci.php" | tee "$fixture/history.log"
+pair="$(sed -n 's/^HISTORY_PAIR=//p' "$fixture/history.log")"
+[[ "$pair" =~ ^[A-Za-z0-9+/]+=*$ ]]
+docker exec -e "SYNTHETIC_HISTORY_PAIR=$pair" -w /home/frappe/frappe-bench commerce-erp-http \
+  bench --site erp-test.danks.store execute rootedops_commerce.tests.order_http_fixture.verify_history_pair
 cp wordpress/dank-mu-plugins/rootedops-fulfillment.php "$fixture/wordpress/wp-content/mu-plugins/"
 "$COMMERCE_WP_CLI" config set ROOTEDOPS_MP_WOO_ENABLED true --raw
 "$COMMERCE_WP_CLI" config set ROOTEDOPS_MP_CASH_ENABLED true --raw
@@ -53,3 +57,6 @@ mkdir -m 700 "$fixture/hostname-private"
 "$COMMERCE_WP_CLI" eval-file "$GITHUB_WORKSPACE/scripts/commerce_wordpress_hostname.php" restore /fixture/hostname-private/journal.json
 "$COMMERCE_WP_CLI" eval-file "$GITHUB_WORKSPACE/scripts/commerce_wordpress_hostname_ci.php" before
 python integrations/commerce/test_inbox_postgres.py -v
+cp wordpress/dank-mu-plugins/rootedops-jurisdiction.php "$fixture/wordpress/wp-content/mu-plugins/"
+"$COMMERCE_WP_CLI" eval-file "$GITHUB_WORKSPACE/tests/php/commerce-checkout-tax-native.php"
+"$COMMERCE_WP_CLI" eval-file "$GITHUB_WORKSPACE/tests/php/commerce-dynamic-co-native.php"

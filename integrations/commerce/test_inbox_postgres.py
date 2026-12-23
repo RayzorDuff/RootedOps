@@ -30,7 +30,7 @@ class NativeInboxTests(unittest.TestCase):
             cls.ecommerce=db.execute("INSERT INTO ecommerce(name,item_id,provider,site_key,external_sku,erp_item_code,sync_enabled,status) VALUES('Inbox synthetic',%s,'woocommerce','synthetic','SYN-1','ERP-SYN-1',true,'Sterilized') RETURNING nocopk",(cls.item,)).fetchone()[0]
     def setUp(self):
         with self.connect() as db:
-            for table in ['mp_commerce_shipped_products','mp_commerce_shipments','commerce_delivery','commerce_inbox','erp_draft_probe','mp_commerce_erp_links','mp_commerce_payment_matches','mp_commerce_events','mp_commerce_reservations','mp_commerce_orders']:
+            for table in ['mp_commerce_shipped_products','mp_commerce_shipments','commerce_operator_decisions','commerce_delivery','commerce_inbox','erp_draft_probe','mp_commerce_erp_links','mp_commerce_payment_matches','mp_commerce_events','mp_commerce_reservations','mp_commerce_orders']:
                 db.execute('DELETE FROM '+table)
             db.execute('UPDATE products SET storage_location_id=%s WHERE item_id=%s',(self.storage,self.item))
             db.execute("UPDATE ecommerce SET external_sku='SYN-1', external_product_id=NULL WHERE nocopk=%s",
@@ -75,6 +75,32 @@ class NativeInboxTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT count(*) FROM erp_draft_probe').fetchone()[0],1)
             self.assertEqual(db.execute('SELECT state FROM commerce_delivery').fetchone()[0],'done')
             self.assertEqual(db.execute('SELECT sum(quantity) FROM mp_commerce_reservations').fetchone()[0],1)
+    def test_exact_held_receipt_recovery_after_uncertain_erp_response(self):
+        from unittest.mock import Mock
+
+        receipt = self.receive()
+        key = ('woocommerce', 'synthetic', '10')
+        def stage(event, mp_receipt):
+            with self.connect() as db:
+                db.execute('INSERT INTO erp_draft_probe VALUES(%s) ON CONFLICT DO NOTHING',
+                           (event['external_order_id'],))
+            return {'sales_order': 'SYNTHETIC-SO'}
+
+        def lose_response(event, mp_receipt):
+            stage(event, mp_receipt)
+            raise TimeoutError('Synthetic uncertainty after ERP persisted the document')
+
+        deliver_one(self.inbox, self.mp, lose_response, retry_seconds=0)
+        self.assertIsNone(self.inbox.claim(site=key[1], order_id=key[2], event_id='f' * 64))
+        target = Mock(side_effect=stage)
+        self.assertTrue(deliver_one(self.inbox, self.mp, target, site=key[1], order_id=key[2],
+                                    event_id=receipt['event_id']))
+        target.validate_production.assert_called_once()
+        self.assertEqual(self.inbox.order_status(key)[0]['state'], 'done')
+        with self.connect() as db:
+            for table in ('mp_commerce_events', 'mp_commerce_reservations', 'erp_draft_probe'):
+                self.assertEqual(db.execute('SELECT count(*) FROM ' + table).fetchone()[0], 1)
+
     def test_dead_letter_replay_and_lease_fencing(self):
         received=self.receive();old=self.inbox.claim()
         with self.connect() as db:db.execute("UPDATE commerce_delivery SET lease_until=now()-interval '1 second'")
@@ -84,6 +110,65 @@ class NativeInboxTests(unittest.TestCase):
         self.assertEqual(self.inbox.status(),[('dead','mapping_review',1)])
         self.inbox.replay(('woocommerce','synthetic',received['event_id']))
         self.assertEqual(self.inbox.status(),[('pending',None,1)])
+
+    def test_financial_retry_backoff_concurrency_and_restart(self):
+        from inbox import FINANCIAL_MAX_ATTEMPTS
+
+        first = self.receive()['event_id']
+        second = self.receive(id=11)['event_id']
+        key = ('woocommerce', 'synthetic', '10')
+        other_key = ('woocommerce', 'synthetic', '11')
+        self.assertIsNone(self.inbox.claim_routine_finance(key, first))
+        with self.connect() as db:
+            db.execute("UPDATE commerce_delivery SET state='done'")
+        with ThreadPoolExecutor(2) as pool:
+            claims = list(pool.map(lambda _: self.inbox.claim_routine_finance(key, first), range(2)))
+        original, = [claim for claim in claims if claim]
+        self.assertEqual(original[1], 1)
+        self.assertEqual(self.inbox.note_routine_financial_result(key, first, original, retryable=True),
+                         'routine_financial_retry')
+        self.assertIsNone(self.inbox.claim_routine_finance(key, first))
+        status = self.inbox.order_status(key)[0]
+        self.assertEqual(status['financial_attempts'], 1)
+        self.assertIsNotNone(status['financial_next_attempt_at'])
+        self.assertIsNotNone(self.inbox.claim_routine_finance(other_key, second))
+
+        restarted = Inbox(self.connect)
+        with self.connect() as db:
+            db.execute("UPDATE commerce_delivery SET financial_next_attempt_at=now() WHERE event_id=%s",
+                       (first,))
+        interrupted = restarted.claim_routine_finance(key, first)
+        self.assertEqual(interrupted[1], 2)
+        with self.connect() as db:
+            db.execute("UPDATE commerce_delivery SET financial_lease_until=now()-interval '1 second', "
+                       "financial_attempts=%s WHERE event_id=%s", (FINANCIAL_MAX_ATTEMPTS - 1, first))
+        final = restarted.claim_routine_finance(key, first)
+        self.assertEqual(final[1], FINANCIAL_MAX_ATTEMPTS)
+        restarted.note_routine_financial_result(key, first, interrupted)
+        self.assertIsNone(restarted.claim_routine_finance(key, first))
+        self.assertEqual(restarted.note_routine_financial_result(key, first, final, retryable=True),
+                         'routine_financial_retry_exhausted')
+        self.assertIsNone(restarted.claim_routine_finance(key, first))
+
+    def test_checkout_cohort_only_selects_actionable_work(self):
+        paid = self.receive()['event_id']
+        waiting = self.receive(id=11)['event_id']
+        self.receive(id=12)
+        cutoff = '2026-01-01T00:00:00Z'
+        key = ('woocommerce', 'synthetic', '10')
+        with self.connect() as db:
+            db.execute("UPDATE commerce_delivery SET state='done' WHERE event_id=%s", (paid,))
+            db.execute("""UPDATE commerce_inbox
+                              SET payload=payload||'{"channel_tax_evidence":{}}'::jsonb
+                            WHERE event_id=%s""", (paid,))
+            db.execute("UPDATE commerce_delivery SET next_attempt_at=now()+interval '1 hour' WHERE event_id=%s",
+                       (waiting,))
+        self.assertEqual(self.inbox.routine_order_ids('synthetic', cutoff, due_only=True), ['10', '12'])
+        claim = self.inbox.claim_routine_finance(key, paid)
+        self.assertIsNotNone(claim)
+        self.inbox.note_routine_financial_result(key, paid, claim)
+        self.assertEqual(self.inbox.routine_order_ids('synthetic', cutoff, due_only=True), ['12'])
+        self.assertIsNone(self.inbox.claim_routine_finance(key, paid))
 
     def test_explicit_financial_reference_refresh_does_not_replay_order(self):
         from types import SimpleNamespace
@@ -105,6 +190,45 @@ class NativeInboxTests(unittest.TestCase):
         return dict(pilot_items={'ERP-SYN-1'}, gateways={'': 'manual_unpaid'},
                     mappings={str(product_id): dict(sku='NATIVE-WOO-SYN',
                         ecommerce_id=self.ecommerce, erp_item_code='ERP-SYN-1')})
+
+    def test_rerendered_revision_without_business_change_reuses_the_first_receipt(self):
+        first = self.receive(meta_data=[{'id': 1, 'key': '_debug_log_source_pending_deletion', 'value': 'x'}])
+        self.assertFalse(first['duplicate'])
+        again = self.receive(meta_data=[])  # Woo log cleanup removed internal meta; same revision
+        self.assertEqual(again, {'event_id': again['event_id'], 'duplicate': True,
+                                 'equivalent_event_id': first['event_id']})
+        self.assertNotEqual(again['event_id'], first['event_id'])
+        changed = self.receive(status='on-hold')  # business change at the same revision
+        self.assertFalse(changed['duplicate'])
+        with self.connect() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM commerce_inbox').fetchone()[0], 2)
+            self.assertEqual(db.execute('SELECT count(*) FROM commerce_delivery').fetchone()[0], 2)
+
+    def test_equivalent_receipt_stored_before_the_check_finishes_without_effects(self):
+        first = self.receive()
+        erp = lambda *_: {'sales_order': 'SYNTHETIC-SO'}
+        self.assertTrue(deliver_one(self.inbox, self.mp, erp))
+        with self.connect() as db:  # a pre-upgrade receipt of the same revision, business-identical
+            db.execute('''INSERT INTO commerce_inbox(provider,site_key,event_id,external_order_id,revision,payload,raw_body)
+                SELECT provider,site_key,%s,external_order_id,revision,
+                       jsonb_set(payload,'{event_id}',to_jsonb(%s::text)),raw_body||'\n'::bytea
+                FROM commerce_inbox WHERE event_id=%s''', ('e' * 64, 'e' * 64, first['event_id']))
+            # MP accepted it as an equal-revision duplicate; ERP refused the new quote identity.
+            db.execute('''INSERT INTO commerce_delivery(provider,site_key,event_id,state,attempts,last_error,mp_receipt)
+                VALUES('woocommerce','synthetic',%s,'dead',1,'erp_staging:http_error','{"status":"duplicate"}')''',
+                       ('e' * 64,))
+            events = db.execute('SELECT count(*) FROM mp_commerce_events').fetchone()[0]
+        self.inbox.replay(('woocommerce', 'synthetic', 'e' * 64))  # administrator exact-receipt replay
+        self.assertTrue(deliver_one(self.inbox, self.mp, lambda *_: self.fail('Equivalent receipt reached ERP')))
+        with self.connect() as db:
+            state, erp_receipt, mp_receipt = db.execute(
+                'SELECT state,erp_receipt,mp_receipt FROM commerce_delivery WHERE event_id=%s', ('e' * 64,)).fetchone()
+            original = db.execute('SELECT erp_receipt FROM commerce_delivery WHERE event_id=%s',
+                                  (first['event_id'],)).fetchone()[0]
+            self.assertEqual(db.execute('SELECT count(*) FROM mp_commerce_events').fetchone()[0], events)
+        self.assertEqual(state, 'done')
+        self.assertEqual(erp_receipt, dict(original, equivalent_event_id=first['event_id']))
+        self.assertEqual(mp_receipt, {'status': 'duplicate'})
 
     def test_retry_blocks_later_snapshot_and_same_second_update_requires_review(self):
         self.receive(status='pending')
@@ -172,12 +296,83 @@ class NativeInboxTests(unittest.TestCase):
                                          unpaid_pilot=True, secrets=[SECRET])['duplicate'])
         self.assertEqual(self.available(), 1)
 
+    def test_rerendered_raw_receipt_completes_from_the_admitted_receipt(self):
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tests'))
+        from test_commerce_order_pilot import fixture, sign, SECRET
+        with self.connect() as db:
+            db.execute("UPDATE ecommerce SET external_sku='NATIVE-WOO-SYN', external_product_id='1' WHERE nocopk=%s",
+                       (self.ecommerce,))
+        config = self.pilot_config()
+        calls = []
+        erp = ReviewedERP('https://erp-test.danks.store', '', {
+            'woocommerce|synthetic|10': {'customer': 'SYN-GUEST'}},
+            lambda *args: calls.append(args) or {'message': {'sales_order': 'SYNTHETIC-SO'}})
+        order = fixture()
+        raw = json.dumps(dict(order, meta_data=[{'id': 1, 'key': '_debug_log_source_pending_deletion', 'value': 'x'}])).encode()
+        first = self.inbox.receive(raw, sign(raw), site='synthetic', unpaid_pilot=True, secrets=[SECRET])
+        self.assertTrue(deliver_one(self.inbox, self.mp, erp, pilot_configs={'synthetic': config}))
+        key = ('woocommerce', 'synthetic', '10')
+        self.assertEqual(self.inbox.order_status(key)[0]['state'], 'done')
+        staged, available = len(calls), self.available()
+        rerendered = json.dumps(dict(order, meta_data=[])).encode()  # same revision, internal meta removed
+        second = self.inbox.receive(rerendered, sign(rerendered), site='synthetic', unpaid_pilot=True, secrets=[SECRET])
+        self.assertFalse(second['duplicate'])  # raw receipts are compared after normalization
+        self.assertTrue(deliver_one(self.inbox, self.mp, erp, pilot_configs={'synthetic': config}))
+        rows = {row['event_id']: row for row in self.inbox.order_status(key)}
+        self.assertEqual(rows[second['event_id']]['state'], 'done')
+        self.assertEqual(rows[second['event_id']]['erp']['equivalent_event_id'], first['event_id'])
+        self.assertEqual(self.available(), available)
+        self.assertFalse([c for c in calls[staged:] if 'stage_order' in str(c) and 'preflight' not in str(c)])
+
     @unittest.skipUnless(os.environ.get('COMMERCE_WP_CLI'), 'Disposable native Woo CLI not configured')
     def test_native_woo_order_created_updated_and_cancel(self):
         self._native_woo_order_lifecycle()
 
     def test_native_cash_woo_signed_intake_replay_and_cancel(self):
         self._native_woo_order_lifecycle(cash=True)
+
+    @unittest.skipUnless(os.environ.get('COMMERCE_WP_CLI'), 'Disposable native Woo CLI not configured')
+    def test_native_zero_checkout_signed_snapshot_and_cancellation(self):
+        from orders import normalize_order
+
+        site = 'shop-test.danks.store'
+        secret = 'synthetic-native-woocommerce-webhook-secret'
+        app = application(self.inbox, {site: dict(unpaid_pilot=True, secrets=[secret])})
+        fixture = str(Path(__file__).with_name('test_native_woo.php').resolve())
+
+        def wp(*args):
+            return subprocess.run([os.environ['COMMERCE_WP_CLI'], 'eval-file', fixture, *args],
+                                  check=True, capture_output=True, text=True, timeout=60).stdout
+
+        with make_server('127.0.0.1', 8100, app) as server:
+            worker = Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                wp('prepare')
+                order = json.loads(wp('create', 'zero'))
+                key = ('woocommerce', site, str(order['id']))
+                deliveries = json.loads(wp('deliver'))
+                self.assertTrue(deliveries and all(row['status'] == 202 for row in deliveries), deliveries)
+                config = dict(self.pilot_config(order['product']), reviewed_mapping=True)
+                source, identity = self.inbox.latest_order_source(key)
+                event = normalize_order(source, identity, **config)
+                self.assertEqual(event['status'], 'processing')
+                self.assertEqual(event['payment_processor'], 'no_payment_required')
+                self.assertIsNone(event['processor_payment_id'])
+                self.assertEqual(event['commercial']['zero_balance_discount']['coupons'][0]['code'],
+                                 'native-zero-fixture')
+                time.sleep(1.05)
+                wp('cancel', key[2])
+                deliveries = json.loads(wp('deliver'))
+                self.assertTrue(deliveries and all(row['status'] == 202 for row in deliveries), deliveries)
+                source, identity = self.inbox.latest_order_source(key)
+                cancelled = normalize_order(source, identity, **config)
+                self.assertEqual(cancelled['status'], 'cancelled')
+                self.assertEqual(cancelled['commercial_sha256'], event['commercial_sha256'])
+            finally:
+                server.shutdown()
+                worker.join()
 
     def _native_woo_order_lifecycle(self, cash=False):
         site = 'shop-test.danks.store'
@@ -360,5 +555,54 @@ class NativeInboxTests(unittest.TestCase):
         packet = json.loads(target.request.call_args.args[-1]['payload'])
         self.assertEqual(packet['sales_order'], 'SYNTHETIC-SO')
         self.assertEqual(packet['lines'], [{'line_id': '1', 'item_code': 'ERP-SYN-1', 'quantity': 1}])
+
+    def test_operator_decision_concurrency_staleness_and_requeue(self):
+        from inbox import DecisionConflictError, StaleOrderRevisionError
+
+        first = self.receive(status='processing')
+        key = ('woocommerce', 'synthetic', '10')
+        with self.connect() as db:
+            db.execute("UPDATE commerce_delivery SET state='dead', attempts=1, last_error='owner_distribution_decision_required' WHERE event_id=%s",
+                       (first['event_id'],))
+        status_row = self.inbox.order_status(key)[0]
+        args = dict(
+            revision=status_row['revision'],
+            event_id=first['event_id'],
+            commercial_sha256='a' * 64,
+            blocker_code='owner_gift_confirmation_required',
+            decision='approve_owner_gift',
+            treatment='owner_distribution',
+            policy_id='owner-gift-2026',
+            policy_version=1,
+            policy_reference='REV-OWNER-GIFT-2026',
+            actor='owner@danks.store',
+            actor_roles=['owner'],
+            reason='Confirmed personal gift',
+            supporting_reference='MEMO-10',
+            status='approved',
+        )
+        # Concurrent duplicate submissions produce exactly 1 accepted and 3 idempotent duplicates
+        with ThreadPoolExecutor(4) as pool:
+            results = list(pool.map(lambda _: self.inbox.record_operator_decision(key, **args), range(4)))
+        self.assertEqual(sorted(r[0] for r in results), ['accepted', 'duplicate', 'duplicate', 'duplicate'])
+        self.assertEqual(len({r[1]['decision_id'] for r in results}), 1)
+        # Delivery atomically requeued to pending
+        after = self.inbox.order_status(key)[0]
+        self.assertEqual(after['state'], 'pending')
+        self.assertIsNone(after['last_error'])
+        # Conflicting decision on the same receipt fails closed
+        with self.assertRaises(DecisionConflictError):
+            self.inbox.record_operator_decision(key, **dict(args, decision='escalate_administrator', treatment=None, status='escalated'))
+        # Newer revision supersedes pending decision and rejects stale submission
+        second = self.receive(status='processing', date_modified_gmt='2026-10-30T10:05:00')
+        self.assertIsNone(self.inbox.approved_decision(key, status_row['revision'], first['event_id']))
+        self.assertEqual(self.inbox.order_decisions(key)[0]['status'], 'superseded')
+        with self.assertRaises(StaleOrderRevisionError):
+            self.inbox.record_operator_decision(key, **args)
+        # Outcome update persists cleanly
+        new_rev = self.inbox.order_status(key)[-1]['revision']
+        _, saved = self.inbox.record_operator_decision(key, **dict(args, revision=new_rev, event_id=second['event_id']))
+        self.inbox.note_decision_outcome(saved['decision_id'], outcome='completed', detail={'sales_order': 'SO-1', 'sales_invoice': 'SI-1'})
+        self.assertEqual(self.inbox.order_decisions(key)[0]['outcome'], 'completed')
 
 if __name__=='__main__':unittest.main()

@@ -2,12 +2,13 @@
 import hashlib
 import json
 import re
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 import frappe
 
 from rootedops_commerce.contract import mapping_key
+from rootedops_commerce.diagnostics import commerce_rpc
 
 LINK = 'Commerce Customer Link'
 SCOPES = {
@@ -23,13 +24,27 @@ class Review(Exception):
     """An identity or profile needs operator review."""
 
 
+class WooCustomerUnavailable(RuntimeError):
+    http_status_code = 503
+
+
+def customer_policy():
+    # The settings used by reconciliation and background jobs must not carry
+    # the REST credential or any future secret fields into their local frames.
+    fields = ('enabled', 'woo_site', 'woo_origin', 'production_erp_pilot',
+              'same_woo_installation', 'woo_customer_ids', 'provision_new_woo_customers',
+              'customer_group', 'territory', 'project_enabled')
+    return {key: value for key, value in (frappe.conf.get('commerce_customer_sync') or {}).items()
+            if key in fields}
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
 
 def settings(site):
-    conf = frappe.conf.get('commerce_customer_sync') or {}
+    conf = customer_policy()
     allowed = {'erp-test.danks.store': 'shop-test.danks.store',
                'erp-test2.danks.store': 'shop-test2.danks.store'}
     pilot = conf.get('production_erp_pilot') is True
@@ -86,22 +101,32 @@ def woo_request(site, customer_id, conf, body=None):
             raise ValueError('Reviewed same-installation Woo origin required')
     path = f'{origin}/wp-json/wc/v3/customers/{customer_id}'
     path += '?context=edit' if body is None else '/rootedops-projection'
-    req = Request(path, data=None if body is None else json.dumps(body).encode(),
-                  method='GET' if body is None else 'PUT',
-                  headers={'Authorization': conf['woo_authorization'], 'Content-Type': 'application/json',
-                           'User-Agent': 'RootedOps-Commerce/1.0'})
     try:
-        with build_opener(NoRedirect).open(req, timeout=12) as response:
-            account = json.load(response)
+        account = _woo_fetch(path, body, conf.get('woo_authorization'))
     except HTTPError as error:
         if body is not None and error.code == 412:
             raise Review('both_changed') from None
         if error.code in (400, 404, 409):
             raise Review('woo_identity_or_profile') from None
-        raise RuntimeError('Woo customer endpoint unavailable') from None
-    if str(account.get('id')) != customer_id or account.get('role') != 'customer':
-        raise Review('woo_identity_or_profile')
-    return account
+    except (URLError, OSError, ValueError, KeyError):
+        pass
+    else:
+        if not isinstance(account, dict) or str(account.get('id')) != customer_id or account.get('role') != 'customer':
+            raise Review('woo_identity_or_profile')
+        return account
+    # Raise outside the handler to discard the authorization-bearing traceback.
+    raise WooCustomerUnavailable('Woo customer endpoint unavailable')
+
+
+def _woo_fetch(path, body, authorization):
+    if authorization is None:
+        authorization = frappe.conf.get('commerce_customer_sync', {})['woo_authorization']
+    req = Request(path, data=None if body is None else json.dumps(body).encode(),
+                  method='GET' if body is None else 'PUT',
+                  headers={'Authorization': authorization, 'Content-Type': 'application/json',
+                           'User-Agent': 'RootedOps-Commerce/1.0'})
+    with build_opener(NoRedirect).open(req, timeout=12) as response:
+        return json.load(response)
 
 
 def link_key(site, customer_id):
@@ -283,6 +308,7 @@ def create_customer(link, profile, conf):
 
 
 @frappe.whitelist(methods=['POST'])
+@commerce_rpc
 def consume_signal(payload):
     signal = frappe.parse_json(payload)
     site, customer_id = signal['site_key'], str(signal['id'])
@@ -337,6 +363,7 @@ def consume_signal(payload):
 
 
 @frappe.whitelist(methods=['POST'])
+@commerce_rpc
 def link_existing(payload):
     """Bind explicitly reviewed ERP records to a stable, existing Woo account."""
     data = frappe.parse_json(payload)
@@ -433,6 +460,7 @@ def projection_allowed(conf, link, customer_id):
 
 
 @frappe.whitelist(methods=['POST'])
+@commerce_rpc
 def project_profile(site, customer_id, scope):
     return project_scope(site, customer_id, scope)
 
@@ -478,7 +506,7 @@ def project_scope(site, customer_id, scope, automatic=False):
 
 
 def queue_projections():
-    conf = frappe.conf.get('commerce_customer_sync') or {}
+    conf = customer_policy()
     if not conf.get('enabled') or not conf.get('project_enabled'):
         return
     site = conf.get('woo_site')

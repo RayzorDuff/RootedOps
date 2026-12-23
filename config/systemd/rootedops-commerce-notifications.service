@@ -1,0 +1,36 @@
+[Unit]
+Description=RootedOps customer fulfillment and shipment notifications
+Wants=network-online.target
+After=network-online.target
+# Explicit activation gate. /run is tmpfs, so reboot or restore leaves this disabled.
+ConditionPathExists=/run/rootedops/commerce-notifications-authorized
+ConditionPathExists=/run/rootedops/commerce-notifications.env
+
+[Service]
+Type=oneshot
+User=dankmushrooms
+Group=dankmushrooms
+StateDirectory=rootedops-commerce-notifications
+StateDirectoryMode=0700
+EnvironmentFile=/run/rootedops/commerce-notifications.env
+LoadCredential=commerce-notifications.json:/etc/rootedops/commerce-notifications.json
+# Compared at each start, so a policy edited after activation stops the worker until it is reviewed.
+LoadCredential=authorized:/run/rootedops/commerce-notifications-authorized
+WorkingDirectory=/home/dankmushrooms/RootedOps/integrations/commerce
+Environment=PYTHONPATH=/home/dankmushrooms/RootedOps/integrations/commerce
+ExecStart=/home/dankmushrooms/RootedOps/.commerce-venv/bin/python -B /home/dankmushrooms/RootedOps/integrations/commerce/shipment_notifications.py sync --config %d/commerce-notifications.json --ledger /var/lib/rootedops-commerce-notifications/ledger.sqlite3 --authorization %d/authorized
+TimeoutStartSec=120
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/integrations/commerce
+BindReadOnlyPaths=/home/dankmushrooms/RootedOps/.commerce-venv
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+UMask=0077

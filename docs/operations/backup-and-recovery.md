@@ -28,7 +28,7 @@ Use the operational checkout and its existing private `.env`. The script loads t
 | `LOCAL_STAGING_PARENT` | Local temporary snapshot storage; default `/var/tmp/rootedops-backups`. |
 | `KEEP_DAILY_DAYS` | Daily retention window; default `7`. |
 | `BACKUP_QUIESCE_MODE` | `global` or `grouped`; source default is `global`. |
-| `BACKUP_FENCE_COMMERCE_TIMERS` | Enable the two supported commerce timer safeguards; source default is `false`. |
+| `BACKUP_FENCE_COMMERCE_TIMERS` | Enable commerce writer timer fencing; source default is `false`. |
 | `BACKUP_COMMERCE_DRAIN_SECONDS` | Shared writer-drain timeout; default `300` seconds. |
 
 Choose these settings for your installation after reviewing writers and recovery requirements. They are not inferred from another deployment. An explicitly supplied `BACKUP_QUIESCE_MODE` takes priority over `.env`; check scheduler overrides when confirming the effective mode.
@@ -47,17 +47,19 @@ Both modes retain inventory drift checks, archive validation, checksums, remote 
 
 ### Commerce timer fencing
 
-With fencing enabled, the backup stops future triggers from `dank-customer-sync.timer` and `dank-woo-stock.timer`, then waits for their corresponding service work to finish successfully. It does not terminate in-flight writers. A failed service or drain timeout aborts before SQL/file capture.
+With fencing enabled, the backup stops future triggers from `dank-customer-sync.timer`, `dank-woo-stock.timer` and, where installed, the scoped `rootedops-stock-publisher.timer`, the WooCommerce scheduler `rootedops-woo-scheduler.timer`, the USPS label timer `dank-usps-label@production.timer` and the other commerce writer timers, then waits for their corresponding service work to finish successfully. It does not terminate in-flight writers. A failed service or drain timeout aborts before SQL/file capture.
 
 Only timers active before backup are restarted. Timers remain fenced through remote publication and retention; container/timer cleanup also runs on failure, interrupt or termination. A hard kill or host power loss cannot run shell cleanup and requires manual state reconciliation.
 
-This safeguard covers those two reviewed timer/service pairs. It does not block manual sync commands, other schedulers or external providers. Keep those writers out of the maintenance window. Before enabling fencing on another installation, verify unit names, oneshot behavior and the backup owner's sudo access.
+A host without `dank-woo-stock.timer` is accepted only when `rootedops-stock-publisher.timer` is installed.
+
+This safeguard covers the reviewed timer and service pairs only. It does not block manual sync commands, other schedulers or external providers. Keep those writers out of the maintenance window. Before enabling fencing on another installation, verify unit names, oneshot behavior and the backup owner's sudo access.
 
 ### Scheduler and configuration review
 
 Inspect the existing scheduler as its backup owner: `crontab -l` and `sudo systemctl list-timers --all`. Confirm the actual user, working directory, command, logging, time/timezone and environment overrides. Never infer the active schedule from a historical packet. Use `sudo systemctl cat dank-customer-sync.timer dank-customer-sync.service dank-woo-stock.timer dank-woo-stock.service` privately to check oneshot behavior, restart policy and noninteractive privileges; unit configuration can contain secrets.
 
-When changing mode, preserve a private permission-restricted copy of `.env` and reconcile duplicate assignments before editing `BACKUP_QUIESCE_MODE` and `BACKUP_FENCE_COMMERCE_TIMERS`. Reconcile any scheduler override separately while retaining its timing and owner. Do not add another schedule. With fencing enabled, inspect timer ActiveState/NextElapseUSecRealtime and service ActiveState/Result/Type before and after scheduled runs. Confirm writer drain precedes the operations snapshot, previously inactive timers stay inactive and the next ordinary executions succeed. No additional release gate or repeated full restore is implied by this routine monitoring.
+When changing mode, preserve a private permission-restricted copy of `.env` and reconcile duplicate assignments before editing `BACKUP_QUIESCE_MODE` and `BACKUP_FENCE_COMMERCE_TIMERS`. Reconcile any scheduler override separately while retaining its timing and owner. Do not add another schedule. With fencing enabled, inspect timer ActiveState/NextElapseUSecRealtime and service ActiveState/Result/Type before and after scheduled runs. The fence also stops and drains order admission when its units are installed, and stops the catalog request endpoint sockets and waits for any running catalog request to finish. Confirm writer drain precedes the operations snapshot, previously inactive timers stay inactive and the next ordinary executions succeed. No additional release gate or repeated full restore is implied by this routine monitoring.
 
 ## Run and monitor
 
@@ -142,7 +144,43 @@ The report path must be new. Check database counts, required keys, exact images 
 
 Before application startup, inspect saved datasource destinations and disable recovered workflows, workers, scheduled tasks and outbound integrations. Preserve internal networking and test-only signing. Environment variables alone do not rewrite URLs stored inside Appsmith, n8n or application databases.
 
+Restored n8n workflows keep their published state. Before n8n starts against recovered data, plan to unpublish integration dispatchers (`python3 scripts/install_n8n_workflows.py unpublish --workflow-id ...`); the catalog endpoints stay disabled regardless, because their authorizations live in volatile `/run/rootedops` and are never captured, so a published catalog dispatcher only records failed *disabled* executions. Reauthorize each endpoint with `deploy_commerce_release_b.py enable-catalog` and publish its workflow only after the checks below ([commerce catalog enablement](commerce.md#install-and-enable-administrator-once-per-host)). Re-running the deployment on the restored host is safe: identities, workflows, units and projections that already match are reused, never duplicated. MushroomProcess's catalog link origins (`mp_catalog_channel_config`: `public_origin`, `admin_origin`, `erp_origin`) are restored with the production values, so the ERPNext, WooCommerce admin and product links in **Inventory & Commerce Mapping** would open production. Both restore paths fence any production origin to `https://restored-link-origin.invalid` right after the carrier fence, and the restore receipt records this. Before anyone opens the page, check the restored database and point the links at the isolated hosts declared for this target (`/etc/rootedops/isolated-commerce-targets/<id>.json`, root-owned):
+
+```bash
+sudo python3 scripts/commerce_link_origins.py check \
+  --docker-container "$MP_CONTAINER" --user "$MP_OWNER" --database "$MP_DATABASE"
+sudo python3 scripts/commerce_link_origins.py reconcile --isolated-target "$TARGET_ID" \
+  --docker-container "$MP_CONTAINER" --user "$MP_OWNER" --database "$MP_DATABASE"
+```
+
+`check` exits non-zero while any production origin remains. `reconcile` accepts only `.test` hosts from a root-owned declaration whose MushroomProcess database matches, reports the before and after state, and changes nothing on a repeat run. These origins are links only; workers use their own destinations.
+
+Verify restored ERPNext integration identities with `scripts/provision_erpnext_integration_user.py verify --after-restore` for each profile in use ([ERPNext integration identities](identity-and-access.md#erpnext-integration-identities)). It only reads: it never creates users, rotates keys or authorizes an integration, and integrations stay unauthorized until an administrator authorizes each one.
+
 There is no generic safe "start everything" command for recovered production data. Use a reviewed service-by-service startup plan and verify authenticated application access before enabling more writers. **Do not run `host_recovery.py start` on the recovered environment.** For persistent execution across disconnects, the existing controller uses sealed plans, explicit startup hooks and durable receipts described in [recovery contracts](../engineering/specifications/recovery.md). The [source record index](../engineering/archive/README.md) retains detailed transport/fixture recipes for maintainers; they must be reconciled with the chosen target and current source.
+
+### Appsmith datasource recovery
+
+Recover the same Appsmith image and the complete `appsmith_stacks.tgz` volume
+including the embedded MongoDB datasource records and instance configuration.
+If MongoDB is external, inventory and back it up separately. Preserve the
+effective Appsmith encryption password and salt together in protected recovery
+storage. For installations using the stack's `configuration/docker.env` keep
+it in the protected archive. If deployment configuration overrides either key,
+preserve those effective values and the original precedence. An application
+JSON export complements the instance backup for application rollback. The
+active workspace datasource IDs and encrypted credentials live in MongoDB.
+[Appsmith disaster recovery](https://docs.appsmith.com/getting-started/setup/instance-management/disaster-recovery).
+
+Restore to a fresh isolated destination with production egress blocked before
+Appsmith starts. Verify the restore archive and effective encryption
+configuration without printing keys. Confirm the restored workspace and apps,
+the original datasource IDs and their settings, and authenticated read-only
+probes against isolated fixtures. Exercise the same application update and
+rollback gate from [MushroomProcess application maintenance](https://github.com/RayzorDuff/MushroomProcess/blob/main/docs/operations/application-maintenance.md).
+Keep any production-origin bindings inert until reviewed. Keep order operator
+authorization, projected credentials and network rules out of restored
+activation state.
 
 ## Failure handling and rollback
 
@@ -159,3 +197,17 @@ Confirm successful capture, remote verification and service recovery on your ins
 ## Optional Omnigent service
 
 When Omnigent is installed, the recovery inventory includes its PostgreSQL database and `/data` artifact volume as the `omnigent` optional group. Nightly capture archives its database and artifacts in both global and grouped (`chat`) modes and retains required OIDC/database secrets in the protected backup metadata. Keep those backups access restricted. Fresh TestN configuration generates new secrets, blanks the OIDC client identity, assigns the test hostname, and leaves `COMPOSE_PROFILES` empty; full TestN restore keeps the freshly generated `OMNIGENT_OIDC_COOKIE_SECRET` and blank OIDC client credentials rather than copying production session identity. Do not enable the Omnigent profile or attach production native hosts as part of data restore. See [Omnigent operations](omnigent.md) for service-specific upgrade, acceptance and rollback steps.
+
+## Shipping and postage recovery
+
+`backup/backup-stack.sh` already dumps the complete MP bridge database; the new
+shipping tables and bytea PDF artifacts require no separate external storage
+service. Existing ERP backups include Journal Entries and Commerce External
+Receipts. Protect the dump and private site configs as sensitive data. On a fresh
+isolated restore, compare box/unit/audit/cost/print-job counts and saved label
+SHA-256 values; preserve purchase UUIDs, ERP external receipt keys and print tokens.
+Keep USPS, n8n shipping print, all physical printers and dispatch/accounting workers
+disabled during restore. Reconcile purchasing/uncertain/Printing/refund_pending
+states before enabling anything. A restored database must never replay purchases
+or automatically print queued labels. Restored installations require fresh boot-local
+carrier authorization before enabling any worker timer.

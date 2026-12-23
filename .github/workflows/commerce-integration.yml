@@ -1,7 +1,7 @@
 name: Commerce integration contracts
 on:
   pull_request:
-    paths: ['integrations/commerce/**', 'erpnext/apps/rootedops_commerce/**', 'tests/test_commerce*', '.github/workflows/commerce-integration.yml']
+    paths: ['integrations/commerce/**', 'erpnext/apps/rootedops_commerce/**', 'tests/test_commerce*', 'tests/php/commerce-checkout-tax-native.php', 'scripts/commerce_woo_webhook_ci.sh', 'wordpress/dank-mu-plugins/rootedops-jurisdiction.php', '.github/workflows/commerce-integration.yml']
 permissions:
   contents: read
 jobs:
@@ -35,14 +35,23 @@ jobs:
       PGPASSWORD: synthetic-only
       PGDATABASE: commerce_test
       COMMERCE_STAGING_ONLY: '1'
+      MUSHROOMPROCESS_REVISION: 525f6376f4ab7aecf89b316d32c94a8f2e061ee0
       COMMERCE_INBOX_DSN: postgresql://commerce_test:synthetic-only@localhost:5432/commerce_test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
           repository: RayzorDuff/MushroomProcess
-          ref: b9e639de7ed7719eeb9097103fa605dba267d2d0
+          ref: ${{ env.MUSHROOMPROCESS_REVISION }}
           path: .ci/mushroomprocess
+      - name: Verify the MushroomProcess dependency checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual_revision=$(git -C .ci/mushroomprocess rev-parse HEAD)
+          printf 'MushroomProcess revision %s\n' "$actual_revision"
+          [[ "$MUSHROOMPROCESS_REVISION" =~ ^[0-9a-f]{40}$ ]]
+          test "$actual_revision" = "$MUSHROOMPROCESS_REVISION"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -51,6 +60,8 @@ jobs:
           set -euo pipefail
           for file in .ci/mushroomprocess/schema/pgsql/0*.sql; do psql -v ON_ERROR_STOP=1 -f "$file"; done
           psql -X -v ON_ERROR_STOP=1 -c 'SELECT public.mp_commerce_prepare_cash_packing()'
+      - name: Verify dispatch acknowledgments against PostgreSQL
+        run: python -m unittest discover -s tests -p test_commerce_dispatch_postgres.py -v
       - name: Start native staging ERP for the Woo webhook test
         run: |
           set -euo pipefail

@@ -93,6 +93,7 @@ def environment():
        OMNIGENT_OIDC_ISSUER='https://'+HOSTS['authentik']+'/application/o/omnigent/',
        OMNIGENT_OIDC_ORIGIN_HOST=HOSTS['authentik'],
        OMNIGENT_OIDC_CLIENT_ID='',OMNIGENT_OIDC_CLIENT_SECRET='',
+       OMNIGENT_DEVICE_GRANT_ENABLED='false',OMNIGENT_DEVICE_CLIENT_SECRET='',
        MAILFLOW_APP_URL='https://'+HOSTS['mailflow'],
        MAILFLOW_GOOGLE_CLIENT_ID='',MAILFLOW_GOOGLE_CLIENT_SECRET='',MAILFLOW_GOOGLE_REDIRECT_URI='',
        SCHEDULING_SMTP_USER='test@example.invalid',SCHEDULING_SMTP_PASSWORD=secrets.token_hex(16),

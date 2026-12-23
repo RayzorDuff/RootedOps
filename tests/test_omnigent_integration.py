@@ -76,6 +76,63 @@ class OmnigentConfigTests(unittest.TestCase):
     def test_accepts_complete_private_configuration(self):
         validate(complete())
 
+    def test_device_authorization_requires_explicit_secure_configuration(self):
+        validate(complete())
+        validate(dict(
+            complete(),
+            OMNIGENT_DEVICE_GRANT_ENABLED="false",
+            OMNIGENT_DEVICE_CLIENT_SECRET="",
+        ))
+        for secret in ("", "short"):
+            with self.assertRaisesRegex(ValueError, "private client secret"):
+                validate(dict(
+                    complete(),
+                    OMNIGENT_DEVICE_GRANT_ENABLED="true",
+                    OMNIGENT_DEVICE_CLIENT_SECRET=secret,
+                ))
+        with self.assertRaisesRegex(ValueError, "must be true or false"):
+            validate(dict(
+                complete(),
+                OMNIGENT_DEVICE_GRANT_ENABLED="invalid",
+            ))
+        validate(dict(
+            complete(),
+            OMNIGENT_DEVICE_GRANT_ENABLED="true",
+            OMNIGENT_DEVICE_CLIENT_SECRET="f" * 64,
+        ))
+
+    def test_pinned_agent_settings_are_inert_or_reviewed(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("ai_omnigent_agents_it", ROOT / "scripts/ai_omnigent_agents.py")
+        agents = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(agents)
+        validate(dict(complete(), OMNIGENT_AGENT_SPEC_DIR=""))
+        with tempfile.TemporaryDirectory() as td:
+            staged, active = Path(td) / "staged", Path(td) / "active"
+            spec_bytes = agents.spec_bytes({"name": "ro-claude-code", "executor": {"harness": "claude-native",
+                                                                                     "model": "sonnet"}})
+            plan_doc = {"register": [{"agent_name": "ro-claude-code", "ready_hosts": ["ai-rooted"]}],
+                        "withheld": []}
+            files = {"ro-claude-code.yaml": spec_bytes}
+            agents.write_directory(staged, files, agents.manifest_for(files, plan_doc, {}))
+            roster = {"kind": agents.ROSTER_KIND, "omnigent_version": agents.OMNIGENT_VERSION,
+                      "names": ["claude-native-ui", "polly"]}
+            # A staged render is never mounted: the server reads only an activated directory.
+            with self.assertRaisesRegex(ValueError, "active"):
+                validate(dict(complete(), OMNIGENT_AGENT_SPEC_DIR=str(staged)))
+            agents.activate(staged, active, roster)
+            validate(dict(complete(), OMNIGENT_AGENT_SPEC_DIR=str(active)))
+            (active / "server.env").chmod(0o666)
+            with self.assertRaisesRegex(ValueError, "writable"):
+                validate(dict(complete(), OMNIGENT_AGENT_SPEC_DIR=str(active)))
+        for bad in ({"OMNIGENT_BUILTIN_AGENT_DIRS": "/etc/omnigent/agents/ro-claude-code.yaml"},
+                    {"OMNIGENT_BUILTIN_AGENT_DIRS": ""},
+                    {"OMNIGENT_SEEDED_AGENTS": "polly"},
+                    {"OMNIGENT_AGENT_SPEC_DIR": "relative/dir"},
+                    {"OMNIGENT_AGENT_SPEC_DIR": "/nonexistent/rootedops-agents"}):
+            with self.assertRaises(ValueError, msg=bad):
+                validate(dict(complete(), **bad))
+
     def test_env_example_pins_verified_digests_and_leaves_secrets_blank(self):
         env_values = host_recovery.template()
         self.assertEqual(env_values["OMNIGENT_SERVER_IMAGE"], VERIFIED_SERVER_IMAGE)
@@ -84,6 +141,8 @@ class OmnigentConfigTests(unittest.TestCase):
         self.assertEqual(env_values["OMNIGENT_OIDC_ISSUER"], "https://auth.danks.store/application/o/omnigent/")
         self.assertEqual(env_values["OMNIGENT_OIDC_ALLOWED_DOMAINS"], "")
         self.assertEqual(env_values["OMNIGENT_OIDC_ORIGIN_HOST"], "auth.danks.store")
+        self.assertEqual(env_values["OMNIGENT_DEVICE_GRANT_ENABLED"], "false")
+        self.assertEqual(env_values["OMNIGENT_DEVICE_CLIENT_SECRET"], "")
         for secret in (
             "OMNIGENT_DB_PASSWORD",
             "OMNIGENT_OIDC_CLIENT_ID",
@@ -114,7 +173,15 @@ class OmnigentConfigTests(unittest.TestCase):
         self.assertIn("omnigent", postgres["profiles"])
         self.assertNotIn("ports", postgres)
         self.assertEqual(["127.0.0.1:${OMNIGENT_HTTP_PORT:-18080}:8000"], server["ports"])
-        self.assertEqual(["omnigent_data:/data"], server["volumes"])
+        self.assertEqual(["omnigent_data:/data",
+                          "${OMNIGENT_AGENT_SPEC_DIR:-./omnigent-agents-none}:/etc/omnigent/agents:ro"],
+                         server["volumes"])
+        # Seeding variables come only from the active directory's server.env, and stay unset without one.
+        self.assertEqual([{"path": "${OMNIGENT_AGENT_SPEC_DIR:-./omnigent-agents-none}/server.env",
+                           "required": False}], server["env_file"])
+        self.assertNotIn("OMNIGENT_BUILTIN_AGENT_DIRS", server["environment"])
+        self.assertNotIn("OMNIGENT_SEEDED_AGENTS", server["environment"])
+        self.assertEqual([p.name for p in (ROOT / "docker/omnigent-agents-none").iterdir()], ["README.md"])
         self.assertEqual(server["extra_hosts"], ["${OMNIGENT_OIDC_ORIGIN_HOST:-auth.danks.store}:host-gateway"])
         self.assertNotIn("extra_hosts", postgres)
         self.assertTrue(server["read_only"])
@@ -124,6 +191,14 @@ class OmnigentConfigTests(unittest.TestCase):
         self.assertIn("no-new-privileges:true", postgres["security_opt"])
         self.assertEqual("1", server["environment"]["OMNIGENT_AUTH_ENABLED"])
         self.assertEqual("oidc", server["environment"]["OMNIGENT_AUTH_PROVIDER"])
+        self.assertEqual(
+            "${OMNIGENT_DEVICE_GRANT_ENABLED:-false}",
+            server["environment"]["OMNIGENT_DEVICE_GRANT_ENABLED"],
+        )
+        self.assertEqual(
+            "${OMNIGENT_DEVICE_CLIENT_SECRET:-}",
+            server["environment"]["OMNIGENT_DEVICE_CLIENT_SECRET"],
+        )
         self.assertEqual("/data/admin-credentials", server["environment"]["OMNIGENT_ADMIN_CREDENTIALS_PATH"])
         self.assertIn("healthcheck", server)
         self.assertIn("healthcheck", postgres)
@@ -200,12 +275,17 @@ class OmnigentConfigTests(unittest.TestCase):
     def test_host_recovery_keeps_omnigent_disabled_and_sanitized_in_testn(self):
         env = host_recovery.environment()
         self.assertEqual(env["COMPOSE_PROFILES"], "")
+        # TestN never inherits pinned production agents.
+        self.assertEqual(env.get("OMNIGENT_BUILTIN_AGENT_DIRS", ""), "")
+        self.assertEqual(env.get("OMNIGENT_AGENT_SPEC_DIR", ""), "")
         self.assertEqual(env["OMNIGENT_DOMAIN"], "omnigent-test.dankmushrooms.net")
         self.assertEqual(env["OMNIGENT_PUBLIC_HOST"], "omnigent-test.dankmushrooms.net")
         self.assertEqual(env["OMNIGENT_OIDC_ORIGIN_HOST"], host_recovery.HOSTS["authentik"])
         self.assertEqual(env["OMNIGENT_OIDC_ISSUER"], "https://" + host_recovery.HOSTS["authentik"] + "/application/o/omnigent/")
         self.assertEqual(env["OMNIGENT_OIDC_CLIENT_ID"], "")
         self.assertEqual(env["OMNIGENT_OIDC_CLIENT_SECRET"], "")
+        self.assertEqual(env["OMNIGENT_DEVICE_GRANT_ENABLED"], "false")
+        self.assertEqual(env["OMNIGENT_DEVICE_CLIENT_SECRET"], "")
         self.assertEqual(len(env["OMNIGENT_DB_PASSWORD"]), 64)
         self.assertEqual(len(env["OMNIGENT_OIDC_COOKIE_SECRET"]), 64)
 
