@@ -310,7 +310,7 @@ class Release:
         self.save_state(host_services_revision=self.git(self.args.repo, 'rev-parse', 'HEAD'))
 
     def n8n_command(self, *extra):
-        return ['python3', '-B', self.args.repo / 'scripts/install_n8n_workflows.py', '--container', self.profile['n8n_container'], *extra]
+        return ['sudo', 'python3', '-B', self.args.repo / 'scripts/install_n8n_workflows.py', '--container', self.profile['n8n_container'], *extra]
 
     def n8n(self):
         if not self.running(self.profile['n8n_container']):
@@ -455,7 +455,13 @@ class Component:
         """Inspect actual live writers via commerce_operating_defaults.py, volatile markers, and n8n state."""
         active_timers, active_markers, published_workflows, stock_writers_active = [], [], [], []
         operating_defaults = None
-        res = self.release.call(['sudo', self.release.python, '-B', self.args.repo / 'scripts/commerce_operating_defaults.py', 'status'])
+        status_cmd = [
+            'sudo', self.release.python, '-B', self.args.repo / 'scripts/commerce_operating_defaults.py', 'status',
+            '--run-dir', str(self.args.run_dir), '--systemd-dir', str(self.args.systemd_dir),
+        ]
+        if self.args.run_dir != Path('/run/rootedops'):
+            status_cmd.extend(['--config-dir', str(self.args.state_dir / 'config')])
+        res = self.release.call(status_cmd)
         if res.returncode == 0:
             try:
                 found = json.loads(res.stdout)
