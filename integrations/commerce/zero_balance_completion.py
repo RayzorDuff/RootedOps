@@ -117,4 +117,3 @@ def complete(db, records, snap, remote, *, policy, origin, cutoff_iso, deliver, 
     if result['status'] == 'completion_conflict':
         return review('completion_conflict', digest)
     return out(completion='retry', reason='woo_response_uncertain')
-
