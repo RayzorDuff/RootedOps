@@ -1,0 +1,45 @@
+{
+  "schema_version": "chatgpt-v1",
+  "notes": "Default-deny selective template for BookWorks INFRASTRUCTURE DEVELOPMENT ONLY. Exclude general manuscripts, private drafts, and publication content unless separately authorized. Copy outside Git (mode 0600) before use.",
+  "exclude_conversation_ids": [],
+  "exclude_gizmo_ids": [],
+  "exclude_title_patterns": [
+    "(?i)draft|manuscript|chapter|personal"
+  ],
+  "redaction_rules": [],
+  "include_bundled_attachments": false,
+  "upload_lossless_tree_artifact": true,
+  "archive_imported_sessions": true,
+  "block_on_probable_secrets": true,
+  "projects": [
+    {
+      "omnigent_project_name": "BookWorks-Infrastructure",
+      "repository": null,
+      "selected": false,
+      "chatgpt_gizmo_ids": [],
+      "conversation_ids": [],
+      "exclude_conversation_ids": [],
+      "project_instructions": null,
+      "objectives": [],
+      "architecture_decisions": [],
+      "operational_conventions": [
+        "Selective scope: migrate infrastructure and document-build pipeline development threads ONLY.",
+        "Do NOT bulk-import BookWorks manuscripts, private drafts, or editorial content.",
+        "BookWorks owns canonical document builds and approved publication content."
+      ],
+      "repository_references": [
+        "docs/engineering/specifications/publication.md"
+      ],
+      "issue_references": [],
+      "acceptance_evidence": [],
+      "known_limitations": [
+        "Selective migration only; requires per-conversation review rather than whole-project gizmo selection.",
+        "Official ChatGPT exports omit Project custom instructions, sidebar reference files, and persistent Memory."
+      ],
+      "terminology": {},
+      "local_reference_files": [],
+      "default_workspace": null,
+      "memory_entries": []
+    }
+  ]
+}
