@@ -66,6 +66,20 @@ ROLES = {
         'optional': {'COMMERCE_CATALOG_TLS_CERT', 'COMMERCE_CATALOG_TLS_KEY',
                      'COMMERCE_CATALOG_TLS_CLIENT_CA'},
     },
+    # On-demand catalog request endpoint for n8n (MP 099): restricted MP catalog worker login,
+    # ERP and Woo catalog credentials, explicit HTTPS origins and its own bearer token.
+    'catalog-requests': {
+        'required': {'COMMERCE_CATALOG_MP_DSN', 'ERP_AUTHORIZATION', 'WOO_AUTHORIZATION',
+                     'COMMERCE_CATALOG_ERP_ORIGIN', 'COMMERCE_CATALOG_WOO_ORIGIN',
+                     'COMMERCE_CATALOG_REQUESTS_TOKEN'},
+        'optional': {'COMMERCE_CATALOG_SITE_KEY'},
+    },
+    # On-demand ERPNext Item Group refresh for n8n: read-only ERP credential, no WooCommerce credential.
+    'catalog-metadata': {
+        'required': {'COMMERCE_CATALOG_MP_DSN', 'COMMERCE_CATALOG_ERP_READ_AUTHORIZATION',
+                     'COMMERCE_CATALOG_ERP_ORIGIN', 'COMMERCE_CATALOG_METADATA_TOKEN'},
+        'optional': {'COMMERCE_CATALOG_SITE_KEY'},
+    },
     # Actual postage reconciliation worker: restricted MP postage role + ERP accounting + proof key.
     'postage': {
         'required': {'MP_POSTAGE_DSN', 'ERP_AUTHORIZATION', 'COMMERCE_POSTAGE_EVIDENCE_KEY'},
@@ -161,6 +175,9 @@ def project(source, destination, role):
             raise ValueError('Operator identity signing key must be high entropy')
         seen['COMMERCE_LIVE_INBOX_DSN'] = seen.pop('COMMERCE_OPERATOR_INBOX_DSN')
         seen['COMMERCE_LIVE_MP_DSN'] = seen.pop('COMMERCE_OPERATOR_MP_DSN')
+    for name in ('COMMERCE_CATALOG_REQUESTS_TOKEN', 'COMMERCE_CATALOG_METADATA_TOKEN'):
+        if name in seen and len(seen[name]) < 43:
+            raise ValueError('Catalog endpoint token must be high entropy')
     if role == 'notifications':
         seen['WOO_AUTHORIZATION'] = seen.pop('COMMERCE_WOO_FULFILLMENT_AUTHORIZATION')
     if role == 'receiver' and len(seen['COMMERCE_LIVE_WEBHOOK_SECRET']) < 32:

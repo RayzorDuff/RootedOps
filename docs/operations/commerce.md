@@ -398,17 +398,17 @@ A product outside the fixed 24-product cohort is sellable only in
 `dynamic_reviewed` mode. Legacy `legacy_24` mode neither publishes its stock nor
 admits its orders.
 
-- **Creation**: the catalog request worker (below) creates the non-sellable draft
+- **Creation**: automatic processing (below) creates the non-sellable draft
   with the declared visibility (hidden when none is declared) and records the
   visibility it reads back.
 - **Reviewed apply**: after an operator saves the intent and chooses *Apply to Woo*,
-  run the catalog visibility worker with the restricted `mp_catalog_worker` login.
-  It verifies the product ID, SKU and `_rootedops_source_key`, changes only
-  `catalog_visibility` on the parent or simple product and records Woo's readback.
-  A lost response leaves the request uncertain until a readback resolves it; the
-  write is never resent blindly. The private configuration contains `mp_dsn`,
-  `woo_origin`, `woo_authorization` and `site_key`. Without
-  `--confirm-live-woo-write` the worker makes no change (command below).
+  automatic processing (below) applies it within about a minute. It verifies the
+  product ID, SKU and `_rootedops_source_key`, changes only `catalog_visibility`
+  on the parent or simple product and records Woo's readback. A lost response
+  leaves the request uncertain; automatic reconciliation reads the product back
+  (once per run, up to five attempts) and writes the absolute value again only when the
+  readback shows it did not apply. After five attempts the operator checks the
+  product and cancels the request from the page.
 - **Drift**: `rootedops_mp_stock` reads back each listing's type, purchasability,
   parent status, parent catalog visibility and whether every variation attribute is
   fixed. `mp_publication.py` reports these to MushroomProcess after the stock
@@ -416,54 +416,32 @@ admits its orders.
   A reporting failure is returned with the publication result and never fails stock
   publication. Stock and editorial publication never write visibility.
 
-```bash
-python3 scripts/commerce_catalog_visibility.py --config /run/credentials/catalog-visibility/catalog.json \
-  --max-requests 1 --confirm-live-woo-write
-```
-
 Deploy the updated `rootedops-fulfillment.php` mu-plugin for stock-publication drift
-reports. Until then, visibility is verified only by the apply worker.
+reports. Until then, visibility is verified only when a request is applied.
 
 ### New products and existing-product links (MushroomProcess `096`)
 
 Operators queue two kinds of request in Inventory & Commerce Mapping. **Request
 New ERP + Woo Drafts** asks for new ERPNext and WooCommerce drafts. **Save Link +
 Request Verification** asks to verify products that already exist. Neither request
-activates a mapping. Run the catalog request worker yourself; no timer or
-workflow runs it. MushroomProcess shows *request queued* until you do.
-
-```bash
-# Preview: lists the work a live run would take and keeps no change.
-python3 scripts/commerce_catalog_requests.py --config /run/credentials/catalog-requests/catalog.json
-# Process up to five requests.
-python3 scripts/commerce_catalog_requests.py --config /run/credentials/catalog-requests/catalog.json \
-  --limit 5 --confirm-live-writes
-```
+activates a mapping. [Automatic processing](#automatic-catalog-request-processing-mushroomprocess-099)
+executes each request within about a minute; the page shows its progress.
 
 **ERPNext Item Groups (MushroomProcess `097`).** The new-product form offers
-ERPNext's leaf Item Groups from a snapshot that this worker records, so Appsmith
-never holds ERP credentials. Record it after installing 097 and whenever Item
-Groups change (the page marks the list stale after 24 hours):
+ERPNext's leaf Item Groups from a snapshot recorded in MushroomProcess, so
+Appsmith never holds ERP credentials. The snapshot loads automatically once
+processing is enabled and refreshes every 12 hours; **Refresh Item Groups** on
+the page asks for an immediate refresh after Item Groups change in ERPNext. The
+page shows when the list was last refreshed and marks it stale after 24 hours.
 
-```bash
-# Read-only ERPNext GET; records the list in MushroomProcess and processes no request.
-python3 scripts/commerce_catalog_requests.py --config /run/credentials/catalog-requests/catalog.json \
-  --refresh-item-groups
-```
-
-The ERP user needs read access to Item Group. An empty, malformed or possibly
+The read-only ERP credential needs read access to Item Group. An empty, malformed or possibly
 truncated (more than 500) list is refused and the previous snapshot stays in use.
 MushroomProcess refuses a creation request whose Item Group is not in the latest
 snapshot.
 
-The private configuration (mode `0600` or a systemd credential named
-`catalog.json`) contains `mp_dsn` (the restricted `mp_catalog_worker` login),
-`woo_origin`, `woo_authorization`, `erp_origin`, `erp_authorization` (a Sales
-Manager API key) and `site_key`. These are the same keys that the visibility and
-tax workers use. The command prints a JSON summary. It exits `1` when any request
-failed or is uncertain.
-
-Each run does three things, in order:
+Requests run with the restricted `mp_catalog_worker` login and the ERPNext
+(Sales Manager API key) and WooCommerce credentials of the `catalog-requests`
+role. Each run does three things, in order:
 
 1. **Recover interrupted claims.** A claim older than `--stale-minutes` (default
    15) becomes *uncertain* and is only reconciled.
@@ -488,7 +466,7 @@ Each run does three things, in order:
    creates a product while reconciling.
 
 The worker claims only creation and link requests. Remote shutdowns are settled by
-stock publication readback, not by this worker.
+stock publication readback, not by automatic catalog processing.
 
 Outcomes, and what to do in MushroomProcess:
 
@@ -496,7 +474,7 @@ Outcomes, and what to do in MushroomProcess:
 | --- | --- | --- |
 | Completed | Identities were read back and recorded as verified | Review content, price, tax and visibility, then activate |
 | Failed | A definite refusal (for example a WooCommerce 4xx, an ERPNext validation error, a SKU used by another product, or a reconcile that found nothing). Nothing was created in WooCommerce by that step | Read the error, correct the cause, then *Retry Failed Request* or *Abandon Draft* |
-| Uncertain | WooCommerce or ERPNext may have applied the write, but the response was lost, or a later step failed | Run the worker again. Do not resubmit |
+| Retry scheduled (uncertain) | WooCommerce or ERPNext may have applied the write, but the response was lost, or a later step failed | Wait; automatic reconciliation checks again each minute (the page shows the attempt). Do not resubmit |
 | Reconciliation stopped | Five reconcile attempts gave no definite answer | Search ERPNext and WooCommerce for the reserved SKU and source key, then confirm the check and *Cancel Request* in MushroomProcess; *Retry Failed Request* searches before creating |
 
 A lost response never produces a duplicate. Every attempt searches before it
@@ -520,7 +498,7 @@ Each system owns one part of a product. Edit each part only where it is owned:
 | Price | ERPNext Item Price on the reviewed price list. Publication checks that WooCommerce shows the same regular price and never changes it |
 | Tax classification | ERPNext Item **Commerce > Tax Classification** (reviewed tax procedure) |
 | Storefront visibility, mapping, sellability and stock | MushroomProcess Inventory & Commerce Mapping |
-| WooCommerce publication | MushroomProcess **Request Publication**, executed by this worker |
+| WooCommerce publication | MushroomProcess **Request Publication**, executed by automatic processing |
 
 The Item dialog and the Commercial Product Content form save through the same
 controller: either updates the Item's name and description to match. ERPNext
@@ -538,7 +516,7 @@ supplies them to Yoast's title and description instead of printing its own tag.
 WooCommerce's product editor does not show these fields; view them with the page
 source or the SEO plugin's preview. No other SEO plugin is required.
 
-**Publication requests.** The same worker run processes MushroomProcess publication
+**Publication requests.** The same automatic run processes MushroomProcess publication
 and editorial-check requests after creation and link requests:
 
 - **Publication** reads the ERPNext Commercial Product Content, the ERPNext Item
@@ -561,6 +539,132 @@ and editorial-check requests after creation and link requests:
 
 The ERP user additionally needs read access to Item Price. Publication of a
 variation is refused; publish its parent product in WooCommerce.
+
+### Automatic catalog request processing (MushroomProcess `099`)
+
+Operators manage products entirely in Appsmith (Inventory & Commerce Mapping),
+ERPNext and WooCommerce. No terminal step is part of ordinary product
+management. Two n8n workflows run the reviewed executors on a schedule through
+two authenticated host endpoints; the design and its security boundary are
+recorded in the [catalog request execution decision](../engineering/decisions/catalog-request-execution.md).
+
+| Request | Who executes it | Cadence |
+| --- | --- | --- |
+| New ERP + Woo drafts, existing-product link verification | n8n **RootedOps - Catalog Requests** | every minute |
+| Reviewed publication, editorial check | same run, after creation and link requests | every minute |
+| Visibility apply (*Apply to Woo*) and its reconciliation | same run, after publication | every minute |
+| ERPNext Item Groups | n8n **RootedOps - Catalog Item Groups** | operator request within 5 minutes; otherwise every 12 hours |
+| Remote shutdown after *Disable* | stock publication readback (`dank-woo-stock.timer`) | every minute |
+| Tax readiness | reviewed catalog tax reconciler (`rootedops-catalog-tax.timer`) | its existing schedule |
+
+Each request has exactly one executor, so nothing is claimed twice. Automatic
+processing executes only what an operator saved and confirmed in MushroomProcess;
+it never publishes a draft that was not submitted for publication, never activates
+a mapping and never changes tax or stock. Every run records a heartbeat in
+MushroomProcess. The page shows, for each request: *Submitted*, *Queued*,
+*Processing*, *Completed*, *Retry scheduled (attempt n of 5)*, *Needs review*,
+*Failed*, *Cancelled*, or *Automatic processing is not running* when no run has
+been recorded recently. While a request is outstanding, the page refreshes itself
+every 15 seconds for up to 10 minutes; **Refresh Status** reloads at any time
+without changing the selected mapping.
+
+**Newly activated products and stock.** In `dynamic_reviewed` mode, stock
+publication and order admission read the active cohort from MushroomProcess on
+every run, so a mapping becomes eligible as soon as it is activated; no per-product
+configuration exists. In `legacy_24` mode only the fixed 24 products are
+published, and a new product's activation has no storefront stock effect. Moving
+to `dynamic_reviewed` is the one-time reviewed transition in
+[step 4 above](#cohort-bootstrap-dynamic-publication-and-rollback); it is not a
+per-product step, and it must not be used to bypass a guard.
+
+#### Install and enable (administrator, once per host)
+
+This is deployment work performed by an administrator under the reviewed
+deployment procedure; it is not part of product management.
+
+1. Apply MushroomProcess migration `099` (MushroomProcess `docs/UPGRADING.md`).
+2. Add to the private `.env` (see `.env.example`): `COMMERCE_CATALOG_ERP_ORIGIN`,
+   `COMMERCE_CATALOG_WOO_ORIGIN`, `COMMERCE_CATALOG_ERP_READ_AUTHORIZATION` (an
+   ERPNext API key with read access to Item Group only), two independent tokens
+   `COMMERCE_CATALOG_REQUESTS_TOKEN` and `COMMERCE_CATALOG_METADATA_TOKEN`
+   (`openssl rand -base64 48`), and the two URLs n8n uses,
+   `COMMERCE_CATALOG_REQUESTS_URL=http://<bridge>:8104` and
+   `COMMERCE_CATALOG_METADATA_URL=http://<bridge>:8105`, where `<bridge>` is the
+   host address of the n8n container's Docker network gateway.
+   `COMMERCE_CATALOG_MP_DSN`, `ERP_AUTHORIZATION` and `WOO_AUTHORIZATION` are the
+   existing catalog settings.
+3. Install the units, project the two roles and bind the sockets to the bridge
+   address (the projections are `0600` in `/run/rootedops`):
+
+```bash
+BRIDGE=172.18.0.1  # the reviewed n8n bridge gateway address
+sudo python3 scripts/deploy_commerce_release_b.py install --dotenv .env \
+  --roles catalog-requests catalog-metadata --catalog-bind "$BRIDGE"
+```
+
+4. Restrict the ports to the n8n network (example for the default `ufw`/`nft`
+   setup: allow TCP 8104–8105 from the n8n subnet on the bridge interface only and
+   drop it from every other source). The sockets never listen on a public address;
+   the helper refuses one.
+5. Recreate n8n so it receives the four new variables (`docker compose up -d n8n`)
+   and import the workflows inactive, keeping their fixed IDs:
+
+```bash
+python3 scripts/install_n8n_workflows.py --dry-run
+python3 scripts/install_n8n_workflows.py
+```
+
+6. Authorize each endpoint for exactly the projection you reviewed, then start
+   its socket:
+
+```bash
+sha=$(sha256sum /run/rootedops/commerce-catalog-metadata.env | cut -d' ' -f1)
+sudo python3 scripts/deploy_commerce_release_b.py activate --component catalog-metadata \
+  --config /run/rootedops/commerce-catalog-metadata.env --confirm-policy-sha256 "$sha"
+sudo systemctl start rootedops-catalog-metadata.socket
+```
+
+   Repeat for `catalog-requests`. The authorization is volatile: a reboot,
+   restore or changed projection (for example a rotated credential) leaves the
+   endpoint answering *disabled* until it is authorized again.
+7. Activate **RootedOps - Catalog Item Groups** in the n8n editor, confirm the
+   page shows a fresh Item Group list, then activate **RootedOps - Catalog
+   Requests**. Activating a workflow is the explicit production enablement.
+
+Health: `curl -s -H "Authorization: Bearer $TOKEN" "http://$BRIDGE:8104/v1/health"`
+reports whether the endpoint is authorized and configured, without values. The
+n8n execution list keeps failed runs; MushroomProcess keeps the durable outcome.
+
+#### Disable, restore and roll back
+
+- **Pause processing**: deactivate the n8n workflow. Requests stay queued and the
+  page reports that automatic processing is not running.
+- **Disable writes**: `sudo python3 scripts/deploy_commerce_release_b.py rollback
+  --component catalog-requests` removes the authorization, then stop the socket.
+  A run in progress finishes its current request; MushroomProcess's claim fences
+  and reconciliation cover an interrupted one.
+- **Backup**: the backup writer fence stops the two sockets and waits for any
+  running request to finish before capture, then restarts only sockets that were
+  running.
+- **Restore or rebuild**: authorizations are not restored, so endpoints answer
+  *disabled* and make no remote write until an administrator authorizes the
+  restored environment (step 6). Restored n8n workflows may still be active and
+  will record failed runs until then; deactivate them if processing stays off.
+- **Roll back the release**: deactivate both workflows, remove both
+  authorizations and stop the sockets. The CLI executors below remain available.
+  MushroomProcess 099 is additive; the earlier Appsmith export works with it.
+
+#### Diagnostics (administrators)
+
+The command-line executors remain for diagnosis and for isolated rehearsal; they
+use the same code paths and fences and need no change to run alongside automatic
+processing, since MushroomProcess claims each request once. They are not an
+operator procedure.
+
+```bash
+# Preview creation, link and publication work without keeping any change.
+python3 scripts/commerce_catalog_requests.py --config /run/credentials/catalog-requests/catalog.json
+```
 
 ## Recurring Commercial Catalog Publication (`#86`)
 

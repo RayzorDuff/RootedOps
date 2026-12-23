@@ -43,6 +43,10 @@ SYSTEMD_UNITS = (
     'rootedops-catalog-tax.service',
     'rootedops-catalog-tax.timer',
     'rootedops-catalog-participant@.service',
+    'rootedops-catalog-requests.socket',
+    'rootedops-catalog-requests@.service',
+    'rootedops-catalog-metadata.socket',
+    'rootedops-catalog-metadata@.service',
     'rootedops-postage-reconciliation.service',
     'rootedops-postage-reconciliation.timer',
     'rootedops-commerce-notifications.service',
@@ -60,6 +64,8 @@ COMPONENT_MARKERS = {
         'catalog-participant-checkout-authorized',
     ),
     'catalog-tax': ('catalog-tax-authorized',),
+    'catalog-requests': ('catalog-requests-authorized',),
+    'catalog-metadata': ('catalog-metadata-authorized',),
     'admission': ('commerce-order-worker-authorized',),
     'gift-admission': ('commerce-order-worker-authorized',),
     'postage': ('commerce-postage-authorized',),
@@ -77,6 +83,8 @@ COMPONENT_UNITS = {
         'rootedops-catalog-participant@checkout.service',
     ),
     'catalog-tax': ('rootedops-catalog-tax.timer', 'rootedops-catalog-tax.service'),
+    'catalog-requests': ('rootedops-catalog-requests.socket',),
+    'catalog-metadata': ('rootedops-catalog-metadata.socket',),
     'admission': ('rootedops-order-admission.timer', 'rootedops-order-admission.service'),
     'gift-admission': ('rootedops-order-admission.timer', 'rootedops-order-admission.service'),
     'postage': ('rootedops-postage-reconciliation.timer', 'rootedops-postage-reconciliation.service'),
@@ -157,6 +165,8 @@ def project_roles(dotenv: Path, run_dir: Path, roles: list, *, dry_run: bool = F
         'checkout-tax': 'commerce-checkout-tax.env',
         'catalog-tax': 'commerce-catalog-tax.env',
         'catalog-participant': 'commerce-catalog-participant.env',
+        'catalog-requests': 'commerce-catalog-requests.env',
+        'catalog-metadata': 'commerce-catalog-metadata.env',
         'postage': 'commerce-postage.env',
         'notifications': 'commerce-notifications.env',
     }
@@ -289,6 +299,8 @@ def detect_interrupted_activation(run_dir: Path) -> dict:
         'commerce-checkout-tax-authorized': 'commerce-checkout-tax.env',
         'commerce-postage-authorized': 'commerce-postage.env',
         'commerce-notifications-authorized': 'commerce-notifications.env',
+        'catalog-requests-authorized': 'commerce-catalog-requests.env',
+        'catalog-metadata-authorized': 'commerce-catalog-metadata.env',
     }
     missing_env_for_active = [
         env_name for marker, env_name in marker_env_map.items()
@@ -377,6 +389,10 @@ def activate_component(component: str, run_dir: Path, config_path: Path, confirm
     actual = sha256_file(config_path)
     if actual != confirm_sha256:
         raise ValueError('Policy SHA-256 mismatch; review current configuration before activating')
+    if component in CATALOG_ENDPOINTS:
+        staged = run_dir / CATALOG_ENDPOINTS[component]
+        if config_path.is_symlink() or staged.is_symlink() or config_path.resolve() != staged.resolve():
+            raise ValueError('Review the exact projected catalog endpoint environment before activation')
     staged_configs = {
         'admission': 'commerce-order.json',
         'gift-admission': 'commerce-order.json',
@@ -418,11 +434,34 @@ def activate_component(component: str, run_dir: Path, config_path: Path, confirm
     )
 
 
+CATALOG_ENDPOINTS = {
+    'catalog-requests': 'commerce-catalog-requests.env',
+    'catalog-metadata': 'commerce-catalog-metadata.env',
+}
+CATALOG_PORTS = {'catalog-requests': 8104, 'catalog-metadata': 8105}
+
+
+def install_catalog_bind(systemd_dir: Path, bind_address: str, *, dry_run: bool = False) -> list:
+    """Bind both catalog endpoint sockets to the reviewed private bridge address (drop-ins)."""
+    if not validate_private_bind(bind_address):
+        raise ValueError('Catalog endpoints bind only to a loopback or private bridge address')
+    written = []
+    for component, port in CATALOG_PORTS.items():
+        unit = f'rootedops-{component}.socket'
+        text = f'[Socket]\nListenStream=\nListenStream={bind_address}:{port}\n'
+        target = systemd_dir / (unit + '.d') / 'bind.conf'
+        if not dry_run and (not target.is_file() or target.read_text() != text):
+            atomic_write_private(target, text, mode=0o644)
+        written.append(dict(unit=unit, listen=f'{bind_address}:{port}'))
+    return written
+
+
 def rollback_component(component: str, run_dir: Path) -> dict:
     if component == 'all':
         targets = sorted({m for markers in COMPONENT_MARKERS.values() for m in markers})
         units = []
-        for comp in ('notifications', 'postage', 'admission', 'catalog-tax', 'catalog-participants', 'checkout-tax', 'receiver', 'operator'):
+        for comp in ('notifications', 'postage', 'admission', 'catalog-requests', 'catalog-metadata',
+                     'catalog-tax', 'catalog-participants', 'checkout-tax', 'receiver', 'operator'):
             units.extend(COMPONENT_UNITS[comp])
     elif component in COMPONENT_MARKERS:
         targets = list(COMPONENT_MARKERS[component])
@@ -546,6 +585,9 @@ SCHEDULED = {
 DAEMONS = {
     'rootedops-order-operator.service': 'commerce-order-operator-authorized',
     'rootedops-checkout-tax.service': 'commerce-checkout-tax-authorized',
+    # Listening sockets; each connection starts one short-lived run.
+    'rootedops-catalog-requests.socket': 'catalog-requests-authorized',
+    'rootedops-catalog-metadata.socket': 'catalog-metadata-authorized',
 }
 
 
@@ -554,6 +596,10 @@ def upgrade_authorizations(run_dir, etc_dir, markers, blockers):
         'commerce-order-worker-authorized': ('admission', run_dir / 'commerce-order.json', 'worker'),
         'commerce-checkout-tax-authorized': ('checkout-tax', run_dir / 'commerce-checkout-tax.json', 'checkout-tax'),
         'commerce-notifications-authorized': ('notifications', etc_dir / 'commerce-notifications.json', 'notifications'),
+        'catalog-requests-authorized': ('catalog-requests', run_dir / CATALOG_ENDPOINTS['catalog-requests'],
+                                        'catalog-requests'),
+        'catalog-metadata-authorized': ('catalog-metadata', run_dir / CATALOG_ENDPOINTS['catalog-metadata'],
+                                        'catalog-metadata'),
     }
     roles = set()
     for marker in markers:
@@ -631,7 +677,8 @@ def host_install_plan(repo: Path, systemd_dir: Path, run_dir: Path, etc_dir: Pat
     runtime = check_venv_psycopg(runtime_root / '.commerce-venv')
     if not runtime['ok']:
         blockers.append('runtime_venv_not_ready')
-    for name in ('integrations/commerce/production_order.py', 'scripts/commerce_catalog_participant.py'):
+    for name in ('integrations/commerce/production_order.py', 'scripts/commerce_catalog_participant.py',
+                 'scripts/commerce_catalog_endpoint.py', 'integrations/commerce/catalog_automation.py'):
         if not (runtime_root / name).is_file():
             blockers.append('runtime_source_missing:' + name)
     active = []
@@ -695,6 +742,7 @@ def main():
                       help='Allow existing authorized USPS label worker, operator API, and legacy :8102 receiver during in-place upgrade')
     inst.add_argument('--inbox-config', type=Path, help='Reviewed receiver configuration for inbox schema preparation')
     inst.add_argument('--inbox-operator-env', type=Path, help='Existing separate read-only operator projection')
+    inst.add_argument('--catalog-bind', help='Private bridge address n8n uses to reach the catalog endpoints')
 
     mig = sub.add_parser('migrate-config', help='Upgrade legacy commerce-order.json to Release B schema')
     mig.add_argument('source', type=Path)
@@ -768,7 +816,8 @@ def main():
                               preserve_operator=plan['preserve_operator'], runtime_root=args.runtime_root,
                               runtime_user=args.runtime_user)
         roles = project_roles(args.dotenv, args.run_dir, args.roles, dry_run=args.dry_run) if args.dotenv else []
-        print(json.dumps(dict(installed_units=units, projected_roles=roles,
+        binds = install_catalog_bind(args.systemd_dir, args.catalog_bind, dry_run=args.dry_run) if args.catalog_bind else []
+        print(json.dumps(dict(installed_units=units, projected_roles=roles, catalog_endpoint_binds=binds,
                               standalone_operator_preserved=standalone['present'],
                               inbox_schema_prepared=bool(inbox_roles and not args.in_place_upgrade), writers_activated=False), indent=2, sort_keys=True))
     elif args.command == 'migrate-config':

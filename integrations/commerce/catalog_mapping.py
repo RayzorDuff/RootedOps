@@ -437,6 +437,19 @@ def execute_visibility_request(mp, woo, *, site="danks.store", actor="catalog-wo
     req = _visibility_worker(mp, {"action": "claim", "provider": "woocommerce", "site_key": site, "actor": actor})
     if not req or req.get("status") != "claimed":
         return req or None
+    return apply_visibility_request(mp, woo, req, actor=actor)
+
+
+def apply_visibility_request(mp, woo, req, *, actor="catalog-worker", read_failure="fail"):
+    """Apply one claimed visibility request (a pending claim or a reconcile-only claim).
+
+    The product is read first; the field is written only when Woo differs, and
+    the request completes only on a readback for the verified identity. The
+    write sets an absolute value, so a reconcile claim may repeat it after a
+    readback shows the change did not apply. ``read_failure="uncertain"`` leaves
+    a failed first read uncertain (retried by bounded reconciliation) instead of
+    failing the request.
+    """
     base = {"request_id": req["request_id"], "claim_token": req["claim_token"], "actor": actor}
     if req["visibility"] not in CATALOG_VISIBILITIES:
         return _visibility_worker(mp, dict(base, action="fail", error="Unsupported visibility"))
@@ -450,6 +463,9 @@ def execute_visibility_request(mp, woo, *, site="danks.store", actor="catalog-wo
     try:
         product, variation = read()
     except Exception as exc:
+        if read_failure == "uncertain" and not _definite_rejection(exc):
+            return _visibility_worker(mp, dict(base, action="uncertain",
+                                               error=f"Woo readback failed ({_describe(exc)}); retried automatically"))
         return _visibility_worker(mp, dict(base, action="fail", error=f"Woo readback failed ({type(exc).__name__})"))
     owner = variation if variation is not None else product
     identity_ok = (
@@ -478,6 +494,39 @@ def execute_visibility_request(mp, woo, *, site="danks.store", actor="catalog-wo
             raise
     return _visibility_worker(mp, dict(base, action="complete",
                                        readback=visibility_readback(req["ecommerce_id"], product, variation)))
+
+
+def process_visibility_requests(mp, woo, *, site, provider="woocommerce", limit=5, stale_minutes=15,
+                                actor="catalog-request-worker"):
+    """Recover interrupted visibility claims, then apply pending and reconcile uncertain ones (MP 099).
+
+    Each request was saved and confirmed by an operator. Reconciliation is
+    bounded by MushroomProcess (five attempts); after that the operator reviews
+    and cancels the request from the page.
+    """
+    base = {"provider": provider, "site_key": site, "actor": actor}
+    recovered = _catalog_worker(mp, dict(base, action="recover_visibility",
+                                         stale_minutes=stale_minutes)).get("recovered", 0)
+    processed = []
+    for mode in ("pending", "reconcile"):
+        while len(processed) < limit:
+            req = _catalog_worker(mp, dict(base, action="claim_visibility", mode=mode))
+            if not req:
+                break
+            row = {"request_id": str(req["request_id"]), "ecommerce_id": req.get("ecommerce_id"),
+                   "request_kind": "apply_visibility", "mode": mode}
+            if req.get("status") != "claimed":  # refused at claim (identity changed)
+                processed.append(dict(row, status=req.get("status")))
+                continue
+            try:
+                outcome = apply_visibility_request(mp, woo, req, actor=actor, read_failure="uncertain")
+            except Exception as exc:
+                outcome = {"status": "uncertain", "error": f"Woo outcome uncertain ({_describe(exc)})"}
+            row["status"] = (outcome or {}).get("status")
+            if (outcome or {}).get("error"):
+                row["error"] = outcome["error"]
+            processed.append(row)
+    return {"recovered": recovered, "processed": processed}
 
 
 def record_stock_visibility(mp, site, active, receipt, actor):
