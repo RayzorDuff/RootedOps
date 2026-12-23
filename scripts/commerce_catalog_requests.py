@@ -14,6 +14,9 @@ New WooCommerce products are drafts with zero stock. Only a reviewed
 publication request publishes a product: it writes the ERPNext title,
 descriptions and SEO, status publish and the declared catalog visibility, after
 checking that ERPNext content is Published and its Item Price matches Woo.
+Publish & Activate (MP 105) also lets it publish draft ERPNext content that the
+operator approved, when that content is unchanged. The n8n endpoint continues
+those authorizations; this command only processes the requests already queued.
 The worker never activates a mapping, changes stock, price, tax or images, or
 edits an existing product other than writing a confirmed missing source key.
 
@@ -147,6 +150,12 @@ class ErpCatalog:
     def get_content(self, item_code):
         return self._resource('Commercial Product Content', item_code)
 
+    def publish_content(self, item_code, modified):
+        """Set only the publication status; ERPNext refuses when the record changed after ``modified``."""
+        return self._request(self.base, self.authorization,
+                             f'/api/resource/Commercial%20Product%20Content/{quote(item_code, safe="")}',
+                             method='PUT', body={'publication_status': 'Published', 'modified': modified})['data']
+
     def get_item_prices(self, item_code, price_list):
         """Selling Item Price rows for one Item on one price list (read-only)."""
         query = urlencode({
@@ -156,6 +165,21 @@ class ErpCatalog:
             'limit_page_length': 10,
         })
         return self._request(self.base, self.authorization, f'/api/resource/Item%20Price?{query}')['data']
+
+    def _classification(self, method, body=None, **query):
+        path = '/api/method/rootedops_commerce.item_tax_review.' + method + ('?' + urlencode(query) if query else '')
+        return self._request(self.base, self.authorization, path,
+                             **({'method': 'POST', 'body': body} if body is not None else {}))['message']
+
+    def list_tax_classifications(self):
+        return self._classification('tax_classification_options')
+
+    def get_classification(self, item_code):
+        return self._classification('catalog_item_classification', item=item_code)
+
+    def record_classification(self, **review):
+        """Record the operator's choice; ERPNext checks the operator and returns any refusal."""
+        return self._classification('record_catalog_classification', review)
 
     def list_leaf_item_groups(self, limit):
         query = urlencode({

@@ -1,7 +1,8 @@
-"""Short-lived, single-order completion clearance for the reviewed recovery process only.
+"""Short-lived, single-order completion clearance.
 
-``authorize`` needs current Clover and acquirer evidence for a paid order. ``authorize_zero_balance`` is a
-separate scope for an order with nothing to pay: it never carries or implies payment evidence.
+``authorize`` needs current Clover and acquirer evidence for a paid order and stays operator-run. The
+zero-balance scope is separate, has its own key and never carries or implies payment evidence. It is signed
+for one reviewed exception, or for an order that matches the reviewed standing policy.
 """
 import hashlib
 import hmac
@@ -74,30 +75,49 @@ def authorize(event, review, origin, terminal_sent):
 ZERO_BALANCE_DIGEST = hashlib.sha256(b'|USD|0.00').hexdigest()
 
 
+def zero_balance_key():
+    """A key that can never sign the paid-order scope, so an unattended worker cannot complete a paid order."""
+    key = os.environ.get('ROOTEDOPS_ZERO_BALANCE_KEY', '')
+    if not re.fullmatch('[0-9a-f]{64}', key) or key == os.environ.get('ROOTEDOPS_COMPLETION_KEY'):
+        raise ValueError('A separate zero-balance completion key is required')
+    return key
+
+
+def _zero_balance_claims(event, number, origin, terminal_sent, policy_id, **provenance):
+    if (not isinstance(policy_id, str) or not re.fullmatch(r'[a-z0-9][a-z0-9-]{7,63}', policy_id)
+            or not isinstance(number, str) or not number.strip() or event['payment_digest'] != ZERO_BALANCE_DIGEST):
+        raise ValueError('Current single-order zero-balance evidence required')
+    return dict(scope='zero-balance-v1', policy=policy_id, origin=origin, number=number,
+                terminal_email_sent=terminal_sent, event=event, **provenance)
+
+
 def authorize_zero_balance(event, review, origin, terminal_sent, *, policy):
-    """Clear one order whose verified total is 0.00 and which has no transaction, under a named test policy.
+    """Clear one reviewed exception whose verified total is 0.00 and which has no transaction.
 
     The caller has matched the order to the verified ERPNext zero-balance receipt in MushroomProcess, which
     is what makes ``payment_digest`` present in the event.
     """
-    key = os.environ['ROOTEDOPS_COMPLETION_KEY']
-    if (not re.fullmatch('[0-9a-f]{64}', key) or not isinstance(policy, str)
-            or not re.fullmatch(r'[a-z0-9][a-z0-9-]{7,63}', policy)
-            or set(review) != {'order_id', 'number', 'policy', 'total', 'currency', 'checked_at', 'source',
-                               'reviewer', 'reference', 'evidence_sha256', 'terminal_email_sent'}
+    if (set(review) != {'order_id', 'number', 'policy', 'total', 'currency', 'checked_at', 'source',
+                        'reviewer', 'reference', 'evidence_sha256', 'terminal_email_sent'}
             or review['policy'] != policy or review['order_id'] != event['order_id']
             or review['evidence_sha256'] != event['evidence_sha256']
             or review['terminal_email_sent'] is not terminal_sent
             or review['source'] != 'verified_zero_balance_receipt'
             or review['total'] != '0.00' or review['currency'] != 'USD'
             or not all(isinstance(review[k], str) and review[k].strip() for k in ('number', 'reviewer', 'reference'))
-            or type(review['checked_at']) is not int or not 0 <= time.time() - review['checked_at'] < 300
-            or event['payment_digest'] != ZERO_BALANCE_DIGEST):
+            or type(review['checked_at']) is not int or not 0 <= time.time() - review['checked_at'] < 300):
         raise ValueError('Current single-order zero-balance review required')
-    return _signed(dict(scope='zero-balance-v1', policy=policy, origin=origin, number=review['number'],
-                        checked_at=review['checked_at'], terminal_email_sent=terminal_sent,
-                        review_sha256=hashlib.sha256(json.dumps(review, sort_keys=True).encode()).hexdigest(),
-                        event=event), key)
+    return _signed(_zero_balance_claims(event, review['number'], origin, terminal_sent, policy,
+                                        checked_at=review['checked_at'], basis='order_review',
+                                        review_sha256=hashlib.sha256(json.dumps(review, sort_keys=True).encode()).hexdigest()),
+                   zero_balance_key())
+
+
+def authorize_zero_balance_policy(event, number, origin, terminal_sent, *, policy):
+    """Clear one order under the reviewed standing policy. The evidence was checked immediately before."""
+    return _signed(_zero_balance_claims(event, number, origin, terminal_sent, policy['policy_id'],
+                                        checked_at=int(time.time()), basis='standing_policy',
+                                        policy_sha256=policy['sha256']), zero_balance_key())
 
 
 def _signed(claims, key):

@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import sqlite3
@@ -86,7 +87,7 @@ def zero_clearance(event, sent, policy=POLICY, origin='https://dankmushrooms.net
                   checked_at=int(time.time()), source='verified_zero_balance_receipt', reviewer='fixture',
                   reference='case-log', evidence_sha256=event['evidence_sha256'], terminal_email_sent=sent)
     review.update(changes)
-    with patch.dict('os.environ', {'ROOTEDOPS_COMPLETION_KEY': 'a' * 64}, clear=True), \
+    with patch.dict('os.environ', {'ROOTEDOPS_ZERO_BALANCE_KEY': 'b' * 64, 'ROOTEDOPS_COMPLETION_KEY': 'a' * 64}, clear=True), \
             patch.object(cc, 'get_charge', side_effect=AssertionError('No payment lookup')), \
             patch.object(cc, 'get_payment', side_effect=AssertionError('No payment lookup')):
         return cc.authorize_zero_balance(event, review, origin, sent, policy=policy)
@@ -261,6 +262,9 @@ class Completion(unittest.TestCase):
     @unittest.skipUnless(shutil.which('php'), 'PHP CLI required')
     def test_plugin_zero_balance(self):
         subprocess.run(['php', '-n'], input=zero_harness(), text=True, check=True)
+        result = subprocess.run(['php', '-n'], input=zero_harness(), text=True, check=True, capture_output=True,
+                                env={**os.environ, 'EQUAL_KEYS': '1'})
+        self.assertIn('Equal keys refused', result.stdout)
 
 
 def harness():
@@ -274,6 +278,8 @@ def zero_harness():
     plugin = (ROOT / 'wordpress/dank-mu-plugins/rootedops-fulfillment.php').read_text()
     fixture = Path(__file__).with_name('test_commerce_zero_balance_completion.php').read_text()
     fixture = fixture.replace('SIGNED_FIXTURE', json.dumps(zero_clearance(zero_payload(), False)))
+    from completion_policy import site_check
+    fixture = fixture.replace('SITE_CHECK', site_check(POLICY, 'b' * 64))
     return fixture.replace('/* plugin */', plugin.removeprefix('<?php')).replace(
         'PAYLOAD_JSON', json.dumps(zero_payload(), sort_keys=True))
 

@@ -339,15 +339,13 @@ explicitly reviewed mapping lifecycle shared consistently by stock publication
 1. Apply MushroomProcess migration `074_inventory_commerce_mapping.sql` then
    `075_preserve_disabled_order_holds.sql`. Provision `mp_catalog_operator` and `mp_catalog_worker` with
    `074_catalog_provision.sql` / `074_catalog_verify_roles.sql`.
-2. Deploy `rootedops_commerce` `0.3.12` and update the stock publisher checkout
-   (`~/commerce-migration/woo-public-opening-code` on the Linode host).
+2. Deploy the current `rootedops_commerce` app.
 3. Run `bootstrap_existing_cohort` against the exact existing 24-product
    `orders.json` cohort (`ecommerce_id` 62–85) without altering published stock
    or storefront content.
-4. Set `"catalog_mode": "dynamic_reviewed"` and `"min_active_mappings": 24` in
-   private `orders.json` only after verifying readback. Legacy 24-product mode
-   (`"catalog_mode": "legacy_24"`) remains the default when `catalog_mode` is
-   omitted; any unrecognized `catalog_mode` fails closed.
+4. Switch both policies to `"catalog_mode": "dynamic_reviewed"` with the
+   [cutover procedure](#move-from-the-previous-publisher). `legacy_24` remains the
+   default when `catalog_mode` is omitted; any unrecognized value fails closed.
 5. **Consistent fail-closed admission (`dynamic_reviewed`)**: Stock publication
    (`scripts/commerce_stock_publish_local.py`, `integrations/commerce/mp_publication.py`),
    order review (`production_order.py review`), and order admission (`work-once`,
@@ -430,7 +428,7 @@ executes each request within about a minute; the page shows its progress.
 **ERPNext Item Groups (MushroomProcess `097`).** The new-product form offers
 ERPNext's leaf Item Groups from a snapshot recorded in MushroomProcess, so
 Appsmith never holds ERP credentials. The snapshot loads automatically once
-processing is enabled and refreshes every 12 hours; **Refresh Item Groups** on
+processing is enabled and refreshes every 12 hours; **Refresh Lists** on
 the page asks for an immediate refresh after Item Groups change in ERPNext. The
 page shows when the list was last refreshed and marks it stale after 24 hours.
 
@@ -496,9 +494,9 @@ Each system owns one part of a product. Edit each part only where it is owned:
 | ERPNext publication status (Draft, Published, Retired) | The same ERPNext dialog or form. *Published* approves the content; it does not publish WooCommerce |
 | Images, gallery and page layout | WooCommerce product editor (**Woo Admin** link in MushroomProcess) |
 | Price | ERPNext Item Price on the reviewed price list. Publication checks that WooCommerce shows the same regular price and never changes it |
-| Tax classification | ERPNext Item **Commerce > Tax Classification** (reviewed tax procedure) |
+| Tax classification | MushroomProcess Inventory & Commerce Mapping, or ERPNext Item **Commerce > Tax Classification** for another effective date. ERPNext keeps the reviews |
 | Storefront visibility, mapping, sellability and stock | MushroomProcess Inventory & Commerce Mapping |
-| WooCommerce publication | MushroomProcess **Request Publication**, executed by automatic processing |
+| WooCommerce publication | MushroomProcess **Publish & Activate Product**, executed by automatic processing |
 
 The Item dialog and the Commercial Product Content form save through the same
 controller: either updates the Item's name and description to match. ERPNext
@@ -519,7 +517,7 @@ source or the SEO plugin's preview. No other SEO plugin is required.
 **Publication requests.** The same automatic run processes MushroomProcess publication
 and editorial-check requests after creation and link requests:
 
-- **Publication** reads the ERPNext Commercial Product Content, the ERPNext Item
+- **Publication** (part of **Publish & Activate**, or requested separately) reads the ERPNext Commercial Product Content, the ERPNext Item
   Price rows for the Item on `Standard Selling`, and the WooCommerce product. It
   refuses, changing nothing, when the content is not *Published*, the source key,
   SKU, product ID or type differs from the verified mapping, or there is not exactly
@@ -540,6 +538,46 @@ and editorial-check requests after creation and link requests:
 The ERP user additionally needs read access to Item Price. Publication of a
 variation is refused; publish its parent product in WooCommerce.
 
+**Comparing descriptions.** WordPress filters HTML when it saves a description: it removes attributes
+such as `contenteditable`, drops some inline styles and escapes loose characters. The stored text is
+therefore never byte-for-byte the ERPNext text. Publication, editorial checks and drift reports compare
+the content instead: text, links, images, headings, lists, tables and emphasis. A difference in markup
+only is reported as *normalized* and counts as equal. Missing or changed content is reported with the first
+difference, and publication fails with it instead of trying again.
+
+### Publish and activate in one action (MushroomProcess `105`)
+
+An operator submits a product once with **Publish & Activate Product**. MushroomProcess stores one
+authorization with the approved visibility, price, content and classification. Each automatic run then
+queues the next existing operation for it: creation or link verification, editorial check,
+classification, publication and activation. One run normally completes all of them; the storefront step
+waits for the stock publisher's readback. There is no separate daemon and no second request list.
+Progress comes from the records of those operations, so an interrupted run continues where it stopped.
+
+- Draft ERPNext content is set to *Published* only when the operator approved exactly that content. If it
+  changed since, the page asks again.
+- Publication is refused when the price in ERPNext and WooCommerce differs from the approved price.
+- A product description from MushroomProcess is used only to create the product. Later edits belong in ERPNext.
+- An authorization stops being used after seven days when the product is not active by then.
+
+**Tax classification.** The run reads the available classifications from ERPNext every 12 hours and on
+**Refresh Lists**, and an Item's reviews when the page asks for them or after a save. A choice is recorded
+by `rootedops_commerce.item_tax_review.record_catalog_classification`, which uses the same validation and
+immutable reviews as the ERPNext dialog. The reviewer is the operator's own ERPNext user, found by the
+Appsmith email address. That user must be enabled and hold Accounts Manager or System Manager; otherwise
+the save fails with that reason. The integration identity cannot review by itself. A later change
+that is already scheduled in ERPNext, or a review that changed after the page was loaded, stops the save.
+
+The classification shown on the page is this ERPNext readback. *Checkout tax enforcement* is separate:
+it depends on the signed tax policy and the tax reconciler (`rootedops-catalog-tax.timer`). A product can
+be classified while enforcement is inactive or has not verified it yet.
+
+**Deploy.** Pause catalog processing and the stock publisher, then use the
+[release entry point](commerce-release-b.md#8-install-or-upgrade) for the RootedOps revision and migration 105. Deploy the
+`rootedops_commerce` app from the same revision before verifying the
+[ERPNext identities](identity-and-access.md#erpnext-integration-identities): both catalog identities check
+that they can read the classification list. Import the Appsmith export last, then resume both schedules.
+
 ### Automatic catalog request processing (MushroomProcess `099`)
 
 Operators manage products entirely in Appsmith (Inventory & Commerce Mapping),
@@ -553,14 +591,16 @@ recorded in the [catalog request execution decision](../engineering/decisions/ca
 | New ERP + Woo drafts, existing-product link verification | n8n **RootedOps - Catalog Requests** | every minute |
 | Reviewed publication, editorial check | same run, after creation and link requests | every minute |
 | Visibility apply (*Apply to Woo*) and its reconciliation | same run, after publication | every minute |
-| ERPNext Item Groups | n8n **RootedOps - Catalog Item Groups** | operator request within 5 minutes; otherwise every 12 hours |
-| Remote shutdown after *Disable* | stock publication readback (`dank-woo-stock.timer`) | every minute |
+| Publish & Activate, tax classification readback and save | same run; it starts the operations above in order | every minute |
+| ERPNext Item Groups and tax classification list | n8n **RootedOps - Catalog Item Groups** | operator request within 5 minutes; otherwise every 12 hours |
+| Remote shutdown after *Disable* | stock publication readback (`rootedops-stock-publisher.timer`) | every minute |
 | Tax readiness | reviewed catalog tax reconciler (`rootedops-catalog-tax.timer`) | its existing schedule |
 
 Each request has exactly one executor, so nothing is claimed twice. Automatic
 processing executes only what an operator saved and confirmed in MushroomProcess;
-it never publishes a draft that was not submitted for publication, never activates
-a mapping and never changes tax or stock. Every run records a heartbeat in
+it never publishes a draft that was not submitted for publication, activates a
+mapping only for a submitted **Publish & Activate**, records only a tax classification
+that an operator chose, and never changes stock. Every run records a heartbeat in
 MushroomProcess. The page shows, for each request: *Submitted*, *Queued*,
 *Processing*, *Completed*, *Retry scheduled (attempt n of 5)*, *Needs review*,
 *Failed*, *Cancelled*, or *Automatic processing is not running* when no run has
@@ -621,7 +661,8 @@ sudo python3 scripts/deploy_commerce_release_b.py plan --in-place-upgrade --dote
    | Blocker | Meaning and action |
    | --- | --- |
    | `firewall_rule_missing` | `firewall.commands` lists the exact `ufw allow` rule admitting only the n8n network to the bind address and port; review and add it, then plan again. |
-   | `firewall_public_exposure` | a rule admits the port from *Anywhere*; remove it. |
+   | `firewall_public_exposure` | other senders can reach the port. With ufw, remove the rule that admits *Anywhere*. On a host that uses nftables without ufw, `firewall.commands` prints a separate table that guards only these ports; review it, add it and make it persistent. It never flushes or replaces existing rules. |
+   | `firewall_state_unknown` | the nftables rules could not be read, or contain a match the check cannot interpret (`firewall.undetermined`). Run the plan with `sudo`; review an undetermined rule by hand and state the guard for these ports in plain nftables rules. ufw is not required. |
    | `port_in_use:<addr>:<port>` | another listener holds that address and port; choose a different private `--catalog-bind`. The same port on a different address is allowed (for example checkout tax on `127.0.0.1:8104` and catalog requests on `<bridge>:8104`) and is shown under `other_listeners_same_port`. |
    | `bind_address_not_private` / `bind_address_not_local` | the bind must be a private address configured on this host. |
    | `sandbox_path_missing:<path>` | the runtime checkout is incomplete (for example `erpnext/apps/rootedops_commerce`, which catalog tax checks import). |
@@ -714,6 +755,11 @@ reports whether the endpoint is authorized and configured, without values.
   and reconciliation cover an interrupted request.
 - **Change configuration or rotate a credential**: unpublish, disable, plan,
   install, enable with the new projection digest, publish (steps 4–8).
+  A plan of the [release tool](commerce-release-b.md#8-install-or-upgrade) lists
+  components that still use an earlier credential under
+  `credentials_to_renew`. It never replaces a credential of an authorized
+  component itself, and `enable-catalog` refuses a projection that no longer
+  matches `.env`.
 - **Backup**: the backup writer fence stops the two sockets and waits for any
   running request to finish before capture, then restarts only sockets that were
   running.
@@ -1119,7 +1165,58 @@ Receipts and idempotency stay in the inbox and ERP. Before activation, enable an
 
 ### Scoped stock publisher
 
-The `stock` component installs `rootedops-stock-publisher.{service,timer}`, which run `scripts/commerce_stock_publish_local.py` under the `stock` role projection and the `commerce-stock-authorized` marker. It replaces the hand-made `dank-woo-stock` units. The installer refuses while `dank-woo-stock.timer` is still active, so the two publishers never run together. Migrate one host at a time: stop and disable the old timer, then install and activate the new component.
+The `stock` component installs `rootedops-stock-publisher.{service,timer}`, which run `scripts/commerce_stock_publish_local.py` under the `stock` role projection and the `commerce-stock-authorized` marker. It replaces the hand-made `dank-woo-stock` units.
+
+#### Stock publisher login
+
+The publisher uses its own MushroomProcess login, `mp_stock_publisher`, stored as `COMMERCE_STOCK_MP_DSN` in the private `.env`. After MushroomProcess migration 104 its only right is to run the function `mp_stock_publisher(jsonb)`. Through it the publisher reads the reviewed cohort and its inventory, takes a publication revision number and records stock and visibility confirmations. It is restricted, but not read-only. It cannot read tables, or change orders, payments, fulfillment, physical inventory or other catalog fields. The general catalog functions stay closed to it because they also allow unrelated catalog changes.
+
+Run as root with the commerce environment:
+
+```bash
+PY="$PWD/.commerce-venv/bin/python"
+sudo "$PY" scripts/provision_stock_publisher.py check --dotenv "$PWD/.env"
+sudo "$PY" scripts/provision_stock_publisher.py provision --dotenv "$PWD/.env"
+```
+
+`provision` can be repeated. It keeps a stored password that works, and reduces an existing `mp_stock_publisher` login to the one function. It checks direct, inherited and `PUBLIC` rights as that login before it stores anything. After a database restore, run it again. To change the password, stop the timer, remove the authorization, rotate, and then install and activate the component again:
+
+```bash
+sudo systemctl stop rootedops-stock-publisher.timer
+sudo python3 scripts/deploy_commerce_release_b.py rollback --component stock
+sudo "$PY" scripts/provision_stock_publisher.py rotate --confirm mp_stock_publisher --dotenv "$PWD/.env"
+```
+
+#### Compare the stock policy with WordPress
+
+WordPress accepts stock only when `ROOTEDOPS_MP_WOO_CUTOFF` is an integer equal to the policy's `not_before_gmt`. This cutoff can differ from the one for order admission, so never copy it from the order policy without this check:
+
+```bash
+sudo "$PY" -B scripts/commerce_stock_publish_local.py --preflight --config /etc/rootedops/commerce-stock.json
+```
+
+It compares the origin, integration switch, required functions, and the cutoff's value and type with the running WordPress. It changes nothing and can run while another publisher works. `plan` and `install` for the `stock` component, the activation and the cutover all make the same comparison and stop on a difference. Keep the established cutoff and correct the policy, not WordPress.
+
+#### Move from the previous publisher
+
+Use this once on a host where `dank-woo-stock.timer` still publishes and orders still use the fixed list (`legacy_24`). First bring the software up to date with the [release procedure](commerce-release-b.md#8-install-or-upgrade), which also creates the login.
+
+```bash
+sudo "$PY" scripts/commerce_catalog_cutover.py plan --dotenv "$PWD/.env"
+# Review the output, then use its plan_sha256:
+sudo "$PY" scripts/commerce_catalog_cutover.py apply --dotenv "$PWD/.env" --confirm-plan-sha256 "$PLAN"
+sudo "$PY" scripts/commerce_catalog_cutover.py status --dotenv "$PWD/.env"
+```
+
+`plan` changes no service. It compares the reviewed cohort with the fixed list, WooCommerce and ERPNext, and checks inventory pool ownership and open orders. It lists products that would start or stop being published, and writes candidate policies. The order policy changes only `catalog_mode`. The stock cutoff comes from the previous publisher's own policy. If that cannot be read, the order policy's value is proposed, and `stock_cutoff.source` says so. Use `--stock-not-before-gmt` to state it. In every case it must match WordPress.
+
+`apply` checks again and then stops order admission and the previous publisher, waits for running work, disables the previous timer, installs and activates the scoped publisher, and waits for a verified publication. Only then does it activate order admission with the same reviewed catalog. Admission that was off stays off. A failed check before the first stop leaves the previous publisher running. If a later step fails, neither publisher runs. Correct the cause and repeat the same `apply`; it continues, also after a reboot.
+
+`rollback --confirm-plan-sha256 "$PLAN"` returns to the previous publisher only while the catalog still equals the fixed list, as described under [rollback preconditions](#cohort-bootstrap-dynamic-publication-and-rollback). Otherwise it refuses and leaves the running publisher alone. The cutover never bootstraps a catalog or enables a disabled mapping.
+
+#### Install and activate by hand
+
+A new installation has no previous publisher, so it uses the component commands directly. The installer refuses while `dank-woo-stock.timer` is active.
 
 ```bash
 sudo python3 scripts/deploy_commerce_release_b.py plan --components stock --roles stock --dotenv "$PWD/.env"
@@ -1136,7 +1233,7 @@ A failed publisher also makes the next fenced backup stop before capture, becaus
 
 **One stock publisher.** Activation and every run refuse while a `dank-woo-stock` timer or service is active, and the old command refuses while the new component is authorized. The order worker's `publication_enabled` also publishes stock, so activation refuses to combine it with the `stock` component. Use `shipment_delivery_enabled` instead: the worker then sends committed shipments to ERPNext and WooCommerce and leaves stock alone. It needs `COMMERCE_SHIPMENT_EVIDENCE_KEY`, `WOO_MP_AUTHORIZATION` and `woo_origin` in the order policy. `production_order.py deliver-shipments` does the same once.
 
-The worker's MushroomProcess login needs only the read grants in MushroomProcess `schema/pgsql/ops/commerce_stock_read_grants.sql`. The backup writer fence stops and drains this timer like the other commerce writers.
+The backup writer fence stops and drains this timer like the other commerce writers.
 
 **After a reboot or restore**, the role projection and marker in `/run/rootedops` are gone, and the timer's runs are skipped (`ConditionPathExists`). The same applies to the admission worker. To reauthorize either one, stop its timer and remove any leftover marker, because `install` refuses to change an active or authorized component and prints this step. Then run `install` and `activate` with the reviewed policy hash, and start the timer again. An activation with a different hash is refused.
 
@@ -1152,22 +1249,112 @@ sudo docker exec "$ISOLATED_PG" psql -XAt -U "$PG_ADMIN" -c 'SELECT system_ident
 
 A restored or rebuilt server has a new identifier; a physical copy keeps the old one. Without both values the stock and order workers refuse an isolated target.
 
-#### Complete a zero-balance test order
+### Ordinary operating policy
 
-An order with a verified total of 0.00 has no payment, so the Clover clearance cannot apply to it. A separate policy completes such an order on a declared isolated target only. It is off by default, and production has no approved policy.
+In ordinary operation an eligible order needs no terminal step and no approval of its own. Installing the software turns nothing on. You activate each component once with a reviewed policy, and again after a reboot, a restore or any change to that policy.
 
-1. Agree on a policy name, for example `test-zero-balance-v1`. Set `zero_balance_completion_policy` in the private notifications configuration, and define `ROOTEDOPS_ZERO_BALANCE_POLICY` with the same name and `ROOTEDOPS_COMPLETION_KEY` (64 hexadecimal characters) in the isolated shop's `wp-config.php`. The command needs the same key in its environment.
-2. After all units are delivered and notifications have run, run the command below. It reads only and prints `evidence_sha256`.
-3. Check the ERPNext zero-balance invoice and the shipments. Write a private review file (mode 600) with `order_id`, `number`, `policy`, `total` (`"0.00"`), `currency`, `checked_at` (Unix time, valid for five minutes), `source` (`verified_zero_balance_receipt`), `reviewer`, `reference`, `evidence_sha256` and `terminal_email_sent` (from the plan).
-4. Run the same command with `--apply --completion-review "$REVIEW"`. A repeated run reports `already_completed`.
-5. Remove both constants from the shop when the test ends.
+| Component | Policy file in `/etc/rootedops` | What it does unattended |
+| --- | --- | --- |
+| `admission` or `gift-admission` | `commerce-order.json` | admits orders, records their finance evidence, and delivers committed shipments to ERPNext and WooCommerce |
+| `notifications` | `commerce-notifications.json` | sends package milestones to WooCommerce and completes orders that need no payment |
+| `stock` | `commerce-stock.json` | publishes WooCommerce stock; nothing else may |
+| `woo-scheduler` | `commerce-woo-scheduler.json` | runs WooCommerce background work on a quiet shop and requests missed order webhooks again |
+
+#### Review and activate
+
+1. Create missing generated credentials. The tool prints names, never values, and leaves existing values alone. It reports, but cannot create, credentials that another system issues.
+
+```bash
+sudo python3 scripts/commerce_credentials.py check --dotenv "$PWD/.env" --roles admission notifications stock woo-scheduler
+sudo python3 scripts/commerce_credentials.py generate --dotenv "$PWD/.env" --name DANK_MP_ZERO_BALANCE_KEY
+```
+
+   Give the notifications worker a MushroomProcess login of its own in `COMMERCE_NOTIFICATIONS_MP_DSN`, so that the order worker cannot record completions. As the migration owner, run MushroomProcess `schema/pgsql/ops/commerce_completion_grants.sql` for that login after migration 103.
+
+2. Write the zero-balance policy to a private file (mode 0600). `treatments` lists the accounting treatments that accounting has approved for automatic completion: `owner_distribution`, `promotional_expense`, or both. The period may be at most 366 days. Orders created before `valid_from` stay with the operator.
+
+```json
+{"enabled": true, "version": 1, "policy_id": "zero-balance-2027", "treatments": ["owner_distribution"],
+ "reviewer": "NAME", "review_reference": "REFERENCE", "valid_from": "2027-01-01T00:00:00Z", "valid_through": "2028-01-01T00:00:00Z"}
+```
+
+3. Print the exact changes to the installed policies and write candidate files. Nothing is installed.
+
+```bash
+sudo python3 scripts/commerce_operating_defaults.py plan --zero-balance-review "$REVIEW" --output "$CANDIDATES"
+```
+
+4. Set `DANK_MP_ZERO_BALANCE_POLICY` in `.env` to the same `policy_id`, recreate only the WordPress service, and run `python3 scripts/dank-wordpress-production.py`. It compares the image, settings and plugin files in the running container with this checkout. Plugin files are mounted one by one, so a container that was not recreated after a Git update still runs the old plugin and is reported as `STALE OR DIFFERENT`. Completion constants that were added to `wp-config.php` by hand must be removed first.
+5. Stop the timers of the components you are changing, copy the reviewed candidates into place (root, 0600), then plan, install and activate each component:
+
+```bash
+sudo python3 scripts/deploy_commerce_release_b.py plan --in-place-upgrade --components notifications woo-scheduler --dotenv "$PWD/.env"
+sudo python3 scripts/deploy_commerce_release_b.py install --in-place-upgrade --components notifications woo-scheduler --dotenv "$PWD/.env"
+SHA=$(sudo sha256sum /etc/rootedops/commerce-notifications.json | cut -d' ' -f1)
+sudo python3 scripts/deploy_commerce_release_b.py activate --component notifications \
+  --config /etc/rootedops/commerce-notifications.json --confirm-policy-sha256 "$SHA"
+sudo systemctl start rootedops-commerce-notifications.timer
+```
+
+6. Check the result with `sudo python3 scripts/commerce_operating_defaults.py status`. It lists what is authorized and running, whether there is exactly one stock writer, and local systemd overrides. An install does not remove overrides. Keep each one until the maintained unit covers it, then remove it deliberately.
+
+The notifications, admission, stock and scheduler workers compare their policy with the activation at every start. If the policy was edited afterwards, the run stops and changes nothing.
+
+#### Orders that need no payment
+
+The worker completes an order automatically only when all of the following agree:
+
+- the WooCommerce total, tax and currency match the verified receipt, the total is 0.00, and there is no payment method, transaction or refund;
+- ERPNext holds the submitted order and zero-balance invoice with one of the approved accounting treatments;
+- the inventory reservation is settled, every unit is assigned and shipped, and ERPNext and WooCommerce acknowledged every shipment;
+- every package has a final carrier delivery, local delivery or customer collection receipt.
+
+WooCommerce checks its own order again, sets it to completed once and sends its normal completed-order email once. No Payment Entry or Clover record is created. The accounting treatment itself remains the decision that owner or accounting made for the order.
+
+**Delivery and Completion** in MushroomProcess shows each order as *Completed*, or the first thing that is still missing. A mismatch stops at *review* and is not tried again until its evidence or the policy changes.
+
+**Exceptions.** To keep one order out of automatic completion, add its ID and a reason to `exceptions` in the policy block and activate again. To complete such an order after review:
+
+1. Run the command below. It only reads, and prints `evidence_sha256` and `terminal_email_sent`.
+2. Write a private review file (0600) with `order_id`, `number`, `policy`, `total` (`"0.00"`), `currency`, `checked_at` (Unix time, valid for five minutes), `source` (`verified_zero_balance_receipt`), `reviewer`, `reference` and the two printed values.
+3. Repeat the command with `--apply --completion-review "$REVIEW"`. The exception, reviewer and reference are recorded in MushroomProcess.
 
 ```bash
 python integrations/commerce/shipment_notifications.py reconcile-completions \
   --config "$CONFIG" --ledger "$LEDGER" --order-id "$ORDER_ID"
 ```
 
-WooCommerce refuses the request if the policy differs, or if the order has a payment method, a transaction or a nonzero total. WooCommerce sends its own completed-order email when the status changes.
+**Turn it off.** Set `enabled` to `false` in the block and activate again, or clear both `DANK_MP_ZERO_BALANCE_*` settings and recreate WordPress. Completed orders keep their records.
+
+Orders with an amount to pay are never covered. They keep the separate Clover review described in the [integration guide](../../integrations/commerce/README.md).
+
+#### Quiet shops and missed webhooks
+
+WordPress runs scheduled work only when somebody opens a page, and WooCommerce sends each order webhook once from that same queue. The `woo-scheduler` component runs that work every minute as the web server user. It then compares recent orders with the order inbox and asks WooCommerce to send its own signed webhook again when a change never arrived, up to five times. If WooCommerce disabled the webhook after repeated failures, it is turned on again after a delivery succeeds. A webhook that a person disabled stays disabled.
+
+Its journal output lists `attention` when WooCommerce actions are overdue, a change could not be delivered, or no usable `order.updated` webhook exists. The component can read the order inbox and holds no payment, ERPNext or WooCommerce key. It refuses to run while `DISABLE_WP_CRON` is set, which is how a restored shop is kept quiet.
+
+#### n8n webhook credentials
+
+n8n stores request headers in saved executions, including the key of an authenticated webhook. Check for workflows that still save executions, and for stored copies:
+
+```bash
+sudo python3 scripts/n8n_credential_history.py check --container n8n
+```
+
+To remove the exposure:
+
+1. Import the maintained MushroomProcess workflows, which save no executions. Keep `EXECUTIONS_DATA_PRUNE=true`.
+2. In the n8n editor, delete the listed executions. n8n erases the rows at its next cleanup, normally within 15 minutes. Repeat the check until it reports `"ok": true`.
+3. Generate a new key in the private secret store. Set it in the n8n Header Auth credential, then in the Appsmith datasource. Requests fail between the two changes, so do this while nobody is picking.
+4. Confirm that the old key is refused. The command calls only the read-only list webhook:
+
+```bash
+sudo python3 scripts/n8n_credential_history.py verify-rotation --url "$LIST_WEBHOOK_URL" --header "$HEADER_NAME" \
+  --old-key-file "$OLD" --new-key-file "$NEW"
+```
+
+Backups taken before the cleanup still hold the old key. That is why it must be rotated and not only deleted.
 
 ### Equivalent re-rendered receipts
 
@@ -1630,7 +1817,8 @@ are reconciled.
 ### ERP Item tax reviews and catalog policy compilation
 
 The Inventory & Commerce Mapping workspace links to the authoritative ERP
-Item. In that Item's **Commerce** menu, open **Tax Classification**.
+Item. In that Item's **Commerce** menu, open **Tax Classification**. The dialog shows the
+current, scheduled and earlier reviews; the empty form below them records a new review.
 Accounts Managers and System Managers can record reviewed culinary food,
 ordinary merchandise, cultivation supplies, or labeled supplements. The
 ERP session records the reviewer. A prior effective date cannot be edited

@@ -39,13 +39,14 @@ COMPONENT_UNIT_FILES = {
     'postage': ('rootedops-postage-reconciliation.service', 'rootedops-postage-reconciliation.timer'),
     'notifications': ('rootedops-commerce-notifications.service', 'rootedops-commerce-notifications.timer'),
     'stock': ('rootedops-stock-publisher.service', 'rootedops-stock-publisher.timer'),
+    'woo-scheduler': ('rootedops-woo-scheduler.service', 'rootedops-woo-scheduler.timer'),
 }
 COMPONENT_ROLES = {
     'operator': ('operator',), 'receiver': ('receiver',), 'checkout-tax': ('checkout-tax',),
     'catalog-participants': ('catalog-participant',), 'catalog-tax': ('catalog-tax',),
     'catalog-requests': ('catalog-requests',), 'catalog-metadata': ('catalog-metadata',),
     'admission': ('worker',), 'gift-admission': ('gift-worker',), 'postage': ('postage',),
-    'notifications': ('notifications',), 'stock': ('stock',),
+    'notifications': ('notifications',), 'stock': ('stock',), 'woo-scheduler': ('woo-scheduler',),
 }
 # Units whose activity means the component is running (instances are matched by prefix).
 COMPONENT_RUNTIME = {
@@ -54,6 +55,13 @@ COMPONENT_RUNTIME = {
 }
 LEGACY_STOCK_UNITS = ('dank-woo-stock.timer', 'dank-woo-stock.service')
 CATALOG_PORTS = {'catalog-requests': 8104, 'catalog-metadata': 8105}
+ROLE_FILES = {'catalog-requests': 'commerce-catalog-requests.env', 'catalog-metadata': 'commerce-catalog-metadata.env',
+              'checkout-tax': 'commerce-checkout-tax.env', 'catalog-tax': 'commerce-catalog-tax.env',
+              'catalog-participant': 'commerce-catalog-participant.env', 'operator': 'commerce-order-operator.env',
+              'receiver': 'commerce-order-receiver.env', 'worker': 'commerce-order-worker.env',
+              'gift-worker': 'commerce-order-worker.env', 'postage': 'commerce-postage.env',
+              'notifications': 'commerce-notifications.env', 'stock': 'commerce-stock.env',
+              'woo-scheduler': 'commerce-woo-scheduler.env'}
 CATALOG_PROJECTIONS = {'catalog-requests': 'commerce-catalog-requests.env',
                        'catalog-metadata': 'commerce-catalog-metadata.env'}
 CATALOG_WORKFLOWS = {'catalog-requests': 'RoCatRequests001', 'catalog-metadata': 'RoCatMetadata001'}
@@ -129,6 +137,24 @@ def projection_change(dotenv, run_dir, role_file, role, project):
     if staged.is_symlink() or not staged.is_file():
         return 'unsafe', hashlib.sha256(data).hexdigest()
     return ('unchanged' if staged.read_bytes() == data else 'update'), hashlib.sha256(data).hexdigest()
+
+
+def stale_projections(dotenv, run_dir, project, components=None):
+    """Staged credential files that differ from .env. An installer or an activation has to renew them."""
+    stale = set()
+    for component, roles in COMPONENT_ROLES.items():
+        # The order worker file belongs to one of two roles; its own activation checks which.
+        if (components and component not in components) or component in ('admission', 'gift-admission'):
+            continue
+        for role in roles:
+            if (run_dir / ROLE_FILES[role]).is_file():
+                try:
+                    state = projection_change(dotenv, run_dir, ROLE_FILES[role], role, project)[0]
+                except (SystemExit, ValueError, OSError):
+                    state = 'update'  # .env no longer yields this role
+                if state != 'unchanged':
+                    stale.add(component)
+    return sorted(stale)
 
 
 # --- runtime state --------------------------------------------------------------------
@@ -241,7 +267,10 @@ def validate_bind(component, address, systemd_dir, *, run=_run):
 
 
 def ufw_status(run=_run):
-    result = run(['ufw', 'status'])
+    try:
+        result = run(['ufw', 'status'])
+    except FileNotFoundError:
+        return None
     if result.returncode != 0:
         return None
     return result.stdout
@@ -289,17 +318,16 @@ def _covers(network, address):
 
 
 def firewall_check(binds, source, *, run=_run):
-    """Verify ufw admits ``source`` to each catalog bind and exposes it to nobody else.
+    """Verify the host firewall admits ``source`` to each catalog bind and exposes it to nobody else.
 
-    Returns dict(ok, state, missing, exposure, commands)."""
+    An active ufw is read through its rules. Without one, the installed nftables ruleset is evaluated; an
+    unreadable or undetermined ruleset is a blocker, not an approval.
+    Returns dict(ok, state, missing, exposure, undetermined, commands)."""
     status = ufw_status(run)
-    report = dict(state='unknown', missing=[], exposure=[], commands=[])
-    if status is None:
-        report.update(state='ufw_unavailable', ok=False)
-        return report
-    if 'Status: active' not in status:
-        report.update(state='ufw_inactive', ok=True)
-        return report
+    report = dict(state='unknown', missing=[], exposure=[], undetermined=[], commands=[])
+    if status is None or 'Status: active' not in status:
+        import nft_input_check
+        return nft_input_check.check(binds, source, run=run)
     report['state'] = 'ufw_active'
     rules = parse_ufw_rules(status)
     source_net = ipaddress.ip_network(source, strict=False)
@@ -332,7 +360,7 @@ def firewall_check(binds, source, *, run=_run):
 # --- scoped plan and install ------------------------------------------------------------
 
 def scoped_plan(*, repo, systemd_dir, run_dir, dotenv, components, render, project, validate_roles,
-                runtime_root, check_runtime, catalog_bind=None, n8n_source=None, run=_run):
+                runtime_root, check_runtime, catalog_bind=None, n8n_source=None, stock_policy=None, run=_run):
     blockers, warnings = [], []
     roles = sorted({role for component in components for role in COMPONENT_ROLES[component]})
     role_check = validate_roles(dotenv, roles) if dotenv else dict(ok=False, failed_roles=roles)
@@ -350,17 +378,11 @@ def scoped_plan(*, repo, systemd_dir, run_dir, dotenv, components, render, proje
                 blockers.append('sandbox_path_missing:' + path)
     projections = []
     if role_check['ok']:
-        role_files = {'catalog-requests': 'commerce-catalog-requests.env', 'catalog-metadata': 'commerce-catalog-metadata.env',
-                      'checkout-tax': 'commerce-checkout-tax.env', 'catalog-tax': 'commerce-catalog-tax.env',
-                      'catalog-participant': 'commerce-catalog-participant.env', 'operator': 'commerce-order-operator.env',
-                      'receiver': 'commerce-order-receiver.env', 'worker': 'commerce-order-worker.env',
-                      'gift-worker': 'commerce-order-worker.env', 'postage': 'commerce-postage.env',
-                      'notifications': 'commerce-notifications.env', 'stock': 'commerce-stock.env'}
         for role in roles:
-            state, digest = projection_change(dotenv, run_dir, role_files[role], role, project)
+            state, digest = projection_change(dotenv, run_dir, ROLE_FILES[role], role, project)
             if state == 'unsafe':
-                blockers.append('unsafe_projection:' + role_files[role])
-            projections.append(dict(role=role, target=role_files[role], state=state, sha256=digest))
+                blockers.append('unsafe_projection:' + ROLE_FILES[role])
+            projections.append(dict(role=role, target=ROLE_FILES[role], state=state, sha256=digest))
     binds = []
     for component in components:
         if component not in CATALOG_PORTS:
@@ -383,10 +405,15 @@ def scoped_plan(*, repo, systemd_dir, run_dir, dotenv, components, render, proje
             blockers.append('firewall_rule_missing')
         if firewall['exposure']:
             blockers.append('firewall_public_exposure')
-        if firewall['state'] == 'ufw_unavailable':
+        if firewall['undetermined'] or firewall['state'] == 'nft_unavailable':
             blockers.append('firewall_state_unknown')
     elif any(not b['listen'].startswith('127.') for b in binds):
         warnings.append('firewall_not_validated: pass --n8n-source <n8n network CIDR>')
+    stock_check = None
+    if 'stock' in components and stock_policy is not None:
+        # Before anything asks the operator to stop the previous publisher.
+        stock_check = stock_preflight(stock_policy, runtime_root, run=run)
+        blockers.extend(stock_check['problems'])
     if 'stock' in components:
         # One stock publisher per host: the legacy cutover unit and this component would double-publish.
         for legacy in LEGACY_STOCK_UNITS:
@@ -410,11 +437,24 @@ def scoped_plan(*, repo, systemd_dir, run_dir, dotenv, components, render, proje
         ok=not blockers, mode='component', components=components, blockers=blockers, warnings=warnings,
         roles=roles, role_requirements=role_check, runtime_venv=runtime,
         units=[{k: v for k, v in u.items() if k != 'text'} for u in units],
-        projections=projections, binds=binds, firewall=firewall, changes=changes,
+        projections=projections, binds=binds, firewall=firewall, changes=changes, stock_policy_check=stock_check,
         unrelated_active_services=unrelated_active_services(components, run),
         unrelated_units_untouched=True,
-        next_steps=_next_steps(components, blockers, changes, projections),
+        next_steps=_next_steps(components, blockers, changes, projections, firewall),
     )
+
+
+def stock_preflight(policy, runtime_root, *, run=_run):
+    """The proposed stock policy against the running WordPress, by the runtime that will publish. Reads only."""
+    if not policy.is_file():
+        return dict(ok=False, problems=['stock_policy_missing:' + str(policy)])
+    result = run([str(runtime_root / '.commerce-venv/bin/python'), '-B', str(runtime_root / 'scripts/commerce_stock_publish_local.py'),
+                  '--preflight', '--config', str(policy)])
+    try:
+        report = json.loads(result.stdout.strip().splitlines()[-1])
+        return dict(ok=report['ok'] is True, problems=list(report['problems']), proposed_cutoff=report.get('proposed_cutoff'), shop=report.get('shop'))
+    except (ValueError, IndexError, KeyError, TypeError):
+        return dict(ok=False, problems=['stock_policy_check_failed'])
 
 
 def _component_markers(component):
@@ -422,7 +462,7 @@ def _component_markers(component):
     return COMPONENT_MARKERS[component]
 
 
-def _next_steps(components, blockers, changes, projections=()):
+def _next_steps(components, blockers, changes, projections=(), firewall=None):
     steps = []
     for blocker in blockers:
         if blocker.startswith(('selected_component_active:', 'selected_component_authorized:')):
@@ -438,7 +478,12 @@ def _next_steps(components, blockers, changes, projections=()):
                              f'(then install, then activate --component {component} with the reviewed policy hash '
                              'and start it again)')
         elif blocker == 'firewall_rule_missing':
-            steps.append('Add the reported ufw rule(s), then re-run plan')
+            steps.append('Add the reported ufw rule(s), then re-run plan' if firewall and firewall.get('commands') else
+                         'The nftables rules drop the n8n network. Admit it in the existing chain, then re-run plan')
+        elif blocker == 'firewall_public_exposure' and firewall and firewall.get('commands'):
+            steps.append('Review and add the reported nftables table, make it persistent, then re-run plan')
+        elif blocker == 'firewall_state_unknown':
+            steps.append('Run plan with sudo so the nftables ruleset can be read; review firewall.undetermined by hand')
         elif blocker.startswith('port_in_use:'):
             steps.append(f'{blocker}: choose a different private address for --catalog-bind; '
                          'never share an address and port with another listener')
@@ -559,7 +604,7 @@ def endpoint_health(component, listen, run_dir, *, timeout=10):
 
 
 def enable_catalog(component, *, repo, systemd_dir, run_dir, confirm_sha256, render, activate, rollback,
-                   health_attempts=10, run=_run):
+                   dotenv=None, project=None, health_attempts=10, run=_run):
     """configure -> verify -> authorize -> start -> health; fence again on any failure."""
     steps = []
     report = dict(component=component, enabled=False, steps=steps)
@@ -576,6 +621,9 @@ def enable_catalog(component, *, repo, systemd_dir, run_dir, confirm_sha256, ren
         return report
     if digest != confirm_sha256:
         report['error'] = 'Projection SHA-256 mismatch; review the staged projection before enabling'
+        return report
+    if dotenv and stale_projections(dotenv, run_dir, project, [component]):
+        report['error'] = 'The staged projection no longer matches .env; run install --components first'
         return report
     steps.append('projection_reviewed')
     service_unit = next(u for u in changes if u['unit'].endswith('@.service'))

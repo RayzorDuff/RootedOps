@@ -20,6 +20,18 @@ class ReceiverTests(unittest.TestCase):
             app(env,lambda status,headers:statuses.append(status))
             self.assertTrue(statuses[0].startswith('400'))
         inbox.receive.assert_not_called()
+    def test_woo_connection_ping_is_answered_and_never_stored(self):
+        inbox=Mock();app=application(inbox,{'test':{'secrets':['x'*32],'mappings':{},'gateways':{}}})
+        for body,site,wanted in ((b'webhook_id=2','test','200'),(b'webhook_id=2&id=9','test','400'),
+                                 (b'webhook_id=x','test','400'),(b'webhook_id=2','other','400')):
+            statuses=[]
+            app({'REQUEST_METHOD':'POST','SERVER_NAME':'127.0.0.1','wsgi.url_scheme':'http',
+                 'PATH_INFO':'/webhooks/woocommerce/'+site,'CONTENT_LENGTH':str(len(body)),
+                 'CONTENT_TYPE':'application/x-www-form-urlencoded','wsgi.input':io.BytesIO(body)},
+                lambda status,headers:statuses.append(status))
+            self.assertTrue(statuses[0].startswith(wanted),(body,site,statuses))
+        self.assertEqual(inbox.mock_calls,[])
+
     def test_durable_failure_returns_retryable_status_without_details(self):
         inbox=Mock();inbox.receive.side_effect=RuntimeError('secret-token')
         app=application(inbox,{'test':{'secrets':['x'*32],'mappings':{},'gateways':{}}});statuses=[]

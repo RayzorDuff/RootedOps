@@ -31,6 +31,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 PRODUCTION_ROOT = Path('/home/dankmushrooms/RootedOps')
 PRODUCTION_USER = 'dankmushrooms'
+sys.path.insert(0, str(ROOT / 'integrations/commerce'))
 sys.path.insert(0, str(ROOT / 'scripts'))
 from commerce_order_worker_env import ROLES, project as project_env  # noqa: E402
 import commerce_component_deploy as scoped  # noqa: E402
@@ -54,6 +55,8 @@ SYSTEMD_UNITS = (
     'rootedops-commerce-notifications.timer',
     'rootedops-stock-publisher.service',
     'rootedops-stock-publisher.timer',
+    'rootedops-woo-scheduler.service',
+    'rootedops-woo-scheduler.timer',
 )
 
 COMPONENT_MARKERS = {
@@ -74,6 +77,7 @@ COMPONENT_MARKERS = {
     'postage': ('commerce-postage-authorized',),
     'notifications': ('commerce-notifications-authorized',),
     'stock': ('commerce-stock-authorized',),
+    'woo-scheduler': ('commerce-woo-scheduler-authorized',),
 }
 
 COMPONENT_UNITS = {
@@ -94,6 +98,7 @@ COMPONENT_UNITS = {
     'postage': ('rootedops-postage-reconciliation.timer', 'rootedops-postage-reconciliation.service'),
     'notifications': ('rootedops-commerce-notifications.timer', 'rootedops-commerce-notifications.service'),
     'stock': ('rootedops-stock-publisher.timer', 'rootedops-stock-publisher.service'),
+    'woo-scheduler': ('rootedops-woo-scheduler.timer', 'rootedops-woo-scheduler.service'),
 }
 
 
@@ -175,6 +180,7 @@ def project_roles(dotenv: Path, run_dir: Path, roles: list, *, dry_run: bool = F
         'postage': 'commerce-postage.env',
         'notifications': 'commerce-notifications.env',
         'stock': 'commerce-stock.env',
+        'woo-scheduler': 'commerce-woo-scheduler.env',
     }
     for role in roles:
         if role not in ROLES:
@@ -307,6 +313,7 @@ def detect_interrupted_activation(run_dir: Path) -> dict:
         'commerce-postage-authorized': 'commerce-postage.env',
         'commerce-notifications-authorized': 'commerce-notifications.env',
         'commerce-stock-authorized': 'commerce-stock.env',
+        'commerce-woo-scheduler-authorized': 'commerce-woo-scheduler.env',
         'catalog-requests-authorized': 'commerce-catalog-requests.env',
         'catalog-metadata-authorized': 'commerce-catalog-metadata.env',
     }
@@ -400,6 +407,33 @@ def authorize_stock(config_path, projection, runtime_root, *, run=subprocess.run
     return json.loads(result.stdout)
 
 
+def projected_names(path: Path) -> set:
+    """Setting names in a staged role projection. Values are never returned."""
+    if _safe_stat_file(path) != (True, True):
+        return set()
+    return {line.partition('=')[0] for line in path.read_text().splitlines() if line.partition('=')[2]}
+
+
+def check_operating_requirements(component: str, cfg: dict, run_dir: Path) -> None:
+    """Refuse an activation whose enabled functions could only fail later in the unattended worker."""
+    if component in ('admission', 'gift-admission') and cfg.get('shipment_delivery_enabled') is True:
+        if not cfg.get('woo_origin'):
+            raise ValueError('shipment_delivery_enabled requires the reviewed woo_origin')
+        missing = {'COMMERCE_SHIPMENT_EVIDENCE_KEY', 'WOO_MP_AUTHORIZATION'} - projected_names(run_dir / 'commerce-order-worker.env')
+        if missing:
+            raise ValueError('shipment_delivery_enabled requires these staged settings: ' + ', '.join(sorted(missing)))
+    if component == 'notifications':
+        from completion_policy import load, require_current
+        policy = load(cfg)
+        if policy:
+            require_current(policy)
+            if 'ROOTEDOPS_ZERO_BALANCE_KEY' not in projected_names(run_dir / 'commerce-notifications.env'):
+                raise ValueError('zero_balance_completion requires DANK_MP_ZERO_BALANCE_KEY in the staged notifications settings')
+    if component == 'woo-scheduler':
+        from commerce_woo_scheduler import validate
+        validate(cfg)
+
+
 def activate_component(component: str, run_dir: Path, config_path: Path, confirm_sha256: str, *,
                        etc_dir: Path = Path('/etc/rootedops'), runtime_root: Path = PRODUCTION_ROOT,
                        run=subprocess.run) -> dict:
@@ -446,6 +480,8 @@ def activate_component(component: str, run_dir: Path, config_path: Path, confirm
             if cfg.get('publication_enabled') is True and (run_dir / 'commerce-stock-authorized').exists():
                 raise ValueError('publication_enabled also publishes stock, and the stock component is authorized. '
                                  'Use shipment_delivery_enabled instead')
+    if component in ('admission', 'gift-admission', 'notifications', 'woo-scheduler'):
+        check_operating_requirements(component, json.loads(config_path.read_text()), run_dir)
     text, target_identity = f'{component}:{actual}\n', None
     if component == 'stock':
         installed, projection = etc_dir / 'commerce-stock.json', run_dir / 'commerce-stock.env'
@@ -503,7 +539,7 @@ def rollback_component(component: str, run_dir: Path) -> dict:
     if component == 'all':
         targets = sorted({m for markers in COMPONENT_MARKERS.values() for m in markers})
         units = []
-        for comp in ('stock', 'notifications', 'postage', 'admission', 'catalog-requests', 'catalog-metadata',
+        for comp in ('stock', 'woo-scheduler', 'notifications', 'postage', 'admission', 'catalog-requests', 'catalog-metadata',
                      'catalog-tax', 'catalog-participants', 'checkout-tax', 'receiver', 'operator'):
             units.extend(COMPONENT_UNITS[comp])
     elif component in COMPONENT_MARKERS:
@@ -622,11 +658,15 @@ def operational_acceptance(repo: Path, systemd_dir: Path, run_dir: Path, *,
 # An authorization is never permission to start an inactive unit.
 SCHEDULED = {
     'rootedops-order-admission': 'commerce-order-worker-authorized',
+    'rootedops-stock-publisher': 'commerce-stock-authorized',
+    'rootedops-commerce-notifications': 'commerce-notifications-authorized',
+    'rootedops-woo-scheduler': 'commerce-woo-scheduler-authorized',
     'dank-usps-label@production': 'usps-production-authorized',
     'dank-usps-tracking@production': 'usps-tracking-production-authorized',
 }
 DAEMONS = {
     'rootedops-order-operator.service': 'commerce-order-operator-authorized',
+    'rootedops-order-receiver.service': 'commerce-order-receiver-authorized',
     'rootedops-checkout-tax.service': 'commerce-checkout-tax-authorized',
     # Listening sockets; each connection starts one short-lived run.
     'rootedops-catalog-requests.socket': 'catalog-requests-authorized',
@@ -639,6 +679,7 @@ def upgrade_authorizations(run_dir, etc_dir, markers, blockers):
         'commerce-order-worker-authorized': ('admission', run_dir / 'commerce-order.json', 'worker'),
         'commerce-checkout-tax-authorized': ('checkout-tax', run_dir / 'commerce-checkout-tax.json', 'checkout-tax'),
         'commerce-notifications-authorized': ('notifications', etc_dir / 'commerce-notifications.json', 'notifications'),
+        'commerce-woo-scheduler-authorized': ('woo-scheduler', etc_dir / 'commerce-woo-scheduler.json', 'woo-scheduler'),
         'catalog-requests-authorized': ('catalog-requests', run_dir / CATALOG_ENDPOINTS['catalog-requests'],
                                         'catalog-requests'),
         'catalog-metadata-authorized': ('catalog-metadata', run_dir / CATALOG_ENDPOINTS['catalog-metadata'],
@@ -652,12 +693,23 @@ def upgrade_authorizations(run_dir, etc_dir, markers, blockers):
             continue
         if marker in policies:
             component, policy, role = policies[marker]
+            if component == 'admission' and path.read_bytes().startswith(b'gift-admission:'):
+                component, role = 'gift-admission', 'gift-worker'
             if (_safe_stat_file(policy) != (True, True)
                     or path.read_bytes().strip() != f'{component}:{sha256_file(policy)}'.encode()):
                 blockers.append('active_authorization_markers')
             roles.add(role)
+        elif marker == 'commerce-stock-authorized':
+            # Three digests; the third needs the database and is checked again by every run.
+            files = (('stock', etc_dir / 'commerce-stock.json'), ('projection', run_dir / 'commerce-stock.env'))
+            approved = path.read_text().splitlines()
+            if any(_safe_stat_file(f) != (True, True) or f'{name}:{sha256_file(f)}' not in approved for name, f in files):
+                blockers.append('active_authorization_markers')
+            roles.add('stock')
         elif marker == DAEMONS['rootedops-order-operator.service']:
             roles.add('operator')
+        elif marker == DAEMONS['rootedops-order-receiver.service']:
+            roles.add('receiver')
         elif marker in SCHEDULED.values():
             if _safe_stat_file(run_dir / 'mp-shipping.env') != (True, True):
                 blockers.append('missing_private_shipping_projection')
@@ -780,6 +832,9 @@ def main():
     plan.add_argument('--catalog-bind', help='Private address for the selected catalog endpoint sockets')
     plan.add_argument('--n8n-source', help='n8n container network (CIDR) that must reach the catalog endpoints')
 
+    plan.add_argument('--stock-policy', type=Path, help='Proposed stock policy to compare with WordPress '
+                      '(default: commerce-stock.json in --etc-dir)')
+
     inst = sub.add_parser('install', help='Install units and project role .env files without activating writers')
     inst.add_argument('--dotenv', type=Path, help='Private RootedOps .env file')
     inst.add_argument('--roles', nargs='*', default=[], choices=sorted(ROLES))
@@ -795,9 +850,14 @@ def main():
                            'other services keep running')
     inst.add_argument('--n8n-source', help='n8n container network (CIDR) that must reach the catalog endpoints')
 
+    inst.add_argument('--stock-policy', type=Path, help='As for plan')
+    inst.add_argument('--caller-drains-workers', action='store_true',
+                      help='Only with --dry-run: deploy_commerce.sh stops and drains the running timers before it installs')
+
     en = sub.add_parser('enable-catalog', help='Verify, authorize, start and health-check one catalog endpoint')
     en.add_argument('--component', required=True, choices=sorted(scoped.CATALOG_PORTS))
     en.add_argument('--confirm-projection-sha256', required=True)
+    en.add_argument('--dotenv', type=Path, help='Private .env the staged projection must match (default: <repo>/.env)')
 
     dis = sub.add_parser('disable-catalog', help='Stop one catalog endpoint, drain running calls, remove its authorization')
     dis.add_argument('--component', required=True, choices=sorted(scoped.CATALOG_PORTS))
@@ -841,7 +901,8 @@ def main():
             repo=args.repo, systemd_dir=args.systemd_dir, run_dir=args.run_dir, dotenv=args.dotenv,
             components=args.components, render=render, project=project_env, validate_roles=validate_dotenv_for_roles,
             runtime_root=args.runtime_root, check_runtime=check_venv_psycopg,
-            catalog_bind=args.catalog_bind, n8n_source=args.n8n_source)
+            catalog_bind=args.catalog_bind, n8n_source=args.n8n_source,
+            stock_policy=args.stock_policy or args.etc_dir / 'commerce-stock.json')
         if args.command == 'install' and not args.dry_run and plan['ok']:
             plan['applied'] = scoped.scoped_install(
                 plan, repo=args.repo, systemd_dir=args.systemd_dir, run_dir=args.run_dir, dotenv=args.dotenv,
@@ -855,7 +916,8 @@ def main():
         render = lambda path: render_unit(path, args.runtime_root, args.runtime_user)  # noqa: E731
         res = scoped.enable_catalog(args.component, repo=args.repo, systemd_dir=args.systemd_dir,
                                     run_dir=args.run_dir, confirm_sha256=args.confirm_projection_sha256,
-                                    render=render, activate=activate_component, rollback=rollback_component)
+                                    render=render, activate=activate_component, rollback=rollback_component,
+                                    dotenv=args.dotenv or next(filter(Path.is_file, [args.repo / '.env']), None), project=project_env)
         print(json.dumps(res, indent=2, sort_keys=True))
         sys.exit(0 if res['enabled'] else 1)
     elif args.command == 'disable-catalog':
@@ -883,7 +945,8 @@ def main():
                       runtime_root=args.runtime_root, runtime_user=args.runtime_user)
         # A full install rewrites every unit, so running scheduled workers must be drained
         # first. The dry run reports the same blocker the real install enforces.
-        if args.in_place_upgrade and any(name not in DAEMONS for name in plan['active_services']):
+        if (args.in_place_upgrade and any(name not in DAEMONS for name in plan['active_services'])
+                and not (args.dry_run and args.caller_drains_workers)):
             plan['blockers'].append('drain_scheduled_workers_before_install')
             plan['ok'] = False
             plan['hint'] = ('Use --components to install only the selected components without draining '

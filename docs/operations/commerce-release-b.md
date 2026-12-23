@@ -387,6 +387,8 @@ sudo systemctl start rootedops-postage-reconciliation.timer
 # Customer milestone email uses the WooCommerce notification path.
 ```
 
+The unattended defaults for shipments, stock, zero-balance completion and quiet shops are described in [Ordinary operating policy](commerce.md#ordinary-operating-policy).
+
 ## 6. Rollback, Interrupted Rollout Recovery, and Restore Fencing
 
 ### Immediate Rollback (Fence All Writers)
@@ -395,10 +397,12 @@ sudo systemctl start rootedops-postage-reconciliation.timer
 sudo python3 /home/dankmushrooms/RootedOps/scripts/deploy_commerce_release_b.py rollback --component all
 sudo systemctl stop \
   rootedops-order-admission.timer rootedops-catalog-tax.timer \
-  rootedops-postage-reconciliation.timer rootedops-commerce-notifications.timer
+  rootedops-postage-reconciliation.timer rootedops-commerce-notifications.timer \
+  rootedops-stock-publisher.timer rootedops-woo-scheduler.timer
 sudo systemctl stop \
   rootedops-order-admission.service rootedops-catalog-tax.service \
-  rootedops-postage-reconciliation.service rootedops-commerce-notifications.service
+  rootedops-postage-reconciliation.service rootedops-commerce-notifications.service \
+  rootedops-stock-publisher.service rootedops-woo-scheduler.service
 for p in erp worker woo checkout; do sudo systemctl stop "rootedops-catalog-participant@${p}.service"; done
 sudo systemctl stop rootedops-checkout-tax.service rootedops-order-receiver.service rootedops-order-operator.service
 /home/dankmushrooms/mushroomprocess/scripts/shipping_carrier_policy.sh pause --reason "Rollback hold"
@@ -447,28 +451,68 @@ ordinary acceptance, stop at readiness for physical assignment. Use the
 independently authorized shipping procedures for any subsequent label,
 pickup or notification work.
 
-## 8. Routine Operator Upgrade Commands (RootedOps #264)
+## 8. Install or upgrade
 
-Upgrades follow natural application boundaries directly from the canonical Git
-checkouts (`/home/dankmushrooms/RootedOps` and `/home/dankmushrooms/mushroomprocess`).
-Never run `git clean` on production and never create copies under `/opt`.
+Run as the deployment user from the canonical checkouts. Never run `git clean` on
+production and never create copies under `/opt`.
 
 ```bash
-# 1. Fast-forward canonical Git checkouts
-git -C /home/dankmushrooms/mushroomprocess pull --ff-only origin main
-git -C /home/dankmushrooms/RootedOps pull --ff-only origin main
-
-# 2. Apply any pending MushroomProcess PostgreSQL migrations (088-091 + grants + role verification)
-bash /home/dankmushrooms/mushroomprocess/scripts/deploy_latest_migrations.sh
-
-# 3. Upgrade ERPNext rootedops_commerce only (established commerce-scoped entrypoint)
-bash /home/dankmushrooms/RootedOps/erpnext/deploy.sh erp.danks.store commerce
-
-# 4. Upgrade WordPress MU plugins, refresh stale bind mounts if needed, and verify health
-bash /home/dankmushrooms/RootedOps/scripts/deploy_wordpress.sh
-
-# 5. Run from the RootedOps checkout as the deployment user.
 cd /home/dankmushrooms/RootedOps
+# Where the scoped stock publisher already runs, pause it until the end.
+sudo systemctl stop rootedops-stock-publisher.timer
+git -C ../mushroomprocess pull --ff-only origin main
+git pull --ff-only origin main
+
+python3 scripts/commerce_release.py plan
+python3 scripts/commerce_release.py apply --confirm-plan-sha256 "$PLAN"
+python3 scripts/commerce_release.py verify
+```
+
+`plan` changes nothing. It names each step as `current`, `pending`, `unconfigured`,
+`manual` or `blocked`, and prints the `plan_sha256` that approves exactly these
+revisions, this host profile and these steps. A blocked step says why.
+
+`apply` runs only the pending steps, in this order:
+
+| Step | What it runs |
+| --- | --- |
+| `internal_credentials` | generates missing internal keys of components whose external credentials are all present |
+| `mushroomprocess_migrations` | verified private dump, then `deploy_latest_migrations.sh` with its role checks; a failed check runs again on the next apply |
+| `stock_publisher_identity` | `provision_stock_publisher.py provision` |
+| `completion_grants` | completion grants for the notifications login |
+| `erpnext_app` | `erpnext/deploy.sh` for the commerce app only |
+| `wordpress_plugins` | `deploy_wordpress.sh`, which keeps the Compose override and refuses another WordPress image |
+| `host_services` | `deploy_commerce.sh` with a private inbox backup |
+| `n8n_workflows` | import; only workflows that were published before are published again |
+
+If a step fails, `apply` stops and names a private log. Correct the cause and
+repeat the same command: finished steps are skipped. Backups, the previous
+`.env`, workflow exports and logs stay in `~/private-backups/commerce-release`.
+Return a single part with its own procedure; restoring the MushroomProcess dump
+discards later work and needs a separate decision.
+
+No step authorizes or enables a writer. Scheduled work that was running continues
+afterwards. Start the paused stock publisher again when `verify` is clean, with
+`sudo systemctl start rootedops-stock-publisher.timer`. Activating new components
+and the [stock and catalog cutover](commerce.md#move-from-the-previous-publisher)
+stay separate, reviewed steps.
+
+**Clean installation.** The same commands work without external credentials. A
+part whose container or settings do not exist yet is reported as `unconfigured`
+and skipped. Add the credentials later and run the three commands again. Another
+host's container and database names go into a JSON file given with `--profile`;
+`python3 scripts/commerce_release.py --help` and the `PROFILE` table in the
+script list the names.
+
+**Still done by a person.** `appsmith` is always `manual`: import the export that
+the plan names, check the datasource bindings and publish, as in
+[Stage 2b](#stage-2b--appsmith-publication-and-post-publish-reconciliation).
+`erpnext_app` reports `image_note` when the running app is missing from the
+persistent image; the app would then be lost when the containers are recreated.
+
+### Host services on their own
+
+```bash
 backup="$HOME/private-backups/upgrade-$(date -u +%Y%m%dT%H%M%SZ)"
 bash scripts/deploy_commerce.sh --backup-dir "$backup" --dry-run
 bash scripts/deploy_commerce.sh --backup-dir "$backup"
@@ -477,8 +521,8 @@ bash scripts/deploy_commerce.sh --backup-dir "$backup"
 Use a fresh backup directory for every apply. The dry run checks the installed
 units, active services, marker and policy pairs, private role projections and
 inbox database identities. It does not take a backup or exercise writes.
-The apply acquires the backup lock, stops only active admission and USPS
-timers, waits up to 300 seconds for their workers, then verifies a private
+The apply acquires the backup lock, stops only active admission, stock,
+notification, WooCommerce scheduler and USPS timers, waits up to 300 seconds for their workers, then verifies a private
 dump before schema changes. On timeout inspect the worker and retry after it
 finishes. Never stop a running carrier or accounting worker to clear the gate.
 Before the first schema, grant or installation attempt, failures restore only
@@ -507,9 +551,3 @@ private `.env` shell-compatible, for example
 Escape double quotes, dollar signs, backticks and backslashes for the outer
 double-quoted shell value after applying libpq escaping. Backup and recovery
 retain the original file. Python reads one quoting layer without shell expansion.
-
-Manual authenticated UI steps remain separate and explicit:
-
-- **Appsmith**: import `/home/dankmushrooms/mushroomprocess/appsmith/MushroomProcess.json`, confirm datasource bindings (`mushroomprocess-postgres`, `mushroomprocess-shipping`, `mushroomprocess-catalog`, `mushroomprocess-commerce-n8n`, `mushroomprocess-commerce-admission`), and publish.
-- **n8n**: import and publish updated fulfillment workflows only when workflow JSON changes.
-- **Activation**: new financial, tracking, notification, or checkout-tax capabilities remain fenced until separately authorized.

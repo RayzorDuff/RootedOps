@@ -479,6 +479,62 @@ class TestCatalog(IntegrationTestCase):
                 self.assertEqual(frappe.db.count('Payment Entry'),payments+2)
                 self.assertEqual(frappe.db.count('Stock Ledger Entry'),stock_entries)
 
+    def test_operator_classification_from_mushroomprocess(self):
+        from datetime import date, timedelta
+        from unittest.mock import patch
+        import uuid
+
+        from rootedops_commerce import item_tax_review as tax
+
+        code, request = '_Test Commerce Operator Class', str(uuid.uuid4())
+        frappe.get_doc(dict(doctype='Item', item_code=code, item_name='Synthetic block', item_group='_Test Commerce Group',
+                            stock_uom='Nos', is_stock_item=0)).insert()
+        for email, roles in (('tax-operator@example.test', ['Accounts Manager']), ('grower@example.test', ['Stock User'])):
+            if not frappe.db.exists('User', email):
+                frappe.get_doc(dict(doctype='User', email=email, first_name=email.split('@')[0], send_welcome_email=0,
+                                    roles=[dict(role=role) for role in roles])).insert(ignore_permissions=True)
+        real = frappe.get_roles
+
+        def as_integration(user=None, *args, **kwargs):  # only the caller is the integration identity
+            return real(user, *args, **kwargs) if user else [tax.REQUESTS_ROLE]
+
+        def record(category, operator='tax-operator@example.test', prior='', item=code):
+            return tax.record_catalog_classification(item, category, operator, request, '601', prior)
+
+        # Neither a reviewer nor another role may use the integration call; the metadata role may only list.
+        for roles in (['Accounts Manager'], [tax.METADATA_ROLE], ['Sales Manager']):
+            with patch('frappe.get_roles', return_value=roles), self.assertRaises(frappe.PermissionError):
+                record('cultivation_supply')
+        with patch('frappe.get_roles', return_value=['Sales Manager']), self.assertRaises(frappe.PermissionError):
+            tax.tax_classification_options()
+        with patch('frappe.get_roles', return_value=[tax.METADATA_ROLE]):
+            self.assertEqual([o['value'] for o in tax.tax_classification_options()], list(tax.OPTIONS))
+            with self.assertRaises(frappe.PermissionError):
+                tax.catalog_item_classification(code)
+        with patch('frappe.get_roles', side_effect=as_integration):
+            with self.assertRaises(frappe.PermissionError):  # the integration identity is no reviewer itself
+                tax.approve_item_tax(code, 'cultivation_supply', tax.utc_day(), 'Synthetic')
+            self.assertIsNone(tax.catalog_item_classification(code)['current'])
+            for operator in ('grower@example.test', 'nobody@example.test', ''):
+                self.assertEqual('not_authorized', record('cultivation_supply', operator)['code'])
+            self.assertEqual('invalid_classification', record('made_up')['code'])
+            saved = record('cultivation_supply', 'Tax-Operator@example.test')
+            self.assertEqual(('recorded', 'tax-operator@example.test', tax.utc_day()),
+                             (saved['status'], saved['review']['reviewer'], saved['review']['effective_from']))
+            self.assertIn(request, saved['review']['review_reference'])
+            self.assertEqual('unchanged', record('cultivation_supply')['status'])
+            self.assertEqual(1, frappe.db.count(tax.DOCTYPE, {'item': code}))
+            self.assertEqual('changed_in_erpnext', record('culinary_food', prior='other')['code'])
+            # A correction on the same day keeps the first review and starts the next day.
+            changed = record('culinary_food', prior=saved['review']['review_id'])
+            tomorrow = (date.fromisoformat(tax.utc_day()) + timedelta(days=1)).isoformat()
+            self.assertEqual(('recorded', tomorrow), (changed['status'], changed['review']['effective_from']))
+            evidence = tax.catalog_item_classification(code)
+            self.assertEqual(('cultivation_supply', 'culinary_food'),
+                             (evidence['current']['category'], evidence['scheduled']['category']))
+            self.assertEqual('change_scheduled', record('ordinary_merchandise', prior=changed['review']['review_id'])['code'])
+        self.assertEqual(2, len(tax.item_tax_status(code)['history']))
+
     def test_native_tax_and_geographic_reviews_authorization_and_reuse(self):
         from datetime import date, timedelta
         from unittest.mock import patch

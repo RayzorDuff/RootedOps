@@ -62,6 +62,21 @@ class ProductionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 mod.expected_flags(d["environment"])
 
+    def test_completion_settings_are_compared_without_their_values(self):
+        d, a, r = self.fixture()
+        d['environment'].update(DANK_MP_ZERO_BALANCE_POLICY='zero-balance-2026', DANK_MP_ZERO_BALANCE_KEY='ab' * 32)
+        a['Config']['Env'] = [k + '=' + v for k, v in d['environment'].items()]
+        failures = mod.compare(d, a, 'expected', r)
+        self.assertEqual(failures, ['effective setting zero_balance_completion'])
+        self.assertNotIn('abab', str(failures))
+        r['signing'] = mod.expected_signing(d['environment'])
+        self.assertNotIn('ab' * 32, json.dumps(r))
+        self.assertEqual(mod.compare(d, a, 'expected', r), [])
+        for change in (dict(DANK_MP_ZERO_BALANCE_POLICY=''), dict(DANK_MP_ZERO_BALANCE_KEY='short'),
+                       dict(DANK_MP_CLOVER_MERCHANT='M', DANK_MP_COMPLETION_KEY='ab' * 32)):
+            with self.subTest(change=sorted(change)), self.assertRaises(ValueError):
+                mod.expected_signing(dict(d['environment'], **change))
+
     def test_test_mode_cannot_relax_default_production_hostname(self):
         d,a,r=self.fixture()
         r.update(home='https://shop-test3.dankmushrooms.net',siteurl='https://shop-test3.dankmushrooms.net')
