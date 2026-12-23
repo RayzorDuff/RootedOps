@@ -455,6 +455,27 @@ class DeploymentOrchestrator:
                     f"Immutable target configuration {cfg_path_str} drifted from sealed plan",
                 )
 
+        # Re-verify sealed runtime_binding (commerce profile digest, woo artifact digest, dotenv/user/paths).
+        rb = plan.get("runtime_binding") or {}
+        profile_path_str = rb.get("commerce_profile_path")
+        expected_profile_sha = rb.get("commerce_profile_sha256")
+        if profile_path_str and expected_profile_sha:
+            p_path = Path(profile_path_str)
+            if not p_path.is_file() or sha256_file(p_path) != expected_profile_sha:
+                raise OrchestratorError(
+                    "target_or_config_drift",
+                    f"Commerce profile {profile_path_str} missing or drifted from sealed plan",
+                )
+        woo_zip_str = rb.get("woo_zip")
+        expected_woo_sha = rb.get("woo_sha256")
+        if woo_zip_str and expected_woo_sha:
+            w_path = Path(woo_zip_str)
+            if w_path.is_symlink() or not w_path.is_file() or sha256_file(w_path) != expected_woo_sha:
+                raise OrchestratorError(
+                    "target_or_config_drift",
+                    f"WooCommerce artifact {woo_zip_str} missing or drifted from sealed plan SHA-256",
+                )
+
     def _check_mode_components(self, mode: str) -> list[DeploymentComponent]:
         active: list[DeploymentComponent] = []
         for comp in self.components:
@@ -484,6 +505,7 @@ class DeploymentOrchestrator:
         target_override: dict[str, Any] | None = None,
         exclusive_stock_owner: str | None = None,
         allow_synthetic_fixtures: bool = False,
+        runtime_binding: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Read-only preflight and creation of a sealed deployment-plan.json."""
         if mode not in SUPPORTED_MODES:
@@ -584,6 +606,7 @@ class DeploymentOrchestrator:
                     "status": res_dict["status"],
                     "changes": res_dict["changes"],
                     "state_digest": res_dict["state_digest"],
+                    "evidence": res_dict["evidence"],
                 },
             })
 
@@ -591,6 +614,9 @@ class DeploymentOrchestrator:
             raise OrchestratorError("preflight_blocked", "; ".join(preflight_blockers))
 
         isolation_required = mode in ("fresh-install", "full-data-recovery")
+        sealed_binding = dict(runtime_binding or {})
+        sealed_binding.setdefault("repo_paths", {k: str(Path(v).resolve()) for k, v in sorted(repos.items())})
+        sealed_binding["component_ids"] = [s["component"]["component_id"] for s in stages]
         plan_body: dict[str, Any] = {
             "schema_version": PLAN_SCHEMA_VERSION,
             "interface_version": COMPONENT_INTERFACE_VERSION,
@@ -599,6 +625,7 @@ class DeploymentOrchestrator:
             "mode": mode,
             "target": target,
             "revisions": revisions,
+            "runtime_binding": sealed_binding,
             "sg_appsmith_provenance": dict(sg_appsmith_provenance or {}),
             "versions": dict(versions or {}),
             "backup_or_recovery_receipt": evidence_record,
@@ -654,16 +681,10 @@ class DeploymentOrchestrator:
                         "Existing credentials changed between plan and apply; refusing unreviewed rotation.",
                     )
 
-            ctx = ExecutionContext(
-                mode=mode,
-                plan_sha256=plan_sha,
-                target=plan["target"],
-                revisions=plan["revisions"],
-                deployment_dir=deployment_dir,
-                state_dir=self.state_dir,
-                repos={k: Path(v).resolve() for k, v in repos.items()},
-                options=dict(options or {}),
-            )
+            base_opts = dict(options or {})
+            rb = plan.get("runtime_binding") or {}
+            if rb.get("commerce_profile_sha256"):
+                base_opts.setdefault("profile_sha256", rb["commerce_profile_sha256"])
 
             stage_outcomes: list[dict[str, Any]] = []
             for stage_entry in plan["stages"]:
@@ -674,6 +695,24 @@ class DeploymentOrchestrator:
                         "unavailable_required_component",
                         f"Planned component {cid!r} is missing or unavailable during apply",
                     )
+
+                stage_opts = dict(base_opts)
+                preflight_ev = (stage_entry.get("preflight") or {}).get("evidence")
+                if isinstance(preflight_ev, dict) and preflight_ev:
+                    stage_opts["reviewed_preflight"] = preflight_ev
+                    stage_opts["require_reviewed_plan"] = True
+                if cid == "commerce-release":
+                    stage_opts.setdefault("require_internal_components", True)
+                ctx = ExecutionContext(
+                    mode=mode,
+                    plan_sha256=plan_sha,
+                    target=plan["target"],
+                    revisions=plan["revisions"],
+                    deployment_dir=deployment_dir,
+                    state_dir=self.state_dir,
+                    repos={k: Path(v).resolve() for k, v in repos.items()},
+                    options=stage_opts,
+                )
 
                 # Re-check revisions and target identity before every stage.
                 self._check_revisions(plan, repos)
@@ -832,25 +871,42 @@ class DeploymentOrchestrator:
         deployment_dir = Path(plan["target"]["deployment_dir"])
         self._check_revisions(plan, repos)
         self._check_target_and_evidence(plan, deployment_dir, target_override=target_override)
-        ctx = ExecutionContext(
-            mode=plan["mode"],
-            plan_sha256=plan["plan_sha256"],
-            target=plan["target"],
-            revisions=plan["revisions"],
-            deployment_dir=deployment_dir,
-            state_dir=self.state_dir,
-            repos={k: Path(v).resolve() for k, v in repos.items()},
-            options=dict(options or {}),
-        )
+        base_opts = dict(options or {})
+        rb = plan.get("runtime_binding") or {}
+        if rb.get("commerce_profile_sha256"):
+            base_opts.setdefault("profile_sha256", rb["commerce_profile_sha256"])
         results = []
         all_ok = True
         for stage_entry in plan["stages"]:
             cid = stage_entry["component"]["component_id"]
+            if cid not in self.by_id or not self.by_id[cid].descriptor.available:
+                raise OrchestratorError("unavailable_required_component", f"Planned component {cid!r} is missing or unavailable during verify")
             comp = self.by_id[cid]
+            stage_opts = dict(base_opts)
+            if cid == "commerce-release":
+                stage_opts.setdefault("require_internal_components", True)
+            ctx = ExecutionContext(
+                mode=plan["mode"],
+                plan_sha256=plan["plan_sha256"],
+                target=plan["target"],
+                revisions=plan["revisions"],
+                deployment_dir=deployment_dir,
+                state_dir=self.state_dir,
+                repos={k: Path(v).resolve() for k, v in repos.items()},
+                options=stage_opts,
+            )
             res = comp.verify(ctx).to_dict()
             if not res["ok"]:
                 all_ok = False
-            results.append({"component_id": cid, "ok": res["ok"], "status": res["status"], "state_digest": res["state_digest"]})
+            results.append({
+                "component_id": cid,
+                "ok": res["ok"],
+                "status": res["status"],
+                "state_digest": res["state_digest"],
+                "readback": res["readback"],
+                "manual_actions": res["manual_actions"],
+                "error": res["error"],
+            })
         return {"ok": all_ok, "plan_sha256": plan["plan_sha256"], "mode": plan["mode"], "stages": results}
 
     def activate(
@@ -895,6 +951,12 @@ class DeploymentOrchestrator:
             if prior.get("plan_sha256") != plan["plan_sha256"] or prior.get("status") != "completed":
                 raise OrchestratorError("component_not_applied", f"Component {component_id!r} receipt does not match completed sealed plan")
 
+            act_opts = dict(options or {})
+            rb = plan.get("runtime_binding") or {}
+            if rb.get("commerce_profile_sha256"):
+                act_opts.setdefault("profile_sha256", rb["commerce_profile_sha256"])
+            if component_id == "commerce-release":
+                act_opts.setdefault("require_internal_components", True)
             ctx = ExecutionContext(
                 mode=plan["mode"],
                 plan_sha256=plan["plan_sha256"],
@@ -903,7 +965,7 @@ class DeploymentOrchestrator:
                 deployment_dir=deployment_dir,
                 state_dir=self.state_dir,
                 repos={k: Path(v).resolve() for k, v in repos.items()},
-                options=dict(options or {}),
+                options=act_opts,
             )
             recon = comp.reconcile(ctx, prior)
             if recon.status != "complete-verified" or not recon.ok:
@@ -933,6 +995,7 @@ class DeploymentOrchestrator:
                 "policy_sha256": policy_sha256.lower(),
                 "authorized": True,
                 "mode": plan["mode"],
+                "allow_isolated_policy_activation": bool(allow_isolated_policy_activation),
                 **(extra_authorization or {}),
             }
             res = comp.activate(ctx, auth_payload).to_dict()
@@ -967,6 +1030,10 @@ class DeploymentOrchestrator:
         verify_plan_seal(plan)
         deployment_dir = Path(plan["target"]["deployment_dir"])
         with exclusive_target_lock(self.state_dir):
+            fence_opts = dict(options or {})
+            rb = plan.get("runtime_binding") or {}
+            if rb.get("commerce_profile_sha256"):
+                fence_opts.setdefault("profile_sha256", rb["commerce_profile_sha256"])
             ctx = ExecutionContext(
                 mode=plan["mode"],
                 plan_sha256=plan["plan_sha256"],
@@ -975,14 +1042,14 @@ class DeploymentOrchestrator:
                 deployment_dir=deployment_dir,
                 state_dir=self.state_dir,
                 repos={k: Path(v).resolve() for k, v in repos.items()},
-                options=dict(options or {}),
+                options=fence_opts,
             )
             fenced: list[dict[str, Any]] = []
             for stage_entry in reversed(plan["stages"]):
                 cid = stage_entry["component"]["component_id"]
                 comp = self.by_id.get(cid)
                 if comp is None:
-                    continue
+                    raise OrchestratorError("unavailable_required_component", f"Planned component {cid!r} missing during fence")
                 res = comp.rollback_or_fence(ctx, reason).to_dict()
                 if not res["ok"]:
                     raise OrchestratorError("fence_failed", f"Component {cid!r} fence failed: {res['error'] or res['status']}")
@@ -1015,52 +1082,133 @@ def _parse_kv_pairs(items: list[str] | None) -> dict[str, Path]:
     return result
 
 
-def build_default_components(*, include_c6_placeholders: bool = False) -> list[DeploymentComponent]:
-    """Build the maintained recovery/application component set in topological order.
+def build_default_components(
+    *,
+    repos: dict[str, Path],
+    deployment_dir: Path,
+    state_dir: Path,
+    mode: str,
+    runtime_binding: dict[str, Any],
+    runner=subprocess.run,
+) -> list[DeploymentComponent]:
+    """Build the unified, non-overlapping maintained component set including C.6 commerce-release.
 
-    When ``include_c6_placeholders=True``, registers fail-closed
-    ``UnavailableRequiredComponent`` entries for C.6 commerce adapters so an
-    integrated deployment refuses to proceed until C.6's reviewed adapters are
-    registered (never silently skipped).
+    Registers the real ``CliComponentAdapter`` for C.6 ``scripts/commerce_release.py``
+    across ALL operations (plan, apply, verify, activate, fence), failing closed via
+    ``UnavailableRequiredComponent`` if ``scripts/commerce_release.py`` is missing.
+    ``commerce-release`` owns n8n catalog workflow installation via ``install_n8n_workflows.py``
+    so there is no duplicate n8n stage.
     """
     from deployment_component import (
         AppsmithArtifactsComponent,
         CoreComposeComponent,
         MushroomProcessDbComponent,
-        N8nWorkflowsComponent,
         SignatureGateDbComponent,
         WordPressWooComponent,
+        build_commerce_release_adapter,
     )
 
-    comps: list[DeploymentComponent] = [
-        CoreComposeComponent(),
-        MushroomProcessDbComponent(),
-        SignatureGateDbComponent(),
-        WordPressWooComponent(),
-        N8nWorkflowsComponent(),
+    ro_repo = repos.get("RootedOps") or ROOT
+    mp_repo = repos.get("MushroomProcess") or (ro_repo.parent / "MushroomProcess")
+    commerce = build_commerce_release_adapter(
+        rootedops_repo=ro_repo,
+        mp_repo=mp_repo,
+        dotenv_path=Path(runtime_binding["dotenv_path"]),
+        profile_path=Path(runtime_binding["commerce_profile_path"]),
+        state_dir=state_dir,
+        commerce_python=Path(runtime_binding["commerce_python"]),
+        runtime_user=str(runtime_binding["runtime_user"]),
+        systemd_dir=Path(runtime_binding["systemd_dir"]),
+        run_dir=Path(runtime_binding["run_dir"]),
+        runner=runner,
+    )
+    return [
+        CoreComposeComponent(runner=runner),
+        MushroomProcessDbComponent(runner=runner),
+        SignatureGateDbComponent(runner=runner),
+        WordPressWooComponent(runner=runner),
+        commerce,
         AppsmithArtifactsComponent(),
     ]
-    if include_c6_placeholders:
-        comps.append(
-            UnavailableRequiredComponent(
-                ComponentDescriptor(
-                    component_id="commerce-c6-suite",
-                    component_version="0.0.0-pending-c6",
-                    owner="c6-commerce",
-                    required_repos={"RootedOps": "pinned", "MushroomProcess": "pinned"},
-                    supported_modes=SUPPORTED_MODES,
-                    prerequisites=("core-compose", "mushroomprocess-db", "wordpress-woo", "n8n-workflows"),
-                    quiescence_required=("commerce-writers",),
-                    external_credentials=("WOO_CATALOG_CONSUMER_KEY", "ERP_AUTHORIZATION"),
-                    authorization_required=True,
-                    exclusive_ownership_group="stock-publisher",
-                    exclusive_owner_id="scoped:rootedops-stock-publisher",
-                    available=False,
-                ),
-                reason="Awaiting C.6 (#235) commerce component adapter integration",
-            )
-        )
-    return comps
+
+
+def _prepare_runtime_binding(
+    *,
+    mode: str,
+    deployment_dir: Path,
+    state_dir: Path,
+    repos: dict[str, Path],
+    commerce_profile: Path | None = None,
+    isolated_target: str = "",
+    commerce_python: Path | None = None,
+    runtime_user: str | None = None,
+    systemd_dir: Path | None = None,
+    run_dir: Path | None = None,
+    woo_zip: Path | None = None,
+    woo_sha256: str | None = None,
+    skip_woo: bool = False,
+    sg_admin_email: str | None = None,
+    sg_admin_first_name: str | None = None,
+    sg_admin_last_name: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Build and seal target-specific runtime_binding and component options without production defaults."""
+    from deployment_component import build_commerce_profile
+
+    dep = deployment_dir.resolve()
+    ro_repo = repos.get("RootedOps") or ROOT
+    ensure_private_dir(state_dir)
+    if commerce_profile is not None:
+        prof_path = commerce_profile.resolve()
+        if not prof_path.is_file():
+            raise OrchestratorError("missing_commerce_profile", f"Commerce profile file missing: {prof_path}")
+        # Validate JSON readability.
+        json.loads(prof_path.read_text(encoding="utf-8"))
+    else:
+        prof_data = build_commerce_profile(dep, mode=mode, isolated_target=isolated_target)
+        prof_path = (state_dir / "commerce-profile.json").resolve()
+        atomic_write_json(prof_path, prof_data)
+
+    prof_sha = sha256_file(prof_path)
+    eff_python = (commerce_python or (ro_repo / ".commerce-venv/bin/python"))
+    eff_user = runtime_user or os.environ.get("SUDO_USER") or os.environ.get("USER") or "rootedops"
+    eff_systemd = (systemd_dir or Path("/etc/systemd/system")).resolve()
+    eff_run = (run_dir or Path("/run/rootedops")).resolve()
+    dotenv_path = (dep / ".env").resolve()
+
+    binding: dict[str, Any] = {
+        "repo_paths": {k: str(v.resolve()) for k, v in sorted(repos.items())},
+        "dotenv_path": str(dotenv_path),
+        "commerce_profile_path": str(prof_path),
+        "commerce_profile_sha256": prof_sha,
+        "commerce_python": str(eff_python),
+        "runtime_user": eff_user,
+        "systemd_dir": str(eff_systemd),
+        "run_dir": str(eff_run),
+        "woo_zip": str(woo_zip.resolve()) if woo_zip is not None else None,
+        "woo_sha256": woo_sha256.lower() if woo_sha256 else None,
+        "skip_woo": bool(skip_woo),
+        "sg_admin_email": sg_admin_email,
+        "sg_admin_first_name": sg_admin_first_name,
+        "sg_admin_last_name": sg_admin_last_name,
+    }
+    opts = _options_from_binding(binding)
+    return binding, opts
+
+
+def _options_from_binding(binding: dict[str, Any]) -> dict[str, Any]:
+    opts: dict[str, Any] = {
+        "profile_sha256": binding.get("commerce_profile_sha256"),
+    }
+    if binding.get("woo_zip"):
+        opts["woo_zip"] = binding["woo_zip"]
+    if binding.get("woo_sha256"):
+        opts["woo_sha256"] = binding["woo_sha256"]
+    if binding.get("skip_woo"):
+        opts["skip_woo"] = True
+    for k in ("sg_admin_email", "sg_admin_first_name", "sg_admin_last_name"):
+        if binding.get(k):
+            opts[k] = binding[k]
+    return opts
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1077,62 +1225,76 @@ def main(argv: list[str] | None = None) -> int:
     p_plan.add_argument("--sg-appsmith-sha256", default=None)
     p_plan.add_argument("--backup-receipt", type=Path, default=None)
     p_plan.add_argument("--recovery-bundle", type=Path, default=None)
+    p_plan.add_argument("--commerce-profile", type=Path, default=None, help="Explicit commerce_release.py target profile JSON")
+    p_plan.add_argument("--isolated-target", default="", help="Optional isolated target declaration path for C.6 workers")
+    p_plan.add_argument("--python", dest="commerce_python", type=Path, default=None, help="Commerce virtualenv python path")
+    p_plan.add_argument("--runtime-user", default=None, help="Non-root deployment/runtime user")
+    p_plan.add_argument("--systemd-dir", type=Path, default=None)
+    p_plan.add_argument("--run-dir", type=Path, default=None)
     p_plan.add_argument("--woo-zip", type=Path, default=None)
     p_plan.add_argument("--woo-sha256", default=None)
     p_plan.add_argument("--skip-woo", action="store_true")
-    p_plan.add_argument("--n8n-container", default=None)
+    p_plan.add_argument("--sg-admin-email", default=None)
+    p_plan.add_argument("--sg-admin-first-name", default="Test3")
+    p_plan.add_argument("--sg-admin-last-name", default="Admin")
     p_plan.add_argument("--exclusive-stock-owner", default="scoped:rootedops-stock-publisher")
-    p_plan.add_argument("--require-c6-commerce", action="store_true")
     p_plan.add_argument("--allow-dirty-repos", action="store_true")
 
     p_apply = sub.add_parser("apply", help="Apply or safely resume a sealed deployment plan")
     p_apply.add_argument("plan_path", type=Path)
     p_apply.add_argument("--state-dir", type=Path, default=None)
-    p_apply.add_argument("--repo", action="append", required=True)
-    p_apply.add_argument("--woo-zip", type=Path, default=None)
-    p_apply.add_argument("--woo-sha256", default=None)
-    p_apply.add_argument("--skip-woo", action="store_true")
-    p_apply.add_argument("--n8n-container", default=None)
+    p_apply.add_argument("--repo", action="append", default=None, help="Optional NAME=PATH override (must match sealed SHA)")
 
     p_verify = sub.add_parser("verify", help="Independent read-only verification of a sealed deployment plan")
     p_verify.add_argument("plan_path", type=Path)
     p_verify.add_argument("--state-dir", type=Path, default=None)
-    p_verify.add_argument("--repo", action="append", required=True)
-    p_verify.add_argument("--n8n-container", default=None)
+    p_verify.add_argument("--repo", action="append", default=None)
 
     p_act = sub.add_parser("activate", help="Explicitly activate a single applied component with reviewed policy SHA-256")
     p_act.add_argument("plan_path", type=Path)
     p_act.add_argument("--state-dir", type=Path, default=None)
-    p_act.add_argument("--repo", action="append", required=True)
+    p_act.add_argument("--repo", action="append", default=None)
     p_act.add_argument("--component", required=True)
     p_act.add_argument("--policy-sha256", required=True)
     p_act.add_argument("--authorize", action="store_true")
     p_act.add_argument("--allow-isolated-policy", action="store_true")
-    p_act.add_argument("--n8n-container", default=None)
 
     p_fence = sub.add_parser("fence", help="Fence/rollback all planned components and clear activation ownership")
     p_fence.add_argument("plan_path", type=Path)
     p_fence.add_argument("--state-dir", type=Path, default=None)
-    p_fence.add_argument("--repo", action="append", required=True)
+    p_fence.add_argument("--repo", action="append", default=None)
     p_fence.add_argument("--reason", required=True)
-    p_fence.add_argument("--n8n-container", default=None)
 
     args = parser.parse_args(argv)
     try:
-        repos = _parse_kv_pairs(args.repo)
-        opts: dict[str, Any] = {}
-        if getattr(args, "woo_zip", None) is not None:
-            opts["woo_zip"] = str(args.woo_zip)
-        if getattr(args, "woo_sha256", None):
-            opts["woo_sha256"] = args.woo_sha256
-        if getattr(args, "skip_woo", False):
-            opts["skip_woo"] = True
-        if getattr(args, "n8n_container", None):
-            opts["n8n_container"] = args.n8n_container
-
         if args.action == "plan":
+            repos = _parse_kv_pairs(args.repo)
             state_dir = (args.state_dir or (args.deployment.resolve() / "deployment-state")).resolve()
-            components = build_default_components(include_c6_placeholders=args.require_c6_commerce)
+            binding, opts = _prepare_runtime_binding(
+                mode=args.mode,
+                deployment_dir=args.deployment,
+                state_dir=state_dir,
+                repos=repos,
+                commerce_profile=args.commerce_profile,
+                isolated_target=args.isolated_target,
+                commerce_python=args.commerce_python,
+                runtime_user=args.runtime_user,
+                systemd_dir=args.systemd_dir,
+                run_dir=args.run_dir,
+                woo_zip=args.woo_zip,
+                woo_sha256=args.woo_sha256,
+                skip_woo=args.skip_woo,
+                sg_admin_email=args.sg_admin_email,
+                sg_admin_first_name=args.sg_admin_first_name if args.sg_admin_email else None,
+                sg_admin_last_name=args.sg_admin_last_name if args.sg_admin_email else None,
+            )
+            components = build_default_components(
+                repos=repos,
+                deployment_dir=args.deployment.resolve(),
+                state_dir=state_dir,
+                mode=args.mode,
+                runtime_binding=binding,
+            )
             orch = DeploymentOrchestrator(
                 components=components,
                 state_dir=state_dir,
@@ -1150,13 +1312,27 @@ def main(argv: list[str] | None = None) -> int:
                 recovery_bundle=args.recovery_bundle,
                 options=opts,
                 exclusive_stock_owner=args.exclusive_stock_owner,
+                runtime_binding=binding,
             )
             print(json.dumps(plan_doc, indent=2, sort_keys=True))
             return 0
 
         plan_doc = read_private_json(args.plan_path)
-        state_dir = (args.state_dir or (Path(plan_doc["target"]["deployment_dir"]) / "deployment-state")).resolve()
-        components = build_default_components(include_c6_placeholders=False)
+        verify_plan_seal(plan_doc)
+        rb = plan_doc.get("runtime_binding") or {}
+        repos = _parse_kv_pairs(args.repo) if args.repo else {k: Path(v).resolve() for k, v in (rb.get("repo_paths") or {}).items()}
+        if not repos:
+            raise OrchestratorError("missing_repository", "No repository paths sealed in plan or passed via --repo")
+        deployment_dir = Path(plan_doc["target"]["deployment_dir"]).resolve()
+        state_dir = (args.state_dir or (deployment_dir / "deployment-state")).resolve()
+        opts = _options_from_binding(rb)
+        components = build_default_components(
+            repos=repos,
+            deployment_dir=deployment_dir,
+            state_dir=state_dir,
+            mode=plan_doc["mode"],
+            runtime_binding=rb,
+        )
         orch = DeploymentOrchestrator(components=components, state_dir=state_dir)
         if args.action == "apply":
             res = orch.apply(plan_doc, repos=repos, options=opts)

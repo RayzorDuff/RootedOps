@@ -660,6 +660,298 @@ class DeploymentOrchestratorTests(unittest.TestCase):
             with self.assertRaises(ComponentContractError):
                 assert_sanitized({"nested": {"secret_value": "plaintext-leak"}})
 
+    def test_default_registry_binds_real_c6_commerce_release_and_seals_profile_and_artifacts(self):
+        from deployment_orchestrator import _prepare_runtime_binding, build_default_components
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            ws = self._setup_workspace(root, mode="fresh-install")
+            # Put a receipt with isolated -test3 hosts so build_commerce_profile derives isolated hostnames.
+            (ws["deploy"] / "receipt.json").write_text(json.dumps({
+                "mode": "isolated-full-test",
+                "hostname_suffix": "-test3",
+                "hosts": {
+                    "erpnext": "erp-test3.dankmushrooms.net",
+                    "dank-wordpress": "shop-test3.dankmushrooms.net",
+                },
+            }) + "\n", encoding="utf-8")
+            woo_zip = root / "woocommerce.9.8.5.zip"
+            woo_zip.write_bytes(b"PK\x03\x04woo-test")
+            woo_sha = hashlib.sha256(woo_zip.read_bytes()).hexdigest()
+
+            # Use real RootedOps checkout (which contains scripts/commerce_release.py).
+            repos_with_c6 = dict(ws["repos"], RootedOps=ROOT)
+            binding, opts = _prepare_runtime_binding(
+                mode="fresh-install",
+                deployment_dir=ws["deploy"],
+                state_dir=ws["state"],
+                repos=repos_with_c6,
+                commerce_python=root / "venv/bin/python",
+                runtime_user="rootedops",
+                systemd_dir=root / "systemd",
+                run_dir=root / "run",
+                woo_zip=woo_zip,
+                woo_sha256=woo_sha,
+            )
+            profile_data = json.loads(Path(binding["commerce_profile_path"]).read_text(encoding="utf-8"))
+            self.assertEqual(profile_data["erp_site"], "erp-test3.dankmushrooms.net")
+            self.assertEqual(profile_data["wordpress_url"], "https://shop-test3.dankmushrooms.net/")
+            self.assertEqual(profile_data["receiver_config"], "")
+
+            comps = build_default_components(
+                repos=repos_with_c6,
+                deployment_dir=ws["deploy"],
+                state_dir=ws["state"],
+                mode="fresh-install",
+                runtime_binding=binding,
+            )
+            ids = [c.descriptor.component_id for c in comps]
+            self.assertIn("commerce-release", ids)
+            self.assertNotIn("n8n-workflows", ids)  # Consolidated into commerce-release; no duplicate n8n stage.
+            c6 = next(c for c in comps if c.descriptor.component_id == "commerce-release")
+            self.assertTrue(c6.descriptor.available)
+            self.assertIn("--component-interface", c6.command_prefix)
+            self.assertIn(str(Path(binding["commerce_profile_path"]).resolve()), c6.command_prefix)
+            self.assertIn("rootedops", c6.command_prefix)
+
+            # Missing scripts/commerce_release.py in repo must fail closed via UnavailableRequiredComponent.
+            missing_comps = build_default_components(
+                repos=ws["repos"],  # Fake repo without scripts/commerce_release.py
+                deployment_dir=ws["deploy"],
+                state_dir=ws["state"],
+                mode="fresh-install",
+                runtime_binding=binding,
+            )
+            c6_missing = next(c for c in missing_comps if c.descriptor.component_id == "commerce-release")
+            self.assertFalse(c6_missing.descriptor.available)
+
+            # Tampering with sealed commerce profile or woo ZIP after planning fails closed on apply.
+            shared = {}
+            orch = DeploymentOrchestrator(components=self._standard_components(shared), state_dir=ws["state"] / "p")
+            plan = orch.plan(
+                mode="fresh-install",
+                deployment_dir=ws["deploy"],
+                environment_id="test3-seal",
+                hostname_suffix="-test3",
+                repos=ws["repos"],
+                sg_appsmith_provenance=ws["sg_prov"],
+                runtime_binding=binding,
+                allow_synthetic_fixtures=True,
+            )
+            prof_file = Path(binding["commerce_profile_path"])
+            orig_prof = prof_file.read_text(encoding="utf-8")
+            prof_file.write_text(json.dumps({**profile_data, "erp_site": "erp.danks.store"}), encoding="utf-8")
+            with self.assertRaises(OrchestratorError) as cm_prof:
+                orch.apply(plan, repos=ws["repos"])
+            self.assertEqual(cm_prof.exception.category, "target_or_config_drift")
+            prof_file.write_text(orig_prof, encoding="utf-8")
+
+            woo_zip.write_bytes(b"TAMPERED")
+            with self.assertRaises(OrchestratorError) as cm_woo:
+                orch.apply(plan, repos=ws["repos"])
+            self.assertEqual(cm_woo.exception.category, "target_or_config_drift")
+
+    def test_real_c6_component_outer_plan_binding_live_readback_and_quiescent_fence(self):
+        import commerce_release as crel
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            repo = root / "ro"
+            mp_repo = root / "mp"
+            (repo / "config/systemd").mkdir(parents=True)
+            (repo / "erpnext/apps/rootedops_commerce").mkdir(parents=True)
+            (repo / "erpnext/apps/rootedops_commerce/hooks.py").write_text("new")
+            (mp_repo / "appsmith").mkdir(parents=True)
+            (mp_repo / "appsmith/MushroomProcess.json").write_text('{"app":"mp"}')
+            (mp_repo / "schema/pgsql/ops").mkdir(parents=True)
+            (mp_repo / "schema/pgsql/ops/commerce_completion_grants.sql").write_text("GRANTS")
+            env_file = root / ".env"
+            env_file.write_text("MP_BRIDGE_DB_PASSWORD=pw\n")
+            os.chmod(env_file, 0o600)
+            systemd_dir = root / "systemd"
+            systemd_dir.mkdir()
+            run_dir = root / "run"
+            run_dir.mkdir()
+            prof_file = root / "profile.json"
+            prof_data = {
+                "mp_container": "mp-pg",
+                "mp_database": "mp_test",
+                "mp_owner": "mp_test",
+                "mp_shipping_worker_login": "reviewed_direct_login",
+                "erp_backend": "erp-be",
+                "erp_site": "erp-test3.dankmushrooms.net",
+                "wordpress_container": "wp-dank",
+                "wordpress_url": "https://shop-test3.dankmushrooms.net/",
+                "inbox_container": "",
+                "inbox_database": "",
+                "receiver_config": "",
+                "n8n_container": "n8n-test",
+                "isolated_target": "",
+                "mp_host": "",
+            }
+            prof_file.write_text(json.dumps(prof_data))
+            p_sha = crel.profile_sha256(prof_data)
+
+            host = {
+                "running": True,
+                "migrations": 0,
+                "app": "new",
+                "plugins": True,
+                "n8n_action": "unchanged",
+                "n8n_published": False,
+                "stock_writers": [],
+                "svc_active": "inactive",
+                "n8n_unpublished_called": False,
+            }
+
+            def fake_run(argv, text=True, capture_output=True, input=None, stdout=None, **kw):
+                cmd = " ".join(str(x) for x in argv)
+                ok = lambda out="", code=0, err="": SimpleNamespace(returncode=code, stdout=out, stderr=err)
+                if argv[0] == "git":
+                    return ok({"rev-parse": "a" * 40, "branch": "main", "status": "", "ls-files": crel.APP + "/hooks.py"}[argv[4]] + "\n")
+                if "inspect" in argv:
+                    return ok("true\n" if host["running"] and "State" in cmd else "sha256:img\n", 0 if host["running"] else 1)
+                if "deploy_latest_migrations.sh" in cmd:
+                    if "--dry-run" in argv:
+                        return ok(f"DEPLOY_LATEST_MIGRATIONS_PLAN_OK: pending_first={host['migrations']} (x)\n")
+                    host["migrations"] = 0
+                    return ok()
+                if "pg_dump" in cmd:
+                    stdout.write(b"dump")
+                    return ok()
+                if "pg_restore" in cmd:
+                    return ok()
+                if "sha256sum" in cmd:
+                    return ok(hashlib.sha256(host["app"].encode()).hexdigest() + "  hooks.py\n")
+                if "deploy_wordpress.sh" in cmd:
+                    return ok() if host["plugins"] else ok("", 1, "DRY_RUN: bind-mount refresh would recreate only x")
+                if "install_n8n_workflows.py" in cmd:
+                    if "plan" in argv:
+                        return ok(json.dumps({"ok": True, "workflows": [{"id": "RoCatRequests001", "action": host["n8n_action"], "published": host["n8n_published"]}]}))
+                    if "unpublish" in argv:
+                        host["n8n_unpublished_called"] = True
+                        host["n8n_published"] = False
+                        return ok(json.dumps({"ok": True}))
+                    host["n8n_action"] = "unchanged"
+                    return ok(json.dumps({"ok": True}))
+                if "commerce_operating_defaults.py" in cmd:
+                    return ok(json.dumps({
+                        "stock_writers": host["stock_writers"],
+                        "one_stock_writer": len(host["stock_writers"]) == 1,
+                        "shipment_delivery_enabled": False,
+                        "components": {},
+                    }))
+                if "deploy_commerce_release_b.py" in cmd:
+                    return ok(json.dumps({"ok": True}))
+                if argv[:2] == ["systemctl", "show"]:
+                    unit = argv[-1]
+                    if unit.endswith(".service"):
+                        return ok(f"loaded\n{host['svc_active']}\n")
+                    return ok("loaded\ninactive\n")
+                if argv[:3] == ["sudo", "systemctl", "stop"]:
+                    return ok()
+                if argv[:2] == ["systemctl", "list-units"]:
+                    return ok("")
+                if argv[:3] == ["sudo", "test", "-f"]:
+                    return ok("", 1)
+                raise AssertionError(cmd)
+
+            ns = SimpleNamespace(
+                repo=repo, mp_repo=mp_repo, dotenv=env_file, python=Path(sys.executable),
+                profile=prof_file, state_dir=root / "c6-state", systemd_dir=systemd_dir,
+                run_dir=run_dir, runtime_user="rootedops",
+            )
+            (root / "c6-state").mkdir(mode=0o700)
+
+            with patch.object(crel.deploy, "check_venv_psycopg", return_value={"ok": True, "version": "3.2"}):
+                # 1. Wrong profile SHA-256 fails closed immediately.
+                req_bad_prof = {
+                    "interface_version": 1, "mode": "fresh-install", "plan_sha256": "c" * 64,
+                    "revisions": {"RootedOps": "a" * 40, "MushroomProcess": "a" * 40},
+                    "extra": {"profile_sha256": "0" * 64},
+                }
+                with self.assertRaisesRegex(crel.Stopped, "Host profile digest"):
+                    crel.Component(crel.Release(ns, run=fake_run), req_bad_prof)
+
+                # 2. Fresh-install preflight BEFORE containers start -> internal steps unconfigured;
+                #    verify with require_internal_components=True MUST fail closed (never silently pass unconfigured!).
+                host["running"] = False
+                req_fresh = {
+                    "interface_version": 1, "mode": "fresh-install", "plan_sha256": "c" * 64,
+                    "revisions": {"RootedOps": "a" * 40, "MushroomProcess": "a" * 40},
+                    "extra": {"profile_sha256": p_sha},
+                }
+                pre = crel.Component(crel.Release(ns, run=fake_run), req_fresh).preflight()
+                self.assertTrue(pre["ok"])
+                self.assertIn("mushroomprocess_migrations", pre["evidence"]["unconfigured"])
+                self.assertFalse(pre["readback"]["full_acceptance_complete"])
+                self.assertTrue(pre["readback"]["appsmith_browser_acceptance_required"])
+
+                req_verify_strict = dict(req_fresh, extra={"profile_sha256": p_sha, "require_internal_components": True})
+                ver_missing = crel.Component(crel.Release(ns, run=fake_run), req_verify_strict).verify()
+                self.assertFalse(ver_missing["ok"])
+                self.assertEqual(ver_missing["status"], "missing_required_internal")
+
+                # 3. After fresh bootstrap starts containers, migrations legitimately transition unconfigured -> pending.
+                host["running"] = True
+                host["migrations"] = 3
+                req_apply = dict(req_fresh, extra={
+                    "profile_sha256": p_sha,
+                    "require_reviewed_plan": True,
+                    "reviewed_preflight": pre["evidence"],
+                    "require_internal_components": True,
+                })
+                with open(os.devnull, "w") as quiet, patch.object(sys, "stderr", quiet):
+                    applied = crel.Component(crel.Release(ns, run=fake_run), req_apply).apply()
+                self.assertTrue(applied["ok"], applied)
+                self.assertFalse(applied["readback"]["writers_enabled"])
+
+                # 4. On in-place-upgrade, an unreviewed newly pending step MUST be refused!
+                host["migrations"] = 1
+                req_upg_drift = {
+                    "interface_version": 1, "mode": "in-place-upgrade", "plan_sha256": "d" * 64,
+                    "revisions": {"RootedOps": "a" * 40, "MushroomProcess": "a" * 40},
+                    "extra": {
+                        "profile_sha256": p_sha,
+                        "require_reviewed_plan": True,
+                        "reviewed_preflight": {**pre["evidence"], "pending": [], "unconfigured": []},
+                    },
+                }
+                with self.assertRaisesRegex(crel.Stopped, "Unreviewed pending operations"):
+                    crel.Component(crel.Release(ns, run=fake_run), req_upg_drift).apply()
+                host["migrations"] = 0
+
+                # 5. Live readback must reflect real active writers (NEVER hardcoded False!) and refuse active stock on fresh-install.
+                host["stock_writers"] = ["scoped:rootedops-stock-publisher"]
+                ver_active = crel.Component(crel.Release(ns, run=fake_run), req_verify_strict).verify()
+                self.assertFalse(ver_active["ok"])
+                self.assertTrue(ver_active["readback"]["writers_enabled"])
+                self.assertEqual(ver_active["status"], "unexpected_active_stock_writer")
+                host["stock_writers"] = []
+
+                # 6. Fence unpublishes n8n workflows and waits for drain; fails closed if a writer stays active past timeout.
+                host["svc_active"] = "active"
+                req_fence_timeout = dict(req_fresh, extra={"profile_sha256": p_sha, "drain_timeout_seconds": 0})
+                f_fail = crel.Component(crel.Release(ns, run=fake_run), req_fence_timeout).rollback_or_fence()
+                self.assertFalse(f_fail["ok"])
+                self.assertEqual(f_fail["status"], "drain_timeout")
+                self.assertTrue(host["n8n_unpublished_called"])
+
+                host["svc_active"] = "inactive"
+                f_ok = crel.Component(crel.Release(ns, run=fake_run), req_fence_timeout).rollback_or_fence()
+                self.assertTrue(f_ok["ok"])
+                self.assertTrue(f_ok["readback"]["drained"])
+                self.assertTrue(f_ok["readback"]["n8n_fenced"])
+
+                # 7. Activation on isolated fresh-install refused without explicit isolated target & override.
+                req_act = dict(req_fresh, extra={
+                    "profile_sha256": p_sha,
+                    "authorization": {"authorized": True, "policy_sha256": "b" * 64},
+                })
+                with self.assertRaisesRegex(crel.Stopped, "Refusing production stock publisher activation"):
+                    crel.Component(crel.Release(ns, run=fake_run), req_act).activate()
+
 
 if __name__ == "__main__":
     unittest.main()

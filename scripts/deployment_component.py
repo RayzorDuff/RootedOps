@@ -319,6 +319,19 @@ class CliComponentAdapter(DeploymentComponent):
         self.runner = runner
 
     def _invoke(self, op: str, ctx: ExecutionContext, extra: dict[str, Any] | None = None) -> ComponentResult:
+        merged_extra: dict[str, Any] = {}
+        for key in (
+            "profile_sha256",
+            "require_reviewed_plan",
+            "reviewed_preflight",
+            "require_internal_components",
+            "drain_timeout_seconds",
+            "require_systemd_quiescence",
+        ):
+            if key in ctx.options:
+                merged_extra[key] = ctx.options[key]
+        if extra:
+            merged_extra.update(extra)
         payload = {
             "interface_version": COMPONENT_INTERFACE_VERSION,
             "operation": op,
@@ -327,7 +340,7 @@ class CliComponentAdapter(DeploymentComponent):
             "deployment_dir": str(ctx.deployment_dir),
             "target": ctx.target,
             "revisions": ctx.revisions,
-            "extra": extra or {},
+            "extra": merged_extra,
         }
         proc = self.runner(
             [*self.command_prefix, op],
@@ -374,6 +387,136 @@ class CliComponentAdapter(DeploymentComponent):
 
     def rollback_or_fence(self, ctx: ExecutionContext, reason: str) -> ComponentResult:
         return self._invoke("rollback_or_fence", ctx, extra={"reason": reason})
+
+
+def build_commerce_profile(
+    deployment_dir: Path,
+    *,
+    mode: str,
+    isolated_target: str = "",
+    overrides: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Derive an explicit target-bound commerce_release.py profile from deployment metadata.
+
+    Never inherits production hostnames, database names, or production order policy paths
+    when targeting an isolated fresh-install or recovery deployment.
+    """
+    dep = Path(deployment_dir).resolve()
+    env: dict[str, str] = {}
+    env_path = dep / ".env"
+    if env_path.is_file():
+        import clean_install_apps as apps
+
+        env = apps.read_dotenv(env_path)
+    receipt: dict[str, Any] = {}
+    receipt_path = dep / "receipt.json"
+    if receipt_path.is_file():
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    hosts = receipt.get("hosts") or {}
+    is_isolated = mode in ("fresh-install", "full-data-recovery") or receipt.get("mode") == "isolated-full-test"
+
+    if is_isolated:
+        erp_site = hosts.get("erpnext") or env.get("ERPNEXT_SITE_NAME") or "erp-test3.dankmushrooms.net"
+        wp_host = hosts.get("dank-wordpress") or "shop-test3.dankmushrooms.net"
+        profile: dict[str, Any] = {
+            "mp_container": "rootedops-full-test-mushroomprocess-bridge-postgres-1",
+            "mp_database": env.get("MP_BRIDGE_DB_NAME") or "mushroomprocess_test",
+            "mp_owner": env.get("MP_BRIDGE_DB_USER") or "mushroomprocess_test",
+            "mp_shipping_worker_login": "reviewed_direct_login",
+            "erp_backend": "rootedops-full-test-erpnext-backend-1",
+            "erp_site": erp_site,
+            "wordpress_container": "dank-store-test-dank-wordpress-1",
+            "wordpress_url": f"https://{wp_host}/",
+            "inbox_container": "",
+            "inbox_database": "",
+            "receiver_config": "",
+            "n8n_container": "rootedops-full-test-n8n-1",
+            "isolated_target": isolated_target,
+            "mp_host": "",
+        }
+    else:
+        erp_site = hosts.get("erpnext") or env.get("ERPNEXT_SITE_NAME") or "erp.danks.store"
+        wp_host = hosts.get("dank-wordpress") or "dankmushrooms.net"
+        profile = {
+            "mp_container": "mushroomprocess-bridge-postgres",
+            "mp_database": env.get("MP_BRIDGE_DB_NAME") or "mushroomprocess_bridge",
+            "mp_owner": env.get("MP_BRIDGE_DB_USER") or "",
+            "mp_shipping_worker_login": "reviewed_direct_login",
+            "erp_backend": "erpnext-backend",
+            "erp_site": erp_site,
+            "wordpress_container": "dank-store-test-dank-wordpress-1",
+            "wordpress_url": f"https://{wp_host}/",
+            "inbox_container": "rootedops-customer-pilot-db",
+            "inbox_database": "commerce_test",
+            "receiver_config": "/etc/rootedops/commerce-order-operator.json",
+            "n8n_container": "n8n",
+            "isolated_target": isolated_target,
+            "mp_host": "",
+        }
+    if overrides:
+        profile.update(overrides)
+    return profile
+
+
+def build_commerce_release_adapter(
+    *,
+    rootedops_repo: Path,
+    mp_repo: Path,
+    dotenv_path: Path,
+    profile_path: Path,
+    state_dir: Path,
+    commerce_python: Path,
+    runtime_user: str,
+    systemd_dir: Path,
+    run_dir: Path,
+    runner=subprocess.run,
+) -> DeploymentComponent:
+    """Create the v1 CliComponentAdapter binding C.6 scripts/commerce_release.py to the exact target."""
+    script_path = Path(rootedops_repo).resolve() / "scripts/commerce_release.py"
+    descriptor = ComponentDescriptor(
+        component_id="commerce-release",
+        component_version="1.0.0",
+        owner="c6-commerce",
+        required_repos={"RootedOps": "pinned", "MushroomProcess": "pinned"},
+        supported_modes=SUPPORTED_MODES,
+        prerequisites=("core-compose", "mushroomprocess-db", "wordpress-woo"),
+        quiescence_required=("commerce-writers", "n8n-catalog-workflows"),
+        external_credentials=("WOO_CATALOG_CONSUMER_KEY", "ERP_AUTHORIZATION"),
+        authorization_required=True,
+        exclusive_ownership_group="stock-publisher",
+        exclusive_owner_id="scoped:rootedops-stock-publisher",
+        available=script_path.is_file(),
+    )
+    if not script_path.is_file():
+        return UnavailableRequiredComponent(
+            descriptor,
+            reason=f"Missing C.6 commerce release component script: {script_path}",
+        )
+    command_prefix = [
+        sys.executable,
+        "-B",
+        str(script_path),
+        "--component-interface",
+        "--repo",
+        str(Path(rootedops_repo).resolve()),
+        "--mp-repo",
+        str(Path(mp_repo).resolve()),
+        "--dotenv",
+        str(Path(dotenv_path).resolve()),
+        "--profile",
+        str(Path(profile_path).resolve()),
+        "--state-dir",
+        str(Path(state_dir).resolve() / "commerce-release"),
+        "--python",
+        str(Path(commerce_python)),
+        "--runtime-user",
+        str(runtime_user),
+        "--systemd-dir",
+        str(Path(systemd_dir).resolve()),
+        "--run-dir",
+        str(Path(run_dir).resolve()),
+    ]
+    return CliComponentAdapter(descriptor, command_prefix=command_prefix, runner=runner)
 
 
 # ---------------------------------------------------------------------------
@@ -569,6 +712,28 @@ class MushroomProcessDbComponent(DeploymentComponent):
         )
 
     def preflight(self, ctx: ExecutionContext) -> ComponentResult:
+        import clean_install_apps as apps
+
+        if ctx.mode == "fresh-install" and not (ctx.deployment_dir / "startup-receipt.json").is_file() and not ctx.options.get("mp_container"):
+            rebuild = apps.resolve_mp_rebuild_plan(self._mp_repo(ctx))
+            req_ops = (
+                [
+                    "schema/pgsql/operations/066_shipping_provision.sql",
+                    "schema/pgsql/operations/074_catalog_provision.sql",
+                    "schema/pgsql/operations/066_shipping_verify_roles.sql",
+                    "schema/pgsql/operations/074_catalog_verify_roles.sql",
+                ]
+                if ctx.options.get("mp_provision_roles", True)
+                else []
+            )
+            all_files = apps.collect_sql_with_includes(self._mp_repo(ctx), [*rebuild, *req_ops])
+            return ComponentResult(
+                ok=True,
+                status="awaiting_core_bootstrap",
+                state_digest=canonical_digest({"mode": ctx.mode, "manifest_files": len(rebuild), "bundled": len(all_files)}),
+                changes=["mp-init"],
+                readback={"state": "awaiting_core_bootstrap", "manifest_files": len(rebuild), "bundled_files": len(all_files)},
+            )
         info = self._inspect(ctx)
         state = info["state"]
         if state == "partial_or_unknown":
@@ -653,13 +818,20 @@ class MushroomProcessDbComponent(DeploymentComponent):
                 error=None if post["state"] == "initialized" else f"Post-init verification reported {post['state']}",
             )
         if state == "needs_forward_migration":
+            if ctx.mode in ("in-place-upgrade", "full-data-recovery"):
+                return ComponentResult(
+                    ok=True,
+                    status="delegated_to_commerce_release",
+                    state_digest=info["state_digest"],
+                    readback={**info, "delegated_to": "commerce-release"},
+                    next_action="C.6 commerce-release component applies forward MushroomProcess migrations and role verification.",
+                )
             return ComponentResult(
                 ok=False,
-                status="requires_c6_forward_migration",
+                status="needs_forward_migration",
                 state_digest=info["state_digest"],
                 readback=info,
-                error="Forward MushroomProcess migrations are owned by the C.6 migration adapter; clean mp-init is refused on non-empty databases.",
-                next_action="Run the reviewed C.6 MushroomProcess forward migration component.",
+                error="Fresh-install target MushroomProcess DB is partially migrated; inspect before proceeding.",
             )
         return ComponentResult(
             ok=False,
@@ -671,13 +843,21 @@ class MushroomProcessDbComponent(DeploymentComponent):
 
     def verify(self, ctx: ExecutionContext) -> ComponentResult:
         info = self._inspect(ctx)
-        ok = info["state"] == "initialized"
+        if info["state"] == "initialized":
+            return ComponentResult(ok=True, status="initialized", state_digest=info["state_digest"], readback=info)
+        if info["state"] == "needs_forward_migration" and ctx.mode in ("in-place-upgrade", "full-data-recovery"):
+            return ComponentResult(
+                ok=True,
+                status="delegated_to_commerce_release",
+                state_digest=info["state_digest"],
+                readback={**info, "delegated_to": "commerce-release"},
+            )
         return ComponentResult(
-            ok=ok,
+            ok=False,
             status=info["state"],
             state_digest=info["state_digest"],
             readback=info,
-            error=None if ok else info["reason"],
+            error=info["reason"],
         )
 
 
@@ -718,6 +898,20 @@ class SignatureGateDbComponent(DeploymentComponent):
         )
 
     def preflight(self, ctx: ExecutionContext) -> ComponentResult:
+        import clean_install_apps as apps
+
+        if ctx.mode == "fresh-install" and not (ctx.deployment_dir / "startup-receipt.json").is_file() and not ctx.options.get("sg_container"):
+            req = ["db/schema.sql", "db/seeds/organization_terminology.sql"]
+            if ctx.options.get("sg_admin_email"):
+                req.append("db/bootstrap_directory_manager.sql")
+            all_files = apps.collect_sql_with_includes(self._sg_repo(ctx), req)
+            return ComponentResult(
+                ok=True,
+                status="awaiting_core_bootstrap",
+                state_digest=canonical_digest({"mode": ctx.mode, "bundled": all_files}),
+                changes=["sg-init"],
+                readback={"state": "awaiting_core_bootstrap", "bundled_files": all_files},
+            )
         info = self._inspect(ctx)
         state = info["state"]
         if state == "partial_or_unknown":
