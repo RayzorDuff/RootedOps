@@ -33,6 +33,7 @@ PRODUCTION_ROOT = Path('/home/dankmushrooms/RootedOps')
 PRODUCTION_USER = 'dankmushrooms'
 sys.path.insert(0, str(ROOT / 'scripts'))
 from commerce_order_worker_env import ROLES, project as project_env  # noqa: E402
+import commerce_component_deploy as scoped  # noqa: E402
 
 SYSTEMD_UNITS = (
     'rootedops-order-receiver.service',
@@ -51,6 +52,8 @@ SYSTEMD_UNITS = (
     'rootedops-postage-reconciliation.timer',
     'rootedops-commerce-notifications.service',
     'rootedops-commerce-notifications.timer',
+    'rootedops-stock-publisher.service',
+    'rootedops-stock-publisher.timer',
 )
 
 COMPONENT_MARKERS = {
@@ -70,6 +73,7 @@ COMPONENT_MARKERS = {
     'gift-admission': ('commerce-order-worker-authorized',),
     'postage': ('commerce-postage-authorized',),
     'notifications': ('commerce-notifications-authorized',),
+    'stock': ('commerce-stock-authorized',),
 }
 
 COMPONENT_UNITS = {
@@ -89,6 +93,7 @@ COMPONENT_UNITS = {
     'gift-admission': ('rootedops-order-admission.timer', 'rootedops-order-admission.service'),
     'postage': ('rootedops-postage-reconciliation.timer', 'rootedops-postage-reconciliation.service'),
     'notifications': ('rootedops-commerce-notifications.timer', 'rootedops-commerce-notifications.service'),
+    'stock': ('rootedops-stock-publisher.timer', 'rootedops-stock-publisher.service'),
 }
 
 
@@ -169,6 +174,7 @@ def project_roles(dotenv: Path, run_dir: Path, roles: list, *, dry_run: bool = F
         'catalog-metadata': 'commerce-catalog-metadata.env',
         'postage': 'commerce-postage.env',
         'notifications': 'commerce-notifications.env',
+        'stock': 'commerce-stock.env',
     }
     for role in roles:
         if role not in ROLES:
@@ -195,6 +201,7 @@ def migrate_legacy_config(source: Path, destination: Path, *, preserve_enabled: 
         upgraded['automation_enabled'] = False
         upgraded['automatic_capture'] = False
         upgraded['publication_enabled'] = False
+        upgraded['shipment_delivery_enabled'] = False
     upgraded.setdefault('operator_admission_enabled', False)
     upgraded.setdefault('channel_tax_policy', dict(
         enabled=False, version=2, site_key=upgraded['site_key'],
@@ -299,6 +306,7 @@ def detect_interrupted_activation(run_dir: Path) -> dict:
         'commerce-checkout-tax-authorized': 'commerce-checkout-tax.env',
         'commerce-postage-authorized': 'commerce-postage.env',
         'commerce-notifications-authorized': 'commerce-notifications.env',
+        'commerce-stock-authorized': 'commerce-stock.env',
         'catalog-requests-authorized': 'commerce-catalog-requests.env',
         'catalog-metadata-authorized': 'commerce-catalog-metadata.env',
     }
@@ -379,7 +387,22 @@ def build_readiness_report(repo: Path, systemd_dir: Path, run_dir: Path,
     return report
 
 
-def activate_component(component: str, run_dir: Path, config_path: Path, confirm_sha256: str) -> dict:
+def authorize_stock(config_path, projection, runtime_root, *, run=subprocess.run):
+    """Marker text for the stock publisher, computed by the installed runtime that will check it."""
+    result = run([str(runtime_root / '.commerce-venv/bin/python'), '-B',
+                  str(runtime_root / 'scripts/commerce_stock_publish_local.py'),
+                  '--authorize', str(projection), '--config', str(config_path)], text=True, capture_output=True)
+    if result.returncode:
+        # The last line names the failed check. A connection error may quote its DSN, so only pass on known refusals.
+        last = (result.stderr.strip().splitlines() or [''])[-1]
+        known = last.startswith(('Stock publication refused: ', 'ValueError: ', 'isolated_target.IsolatedTargetError: '))
+        raise ValueError(last if known else 'The stock publication target could not be verified')
+    return json.loads(result.stdout)
+
+
+def activate_component(component: str, run_dir: Path, config_path: Path, confirm_sha256: str, *,
+                       etc_dir: Path = Path('/etc/rootedops'), runtime_root: Path = PRODUCTION_ROOT,
+                       run=subprocess.run) -> dict:
     if component not in COMPONENT_MARKERS:
         raise ValueError(f'Unknown component: {component}')
     if not config_path.is_file():
@@ -420,17 +443,37 @@ def activate_component(component: str, run_dir: Path, config_path: Path, confirm
                     or cfg.get('automation_enabled') is not True
                     or (not gift and tax.get('prepayment_required') is not True)):
                 raise ValueError('Worker requires a matching enabled ordinary or gift policy')
+            if cfg.get('publication_enabled') is True and (run_dir / 'commerce-stock-authorized').exists():
+                raise ValueError('publication_enabled also publishes stock, and the stock component is authorized. '
+                                 'Use shipment_delivery_enabled instead')
+    text, target_identity = f'{component}:{actual}\n', None
+    if component == 'stock':
+        installed, projection = etc_dir / 'commerce-stock.json', run_dir / 'commerce-stock.env'
+        if config_path.is_symlink() or installed.is_symlink() or config_path.resolve() != installed.resolve():
+            raise ValueError(f'Review the exact installed stock policy before activation: {installed}')
+        if _safe_stat_file(projection) != (True, True):
+            raise ValueError('The private stock projection is not staged; run install --components stock first')
+        order = run_dir / 'commerce-order.json'
+        if ((run_dir / 'commerce-order-worker-authorized').exists() and order.is_file()
+                and json.loads(order.read_text()).get('publication_enabled') is True):
+            raise ValueError('The authorized order worker already publishes stock (publication_enabled). '
+                             'Activate it with shipment_delivery_enabled first')
+        approved = authorize_stock(installed, projection, runtime_root, run=run)
+        text, target_identity = approved['authorization'], approved['target']
+        if not text.startswith(f'stock:{actual}\n'):
+            raise ValueError('The stock policy changed during activation; review it again')
     run_dir.mkdir(parents=True, exist_ok=True)
     written = []
     for marker in COMPONENT_MARKERS[component]:
         target = run_dir / marker
-        atomic_write_private(target, f'{component}:{actual}\n', mode=0o600)
+        atomic_write_private(target, text, mode=0o600)
         written.append(marker)
     return dict(
         activated=component,
         policy_sha256=actual,
         markers=written,
         systemd_start_commands=[f'sudo systemctl start {u}' for u in COMPONENT_UNITS[component]],
+        **({'target': target_identity} if target_identity else {}),
     )
 
 
@@ -460,7 +503,7 @@ def rollback_component(component: str, run_dir: Path) -> dict:
     if component == 'all':
         targets = sorted({m for markers in COMPONENT_MARKERS.values() for m in markers})
         units = []
-        for comp in ('notifications', 'postage', 'admission', 'catalog-requests', 'catalog-metadata',
+        for comp in ('stock', 'notifications', 'postage', 'admission', 'catalog-requests', 'catalog-metadata',
                      'catalog-tax', 'catalog-participants', 'checkout-tax', 'receiver', 'operator'):
             units.extend(COMPONENT_UNITS[comp])
     elif component in COMPONENT_MARKERS:
@@ -732,6 +775,10 @@ def main():
     plan.add_argument('--in-place-upgrade', action='store_true')
     plan.add_argument('--dotenv', type=Path, required=True)
     plan.add_argument('--roles', nargs='*', default=[], choices=sorted(ROLES))
+    plan.add_argument('--components', nargs='+', choices=sorted(scoped.COMPONENT_UNIT_FILES),
+                      help='Additive, component-scoped plan: only these units, projections and binds')
+    plan.add_argument('--catalog-bind', help='Private address for the selected catalog endpoint sockets')
+    plan.add_argument('--n8n-source', help='n8n container network (CIDR) that must reach the catalog endpoints')
 
     inst = sub.add_parser('install', help='Install units and project role .env files without activating writers')
     inst.add_argument('--dotenv', type=Path, help='Private RootedOps .env file')
@@ -743,6 +790,20 @@ def main():
     inst.add_argument('--inbox-config', type=Path, help='Reviewed receiver configuration for inbox schema preparation')
     inst.add_argument('--inbox-operator-env', type=Path, help='Existing separate read-only operator projection')
     inst.add_argument('--catalog-bind', help='Private bridge address n8n uses to reach the catalog endpoints')
+    inst.add_argument('--components', nargs='+', choices=sorted(scoped.COMPONENT_UNIT_FILES),
+                      help='Additive, component-scoped install: writes only these units, projections and binds; '
+                           'other services keep running')
+    inst.add_argument('--n8n-source', help='n8n container network (CIDR) that must reach the catalog endpoints')
+
+    en = sub.add_parser('enable-catalog', help='Verify, authorize, start and health-check one catalog endpoint')
+    en.add_argument('--component', required=True, choices=sorted(scoped.CATALOG_PORTS))
+    en.add_argument('--confirm-projection-sha256', required=True)
+
+    dis = sub.add_parser('disable-catalog', help='Stop one catalog endpoint, drain running calls, remove its authorization')
+    dis.add_argument('--component', required=True, choices=sorted(scoped.CATALOG_PORTS))
+
+    cst = sub.add_parser('catalog-status', help='Read-only state of the catalog endpoints')
+    cst.add_argument('--component', choices=sorted(scoped.CATALOG_PORTS))
 
     mig = sub.add_parser('migrate-config', help='Upgrade legacy commerce-order.json to Release B schema')
     mig.add_argument('source', type=Path)
@@ -774,6 +835,39 @@ def main():
                                etc_dir=args.etc_dir, standalone_root=args.standalone_root)
         print(json.dumps(res, indent=2, sort_keys=True))
         sys.exit(0 if res['ok'] else 1)
+    elif args.command in ('plan', 'install') and args.components:
+        render = lambda path: render_unit(path, args.runtime_root, args.runtime_user)  # noqa: E731
+        plan = scoped.scoped_plan(
+            repo=args.repo, systemd_dir=args.systemd_dir, run_dir=args.run_dir, dotenv=args.dotenv,
+            components=args.components, render=render, project=project_env, validate_roles=validate_dotenv_for_roles,
+            runtime_root=args.runtime_root, check_runtime=check_venv_psycopg,
+            catalog_bind=args.catalog_bind, n8n_source=args.n8n_source)
+        if args.command == 'install' and not args.dry_run and plan['ok']:
+            plan['applied'] = scoped.scoped_install(
+                plan, repo=args.repo, systemd_dir=args.systemd_dir, run_dir=args.run_dir, dotenv=args.dotenv,
+                project=project_env, atomic_write=atomic_write_private, render=render,
+                catalog_bind=args.catalog_bind)
+        elif args.command == 'install':
+            plan['applied'] = None
+        print(json.dumps(plan, indent=2, sort_keys=True))
+        sys.exit(0 if plan['ok'] else 1)
+    elif args.command == 'enable-catalog':
+        render = lambda path: render_unit(path, args.runtime_root, args.runtime_user)  # noqa: E731
+        res = scoped.enable_catalog(args.component, repo=args.repo, systemd_dir=args.systemd_dir,
+                                    run_dir=args.run_dir, confirm_sha256=args.confirm_projection_sha256,
+                                    render=render, activate=activate_component, rollback=rollback_component)
+        print(json.dumps(res, indent=2, sort_keys=True))
+        sys.exit(0 if res['enabled'] else 1)
+    elif args.command == 'disable-catalog':
+        res = scoped.disable_catalog(args.component, run_dir=args.run_dir, rollback=rollback_component)
+        print(json.dumps(res, indent=2, sort_keys=True))
+        sys.exit(0 if res['writers_fenced'] and res['drained'] else 1)
+    elif args.command == 'catalog-status':
+        render = lambda path: render_unit(path, args.runtime_root, args.runtime_user)  # noqa: E731
+        components = [args.component] if args.component else sorted(scoped.CATALOG_PORTS)
+        print(json.dumps([scoped.catalog_status(c, repo=args.repo, systemd_dir=args.systemd_dir,
+                                                run_dir=args.run_dir, render=render) for c in components],
+                         indent=2, sort_keys=True))
     elif args.command == 'plan':
         result = host_install_plan(args.repo, args.systemd_dir, args.run_dir,
                                    args.etc_dir, args.standalone_root, args.dotenv, args.roles,
@@ -787,10 +881,13 @@ def main():
                                  in_place_upgrade=args.in_place_upgrade)
         install_units(args.repo, args.systemd_dir, dry_run=True, preserve_operator=plan['preserve_operator'],
                       runtime_root=args.runtime_root, runtime_user=args.runtime_user)
-        if args.in_place_upgrade and not args.dry_run and any(
-                name not in DAEMONS for name in plan['active_services']):
+        # A full install rewrites every unit, so running scheduled workers must be drained
+        # first. The dry run reports the same blocker the real install enforces.
+        if args.in_place_upgrade and any(name not in DAEMONS for name in plan['active_services']):
             plan['blockers'].append('drain_scheduled_workers_before_install')
             plan['ok'] = False
+            plan['hint'] = ('Use --components to install only the selected components without draining '
+                            'unrelated services')
         if args.dry_run or not plan['ok']:
             print(json.dumps(plan, indent=2, sort_keys=True))
             sys.exit(0 if plan['ok'] else 1)
@@ -830,7 +927,8 @@ def main():
                          indent=2, sort_keys=True))
     elif args.command == 'activate':
         print(json.dumps(activate_component(args.component, args.run_dir, args.config,
-                                            args.confirm_policy_sha256), indent=2, sort_keys=True))
+                                            args.confirm_policy_sha256, etc_dir=args.etc_dir,
+                                            runtime_root=args.runtime_root), indent=2, sort_keys=True))
     elif args.command == 'accept':
         res = operational_acceptance(args.repo, args.systemd_dir, args.run_dir,
                                      config_path=args.config, mp_repo=args.mp_repo,

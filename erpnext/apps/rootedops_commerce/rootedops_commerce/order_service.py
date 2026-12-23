@@ -14,9 +14,15 @@ from rootedops_commerce.contract import mapping_key
 from rootedops_commerce import live_order, native_pricing
 
 
-def _authorized(financial=False):
+# Dedicated order worker integration role (RootedOps config/erpnext-integration-identities/order-worker.json).
+# Its document permissions are granted explicitly, so the worker needs no ERPNext sales or accounting role.
+ORDER_WORKER_ROLE = 'RootedOps Order Worker'
+
+
+def _authorized(financial=False, *, worker=True):
     if not frappe.conf.get('commerce_order_integration_enabled'):raise ValueError('Order integration disabled')
     roles={'System Manager','Accounts Manager'} if financial else {'System Manager','Sales Manager'}
+    if worker:roles.add(ORDER_WORKER_ROLE)
     if not roles & set(frappe.get_roles()):frappe.throw('Commerce role required',frappe.PermissionError)
 
 

@@ -15,6 +15,10 @@ BACKUP_FENCE_COMMERCE_TIMERS=true
 commerce_systemctl() {{
   local operation=$1 unit=$2 property=${{3:-}}
   case "$operation:$unit:$property" in
+    show:rootedops-stock-publisher.timer:--property=LoadState) echo "${{publisher_timer_load:-not-found}}" ;;
+    show:rootedops-stock-publisher.service:--property=LoadState) echo "${{publisher_service_load:-not-found}}" ;;
+    show:rootedops-stock-publisher.timer:--property=ActiveState) echo "${{publisher_timer_state:-inactive}}" ;;
+    show:rootedops-stock-publisher.service:--property=ActiveState) echo "${{publisher_writer_state:-inactive}}" ;;
     show:rootedops-order-admission.timer:--property=LoadState) echo "${{admission_timer_load:-not-found}}" ;;
     show:rootedops-order-admission.service:--property=LoadState) echo "${{admission_service_load:-not-found}}" ;;
     show:rootedops-order-admission.timer:--property=ActiveState) echo "${{admission_timer_state:-inactive}}" ;;
@@ -91,6 +95,17 @@ commerce_systemctl() {{
         result = self.run_fence('', 'fence_commerce_timers; resume_commerce_timers')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), ['stop dank-customer-sync.timer', 'start dank-customer-sync.timer'])
+
+    def test_scoped_stock_publisher_stops_and_drains_before_capture(self):
+        result = self.run_fence(
+            'publisher_timer_load=loaded\npublisher_timer_state=active\npublisher_writer_state=active\n'
+            'sleep() { publisher_writer_state=inactive; echo drained; }',
+            'fence_commerce_timers; echo captured; resume_commerce_timers')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            'stop dank-customer-sync.timer', 'stop rootedops-stock-publisher.timer',
+            'drained', 'captured', 'start dank-customer-sync.timer', 'start rootedops-stock-publisher.timer',
+        ])
 
     def test_admission_timer_stops_and_writer_drains_before_capture(self):
         result = self.run_fence(

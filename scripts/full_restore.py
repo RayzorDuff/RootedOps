@@ -13,7 +13,7 @@ import tarfile
 import time
 import yaml
 from host_recovery import ROOT,projects,command,deployment_hosts
-from commerce_restore import CARRIER_RESTORE_FENCE,read_env,copy_counts,copy_count_query
+from commerce_restore import CARRIER_RESTORE_FENCE,LINK_ORIGIN_FENCE,read_env,copy_counts,copy_count_query
 
 # One archive contract is shared with the nightly producer.
 from recovery_bundle import (VOLUME_SPECS as VOLUMES, PG,
@@ -388,6 +388,9 @@ class Recovery:
         if service == 'mushroomprocess-bridge-postgres':
             self.dc('core','exec','-T',service,'psql','-v','ON_ERROR_STOP=1','-U',user,'-d',database,
                     '-c',CARRIER_RESTORE_FENCE)
+            # Restored production link origins would send operators to production.
+            self.dc('core','exec','-T',service,'psql','-v','ON_ERROR_STOP=1','-U',user,'-d',database,
+                    '-c',LINK_ORIGIN_FENCE)
         if resumed:
             restored.append(file)
             continue
@@ -457,6 +460,7 @@ class Recovery:
       'source_groups':self.bundle['groups'] if self.bundle else None,
       'scope':'Selected components only; not full-stack recovery acceptance' if self.components is not None else 'Full archive recovery',
       'postgres_copy_tables_verified':verified,'apps_started':False,'external_egress':False,'migrations_run':False,
+      'link_origins':'production origins fenced; reconcile with scripts/commerce_link_origins.py before operator access',
       'acceptance':'Pending endpoint remapping, health/data checks and operator review. Do not start schedulers.'}
     (self.output/'restore-receipt.json').write_text(json.dumps(report,indent=2))
     print('Archive recovery completed into isolated projects. Applications remain stopped for endpoint and version review.')

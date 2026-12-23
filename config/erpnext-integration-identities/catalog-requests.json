@@ -1,0 +1,331 @@
+{
+  "assign_roles": [
+    "RootedOps Catalog Requests"
+  ],
+  "description": "Least-privilege ERPNext access for the catalog request endpoint (rootedops-catalog-requests): reviewed product creation/linking through rootedops_commerce.catalog_mapping and read-only content and price checks for publication.",
+  "dotenv_key": "COMMERCE_CATALOG_ERP_AUTHORIZATION",
+  "forbidden_roles": [
+    "Administrator",
+    "System Manager",
+    "Accounts Manager",
+    "Accounts User",
+    "Sales Master Manager",
+    "Item Manager",
+    "Stock Manager",
+    "Purchase Manager",
+    "HR Manager",
+    "Website Manager",
+    "Sales User"
+  ],
+  "frappe_probes": {
+    "allowed": [
+      {
+        "doctype": "Item",
+        "ptype": "read"
+      },
+      {
+        "doctype": "Item",
+        "ptype": "create"
+      },
+      {
+        "doctype": "Item Price",
+        "ptype": "read"
+      },
+      {
+        "doctype": "Item Price",
+        "ptype": "create"
+      },
+      {
+        "doctype": "Price List",
+        "ptype": "read"
+      },
+      {
+        "doctype": "Commercial Product Content",
+        "ptype": "read"
+      },
+      {
+        "doctype": "Commercial Product Content",
+        "ptype": "write"
+      },
+      {
+        "doctype": "Commercial Product Content",
+        "ptype": "create"
+      },
+      {
+        "doctype": "Commerce Channel Mapping",
+        "ptype": "read"
+      },
+      {
+        "doctype": "Commerce Channel Mapping",
+        "ptype": "write"
+      },
+      {
+        "doctype": "Commerce Channel Mapping",
+        "ptype": "create"
+      },
+      {
+        "doctype": "Commerce External Receipt",
+        "ptype": "read"
+      },
+      {
+        "doctype": "Commerce External Receipt",
+        "ptype": "write"
+      },
+      {
+        "doctype": "Commerce External Receipt",
+        "ptype": "create"
+      }
+    ],
+    "denied": [
+      {
+        "doctype": "Sales Invoice",
+        "ptype": "read"
+      },
+      {
+        "doctype": "Payment Entry",
+        "ptype": "read"
+      },
+      {
+        "doctype": "Journal Entry",
+        "ptype": "read"
+      },
+      {
+        "doctype": "Item",
+        "ptype": "delete"
+      },
+      {
+        "doctype": "Customer",
+        "ptype": "delete"
+      },
+      {
+        "doctype": "Commerce External Receipt",
+        "ptype": "delete"
+      },
+      {
+        "doctype": "Item Price",
+        "ptype": "export"
+      },
+      {
+        "doctype": "Price List",
+        "ptype": "export"
+      },
+      {
+        "doctype": "Commerce External Receipt",
+        "ptype": "export"
+      },
+      {
+        "doctype": "User",
+        "ptype": "create"
+      },
+      {
+        "doctype": "User",
+        "ptype": "delete"
+      },
+      {
+        "doctype": "Customer",
+        "ptype": "read"
+      },
+      {
+        "doctype": "Sales Order",
+        "ptype": "read"
+      },
+      {
+        "doctype": "Item Group",
+        "ptype": "write"
+      }
+    ]
+  },
+  "grants": [
+    {
+      "amend": 0,
+      "cancel": 0,
+      "create": 1,
+      "delete": 0,
+      "doctype": "Item",
+      "email": 0,
+      "export": 0,
+      "import": 0,
+      "permlevel": 0,
+      "print": 0,
+      "read": 1,
+      "report": 0,
+      "select": 0,
+      "share": 0,
+      "submit": 0,
+      "write": 0
+    },
+    {
+      "amend": 0,
+      "cancel": 0,
+      "create": 1,
+      "delete": 0,
+      "doctype": "Item Price",
+      "email": 0,
+      "export": 0,
+      "import": 0,
+      "permlevel": 0,
+      "print": 0,
+      "read": 1,
+      "report": 0,
+      "select": 0,
+      "share": 0,
+      "submit": 0,
+      "write": 0
+    },
+    {
+      "amend": 0,
+      "cancel": 0,
+      "create": 0,
+      "delete": 0,
+      "doctype": "Price List",
+      "email": 0,
+      "export": 0,
+      "import": 0,
+      "permlevel": 0,
+      "print": 0,
+      "read": 1,
+      "report": 0,
+      "select": 0,
+      "share": 0,
+      "submit": 0,
+      "write": 0
+    },
+    {
+      "amend": 0,
+      "cancel": 0,
+      "create": 1,
+      "delete": 0,
+      "doctype": "Commerce External Receipt",
+      "email": 0,
+      "export": 0,
+      "import": 0,
+      "permlevel": 0,
+      "print": 0,
+      "read": 1,
+      "report": 0,
+      "select": 0,
+      "share": 0,
+      "submit": 0,
+      "write": 1
+    },
+    {
+      "amend": 0,
+      "cancel": 0,
+      "create": 1,
+      "delete": 0,
+      "doctype": "Commercial Product Content",
+      "email": 0,
+      "export": 0,
+      "import": 0,
+      "permlevel": 0,
+      "print": 0,
+      "read": 1,
+      "report": 0,
+      "select": 0,
+      "share": 0,
+      "submit": 0,
+      "write": 1
+    },
+    {
+      "amend": 0,
+      "cancel": 0,
+      "create": 1,
+      "delete": 0,
+      "doctype": "Commerce Channel Mapping",
+      "email": 0,
+      "export": 0,
+      "import": 0,
+      "permlevel": 0,
+      "print": 0,
+      "read": 1,
+      "report": 0,
+      "select": 0,
+      "share": 0,
+      "submit": 0,
+      "write": 1
+    }
+  ],
+  "http_probes": {
+    "allowed": [
+      {
+        "label": "Item list",
+        "path": "/api/resource/Item?limit_page_length=1"
+      },
+      {
+        "label": "Item Price list",
+        "path": "/api/resource/Item%20Price?limit_page_length=1"
+      },
+      {
+        "label": "Price List list",
+        "path": "/api/resource/Price%20List?limit_page_length=1"
+      },
+      {
+        "label": "Commercial Product Content list",
+        "path": "/api/resource/Commercial%20Product%20Content?limit_page_length=1"
+      },
+      {
+        "label": "Commerce Channel Mapping list",
+        "path": "/api/resource/Commerce%20Channel%20Mapping?limit_page_length=1"
+      },
+      {
+        "label": "catalog search role check",
+        "path": "/api/method/rootedops_commerce.catalog_mapping.search_catalog?limit=1"
+      }
+    ],
+    "denied": [
+      {
+        "label": "Sales Invoice list",
+        "path": "/api/resource/Sales%20Invoice?limit_page_length=1"
+      },
+      {
+        "label": "Payment Entry list",
+        "path": "/api/resource/Payment%20Entry?limit_page_length=1"
+      },
+      {
+        "label": "Journal Entry list",
+        "path": "/api/resource/Journal%20Entry?limit_page_length=1"
+      },
+      {
+        "label": "User record",
+        "path": "/api/resource/User/Administrator"
+      },
+      {
+        "label": "Customer list",
+        "path": "/api/resource/Customer?limit_page_length=1"
+      },
+      {
+        "label": "Sales Order list",
+        "path": "/api/resource/Sales%20Order?limit_page_length=1"
+      }
+    ]
+  },
+  "profile": "catalog-requests",
+  "rationale": {
+    "Commerce External Receipt read, create, write": "lock_receipt inserts or reads the idempotency receipt and finish() saves its result.",
+    "Item Price read, create": "create_or_link_product lists and inserts the reviewed selling Item Price; publication reads /api/resource/Item Price (C.3).",
+    "Item read, create": "create_or_link_product inserts a new Item or reads an existing one (check_permission read); the worker reads /api/resource/Item/<code>.",
+    "Price List read": "create_or_link_product reads the selling Price List and calls check_permission(\"read\").",
+    "export 0": "Every grant sets export to 0 explicitly; Custom DocPerm defaults it to 1.",
+    "Website User": "The dedicated role has no desk access and the user holds no other role, so Frappe derives a Website User without desk access.",
+    "Commercial Product Content read, create, write": "create_or_link_product creates or reads the canonical content record (check_permission read); the worker reads /api/resource/Commercial Product Content/<code>.",
+    "Commerce Channel Mapping read, create, write": "create_or_link_product and sync_channel_mapping create, read and update the channel mapping (check_permission read/write).",
+    "retired_roles: Sales Manager": "Earlier profile versions assigned Sales Manager only because rootedops_commerce.catalog_mapping._require_catalog_manager accepted System Manager or Sales Manager; it now accepts the dedicated role. Sales Manager also exposed ERPNext selling records (for example Customer and Sales Order) that catalog requests never use. provision removes it from this user only.",
+    "frappe_16_desk_user": "Frappe 16 still includes the standard Desk User role in this user's effective roles (observed on Frappe 16.65.0 for a Website User). It grants select on User and select+export on Item, so a doctype-level User read check passes on the user's own record and Item export is allowed. Neither is granted by this profile, and changing the standard Desk User rows would change every user. The record-level HTTP probe /api/resource/User/Administrator must still be denied; User create and delete stay denied; Item export exposes only catalog data the role already reads."
+  },
+  "role": {
+    "desk_access": 0,
+    "name": "RootedOps Catalog Requests"
+  },
+  "runtime_markers": [
+    "catalog-requests-authorized"
+  ],
+  "schema_version": 1,
+  "user": {
+    "full_name": "RootedOps Catalog Requests",
+    "pattern": "^catalog-requests(\\+[a-z0-9-]+)?@[a-z0-9.-]+\\.[a-z]{2,}$",
+    "user_type": "Website User"
+  },
+  "retired_roles": [
+    "Sales Manager"
+  ]
+}

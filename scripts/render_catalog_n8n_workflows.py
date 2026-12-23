@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""Render the canonical RootedOps catalog n8n workflows (MushroomProcess 099 automation).
+
+The three exports in ``n8n/`` are generated from this file; edit this file, then run
+
+  python3 scripts/render_catalog_n8n_workflows.py            # rewrite n8n/RootedOps - Catalog *.json
+  python3 scripts/render_catalog_n8n_workflows.py --check    # CI: fail if an export is stale
+
+Each dispatcher calls one authenticated host endpoint and classifies the response
+into exactly one outcome, visible in the n8n execution list and its custom data:
+
+  idle       200, nothing queued (successful execution; MushroomProcess heartbeat updated)
+  processed  200, requests settled; the Run Outcomes sub-workflow lists them and fails
+             visibly when one needs operator attention
+  backoff    200, the last Item Group refresh failed and its retry is not due yet
+  busy       409, the previous run of the same endpoint is still running
+  disabled   503, the environment is not authorized (failed execution, with the reason)
+  failed     any other response or an unreachable endpoint (failed execution)
+
+Successful, failed and manual executions are all retained (pruned by n8n's
+EXECUTIONS_DATA_* settings), so an operator can see in n8n that automation runs.
+Execution data holds the endpoint's sanitized response only: the bearer token is
+an environment expression that is never resolved into stored data.
+"""
+import argparse
+import json
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+CONTRACT = 'docs/engineering/decisions/catalog-request-execution.md'
+
+CLASSIFY = r"""// Classify one endpoint response into exactly one outcome (no credentials are read or stored).
+const item = $input.first().json;
+const component = '%COMPONENT%';
+const setOutcome = (outcome, extra = {}) => {
+  try {
+    $execution.customData.set('outcome', outcome);
+    for (const [k, v] of Object.entries(extra)) $execution.customData.set(k, String(v).slice(0, 255));
+  } catch (e) { /* custom execution data unavailable: the terminal node still names the outcome */ }
+};
+if (item.error) {
+  const message = typeof item.error === 'string' ? item.error : (item.error.message || 'connection failed');
+  setOutcome('failed', { reason: 'unreachable' });
+  throw new Error(`Catalog ${component} endpoint unreachable: ${String(message).slice(0, 200)}. ` +
+    'Check that its socket is started (catalog-status) and the n8n firewall rule exists.');
+}
+const code = Number(item.statusCode);
+const body = item.body && typeof item.body === 'object' ? item.body : {};
+const correlation_id = `n8n-${$execution.id}`;
+if (code === 200 && body.status === 'idle') {
+  setOutcome('idle');
+  return [{ json: { outcome: 'idle', component, correlation_id } }];
+}
+if (code === 200 && body.status === 'backoff') {
+  setOutcome('backoff');
+  return [{ json: { outcome: 'backoff', component, correlation_id, observed_at: body.observed_at || null } }];
+}
+if (code === 200 && ['ok', 'attention'].includes(body.status)) {
+  const count = Array.isArray(body.processed) ? body.processed.length : (body.refreshed ? 1 : 0);
+  setOutcome('processed', { settled: count, status: body.status });
+  return [{ json: { ...body, outcome: 'processed', http_status: code, correlation_id } }];
+}
+if (code === 409) {
+  setOutcome('busy');
+  return [{ json: { outcome: 'busy', component, correlation_id } }];
+}
+if (code === 503) {
+  setOutcome('disabled');
+  throw new Error(`Catalog ${component} endpoint is disabled: ${String(body.detail || 'not authorized').slice(0, 200)}. ` +
+    'An administrator must authorize it (deploy_commerce_release_b.py enable-catalog) or unpublish this workflow.');
+}
+if (code === 401) {
+  setOutcome('failed', { reason: 'unauthorized' });
+  throw new Error(`Catalog ${component} endpoint rejected the n8n token (HTTP 401); ` +
+    'the n8n environment and the endpoint projection hold different tokens.');
+}
+setOutcome('failed', { reason: `http_${code}` });
+const detail = body.error || body.detail || body.status || 'no detail';
+throw new Error(`Catalog ${component} run failed (HTTP ${code}): ${String(detail).slice(0, 300)}`);
+"""
+
+OUTCOME = r"""// One item per request the run settled; MushroomProcess holds the durable state.
+const run = $input.first().json;
+if (run.component === 'catalog_metadata') {
+  return [{ json: { component: run.component, correlation_id: run.correlation_id, status: run.status,
+    trigger: run.trigger, group_count: run.group_count, snapshot_id: run.snapshot_id } }];
+}
+const rows = (run.processed || []).map(r => ({ json: {
+  component: run.component, correlation_id: run.correlation_id, request_id: r.request_id,
+  request_kind: r.request_kind, ecommerce_id: r.ecommerce_id, mode: r.mode, status: r.status,
+  error: r.error || null } }));
+return rows.length ? rows : [{ json: { component: run.component, correlation_id: run.correlation_id,
+  status: run.status, recovered: run.recovered } }];
+"""
+
+ATTENTION = r"""// Fail this execution when any request needs operator attention, so it is listed as an error.
+const rows = $input.all().map(i => i.json);
+const unsettled = rows.filter(r => ['failed', 'uncertain', 'error'].includes(r.status));
+if (unsettled.length) {
+  const list = unsettled.map(r => `${r.request_kind} ${r.request_id} (mapping ${r.ecommerce_id}): ${r.status}` +
+    (r.error ? ` - ${String(r.error).slice(0, 160)}` : '')).join('; ');
+  throw new Error(`${unsettled.length} catalog request(s) need attention in Inventory & Commerce Mapping: ${list}`);
+}
+return $input.all();
+"""
+
+SETTINGS = {
+    'executionOrder': 'v1',
+    'saveDataSuccessExecution': 'all',
+    'saveDataErrorExecution': 'all',
+    'saveManualExecutions': True,
+    'saveExecutionProgress': False,
+    'callerPolicy': 'workflowsFromSameOwner',
+    'timezone': 'UTC',
+}
+
+
+def _node(node_id, name, kind, version, position, parameters, **extra):
+    return dict(parameters=parameters, id=node_id, name=name, type=f'n8n-nodes-base.{kind}', typeVersion=version,
+                position=position, **extra)
+
+
+def dispatcher(wid, name, component, env_prefix, minutes, body, prefix):
+    schedule = f"Schedule - Every {minutes} Minute{'s' if minutes > 1 else ''}"
+    http = f'HTTP - Run Catalog {component.title()} Endpoint'
+    terminals = [
+        ('idle', 'Idle - Nothing Queued'),
+        ('processed', 'Execute - Record Run Outcome'),
+        ('busy', 'Busy - Previous Run Still Active'),
+    ]
+    if component == 'metadata':
+        terminals.append(('backoff', 'Backoff - Refresh Retry Not Due'))
+    nodes = [
+        _node(f'{prefix}-manual', 'Manual Trigger - Run Now (administrators)', 'manualTrigger', 1, [0, 0], {}),
+        _node(f'{prefix}-schedule', schedule, 'scheduleTrigger', 1.2, [0, 220],
+              {'rule': {'interval': [{'field': 'minutes', 'minutesInterval': minutes}]}}),
+        _node(f'{prefix}-http', http, 'httpRequest', 4.2, [260, 110], {
+            'method': 'POST',
+            'url': f'={{{{ `${{$env.{env_prefix}_URL}}/v1/run` }}}}',
+            'sendHeaders': True,
+            'headerParameters': {'parameters': [
+                {'name': 'Authorization', 'value': f'={{{{ `Bearer ${{$env.{env_prefix}_TOKEN}}` }}}}'},
+                {'name': 'X-Correlation-Id', 'value': '={{ `n8n-${$execution.id}` }}'},
+            ]},
+            'sendBody': True, 'specifyBody': 'json', 'jsonBody': json.dumps(body),
+            'options': {'timeout': 285000, 'response': {'response': {
+                'fullResponse': True, 'neverError': True, 'responseFormat': 'json'}}}},
+            onError='continueRegularOutput', retryOnFail=False),
+        _node(f'{prefix}-classify', 'Code - Classify Run', 'code', 2, [520, 110],
+              {'jsCode': CLASSIFY.replace('%COMPONENT%', component)}),
+        _node(f'{prefix}-route', 'Switch - Route Outcome', 'switch', 1, [780, 110], {
+            'dataType': 'string', 'value1': '={{ $json.outcome }}',
+            'rules': {'rules': [{'value2': key, 'output': index} for index, (key, _) in enumerate(terminals)]},
+            'fallbackOutput': -1}),
+    ]
+    for index, (key, label) in enumerate(terminals):
+        position = [1040, index * 180]
+        if key == 'processed':
+            nodes.append(_node(f'{prefix}-outcome', label, 'executeWorkflow', 1, position, {
+                'source': 'database', 'workflowId': 'RoCatOutcomes001', 'mode': 'each',
+                'options': {'waitForSubWorkflow': True}}))
+        else:
+            nodes.append(_node(f'{prefix}-{key}', label, 'noOp', 1, position, {}))
+    connections = {
+        nodes[0]['name']: {'main': [[{'node': http, 'type': 'main', 'index': 0}]]},
+        schedule: {'main': [[{'node': http, 'type': 'main', 'index': 0}]]},
+        http: {'main': [[{'node': 'Code - Classify Run', 'type': 'main', 'index': 0}]]},
+        'Code - Classify Run': {'main': [[{'node': 'Switch - Route Outcome', 'type': 'main', 'index': 0}]]},
+        'Switch - Route Outcome': {'main': [[{'node': label, 'type': 'main', 'index': 0}] for _, label in terminals]},
+    }
+    settings = dict(SETTINGS, executionTimeout=300)
+    return dict(id=wid, name=name, active=False, nodes=nodes, connections=connections, settings=settings,
+                pinData={}, tags=[], meta={'rootedops_owner': 'RootedOps', 'rootedops_contract': CONTRACT,
+                                           'rootedops_generator': 'scripts/render_catalog_n8n_workflows.py'})
+
+
+def outcomes():
+    trigger, listing, attention = ('When Called by a Catalog Dispatcher', 'Code - List Settled Requests',
+                                   'Code - Flag Requests Needing Attention')
+    return dict(
+        id='RoCatOutcomes001', name='RootedOps - Catalog Run Outcomes', active=False,
+        nodes=[
+            _node('rco-trigger', trigger, 'executeWorkflowTrigger', 1, [0, 0], {}),
+            _node('rco-list', listing, 'code', 2, [260, 0], {'jsCode': OUTCOME}),
+            _node('rco-attention', attention, 'code', 2, [520, 0], {'jsCode': ATTENTION}),
+        ],
+        connections={
+            trigger: {'main': [[{'node': listing, 'type': 'main', 'index': 0}]]},
+            listing: {'main': [[{'node': attention, 'type': 'main', 'index': 0}]]},
+        },
+        settings=dict(SETTINGS), pinData={}, tags=[],
+        meta={'rootedops_owner': 'RootedOps', 'rootedops_contract': CONTRACT,
+              'rootedops_generator': 'scripts/render_catalog_n8n_workflows.py'})
+
+
+def workflows():
+    return {
+        'RootedOps - Catalog Requests.json': dispatcher(
+            'RoCatRequests001', 'RootedOps - Catalog Requests', 'requests', 'COMMERCE_CATALOG_REQUESTS', 1,
+            {'interval_seconds': 60, 'limit': 5}, 'rcr'),
+        'RootedOps - Catalog Item Groups.json': dispatcher(
+            'RoCatMetadata001', 'RootedOps - Catalog Item Groups', 'metadata', 'COMMERCE_CATALOG_METADATA', 5,
+            {'interval_seconds': 300, 'max_age_hours': 12}, 'rcm'),
+        'RootedOps - Catalog Run Outcomes.json': outcomes(),
+    }
+
+
+def render(name, workflow):
+    """Export text with the content digest the installer compares (install_n8n_workflows.py)."""
+    sys.path.insert(0, str(ROOT / 'scripts'))
+    from install_n8n_workflows import DIGEST_KEY, content_sha256
+    workflow = json.loads(json.dumps(workflow))
+    workflow['meta'][DIGEST_KEY] = content_sha256(workflow)
+    return json.dumps(workflow, indent=2, ensure_ascii=False) + '\n'
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--check', action='store_true', help='Fail when a committed export differs')
+    parser.add_argument('--output-dir', type=Path, default=ROOT / 'n8n')
+    args = parser.parse_args(argv)
+    stale = []
+    for name, workflow in workflows().items():
+        path = args.output_dir / name
+        text = render(name, workflow)
+        if args.check:
+            if not path.is_file() or path.read_text() != text:
+                stale.append(name)
+        else:
+            path.write_text(text)
+    if stale:
+        print('Stale n8n catalog exports (run scripts/render_catalog_n8n_workflows.py): ' + ', '.join(stale))
+        return 1
+    print('n8n catalog exports ' + ('match their generator' if args.check else 'rendered'))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

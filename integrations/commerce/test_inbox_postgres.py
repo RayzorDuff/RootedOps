@@ -191,6 +191,45 @@ class NativeInboxTests(unittest.TestCase):
                     mappings={str(product_id): dict(sku='NATIVE-WOO-SYN',
                         ecommerce_id=self.ecommerce, erp_item_code='ERP-SYN-1')})
 
+    def test_rerendered_revision_without_business_change_reuses_the_first_receipt(self):
+        first = self.receive(meta_data=[{'id': 1, 'key': '_debug_log_source_pending_deletion', 'value': 'x'}])
+        self.assertFalse(first['duplicate'])
+        again = self.receive(meta_data=[])  # Woo log cleanup removed internal meta; same revision
+        self.assertEqual(again, {'event_id': again['event_id'], 'duplicate': True,
+                                 'equivalent_event_id': first['event_id']})
+        self.assertNotEqual(again['event_id'], first['event_id'])
+        changed = self.receive(status='on-hold')  # business change at the same revision
+        self.assertFalse(changed['duplicate'])
+        with self.connect() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM commerce_inbox').fetchone()[0], 2)
+            self.assertEqual(db.execute('SELECT count(*) FROM commerce_delivery').fetchone()[0], 2)
+
+    def test_equivalent_receipt_stored_before_the_check_finishes_without_effects(self):
+        first = self.receive()
+        erp = lambda *_: {'sales_order': 'SYNTHETIC-SO'}
+        self.assertTrue(deliver_one(self.inbox, self.mp, erp))
+        with self.connect() as db:  # a pre-upgrade receipt of the same revision, business-identical
+            db.execute('''INSERT INTO commerce_inbox(provider,site_key,event_id,external_order_id,revision,payload,raw_body)
+                SELECT provider,site_key,%s,external_order_id,revision,
+                       jsonb_set(payload,'{event_id}',to_jsonb(%s::text)),raw_body||'\n'::bytea
+                FROM commerce_inbox WHERE event_id=%s''', ('e' * 64, 'e' * 64, first['event_id']))
+            # MP accepted it as an equal-revision duplicate; ERP refused the new quote identity.
+            db.execute('''INSERT INTO commerce_delivery(provider,site_key,event_id,state,attempts,last_error,mp_receipt)
+                VALUES('woocommerce','synthetic',%s,'dead',1,'erp_staging:http_error','{"status":"duplicate"}')''',
+                       ('e' * 64,))
+            events = db.execute('SELECT count(*) FROM mp_commerce_events').fetchone()[0]
+        self.inbox.replay(('woocommerce', 'synthetic', 'e' * 64))  # administrator exact-receipt replay
+        self.assertTrue(deliver_one(self.inbox, self.mp, lambda *_: self.fail('Equivalent receipt reached ERP')))
+        with self.connect() as db:
+            state, erp_receipt, mp_receipt = db.execute(
+                'SELECT state,erp_receipt,mp_receipt FROM commerce_delivery WHERE event_id=%s', ('e' * 64,)).fetchone()
+            original = db.execute('SELECT erp_receipt FROM commerce_delivery WHERE event_id=%s',
+                                  (first['event_id'],)).fetchone()[0]
+            self.assertEqual(db.execute('SELECT count(*) FROM mp_commerce_events').fetchone()[0], events)
+        self.assertEqual(state, 'done')
+        self.assertEqual(erp_receipt, dict(original, equivalent_event_id=first['event_id']))
+        self.assertEqual(mp_receipt, {'status': 'duplicate'})
+
     def test_retry_blocks_later_snapshot_and_same_second_update_requires_review(self):
         self.receive(status='pending')
         self.receive(status='cancelled')  # distinct source content, same Woo second
@@ -256,6 +295,35 @@ class NativeInboxTests(unittest.TestCase):
         self.assertTrue(self.inbox.receive(raw, sign(raw), site='synthetic',
                                          unpaid_pilot=True, secrets=[SECRET])['duplicate'])
         self.assertEqual(self.available(), 1)
+
+    def test_rerendered_raw_receipt_completes_from_the_admitted_receipt(self):
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tests'))
+        from test_commerce_order_pilot import fixture, sign, SECRET
+        with self.connect() as db:
+            db.execute("UPDATE ecommerce SET external_sku='NATIVE-WOO-SYN', external_product_id='1' WHERE nocopk=%s",
+                       (self.ecommerce,))
+        config = self.pilot_config()
+        calls = []
+        erp = ReviewedERP('https://erp-test.danks.store', '', {
+            'woocommerce|synthetic|10': {'customer': 'SYN-GUEST'}},
+            lambda *args: calls.append(args) or {'message': {'sales_order': 'SYNTHETIC-SO'}})
+        order = fixture()
+        raw = json.dumps(dict(order, meta_data=[{'id': 1, 'key': '_debug_log_source_pending_deletion', 'value': 'x'}])).encode()
+        first = self.inbox.receive(raw, sign(raw), site='synthetic', unpaid_pilot=True, secrets=[SECRET])
+        self.assertTrue(deliver_one(self.inbox, self.mp, erp, pilot_configs={'synthetic': config}))
+        key = ('woocommerce', 'synthetic', '10')
+        self.assertEqual(self.inbox.order_status(key)[0]['state'], 'done')
+        staged, available = len(calls), self.available()
+        rerendered = json.dumps(dict(order, meta_data=[])).encode()  # same revision, internal meta removed
+        second = self.inbox.receive(rerendered, sign(rerendered), site='synthetic', unpaid_pilot=True, secrets=[SECRET])
+        self.assertFalse(second['duplicate'])  # raw receipts are compared after normalization
+        self.assertTrue(deliver_one(self.inbox, self.mp, erp, pilot_configs={'synthetic': config}))
+        rows = {row['event_id']: row for row in self.inbox.order_status(key)}
+        self.assertEqual(rows[second['event_id']]['state'], 'done')
+        self.assertEqual(rows[second['event_id']]['erp']['equivalent_event_id'], first['event_id'])
+        self.assertEqual(self.available(), available)
+        self.assertFalse([c for c in calls[staged:] if 'stage_order' in str(c) and 'preflight' not in str(c)])
 
     @unittest.skipUnless(os.environ.get('COMMERCE_WP_CLI'), 'Disposable native Woo CLI not configured')
     def test_native_woo_order_created_updated_and_cancel(self):

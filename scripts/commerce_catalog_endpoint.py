@@ -39,7 +39,8 @@ Settings in the projected role environment
 (``commerce_order_worker_env.py catalog-requests|catalog-metadata``):
 COMMERCE_CATALOG_MP_DSN (restricted mp_catalog_worker login),
 COMMERCE_CATALOG_ERP_ORIGIN, COMMERCE_CATALOG_WOO_ORIGIN (requests only),
-ERP_AUTHORIZATION and WOO_AUTHORIZATION (requests) or
+ERP_AUTHORIZATION and WOO_AUTHORIZATION (requests; the dedicated
+COMMERCE_CATALOG_ERP_AUTHORIZATION replaces ERP_AUTHORIZATION for ERPNext when set) or
 COMMERCE_CATALOG_ERP_READ_AUTHORIZATION (metadata), the service token and
 optional COMMERCE_CATALOG_SITE_KEY (default danks.store).
 """
@@ -77,9 +78,26 @@ SERVICES = {
 }
 
 
+def environment_value(value):
+    """One systemd EnvironmentFile value: strip one layer of dotenv quoting, as systemd does.
+
+    The role projection keeps the private .env quoting so the same file also works as an
+    EnvironmentFile; the endpoint reads it directly and must apply the same rule to every
+    value (DSNs, authorizations and the service token alike)."""
+    from commerce_order_worker_env import InvalidDSN, dotenv_dsn
+    value = value.strip()
+    if not value:
+        return ''
+    try:
+        return dotenv_dsn(value)
+    except InvalidDSN:
+        return value
+
+
 def read_projection(credentials_dir, component):
-    """Return (settings, authorization problem) from the systemd credentials of one run."""
-    from commerce_order_worker_env import dotenv_dsn
+    """Return (settings, authorization problem) from the systemd credentials of one run.
+
+    The authorization marker names the SHA-256 of the projection bytes exactly as staged."""
     directory = Path(credentials_dir) if credentials_dir else None
     if directory is None or not (directory / 'catalog.env').is_file():
         return {}, 'The projected catalog environment is not installed'
@@ -87,8 +105,8 @@ def read_projection(credentials_dir, component):
     settings = {}
     for line in raw.decode().splitlines():
         name, separator, value = line.partition('=')
-        if separator:
-            settings[name.strip()] = dotenv_dsn(value) if name.strip().endswith('_DSN') else value.strip()
+        if separator and name.strip() and not name.lstrip().startswith('#'):
+            settings[name.strip()] = environment_value(value)
     marker = directory / 'authorized'
     expected = f'{component}:{hashlib.sha256(raw).hexdigest()}'
     if not marker.is_file():
@@ -97,6 +115,37 @@ def read_projection(credentials_dir, component):
         return settings, ('The authorization does not match the installed configuration; '
                           'review it and authorize again')
     return settings, None
+
+
+RUNTIME_MODULES = ('catalog_automation', 'catalog_mapping', 'catalog_publication', 'commerce_catalog_requests',
+                   'commerce_catalog_tax', 'commerce_order_worker_env', 'psycopg')
+
+
+def self_test(service, credentials_dir):
+    """Import every module a run needs and check the projection, without any network call.
+
+    deploy_commerce_release_b.py runs this inside the installed unit's sandbox before it
+    authorizes the endpoint, so a missing read-only mount or package fails the deployment
+    instead of the first n8n call."""
+    import importlib
+    report = {'service': service, 'imports': {}, 'ok': True}
+    for name in RUNTIME_MODULES:
+        try:
+            importlib.import_module(name)
+            report['imports'][name] = 'ok'
+        except Exception as exc:  # report the failing import, never configuration values
+            report['imports'][name] = f'{type(exc).__name__}: {str(exc)[:160]}'
+            report['ok'] = False
+    try:
+        endpoint = Endpoint(service, credentials_dir, None)
+        report['projection_installed'] = bool(endpoint.environ)
+        report['configuration_problem'] = endpoint.configuration_problem() if endpoint.environ else None
+        report['authorization_problem'] = endpoint.authorization_problem
+    except Exception as exc:
+        report['configuration_problem'] = f'{type(exc).__name__}: {str(exc)[:160]}'
+    if report.get('configuration_problem'):
+        report['ok'] = False
+    return report
 
 
 def _bounded(body, key, low, high, default):
@@ -221,7 +270,8 @@ class Endpoint:
                                         interval_seconds=options['interval_seconds'],
                                         correlation_id=options['correlation_id'], processor=processor)
         config = {'erp_origin': env['COMMERCE_CATALOG_ERP_ORIGIN'].strip(),
-                  'erp_authorization': env['ERP_AUTHORIZATION'].strip(),
+                  'erp_authorization': (env.get('COMMERCE_CATALOG_ERP_AUTHORIZATION')
+                                        or env['ERP_AUTHORIZATION']).strip(),
                   'woo_origin': env['COMMERCE_CATALOG_WOO_ORIGIN'].strip(),
                   'woo_authorization': env['WOO_AUTHORIZATION'].strip()}
         return run_catalog_requests(mp, ErpCatalog(config), WooCatalog(config), site=self.site(),
@@ -286,7 +336,13 @@ def main(argv=None):
     parser.add_argument('--service', required=True, choices=sorted(SERVICES))
     parser.add_argument('--credentials-dir', type=Path, default=os.environ.get('CREDENTIALS_DIRECTORY'))
     parser.add_argument('--state-dir', type=Path, default=os.environ.get('STATE_DIRECTORY'))
+    parser.add_argument('--self-test', action='store_true',
+                        help='Check imports and configuration inside the sandbox; no socket, no network')
     args = parser.parse_args(argv)
+    if args.self_test:
+        report = self_test(args.service, args.credentials_dir)
+        print(json.dumps(report, sort_keys=True))
+        return 0 if report['ok'] else 1
     endpoint = Endpoint(args.service, args.credentials_dir, args.state_dir)
     conn = socket.socket(fileno=os.dup(0))
     try:

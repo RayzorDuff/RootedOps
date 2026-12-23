@@ -9,6 +9,7 @@ from rootedops_commerce import live_order
 from rootedops_commerce.contract import mapping_key
 from rootedops_commerce.zero_balance import attached, validate_invoice
 from rootedops_commerce.external_receipt import canonical, finish, lock_receipt
+from rootedops_commerce.order_service import ORDER_WORKER_ROLE
 
 
 def add_quantities(plan, already_shipped, lines):
@@ -40,7 +41,7 @@ def acknowledge_shipment(payload, signature):
             or data.get('provider') != 'woocommerce'
             or not data.get('reference')):
         raise ValueError('Matched staging MP fulfillment pilot required')
-    if not {'System Manager', 'Accounts Manager'} & set(frappe.get_roles()):
+    if not {'System Manager', 'Accounts Manager', ORDER_WORKER_ROLE} & set(frappe.get_roles()):
         frappe.throw('Commerce fulfillment role required', frappe.PermissionError)
     expected = hmac.digest(secret.encode(), canonical(data), 'sha256').hex()
     if not isinstance(signature, str) or not hmac.compare_digest(expected, signature):

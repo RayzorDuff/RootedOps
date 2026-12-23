@@ -29,6 +29,8 @@ from catalog_mapping import (_catalog_worker, process_catalog_requests, process_
 
 COMPONENTS = ("catalog_requests", "catalog_metadata")
 UNSETTLED = ("failed", "uncertain", "error")
+BACKOFF_ERROR = ("The last Item Group refresh failed; it is retried automatically 30 minutes after that "
+                 "attempt (see the failed n8n execution before this one)")
 _CORRELATION = re.compile(r"^[A-Za-z0-9._:/-]{1,120}$")
 _SECRETS = re.compile(r"(?i)(password|passwd|secret|token|authorization|apikey|api_key)\s*[=:]\s*\S+")
 
@@ -111,11 +113,18 @@ def run_metadata_refresh(mp, erp, *, site, max_age_hours=12, stale_minutes=15, i
                                      "actor": processor, "max_age_hours": max_age_hours,
                                      "stale_minutes": stale_minutes})
         if not claim.get("due"):
+            backoff = bool(claim.get("backoff"))
+            # A backoff run must not report the component healthy: the last refresh failed and
+            # Item Groups stay stale until a retry succeeds, so the page keeps showing "failing".
             _record(mp, "catalog_metadata", "finished", site=site, processor=processor,
-                    interval_seconds=interval_seconds, correlation_id=correlation_id, outcome="ok",
-                    summary={"refreshed": False, "backoff": bool(claim.get("backoff"))})
-            return {"status": "idle", "component": "catalog_metadata", "refreshed": False,
-                    "backoff": bool(claim.get("backoff")), "observed_at": claim.get("observed_at")}
+                    interval_seconds=interval_seconds, correlation_id=correlation_id,
+                    outcome="error" if backoff else "ok",
+                    error=BACKOFF_ERROR if backoff else None,
+                    summary={"refreshed": False, "backoff": backoff})
+            # "backoff": the last refresh failed and its bounded retry is not due yet.
+            return {"status": "backoff" if claim.get("backoff") else "idle", "component": "catalog_metadata",
+                    "refreshed": False, "backoff": bool(claim.get("backoff")),
+                    "observed_at": claim.get("observed_at")}
         result = refresh_item_groups(mp, erp, site=site, actor=processor)
         _catalog_worker(mp, {"action": "complete_metadata_refresh", "request_id": claim["request_id"],
                              "claim_token": claim["claim_token"], "snapshot_id": result["snapshot_id"]})

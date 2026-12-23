@@ -39,6 +39,8 @@ git diff --summary
 
 The test-pattern line is a template: select the actual affected suite. `make release-check` includes validation plus release consistency. Choose checks for the change; documentation work needs link/path/command review and metadata validation, not a new recovery or browser acceptance run. Inspect all deletions and mode changes before committing.
 
+Create, verify, recover and rotate ERPNext integration users only with `scripts/provision_erpnext_integration_user.py` and a reviewed nonsecret profile in `config/erpnext-integration-identities/` (one dedicated role, explicit permission flags with Export off, a rationale per grant). Never hand-create integration users, roles, DocPerms or API keys, recreate an accepted identity, or rotate a credential without explicit operator authorization; restores only run `verify --after-restore`.
+
 Generated deployment files, private `.env`, credentials, recovery receipts and logs stay outside Git. Appsmith artifacts owned by other projects must be regenerated through their owning repository's pinned exporter, never hand-edited here. Preserve workflow IDs/credential bindings and existing integration identities.
 
 ## Production and recovery boundaries

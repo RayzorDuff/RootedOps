@@ -37,6 +37,7 @@ WRITER_FLAGS = (
     'automation_enabled',
     'automatic_capture',
     'publication_enabled',
+    'shipment_delivery_enabled',
     'operator_admission_enabled',
     'commerce_order_integration_enabled',
     'enabled',

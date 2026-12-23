@@ -24,17 +24,23 @@ ROLES = {
                      'CLOVER_LIVE_MERCHANT_ID', 'CLOVER_LIVE_PRIVATE_KEY'},
         'optional': {'CLOVER_LIVE_PLATFORM_TOKEN', 'COMMERCE_JURISDICTION_EVIDENCE_KEY',
                      'COMMERCE_SHIPMENT_EVIDENCE_KEY', 'COMMERCE_CHECKOUT_TAX_EVIDENCE_KEY',
-                     'COMMERCE_ERP_LOCAL_TLS'},
+                     'COMMERCE_ERP_LOCAL_TLS', 'COMMERCE_ORDER_ERP_AUTHORIZATION', 'WOO_MP_AUTHORIZATION'},
     },
     'checkout-tax': {
         'required': {'COMMERCE_CHECKOUT_TAX_TOKEN', 'COMMERCE_CHECKOUT_TAX_EVIDENCE_KEY'},
         'optional': {'COMMERCE_JURISDICTION_EVIDENCE_KEY', 'COMMERCE_CHECKOUT_RESOLVER_TOKEN',
                      'COMMERCE_CO_TTR_API_TOKEN', 'COMMERCE_CHECKOUT_CATALOG_RUNTIME'},
     },
+    # Reviewed stock publication (scripts/commerce_stock_publish_local.py): restricted MP DSN only.
+    'stock': {
+        'required': {'COMMERCE_STOCK_MP_DSN'},
+        'optional': set(),
+    },
     'gift-worker': {
         'required': {'COMMERCE_LIVE_INBOX_DSN', 'COMMERCE_LIVE_MP_DSN', 'ERP_AUTHORIZATION',
                      'COMMERCE_CHANNEL_TAX_EVIDENCE_KEY'},
-        'optional': set(),
+        # The last two are used only with shipment_delivery_enabled.
+        'optional': {'COMMERCE_ORDER_ERP_AUTHORIZATION', 'COMMERCE_SHIPMENT_EVIDENCE_KEY', 'WOO_MP_AUTHORIZATION'},
     },
     # Appsmith-facing status, guided decisions, and bounded requeue. No payment or ERP posting credential.
     'operator': {
@@ -72,7 +78,8 @@ ROLES = {
         'required': {'COMMERCE_CATALOG_MP_DSN', 'ERP_AUTHORIZATION', 'WOO_AUTHORIZATION',
                      'COMMERCE_CATALOG_ERP_ORIGIN', 'COMMERCE_CATALOG_WOO_ORIGIN',
                      'COMMERCE_CATALOG_REQUESTS_TOKEN'},
-        'optional': {'COMMERCE_CATALOG_SITE_KEY'},
+        # Dedicated least-privilege ERPNext identity (profile catalog-requests); preferred when set.
+        'optional': {'COMMERCE_CATALOG_SITE_KEY', 'COMMERCE_CATALOG_ERP_AUTHORIZATION'},
     },
     # On-demand ERPNext Item Group refresh for n8n: read-only ERP credential, no WooCommerce credential.
     'catalog-metadata': {
@@ -163,6 +170,9 @@ def project(source, destination, role):
                 dotenv_dsn(value)
                 value = systemd_dsn(value)
             seen[name] = value
+    # Dedicated order worker identity (profile order-worker); it replaces the shared ERPNext key for this role only.
+    if 'COMMERCE_ORDER_ERP_AUTHORIZATION' in seen:
+        seen['ERP_AUTHORIZATION'] = seen.pop('COMMERCE_ORDER_ERP_AUTHORIZATION')
     missing = sorted(spec['required'] - set(seen))
     if missing:
         raise MissingSetting('Missing order worker settings: ' + ', '.join(missing))
