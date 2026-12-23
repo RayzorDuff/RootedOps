@@ -6,6 +6,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -431,6 +432,17 @@ class ReleaseBDeployTests(unittest.TestCase):
             deploy.upgrade_authorizations(run, etc, ['commerce-order-worker-authorized'], blockers)
             self.assertEqual(blockers, ['active_authorization_markers'])
         self.assertLessEqual({'rootedops-stock-publisher', 'rootedops-commerce-notifications', 'rootedops-woo-scheduler'}, set(deploy.SCHEDULED))
+
+    def test_only_the_preflight_of_a_draining_caller_accepts_running_workers(self):
+        plan = dict(ok=True, blockers=[], active_services=['rootedops-order-admission.timer'], preserve_operator=False)
+        for extra, code in ((['--dry-run', '--caller-drains-workers'], 0), (['--dry-run'], 1), (['--caller-drains-workers'], 1)):
+            with self.subTest(extra), patch.object(deploy, 'host_install_plan', lambda *a, **k: json.loads(json.dumps(plan))), \
+                    patch.object(deploy, 'install_units') as units, patch('builtins.print') as shown, \
+                    patch.object(sys, 'argv', ['x', 'install', '--in-place-upgrade', *extra]), self.assertRaises(SystemExit) as stopped:
+                deploy.main()
+            self.assertEqual(stopped.exception.code, code)
+            self.assertEqual('drain_scheduled_workers_before_install' in shown.call_args[0][0], code == 1)
+            self.assertTrue(units.call_args.kwargs['dry_run'])
 
     def test_catalog_endpoints_project_minimal_roles_and_activate_only_the_exact_projection(self):
         import importlib.util

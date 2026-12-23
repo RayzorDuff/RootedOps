@@ -103,6 +103,10 @@ class Release:
     def must(self, argv, reason, **options):
         result = self.call(argv, **options)
         if result.returncode:
+            named = re.search(r'"blockers": \[([^\]]*)\]', result.stdout + result.stderr)
+            names = re.findall(r'"([A-Za-z0-9_.:@=,-]+)"', named[1]) if named else []
+            if names:
+                reason += ' (' + ', '.join(sorted(set(names))) + ')'
             raise Stopped(reason)
         return result
 

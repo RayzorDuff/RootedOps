@@ -851,6 +851,8 @@ def main():
     inst.add_argument('--n8n-source', help='n8n container network (CIDR) that must reach the catalog endpoints')
 
     inst.add_argument('--stock-policy', type=Path, help='As for plan')
+    inst.add_argument('--caller-drains-workers', action='store_true',
+                      help='Only with --dry-run: deploy_commerce.sh stops and drains the running timers before it installs')
 
     en = sub.add_parser('enable-catalog', help='Verify, authorize, start and health-check one catalog endpoint')
     en.add_argument('--component', required=True, choices=sorted(scoped.CATALOG_PORTS))
@@ -941,7 +943,8 @@ def main():
                       runtime_root=args.runtime_root, runtime_user=args.runtime_user)
         # A full install rewrites every unit, so running scheduled workers must be drained
         # first. The dry run reports the same blocker the real install enforces.
-        if args.in_place_upgrade and any(name not in DAEMONS for name in plan['active_services']):
+        if (args.in_place_upgrade and any(name not in DAEMONS for name in plan['active_services'])
+                and not (args.dry_run and args.caller_drains_workers)):
             plan['blockers'].append('drain_scheduled_workers_before_install')
             plan['ok'] = False
             plan['hint'] = ('Use --components to install only the selected components without draining '
