@@ -654,6 +654,8 @@ services:
         bench set-config -g redis_queue redis://${ERPNEXT_REDIS_QUEUE_HOST}:${ERPNEXT_REDIS_QUEUE_PORT}
         bench set-config -g redis_socketio redis://${ERPNEXT_REDIS_QUEUE_HOST}:${ERPNEXT_REDIS_QUEUE_PORT}
         bench set-config -gp socketio_port ${ERPNEXT_SOCKETIO_PORT:-9000}
+        bench set-config -g webserver_host ${ERPNEXT_BACKEND_HOST:-erpnext-backend}
+        bench set-config -gp webserver_port ${ERPNEXT_BACKEND_PORT:-8000}
     volumes:
       - erpnext_apps:/home/frappe/frappe-bench/apps
       - erpnext_sites:/home/frappe/frappe-bench/sites

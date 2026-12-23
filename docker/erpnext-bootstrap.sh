@@ -62,6 +62,8 @@ ensure_common_site_config_value redis_cache "redis://${ERPNEXT_REDIS_CACHE_HOST}
 ensure_common_site_config_value redis_queue "redis://${ERPNEXT_REDIS_QUEUE_HOST}:${ERPNEXT_REDIS_QUEUE_PORT}"
 ensure_common_site_config_value redis_socketio "redis://${ERPNEXT_REDIS_QUEUE_HOST}:${ERPNEXT_REDIS_QUEUE_PORT}"
 ensure_common_site_config_value socketio_port "${ERPNEXT_SOCKETIO_PORT:-9000}"
+ensure_common_site_config_value webserver_host "${ERPNEXT_BACKEND_HOST:-erpnext-backend}"
+ensure_common_site_config_value webserver_port "${ERPNEXT_BACKEND_PORT:-8000}"
 
 echo "Writing canonical sites/apps.txt..."
 cat > sites/apps.txt <<'EOF'

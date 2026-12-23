@@ -69,6 +69,11 @@ class HostRecoveryTests(unittest.TestCase):
     cfg_script=config['services']['erpnext-configurator']['command'][0]
     self.assertIn('sites/assets/rootedops_payroll',cfg_script)
     self.assertIn('sites/assets/rootedops_commerce',cfg_script)
+    self.assertIn('webserver_host',cfg_script)
+    self.assertIn('webserver_port',cfg_script)
+    bootstrap_text=(ROOT/'docker/erpnext-bootstrap.sh').read_text()
+    self.assertIn('webserver_host',bootstrap_text)
+    self.assertIn('webserver_port',bootstrap_text)
     subprocess.run(['bash','-n',str(ROOT/'docker/erpnext-bootstrap.sh')],check=True)
 
  def test_app_fetch_supports_exact_commit_and_tag_without_overwriting(self):
