@@ -3,6 +3,8 @@
 import argparse
 import base64
 import copy
+import fcntl
+import hashlib
 import ipaddress
 import json
 import os
@@ -12,6 +14,7 @@ import secrets
 import shutil
 import socket
 import subprocess
+import sys
 import time
 import yaml
 
@@ -384,16 +387,27 @@ def command(env,path,profiles):return ['docker','compose','--env-file',str(env),
 
 
 def owned_published_ports(output):
-    """Return {(protocol, published_port_str)} bound by running containers owned by this deployment."""
+    """Return {(protocol, published_port_str)} bound by running containers with verified deployment provenance.
+
+    Matching only ``com.docker.compose.project`` is insufficient: every matched
+    container must also carry ``com.docker.compose.project.config_files`` naming
+    this deployment's exact resolved Compose file path.
+    """
     owned=set()
-    project_names=set()
+    expected_config_by_project={}
     for _,path,_ in projects(output):
         config=yaml.safe_load(path.read_text())
-        if config.get('name'):project_names.add(config['name'])
-    for project in sorted(project_names):
+        if config.get('name'):
+            expected_config_by_project[config['name']]=str(path.resolve())
+    for project,expected_cfg in sorted(expected_config_by_project.items()):
         ids=subprocess.check_output(['docker','ps','-q','--filter','label=com.docker.compose.project='+project],text=True).split()
         if not ids:continue
         for container in json.loads(subprocess.check_output(['docker','inspect',*ids],text=True)):
+            labels=(container.get('Config') or {}).get('Labels') or {}
+            raw_cfgs=labels.get('com.docker.compose.project.config_files','')
+            cfg_paths={str(Path(p.strip()).resolve(strict=False)) for p in raw_cfgs.split(',') if p.strip()}
+            if expected_cfg not in cfg_paths:
+                continue
             bindings=(container.get('NetworkSettings') or {}).get('Ports') or {}
             for container_port,host_bindings in bindings.items():
                 proto=container_port.split('/',1)[1] if '/' in container_port else 'tcp'
@@ -457,42 +471,129 @@ def _write_failure_diagnostic(output,step,detail,returncode=None):
     temporary.replace(path)
 
 
+def _stage_receipt_path(output,step):
+    return output/'start-stages'/(step+'.json')
+
+
+def _write_stage_receipt(output,step,receipt_sha,status_label,readback=None):
+    path=_stage_receipt_path(output,step)
+    path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
+    temporary=path.with_suffix('.new')
+    if temporary.exists():temporary.unlink()
+    payload={'step':step,'receipt_sha256':receipt_sha,'status':status_label,
+             'timestamp_utc':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()),
+             'readback':readback or {}}
+    private_write(temporary,json.dumps(payload,indent=2,sort_keys=True)+'\n')
+    temporary.replace(path)
+
+
+def _stage_verified_complete(output,step,receipt_sha,readback_fn):
+    path=_stage_receipt_path(output,step)
+    if not path.is_file():return False
+    try:
+        prior=json.loads(path.read_text())
+    except ValueError:
+        return False
+    if prior.get('status')!='completed' or prior.get('receipt_sha256')!=receipt_sha:
+        return False
+    try:
+        return bool(readback_fn())
+    except (subprocess.SubprocessError,OSError,ValueError):
+        return False
+
+
+def _erp_six_apps_verified(core,output):
+    site=None
+    env_file=output/'.env'
+    if env_file.is_file():
+        for line in env_file.read_text().splitlines():
+            if line.startswith('ERPNEXT_SITE_NAME='):
+                site=line.split('=',1)[1].strip().strip('"\'')
+                break
+    if not site:return False
+    out=subprocess.check_output(core+['exec','-T','erpnext-backend','bench','--site',site,'list-apps'],text=True,stderr=subprocess.DEVNULL)
+    installed={line.split()[0] for line in out.splitlines() if line.strip()}
+    required={'frappe','erpnext','hrms','employee_self_service','rootedops_payroll','rootedops_commerce'}
+    return required<=installed
+
+
+def _project_running_with_provenance(path):
+    config=yaml.safe_load(path.read_text())
+    project=config.get('name')
+    if not project:return False
+    expected_cfg=str(path.resolve())
+    ids=subprocess.check_output(['docker','ps','-q','--filter','label=com.docker.compose.project='+project],text=True).split()
+    if not ids:return False
+    inspected=json.loads(subprocess.check_output(['docker','inspect',*ids],text=True))
+    running_services=set()
+    for c in inspected:
+        labels=(c.get('Config') or {}).get('Labels') or {}
+        cfgs={str(Path(p.strip()).resolve(strict=False)) for p in labels.get('com.docker.compose.project.config_files','').split(',') if p.strip()}
+        if expected_cfg not in cfgs:return False
+        if (c.get('State') or {}).get('Status')=='running':
+            svc=labels.get('com.docker.compose.service')
+            if svc:running_services.add(svc)
+    expected_long_running={name for name,svc in config.get('services',{}).items() if svc.get('restart')!='no' and not svc.get('profiles')}
+    return bool(expected_long_running) and expected_long_running<=running_services
+
+
 def start(output,resume=False):
     if (output/'RESTORE_STARTED').exists():
         raise ValueError('Refusing empty-install start on a restored environment; use the reviewed service-by-service restore plan instead')
-    validate(output,allow_running_owned=resume)
-    def run_step(step,cmd):
+    lock_path=output/'start.lock'
+    lock_fd=os.open(lock_path,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
+    try:
         try:
-            subprocess.run(cmd,check=True)
-        except subprocess.CalledProcessError as exc:
-            _write_failure_diagnostic(output,step,f'Step {step!r} exited with status {exc.returncode}',exc.returncode)
-            raise RuntimeError(f'Clean-install step {step!r} failed (exit {exc.returncode}); diagnostics written to {output / "startup-failure.json"}') from None
-    run_step('dank-wordpress-mu-preflight',['bash',str(ROOT/'scripts/dank-wordpress-mu-preflight.sh'),'--prepare'])
-    if not (output/'DOCUMENSO_CERT_READY').exists():raise ValueError('Generate the test signing certificate before startup; see runbook')
-    # Builds occur before any application initialization. Heavy full-stack builds need capacity.
-    env,path,profiles=next(projects(output))
-    core=command(env,path,profiles)
-    run_step('core-build',core+['build'])
-    run_step('erpnext-dependencies-up',core+['up','-d','erpnext-db','erpnext-redis-cache','erpnext-redis-queue'])
-    for _ in range(120):
-        cid=subprocess.check_output(core+['ps','-q','erpnext-db'],text=True).strip()
-        if cid and subprocess.check_output(['docker','inspect','-f','{{.State.Health.Status}}',cid],text=True).strip()=='healthy':break
-        time.sleep(2)
-    else:
-        _write_failure_diagnostic(output,'erpnext-db-ready','Timed out waiting for erpnext-db healthy status')
-        raise RuntimeError('ERP MariaDB readiness failed; applications were not started')
-    for service in ('erpnext-apps-init','erpnext-configurator'):
-        run_step(service,core+['run','--rm','--no-deps',service])
-    run_step('erpnext-bootstrap',core+['--profile','erpnext-init','run','--rm','--no-deps','erpnext-bootstrap'])
-    for env,path,profiles in projects(output):
-        run_step('project-up-'+path.stem,command(env,path,profiles)+['up','-d'])
-    status(output)
-    failure_receipt=output/'startup-failure.json'
-    if resume and failure_receipt.exists():
-        # Archive prior failure receipt privately instead of deleting evidence.
-        archived=output/('startup-failure-resolved-'+time.strftime('%Y%m%dT%H%M%SZ',time.gmtime())+'.json')
-        failure_receipt.rename(archived)
-    print('Startup commands completed. Verify application setup, health and reboot receipt before acceptance.')
+            fcntl.flock(lock_fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError('Another host_recovery.py start is already running for '+str(output)) from None
+        validate(output,allow_running_owned=resume)
+        receipt_path=output/'receipt.json'
+        receipt_sha=hashlib.sha256(receipt_path.read_bytes()).hexdigest() if receipt_path.is_file() else 'no-receipt'
+
+        def run_step(step,cmd,readback_fn=None):
+            if resume and readback_fn is not None and _stage_verified_complete(output,step,receipt_sha,readback_fn):
+                return
+            _write_stage_receipt(output,step,receipt_sha,'in_progress')
+            try:
+                subprocess.run(cmd,check=True)
+            except subprocess.CalledProcessError as exc:
+                _write_stage_receipt(output,step,receipt_sha,'failed',{'returncode':exc.returncode})
+                _write_failure_diagnostic(output,step,f'Step {step!r} exited with status {exc.returncode}',exc.returncode)
+                raise RuntimeError(f'Clean-install step {step!r} failed (exit {exc.returncode}); diagnostics written to {output / "startup-failure.json"}') from None
+            _write_stage_receipt(output,step,receipt_sha,'completed')
+
+        run_step('dank-wordpress-mu-preflight',['bash',str(ROOT/'scripts/dank-wordpress-mu-preflight.sh'),'--prepare'])
+        if not (output/'DOCUMENSO_CERT_READY').exists():raise ValueError('Generate the test signing certificate before startup; see runbook')
+        # Builds occur before any application initialization. Heavy full-stack builds need capacity.
+        env,path,profiles=next(projects(output))
+        core=command(env,path,profiles)
+        run_step('core-build',core+['build'],readback_fn=lambda:bool(subprocess.check_output(core+['images','-q','erpnext-backend'],text=True,stderr=subprocess.DEVNULL).strip()))
+        def db_healthy():
+            cid=subprocess.check_output(core+['ps','-q','erpnext-db'],text=True).strip()
+            return bool(cid and subprocess.check_output(['docker','inspect','-f','{{.State.Health.Status}}',cid],text=True).strip()=='healthy')
+        run_step('erpnext-dependencies-up',core+['up','-d','erpnext-db','erpnext-redis-cache','erpnext-redis-queue'],readback_fn=db_healthy)
+        for _ in range(120):
+            if db_healthy():break
+            time.sleep(2)
+        else:
+            _write_failure_diagnostic(output,'erpnext-db-ready','Timed out waiting for erpnext-db healthy status')
+            raise RuntimeError('ERP MariaDB readiness failed; applications were not started')
+        erp_verified=lambda:_erp_six_apps_verified(core,output)
+        for service in ('erpnext-apps-init','erpnext-configurator'):
+            run_step(service,core+['run','--rm','--no-deps',service],readback_fn=erp_verified)
+        run_step('erpnext-bootstrap',core+['--profile','erpnext-init','run','--rm','--no-deps','erpnext-bootstrap'],readback_fn=erp_verified)
+        for env,path,profiles in projects(output):
+            run_step('project-up-'+path.stem,command(env,path,profiles)+['up','-d'],readback_fn=lambda p=path:_project_running_with_provenance(p))
+        status(output)
+        failure_receipt=output/'startup-failure.json'
+        if resume and failure_receipt.exists():
+            # Archive prior failure receipt privately instead of deleting evidence.
+            archived=output/('startup-failure-resolved-'+time.strftime('%Y%m%dT%H%M%SZ',time.gmtime())+'.json')
+            failure_receipt.rename(archived)
+        print('Startup commands completed. Verify application setup, health and reboot receipt before acceptance.')
+    finally:
+        os.close(lock_fd)
 
 
 def dns(expected,exports,live=False,hosts=None):
@@ -592,6 +693,10 @@ def publish(output,expected,email,confirmed,private_upstreams=None,services=None
 
 
 if __name__=='__main__':
+    if len(sys.argv)>=2 and sys.argv[1] in ('deploy-plan','deploy-apply','deploy-verify','deploy-activate','deploy-fence'):
+        sys.path.insert(0,str(ROOT/'scripts'))
+        import deployment_orchestrator
+        raise SystemExit(deployment_orchestrator.main([sys.argv[1].removeprefix('deploy-'),*sys.argv[2:]]))
     p=argparse.ArgumentParser(description=__doc__);s=p.add_subparsers(dest='action',required=True)
     for action in ('prepare','regenerate','validate','start','status'):
         q=s.add_parser(action);q.add_argument('output',type=Path)

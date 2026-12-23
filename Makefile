@@ -6,12 +6,13 @@ version:
 validate:
 	@bash -n linode_bootstrap.sh backup/*.sh docker/*.sh scripts/commerce_pg_roundtrip.sh scripts/install_omnigent_host.sh
 	@python3 -m compileall -q erpnext/apps/rootedops_payroll/rootedops_payroll erpnext/apps/rootedops_commerce/rootedops_commerce erpnext/scripts integrations/commerce scripts/commerce_staging.py scripts/commerce_restore.py
-	@python3 -m py_compile scripts/authentik_google_verified_email.py scripts/check_omnigent_config.py scripts/ai_workspace_cleanup.py scripts/ai_worker_omnigent_client.py scripts/ai_dell_availability_probe.py scripts/ai_free_providers.py scripts/ai_antigravity_config.py scripts/ai_task_recovery.py scripts/ai_dell_inference_benchmark.py scripts/ai_dell_coding_qualification.py scripts/ai_omnigent_agents.py scripts/recovery_artifact_cleanup.py scripts/clean_install_apps.py
+	@python3 -m py_compile scripts/authentik_google_verified_email.py scripts/check_omnigent_config.py scripts/ai_workspace_cleanup.py scripts/ai_worker_omnigent_client.py scripts/ai_dell_availability_probe.py scripts/ai_free_providers.py scripts/ai_antigravity_config.py scripts/ai_task_recovery.py scripts/ai_dell_inference_benchmark.py scripts/ai_dell_coding_qualification.py scripts/ai_omnigent_agents.py scripts/recovery_artifact_cleanup.py scripts/clean_install_apps.py scripts/deployment_component.py scripts/deployment_orchestrator.py
 	@python3 -m unittest discover -s tests -p 'test_omnigent_integration.py' -v
 	@python3 -m unittest discover -s tests -p 'test_ai_worker_*.py' -v
 	@python3 -m unittest discover -s tests -p 'test_ai_workspace_cleanup.py' -v
 	@python3 -m unittest discover -s tests -p 'test_recovery_artifact_cleanup.py' -v
 	@python3 -m unittest discover -s tests -p 'test_clean_install_apps.py' -v
+	@python3 -m unittest discover -s tests -p 'test_deployment_orchestrator.py' -v
 	@python3 -m unittest discover -s tests -p 'test_ai_free_providers.py' -v
 	@python3 -m unittest discover -s tests -p 'test_ai_antigravity_config.py' -v
 	@python3 -m unittest discover -s tests -p 'test_ai_task_recovery.py' -v

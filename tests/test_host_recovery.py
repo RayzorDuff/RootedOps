@@ -218,6 +218,73 @@ class HostRecoveryTests(unittest.TestCase):
         self.assertEqual(diag['step'],'dank-wordpress-mu-preflight')
         self.assertEqual((output/'startup-failure.json').stat().st_mode&0o777,0o600)
 
+ def test_owned_published_ports_requires_exact_compose_config_provenance(self):
+    import json,yaml
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as d:
+        output=Path(d)/'deploy';output.mkdir()
+        for fname,pname in (('core.yml','rootedops-full-test'),('rootedpsyche.yml','rootedpsyche-test'),
+                            ('dank.yml','dank-store-test'),('tymeslot.yml','tymeslot-test')):
+            (output/fname).write_text(yaml.safe_dump({'name':pname,'services':{}}))
+        (output/'rallly').mkdir()
+        (output/'rallly/compose.yml').write_text(yaml.safe_dump({'name':'rallly-test','services':{}}))
+        foreign_container={
+            'Config':{'Labels':{'com.docker.compose.project':'rootedops-full-test',
+                                'com.docker.compose.project.config_files':'/other/deployment/core.yml'}},
+            'NetworkSettings':{'Ports':{'80/tcp':[{'HostIp':'127.0.0.1','HostPort':'18081'}]}},
+        }
+        owned_container={
+            'Config':{'Labels':{'com.docker.compose.project':'rootedops-full-test',
+                                'com.docker.compose.project.config_files':str((output/'core.yml').resolve())}},
+            'NetworkSettings':{'Ports':{'80/tcp':[{'HostIp':'127.0.0.1','HostPort':'18082'}]}},
+        }
+        def fake_out(cmd,text=True):
+            if cmd[:2]==['docker','ps']:
+                return 'cid1 cid2\n' if 'rootedops-full-test' in cmd[-1] else ''
+            return json.dumps([foreign_container,owned_container])
+        with patch.object(recovery.subprocess,'check_output',side_effect=fake_out):
+            ports=recovery.owned_published_ports(output)
+        self.assertIn(('tcp','18082'),ports)
+        self.assertNotIn(('tcp','18081'),ports)
+
+ def test_start_resume_skips_only_stages_with_verified_live_readback(self):
+    import hashlib,json,yaml
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as d:
+        output=Path(d)/'deploy';output.mkdir()
+        (output/'TEST_ENVIRONMENT').write_text('rootedops-full-test\n')
+        (output/'DOCUMENSO_CERT_READY').write_text('ready\n')
+        (output/'receipt.json').write_text(json.dumps({'mode':'isolated-full-test','hostname_suffix':'-test3'})+'\n')
+        (output/'.env').write_text('ERPNEXT_SITE_NAME=erp-test3.dankmushrooms.net\n')
+        for fname,pname in (('core.yml','rootedops-full-test'),('rootedpsyche.yml','rootedpsyche-test'),
+                            ('dank.yml','dank-store-test'),('tymeslot.yml','tymeslot-test')):
+            (output/fname).write_text(yaml.safe_dump({'name':pname,'services':{'app':{'restart':'unless-stopped'}}}))
+        (output/'rallly').mkdir()
+        (output/'rallly/compose.yml').write_text(yaml.safe_dump({'name':'rallly-test','services':{'web':{'restart':'unless-stopped'}}}))
+        rsha=hashlib.sha256((output/'receipt.json').read_bytes()).hexdigest()
+        # Mark core-build and erpnext-bootstrap completed, but simulate live readback passing ONLY for core-build.
+        recovery._write_stage_receipt(output,'core-build',rsha,'completed')
+        recovery._write_stage_receipt(output,'erpnext-bootstrap',rsha,'completed')
+        executed=[]
+        def fake_run(cmd,check=False):
+            executed.append(cmd)
+        def fake_out(cmd,text=True,stderr=None):
+            joined=' '.join(cmd)
+            if 'images -q erpnext-backend' in joined:return 'sha256:img\n'
+            if 'ps -q erpnext-db' in joined:return 'dbcid\n'
+            if 'Health.Status' in joined:return 'healthy\n'
+            if 'list-apps' in joined:return 'frappe\nerpnext\n'  # Missing 4 required apps -> readback MUST fail!
+            return ''
+        with patch.object(recovery,'validate'), \
+             patch.object(recovery,'status'), \
+             patch.object(recovery.subprocess,'run',side_effect=fake_run), \
+             patch.object(recovery.subprocess,'check_output',side_effect=fake_out):
+            recovery.start(output,resume=True)
+        # core-build had completed receipt + valid image readback -> skipped!
+        self.assertFalse(any(c[-1]=='build' for c in executed))
+        # erpnext-bootstrap had completed receipt but incomplete 6-app readback -> re-executed!
+        self.assertTrue(any('erpnext-bootstrap' in c for c in executed))
+
  def test_linode_bootstrap_syntax_and_help(self):
     import subprocess
     subprocess.run(['bash','-n',str(ROOT/'linode_bootstrap.sh')],check=True)
