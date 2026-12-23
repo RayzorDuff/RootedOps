@@ -139,6 +139,30 @@ def build_cell(campaign, cell):
                 branch="qualification/work")
 
 
+def archive_workspace(campaign, cell):
+    """Move a used workspace and its origin into the cell directory, out of every later session's sight."""
+    cell_dir = campaign.dir / "cells" / cell["cell_id"]
+    for link, source in (("repo", Path(cell["workspace"])), ("origin.git", Path(cell["origin"]))):
+        if source.is_dir() and not source.is_symlink():
+            if (cell_dir / link).is_symlink():
+                (cell_dir / link).unlink()
+            shutil.move(str(source), str(cell_dir / link))
+    shutil.rmtree(campaign.ws / "sessions" / cell["cell_id"], ignore_errors=True)
+
+
+def rebuild(campaign, cell):
+    """Start a cell again in a fresh workspace, keeping everything from the earlier attempt."""
+    cell_dir = campaign.dir / "cells" / cell["cell_id"]
+    if cell_dir.exists():
+        archive_workspace(campaign, cell)
+        number = 1
+        while (kept := cell_dir.with_name(f"{cell_dir.name}.attempt-{number}")).exists():
+            number += 1
+        cell_dir.rename(kept)
+    build_cell(campaign, cell)
+    cell.update(state="pending", session_id=None, result=None, error=None, last_skip=None)
+
+
 def prepare(campaign, client, *, limit, rounds, context, models=None, tasks=None):
     doc = campaign.load()
     installed = installed_models(client)
@@ -215,9 +239,13 @@ class Session:
         if status not in (200, 201, 202):
             raise CampaignError("prompt_refused", json.dumps(body)[:300])
 
-    def stop(self):
+    @staticmethod
+    def stop_session(api, identity):
         for kind in ("interrupt", "stop_session"):
-            self.api.call("POST", f"/v1/sessions/{self.id}/events", {"type": kind, "data": {}})
+            api.call("POST", f"/v1/sessions/{identity}/events", {"type": kind, "data": {}})
+
+    def stop(self):
+        self.stop_session(self.api, self.id)
 
     def turn(self, text, samples, sample_resources, *, poll, settle):
         """Send one prompt and supervise it. Returns ``completed``, ``failed`` or a watchdog reason."""
@@ -366,12 +394,7 @@ def run_cell(campaign, doc, cell, *, client, state, settings, telemetry, poll, s
     evidence = {"cell": cell, "result": result, "session": {"id": session.id, "items": final.get("items")},
                 "recorded_at": utc_now()}
     (cell_dir / "evidence.json").write_text(json.dumps(evidence, indent=1, sort_keys=True) + "\n")
-    # Take finished work out of the area the next model can see.
-    (cell_dir / "repo").unlink()
-    shutil.move(str(repo), str(cell_dir / "repo"))
-    shutil.rmtree(campaign.ws / "sessions" / cell["cell_id"], ignore_errors=True)
-    (cell_dir / "origin.git").unlink()
-    shutil.move(cell["origin"], str(cell_dir / "origin.git"))
+    archive_workspace(campaign, cell)      # the next model must not see this work
     record_observation(store, doc["campaign_id"], cell, result, cell_dir / "evidence.json", state.get("host_name"))
     return result
 
@@ -398,6 +421,14 @@ def run(campaign, client, *, settings, telemetry_url=None, max_cells=None, hours
     deadline = clock() + hours * 3600 if hours else None
     done, last_model = [], None
     with watchdog.resource_lock(lock_path):
+        # Holding the lock, a cell still marked running belongs to a supervisor that died.
+        for cell in doc["cells"]:
+            if cell["state"] == "running":
+                if cell.get("session_id"):
+                    Session.stop_session(stack.Api(state["url"]), cell["session_id"])
+                archive_workspace(campaign, cell)
+                cell.update(state="error", error="interrupted", finished_at=utc_now())
+                campaign.save(doc)
         for cell in doc["cells"]:
             if cell["state"] != "pending" or (max_cells is not None and len(done) >= max_cells):
                 continue
@@ -424,6 +455,10 @@ def run(campaign, client, *, settings, telemetry_url=None, max_cells=None, hours
                                   store=store, log=log, sleep=sleep, clock=clock)
             except (CampaignError, OSError, RuntimeError, benchmark.BenchmarkError) as exc:
                 code = getattr(exc, "code", type(exc).__name__)
+                if cell.get("state") == "running":
+                    if cell.get("session_id"):
+                        Session.stop_session(stack.Api(state["url"]), cell["session_id"])
+                    archive_workspace(campaign, cell)
                 cell.update(state="error", error=code, detail=str(exc)[:400], finished_at=utc_now())
                 campaign.save(doc)
                 log(f"{cell['cell_id']}: {exc}")
@@ -548,8 +583,7 @@ def main(argv=None):
             doc = campaign.load()
             for cell in doc["cells"]:
                 if cell["cell_id"] in args.cell and cell["state"] in ("error", "contaminated", "unhealthy"):
-                    build_cell(campaign, cell)
-                    cell.update(state="pending", session_id=None, result=None, error=None)
+                    rebuild(campaign, cell)
             campaign.save(doc)
             out = {"states": counts(doc), "note": "rebuilt cells need a new authorization"}
         else:

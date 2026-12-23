@@ -41,3 +41,14 @@ Unit coverage that runs without Omnigent is in `tests/test_rootedops_authz.py`.
 - `origin/main` `d60281a` is merged. Only the changelog conflicted.
 - Pull request #306 (clean test3 reinstall, recovery artifact lifecycle) is open and unmerged; a trial merge at this checkpoint is reported in the pull request discussion. It owns recovery-artifact ownership and cleanup (`recovery_artifact_cleanup.py`). The rollout's `storage` operation reports only this tool's component backups and deletes nothing; after #306 merges, cleanup of those backups should be registered with its lifecycle rather than given a second implementation.
 - The scaffold of pull request #300 (`2da46d7`) was carried into this branch as `3b68a33` with identical content and is superseded by the rollout tool here. #300 was not closed or merged.
+
+## Local inference and Dell qualification (2026-12-23)
+
+Verified on one host with the pinned Omnigent 0.24.0 server, host daemon and runner, OpenCode 2.0.32 and a scripted fake Ollama server (`tests/test_ai_dell_campaign.py`, `ROOTEDOPS_ACCEPTANCE=1`). No model inference was performed.
+
+- Without a record, a prepared cell does not run and the inference endpoint receives no completion request.
+- With a record, the session ran a tool call, was graded from files and was recorded.
+- From inside the session: the reference answers and user credential directories did not exist, the deny proxy refused a public URL (including through OpenCode's web tool), a direct connection had no route, and `DELETE /api/delete` was refused.
+
+Not verified: an Omnigent session against the real Dell (its tunnel was down), issuance by root for another account, the Windows telemetry script, and any real model's ability on these exercises. Separately observed on the real server: Ollama 0.40.25 reported cloud disabled from the environment, and the ten installed digests matched the operator's list.
+

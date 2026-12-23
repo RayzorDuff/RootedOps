@@ -8,6 +8,8 @@ This guide measures and qualifies the shared Dell Ollama inference resource befo
 | Performance | How fast are model loading, prompt processing and output, and does the context hold? | `scripts/ai_dell_inference_benchmark.py` |
 | Coding qualification | Can a harness and model complete real repository work? | `scripts/ai_dell_coding_qualification.py` |
 
+To qualify installed models unattended through real Omnigent sessions, use [the overnight campaign](#overnight-qualification-through-omnigent). The numbered sections after "Before you start" measure one model by hand.
+
 A successful chat or arithmetic answer establishes availability only. The routing policy keeps every Dell coding capability `failed` or `pending` until an operator reviews passing qualification evidence and edits `shared_resources[].qualifications` deliberately. The tools never change the policy.
 
 The contracts, grading rules and current findings are in the [engineering specification](../engineering/specifications/dell-inference-qualification.md).
@@ -23,7 +25,9 @@ export ROOTEDOPS_DELL_OLLAMA_URL=http://127.0.0.1:11435
 python3 scripts/ai_dell_availability_probe.py
 ```
 
-The benchmark checks for activity before each run. A model that stays resident after its `expires_at` time has a request in flight, so the benchmark stops with `resource_busy`. It also refuses to load a model that would evict a different resident model (`other_model_loaded`) unless you pass `--allow-evict`. A host-local lock stops two benchmarks on the same host. Cross-account exclusion depends on the reservation.
+The benchmark checks for activity before each run. A model that stays resident after its `expires_at` time has a request in flight, so the benchmark stops with `resource_busy`. It also refuses to load a model that would evict a different resident model (`other_model_loaded`) unless you pass `--allow-evict`. One host-wide lock (`/var/tmp/rootedops-dell-ollama.lock`) stops two benchmarks or campaigns on the same host, whichever Linux account runs them. It cannot see people or tasks that reach the Dell another way; hold the reservation for those.
+
+The benchmark does not load a model the Dell cannot hold: without memory telemetry it loads only weights up to 20 GiB, and with telemetry it keeps a physical-memory reserve. Skipped cells are recorded as `telemetry_required` or `insufficient_memory`.
 
 ## 1. Collect Windows hardware and offload diagnostics
 
@@ -110,3 +114,80 @@ A capability is proposed `passed` only when at least three distinct runs with th
 - Keep the Dell out of coding work until the suite passes for the exact harness and model pin.
 - Assign low-priority or overnight work only where the benchmark's suitability class allows it, and only for capabilities that passed.
 - Set the harness's advertised context limit to the server's effective context (the model variant's `num_ctx`). If the harness believes the window is larger, it will not compact before the server discards the start of the prompt.
+
+## Overnight qualification through Omnigent
+
+`scripts/ai_dell_campaign.py` runs qualification cells one at a time, each as a real Omnigent session in its own synthetic Git workspace, and grades the result from files. The Omnigent stack it uses is separate from production: its own database, loopback port and enforcement, with the host daemon, OpenCode and every command the model runs inside a sandbox. The sandbox has no network except this stack's server, an egress proxy that refuses everything and the Dell's inference and listing requests; user directories, login tokens and other services are not visible. No hosted model or paid route is reachable, so a failing local model cannot fall back to a cloud one.
+
+### One-time preparation
+
+1. **Dell (Windows).** Keep the machine awake and plugged in for the whole window (`powercfg /change standby-timeout-ac 0` and `powercfg /change hibernate-timeout-ac 0`). Keep `OLLAMA_NO_CLOUD=1`.
+2. **Context length.** Agent sessions use Ollama's OpenAI-compatible API, which ignores a per-request `num_ctx`; the context is the server's default, observed as 16384. For 32K cells set the user environment variable `OLLAMA_CONTEXT_LENGTH=32768` and restart Ollama. Cells whose required context is not available stay pending with `context_insufficient`.
+3. **Memory telemetry** (required for weights over 20 GiB, which includes `qwen4:35b-a3b` and `deepseek-r1:70b`). On the Dell:
+
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\windows\dell-resource-telemetry.ps1 -Guard -LogFile dell-telemetry.jsonl
+   ```
+
+   Add a forward for it to the existing tunnel service (root, on the Linux host): `-L 127.0.0.1:11436:127.0.0.1:11436`. Then check `curl http://127.0.0.1:11436/`. The script has not yet been run on the Dell; check its first samples against Task Manager.
+4. **Linux account.** Omnigent 0.24.0 under `~/.local/opt/omnigent-v0.24.0`, OpenCode 2.x (2.0.18 or later) under `~/.local/opt/opencode-2.0.32`, `bwrap` and `tmux`.
+5. **Authorization registry** (root, once): `sudo install -d -m 0755 /etc/rootedops-authz`.
+
+### Start a night's run
+
+Run as the worker account from a checkout of the approved revision:
+
+```bash
+export ROOTEDOPS_DELL_OLLAMA_URL=http://127.0.0.1:11435
+export ROOTEDOPS_DELL_TELEMETRY_URL=http://127.0.0.1:11436/   # omit if telemetry is not set up
+python3 scripts/ai_dell_campaign.py up
+python3 scripts/ai_dell_campaign.py prepare --limit 30
+python3 scripts/ai_dell_campaign.py status
+```
+
+`up` prints the host id and daemon process id. A person then authorizes exactly the prepared cells. The first command changes nothing and prints what would be issued with a confirmation token; repeat it with `--confirm`:
+
+```bash
+sudo python3 scripts/ai_session_authorize.py issue-campaign \
+  --campaign "$HOME/dell-qualification/campaign/campaign.json" \
+  --account "$USER" --host-id HOST_ID --host-name dell-qualification \
+  --daemon-pid DAEMON_PID --attested-by YOUR_NAME --ttl-hours 16
+```
+
+Use `$HOME` and `$USER` of the worker account. Each record allows one model, at one digest, in one directory, until it expires; it never permits ordinary dispatch. Start the supervisor where it survives your logout:
+
+```bash
+tmux new-session -d -s dell-campaign \
+  "cd $PWD && python3 scripts/ai_dell_campaign.py run --hours 12 \
+     2>>$HOME/dell-qualification/campaign/run.log"
+```
+
+The session inherits the two exported variables only when tmux starts its server from the same shell; otherwise pass `--telemetry-url` and the global `--url` on the command.
+
+To watch: `python3 scripts/ai_dell_campaign.py status`, `tail -f ~/dell-qualification/campaign/run.log`, or open the stack's web UI at `http://127.0.0.1:6799` on the host (forward the port over SSH to view it elsewhere). The sessions are not in the production Omnigent. The stack's server has no login: while it is up, any local account on the host can reach it, so run it only on a host whose accounts you trust and `down` it afterwards.
+
+### Order, resumption and failures
+
+Models run in the operator's priority order (`qwen4:35b-a3b`, `qwen3.8:27b`, `deepseek-r1:32b`, `gemma4:31b`, `qwen3-coder:30b`, `gemma4:26b`, `gpt-oss:20b`, `deepseek-r1:70b`, then smaller models). Each first gets an architecture exercise, the five-stage coding suite and an orchestration assignment. Weights of 30 GiB or more wait until at least one smaller cell has finished under supervision. `plan` prints the order without contacting anything; `--model`, `--task`, `--rounds` and `--context` narrow it.
+
+Run `run` again after any interruption: finished cells are not repeated. After a reboot, run `up` again and reissue authorizations, because the host daemon is new. A cell left `running` by a supervisor that died is stopped and recorded as `error: interrupted`, with its workspace kept under `cells/CELL`. `retry CELL` keeps the earlier attempt as `cells/CELL.attempt-N`.
+
+| Result | Meaning | Next step |
+| --- | --- | --- |
+| `passed`, `failed` | Graded. A failed answer is a result, not an error. | Read `cells/CELL/evidence.json` and `answers/report.md`. |
+| `unhealthy` | Stopped by the watchdog (memory floor, paging without progress, no progress for 120 minutes, or 8 hours). Its model is unloaded. | Check telemetry, then `retry CELL` if the cause is fixed. |
+| `pending` with `last_skip` | Not started: `telemetry_required`, `insufficient_memory`, `context_insufficient`, or no current authorization. | Fix the prerequisite and run again. |
+| `error`, `contaminated` | The stack or workspace failed; no judgement about the model. | `retry CELL` rebuilds it; authorize again. |
+
+The supervisor stops if the Dell is in use by someone else or stops answering. It never approves a tool request: any approval prompt is declined.
+
+### After the run
+
+```bash
+python3 scripts/ai_dell_campaign.py report > dell-report.json
+python3 scripts/ai_dell_campaign.py down
+```
+
+The report ranks models within each task category by automated correctness, then operational reliability, then speed. A capability is proposed `passed` only after three passing runs (`--rounds 3`, the default, spread over several nights) with no failure. Reasoning quality is always `pending_independent_review`: a person or a different, qualified worker reads each `answers/report.md`. The exercises are small and synthetic; passing them shows reliability on that kind of task, not on the real repositories. Nothing edits the routing policy.
+
+Observations are kept in `campaign/observations` with model, digest, quantization, context, category, score, duration and memory peaks. Cells stopped by the watchdog are recorded as `abandoned`, not as failures of the model.

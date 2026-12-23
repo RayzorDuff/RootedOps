@@ -381,7 +381,8 @@ def up(directory, *, endpoint, models, omnigent_prefix, opencode_bin, registry, 
                         str(sockets)], {"PATH": "/usr/bin:/bin"})
         wait(lambda: (sockets / "inference.sock").exists(), "sandbox relay")
         script = Path(__file__).resolve()
-        readable = [omnigent.parent.parent, opencode_bin.parent, enforcement, script.parent, sockets]
+        # Only this file from scripts/: the graders beside it hold the reference answers.
+        readable = [omnigent.parent.parent, opencode_bin.parent, enforcement, script, sockets]
         readable.append(Path(registry))
         daemon = sandbox_argv(readable, [directory / "home", directory / "work", *shared]) + [
             "--chdir", str(directory / "work"), sys.executable, str(script), "sandbox-entry", str(sockets),

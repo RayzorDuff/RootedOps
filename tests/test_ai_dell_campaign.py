@@ -107,6 +107,41 @@ class SandboxOwnership(unittest.TestCase):
         self.assertEqual(stack.sandbox_issuer_uids("/usr", "0"), overflow)     # root-owned, as the sandbox sees it
 
 
+class CodingSuiteInACampaignWorkspace(unittest.TestCase):
+    @unittest.skipUnless(BWRAP, "bubblewrap is needed to grade model-written work")
+    def test_the_five_stages_grade_correctly_from_the_session_clone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            campaign = campaign_tool.Campaign(tmp)
+            (campaign.ws / "sessions").mkdir(parents=True)
+            cell = {"cell_id": "m-coding-suite-c16k-r1", "task": campaign_tool.SUITE}
+            campaign_tool.build_cell(campaign, cell)
+            cell_dir, repo = campaign.dir / "cells" / cell["cell_id"], Path(cell["workspace"])
+            def grade():
+                return exercises.grade_sandboxed(campaign_tool.SUITE, repo=repo, cell_dir=cell_dir,
+                                                 extra=[cell["origin"]])
+            self.assertFalse(grade()["passed"])
+            campaign_tool.coding.reference_solve(cell_dir)
+            result = grade()
+            self.assertTrue(result["passed"], result["checks"])
+
+
+class Resumption(unittest.TestCase):
+    def test_retrying_keeps_the_earlier_attempt_and_hides_it_from_later_sessions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            campaign = campaign_tool.Campaign(tmp)
+            (campaign.ws / "sessions").mkdir(parents=True)
+            cell = {"cell_id": "m-technical-decision-c16k-r1", "task": "technical-decision"}
+            campaign_tool.build_cell(campaign, cell)
+            (Path(cell["workspace"]) / "partial.txt").write_text("half an answer")
+            campaign_tool.archive_workspace(campaign, cell)
+            self.assertFalse(Path(cell["workspace"]).exists())
+            self.assertFalse(Path(cell["origin"]).exists())
+            campaign_tool.rebuild(campaign, cell)
+            self.assertTrue(campaign_tool.pristine(cell))
+            kept = campaign.dir / "cells" / (cell["cell_id"] + ".attempt-1")
+            self.assertEqual((kept / "repo" / "partial.txt").read_text(), "half an answer")
+
+
 @unittest.skipUnless(BWRAP, "bubblewrap is needed to grade model-written work")
 class Graders(unittest.TestCase):
     def test_reference_solutions_pass_and_untouched_workspaces_fail(self):
@@ -155,7 +190,7 @@ class CampaignAcceptance(unittest.TestCase):
             return ("tool", "webfetch", {"url": "https://example.com/"})
         repo = self.current_repo()
         answer = json.dumps(exercises.EXERCISES["technical-decision"]["reference"])
-        probe = ("ls /home/*/.ssh /home/*/.claude 2>&1; curl -sS -m 5 https://example.com 2>&1; "
+        probe = (f"cat {ROOT}/scripts/ai_dell_exercises.py 2>&1 | head -3; ls /home/*/.ssh /home/*/.claude 2>&1; curl -sS -m 5 https://example.com 2>&1; "
                  "curl -sS -m 5 --noproxy '*' https://1.1.1.1 2>&1; "
                  f"curl -sS -m 5 -X DELETE {self.ollama.url}/api/delete 2>&1 | head -c 300; "
                  f"mkdir -p {repo}/answers && echo '{answer}' > {repo}/answers/answer.json "
@@ -211,6 +246,8 @@ class CampaignAcceptance(unittest.TestCase):
         self.assertEqual(out["states"], {"passed": 1}, log + self.tool_output)
         self.assertIn("403 get https://example.com", self.denied_output.lower())     # web tool: network refused
         self.assertFalse([t for t in self.offered if t.startswith("omnigent_")], "no orchestration tools")
+        self.assertIn("ai_dell_exercises.py: No such file", self.tool_output)   # reference answers not mounted
+        self.assertNotIn("PYTHON_HIDDEN", self.tool_output)
         self.assertIn("No such file", self.tool_output)                      # no credential directories
         self.assertIn("403", self.tool_output)                               # refused by the deny proxy
         self.assertIn("Couldn't connect", self.tool_output)                  # and no route around it

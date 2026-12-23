@@ -447,6 +447,8 @@ Interrupted tasks use the same session. `ai_task_recovery.py inspect` and `plan`
 
 #### Shared Dell resource
 
+The native benchmark and the qualification campaign also share one host-wide lock, `/var/tmp/rootedops-dell-ollama.lock`. The pinned `ro-opencode-dell-local` agent still names `gpt-oss-mac-ai:32k`, which was not installed on 2026-12-23; it cannot run until its pin is changed to a qualified installed model.
+
 The Dell is one inference resource shared by every account that reaches it (`shared_resources` in the routing policy). Reservations from all accounts count against one pool of `max_concurrent_sessions`. Its capability qualifications are reviewed policy, not inferred from health: the initial coding qualification failed, so it is never eligible for coding work automatically. `scripts/ai_dell_availability_probe.py --url "$ROOTEDOPS_DELL_OLLAMA_URL" --routing-state` lists available and loaded models over the private network (it calls no inference endpoint) and produces the `local_health` input for `--local-health`. Performance benchmarking and the coding qualification suite are in [Dell inference qualification](dell-inference-qualification.md).
 
 ### Antigravity Auto mode prerequisite
@@ -720,6 +722,37 @@ sudo python3 scripts/ai_session_authorize.py issue --account ai-rooted --host-id
 The attestation is `{"kind": "rootedops.billing_attestation", "harness": "claude-native", "model": "EXACT_MODEL", "provider": "anthropic", "billing_status": "subscription_included", "billing_observed_at": "…Z", "qualified": true, "attested_by": "NAME", "quota": {"state": "available", "observed_at": "…Z", "max_age_seconds": 28800}}`. Add `"subscription_token_env": "CLAUDE_CODE_OAUTH_TOKEN"` only if the daemon authenticates that way. A verified free route may carry only its own provider key. Then create the web session with that exact directory, agent and model.
 
 Records last 8 hours (at most 24); billing evidence 24. **Renew** by running `issue` again: the directory stays bound to the session that used it. Use `--session-id` to bind an existing session explicitly, and `--new-session` only to let a different session use the directory. **Fork:** a fork needs its own directory and record. **Recover or transfer:** move the work with `recover-export`/`recover-import`, then `issue` for the destination with `--supersedes OLD_ID`. **Finish:** `revoke ID --state archived --reason done`. **Drift:** `sudo python3 scripts/ai_session_authorize.py refresh` revokes records whose daemon environment or settings changed; schedule it if wanted.
+
+#### Local Dell models and OpenCode providers
+
+A local model is authorized as `billing_class: local_inference`. No person attests billing for it: the issuer observes a private Ollama endpoint that reports cloud features disabled, the exact installed model and its digest, and a daemon home without stored OpenCode credentials or project configuration. It covers only the `opencode-native` harness. An unqualified model can run only under a `purpose: qualification` record from `issue-campaign`, which orchestrated dispatch refuses; see [overnight qualification](dell-inference-qualification.md#overnight-qualification-through-omnigent).
+
+Upstream Omnigent 0.24.0 copies the account's OpenCode providers into each session but not its `policies`, so a session can select hosted OpenCode models that need no key. This affects OpenCode sessions already running without the gate. With the host gate in `enforce`, every authorized OpenCode session is limited to its authorized provider and model, with all other providers denied.
+
+#### Deploying this release
+
+Deploy with enforcement off first, so existing conversations and managed workers keep working, then turn it on in two steps. Nothing here changes Omnigent's version or database schema.
+
+1. Meet the review and merge rules, then take the merged revision's full SHA as `APPROVED_SHA`.
+2. Root, on the worker host: create `/etc/rootedops-authz` and copy the gate code (step 1 of "Enable, in order").
+3. Add `docker/docker-compose.omnigent-enforcement.yml` to `compose_override_files` in the private rollout configuration and set `ROOTEDOPS_ENFORCEMENT=off` in `.env`.
+4. `plan`, `backup`, `apply`, `verify` as in [Repeatable rollout](#repeatable-rollout). Note the receipt id. Confirm that an existing conversation opens and that each managed worker accepts a prompt.
+5. Set `ROOTEDOPS_ENFORCEMENT=audit` and add the host drop-ins in `audit`; restart each host daemon only while it has no active run. Work normally, issue records and read the `audit (would refuse)` lines.
+6. After the [real-account acceptance](#real-account-authorization-acceptance) passes, set both to `enforce`. Sessions without a current record are refused from then on.
+
+Back out with `ROOTEDOPS_ENFORCEMENT=off` and `apply`, or `rollback --receipt RECEIPT_ID`; remove the drop-ins and restart idle host daemons. Both keep the database.
+
+#### Real-account authorization acceptance
+
+Run by the operator on an isolated or idle host with two worker accounts (A and B) and synthetic repositories. It performs no inference unless step 4 is allowed to reach a subscribed model.
+
+1. As A and as B: `test ! -w /etc/rootedops-authz` and confirm `cat /etc/rootedops-authz/*.json` works (records hold no secret).
+2. Issue a record for A's synthetic workspace. As B, confirm `provision`, edit and read attempts on that directory fail.
+3. In the web UI select B's host with A's directory, then A's host with another directory, then another model. Each must be refused with a `RootedOps [code]` message and start no runner.
+4. Start the authorized combination; then `revoke` it and confirm the next prompt is refused.
+5. Run the [cross-account recovery acceptance](#cross-account-recovery-acceptance-operator-assisted-synthetic-repositories).
+
+The automated equivalents use one account; only this run shows that the operating system separates the accounts.
 
 #### Existing sessions
 

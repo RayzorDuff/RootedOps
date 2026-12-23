@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Add unattended qualification of the Dell's local models through real, sandboxed Omnigent sessions (`scripts/ai_dell_campaign.py`), with issuer-written per-cell `local_inference` authorizations, resource admission and watchdog, reasoning and orchestration exercises graded from files, and Windows memory telemetry. Limit every authorized OpenCode session to its authorized provider and model, closing a path to hosted models. Move the authorization registry to `/etc/rootedops-authz` (#286, #216, #299).
+
 - Require independent session workspaces on the orchestrated launch path, and authorize Omnigent 0.24.0 runner launches, prompts and terminal attach (browser and programmatic) against issuer-written records that observe the workspace, launch environment and harness (`docker/omnigent/enforcement/`, `ai_session_authorize.py`; optional Compose override, `audit` before `enforce`). Rollout rollback now keeps its journal when unverified, refuses superseded receipts and concurrent agent-directory edits, and restarts the server when mounted enforcement code changes.
 - Add a read-only `storage` operation to the Omnigent rollout (inventory, backup size forecast, retention plan that protects recovery points and never deletes) and an append-only worker-observation store with historical ingestion (`ai_worker_observations.py`).
 
