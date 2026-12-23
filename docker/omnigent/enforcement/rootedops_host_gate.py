@@ -8,6 +8,7 @@ worker account, which could restart it without this shim. The server gate does n
 
 import importlib.abc
 import importlib.util
+import json
 import logging
 import os
 import sys
@@ -15,6 +16,7 @@ import sys
 import rootedops_authz as authz
 
 TARGET = "omnigent.host.connect"
+LOCKDOWN_ENV = "ROOTEDOPS_SESSION_LOCKDOWN"
 LOG = logging.getLogger("rootedops.enforcement")
 
 
@@ -39,6 +41,29 @@ def verify_spawn(runner_env, *, workspace, host_id, harness, inference_config, s
     authz.check_environment(record, list(runner_env))
     authz.check_provider_config(record, home=home or runner_env.get("HOME") or os.path.expanduser("~"),
                                 workspace=workspace, owner_uid=os.geteuid() if owner_uid is None else owner_uid)
+    if record.get("local_provider"):
+        authz.check_local_isolation(home=home or runner_env.get("HOME") or os.path.expanduser("~"), workspace=workspace)
+        authz.check_local_provider(record)
+    return record
+
+
+def lockdown_env(record, harness, settings):
+    """Variables that confine an OpenCode runner to the authorized provider (applied by ``rootedops_runner_gate``)."""
+    routes = [r for r in record.get("routes", []) if r.get("harness") == harness == authz.LOCAL_HARNESS]
+    if not routes:
+        return {}
+    model = routes[0]["model"]
+    local = record.get("local_provider") or {}
+    lock = {"provider": model.split("/", 1)[0], "model": model, "base_url": local.get("base_url"),
+            "context": local.get("context")}
+    env = {LOCKDOWN_ENV: json.dumps(lock), "OPENCODE_DISABLE_PROJECT_CONFIG": "1", "OPENCODE_DISABLE_MODELS_FETCH": "1",
+           "OPENCODE_DISABLE_AUTOUPDATE": "1"}
+    proxy = settings.get("ROOTEDOPS_EGRESS_PROXY")
+    if local and proxy:
+        for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+            env[name] = proxy
+        env["NO_PROXY"] = env["no_proxy"] = "127.0.0.1,localhost"
+    return env
 
 
 def _apply(module, env=None):
@@ -56,10 +81,13 @@ def _apply(module, env=None):
 
     def checked_build(*args, **kwargs):
         runner_env = build(*args, **kwargs)
+        runner_env.pop(LOCKDOWN_ENV, None)
         try:
-            verify_spawn(runner_env, workspace=kwargs.get("workspace"), host_id=kwargs.get("host_id"),
+            record = verify_spawn(runner_env, workspace=kwargs.get("workspace"), host_id=kwargs.get("host_id"),
                          harness=kwargs.get("harness"), inference_config=kwargs.get("inference_config"),
                          session_env=kwargs.get("session_env"), registry=registry, uids=uids)
+            if mode == "enforce":
+                runner_env.update(lockdown_env(record, kwargs.get("harness"), settings))
         except authz.Refused as exc:
             LOG.warning("%s: %s", "refused" if mode == "enforce" else "audit (would refuse)", exc.message)
             if mode == "enforce":

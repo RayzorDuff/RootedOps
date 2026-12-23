@@ -1044,6 +1044,8 @@ def _trusted_authorization(attempt, worker, billing, now):
         raise authz.Refused("workspace_not_provisioned", "no such authorization")
     if record.get("state") != "active":
         raise authz.Refused("authorization_revoked")
+    if record.get("purpose") == authz.QUALIFICATION:
+        raise authz.Refused("model_not_qualified", "a qualification grant never authorizes ordinary dispatch")
     if record.get("linux_account") != worker.get("linux_account"):
         raise authz.Refused("host_not_eligible", "authorization is for another Linux account")
     host = record.get("host") or {}

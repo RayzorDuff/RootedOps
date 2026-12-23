@@ -15,11 +15,15 @@ cannot reach.
 
 import datetime as dt
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
 import re
+import socket
 import stat
+import urllib.parse
+import urllib.request
 
 KIND = "rootedops.session_authorization"
 SCHEMA_VERSION = 1
@@ -27,6 +31,12 @@ DEFAULT_REGISTRY = "/etc/rootedops/authorizations"
 AUTHORIZATION_ID = re.compile(r"auth-[0-9a-f]{24}")
 SESSION_ID = re.compile(r"[A-Za-z0-9_-]{4,96}")
 BILLING_STATUSES = ("subscription_included", "verified_free")
+# Inference on hardware the operator owns. Never attested from a file: the issuer observes the endpoint and model.
+LOCAL_BILLING = "local_inference"
+LOCAL_HARNESS = "opencode-native"
+QUALIFICATION = "qualification"
+OPENCODE_PROJECT_CONFIG = ("opencode.json", "opencode.jsonc", ".opencode")
+OPENCODE_CREDENTIAL_STORE = ".local/share/opencode"
 MAX_SKEW = dt.timedelta(minutes=5)
 BILLING_MAX_AGE = dt.timedelta(hours=24)
 # Names that can move inference onto a different or metered billing route. Names only; values are never read.
@@ -40,7 +50,8 @@ METERED_ENV = frozenset({
     "CEREBRAS_API_KEY", "DATABRICKS_TOKEN", "DATABRICKS_HOST", "CURSOR_API_KEY", "COPILOT_GITHUB_TOKEN",
     "RUNCRATE_API_KEY", "AI_GATEWAY_API_KEY", "LLM_API_KEY", "LLM_BASE_URL", "CLOUDFLARE_API_KEY",
     "CLOUDFLARE_ACCOUNT_ID", "NVIDIA_API_KEY", "GOOGLE_GEMINI_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN",
-    "CODEX_ACCESS_TOKEN",
+    "CODEX_ACCESS_TOKEN", "OPENCODE_API_KEY", "OPENCODE_AUTH_CONTENT", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT",
+    "OPENCODE_CONFIG_DIR", "OLLAMA_API_KEY",
 })
 # CLI arguments a session may carry without changing model, provider or billing route. Anything else is refused.
 SAFE_ARG_FLAGS = frozenset({"--permission-mode", "--dangerously-skip-permissions", "--sandbox", "--ask-for-approval",
@@ -66,6 +77,7 @@ MESSAGES = {
     "fallback_prohibited": "Automatic fallback or per-launch provider configuration is prohibited.",
     "session_mismatch": "This authorization belongs to another session.",
     "workspace_path_substituted": "The workspace path no longer resolves to the authorized directory.",
+    "local_provider_unverified": "The local inference endpoint or model could not be verified; nothing else is used.",
     "session_unknown": "The session cannot be identified; execution is withheld.",
     "gate_error": "The authorization check failed; execution is withheld.",
 }
@@ -185,7 +197,12 @@ def check_route(record, *, harness, model, agent_name=None, now=None):
         if not routes:
             raise Refused("agent_not_authorized", agent_name)
     route = routes[0]
-    if route.get("billing_status") not in BILLING_STATUSES or route.get("qualified") is not True:
+    if route.get("billing_status") == LOCAL_BILLING:
+        local = record.get("local_provider") or {}
+        bounded = route.get("qualified") is True or record.get("purpose") == QUALIFICATION
+        if harness != LOCAL_HARNESS or model != f"{local.get('provider_id')}/{local.get('model')}" or not bounded:
+            raise Refused("model_not_qualified", "not the exact local model of a bounded authorization")
+    elif route.get("billing_status") not in BILLING_STATUSES or route.get("qualified") is not True:
         raise Refused("model_not_qualified", "billing status or qualification is missing")
     observed = parse_time(route.get("billing_observed_at"))
     if not observed or observed > now + MAX_SKEW or now - observed > BILLING_MAX_AGE:
@@ -267,6 +284,60 @@ def check_clone(record, workspace):
             any(os.path.lexists(os.path.join(dot_git, n)) for n in ("commondir", "objects/info/alternates")) or \
             os.path.islink(os.path.join(dot_git, "objects")):
         raise Refused("workspace_path_substituted", "the authorized clone was replaced or now shares objects")
+
+
+def private_endpoint(url):
+    """The base URL of a loopback or private-network endpoint, or a refusal."""
+    parts = urllib.parse.urlsplit(url or "")
+    try:
+        if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.path not in ("", "/") \
+                or parts.query or parts.fragment:
+            raise ValueError
+        for info in socket.getaddrinfo(parts.hostname, parts.port or 80):
+            address = ipaddress.ip_address(info[4][0])
+            if not (address.is_private or address.is_loopback) or address.is_link_local:
+                raise ValueError
+    except (OSError, ValueError):
+        raise Refused("local_provider_unverified", "the endpoint is not a private-network address") from None
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def observe_local_model(base_url, model, *, timeout=15):
+    """The installed model's digest, after checking that the server itself has cloud features disabled. Lists only."""
+    base = private_endpoint(base_url)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # never through any proxy
+
+    def get(path):
+        with opener.open(base + path, timeout=timeout) as response:
+            return json.loads(response.read(1 << 20))
+
+    if model.endswith(("cloud", ":cloud")):
+        raise Refused("local_provider_unverified", "hosted models are not local")
+    try:
+        if (get("/api/status").get("cloud") or {}).get("disabled") is not True:
+            raise Refused("local_provider_unverified", "the server has not disabled cloud models (OLLAMA_NO_CLOUD)")
+        found = [m for m in get("/api/tags").get("models") or [] if m.get("name") == model]
+    except (OSError, ValueError, AttributeError):
+        raise Refused("local_provider_unverified", "the endpoint did not answer") from None
+    if len(found) != 1 or found[0].get("remote_host") or found[0].get("remote_model") or not found[0].get("digest"):
+        raise Refused("local_provider_unverified", "the exact model is not installed locally")
+    return found[0]["digest"]
+
+
+def check_local_provider(record):
+    local = record.get("local_provider") or {}
+    if observe_local_model(local.get("base_url"), str(local.get("model"))) != local.get("digest"):
+        raise Refused("local_provider_unverified", "the installed model changed since authorization")
+
+
+def check_local_isolation(*, home, workspace):
+    """A local session must have no stored provider credential to use and no project config to widen providers."""
+    for name in OPENCODE_PROJECT_CONFIG:
+        if os.path.lexists(os.path.join(workspace, name)):
+            raise Refused("unexpected_metered_credential", f"the workspace carries OpenCode configuration ({name})")
+    store = Path(home) / OPENCODE_CREDENTIAL_STORE
+    if store.exists() and any(n.name == "auth.json" or n.suffix == ".db" for n in store.iterdir()):
+        raise Refused("unexpected_metered_credential", "this HOME holds an OpenCode credential store")
 
 
 def claim(state_dir, record, session_id):

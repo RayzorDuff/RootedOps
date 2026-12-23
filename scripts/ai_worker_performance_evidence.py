@@ -20,7 +20,7 @@ KIND = "rootedops.worker_performance_record"
 SCHEMA_VERSION = 1
 MIN_VERIFIED = 5
 TASK_TYPES = {"code_change", "code_review", "test_authoring", "documentation", "investigation", "refactor",
-              "operations", "other"}
+              "operations", "architecture", "requirements", "planning", "orchestration", "other"}
 SOURCES = {"verified": "result checked by tests, review or an operator independent of the worker",
            "worker_reported": "result stated by the worker; not evidence of correctness"}
 OUTCOMES = {"success", "partial", "failure", "abandoned", "unknown"}

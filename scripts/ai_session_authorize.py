@@ -8,6 +8,7 @@ from an attestation file that only the issuer can write, and are recorded as att
 Credential values and login tokens are never read or stored. See docs/operations/omnigent.md.
 
     issue    create a record (supersedes older active records for the same host and directory)
+    issue-campaign  bounded local-model qualification records, only for models observed on the private endpoint
     revoke   withdraw a record
     quota    record exhausted or newly observed allowance
     refresh  re-inspect the environment and configuration; revoke records that drifted
@@ -134,8 +135,8 @@ def observe_daemon(account, pid, proc_root="/proc"):
     require(raw, "environment_unavailable", "the environment is empty or unreadable; nothing is assumed")
     pairs = [entry.partition(b"=") for entry in raw.split(b"\0") if entry]
     names = sorted({k.decode(errors="replace") for k, _, _ in pairs})
-    path = next((v.decode(errors="replace") for k, _, v in pairs if k == b"PATH"), "")
-    return names, path
+    value = lambda key: next((v.decode(errors="replace") for k, _, v in pairs if k == key), "")
+    return names, value(b"PATH"), value(b"HOME")
 
 
 def observe_executable(harness, search_path, explicit=None):
@@ -148,6 +149,59 @@ def observe_executable(harness, search_path, explicit=None):
         for chunk in iter(lambda: fh.read(1 << 20), b""):
             hasher.update(chunk)
     return {"path": real, "sha256": hasher.hexdigest()}
+
+
+CAMPAIGN_KIND = "rootedops.dell_campaign"
+LOCAL_PROVIDER_ID = "ollama-dell"
+MAX_CAMPAIGN_CELLS = 200
+
+
+def campaign_digest(campaign, cells):
+    body = {"endpoint": campaign["endpoint"], "sessions_root": campaign["sessions_root"],
+            "cells": [{k: c[k] for k in ("cell_id", "model", "digest", "workspace", "context")} for c in cells]}
+    return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def issue_campaign(args):
+    """Bounded qualification grants: one record per pending cell, only for models observed on the local endpoint.
+    The campaign file is worker-written and therefore only a request: it cannot name another provider or billing
+    route, and the operator confirms the exact list by its digest."""
+    require_issuer()
+    campaign = json.loads(Path(args.campaign).read_text())
+    require(campaign.get("kind") == CAMPAIGN_KIND, "campaign_invalid", f"kind {CAMPAIGN_KIND} required")
+    cells = [c for c in campaign["cells"] if c.get("state") == "pending"]
+    require(0 < len(cells) <= MAX_CAMPAIGN_CELLS, "campaign_invalid", f"1 to {MAX_CAMPAIGN_CELLS} pending cells")
+    base = authz.private_endpoint(campaign["endpoint"])
+    observed = {}
+    for cell in cells:
+        model = cell["model"]
+        if model not in observed:
+            observed[model] = authz.observe_local_model(base, model)
+        require(observed[model] == cell["digest"], "model_changed", f"{model} is not the planned model")
+    token = campaign_digest(campaign, cells)
+    summary = {"account": args.account, "endpoint": base, "cells": len(cells), "models": observed,
+               "ttl_hours": args.ttl_hours, "purpose": authz.QUALIFICATION, "confirm": token}
+    if args.confirm != token:
+        return dict(summary, issued=0, next="review, then repeat with --confirm " + token)
+    issued = []
+    now = stamp(authz.utc_now())
+    for cell in cells:
+        one = argparse.Namespace(**vars(args))
+        one.workspace, one.repository, one.origin = cell["workspace"], cell["repository"], cell["origin"]
+        one.base_revision, one.branch, one.sessions_root = cell["base_revision"], cell["branch"], campaign["sessions_root"]
+        one.session_id = one.supersedes = one.agent_name = one.harness_executable = None
+        one.new_session = True
+        one.local_provider = {"provider_id": LOCAL_PROVIDER_ID, "base_url": base, "model": cell["model"],
+                              "digest": cell["digest"], "context": cell["context"]}
+        one.qualification = {"campaign": campaign["campaign_id"], "cell": cell["cell_id"]}
+        one.attestation_data = {
+            "harness": authz.LOCAL_HARNESS, "model": f"{LOCAL_PROVIDER_ID}/{cell['model']}",
+            "provider": LOCAL_PROVIDER_ID, "billing_status": authz.LOCAL_BILLING, "billing_observed_at": now,
+            "attested_by": args.attested_by,
+            "quota": {"state": "available", "observed_at": now, "max_age_seconds": int(args.ttl_hours * 3600)}}
+        record = issue(one)
+        issued.append({"cell_id": cell["cell_id"], "authorization_id": record["authorization_id"]})
+    return dict(summary, issued=len(issued), records=issued, expires_in_hours=args.ttl_hours)
 
 
 def read_attestation(path, issuer_uid):
@@ -212,10 +266,14 @@ def issue(args):
     if not registry.exists():
         registry.mkdir(mode=0o755, parents=True)
     os.chmod(registry, 0o755)
-    att = read_attestation(args.attestation, uid)
+    att = getattr(args, "attestation_data", None) or read_attestation(args.attestation, uid)
     sessions_root = args.sessions_root or os.path.join(account.pw_dir, "omnigent-workspaces", "sessions")
     clone = observe_workspace(account, args.workspace, sessions_root, args.origin, args.base_revision, args.branch)
-    names, search_path = observe_daemon(account, args.daemon_pid)
+    names, search_path, daemon_home = observe_daemon(account, args.daemon_pid)
+    local = getattr(args, "local_provider", None)
+    if local:       # a local session is judged by the HOME the daemon really uses
+        require(daemon_home, "environment_unavailable", "the daemon HOME is unknown")
+        home = daemon_home
     if att.get("restored_environment"):
         leaked = sorted(n for n in names if n.startswith(guard.PRODUCTION_BILLING_MARKERS))
         require(not leaked, "production_credentials_in_restored_environment", ", ".join(leaked))
@@ -241,6 +299,8 @@ def issue(args):
     try:
         authz.check_environment(check, names)
         authz.check_provider_config(check, home=home, workspace=args.workspace, owner_uid=account.pw_uid)
+        if local:
+            authz.check_local_isolation(home=home, workspace=args.workspace)
     except authz.Refused as exc:
         raise IssueError(exc.code, exc.message) from None
     now = authz.utc_now()
@@ -260,6 +320,9 @@ def issue(args):
                  "billing_observed_at": att["billing_observed_at"], "source": "issuer_attestation"}],
         quota=quota, supersedes=None,
     )
+    if local:
+        record.update(local_provider=local, purpose=authz.QUALIFICATION, qualification=args.qualification)
+        record["routes"][0].update(qualified=False, source="issuer_observation")
     try:
         authz.check_current(record, now=now)
     except authz.Refused as exc:
@@ -310,7 +373,7 @@ def refresh(args):
             continue
         try:
             account = pwd.getpwnam(record["linux_account"])
-            names, _ = observe_daemon(account, record["environment"]["daemon_pid"])
+            names, _, _ = observe_daemon(account, record["environment"]["daemon_pid"])
             authz.check_environment(record, names)
             authz.check_provider_config(record, home=record["home"], workspace=record["workspace"],
                                         owner_uid=account.pw_uid)
@@ -348,6 +411,12 @@ def build_parser():
     q.add_argument("id")
     q.add_argument("--state", choices=("available", "exhausted", "unknown"), required=True)
     q.add_argument("--max-age-seconds", type=int, default=8 * 3600)
+    c = sub.add_parser("issue-campaign", help="bounded local-model qualification records, one per pending cell")
+    for name in ("campaign", "account", "host-id", "host-name", "attested-by"):
+        c.add_argument(f"--{name}", required=True)
+    c.add_argument("--daemon-pid", type=int, required=True)
+    c.add_argument("--ttl-hours", type=float, default=16)
+    c.add_argument("--confirm", help="the digest printed by the first run")
     sub.add_parser("refresh")
     sub.add_parser("list")
     return p
@@ -360,7 +429,7 @@ def main(argv=None):
             out = [{k: r.get(k) for k in ("authorization_id", "state", "linux_account", "workspace", "session_id",
                                           "expires_at", "routes", "quota")} for r in records(args.registry)]
         else:
-            out = {"issue": issue, "revoke": revoke, "quota": quota, "refresh": refresh}[args.cmd](args)
+            out = {"issue": issue, "issue-campaign": issue_campaign, "revoke": revoke, "quota": quota, "refresh": refresh}[args.cmd](args)
         print(json.dumps(out, indent=2, sort_keys=True))
         return 0
     except (IssueError, authz.Refused) as exc:
