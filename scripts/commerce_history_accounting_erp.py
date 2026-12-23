@@ -65,10 +65,10 @@ def _payment(action, order, policy, invoice):
                 party_type='Customer', party=order.customer,
                 paid_from=account if refund else invoice.debit_to,
                 paid_to=invoice.debit_to if refund else account,
-                paid_amount=str(total), received_amount=str(total), reference_no=action['reference'],
+                paid_amount=float(total), received_amount=float(total), reference_no=action['reference'],
                 reference_date=action['date'], posting_date=action['date'],
                 references=[dict(reference_doctype='Sales Invoice', reference_name=invoice.name,
-                                 allocated_amount=str(-total if refund else total))],
+                                 allocated_amount=float(-total if refund else total))],
                 remarks='History only ' + action['source_key'])
 
 
