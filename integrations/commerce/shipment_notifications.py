@@ -620,7 +620,7 @@ def validate_milestone_evidence(shipment: dict, milestone: str, *, cutoff_iso: s
             pickup_confirmation=pickup_confirmation,
             dropoff_planned=dropoff_planned,
             event_at=event_at,
-            send_email=True,
+            send_email=not shipment.get('ready_announced'),
         )
 
     if canonical == 'carrier_handover':
@@ -1011,6 +1011,7 @@ def sync_order_notifications(db: sqlite3.Connection, order_snapshot: dict, *,
             snapshot=order_snapshot,
         )
     order_ctx = dict(order_snapshot, fulfillment_method=effective_method)
+    init_ledger(db)
     if order_ctx.get('order_created_at') and order_ctx.get('payment_mode') in ('paid', 'zero_balance'):
         if order_ctx.get('order_items') or order_ctx.get('assigned_contents'):
             results.append(dispatch_notification(
@@ -1075,6 +1076,12 @@ def sync_order_notifications(db: sqlite3.Connection, order_snapshot: dict, *,
                 ))
             continue
         # Commercial carrier shipping lifecycle
+        # After a tracking correction, the handover email carries the new number. Do not also tell the customer
+        # again that a package already with the carrier is waiting for pickup.
+        merged['ready_announced'] = bool(merged.get('handoff_at')) and db.execute(
+            """SELECT 1 FROM shipment_notifications WHERE shipment_id=? AND milestone='ready_for_pickup'
+               AND tracking_number<>? AND state IN ('sent','recorded')""",
+            (str(merged.get('shipment_id')), str(merged.get('tracking_number') or '').strip().upper())).fetchone() is not None
         if merged.get('preparation') == 'ready' and merged.get('packaged_at'):
             results.append(dispatch_notification(
                 db, merged, 'packaged',
@@ -1489,7 +1496,18 @@ def _main():
                 if len(loaded) != 1:
                     raise NotificationBlocked('Target unavailable or ineligible. Inspect source records.')
                 def clearance(event, sent):
-                    from completion_clearance import authorize, unique_fields
+                    from completion_clearance import authorize, authorize_zero_balance, unique_fields
+                    if loaded[0][0].get('payment_mode') == 'zero_balance':
+                        # No payment exists, so there is no Clover evidence to ask for. The separate policy
+                        # is limited to a declared isolated target until production use is approved.
+                        if isolated is None or not args.completion_review or event['order_id'] != args.order_ids[0]:
+                            raise NotificationBlocked('Zero-balance completion is not authorized for this target')
+                        try:
+                            review = read_private_json(args.completion_review, object_pairs_hook=unique_fields)
+                            return authorize_zero_balance(event, review, woo_origin, sent,
+                                                          policy=cfg.get('zero_balance_completion_policy'))
+                        except Exception:
+                            raise NotificationBlocked('Current zero-balance clearance unavailable') from None
                     if (isolated is not None or not args.completion_review or cfg.get('site_key') != 'danks.store'
                             or event['order_id'] != args.order_ids[0]):
                         raise NotificationBlocked('Independent payment and dispute review required')

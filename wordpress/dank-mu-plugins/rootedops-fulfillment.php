@@ -63,9 +63,8 @@ add_filter('woocommerce_email_enabled_customer_completed_order', function ($enab
 
 // Only the independent, operator-run recovery process can sign this exact event.
 function rootedops_mp_reviewed_clearance($allow, $order, $event = null, $sent = null) {
-    if (!defined('ROOTEDOPS_COMPLETION_KEY') || !defined('ROOTEDOPS_CLOVER_MERCHANT')
+    if (!defined('ROOTEDOPS_COMPLETION_KEY')
         || !is_string(ROOTEDOPS_COMPLETION_KEY) || !preg_match('/^[a-f0-9]{64}$/D', ROOTEDOPS_COMPLETION_KEY)
-        || !is_string(ROOTEDOPS_CLOVER_MERCHANT) || !ROOTEDOPS_CLOVER_MERCHANT
         || !is_array($event) || !is_bool($sent)) return false;
     $auth = $event['clearance'] ?? null;
     unset($event['clearance']);
@@ -75,14 +74,30 @@ function rootedops_mp_reviewed_clearance($allow, $order, $event = null, $sent = 
     $checked = $claims['checked_at'] ?? null;
     $now = time();
     return is_int($checked) && $checked <= $now && $now - $checked < 300
-        && ($claims['scope'] ?? '') === 'reviewed-clover-v1'
-        && ($claims['merchant'] ?? '') === ROOTEDOPS_CLOVER_MERCHANT
         && ($claims['origin'] ?? '') === rtrim(home_url(), '/')
         && ($claims['number'] ?? '') === (string) $order->get_order_number()
         && ($claims['terminal_email_sent'] ?? null) === $sent
         && ($claims['event'] ?? null) === $event
-        && $order->get_payment_method() === 'clover_payments'
-        && $order->get_currency() === 'USD' && (float) $order->get_total() > 0;
+        && $order->get_currency() === 'USD'
+        && (rootedops_mp_clover_scope($claims, $order) || rootedops_mp_zero_balance_scope($claims, $order));
+}
+
+function rootedops_mp_clover_scope($claims, $order) {
+    return defined('ROOTEDOPS_CLOVER_MERCHANT') && is_string(ROOTEDOPS_CLOVER_MERCHANT) && ROOTEDOPS_CLOVER_MERCHANT
+        && ($claims['scope'] ?? '') === 'reviewed-clover-v1'
+        && ($claims['merchant'] ?? '') === ROOTEDOPS_CLOVER_MERCHANT
+        && $order->get_payment_method() === 'clover_payments' && (float) $order->get_total() > 0;
+}
+
+// Off unless this site names the same policy. No payment evidence is accepted or implied.
+function rootedops_mp_zero_balance_scope($claims, $order) {
+    return defined('ROOTEDOPS_ZERO_BALANCE_POLICY') && is_string(ROOTEDOPS_ZERO_BALANCE_POLICY)
+        && preg_match('/^[a-z0-9][a-z0-9-]{7,63}$/D', ROOTEDOPS_ZERO_BALANCE_POLICY)
+        && ($claims['scope'] ?? '') === 'zero-balance-v1'
+        && ($claims['policy'] ?? '') === ROOTEDOPS_ZERO_BALANCE_POLICY
+        && !array_key_exists('merchant', $claims)
+        && (float) $order->get_total() === 0.0 && $order->get_payment_method() === ''
+        && !$order->get_transaction_id();
 }
 add_filter('rootedops_mp_allow_completion', 'rootedops_mp_reviewed_clearance', PHP_INT_MIN, 4);
 
