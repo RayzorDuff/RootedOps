@@ -860,6 +860,23 @@ class MushroomProcessDbComponent(DeploymentComponent):
             error=info["reason"],
         )
 
+    def reconcile(self, ctx: ExecutionContext, prior_receipt: dict[str, Any] | None) -> ComponentResult:
+        if (
+            prior_receipt
+            and prior_receipt.get("status") == "completed"
+            and (prior_receipt.get("readback") or {}).get("delegated_to") == "commerce-release"
+        ):
+            live = self.verify(ctx)
+            if live.ok and live.status == "initialized":
+                return ComponentResult(
+                    ok=True,
+                    status="complete-verified",
+                    state_digest=live.state_digest,
+                    readback=live.readback,
+                    evidence=live.evidence,
+                )
+        return super().reconcile(ctx, prior_receipt)
+
 
 class SignatureGateDbComponent(DeploymentComponent):
     """Wraps scripts/clean_install_apps.py inspect_sg_db + init_signaturegate."""
