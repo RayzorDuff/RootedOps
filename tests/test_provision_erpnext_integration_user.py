@@ -678,6 +678,9 @@ FRAPPE_401 = json.dumps({'exc_type': 'AuthenticationError'}).encode()
 EDGE_403 = b'<!DOCTYPE html><title>Attention Required! | Cloudflare</title>'
 
 
+TAX_OPTIONS = '/api/method/rootedops_commerce.item_tax_review.tax_classification_options'
+
+
 class HttpAcceptanceTest(Harness):
     def test_classification(self):
         cf = {'Server': 'cloudflare', 'CF-RAY': '1-ABC'}
@@ -701,13 +704,13 @@ class HttpAcceptanceTest(Harness):
 
     def test_https_probes_use_existing_client_and_expect_frappe_denial(self):
         self.assertEqual(self.cli('provision')[0], 0)
-        call, calls = self.call_for({'/api/resource/Item%20Group?limit_page_length=1'})
+        call, calls = self.call_for({'/api/resource/Item%20Group?limit_page_length=1', TAX_OPTIONS})
         code, out = self.cli('verify', '--origin', 'https://erp.example.test', '--ca-file', '/etc/ssl/ca.pem',
                              http_call=call)
         self.assertEqual(code, 0, out)
-        self.assertEqual(len(out['http']['allowed']), 1)
+        self.assertEqual(len(out['http']['allowed']), 2)
         self.assertEqual({r['outcome'] for r in out['http']['denied']}, {'frappe_denied'})
-        self.assertEqual(len(calls), 7)
+        self.assertEqual(len(calls), 8)
         self.assertTrue(all(c[0] == 'https://erp.example.test' and c[2] == '/etc/ssl/ca.pem' and c[3]
                             for c in calls))
 

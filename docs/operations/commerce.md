@@ -428,7 +428,7 @@ executes each request within about a minute; the page shows its progress.
 **ERPNext Item Groups (MushroomProcess `097`).** The new-product form offers
 ERPNext's leaf Item Groups from a snapshot recorded in MushroomProcess, so
 Appsmith never holds ERP credentials. The snapshot loads automatically once
-processing is enabled and refreshes every 12 hours; **Refresh Item Groups** on
+processing is enabled and refreshes every 12 hours; **Refresh Lists** on
 the page asks for an immediate refresh after Item Groups change in ERPNext. The
 page shows when the list was last refreshed and marks it stale after 24 hours.
 
@@ -494,9 +494,9 @@ Each system owns one part of a product. Edit each part only where it is owned:
 | ERPNext publication status (Draft, Published, Retired) | The same ERPNext dialog or form. *Published* approves the content; it does not publish WooCommerce |
 | Images, gallery and page layout | WooCommerce product editor (**Woo Admin** link in MushroomProcess) |
 | Price | ERPNext Item Price on the reviewed price list. Publication checks that WooCommerce shows the same regular price and never changes it |
-| Tax classification | ERPNext Item **Commerce > Tax Classification** (reviewed tax procedure) |
+| Tax classification | MushroomProcess Inventory & Commerce Mapping, or ERPNext Item **Commerce > Tax Classification** for another effective date. ERPNext keeps the reviews |
 | Storefront visibility, mapping, sellability and stock | MushroomProcess Inventory & Commerce Mapping |
-| WooCommerce publication | MushroomProcess **Request Publication**, executed by automatic processing |
+| WooCommerce publication | MushroomProcess **Publish & Activate Product**, executed by automatic processing |
 
 The Item dialog and the Commercial Product Content form save through the same
 controller: either updates the Item's name and description to match. ERPNext
@@ -517,7 +517,7 @@ source or the SEO plugin's preview. No other SEO plugin is required.
 **Publication requests.** The same automatic run processes MushroomProcess publication
 and editorial-check requests after creation and link requests:
 
-- **Publication** reads the ERPNext Commercial Product Content, the ERPNext Item
+- **Publication** (part of **Publish & Activate**, or requested separately) reads the ERPNext Commercial Product Content, the ERPNext Item
   Price rows for the Item on `Standard Selling`, and the WooCommerce product. It
   refuses, changing nothing, when the content is not *Published*, the source key,
   SKU, product ID or type differs from the verified mapping, or there is not exactly
@@ -538,6 +538,46 @@ and editorial-check requests after creation and link requests:
 The ERP user additionally needs read access to Item Price. Publication of a
 variation is refused; publish its parent product in WooCommerce.
 
+**Comparing descriptions.** WordPress filters HTML when it saves a description: it removes attributes
+such as `contenteditable`, drops some inline styles and escapes loose characters. The stored text is
+therefore never byte-for-byte the ERPNext text. Publication, editorial checks and drift reports compare
+the content instead: text, links, images, headings, lists, tables and emphasis. A difference in markup
+only is reported as *normalized* and counts as equal. Missing or changed content is reported with the first
+difference, and publication fails with it instead of trying again.
+
+### Publish and activate in one action (MushroomProcess `105`)
+
+An operator submits a product once with **Publish & Activate Product**. MushroomProcess stores one
+authorization with the approved visibility, price, content and classification. Each automatic run then
+queues the next existing operation for it: creation or link verification, editorial check,
+classification, publication and activation. One run normally completes all of them; the storefront step
+waits for the stock publisher's readback. There is no separate daemon and no second request list.
+Progress comes from the records of those operations, so an interrupted run continues where it stopped.
+
+- Draft ERPNext content is set to *Published* only when the operator approved exactly that content. If it
+  changed since, the page asks again.
+- Publication is refused when the price in ERPNext and WooCommerce differs from the approved price.
+- A product description from MushroomProcess is used only to create the product. Later edits belong in ERPNext.
+- An authorization stops being used after seven days when the product is not active by then.
+
+**Tax classification.** The run reads the available classifications from ERPNext every 12 hours and on
+**Refresh Lists**, and an Item's reviews when the page asks for them or after a save. A choice is recorded
+by `rootedops_commerce.item_tax_review.record_catalog_classification`, which uses the same validation and
+immutable reviews as the ERPNext dialog. The reviewer is the operator's own ERPNext user, found by the
+Appsmith email address. That user must be enabled and hold Accounts Manager or System Manager; otherwise
+the save fails with that reason. The integration identity cannot review by itself. A later change
+that is already scheduled in ERPNext, or a review that changed after the page was loaded, stops the save.
+
+The classification shown on the page is this ERPNext readback. *Checkout tax enforcement* is separate:
+it depends on the signed tax policy and the tax reconciler (`rootedops-catalog-tax.timer`). A product can
+be classified while enforcement is inactive or has not verified it yet.
+
+**Deploy.** Pause catalog processing and the stock publisher, then use the
+[release entry point](commerce-release-b.md#8-install-or-upgrade) for the RootedOps revision and migration 105. Deploy the
+`rootedops_commerce` app from the same revision before verifying the
+[ERPNext identities](identity-and-access.md#erpnext-integration-identities): both catalog identities check
+that they can read the classification list. Import the Appsmith export last, then resume both schedules.
+
 ### Automatic catalog request processing (MushroomProcess `099`)
 
 Operators manage products entirely in Appsmith (Inventory & Commerce Mapping),
@@ -551,14 +591,16 @@ recorded in the [catalog request execution decision](../engineering/decisions/ca
 | New ERP + Woo drafts, existing-product link verification | n8n **RootedOps - Catalog Requests** | every minute |
 | Reviewed publication, editorial check | same run, after creation and link requests | every minute |
 | Visibility apply (*Apply to Woo*) and its reconciliation | same run, after publication | every minute |
-| ERPNext Item Groups | n8n **RootedOps - Catalog Item Groups** | operator request within 5 minutes; otherwise every 12 hours |
+| Publish & Activate, tax classification readback and save | same run; it starts the operations above in order | every minute |
+| ERPNext Item Groups and tax classification list | n8n **RootedOps - Catalog Item Groups** | operator request within 5 minutes; otherwise every 12 hours |
 | Remote shutdown after *Disable* | stock publication readback (`rootedops-stock-publisher.timer`) | every minute |
 | Tax readiness | reviewed catalog tax reconciler (`rootedops-catalog-tax.timer`) | its existing schedule |
 
 Each request has exactly one executor, so nothing is claimed twice. Automatic
 processing executes only what an operator saved and confirmed in MushroomProcess;
-it never publishes a draft that was not submitted for publication, never activates
-a mapping and never changes tax or stock. Every run records a heartbeat in
+it never publishes a draft that was not submitted for publication, activates a
+mapping only for a submitted **Publish & Activate**, records only a tax classification
+that an operator chose, and never changes stock. Every run records a heartbeat in
 MushroomProcess. The page shows, for each request: *Submitted*, *Queued*,
 *Processing*, *Completed*, *Retry scheduled (attempt n of 5)*, *Needs review*,
 *Failed*, *Cancelled*, or *Automatic processing is not running* when no run has
@@ -1770,7 +1812,8 @@ are reconciled.
 ### ERP Item tax reviews and catalog policy compilation
 
 The Inventory & Commerce Mapping workspace links to the authoritative ERP
-Item. In that Item's **Commerce** menu, open **Tax Classification**.
+Item. In that Item's **Commerce** menu, open **Tax Classification**. The dialog shows the
+current, scheduled and earlier reviews; the empty form below them records a new review.
 Accounts Managers and System Managers can record reviewed culinary food,
 ordinary merchandise, cultivation supplies, or labeled supplements. The
 ERP session records the reviewer. A prior effective date cannot be edited

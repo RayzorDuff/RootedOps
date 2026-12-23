@@ -102,6 +102,15 @@ available for controlled cutover and rollback:
 - **Google Shopping & Meta commerce feed migration (`#155`)**: `integrations/commerce/channel_feeds.py` and `scripts/commerce_channel_feeds.py` generate validated Google Merchant Center RSS 2.0 XML (`g:` namespace) and Meta Commerce Manager CSV feeds grounded in ERPNext commercial authority, MushroomProcess-derived availability (with stale-stock drift exclusion), WordPress public media (`https://dankmushrooms.net`), and reviewed external offer/retailer ID crosswalks with legacy Ecwid diff verification. See [Google Shopping & Meta Commerce Migration Plan](../../operations/google-meta-commerce-migration.md).
 
 
+### Publish and activate authorization (MushroomProcess 105)
+
+- `mp_catalog_publish_authorizations` holds one row per submission; at most one per mapping is open. States: `accepted`, `processing`, `waiting`, `needs_decision`, `failed`, `completed` (outcome `available` or `active_no_stock`), `cancelled`, `expired`. Stages: `products`, `content`, `compliance`, `publication`, `activation`, `storefront`.
+- `mp_catalog_publish_plan` derives the first unfinished step from the existing request ledgers and readbacks. `advance_publish_authorization` queues that step through the unchanged 099 operator functions in the operator's name. The authorization is not a second request ledger.
+- `request_key` identifies a submission. The same key and inputs return the same authorization; the same key with other inputs is refused.
+- `execute_catalog_requests` repeats advance, requests and classifications for up to seven rounds per run, until nothing is left.
+- The classification contract is `tax_classification_options()`, `catalog_item_classification(item)` and `record_catalog_classification(item, category, operator, request_id, mapping, expected_prior)`. Outcomes are `recorded`, `unchanged` or `refused` with a code. MushroomProcess accepts a completed save only with a readback that shows the chosen category.
+- `editorial_html.compare_html` returns `identical`, `serialization` or `content`. MushroomProcess stores the pair of ERPNext and WooCommerce hashes that a content comparison verified, so the stock publisher's hash-only readback does not report the same pair as drift.
+
 ### Publication authorization and completion scopes
 
 - The stock marker holds `stock:<policy sha256>`, `projection:<DSN file sha256>` and `target:<sha256 of the reached target>`. The publisher recomputes the first two from its own systemd credentials before connecting and the third from the open connection. A marker of any other shape is refused.

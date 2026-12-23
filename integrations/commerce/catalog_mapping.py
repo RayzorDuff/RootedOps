@@ -10,9 +10,13 @@ from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 
+from editorial_html import compare_html, presentation_differs
 from editorial_projection import SEO, PROTECTED
 
 LEGACY_COHORT_IDS = frozenset(range(62, 86))
+
+
+RICH_TEXT_FIELDS = ("short_description", "full_description")
 
 
 def editorial_hash(title="", short_description="", full_description="", seo_title="", seo_description=""):
@@ -48,6 +52,8 @@ def detect_editorial_drift(erp_content, woo_product):
 
     Never writes to WooCommerce and never reverse-syncs WooCommerce into ERPNext.
     Images and protected WooCommerce presentation fields are intentionally excluded.
+    Descriptions are compared by content: ``normalized_fields`` lists those WordPress stored with
+    different markup but the same words, structure, links and images (see ``editorial_html``).
     """
     erp_fields = {
         "title": (erp_content.get("public_title") or "").strip(),
@@ -65,7 +71,17 @@ def detect_editorial_drift(erp_content, woo_product):
     }
     e_hash = editorial_hash(**erp_fields)
     w_hash = editorial_hash(**woo_fields)
-    diffs = sorted(k for k in erp_fields if erp_fields[k] != woo_fields[k])
+    diffs, normalized, explained = [], [], {}
+    for k in sorted(erp_fields):
+        if erp_fields[k] == woo_fields[k]:
+            continue
+        if k in RICH_TEXT_FIELDS:
+            how, why = compare_html(erp_fields[k], woo_fields[k])
+            if how == "serialization":
+                normalized.append(k)
+                continue
+            explained[k] = why
+        diffs.append(k)
     if not diffs:
         status = "in_sync"
         detail = ""
@@ -74,13 +90,15 @@ def detect_editorial_drift(erp_content, woo_product):
         detail = "WooCommerce draft awaiting reviewed editorial projection: " + ", ".join(diffs)
     else:
         status = "drift_detected"
-        detail = "Channel differs from canonical ERPNext content on: " + ", ".join(diffs)
+        detail = "Channel differs from canonical ERPNext content on: " + ", ".join(
+            f"{k} ({explained[k]})" if explained.get(k) else k for k in diffs)
     return {
         "erp_editorial_hash": e_hash,
         "woo_editorial_hash": w_hash,
         "editorial_drift_status": status,
         "editorial_drift_detail": detail,
         "changed_fields": diffs,
+        "normalized_fields": normalized,
     }
 
 
@@ -706,8 +724,9 @@ def execute_new_product_request(mp, erp, woo, req, *, actor="catalog-worker", pr
         "currency": p["currency"], "price_list": price_list, "tax_class": tax_hint, "source_key": source_key,
         "provider": provider, "site_key": site, "sku": sku, "ecommerce_id": req.get("ecommerce_id"),
     }
-    if p.get("short_description"):
-        erp_payload["short_description"] = p["short_description"]
+    for field in ("short_description", "full_description"):
+        if p.get(field):
+            erp_payload[field] = p[field]
 
     # 1. Reconcile first when the earlier outcome is unknown: never create.
     woo_doc = None
@@ -943,8 +962,9 @@ def _publication_fail(mp, req, actor, message, result=None):
     return {"request_id": str(req["request_id"]), "status": "failed", "error": message[:500]}
 
 
-def _publication_uncertain(mp, req, actor, message):
-    _publication_settle(mp, req, "mark_publication_uncertain", actor, error=message[:500])
+def _publication_uncertain(mp, req, actor, message, result=None):
+    extra = {"result": result} if result else {}
+    _publication_settle(mp, req, "mark_publication_uncertain", actor, error=message[:500], **extra)
     return {"request_id": str(req["request_id"]), "status": "uncertain", "error": message[:500]}
 
 
@@ -981,6 +1001,7 @@ def publication_observation(req, content, product, variation, erp_price):
         "editorial_drift_status": drift["editorial_drift_status"],
         "editorial_drift_detail": drift["editorial_drift_detail"],
         "changed_fields": drift["changed_fields"],
+        "normalized_fields": drift["normalized_fields"],
         "catalog_visibility": product.get("catalog_visibility"),
         "erp_price": format(erp_price, ".2f") if erp_price is not None else None,
         "woo_price": format(woo_price, ".2f") if woo_price is not None else None,
@@ -988,6 +1009,20 @@ def publication_observation(req, content, product, variation, erp_price):
         "visibility_readback": {k: v for k, v in visibility_readback(req["ecommerce_id"], product, variation).items()
                                 if k != "ecommerce_id"},
     }
+
+
+def _content_approved(req, content):
+    """Did the operator approve exactly this draft content (MP 105)?"""
+    approved = req.get("approved_content") or {}
+    if approved.get("editorial_hash"):
+        return approved["editorial_hash"] == editorial_hash(
+            content.get("public_title"), content.get("short_description"), content.get("full_description"),
+            content.get("seo_title"), content.get("seo_description"))
+    fields = approved.get("fields")
+    # Entered on the page. ERPNext may store the same text with other markup.
+    return (bool(fields) and (fields.get("title") or "").strip() == (content.get("public_title") or "").strip()
+            and not content.get("seo_title") and not content.get("seo_description")
+            and all(compare_html(fields.get(k), content.get(k))[0] != "content" for k in RICH_TEXT_FIELDS))
 
 
 def execute_publication_request(mp, erp, woo, req, *, actor="catalog-worker", price_list="Standard Selling"):
@@ -1002,6 +1037,10 @@ def execute_publication_request(mp, erp, woo, req, *, actor="catalog-worker", pr
     must show them unchanged. The write is idempotent (absolute values), so an
     uncertain request is reconciled by repeating the same checks and readback.
     Publication never activates the mapping or publishes stock.
+
+    A request queued by Publish & Activate (MP 105) also carries what the
+    operator approved. Draft ERPNext content is then set to Published, but only
+    when it is exactly the approved content, and the price must be the approved one.
     """
     kind = req.get("request_kind")
     if kind not in PUBLICATION_KINDS:
@@ -1042,7 +1081,11 @@ def execute_publication_request(mp, erp, woo, req, *, actor="catalog-worker", pr
 
     if variation is not None:
         return _publication_fail(mp, req, actor, "Publish variations from their parent product in WooCommerce")
-    if content.get("publication_status") != "Published":
+    approve = content.get("publication_status") == "Draft" and bool(req.get("approved_content"))
+    if approve and not _content_approved(req, content):
+        return _publication_fail(mp, req, actor, "The ERPNext content differs from the content that was approved; review "
+                                                 "and approve it again. Nothing was changed", observed)
+    if content.get("publication_status") != "Published" and not approve:
         return _publication_fail(mp, req, actor, f"ERPNext content is {content.get('publication_status') or 'Draft'}; "
                                                  "set Publication Status to Published in ERPNext after review, then "
                                                  "request publication again. Nothing was changed", observed)
@@ -1056,11 +1099,36 @@ def execute_publication_request(mp, erp, woo, req, *, actor="catalog-worker", pr
                                                  f"WooCommerce regular price {observed['woo_price']}. Correct the "
                                                  "price, then request publication again. Nothing was changed",
                                  observed)
+    if req.get("approved_price") is not None and _money(req["approved_price"]) != erp_price:
+        return _publication_fail(mp, req, actor, f"The price is {observed['erp_price']}, not the approved "
+                                                 f"{req['approved_price']}; approve this price or correct it. "
+                                                 "Nothing was changed", observed)
     if intended not in CATALOG_VISIBILITIES:
         return _publication_fail(mp, req, actor, "Declare the intended storefront visibility first")
+    if approve:
+        try:
+            erp.publish_content(item_code, content.get("modified"))
+            content = erp.get_content(item_code)
+        except Exception as exc:
+            if _definite_rejection(exc):
+                return _publication_fail(mp, req, actor, f"ERPNext refused to publish the approved content "
+                                                         f"({_describe(exc)}); WooCommerce is unchanged")
+            return _publication_uncertain(mp, req, actor, f"ERPNext content outcome unknown ({_describe(exc)}); "
+                                                          "the worker will read back and repeat")
+        if not content or content.get("publication_status") != "Published" or _editorial_target(content) != target:
+            return _publication_fail(mp, req, actor, "ERPNext content changed while it was being published; review it "
+                                                     "and approve it again. WooCommerce is unchanged")
 
-    body = {k: target[k] for k in ("name", "description", "short_description")
-            if (product.get(k) or "") != target[k]}
+    # Write a description only when it would change something: other content, or (once, on the
+    # operator's request) other styling. WordPress always stores its own form of the markup.
+    def outdated(field):
+        stored = product.get(field) or ""
+        how = compare_html(target[field], stored)[0]
+        return how == "content" or (how == "serialization" and not req.get("reconcile_only")
+                                    and presentation_differs(target[field], stored))
+    body = {k: target[k] for k in ("description", "short_description") if outdated(k)}
+    if (product.get("name") or "") != target["name"]:
+        body["name"] = target["name"]
     meta = [{"key": k, "value": target[k]} for k in SEO_KEYS
             if (woo_meta_value(product, k) or "") != target[k]]
     if meta:
@@ -1093,13 +1161,20 @@ def execute_publication_request(mp, erp, woo, req, *, actor="catalog-worker", pr
         return _publication_fail(mp, req, actor, "WooCommerce changed fields this worker does not own during "
                                                  f"publication ({', '.join(changed)}); review the product in "
                                                  "WooCommerce before retrying", observed)
+    stored = [k for k in observed["changed_fields"] if k in RICH_TEXT_FIELDS]
+    if stored and body and {"full_description": "description"}.get(stored[0], stored[0]) in body:
+        # WooCommerce accepted the text and stored other content. Writing it again gives the same result.
+        return _publication_fail(mp, req, actor, "WooCommerce stored different content than ERPNext sent. "
+                                                 f"{observed['editorial_drift_detail']}. Status is "
+                                                 f"{observed['woo_status']}, visibility {observed['catalog_visibility']}. "
+                                                 "Correct the ERPNext content, then publish again", observed)
     if (observed["woo_status"] != "publish" or observed["catalog_visibility"] != intended
             or observed["editorial_drift_status"] != "in_sync" or not observed["price_matches"]):
         return _publication_uncertain(mp, req, actor, "Publication readback does not yet match (status "
                                                       f"{observed['woo_status']}, visibility "
                                                       f"{observed['catalog_visibility']}, content "
                                                       f"{observed['editorial_drift_status']} "
-                                                      f"{', '.join(observed['changed_fields'])}); reconcile")
+                                                      f"{', '.join(observed['changed_fields'])}); reconcile", observed)
     _publication_settle(mp, req, "complete_publication", actor, result=observed)
     return {"request_id": str(req["request_id"]), "status": "completed", "result": observed}
 
@@ -1222,6 +1297,95 @@ def process_catalog_requests(mp, erp, woo, *, site, provider="woocommerce", limi
                                                       "the claim is recovered as uncertain after the stale interval"}
             processed.append(_summary(req, mode, outcome))
     return {"recovered": recovered, "processed": processed}
+
+
+def _classification_evidence(erp, item_code):
+    evidence = erp.get_classification(item_code)
+    if not isinstance(evidence, dict) or evidence.get("item") != item_code:
+        raise ValueError("ERPNext returned another Item's classification")
+    return {"item": item_code, "current": evidence.get("current"), "scheduled": evidence.get("scheduled")}
+
+
+def process_classifications(mp, erp, *, site, provider="woocommerce", limit=5, stale_minutes=15,
+                            actor="catalog-request-worker"):
+    """Record operators' tax classifications in ERPNext and read classifications back (MP 105).
+
+    ERPNext decides: it checks that the operator may review, applies its review rules and keeps the
+    history. The result recorded in MushroomProcess is always a separate read after the write.
+    Repeating a request is safe because an unchanged classification creates no new review.
+    """
+    base = {"provider": provider, "site_key": site, "actor": actor}
+    processed = []
+    while len(processed) < limit:
+        try:
+            req = _catalog_worker(mp, dict(base, action="claim_classification", stale_minutes=stale_minutes))
+        except Exception as exc:
+            if "Unsupported mp_catalog_worker action" in str(exc):  # MushroomProcess without migration 105
+                return {"processed": [], "reads": 0}
+            raise
+        if not req.get("request_id"):
+            break
+        settle, answer, evidence = {"status": "completed"}, {}, None
+        try:
+            answer = erp.record_classification(
+                item=req["erp_item_code"], category=req["category"], operator=req["requested_by"],
+                request_id=str(req["request_id"]), mapping=str(req["ecommerce_id"]),
+                expected_prior=req.get("expected_review") or "")
+            evidence = _classification_evidence(erp, req["erp_item_code"])
+            shown = [(evidence[k] or {}).get("category") for k in ("current", "scheduled")]
+            if answer.get("status") not in ("recorded", "unchanged"):
+                settle = {"status": "failed", "error": answer.get("message") or "ERPNext refused the classification"}
+            elif req["category"] not in shown:
+                settle = {"status": "uncertain", "error": "ERPNext does not show the saved classification yet"}
+        except Exception as exc:
+            # A refusal of the write is final. Any other failure is repeated; that cannot record twice.
+            final = not answer and _definite_rejection(exc)
+            settle = {"status": "failed" if final else "uncertain",
+                      "error": f"ERPNext {'refused the classification' if final else 'did not confirm the classification'} "
+                               f"({_describe(exc)})"}
+        if evidence:
+            settle["result"] = evidence
+        _catalog_worker(mp, dict(base, action="settle_classification", request_id=str(req["request_id"]),
+                                 claim_token=str(req["claim_token"]), outcome=answer.get("status"), **settle))
+        row = {"request_id": str(req["request_id"]), "ecommerce_id": req["ecommerce_id"],
+               "request_kind": "tax_classification", "status": settle["status"]}
+        processed.append(dict(row, error=settle["error"]) if "error" in settle else row)
+    reads = 0
+    for row in _catalog_worker(mp, dict(base, action="classification_reads")).get("reads") or []:
+        try:
+            packet = {"result": _classification_evidence(erp, row["erp_item_code"])}
+        except Exception as exc:
+            packet = {"error": _describe(exc)}
+        _catalog_worker(mp, dict(base, action="record_classification", ecommerce_id=row["ecommerce_id"],
+                                 erp_item_code=row["erp_item_code"], **packet))
+        reads += 1
+    return {"processed": processed, "reads": reads}
+
+
+def refresh_tax_options(mp, erp, *, site, provider="woocommerce", actor="catalog-request-worker"):
+    """Record the classifications ERPNext offers, for the page's dropdown."""
+    options = erp.list_tax_classifications()
+    if not isinstance(options, list) or not options:
+        raise ValueError("ERPNext returned no tax classifications; the previous list is kept")
+    _catalog_worker(mp, {"action": "record_tax_options", "provider": provider, "site_key": site, "actor": actor,
+                         "options": [{"value": o["value"], "label": o["label"]} for o in options]})
+    return len(options)
+
+
+def advance_publish_authorizations(mp, *, site, provider="woocommerce", actor="catalog-request-worker"):
+    """Let MushroomProcess queue the next step of every open Publish & Activate authorization (MP 105).
+
+    The operator already authorized each one; this supplies no input and makes no decision. A
+    MushroomProcess without migration 105 has none.
+    """
+    base = {"provider": provider, "site_key": site, "actor": actor}
+    try:
+        ids = _catalog_worker(mp, dict(base, action="open_publish_authorizations")).get("authorizations") or []
+    except Exception as exc:
+        if "Unsupported mp_catalog_worker action" in str(exc):
+            return []
+        raise
+    return [_catalog_worker(mp, dict(base, action="advance_publish_authorization", authorization_id=i)) for i in ids]
 
 
 from contextlib import contextmanager
