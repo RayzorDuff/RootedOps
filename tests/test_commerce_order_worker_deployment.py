@@ -66,6 +66,17 @@ class OrderWorkerEnvTests(unittest.TestCase):
                          {'COMMERCE_LIVE_INBOX_DSN', 'COMMERCE_LIVE_MP_DSN', 'ERP_AUTHORIZATION',
                           'COMMERCE_CHANNEL_TAX_EVIDENCE_KEY', 'COMMERCE_PRODUCTION_ORDER_PILOT'})
 
+    def test_order_worker_identity_replaces_the_shared_erp_key_for_workers_only(self):
+        self.write(extra='COMMERCE_ORDER_ERP_AUTHORIZATION=token dedicated:worker\n')
+        for role in ('worker', 'gift-worker'):
+            projected = self.projected(role)
+            self.assertEqual(projected['ERP_AUTHORIZATION'], 'token dedicated:worker')
+            self.assertNotIn('COMMERCE_ORDER_ERP_AUTHORIZATION', projected)
+        self.assertNotIn('dedicated', json.dumps(self.projected('operator')))
+        self.write({k: v for k, v in VALUES.items() if k != 'ERP_AUTHORIZATION'},
+                   extra='COMMERCE_ORDER_ERP_AUTHORIZATION=token dedicated:worker\n')
+        self.assertEqual(self.projected('worker')['ERP_AUTHORIZATION'], 'token dedicated:worker')
+
     def test_notifications_role_uses_woo_api_only_without_smtp_credentials(self):
         self.write(extra='WOO_AUTHORIZATION=Basic d2NfY29uc3VtZXI6d2Nfc2VjcmV0\n'
                          'COMMERCE_WOO_FULFILLMENT_AUTHORIZATION=Basic d3BfYXBwX3VzZXI6d3BfYXBwX3Bhc3M=\n'
@@ -157,10 +168,12 @@ class OrderUnitContractTests(unittest.TestCase):
         timer = self.unit('rootedops-stock-publisher.timer')
         for setting in ('ConditionPathExists=/run/rootedops/commerce-stock-authorized',
                         'ConditionPathExists=/run/rootedops/commerce-stock.env',
-                        'EnvironmentFile=/run/rootedops/commerce-stock.env',
+                        'LoadCredential=commerce-stock.env:/run/rootedops/commerce-stock.env',
+                        'LoadCredential=authorized:/run/rootedops/commerce-stock-authorized',
                         'LoadCredential=commerce-stock.json:/etc/rootedops/commerce-stock.json',
-                        'NoNewPrivileges=yes', 'ProtectSystem=strict', 'commerce_stock_publish_local.py --config'):
+                        'NoNewPrivileges=yes', 'ProtectSystem=strict', 'commerce_stock_publish_local.py --credentials-dir %d'):
             self.assertIn(setting, service)
+        self.assertNotIn('EnvironmentFile', service)
         self.assertNotIn('--worker-env', service)
         self.assertIn('OnUnitInactiveSec=60s', timer)
         self.assertNotIn('WantedBy', service + timer)

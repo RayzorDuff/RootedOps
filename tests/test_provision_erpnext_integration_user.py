@@ -57,6 +57,11 @@ STANDARD = {
     'Journal Entry': [perm('Accounts User', *FULL), perm('Accounts Manager', *FULL)],
     'Customer': [perm('Sales User', 'read', 'write', 'create'), perm('Sales Manager', 'read', 'report'),
                  perm('Sales Master Manager', *FULL)],
+    'Commerce Order State': [perm('Sales Manager', 'read', 'write', 'create'), perm('Accounts Manager', 'read', 'write', 'create')],
+    'Commerce Financial Link': [perm('Accounts Manager', 'read', 'create')],
+    'Account': [perm('Accounts User', 'read'), perm('Accounts Manager', *FULL)],
+    'Stock Entry': [perm('Stock User', *FULL)],
+    'Delivery Note': [perm('Stock User', *FULL)],
     'User': [perm('System Manager', *FULL), perm('Desk User', 'select')],
 }
 
@@ -431,6 +436,60 @@ class ProvisionTest(Harness):
         self.assertIn('Blogger', roles)  # roles the profile does not name are left alone
         self.assertEqual(out['user']['user_type'], 'Website User')
 
+    def test_reconcile_removes_retired_roles_when_nothing_else_differs(self):
+        user = 'order-worker@erp.example.test'
+        code, out = self.cli('provision', profile='order-worker', user=user)
+        self.assertEqual(code, 0, out)
+        secret = self.fake.state['users'][user]['api_secret']
+        self.fake.state['users'][user]['roles'] += ['Sales User', 'Accounts Manager']
+        code, out = self.cli('verify', profile='order-worker', user=user)
+        self.assertEqual(code, 1)
+        code, out = self.cli('reconcile', profile='order-worker', user=user)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.fake.state['users'][user]['roles'], ['RootedOps Order Worker'])
+        self.assertEqual(self.fake.state['users'][user]['api_secret'], secret)
+
+    def test_order_worker_profile_least_privilege(self):
+        user = 'order-worker@erp.example.test'
+        code, out = self.cli('provision', profile='order-worker', user=user)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out['user']['user_type'], 'Website User')
+        self.assertIn('COMMERCE_ORDER_ERP_AUTHORIZATION=token ', self.dotenv.read_text())
+        self.assertIn('  ERP_AUTHORIZATION=token shared:unchanged', self.dotenv.read_text())
+        for grant in json.loads((ROOT / 'config/erpnext-integration-identities/order-worker.json').read_text())['grants']:
+            for flag in ('delete', 'cancel', 'amend', 'export'):
+                self.assertEqual(grant[flag], 0, (grant['doctype'], flag))
+            if grant['submit']:
+                self.assertEqual(grant['write'], 0, grant['doctype'])
+
+    def test_existing_identity_with_a_differently_named_role_is_reconciled_explicitly(self):
+        prior = 'Item Group Reader'
+        self.cli('provision')
+        account = self.fake.state['users'][self.user]
+        key = (account['api_key'], account['api_secret'])
+        account['roles'].append(prior)
+        self.fake.state['roles'][prior] = {'desk_access': 0, 'disabled': 0}
+        dotenv = self.dotenv.read_bytes()
+        code, out = self.cli('verify')
+        self.assertEqual((code, out['unreviewed_roles']), (0, [prior]))
+        code, out = self.cli('reconcile')
+        self.assertIn(prior, account['roles'])  # never guessed
+        code, out = self.cli('plan', '--retire-role', prior)
+        self.assertIn('retired_role_present', [f['code'] for f in out['findings']])
+        self.assertIn(prior, account['roles'])
+        code, out = self.cli('reconcile', '--retire-role', prior)
+        self.assertEqual((code, out['unreviewed_roles']), (0, []), out)
+        self.assertEqual(self.fake.state['users'][self.user]['roles'], ['RootedOps Catalog Metadata'])
+        self.assertIn(prior, self.fake.state['roles'])
+        account = self.fake.state['users'][self.user]
+        self.assertEqual((account['api_key'], account['api_secret']), key)
+        self.assertEqual(self.dotenv.read_bytes(), dotenv)
+
+    def test_a_reviewed_or_forbidden_role_cannot_be_named_for_retirement(self):
+        for role in ('RootedOps Catalog Metadata', 'System Manager'):
+            code, out = self.cli('reconcile', '--retire-role', role)
+            self.assertEqual(code, 2, out)
+
     def test_retired_role_cannot_also_be_assigned_or_mandatory(self):
         import provision_erpnext_integration_user as tool
         profile = json.loads((ROOT / 'config/erpnext-integration-identities/catalog-requests.json').read_text())
@@ -748,7 +807,7 @@ class ProfileTest(unittest.TestCase):
     def test_shipped_profiles_are_valid(self):
         for path in sorted(tool.PROFILE_DIR.glob('*.json')):
             self.assertEqual(tool.validate_profile(json.loads(path.read_text()), path.stem), [], path.name)
-        self.assertEqual({p.stem for p in tool.PROFILE_DIR.glob('*.json')} >= {'catalog-metadata', 'catalog-requests'},
+        self.assertEqual({p.stem for p in tool.PROFILE_DIR.glob('*.json')} >= {'catalog-metadata', 'catalog-requests', 'order-worker'},
                          True)
 
     def test_metadata_profile_matches_accepted_identity(self):

@@ -24,7 +24,7 @@ ROLES = {
                      'CLOVER_LIVE_MERCHANT_ID', 'CLOVER_LIVE_PRIVATE_KEY'},
         'optional': {'CLOVER_LIVE_PLATFORM_TOKEN', 'COMMERCE_JURISDICTION_EVIDENCE_KEY',
                      'COMMERCE_SHIPMENT_EVIDENCE_KEY', 'COMMERCE_CHECKOUT_TAX_EVIDENCE_KEY',
-                     'COMMERCE_ERP_LOCAL_TLS'},
+                     'COMMERCE_ERP_LOCAL_TLS', 'COMMERCE_ORDER_ERP_AUTHORIZATION'},
     },
     'checkout-tax': {
         'required': {'COMMERCE_CHECKOUT_TAX_TOKEN', 'COMMERCE_CHECKOUT_TAX_EVIDENCE_KEY'},
@@ -39,7 +39,7 @@ ROLES = {
     'gift-worker': {
         'required': {'COMMERCE_LIVE_INBOX_DSN', 'COMMERCE_LIVE_MP_DSN', 'ERP_AUTHORIZATION',
                      'COMMERCE_CHANNEL_TAX_EVIDENCE_KEY'},
-        'optional': set(),
+        'optional': {'COMMERCE_ORDER_ERP_AUTHORIZATION'},
     },
     # Appsmith-facing status, guided decisions, and bounded requeue. No payment or ERP posting credential.
     'operator': {
@@ -169,6 +169,9 @@ def project(source, destination, role):
                 dotenv_dsn(value)
                 value = systemd_dsn(value)
             seen[name] = value
+    # Dedicated order worker identity (profile order-worker); it replaces the shared ERPNext key for this role only.
+    if 'COMMERCE_ORDER_ERP_AUTHORIZATION' in seen:
+        seen['ERP_AUTHORIZATION'] = seen.pop('COMMERCE_ORDER_ERP_AUTHORIZATION')
     missing = sorted(spec['required'] - set(seen))
     if missing:
         raise MissingSetting('Missing order worker settings: ' + ', '.join(missing))
