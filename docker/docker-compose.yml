@@ -613,6 +613,12 @@ services:
             cp -a "/home/frappe/frappe-bench/apps/$$app" /out-apps/
           fi
         done
+        if [ -d /out-assets ]; then
+          if [ -d /home/frappe/frappe-bench/sites/assets ] && [ -z "$$(ls -A /out-assets 2>/dev/null)" ]; then
+            cp -a /home/frappe/frappe-bench/sites/assets/. /out-assets/
+          fi
+          chown -R frappe:frappe /out-assets
+        fi
     volumes:
       - erpnext_apps:/out-apps
     restart: "no"

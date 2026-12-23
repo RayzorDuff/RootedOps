@@ -151,6 +151,7 @@ class HostRecoveryTests(unittest.TestCase):
         self.assertEqual(receipt['erpnext_pins']['shared_assets_volume'],'erpnext_assets')
         core_cfg=yaml.safe_load((output/'core.yml').read_text())
         self.assertIn('erpnext_assets',core_cfg['volumes'])
+        self.assertIn('erpnext_assets:/out-assets',core_cfg['services']['erpnext-apps-init']['volumes'])
         for svc in recovery.ERP_FRESH_ASSET_RW_SERVICES:
             self.assertIn('erpnext_assets:/home/frappe/frappe-bench/sites/assets',core_cfg['services'][svc]['volumes'])
         self.assertIn('erpnext_assets:/home/frappe/frappe-bench/sites/assets:ro',core_cfg['services']['erpnext-frontend']['volumes'])

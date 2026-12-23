@@ -263,6 +263,8 @@ def prepare(output,rallly_path=None,hostname_suffix="-test",link_env=True):
             # per-container anonymous volumes (#239), without changing production Compose.
             # Full restores replace these mounts via recovery_bundle.configure_asset_volumes().
             config.setdefault('volumes',{})['erpnext_assets']=None
+            if 'erpnext-apps-init' in config['services']:
+                config['services']['erpnext-apps-init'].setdefault('volumes',[]).append('erpnext_assets:/out-assets')
             for svc in ERP_FRESH_ASSET_RW_SERVICES:
                 if svc in config['services']:
                     config['services'][svc].setdefault('volumes',[]).append('erpnext_assets:/home/frappe/frappe-bench/sites/assets')
