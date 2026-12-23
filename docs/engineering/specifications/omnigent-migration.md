@@ -6,8 +6,8 @@ This specification defines RootedOps's selective migration contract for importin
 
 | Component | Revision | Notes |
 | --- | --- | --- |
-| RootedOps `main` baseline | `1705a1db8112f11983d40fd53d7797e4a8088e77` | Includes Omnigent integration PRs #205, #206, #207, #209 |
-| Deployed upstream Omnigent (`v0.24.0`) | `0814a5599d516862ab6e1bfd5e5c09a31f76c559` | Production server image `ghcr.io/omnigent-ai/omnigent-server:v0.24.0` |
+| RootedOps `main` baseline | `517ac0b9fac917907c67507ad2cd36a5d5e5b9c9` | Includes Omnigent integration, worker routing, task orchestration, Dell qualification, and normative integration architecture |
+| Deployed upstream Omnigent (`v0.24.0`) | `0814a5599d516862ab6e1bfd5e5c09a31f76c559` | Production server image `ghcr.io/omnigent-ai/omnigent-server:v0.24.0` and locally verified binary |
 | Upstream Omnigent `main` inspected | `dc981546778e2550f6b5aecf0461c5ea7f28d2df` | Post-`v0.25.0`; verified no upstream ChatGPT importer exists yet |
 
 ## Existing upstream Omnigent capabilities
@@ -49,26 +49,40 @@ RootedOps implements the migration capability as an external local Python CLI (`
 
 Only official OpenAI account exports (`Settings -> Data controls -> Export data`) and explicit user-provided local files are supported. Scraping authenticated pages, requesting browser cookies, reusing ChatGPT credentials, or calling private ChatGPT endpoints are prohibited.
 
-| Data category | Official export availability | Migration handling |
-| --- | --- | --- |
-| Conversation IDs & titles | Present (`id` / `conversation_id`, `title`) | Preserved verbatim; `dedup_key = sha256("chatgpt:" + id)[:32]` |
-| Split conversation files | Present (`conversations.json` or `conversations-000.json`, ...) | Numerically sorted and merged cleanly |
-| Message IDs, roles, timestamps | Present in `mapping` nodes | Preserved in visible message headers and lossless archive JSON |
-| Parent-child trees, edits, regenerations | Present in `mapping` + `current_node` | Active branch rendered linearly; alternate branches summarized inline and full lossless tree attached as `chatgpt-archive-<id>.json` |
-| Archived status | Present (`is_archived`) | Recorded in provenance labels (`rootedops.migration.source_archived`); all imported archives default to `archived=true` in Omnigent |
-| Project membership | Partial (`gizmo_id` + `gizmo_type: "snorlax"` for Projects; other `gizmo_id` for Custom GPTs) | Grouped automatically during `inventory`; mapped to human Omnigent project names via reviewed manifest |
-| Project custom instructions | **Not exported** | Supplied and reviewed explicitly in `manifest.json` (`project_instructions`), never invented |
-| Project sidebar reference files | **Not reliably exported** | Approved local file paths listed in `manifest.json` (`local_reference_files`) |
-| Uploaded files / DALL-E images | Partial (some exports bundle `file-*` or media; others include expired `file-service://` pointers only) | Bundled files uploaded only when `include_bundled_attachments=true`; pointer-only items recorded as metadata without fetching external URLs |
-| ChatGPT cross-chat Memory | **Omitted from standard ZIP** | Reviewed and authored explicitly in `manifest.json` (`memory_entries`, `approved: true`) |
-| Account custom instructions | Sometimes in `user.json` | Detected in `inventory` only; never blindly promoted into Omnigent memory |
+| Data category | Official export availability | Classification | Migration handling |
+| --- | --- | --- | --- |
+| Conversation IDs & titles | Present (`id` / `conversation_id`, `title`) | `present_in_export` | Preserved verbatim (titles redacted before upload); `dedup_key = sha256("chatgpt:" + id)[:32]` |
+| Split conversation files | Present (`conversations.json` or `conversations-000.json`, ...) | `present_in_export` | Numerically sorted and merged cleanly without duplicating the ZIP |
+| Message IDs, roles, timestamps | Present in `mapping` nodes (`user`, `assistant`, `system`, `tool`) | `present_in_export` | Preserved in visible message headers and lossless archive JSON |
+| Parent-child trees, edits, regenerations | Present in `mapping` + `current_node` | `present_in_export` | Active branch rendered linearly; alternate/hidden branches preserved and redacted across the full tree |
+| Code blocks & terminal transcripts | Present (Markdown fences, `code`, `execution_output`) | `present_in_export` | Counted in completeness report; preserved strictly as non-executable text |
+| Tool calls & tool results | Present where exported (`author.role=tool`, `recipient`, `execution_output`) | `present_in_export` | Summarized in completeness report; preserved as non-executable historical records (never replayed) |
+| Source links & citations | Present where exported (`metadata.citations`, `content_references`, `search_result_groups`, `tether_quote`) | `present_in_export` | Extracted, redacted, and preserved in lossless archive JSON; domain counts reported in sanitized report |
+| Model identity | Present where exported (`metadata.model_slug`, `default_model_slug`) | `present_in_export` | Preserved in message headers, archive JSON, and completeness distribution |
+| Conversation-level metadata | Present (`is_archived`, `is_starred`, `conversation_origin`, `memory_scope`, `workspace_id`, `plugin_ids`) | `present_in_export` | Captured in lossless archive JSON and provenance labels; imported archives default to `archived=true` |
+| Project membership & instructions | Partial (`gizmo_id` + `gizmo_type: "snorlax"` only; **no custom instructions or sidebar files**) | `requires_supplemental_manifest` | Grouped in `inventory` / anonymized in `completeness-report`; human names, instructions, and approved `local_reference_files` supplied via reviewed manifest |
+| Uploaded files / screenshots / artifacts | Partial (some bundled in ZIP; expired `file-service://` / `sediment://` pointers unbundled) | `partial_requires_verification` | Bundled attachments checksummed (SHA-256), text attachments redacted and secret-scanned before upload; pointer-only items recorded as metadata without fetching external URLs |
+| Deleted chats, tombstoned slots, unsupported `content_type`, cross-chat Memory | Omitted or unavailable in ZIP | `unrecoverable_from_export` | Counts and unsupported content types reported explicitly in `completeness-report`; durable memory authored explicitly in reviewed manifest |
 
-## Four-layer knowledge separation and continuation
+### Operator procedure: local sanitized completeness inventory
 
-1. **Historical conversation archive:** Read-only archived Omnigent session (`omnigent.import.source=chatgpt`, `rootedops.migration.record_kind=historical_archive`) plus lossless tree JSON artifact. Never executes commands or replays historical tool calls.
-2. **Reviewed durable memory:** Explicitly approved distilled entries (`approved: true`) written to Omnigent's native `/user/`, `/feedback/`, `/projects/<repo>/`, or `/reference/` namespaces after deduplication.
-3. **Current verified project state:** Never assumed from historical chats. Every continuation brief instructs the target native agent to inspect current Git branch, commit SHA, working tree, and repository files first.
-4. **Cross-agent continuation session:** Created separately via `scripts/omnigent_chatgpt_migrate.py continue` (`POST /v1/sessions`) targeting an operator-chosen harness (`antigravity`, `codex`, `claude`, `opencode`, etc.), optional host (`ai-dank`, `ai-edanks`, `ai-rooted`), explicit absolute workspace path, and Git checkpoint. Changing hosts never implies that uncommitted files or provider credentials moved.
+To inspect a real ChatGPT export locally without uploading the archive or emitting private text:
+
+```bash
+python3 scripts/omnigent_chatgpt_migrate.py completeness-report \
+  /path/to/chatgpt-export.zip \
+  --output "$HOME/.local/share/rootedops-chatgpt-migration/completeness-report.json"
+```
+
+The report leaves the source archive untouched (recording its streaming SHA-256), verifies bundled member checksums, and outputs **only** counts, date spans, anonymized `gizmo_id` hashes, content/model/role distributions, attachment availability, and gap classifications — zero raw titles, message bodies, filenames, or secrets.
+
+## Five-layer knowledge separation, shared retrieval, and continuation
+
+1. **Original historical records:** Read-only archived Omnigent sessions (`omnigent.import.source=chatgpt`, `rootedops.migration.record_kind=historical_archive`) plus lossless tree JSON artifacts and checksummed attachments. Treated strictly as untrusted historical data; never executes commands or replays historical tool calls.
+2. **Disposable search & semantic indexes (`integrations/omnigent_migration/retrieval.py`):** Rebuildable retrieval index kept strictly separate from authoritative archives (local mode-`0600` SQLite FTS5 + optional hybrid RRF now; separately managed PostgreSQL 16 `tsvector`/`pg_trgm`/`pgvector` DDL for Phase 2). Supports exact technical identifiers (`#216`, SHAs, env vars), multi-term queries, project scoping, date-range filtering, attachment content retrieval, strict context token budgets, explicit uncertainty/missing-information diagnostics, and fail-closed provider data-classification enforcement (per `docs/ai/free-inference-providers.json`). See [Omnigent shared context retrieval decision](../decisions/omnigent-shared-context-retrieval.md).
+3. **Reviewed durable memory (`integrations/omnigent_migration/knowledge.py`):** Explicitly approved distilled entries (`approved: true`) written to Omnigent's native `/user/`, `/feedback/`, `/projects/<repo>/`, or `/reference/` namespaces after deduplication. `propose-memory` emits `approved: false` candidates with source provenance, dates, and conflict/supersession detection; historical statements are never auto-promoted.
+4. **Current authoritative repository specifications:** Maintained docs (`AGENTS.md`, `docs/`) and live Git state always take precedence over historical chats.
+5. **Verified operational & worker acceptance evidence:** Recorded acceptance artifacts (`docs/engineering/acceptance/`) and separate cross-agent continuation sessions (`continue`, optionally `--emit-216-task`) that verify current Git branch, SHA, and working tree first.
 
 ## Privacy, security, and untrusted-data invariants
 
@@ -80,20 +94,34 @@ Only official OpenAI account exports (`Settings -> Data controls -> Export data`
 - Probable secret patterns block live import by default until redacted via reviewed `redaction_rules` or excluded.
 - Historical tool calls, code blocks, and execution outputs are rendered exclusively as read-only text messages (`input_text` / `output_text`), never as `function_call`, `terminal_command`, or `slash_command` items.
 
-## Backup and recovery integration
+## Backup, recovery, and `#306` artifact lifecycle integration
 
-All imported server records are stored exclusively in Omnigent's existing persistent stores:
+All authoritative imported server records are stored exclusively in Omnigent's existing persistent stores:
 
 - PostgreSQL (`conversations`, `conversation_items`, `conversation_labels`, `projects`, `files`, `memories`) -> captured in `db/omnigent-postgres.sql.gz`.
 - Server artifacts (`/data/artifacts` inside `omnigent_data`) -> captured in `volumes/omnigent_data.tgz`.
 
-No additional persistent server storage is introduced. RootedOps's existing `backup/backup-stack.sh`, `scripts/recovery_bundle.py`, and `backup/restore-stack.sh` cover all migrated data in both global and grouped `chat` snapshot modes.
+No additional persistent server storage is introduced for Phase 1. RootedOps's existing `backup/backup-stack.sh`, `scripts/recovery_bundle.py`, and `backup/restore-stack.sh` cover all migrated data in both global and grouped `chat` snapshot modes.
+
+### Storage boundaries, index rebuilding, and upgrade preservation
+
+| Store | Location | Backup & retention rule | Rebuild / restore behavior |
+| --- | --- | --- | --- |
+| Original ChatGPT export archive | Operator private mode-`0700` dir outside Git | **Immutable durable source.** Never modified or uploaded raw; never eligible for `#306`/`#212` cleanup. | Retained locally by operator. |
+| Imported Omnigent sessions, artifacts & memories | `omnigent_pgdata` + `omnigent_data` (`/data/artifacts`) | **Authoritative server archive.** Covered by nightly `db/omnigent-postgres.sql.gz` + `volumes/omnigent_data.tgz`. Never deleted upon issue closure or workspace archival. | Restored via `backup/restore-stack.sh` with `COMPOSE_PROFILES` empty; preserves `archived=true`, `host_id=null`, `runner_id=null`, non-executable labels across Omnigent upgrades. |
+| Disposable retrieval index | Local private `context-index.sqlite3` (mode `0600`) or Phase 2 separate Postgres retrieval DB | **Disposable derived state.** Excluded from critical source archives; safe to delete and rebuild. | Rebuild deterministically after restore or Omnigent upgrade via `index-build --rebuild --server <url> --spec-doc ...`. Incremental updates skip unchanged `content_hash` chunks; `delete_source` removes deleted sources cleanly. |
+| Migration manifest & state ledger | Operator private mode-`0700` dir (mode `0600`) | Operator private operational state. | Ledger can be reconstructed from Omnigent server labels (`omnigent.import.source=chatgpt`, `rootedops.migration.dedup_key`) on any machine without duplicate imports. |
 
 During an isolated TestN restore:
 - `COMPOSE_PROFILES` remains empty and `omnigent` remains stopped.
 - Imported historical sessions have `host_id=null`, `runner_id=null`, `archived=true`, and no scheduled tasks, so they cannot trigger automatic task replay or runner contact even when Omnigent is started for isolated verification.
+- After restore verification, rebuild the disposable retrieval index from the restored server's REST API (`index-build --rebuild`) and confirm retrieved excerpts match expected provenance and non-execution invariants.
+
+Coordination with `#306` (`scripts/recovery_artifact_cleanup.py`): historical conversations, source ChatGPT archives, and reviewed durable memories are distinct from ephemeral recovery staging artifacts or archived worker worktrees and must never be targeted for deletion merely because a development issue closes or a workspace is archived.
 
 Native runner disaster recovery remains separately tracked in RootedOps issue #210.
+
+See [Omnigent ChatGPT migration synthetic acceptance](../acceptance/omnigent-chatgpt-migration.md) for full measured benchmark numbers, backup/restore verification, and real-vs-mock component coverage.
 
 ## Independent review and `v0.24.0` contract fixes
 

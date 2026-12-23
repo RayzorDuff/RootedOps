@@ -8,14 +8,19 @@ Local-first, zero-fork Python CLI and library for selectively migrating official
 - **Python standard library only:** Runs on both macOS (for local archive preparation) and Linux without external runtime packages.
 - **Default-deny and dry-run by default:** Nothing is selected without an explicit reviewed manifest, and no Omnigent server mutation occurs without both `--apply` and `--confirm-import` (or `--confirm-continuation`).
 - **Non-executable historical archives:** Imported ChatGPT conversations are seeded as history-only sessions (`host_type="external"`, no `host_id`, no `runner_id`, no native `external_session_id`), labeled `omnigent.import.source=chatgpt`, archived immediately, and accompanied by a lossless message-tree JSON artifact.
-- **Four-layer knowledge separation:** Keeps historical transcripts, reviewed durable memory (`/projects/<repo>/...`, `/user/...`, `/feedback/...`, `/reference/...`), current verified Git/workspace state, and new executable continuation briefs cleanly separated.
+- **Five-layer knowledge separation:** Keeps (1) original immutable historical archives, (2) disposable rebuildable retrieval indexes, (3) reviewed durable Omnigent memory (`/projects/<repo>/...`, `/user/...`, `/feedback/...`, `/reference/...`), (4) authoritative repository specifications, and (5) verified operational/worker acceptance evidence cleanly separated.
+- **Provider data-classification enforcement:** Blocks private historical excerpts from free cloud providers whose policy permits training or requires public data (per `docs/ai/free-inference-providers.json`) while supporting local Dell Ollama and authorized subscription/private workers within strict token budgets.
 
 ## Operator workflow (synthetic or private local directory)
 
-Keep real ChatGPT exports, selection manifests, state ledgers, and staged context files in a private mode-`0700` directory outside Git (for example `$HOME/.local/share/rootedops-chatgpt-migration`). Never commit real archives or credentials.
+Keep real ChatGPT exports, selection manifests, state ledgers, disposable retrieval indexes, and staged context files in a private mode-`0700` directory outside Git (for example `$HOME/.local/share/rootedops-chatgpt-migration`). Never commit real archives or credentials.
 
 ```bash
-# 1. Inspect an official ChatGPT export ZIP or unpacked directory locally (read-only)
+# 1a. Produce a sanitized completeness report locally (NO raw titles, message text, filenames, or secrets)
+python3 scripts/omnigent_chatgpt_migrate.py completeness-report /path/to/chatgpt-export.zip \
+  --output "$HOME/.local/share/rootedops-chatgpt-migration/completeness-report.json"
+
+# 1b. Full local read-only inventory (private mode 0600, contains titles and gizmo_id groups)
 python3 scripts/omnigent_chatgpt_migrate.py inventory /path/to/chatgpt-export.zip \
   --output "$HOME/.local/share/rootedops-chatgpt-migration/inventory.json"
 
@@ -24,15 +29,21 @@ python3 scripts/omnigent_chatgpt_migrate.py init-manifest /path/to/chatgpt-expor
   --output "$HOME/.local/share/rootedops-chatgpt-migration/manifest.json"
 
 # 3. Review and edit manifest.json privately:
-#    - Set selected=true only for intended projects/conversations
-#    - Add explicit exclusions and redaction_rules
+#    - Set selected=true only for intended projects/conversations (optional date-range bounds)
+#    - Add explicit exclusions and redaction_rules (applies to titles, full tree, citations, and text attachments)
 #    - Supply project_instructions, objectives, decisions, and local references
-#    - Set approved=true individually on reviewed durable memory_entries
+#    - Optionally propose durable memory candidates (always approved=false) with conflict detection:
+python3 scripts/omnigent_chatgpt_migrate.py propose-memory /path/to/chatgpt-export.zip \
+  --manifest "$HOME/.local/share/rootedops-chatgpt-migration/manifest.json" \
+  --project RootedOps \
+  --spec-doc docs/engineering/specifications/integration-architecture.md \
+  --output "$HOME/.local/share/rootedops-chatgpt-migration/proposed-memories.json"
 
-# 4. Preview the dry-run plan (optional --server checks existing projects, duplicates, and /v1/memory)
+# 4. Preview the dry-run plan (optional date range & --server duplicate/memory checks)
 python3 scripts/omnigent_chatgpt_migrate.py plan /path/to/chatgpt-export.zip \
   --manifest "$HOME/.local/share/rootedops-chatgpt-migration/manifest.json" \
   --state "$HOME/.local/share/rootedops-chatgpt-migration/state.json" \
+  --created-after 2025-01-01T00:00:00Z \
   --server https://omnigent.dankmushrooms.net
 
 # 5. Execute the approved import only after operator approval (requires both --apply and --confirm-import)
@@ -43,11 +54,20 @@ python3 scripts/omnigent_chatgpt_migrate.py import /path/to/chatgpt-export.zip \
   --server https://omnigent.dankmushrooms.net \
   --apply --confirm-import
 
-# 6. Search archived historical conversations locally or on Omnigent
-python3 scripts/omnigent_chatgpt_migrate.py search \
+# 6a. Build or rebuild the disposable shared context retrieval index (mode 0600, separate from archives)
+python3 scripts/omnigent_chatgpt_migrate.py index-build \
+  --index "$HOME/.local/share/rootedops-chatgpt-migration/context-index.sqlite3" \
   --server https://omnigent.dankmushrooms.net \
+  --spec-doc docs/engineering/specifications/integration-architecture.md \
+  --spec-doc docs/engineering/decisions/omnigent-task-orchestration.md
+
+# 6b. Retrieve budgeted, provenance-preserving context excerpts for any authorized worker
+python3 scripts/omnigent_chatgpt_migrate.py retrieve \
+  --index "$HOME/.local/share/rootedops-chatgpt-migration/context-index.sqlite3" \
   --project RootedOps \
-  --query "host-gateway"
+  --target-provider dell-ollama \
+  --max-tokens 2000 \
+  --query "n8n Appsmith external orchestration #293"
 
 # 7. Prepare a separate cross-agent continuation session (dry-run by default)
 #    Optional: add --emit-216-task <path> --repository OWNER/NAME to export a #216 task draft JSON
@@ -67,6 +87,10 @@ python3 scripts/omnigent_chatgpt_migrate.py serve \
   --state-dir "$HOME/.local/share/rootedops-chatgpt-migration" \
   --server https://omnigent.dankmushrooms.net \
   --port 18090
+
+# 9. Synthetic scale benchmarks and zero-paid-inference retrieval qualification
+python3 scripts/omnigent_chatgpt_migrate.py benchmark --sizes 25,100
+python3 scripts/omnigent_chatgpt_migrate.py qualify-retrieval
 ```
 
 ## Project continuity templates
