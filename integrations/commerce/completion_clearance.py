@@ -34,6 +34,53 @@ def _current(record):
     return record
 
 
+def _current_payment(event, number, payment_id, total):
+    """Read this payment from Clover now. A refund, void, reversal or dispute signal refuses."""
+    identity = '|'.join((payment_id, 'USD', total))
+    if hashlib.sha256(identity.encode()).hexdigest() != event['payment_digest']:
+        raise ValueError('Payment identity changed')
+    merchant, token = os.environ['CLOVER_LIVE_MERCHANT_ID'], os.environ['CLOVER_LIVE_PLATFORM_TOKEN']
+    if not token:
+        raise ValueError('Independent merchant payment required')
+    order = dict(site_key='danks.store', external_order_id=event['order_id'], payment_processor='clover',
+                 processor_payment_id=payment_id, total=total, currency='USD', refunds=[])
+    client = CloverSandboxEvidence(site_key=order['site_key'], merchant_id=merchant, enabled=True,
+        production=True, private_key=os.environ['CLOVER_LIVE_PRIVATE_KEY'], platform_token=token,
+        transport=lambda i, k: _current(get_charge(i, k, production=True)),
+        payment_transport=lambda *args: _current(get_payment(*args)))
+    proof = client.evidence(order, reviewed_order={'id': event['order_id'], 'number': number})
+    if proof.get('capture_verification') != 'matching_merchant_payment_auth_closed':
+        raise ValueError('Independent merchant payment required')
+
+
+PAID_SCOPE = 'standing-clover-v1'
+
+
+def paid_key():
+    """Separate from the reviewed and zero-balance keys, so each scope can be withdrawn alone."""
+    key = os.environ.get('ROOTEDOPS_PAID_COMPLETION_KEY', '')
+    if (not re.fullmatch('[0-9a-f]{64}', key)
+            or key in (os.environ.get('ROOTEDOPS_COMPLETION_KEY'), os.environ.get('ROOTEDOPS_ZERO_BALANCE_KEY'))):
+        raise ValueError('A separate paid completion key is required')
+    return key
+
+
+def authorize_paid_policy(event, number, payment_id, total, origin, terminal_sent, *, policy):
+    """Clear one paid order under the reviewed standing policy, on Clover evidence read now.
+
+    No acquirer dispute review is claimed: a dispute that Clover does not report on the payment is handled as
+    an exception by the operator.
+    """
+    key = paid_key()
+    if (origin != 'https://dankmushrooms.net' or not re.fullmatch(r'(0|[1-9][0-9]*)\.\d{2}', str(total))
+            or total == '0.00' or not payment_id or not str(number).strip()):
+        raise ValueError('Current single-order paid evidence required')
+    _current_payment(event, number, payment_id, total)
+    return _signed(dict(scope=PAID_SCOPE, policy=policy['policy_id'], policy_sha256=policy['sha256'],
+                        merchant=os.environ['CLOVER_LIVE_MERCHANT_ID'], origin=origin, number=number,
+                        checked_at=int(time.time()), terminal_email_sent=terminal_sent, event=event), key)
+
+
 def authorize(event, review, origin, terminal_sent):
     merchant = os.environ['CLOVER_LIVE_MERCHANT_ID']
     key = os.environ['ROOTEDOPS_COMPLETION_KEY']
@@ -53,18 +100,7 @@ def authorize(event, review, origin, terminal_sent):
             or review['currency'] != 'USD' or not re.fullmatch(r'(0|[1-9][0-9]*)\.\d{2}', review['total'])
             or review['total'] == '0.00'):
         raise ValueError('Current single-order review required')
-    identity = '|'.join(review[k] for k in ('payment_id', 'currency', 'total'))
-    if hashlib.sha256(identity.encode()).hexdigest() != event['payment_digest']:
-        raise ValueError('Payment identity changed')
-    order = dict(site_key='danks.store', external_order_id=event['order_id'], payment_processor='clover',
-                 processor_payment_id=review['payment_id'], total=review['total'], currency='USD', refunds=[])
-    client = CloverSandboxEvidence(site_key=order['site_key'], merchant_id=merchant, enabled=True,
-        production=True, private_key=os.environ['CLOVER_LIVE_PRIVATE_KEY'], platform_token=token,
-        transport=lambda i, k: _current(get_charge(i, k, production=True)),
-        payment_transport=lambda *args: _current(get_payment(*args)))
-    proof = client.evidence(order, reviewed_order={'id': event['order_id'], 'number': review['number']})
-    if proof.get('capture_verification') != 'matching_merchant_payment_auth_closed':
-        raise ValueError('Independent merchant payment required')
+    _current_payment(event, review['number'], review['payment_id'], review['total'])
     claims = dict(scope='reviewed-clover-v1', merchant=merchant, origin=origin, number=review['number'],
                   checked_at=review['checked_at'], terminal_email_sent=terminal_sent,
                   review_sha256=hashlib.sha256(json.dumps(review, sort_keys=True).encode()).hexdigest(),

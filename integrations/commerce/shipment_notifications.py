@@ -1296,6 +1296,8 @@ def _load_order_snapshots(pg, cfg: dict, woo_origin: str, woo_auth: str, *, orde
                 fulfillment_method=order_method,
                 assignment_methods=list(assignment_methods or ()),
                 payment_mode=mode,
+                total=snapshot.get('total'),
+                processor_payment_id=snapshot.get('processor_payment_id'),
                 order_items=order_items,
                 order_lines=order_lines,
                 cancelled=status == 'cancelled',
@@ -1469,9 +1471,12 @@ def _main():
     if args.authorization:
         from runtime_authorization import require as require_authorization
         require_authorization(args.authorization, args.config, ('notifications',))
-    from completion_policy import load as load_completion_policy, require_current
+    from completion_policy import load as load_completion_policy, load_paid, require_current
     try:
         zero_balance = load_completion_policy(cfg)
+        paid_policy = load_paid(cfg)
+        if paid_policy and cfg.get('complete_orders') is not True:
+            raise ValueError('paid_completion requires complete_orders and completion_start_iso')
     except ValueError as exc:
         parser.error(str(exc))
     complete_orders = cfg.get('complete_orders') is True
@@ -1503,6 +1508,8 @@ def _main():
             'completion_start_iso': cfg.get('completion_start_iso'),
             'zero_balance_completion': zero_balance and {
                 k: zero_balance[k] for k in ('policy_id', 'sha256', 'treatments', 'valid_from', 'valid_through')},
+            'paid_completion': paid_policy and {
+                k: paid_policy[k] for k in ('policy_id', 'sha256', 'valid_from', 'valid_through')},
         }))
         return
     if args.command == 'reconcile-completions':
@@ -1589,6 +1596,9 @@ def _main():
 
     import psycopg
     from zero_balance_completion import Records, complete
+    import paid_completion
+    # Like zero-balance: without a verified activation, notifications run and standing completion stays off.
+    standing_paid = paid_policy if args.authorization and isolated is None and cfg.get('site_key') == 'danks.store' else None
     conn = sqlite3.connect(str(args.ledger))
     try:
         init_ledger(conn)
@@ -1624,9 +1634,14 @@ def _main():
                         require_order_created_at=True,
                         send_delivered_email=send_delivered,
                         send_collected_email=send_collected,
-                        complete_orders=complete_orders and datetime.fromisoformat(snap['order_created_at'])
-                        >= activation,
+                        complete_orders=not paid_policy and complete_orders
+                        and datetime.fromisoformat(snap['order_created_at']) >= activation,
                     ))
+                    if (standing_paid and snap['payment_mode'] == 'paid' and _remote.get('order_status') == 'processing'
+                            and datetime.fromisoformat(snap['order_created_at']) >= activation):
+                        dispatched.append(paid_completion.complete(
+                            conn, snap, _remote, policy=standing_paid, origin=woo_origin, cutoff_iso=cfg['cutoff_iso'],
+                            deliver=deliver, reconcile=reconcile))
                 except (NotificationBlocked, KeyError, TypeError, ValueError, OSError, RuntimeError) as exc:
                     dispatched.append(dict(order_id=snap['order_id'], review=type(exc).__name__))
                 if records is None or snap['payment_mode'] != 'zero_balance':

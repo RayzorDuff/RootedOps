@@ -64,12 +64,21 @@ add_filter('woocommerce_email_enabled_customer_completed_order', function ($enab
 // Each scope has its own key. The unattended worker holds only the zero-balance key, so it cannot
 // clear an order that has an amount to pay. Equal keys disable the zero-balance scope.
 function rootedops_mp_clearance_key($scope) {
-    $names = array('reviewed-clover-v1' => 'ROOTEDOPS_COMPLETION_KEY', 'zero-balance-v1' => 'ROOTEDOPS_ZERO_BALANCE_KEY');
+    $names = array('reviewed-clover-v1' => 'ROOTEDOPS_COMPLETION_KEY', 'zero-balance-v1' => 'ROOTEDOPS_ZERO_BALANCE_KEY',
+        'standing-clover-v1' => 'ROOTEDOPS_PAID_COMPLETION_KEY');
     $name = is_string($scope) ? ($names[$scope] ?? '') : '';
     $key = $name && defined($name) ? constant($name) : '';
     if (!is_string($key) || !preg_match('/^[a-f0-9]{64}$/D', $key)) return '';
-    if ($scope === 'zero-balance-v1' && defined('ROOTEDOPS_COMPLETION_KEY') && ROOTEDOPS_COMPLETION_KEY === $key) return '';
+    // No scope may share another scope's key.
+    foreach ($names as $other => $constant) {
+        if ($other !== $scope && $scope !== 'reviewed-clover-v1' && defined($constant) && constant($constant) === $key) return '';
+    }
     return $key;
+}
+
+function rootedops_mp_paid_policy() {
+    return defined('ROOTEDOPS_PAID_COMPLETION_POLICY') && is_string(ROOTEDOPS_PAID_COMPLETION_POLICY)
+        && preg_match('/^[a-z0-9][a-z0-9-]{7,63}$/D', ROOTEDOPS_PAID_COMPLETION_POLICY) ? ROOTEDOPS_PAID_COMPLETION_POLICY : '';
 }
 
 function rootedops_mp_zero_balance_policy() {
@@ -94,7 +103,20 @@ function rootedops_mp_reviewed_clearance($allow, $order, $event = null, $sent = 
         && ($claims['terminal_email_sent'] ?? null) === $sent
         && ($claims['event'] ?? null) === $event
         && $order->get_currency() === 'USD'
-        && (rootedops_mp_clover_scope($claims, $order) || rootedops_mp_zero_balance_scope($claims, $order));
+        && (rootedops_mp_clover_scope($claims, $order) || rootedops_mp_zero_balance_scope($claims, $order)
+            || rootedops_mp_standing_paid_scope($claims, $order));
+}
+
+// Off unless this site names the same policy. Disputed or refunded orders are refused before this point.
+function rootedops_mp_standing_paid_scope($claims, $order) {
+    return rootedops_mp_paid_policy()
+        && ($claims['scope'] ?? '') === 'standing-clover-v1'
+        && ($claims['policy'] ?? '') === rootedops_mp_paid_policy()
+        && defined('ROOTEDOPS_CLOVER_MERCHANT') && ROOTEDOPS_CLOVER_MERCHANT
+        && ($claims['merchant'] ?? '') === ROOTEDOPS_CLOVER_MERCHANT
+        && $order->get_payment_method() === 'clover_payments' && (float) $order->get_total() > 0
+        && $order->get_transaction_id()
+        && !$order->get_meta('_rootedops_disputed', true) && !$order->get_meta('_rootedops_chargeback', true);
 }
 
 function rootedops_mp_clover_scope($claims, $order) {
@@ -973,6 +995,9 @@ function rootedops_mp_fulfillment_events_status($request) {
         // Lets the worker see before signing whether this site holds the same policy and key.
         'zero_balance_check' => rootedops_mp_zero_balance_policy() && rootedops_mp_clearance_key('zero-balance-v1')
             ? hash('sha256', 'zero-balance-v1|' . rootedops_mp_zero_balance_policy() . '|' . rootedops_mp_clearance_key('zero-balance-v1'))
+            : null,
+        'paid_completion_check' => rootedops_mp_paid_policy() && rootedops_mp_clearance_key('standing-clover-v1')
+            ? hash('sha256', 'standing-clover-v1|' . rootedops_mp_paid_policy() . '|' . rootedops_mp_clearance_key('standing-clover-v1'))
             : null,
         'events' => $events,
     );

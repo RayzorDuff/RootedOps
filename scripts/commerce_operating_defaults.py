@@ -42,7 +42,7 @@ def read(path):
     return value
 
 
-def defaults(config, zero_balance=None):
+def defaults(config, zero_balance=None, paid=None):
     """(candidates by file name, changes, notes)."""
     order, notices = read(config / 'commerce-order.json'), read(config / 'commerce-notifications.json')
     wanted, notes = {}, []
@@ -65,7 +65,11 @@ def defaults(config, zero_balance=None):
             notes.append('Zero-balance completion stays off: no reviewed policy was given')
         if 'zero_balance_completion_policy' in notices:
             wanted['commerce-notifications.json']['zero_balance_completion_policy'] = None
-        if notices.get('complete_orders') is not True:
+        if paid:
+            start = notices.get('completion_start_iso') or paid.get('valid_from')
+            wanted['commerce-notifications.json'].update(paid_completion=paid, complete_orders=True,
+                                                         completion_start_iso=start)
+        elif not (notices.get('paid_completion') or {}).get('enabled'):
             notes.append('Paid orders stay in processing until the operator completes them after the Clover review')
     if order and order.get('inbox_database') and order.get('site_key', (notices or {}).get('site_key')):
         wanted['commerce-woo-scheduler.json'] = dict(
@@ -91,11 +95,12 @@ def defaults(config, zero_balance=None):
         notes.append('commerce-stock.json is missing: the scoped stock publisher is not configured')
     if 'commerce-notifications.json' in candidates:
         completion_policy.load(candidates['commerce-notifications.json'])
+        completion_policy.load_paid(candidates['commerce-notifications.json'])
     return candidates, changes, notes
 
 
-def plan(config, output, zero_balance=None):
-    candidates, changes, notes = defaults(config, zero_balance)
+def plan(config, output, zero_balance=None, paid=None):
+    candidates, changes, notes = defaults(config, zero_balance, paid)
     changed = sorted({c['file'] for c in changes})
     output.mkdir(mode=0o700)
     files = {}
@@ -144,13 +149,17 @@ def main():
     parser.add_argument('--output', type=Path, help='New private directory for the candidate files (plan)')
     parser.add_argument('--zero-balance-review', type=Path,
                         help='Private JSON file with the reviewed zero_balance_completion block (plan)')
+    parser.add_argument('--paid-completion-review', type=Path,
+                        help='Private JSON file with the reviewed paid_completion block (plan)')
     args = parser.parse_args()
     if args.command == 'status':
         report = status(args.config_dir)
     else:
         if not args.output:
             parser.error('plan needs --output')
-        report = plan(args.config_dir, args.output, read(args.zero_balance_review) if args.zero_balance_review else None)
+        report = plan(args.config_dir, args.output,
+                      read(args.zero_balance_review) if args.zero_balance_review else None,
+                      read(args.paid_completion_review) if args.paid_completion_review else None)
     print(json.dumps(report, indent=2))
 
 
