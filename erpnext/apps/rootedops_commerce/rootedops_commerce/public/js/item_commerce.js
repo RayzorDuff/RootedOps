@@ -1,6 +1,21 @@
 /* ERP Item form: canonical product content from Commercial Product Content.
  * This preview stores no duplicate Item fields and never publishes to Woo.
  */
+// The editorial save requires every reviewed field. Frappe's dialog.get_values()
+// leaves out empty optional fields, so send each one explicitly ("" when blank).
+const ROOTEDOPS_EDITORIAL_FIELDS = ["public_title", "short_description", "full_description",
+                                    "seo_title", "seo_description"];
+function rootedops_editorial_values(dialog) {
+  const checked = dialog.get_values();
+  if (!checked) return null;
+  const values = { publication_status: checked.publication_status };
+  ROOTEDOPS_EDITORIAL_FIELDS.forEach((name) => {
+    const value = dialog.get_value(name);
+    values[name] = value == null ? "" : String(value);
+  });
+  return values;
+}
+
 frappe.ui.form.on("Item", {
   refresh(frm) {
     const wrapper = frm.fields_dict.rootedops_commerce_preview;
@@ -86,7 +101,7 @@ frappe.ui.form.on("Item", {
               primary_action_label: __("Save in ERPNext")
             });
             dialog.set_primary_action(__("Save in ERPNext"), async () => {
-              const values = dialog.get_values();
+              const values = rootedops_editorial_values(dialog);
               if (!values) return;
               dialog.get_primary_btn().prop("disabled", true);
               try {

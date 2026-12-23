@@ -433,6 +433,48 @@ class ShipmentNotificationTests(unittest.TestCase):
         self.assertEqual(res3['status'], 'sent')
         self.assertEqual(len(self.woo.emails), 1)
 
+    def corrected_order(self, **box):
+        base = dict(self.shipment, preparation='ready', packaged_at='2026-12-14T14:00:00Z', dropoff_planned=True,
+                    postage_mode='manual', manual_receipt=True, postage_recorded_at='2026-12-14T15:00:00Z',
+                    print_state='unqueued')
+        return dict(order_id='9001', order_created_at='2026-12-14T10:00:00Z', order_status='processing',
+                    boxes=[dict(base, **box)])
+
+    def sync(self, order):
+        return sn.sync_order_notifications(self.db, order, cutoff_iso=self.cutoff, deliver=self.woo.deliver,
+                                           reconcile=self.woo.reconcile, enabled=True)
+
+    def emails(self):
+        return [(email, event.get('tracking_number')) for _, email, event in self.woo.emails]
+
+    def test_unsupported_carrier_is_blocked_then_sent_once_after_correction(self):
+        with self.assertRaises(sn.NotificationBlocked):
+            self.sync(self.corrected_order(carrier='Local courier', tracking_number='LC-1', handoff_at='2026-12-14T18:00:00Z'))
+        self.assertEqual(self.emails(), [])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM shipment_notifications WHERE tracking_number<>''").fetchone(), (0,))
+        fixed = self.corrected_order(carrier='UPS', tracking_number='1Z0000000000000001', handoff_at='2026-12-14T18:00:00Z')
+        self.sync(fixed); self.sync(fixed)
+        self.assertEqual(self.emails(), [('rootedops_shipment_ready', '1Z0000000000000001'),
+                                         ('rootedops_carrier_handover', '1Z0000000000000001')])
+
+    def test_corrected_tracking_after_handover_sends_one_new_handover_email(self):
+        handoff = '2026-12-14T18:00:00Z'
+        self.sync(self.corrected_order(handoff_at=handoff))
+        self.woo.emails.clear()
+        corrected = self.corrected_order(handoff_at=handoff, tracking_number='9400111899223456789999')
+        for _ in range(2):
+            self.sync(corrected)
+        self.assertEqual(self.emails(), [('rootedops_carrier_handover', '9400111899223456789999')])
+        # The ready milestone of the new number is still recorded, without another email.
+        self.assertEqual(self.woo.events[('9001', 'BOX-1001:ready_for_pickup:9400111899223456789999')]['status'], 'recorded')
+
+    def test_carrier_only_correction_is_not_announced_again(self):
+        order = self.corrected_order(tracking_number='940011189922345678', handoff_at='2026-12-14T18:00:00Z')
+        self.sync(order); sent = self.emails()
+        order['boxes'][0]['carrier'] = 'FEDEX'
+        self.sync(order)
+        self.assertEqual(self.emails(), sent)
+
     def test_customer_pickup_lifecycle_and_carrier_isolation(self):
         pickup_order = dict(
             order_id='910',

@@ -79,6 +79,9 @@ USER_TYPES = ('Website User', 'System User')
 MANDATORY_FORBIDDEN = {'Administrator', 'System Manager'}
 PROFILE_KEYS = {'schema_version', 'profile', 'description', 'user', 'role', 'assign_roles', 'forbidden_roles',
                 'grants', 'frappe_probes', 'http_probes', 'dotenv_key', 'runtime_markers', 'rationale'}
+# Optional: roles an earlier profile version assigned. provision removes them from this integration
+# user only; afterwards they are treated as forbidden.
+OPTIONAL_PROFILE_KEYS = {'retired_roles'}
 EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_ACTION = 0, 1, 2, 3
 
 
@@ -106,7 +109,7 @@ def validate_profile(data, expected_name=None):
     problems = []
     if not isinstance(data, dict):
         return ['profile must be a JSON object']
-    unknown, absent = set(data) - PROFILE_KEYS, PROFILE_KEYS - set(data)
+    unknown, absent = set(data) - PROFILE_KEYS - OPTIONAL_PROFILE_KEYS, PROFILE_KEYS - set(data)
     problems += [f'unknown key {k}' for k in sorted(unknown)] + [f'missing key {k}' for k in sorted(absent)]
     if absent:
         return problems
@@ -156,6 +159,12 @@ def validate_profile(data, expected_name=None):
         problems.append('forbidden_roles must include Administrator and System Manager')
     if set(forbidden) & set(roles):
         problems.append('a role cannot be both assigned and forbidden')
+    retired = data.get('retired_roles', [])
+    if not isinstance(retired, list) or not all(isinstance(r, str) and NAME_RE['role'].match(r) for r in retired):
+        problems.append('retired_roles must be a list of role names')
+        retired = []
+    if set(retired) & (set(roles) | set(forbidden) | MANDATORY_FORBIDDEN):
+        problems.append('a retired role cannot also be assigned, forbidden, Administrator or System Manager')
     granted = set()
     grants = data['grants']
     if not isinstance(grants, list) or not grants:
@@ -515,6 +524,10 @@ def assess(profile, facts, dotenv_present):
                 findings.append({'code': 'effective_role_missing', 'role': role})
         for role in sorted(set(profile['forbidden_roles']) & effective):
             findings.append({'code': 'forbidden_role', 'role': role})
+        for role in sorted(set(profile.get('retired_roles', [])) & effective):
+            # Assigned by an earlier profile version; provision removes it from this user.
+            findings.append({'code': 'retired_role_present', 'role': role,
+                             'direct': role in user['roles']})
     role = facts.get('role')
     if not role:
         findings.append({'code': 'role_missing', 'role': role_name})
@@ -566,6 +579,14 @@ class Context:
             raise UsageError('The user does not match the profile user pattern')
         if not NAME_RE['site'].match(args.site or ''):
             raise UsageError('Invalid site name')
+        # A role an administrator gave this user before the profile existed. Named explicitly, so the tool
+        # never guesses that an unknown role is obsolete.
+        prior = sorted(set(getattr(args, 'retire_role', None) or []))
+        if prior:
+            self.profile = dict(self.profile, retired_roles=sorted({*self.profile.get('retired_roles', []), *prior}))
+            problems = validate_profile(self.profile, args.profile)
+            if problems:
+                raise UsageError('--retire-role is not possible: ' + '; '.join(problems))
         self.user = args.user
         self.key = self.profile['dotenv_key']
         self.backend = backend
@@ -675,9 +696,12 @@ class Context:
         return sorted(m for m in self.profile['runtime_markers'] if (directory / m).exists())
 
 
-def summarize(facts):
+def summarize(facts, profile):
     user = facts.get('user')
-    return {'versions': facts.get('versions'), 'site': facts.get('site'),
+    known = {*profile['assign_roles'], *profile.get('retired_roles', []), *profile['forbidden_roles']}
+    return {# Directly assigned roles the profile does not name, for example an earlier role with another name.
+            'unreviewed_roles': sorted(set(user['roles']) - known) if user else [],
+            'versions': facts.get('versions'), 'site': facts.get('site'),
             'user': None if not user else {k: user[k] for k in ('name', 'enabled', 'user_type', 'roles',
                                                                   'api_key_present')},
             'effective_roles': facts.get('effective_roles'), 'role': facts.get('role'),
@@ -788,7 +812,7 @@ def next_steps_for(ctx, findings):
     if codes & {'user_missing', 'credential_missing'}:
         steps.append(ctx.command_line('provision'))
     elif codes & {'role_missing', 'role_desk_access_mismatch', 'grant_missing', 'grant_flags_differ',
-                  'role_not_assigned'}:
+                  'role_not_assigned', 'retired_role_present'}:
         steps.append(ctx.command_line('reconcile'))
     return steps
 
@@ -801,7 +825,7 @@ def cmd_plan(ctx):
     pending = ctx.dotenv is not None and os.path.lexists(ctx.pending_path())
     if pending:
         findings.append({'code': 'pending_credential'})
-    return EXIT_OK, dict(summarize(facts), status='in_sync' if not findings else 'drift', findings=findings,
+    return EXIT_OK, dict(summarize(facts, ctx.profile), status='in_sync' if not findings else 'drift', findings=findings,
                          dotenv={'checked': ctx.dotenv is not None, 'key': ctx.key, 'present': bool(value)},
                          grants=facts.get('grants'), next_steps=next_steps_for(ctx, findings))
 
@@ -817,7 +841,7 @@ def cmd_verify(ctx):
     if ctx.args.after_restore and markers:
         findings.append({'code': 'runtime_authorization_present', 'markers': markers})
     status, code = outcome_status(findings)
-    return code, dict(summarize(facts), status=status, findings=findings, http=http,
+    return code, dict(summarize(facts, ctx.profile), status=status, findings=findings, http=http,
                       after_restore=bool(ctx.args.after_restore), runtime_markers_present=markers,
                       writes=[], next_steps=next_steps_for(ctx, findings))
 
@@ -868,7 +892,7 @@ def cmd_provision(ctx):
         receipt = _receipt(ctx, result, facts)
     facts, findings, http = verification(ctx, value, True)
     status, code = outcome_status(findings)
-    return code, dict(summarize(facts), status=status, findings=findings, http=http, changes=result['changes'],
+    return code, dict(summarize(facts, ctx.profile), status=status, findings=findings, http=http, changes=result['changes'],
                       added=result['added'], custom_permissions_initialized=result['custom_permissions_initialized'],
                       credential_action=credential_action, recovered=recovered, receipt=receipt,
                       next_steps=next_steps_for(ctx, findings))
@@ -883,12 +907,13 @@ def cmd_reconcile(ctx):
         findings = assess(ctx.profile, facts, bool(value))
         changes = []
         structural = [f for f in findings if f['code'] in (
-            'role_missing', 'role_desk_access_mismatch', 'grant_missing', 'grant_flags_differ', 'role_not_assigned')]
+            'role_missing', 'role_desk_access_mismatch', 'grant_missing', 'grant_flags_differ', 'role_not_assigned',
+            'retired_role_present')]
         if facts.get('user') and structural:
             changes = ctx.frappe('provision')['changes']
     facts, findings, http = verification(ctx, value, bool(value))
     status, code = outcome_status(findings)
-    return code, dict(summarize(facts), status=status, findings=findings, http=http, changes=changes,
+    return code, dict(summarize(facts, ctx.profile), status=status, findings=findings, http=http, changes=changes,
                       recovered=recovered, next_steps=next_steps_for(ctx, findings) or (
                           [ctx.command_line('provision')] if not facts.get('user') else []))
 
@@ -914,7 +939,7 @@ def cmd_rotate(ctx):
             ctx.pending_remove()
     facts, findings, http = verification(ctx, value, True)
     status, code = outcome_status(findings)
-    return code, dict(summarize(facts), status=status, findings=findings, http=http, changes=changes,
+    return code, dict(summarize(facts, ctx.profile), status=status, findings=findings, http=http, changes=changes,
                       recovered=recovered, credential_action='rotated',
                       note='Projected runtime environments that carry this key must be projected and authorized '
                            'again before their endpoints run.')
@@ -952,6 +977,9 @@ def parser():
         p.add_argument('--origin', help='Explicit HTTPS ERPNext origin for HTTPS probes')
         p.add_argument('--ca-file', help='CA bundle for the HTTPS probes')
         p.add_argument('--runtime-dir', default='/run/rootedops', help='Volatile authorization marker directory')
+        if name in ('plan', 'provision', 'reconcile'):
+            p.add_argument('--retire-role', action='append', metavar='ROLE',
+                           help='Remove this earlier role from this user only; the role and its permissions stay')
         if name == 'provision':
             p.add_argument('--receipt-dir', help='Directory for the nonsecret provision receipt (rollback input)')
         if name == 'verify':

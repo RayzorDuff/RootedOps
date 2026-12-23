@@ -9,12 +9,14 @@ from staging_origin import order_pair, staging_pair
 def reconcile_shipment(inventory, erp, key, reference, secret, *, production=False):
     provider, site, order_id = key
     if production:
-        order_pair(erp.base, 'https://' + site, production=True)
+        order_pair(erp.base, 'https://' + site, production=True, destination=getattr(erp, 'destination', None))
     else:
         staging_pair(erp.base, 'https://' + site)
     if provider != 'woocommerce' or not reference or not isinstance(secret, str) or len(secret) < 32:
         raise ValueError('Reviewed movement, staging identity and private proof key required')
-    erp_site = urlsplit(erp.base).hostname
+    # The recorded link names the ERPNext site, which an isolated target may serve on another host name.
+    destination = getattr(erp, 'destination', None)
+    erp_site = destination.erp_site if production and destination is not None else urlsplit(erp.base).hostname
     with inventory.connect() as db:
         # Assignment can create movement rows before physical handover. Only the
         # dispatch transaction enqueues the ERP target. Keep delivered rows replayable.

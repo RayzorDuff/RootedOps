@@ -57,6 +57,14 @@ STANDARD = {
     'Journal Entry': [perm('Accounts User', *FULL), perm('Accounts Manager', *FULL)],
     'Customer': [perm('Sales User', 'read', 'write', 'create'), perm('Sales Manager', 'read', 'report'),
                  perm('Sales Master Manager', *FULL)],
+    'Commerce Order State': [perm('Sales Manager', 'read', 'write', 'create'), perm('Accounts Manager', 'read', 'write', 'create')],
+    'Commerce Financial Link': [perm('Accounts Manager', 'read', 'create')],
+    'Address': [perm('Sales User', *FULL)],
+    'Commerce Customer Link': [perm('Sales Manager', 'read', 'write', 'create')],
+    'Company': [perm('Accounts User', 'read'), perm('Accounts Manager', *FULL)],
+    'Account': [perm('Accounts User', 'read'), perm('Accounts Manager', *FULL)],
+    'Stock Entry': [perm('Stock User', *FULL)],
+    'Delivery Note': [perm('Stock User', *FULL)],
     'User': [perm('System Manager', *FULL), perm('Desk User', 'select')],
 }
 
@@ -160,6 +168,10 @@ class FakeFrappe:
     def add_user_roles(self, name, roles):
         self._write('add_user_roles')
         self.state['users'][name]['roles'] += list(roles)
+
+    def remove_user_roles(self, name, roles):
+        self._write('remove_user_roles')
+        self.state['users'][name]['roles'] = [r for r in self.state['users'][name]['roles'] if r not in roles]
 
     def set_credential(self, name, key, secret):
         self._write('set_credential')
@@ -400,15 +412,93 @@ class ProvisionTest(Harness):
         user = 'catalog-requests@erp.example.test'
         code, out = self.cli('provision', profile='catalog-requests', user=user)
         self.assertEqual(code, 0, out)
-        self.assertEqual(out['user']['user_type'], 'System User')
-        self.assertIn('Sales Manager', out['effective_roles'])
-        for doctype in ('Item', 'Item Price', 'Price List', 'Commerce External Receipt'):
+        self.assertEqual(out['user']['user_type'], 'Website User')
+        self.assertNotIn('Sales Manager', out['effective_roles'])
+        for doctype in ('Item', 'Item Price', 'Price List', 'Commerce External Receipt',
+                        'Commercial Product Content', 'Commerce Channel Mapping'):
             row = [r for r in self.fake.state['custom'][doctype] if r['role'] == 'RootedOps Catalog Requests'][0]
             self.assertEqual(row['export'], 0, doctype)
             self.assertEqual(row['delete'], 0, doctype)
-        self.assertNotIn('Commercial Product Content', self.fake.state['custom'])
         self.assertIn('COMMERCE_CATALOG_ERP_AUTHORIZATION=token ', self.dotenv.read_text())
         self.assertIn('ERP_AUTHORIZATION=token shared:unchanged', self.dotenv.read_text())
+
+
+    def test_catalog_requests_retires_sales_manager_from_an_earlier_profile(self):
+        user = 'catalog-requests@erp.example.test'
+        self.fake.state['roles']['RootedOps Catalog Requests'] = {'desk_access': 0, 'disabled': 0}
+        self.fake.state['users'][user] = {'full_name': 'RootedOps Catalog Requests', 'enabled': 1, 'api_key': '',
+                                          'api_secret': '',
+                                          'roles': ['RootedOps Catalog Requests', 'Sales Manager', 'Blogger']}
+        code, out = self.cli('plan', profile='catalog-requests', user=user)
+        self.assertEqual(code, 0, out)
+        self.assertIn({'code': 'retired_role_present', 'role': 'Sales Manager', 'direct': True}, out['findings'])
+        code, out = self.cli('provision', profile='catalog-requests', user=user)
+        self.assertEqual(code, 0, out)
+        roles = self.fake.state['users'][user]['roles']
+        self.assertNotIn('Sales Manager', roles)
+        self.assertIn('Blogger', roles)  # roles the profile does not name are left alone
+        self.assertEqual(out['user']['user_type'], 'Website User')
+
+    def test_reconcile_removes_retired_roles_when_nothing_else_differs(self):
+        user = 'order-worker@erp.example.test'
+        code, out = self.cli('provision', profile='order-worker', user=user)
+        self.assertEqual(code, 0, out)
+        secret = self.fake.state['users'][user]['api_secret']
+        self.fake.state['users'][user]['roles'] += ['Sales User', 'Accounts Manager']
+        code, out = self.cli('verify', profile='order-worker', user=user)
+        self.assertEqual(code, 1)
+        code, out = self.cli('reconcile', profile='order-worker', user=user)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.fake.state['users'][user]['roles'], ['RootedOps Order Worker'])
+        self.assertEqual(self.fake.state['users'][user]['api_secret'], secret)
+
+    def test_order_worker_profile_least_privilege(self):
+        user = 'order-worker@erp.example.test'
+        code, out = self.cli('provision', profile='order-worker', user=user)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out['user']['user_type'], 'Website User')
+        self.assertIn('COMMERCE_ORDER_ERP_AUTHORIZATION=token ', self.dotenv.read_text())
+        self.assertIn('  ERP_AUTHORIZATION=token shared:unchanged', self.dotenv.read_text())
+        for grant in json.loads((ROOT / 'config/erpnext-integration-identities/order-worker.json').read_text())['grants']:
+            for flag in ('delete', 'cancel', 'amend', 'export'):
+                self.assertEqual(grant[flag], 0, (grant['doctype'], flag))
+            if grant['submit']:  # Frappe refuses to submit a document without write
+                self.assertEqual(grant['write'], 1, grant['doctype'])
+
+    def test_existing_identity_with_a_differently_named_role_is_reconciled_explicitly(self):
+        prior = 'Item Group Reader'
+        self.cli('provision')
+        account = self.fake.state['users'][self.user]
+        key = (account['api_key'], account['api_secret'])
+        account['roles'].append(prior)
+        self.fake.state['roles'][prior] = {'desk_access': 0, 'disabled': 0}
+        dotenv = self.dotenv.read_bytes()
+        code, out = self.cli('verify')
+        self.assertEqual((code, out['unreviewed_roles']), (0, [prior]))
+        code, out = self.cli('reconcile')
+        self.assertIn(prior, account['roles'])  # never guessed
+        code, out = self.cli('plan', '--retire-role', prior)
+        self.assertIn('retired_role_present', [f['code'] for f in out['findings']])
+        self.assertIn(prior, account['roles'])
+        code, out = self.cli('reconcile', '--retire-role', prior)
+        self.assertEqual((code, out['unreviewed_roles']), (0, []), out)
+        self.assertEqual(self.fake.state['users'][self.user]['roles'], ['RootedOps Catalog Metadata'])
+        self.assertIn(prior, self.fake.state['roles'])
+        account = self.fake.state['users'][self.user]
+        self.assertEqual((account['api_key'], account['api_secret']), key)
+        self.assertEqual(self.dotenv.read_bytes(), dotenv)
+
+    def test_a_reviewed_or_forbidden_role_cannot_be_named_for_retirement(self):
+        for role in ('RootedOps Catalog Metadata', 'System Manager'):
+            code, out = self.cli('reconcile', '--retire-role', role)
+            self.assertEqual(code, 2, out)
+
+    def test_retired_role_cannot_also_be_assigned_or_mandatory(self):
+        import provision_erpnext_integration_user as tool
+        profile = json.loads((ROOT / 'config/erpnext-integration-identities/catalog-requests.json').read_text())
+        for retired in (['RootedOps Catalog Requests'], ['System Manager'], 'Sales Manager'):
+            bad = dict(profile, retired_roles=retired)
+            self.assertTrue(tool.validate_profile(bad), retired)
 
 
 class PendingRecoveryTest(Harness):
@@ -720,7 +810,7 @@ class ProfileTest(unittest.TestCase):
     def test_shipped_profiles_are_valid(self):
         for path in sorted(tool.PROFILE_DIR.glob('*.json')):
             self.assertEqual(tool.validate_profile(json.loads(path.read_text()), path.stem), [], path.name)
-        self.assertEqual({p.stem for p in tool.PROFILE_DIR.glob('*.json')} >= {'catalog-metadata', 'catalog-requests'},
+        self.assertEqual({p.stem for p in tool.PROFILE_DIR.glob('*.json')} >= {'catalog-metadata', 'catalog-requests', 'order-worker'},
                          True)
 
     def test_metadata_profile_matches_accepted_identity(self):

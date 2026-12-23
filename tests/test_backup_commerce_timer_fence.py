@@ -15,6 +15,10 @@ BACKUP_FENCE_COMMERCE_TIMERS=true
 commerce_systemctl() {{
   local operation=$1 unit=$2 property=${{3:-}}
   case "$operation:$unit:$property" in
+    show:rootedops-stock-publisher.timer:--property=LoadState) echo "${{publisher_timer_load:-not-found}}" ;;
+    show:rootedops-stock-publisher.service:--property=LoadState) echo "${{publisher_service_load:-not-found}}" ;;
+    show:rootedops-stock-publisher.timer:--property=ActiveState) echo "${{publisher_timer_state:-inactive}}" ;;
+    show:rootedops-stock-publisher.service:--property=ActiveState) echo "${{publisher_writer_state:-inactive}}" ;;
     show:rootedops-order-admission.timer:--property=LoadState) echo "${{admission_timer_load:-not-found}}" ;;
     show:rootedops-order-admission.service:--property=LoadState) echo "${{admission_service_load:-not-found}}" ;;
     show:rootedops-order-admission.timer:--property=ActiveState) echo "${{admission_timer_state:-inactive}}" ;;
@@ -28,6 +32,9 @@ commerce_systemctl() {{
     show:rootedops-commerce-notifications.timer:--property=LoadState) echo "${{notif_load:-not-found}}" ;;
     show:rootedops-commerce-notifications.service:--property=LoadState) echo not-found ;;
     show:rootedops-commerce-notifications.timer:--property=ActiveState) echo active ;;
+    show:dank-usps-label@production.timer:--property=LoadState) echo "${{label_load:-not-found}}" ;;
+    show:dank-usps-label@production.service:--property=LoadState) echo not-found ;;
+    show:dank-usps-label@production.timer:--property=ActiveState) echo active ;;
     show:dank-usps-tracking@production.timer:--property=LoadState) echo "${{tracking_load:-not-found}}" ;;
     show:dank-usps-tracking@production.service:--property=LoadState) echo not-found ;;
     show:dank-usps-tracking@production.timer:--property=ActiveState) echo active ;;
@@ -51,16 +58,18 @@ commerce_systemctl() {{
         return subprocess.run(['bash', '-c', script], text=True, capture_output=True)
 
     def test_catalog_fence(self):
-        result = self.run_fence('catalog_load=loaded\npostage_load=loaded\nnotif_load=loaded\ntracking_load=loaded',
+        result = self.run_fence('catalog_load=loaded\npostage_load=loaded\nnotif_load=loaded\nlabel_load=loaded\ntracking_load=loaded',
                                 'fence_commerce_timers; echo captured; resume_commerce_timers')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('stop rootedops-catalog-tax.timer', result.stdout)
         self.assertIn('stop rootedops-postage-reconciliation.timer', result.stdout)
         self.assertIn('stop rootedops-commerce-notifications.timer', result.stdout)
+        self.assertIn('stop dank-usps-label@production.timer', result.stdout)
         self.assertIn('stop dank-usps-tracking@production.timer', result.stdout)
         self.assertIn('start rootedops-catalog-tax.timer', result.stdout)
         self.assertIn('start rootedops-postage-reconciliation.timer', result.stdout)
         self.assertIn('start rootedops-commerce-notifications.timer', result.stdout)
+        self.assertIn('start dank-usps-label@production.timer', result.stdout)
         self.assertIn('start dank-usps-tracking@production.timer', result.stdout)
 
     def test_catalog_endpoint_socket_stops_and_runs_drain_before_capture(self):
@@ -86,6 +95,17 @@ commerce_systemctl() {{
         result = self.run_fence('', 'fence_commerce_timers; resume_commerce_timers')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), ['stop dank-customer-sync.timer', 'start dank-customer-sync.timer'])
+
+    def test_scoped_stock_publisher_stops_and_drains_before_capture(self):
+        result = self.run_fence(
+            'publisher_timer_load=loaded\npublisher_timer_state=active\npublisher_writer_state=active\n'
+            'sleep() { publisher_writer_state=inactive; echo drained; }',
+            'fence_commerce_timers; echo captured; resume_commerce_timers')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            'stop dank-customer-sync.timer', 'stop rootedops-stock-publisher.timer',
+            'drained', 'captured', 'start dank-customer-sync.timer', 'start rootedops-stock-publisher.timer',
+        ])
 
     def test_admission_timer_stops_and_writer_drains_before_capture(self):
         result = self.run_fence(

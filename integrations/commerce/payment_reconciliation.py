@@ -28,7 +28,7 @@ def post_and_verify(erp, module, write_method, read_method, packet, *, routine):
 
 def reconcile_capture(inbox, inventory, erp, clover, key, posting_date, secret, *, production=False, routine_policy_id=None):
     provider, site, order_id = key
-    order_pair(erp.base, 'https://' + site, production=production)
+    order_pair(erp.base, 'https://' + site, production=production, destination=getattr(erp, 'destination', None))
     if provider != 'woocommerce' or not isinstance(secret, str) or len(secret) < 32:
         raise ValueError('Staging Woo identity and private evidence key required')
     event, number = inbox.completed_woo_payment_source(key)

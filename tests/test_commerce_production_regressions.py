@@ -299,3 +299,42 @@ class ProductionFixRegressionTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ReceiptEquivalenceTests(unittest.TestCase):
+    """A re-rendered Woo revision with no business change reuses the first receipt."""
+
+    def event(self, event_id, **changes):
+        quote = dict(source_event=event_id, quote_id='q-' + event_id, revision=7, tax_total='0.00')
+        event = dict(provider='woocommerce', site_key='danks.store', external_order_id='43', revision=7,
+                     event_id=event_id, status='processing', order_intake_mode='reviewed_mapping',
+                     channel_tax_evidence=quote, compiled_draft=dict(items=[1], quote=dict(quote)))
+        event.update(changes)
+        return event
+
+    def test_business_basis_ignores_only_receipt_derived_identity(self):
+        from inbox import business_basis
+
+        first, second = self.event('a' * 64), self.event('b' * 64)
+        self.assertNotEqual(first, second)
+        self.assertEqual(business_basis(first), business_basis(second))
+        self.assertNotEqual(business_basis(first), business_basis(self.event('b' * 64, status='on-hold')))
+        changed_tax = self.event('b' * 64)
+        changed_tax['channel_tax_evidence']['tax_total'] = '1.00'
+        self.assertNotEqual(business_basis(first), business_basis(changed_tax))
+        self.assertEqual(first['channel_tax_evidence']['source_event'], 'a' * 64)  # input unchanged
+
+    def test_equivalent_receipt_scope(self):
+        from inbox import equivalent_receipt
+
+        stored = self.event('a' * 64)
+        db = MagicMock()
+        db.execute.return_value.fetchall.return_value = [('a' * 64, json.dumps(stored))]
+        self.assertEqual(equivalent_receipt(db, self.event('b' * 64)), 'a' * 64)
+        params = db.execute.call_args.args[1]
+        self.assertEqual(params, ('woocommerce', 'danks.store', '43', 7, 'b' * 64))
+        self.assertIsNone(equivalent_receipt(db, self.event('b' * 64, status='completed')))
+        db.reset_mock()
+        self.assertIsNone(equivalent_receipt(db, self.event('b' * 64, order_intake_mode='unpaid_pilot_pending')))
+        self.assertIsNone(equivalent_receipt(db, dict(provider='rootedops_customer', event_id='c')))
+        db.execute.assert_not_called()

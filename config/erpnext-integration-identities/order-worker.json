@@ -1,0 +1,608 @@
+{
+  "assign_roles": [
+    "RootedOps Order Worker"
+  ],
+  "description": "Least-privilege ERPNext access for the order admission worker (rootedops-order-admission): staging a reviewed Sales Order, posting and linking its routine Sales Invoice and Payment Entry, and acknowledging shipments through rootedops_commerce.",
+  "dotenv_key": "COMMERCE_ORDER_ERP_AUTHORIZATION",
+  "forbidden_roles": [
+    "Administrator",
+    "System Manager",
+    "Sales Master Manager",
+    "Item Manager",
+    "Stock Manager",
+    "Stock User",
+    "Purchase Manager",
+    "Purchase User",
+    "HR Manager",
+    "Website Manager"
+  ],
+  "frappe_probes": {
+    "allowed": [
+      {
+        "doctype": "Commerce Order State",
+        "ptype": "read"
+      },
+      {
+        "doctype": "Commerce Order State",
+        "ptype": "create"
+      },
+      {
+        "doctype": "Commerce Order State",
+        "ptype": "write"
+      },
+      {
+        "doctype": "Commerce External Receipt",
+        "ptype": "read"
+      },
+      {
+        "doctype": "Commerce External Receipt",
+        "ptype": "create"
+      },
+      {
+        "doctype": "Commerce External Receipt",
+        "ptype": "write"
+      },
+      {
+        "doctype": "Commerce Financial Link",
+        "ptype": "read"
+      },
+      {
+        "doctype": "Commerce Financial Link",
+        "ptype": "create"
+      },
+      {
+        "doctype": "Sales Order",
+        "ptype": "read"
+      },
+      {
+        "doctype": "Sales Order",
+        "ptype": "create"
+      },
+      {
+        "doctype": "Sales Order",
+        "ptype": "submit"
+      },
+      {
+        "doctype": "Sales Invoice",
+        "ptype": "read"
+      },
+      {
+        "doctype": "Sales Invoice",
+        "ptype": "create"
+      },
+      {
+        "doctype": "Sales Invoice",
+        "ptype": "submit"
+      },
+      {
+        "doctype": "Payment Entry",
+        "ptype": "read"
+      },
+      {
+        "doctype": "Payment Entry",
+        "ptype": "create"
+      },
+      {
+        "doctype": "Payment Entry",
+        "ptype": "submit"
+      },
+      {
+        "doctype": "Customer",
+        "ptype": "read"
+      },
+      {
+        "doctype": "Item",
+        "ptype": "read"
+      },
+      {
+        "doctype": "Price List",
+        "ptype": "read"
+      },
+      {
+        "doctype": "Account",
+        "ptype": "read"
+      },
+      {
+        "doctype": "Sales Order",
+        "ptype": "write"
+      },
+      {
+        "doctype": "Sales Invoice",
+        "ptype": "write"
+      },
+      {
+        "doctype": "Payment Entry",
+        "ptype": "write"
+      },
+      {
+        "doctype": "Address",
+        "ptype": "read"
+      },
+      {
+        "doctype": "Company",
+        "ptype": "select"
+      },
+      {
+        "doctype": "Commerce Customer Link",
+        "ptype": "read"
+      }
+    ],
+    "denied": [
+      {
+        "doctype": "Sales Order",
+        "ptype": "cancel"
+      },
+      {
+        "doctype": "Sales Order",
+        "ptype": "delete"
+      },
+      {
+        "doctype": "Sales Order",
+        "ptype": "export"
+      },
+      {
+        "doctype": "Sales Invoice",
+        "ptype": "cancel"
+      },
+      {
+        "doctype": "Sales Invoice",
+        "ptype": "delete"
+      },
+      {
+        "doctype": "Sales Invoice",
+        "ptype": "export"
+      },
+      {
+        "doctype": "Payment Entry",
+        "ptype": "cancel"
+      },
+      {
+        "doctype": "Payment Entry",
+        "ptype": "delete"
+      },
+      {
+        "doctype": "Payment Entry",
+        "ptype": "export"
+      },
+      {
+        "doctype": "Journal Entry",
+        "ptype": "read"
+      },
+      {
+        "doctype": "Journal Entry",
+        "ptype": "create"
+      },
+      {
+        "doctype": "Stock Entry",
+        "ptype": "read"
+      },
+      {
+        "doctype": "Stock Entry",
+        "ptype": "create"
+      },
+      {
+        "doctype": "Delivery Note",
+        "ptype": "create"
+      },
+      {
+        "doctype": "Item",
+        "ptype": "write"
+      },
+      {
+        "doctype": "Item",
+        "ptype": "create"
+      },
+      {
+        "doctype": "Item Price",
+        "ptype": "write"
+      },
+      {
+        "doctype": "Item Price",
+        "ptype": "create"
+      },
+      {
+        "doctype": "Customer",
+        "ptype": "write"
+      },
+      {
+        "doctype": "Customer",
+        "ptype": "create"
+      },
+      {
+        "doctype": "Customer",
+        "ptype": "delete"
+      },
+      {
+        "doctype": "Account",
+        "ptype": "write"
+      },
+      {
+        "doctype": "Account",
+        "ptype": "create"
+      },
+      {
+        "doctype": "Commerce External Receipt",
+        "ptype": "delete"
+      },
+      {
+        "doctype": "Commerce Order State",
+        "ptype": "delete"
+      },
+      {
+        "doctype": "Commerce Financial Link",
+        "ptype": "write"
+      },
+      {
+        "doctype": "Commerce Financial Link",
+        "ptype": "delete"
+      },
+      {
+        "doctype": "Commerce Channel Mapping",
+        "ptype": "write"
+      },
+      {
+        "doctype": "User",
+        "ptype": "create"
+      },
+      {
+        "doctype": "User",
+        "ptype": "delete"
+      },
+      {
+        "doctype": "Sales Order",
+        "ptype": "amend"
+      },
+      {
+        "doctype": "Sales Invoice",
+        "ptype": "amend"
+      },
+      {
+        "doctype": "Payment Entry",
+        "ptype": "amend"
+      },
+      {
+        "doctype": "Address",
+        "ptype": "write"
+      },
+      {
+        "doctype": "Address",
+        "ptype": "delete"
+      },
+      {
+        "doctype": "Address",
+        "ptype": "export"
+      },
+      {
+        "doctype": "Company",
+        "ptype": "read"
+      },
+      {
+        "doctype": "Company",
+        "ptype": "write"
+      },
+      {
+        "doctype": "Commerce Customer Link",
+        "ptype": "write"
+      },
+      {
+        "doctype": "Commerce Customer Link",
+        "ptype": "create"
+      }
+    ]
+  },
+  "grants": [
+    {
+      "amend": 0,
+      "cancel": 0,
+      "create": 1,
+      "delete": 0,
+      "doctype": "Commerce Order State",
+      "email": 0,
+      "export": 0,
+      "import": 0,
+      "permlevel": 0,
+      "print": 0,
+      "read": 1,
+      "report": 0,
+      "select": 0,
+      "share": 0,
+      "submit": 0,
+      "write": 1
+    },
+    {
+      "amend": 0,
+      "cancel": 0,
+      "create": 1,
+      "delete": 0,
+      "doctype": "Commerce External Receipt",
+      "email": 0,
+      "export": 0,
+      "import": 0,
+      "permlevel": 0,
+      "print": 0,
+      "read": 1,
+      "report": 0,
+      "select": 0,
+      "share": 0,
+      "submit": 0,
+      "write": 1
+    },
+    {
+      "amend": 0,
+      "cancel": 0,
+      "create": 1,
+      "delete": 0,
+      "doctype": "Commerce Financial Link",
+      "email": 0,
+      "export": 0,
+      "import": 0,
+      "permlevel": 0,
+      "print": 0,
+      "read": 1,
+      "report": 0,
+      "select": 0,
+      "share": 0,
+      "submit": 0,
+      "write": 0
+    },
+    {
+      "amend": 0,
+      "cancel": 0,
+      "create": 1,
+      "delete": 0,
+      "doctype": "Sales Order",
+      "email": 0,
+      "export": 0,
+      "import": 0,
+      "permlevel": 0,
+      "print": 0,
+      "read": 1,
+      "report": 0,
+      "select": 0,
+      "share": 0,
+      "submit": 1,
+      "write": 1
+    },
+    {
+      "amend": 0,
+      "cancel": 0,
+      "create": 1,
+      "delete": 0,
+      "doctype": "Sales Invoice",
+      "email": 0,
+      "export": 0,
+      "import": 0,
+      "permlevel": 0,
+      "print": 0,
+      "read": 1,
+      "report": 0,
+      "select": 0,
+      "share": 0,
+      "submit": 1,
+      "write": 1
+    },
+    {
+      "amend": 0,
+      "cancel": 0,
+      "create": 1,
+      "delete": 0,
+      "doctype": "Payment Entry",
+      "email": 0,
+      "export": 0,
+      "import": 0,
+      "permlevel": 0,
+      "print": 0,
+      "read": 1,
+      "report": 0,
+      "select": 0,
+      "share": 0,
+      "submit": 1,
+      "write": 1
+    },
+    {
+      "amend": 0,
+      "cancel": 0,
+      "create": 0,
+      "delete": 0,
+      "doctype": "Customer",
+      "email": 0,
+      "export": 0,
+      "import": 0,
+      "permlevel": 0,
+      "print": 0,
+      "read": 1,
+      "report": 0,
+      "select": 0,
+      "share": 0,
+      "submit": 0,
+      "write": 0
+    },
+    {
+      "amend": 0,
+      "cancel": 0,
+      "create": 0,
+      "delete": 0,
+      "doctype": "Item",
+      "email": 0,
+      "export": 0,
+      "import": 0,
+      "permlevel": 0,
+      "print": 0,
+      "read": 1,
+      "report": 0,
+      "select": 0,
+      "share": 0,
+      "submit": 0,
+      "write": 0
+    },
+    {
+      "amend": 0,
+      "cancel": 0,
+      "create": 0,
+      "delete": 0,
+      "doctype": "Price List",
+      "email": 0,
+      "export": 0,
+      "import": 0,
+      "permlevel": 0,
+      "print": 0,
+      "read": 1,
+      "report": 0,
+      "select": 0,
+      "share": 0,
+      "submit": 0,
+      "write": 0
+    },
+    {
+      "amend": 0,
+      "cancel": 0,
+      "create": 0,
+      "delete": 0,
+      "doctype": "Account",
+      "email": 0,
+      "export": 0,
+      "import": 0,
+      "permlevel": 0,
+      "print": 0,
+      "read": 1,
+      "report": 0,
+      "select": 0,
+      "share": 0,
+      "submit": 0,
+      "write": 0
+    },
+    {
+      "amend": 0,
+      "cancel": 0,
+      "create": 0,
+      "delete": 0,
+      "doctype": "Address",
+      "email": 0,
+      "export": 0,
+      "import": 0,
+      "permlevel": 0,
+      "print": 0,
+      "read": 1,
+      "report": 0,
+      "select": 0,
+      "share": 0,
+      "submit": 0,
+      "write": 0
+    },
+    {
+      "amend": 0,
+      "cancel": 0,
+      "create": 0,
+      "delete": 0,
+      "doctype": "Company",
+      "email": 0,
+      "export": 0,
+      "import": 0,
+      "permlevel": 0,
+      "print": 0,
+      "read": 0,
+      "report": 0,
+      "select": 1,
+      "share": 0,
+      "submit": 0,
+      "write": 0
+    },
+    {
+      "amend": 0,
+      "cancel": 0,
+      "create": 0,
+      "delete": 0,
+      "doctype": "Commerce Customer Link",
+      "email": 0,
+      "export": 0,
+      "import": 0,
+      "permlevel": 0,
+      "print": 0,
+      "read": 1,
+      "report": 0,
+      "select": 0,
+      "share": 0,
+      "submit": 0,
+      "write": 0
+    }
+  ],
+  "http_probes": {
+    "allowed": [
+      {
+        "label": "Commerce Order State list",
+        "path": "/api/resource/Commerce%20Order%20State?limit_page_length=1"
+      },
+      {
+        "label": "Commerce External Receipt list",
+        "path": "/api/resource/Commerce%20External%20Receipt?limit_page_length=1"
+      },
+      {
+        "label": "Sales Order list",
+        "path": "/api/resource/Sales%20Order?limit_page_length=1"
+      },
+      {
+        "label": "Sales Invoice list",
+        "path": "/api/resource/Sales%20Invoice?limit_page_length=1"
+      }
+    ],
+    "denied": [
+      {
+        "label": "Journal Entry list",
+        "path": "/api/resource/Journal%20Entry?limit_page_length=1"
+      },
+      {
+        "label": "Stock Entry list",
+        "path": "/api/resource/Stock%20Entry?limit_page_length=1"
+      },
+      {
+        "label": "Commerce Channel Mapping list",
+        "path": "/api/resource/Commerce%20Channel%20Mapping?limit_page_length=1"
+      },
+      {
+        "label": "Bank Account list",
+        "path": "/api/resource/Bank%20Account?limit_page_length=1"
+      },
+      {
+        "label": "User record",
+        "path": "/api/resource/User/Administrator"
+      }
+    ]
+  },
+  "profile": "order-worker",
+  "rationale": {
+    "Address create is not probed": "Frappe's own All role lets every user create an address; this profile neither grants nor changes that.",
+    "Address read": "ERPNext reads the address of the customer while it fills in and validates a Sales Order.",
+    "Commerce Customer Link read": "stage_order resolves the reviewed ERPNext customer of a registered WooCommerce buyer.",
+    "Commerce External Receipt read, create, write": "lock_receipt inserts or reads each idempotency receipt and finish() saves its result.",
+    "Commerce Financial Link read, create": "link_financial_document records the invoice and payment once; links are never edited.",
+    "Commerce Order State read, create, write": "stage_order creates the state and every later step locks and updates it (check_permission write).",
+    "Company select": "ERPNext checks select on the company when it builds the Payment Entry of an invoice.",
+    "Customer, Item, Price List, Account read": "stage_order and validate_draft check the reviewed customer, items, price list and accounts with check_permission(read).",
+    "No cancel, amend or delete on any document": "Corrections and reversals are staff decisions in ERPNext.",
+    "Payment Entry read, create, write, submit": "The routine Clover path posts the verified capture against the invoice; write is required to submit. Zero-balance orders never use it.",
+    "Sales Invoice read, create, write, submit": "The routine zero-balance and Clover paths create and submit the stock-neutral invoice of that order; write is required to submit.",
+    "Sales Order read, create, write, submit": "stage_order inserts the reviewed draft and the routine path submits it. Frappe requires write to submit; a submitted order stays fixed except for fields ERPNext allows after submission.",
+    "Website User": "The role has no desk access, so Frappe derives Website User; the API key still authenticates RPC and REST calls.",
+    "export 0": "Every grant sets export to 0 explicitly; Custom DocPerm defaults it to 1.",
+    "retired_roles": "Earlier installations gave this user Sales Manager, Sales User or Accounts Manager because rootedops_commerce.order_service._authorized accepted only standard roles. It now accepts the dedicated role; reconcile removes the standard roles from this user only."
+  },
+  "retired_roles": [
+    "Sales Manager",
+    "Sales User",
+    "Accounts Manager",
+    "Accounts User"
+  ],
+  "role": {
+    "desk_access": 0,
+    "name": "RootedOps Order Worker"
+  },
+  "runtime_markers": [
+    "commerce-order-worker-authorized"
+  ],
+  "schema_version": 1,
+  "user": {
+    "full_name": "RootedOps Order Worker",
+    "pattern": "^order-worker(\\+[a-z0-9-]+)?@[a-z0-9.-]+\\.[a-z]{2,}$",
+    "user_type": "Website User"
+  }
+}

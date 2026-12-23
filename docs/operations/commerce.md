@@ -580,84 +580,153 @@ per-product step, and it must not be used to bypass a guard.
 #### Install and enable (administrator, once per host)
 
 This is deployment work performed by an administrator under the reviewed
-deployment procedure; it is not part of product management.
+deployment procedure; it is not part of product management. Every step is
+repeatable: re-running a step that is already complete changes nothing. The
+install is **component-scoped and additive**: it writes only the two catalog
+components' units, role projections and socket binds, never rewrites another
+component's unit and needs no drain of unrelated scheduled workers (postage,
+admission, checkout tax and USPS label timers keep running).
 
 1. Apply MushroomProcess migration `099` (MushroomProcess `docs/UPGRADING.md`).
-2. Add to the private `.env` (see `.env.example`): `COMMERCE_CATALOG_ERP_ORIGIN`,
-   `COMMERCE_CATALOG_WOO_ORIGIN`, `COMMERCE_CATALOG_ERP_READ_AUTHORIZATION` (an
-   ERPNext API key with read access to Item Group only, created and verified
-   with the `catalog-metadata` profile of the
-   [ERPNext integration identity tool](identity-and-access.md#erpnext-integration-identities)),
-   optionally `COMMERCE_CATALOG_ERP_AUTHORIZATION` (the least-privilege
-   `catalog-requests` identity, which then replaces `ERP_AUTHORIZATION` for
-   catalog requests only), two independent tokens
+2. Create the two ERPNext integration identities with the
+   [ERPNext integration identity tool](identity-and-access.md#erpnext-integration-identities)
+   (`catalog-metadata`: Item Group read only; `catalog-requests`: catalog
+   creation and linking). The tool stores each credential in the private `.env`
+   (`COMMERCE_CATALOG_ERP_READ_AUTHORIZATION`, `COMMERCE_CATALOG_ERP_AUTHORIZATION`)
+   and verifies permitted and prohibited operations through the RootedOps HTTP
+   client; never paste a credential into the `.env` by hand.
+3. Add to the private `.env` (see `.env.example`): `COMMERCE_CATALOG_ERP_ORIGIN`,
+   `COMMERCE_CATALOG_WOO_ORIGIN`, two independent tokens
    `COMMERCE_CATALOG_REQUESTS_TOKEN` and `COMMERCE_CATALOG_METADATA_TOKEN`
    (`openssl rand -base64 48`), and the two URLs n8n uses,
    `COMMERCE_CATALOG_REQUESTS_URL=http://<bridge>:8104` and
    `COMMERCE_CATALOG_METADATA_URL=http://<bridge>:8105`, where `<bridge>` is the
    host address of the n8n container's Docker network gateway.
-   `COMMERCE_CATALOG_MP_DSN`, `ERP_AUTHORIZATION` and `WOO_AUTHORIZATION` are the
-   existing catalog settings.
-3. Install the units, project the two roles and bind the sockets to the bridge
-   address (the projections are `0600` in `/run/rootedops`):
+   `COMMERCE_CATALOG_MP_DSN` and `WOO_AUTHORIZATION` are the existing catalog
+   settings. Values may be quoted as elsewhere in the `.env`.
+4. Plan. The plan reports exactly what the install would write and every
+   blocker the install enforces, so a successful plan means the install will
+   succeed:
 
 ```bash
-BRIDGE=172.18.0.1  # the reviewed n8n bridge gateway address
-sudo python3 scripts/deploy_commerce_release_b.py install --dotenv .env \
-  --roles catalog-requests catalog-metadata --catalog-bind "$BRIDGE"
+BRIDGE=172.18.0.1        # the reviewed n8n bridge gateway address
+N8N_NET=172.18.0.0/16    # the n8n container network
+sudo python3 scripts/deploy_commerce_release_b.py plan --in-place-upgrade --dotenv .env \
+  --components catalog-metadata catalog-requests --catalog-bind "$BRIDGE" --n8n-source "$N8N_NET"
 ```
 
-4. Restrict the ports to the n8n network (example for the default `ufw`/`nft`
-   setup: allow TCP 8104–8105 from the n8n subnet on the bridge interface only and
-   drop it from every other source). The sockets never listen on a public address;
-   the helper refuses one.
-5. Recreate n8n so it receives the four new variables (`docker compose up -d n8n`)
-   and import the workflows inactive, keeping their fixed IDs:
+   Read `blockers`, `warnings`, `changes`, `firewall` and
+   `unrelated_active_services` (reported, never stopped). Typical blockers:
+
+   | Blocker | Meaning and action |
+   | --- | --- |
+   | `firewall_rule_missing` | `firewall.commands` lists the exact `ufw allow` rule admitting only the n8n network to the bind address and port; review and add it, then plan again. |
+   | `firewall_public_exposure` | a rule admits the port from *Anywhere*; remove it. |
+   | `port_in_use:<addr>:<port>` | another listener holds that address and port; choose a different private `--catalog-bind`. The same port on a different address is allowed (for example checkout tax on `127.0.0.1:8104` and catalog requests on `<bridge>:8104`) and is shown under `other_listeners_same_port`. |
+   | `bind_address_not_private` / `bind_address_not_local` | the bind must be a private address configured on this host. |
+   | `sandbox_path_missing:<path>` | the runtime checkout is incomplete (for example `erpnext/apps/rootedops_commerce`, which catalog tax checks import). |
+   | `selected_component_active` / `selected_component_authorized` | the change would alter an enabled endpoint; disable it first (below), install, then enable again. |
+   | `role_environment_requirements` | a required `.env` key is missing; `role_requirements` names it. |
+
+5. Install, then repeat the plan: the second plan reports no changes and a
+   second install reports `"no_changes": true`.
 
 ```bash
-python3 scripts/install_n8n_workflows.py --dry-run
-python3 scripts/install_n8n_workflows.py
+sudo python3 scripts/deploy_commerce_release_b.py install --in-place-upgrade --dotenv .env \
+  --components catalog-metadata catalog-requests --catalog-bind "$BRIDGE" --n8n-source "$N8N_NET"
 ```
 
-6. Authorize each endpoint for exactly the projection you reviewed, then start
-   its socket:
+   The install never starts a socket or writes an authorization
+   (`"writers_activated": false`).
+6. Recreate n8n so it receives the four variables (`docker compose up -d n8n`)
+   and install the workflows. Installation imports new or changed workflows
+   unpublished, keeps their fixed IDs, skips unchanged ones (so a published
+   workflow stays published), and writes a private rollback export of any
+   workflow it replaces:
 
 ```bash
-sha=$(sha256sum /run/rootedops/commerce-catalog-metadata.env | cut -d' ' -f1)
-sudo python3 scripts/deploy_commerce_release_b.py activate --component catalog-metadata \
-  --config /run/rootedops/commerce-catalog-metadata.env --confirm-policy-sha256 "$sha"
-sudo systemctl start rootedops-catalog-metadata.socket
+python3 scripts/install_n8n_workflows.py plan
+python3 scripts/install_n8n_workflows.py install
 ```
 
-   Repeat for `catalog-requests`. The authorization is volatile: a reboot,
-   restore or changed projection (for example a rotated credential) leaves the
-   endpoint answering *disabled* until it is authorized again.
-7. Activate **RootedOps - Catalog Item Groups** in the n8n editor, confirm the
-   page shows a fresh Item Group list, then activate **RootedOps - Catalog
-   Requests**. Activating a workflow is the explicit production enablement.
+7. Enable each endpoint for exactly the projection you reviewed (the plan's
+   `next_steps` name its digest; `catalog-status` reports it as well):
+
+```bash
+sudo python3 scripts/deploy_commerce_release_b.py catalog-status --component catalog-metadata
+SHA=...  # the reviewed projection_sha256 from the plan or catalog-status
+sudo python3 scripts/deploy_commerce_release_b.py enable-catalog --component catalog-metadata \
+  --confirm-projection-sha256 "$SHA"
+```
+
+   `enable-catalog` checks that the installed units match the checkout, runs the
+   endpoint once inside the unit's own sandbox to prove every module imports and
+   the projection is complete, writes the authorization, starts the socket and
+   verifies `/v1/health`. On any failure it stops the socket and removes the
+   authorization again, and reports the failed step. Repeat for
+   `catalog-requests`. The authorization is volatile: a reboot, restore or
+   changed projection (for example a rotated credential) leaves the endpoint
+   disabled until it is enabled again.
+8. Publish the workflows last, sub-workflow first. Publishing is the explicit
+   production enablement:
+
+```bash
+python3 scripts/install_n8n_workflows.py publish \
+  --workflow-id RoCatOutcomes001 --workflow-id RoCatMetadata001
+# Confirm the page shows a fresh Item Group list, then:
+python3 scripts/install_n8n_workflows.py publish --workflow-id RoCatRequests001
+```
+
+   The tool refuses to publish a dispatcher before **RootedOps - Catalog Run
+   Outcomes**. A running n8n schedules a workflow published from the command
+   line within a few minutes; the first scheduled execution appears in the n8n
+   execution list without a manual run.
+
+**Reading the n8n execution list.** Successful, failed and manual executions are
+kept (pruned by `EXECUTIONS_DATA_MAX_AGE` and `EXECUTIONS_DATA_PRUNE_MAX_COUNT`).
+Each dispatcher execution ends on one named node and records the outcome in its
+custom data:
+
+| Last node / outcome | Execution status | Meaning |
+| --- | --- | --- |
+| *Idle - Nothing Queued* / `idle` | success | the endpoint ran and nothing was queued |
+| *Execute - Record Run Outcome* / `processed` | success, or error when a request needs attention | requests were settled; the sub-workflow lists them |
+| *Backoff - Refresh Retry Not Due* / `backoff` | success | the last Item Group refresh failed; its retry is not due yet (the page keeps reporting the failure) |
+| *Busy - Previous Run Still Active* / `busy` | success | the previous run of the same endpoint is still running |
+| `disabled` | error | the endpoint is not authorized; enable it or unpublish the workflow |
+| `failed` | error | an unreachable endpoint, rejected token or failed run, with the reason |
+
+Executions hold only the endpoint's sanitized response; the bearer token is an
+environment expression and never appears in stored data.
 
 Health: `curl -s -H "Authorization: Bearer $TOKEN" "http://$BRIDGE:8104/v1/health"`
-reports whether the endpoint is authorized and configured, without values. The
-n8n execution list keeps failed runs; MushroomProcess keeps the durable outcome.
+reports whether the endpoint is authorized and configured, without values.
 
 #### Disable, restore and roll back
 
-- **Pause processing**: deactivate the n8n workflow. Requests stay queued and the
-  page reports that automatic processing is not running.
-- **Disable writes**: `sudo python3 scripts/deploy_commerce_release_b.py rollback
-  --component catalog-requests` removes the authorization, then stop the socket.
-  A run in progress finishes its current request; MushroomProcess's claim fences
-  and reconciliation cover an interrupted one.
+- **Pause processing**: `python3 scripts/install_n8n_workflows.py unpublish
+  --workflow-id RoCatRequests001` (or unpublish in the editor). Requests stay
+  queued and the page reports that automatic processing is not running.
+- **Disable an endpoint**: unpublish its workflow, then
+  `sudo python3 scripts/deploy_commerce_release_b.py disable-catalog --component
+  catalog-requests` stops the socket, waits for a running request to finish (up
+  to five minutes) and removes the authorization. MushroomProcess's claim fences
+  and reconciliation cover an interrupted request.
+- **Change configuration or rotate a credential**: unpublish, disable, plan,
+  install, enable with the new projection digest, publish (steps 4–8).
 - **Backup**: the backup writer fence stops the two sockets and waits for any
   running request to finish before capture, then restarts only sockets that were
   running.
 - **Restore or rebuild**: authorizations are not restored, so endpoints answer
-  *disabled* and make no remote write until an administrator authorizes the
-  restored environment (step 6). Restored n8n workflows may still be active and
-  will record failed runs until then; deactivate them if processing stays off.
-- **Roll back the release**: deactivate both workflows, remove both
-  authorizations and stop the sockets. The CLI executors below remain available.
-  MushroomProcess 099 is additive; the earlier Appsmith export works with it.
+  *disabled* and make no remote write until an administrator enables the
+  restored environment (step 7). Run `verify --after-restore` of the
+  [identity tool](identity-and-access.md#erpnext-integration-identities) before
+  enabling. Restored n8n workflows may still be published and record failed
+  *disabled* runs until then; unpublish them if processing stays off.
+- **Roll back the release**: unpublish both dispatchers, disable both
+  endpoints, and re-import a workflow from its private rollback export if
+  needed. The CLI executors below remain available. MushroomProcess 099 is
+  additive; the earlier Appsmith export works with it.
 
 #### Diagnostics (administrators)
 
@@ -1047,6 +1116,62 @@ additive inbox schema whenever a receiver or admission role is installed.
 Follow the [Release B activation procedure](commerce-release-b.md) for the
 specific admission credential digest and activation marker.
 Receipts and idempotency stay in the inbox and ERP. Before activation, enable and verify commerce timer fencing on the backup host. For a same-host restore, stop the admission timer, remove its authorization marker, and verify the oneshot has drained before replacing any inbox, MP or ERP data. Keep runtime authorization and environment projections out of restored state.
+
+### Scoped stock publisher
+
+The `stock` component installs `rootedops-stock-publisher.{service,timer}`, which run `scripts/commerce_stock_publish_local.py` under the `stock` role projection and the `commerce-stock-authorized` marker. It replaces the hand-made `dank-woo-stock` units. The installer refuses while `dank-woo-stock.timer` is still active, so the two publishers never run together. Migrate one host at a time: stop and disable the old timer, then install and activate the new component.
+
+```bash
+sudo python3 scripts/deploy_commerce_release_b.py plan --components stock --roles stock --dotenv "$PWD/.env"
+sudo python3 scripts/deploy_commerce_release_b.py install --components stock --roles stock --dotenv "$PWD/.env"
+SHA=$(sudo sha256sum /etc/rootedops/commerce-stock.json | cut -d' ' -f1)
+sudo python3 scripts/deploy_commerce_release_b.py activate --component stock \
+  --config /etc/rootedops/commerce-stock.json --confirm-policy-sha256 "$SHA"
+sudo systemctl start rootedops-stock-publisher.timer
+```
+
+**What the activation covers.** Only the installed `/etc/rootedops/commerce-stock.json` can be activated, not a copy. Activation connects to MushroomProcess once and records three digests: the policy, the projected DSN, and the target the publisher reached (WooCommerce origin, WordPress container, database host, name and server identifier). At every run systemd copies the policy, the DSN and the authorization for that run, and the publisher compares them before it connects and checks the target after. If any of them changed, it publishes nothing and the unit fails with `Stock publication refused`. Review the change, then stop the timer and activate again.
+
+A failed publisher also makes the next fenced backup stop before capture, because the fence requires the last run to have succeeded. After resolving the cause, run `sudo systemctl reset-failed rootedops-stock-publisher.service`.
+
+**One stock publisher.** Activation and every run refuse while a `dank-woo-stock` timer or service is active, and the old command refuses while the new component is authorized. The order worker's `publication_enabled` also publishes stock, so activation refuses to combine it with the `stock` component. Use `shipment_delivery_enabled` instead: the worker then sends committed shipments to ERPNext and WooCommerce and leaves stock alone. It needs `COMMERCE_SHIPMENT_EVIDENCE_KEY`, `WOO_MP_AUTHORIZATION` and `woo_origin` in the order policy. `production_order.py deliver-shipments` does the same once.
+
+The worker's MushroomProcess login needs only the read grants in MushroomProcess `schema/pgsql/ops/commerce_stock_read_grants.sql`. The backup writer fence stops and drains this timer like the other commerce writers.
+
+**After a reboot or restore**, the role projection and marker in `/run/rootedops` are gone, and the timer's runs are skipped (`ConditionPathExists`). The same applies to the admission worker. To reauthorize either one, stop its timer and remove any leftover marker, because `install` refuses to change an active or authorized component and prints this step. Then run `install` and `activate` with the reviewed policy hash, and start the timer again. An activation with a different hash is refused.
+
+### Isolated acceptance targets
+
+The order, stock and notification workers and the Woo shipment projection target production by default, and their production allow-lists are unchanged. To point an evaluation stack at its own synthetic ERPNext and WooCommerce, the host administrator writes a root-owned declaration at `/etc/rootedops/isolated-commerce-targets/<id>.json`. It contains `erp_origin`, `erp_site`, `woo_origin`, `wordpress_container`, `inbox_database`, `mp_database`, `database_host`, `database_system_identifier` and an optional `ca_file` under `/etc/rootedops`. The private worker configuration then names `"isolated_target": "<id>"`. Every origin must be a `.test` host. A production host, a declaration that root does not own, or a configuration naming different origins is refused. A configuration alone can never redirect a worker. An isolated notifications worker refuses the Clover completion path.
+
+`database_host` is the exact `host` of the worker's DSN. `database_system_identifier` identifies the PostgreSQL server itself, so a DSN that reaches another server with the same database name is refused. Read it on the isolated server:
+
+```bash
+sudo docker exec "$ISOLATED_PG" psql -XAt -U "$PG_ADMIN" -c 'SELECT system_identifier FROM pg_control_system()'
+```
+
+A restored or rebuilt server has a new identifier; a physical copy keeps the old one. Without both values the stock and order workers refuse an isolated target.
+
+#### Complete a zero-balance test order
+
+An order with a verified total of 0.00 has no payment, so the Clover clearance cannot apply to it. A separate policy completes such an order on a declared isolated target only. It is off by default, and production has no approved policy.
+
+1. Agree on a policy name, for example `test-zero-balance-v1`. Set `zero_balance_completion_policy` in the private notifications configuration, and define `ROOTEDOPS_ZERO_BALANCE_POLICY` with the same name and `ROOTEDOPS_COMPLETION_KEY` (64 hexadecimal characters) in the isolated shop's `wp-config.php`. The command needs the same key in its environment.
+2. After all units are delivered and notifications have run, run the command below. It reads only and prints `evidence_sha256`.
+3. Check the ERPNext zero-balance invoice and the shipments. Write a private review file (mode 600) with `order_id`, `number`, `policy`, `total` (`"0.00"`), `currency`, `checked_at` (Unix time, valid for five minutes), `source` (`verified_zero_balance_receipt`), `reviewer`, `reference`, `evidence_sha256` and `terminal_email_sent` (from the plan).
+4. Run the same command with `--apply --completion-review "$REVIEW"`. A repeated run reports `already_completed`.
+5. Remove both constants from the shop when the test ends.
+
+```bash
+python integrations/commerce/shipment_notifications.py reconcile-completions \
+  --config "$CONFIG" --ledger "$LEDGER" --order-id "$ORDER_ID"
+```
+
+WooCommerce refuses the request if the policy differs, or if the order has a payment method, a transaction or a nonzero total. WooCommerce sends its own completed-order email when the status changes.
+
+### Equivalent re-rendered receipts
+
+WooCommerce can deliver the same order revision twice with a body that differs only in rendering details. If the business content of a receipt matches an earlier receipt for the same site, order and revision, ignoring the event identifier and receipt-derived quote keys, it is stored as a duplicate and finishes from the first receipt's results. It records `equivalent_event_id` and makes no new MushroomProcess or ERPNext request. A receipt already stored in a dead state is completed the same way after an administrator replays it. A change to any business field is still a new receipt.
 
 ### Routine financial retry and diagnosis
 

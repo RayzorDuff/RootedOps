@@ -148,6 +148,35 @@ class CatalogMappingUnitTests(unittest.TestCase):
                 })), {"draft": True})
                 lock.assert_called_once()
 
+    def test_catalog_role_check_accepts_the_dedicated_role_and_refuses_selling_users(self):
+        class FakePermissionError(Exception):
+            pass
+
+        def throw(msg, exc=None):
+            raise (exc or ValueError)(msg)
+
+        fake_frappe = MagicMock()
+        fake_frappe.whitelist = lambda **_: (lambda fn: fn)
+        fake_frappe.PermissionError = FakePermissionError
+        fake_frappe.throw = throw
+        with patch.dict(sys.modules, {"frappe": fake_frappe}):
+            sys.modules.pop("rootedops_commerce.catalog_mapping", None)
+            from rootedops_commerce import catalog_mapping as erp_cm
+            profile = json.loads((Path(__file__).resolve().parents[1] / "config" / "erpnext-integration-identities"
+                                  / "catalog-requests.json").read_text())
+            self.assertEqual(erp_cm.CATALOG_REQUESTS_ROLE, profile["role"]["name"])
+            for roles in (["RootedOps Catalog Requests"], ["Sales Manager"], ["System Manager"]):
+                fake_frappe.get_roles.return_value = roles
+                erp_cm._require_catalog_manager()
+            for roles in (["Sales User"], ["RootedOps Catalog Metadata"], []):
+                fake_frappe.get_roles.return_value = roles
+                with self.assertRaises(FakePermissionError):
+                    erp_cm._require_catalog_manager()
+            # Do not leave this stubbed module attached to the package for later tests.
+            sys.modules.pop("rootedops_commerce.catalog_mapping", None)
+            if hasattr(sys.modules.get("rootedops_commerce"), "catalog_mapping"):
+                delattr(sys.modules["rootedops_commerce"], "catalog_mapping")
+
     def test_dynamic_local_stock_publisher_handles_25_active_plus_disable_pending_readback(self):
         active_25 = [
             {"revision": 1, "ecommerce_id": 62 + i, "woo_id": 1000 + i, "sku": f"S-{i}", "source_key": f"src:{i}"}

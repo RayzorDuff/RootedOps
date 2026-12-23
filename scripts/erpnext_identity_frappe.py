@@ -126,6 +126,11 @@ class FrappeAPI:
             doc.append('roles', {'role': role})
         doc.save(ignore_permissions=True)
 
+    def remove_user_roles(self, name, roles):
+        doc = self.f.get_doc('User', name)
+        doc.set('roles', [r for r in doc.get('roles') or [] if r.role not in set(roles)])
+        doc.save(ignore_permissions=True)
+
     def set_credential(self, name, api_key, api_secret):
         doc = self.f.get_doc('User', name)
         doc.api_key = api_key
@@ -317,6 +322,11 @@ def _apply_structure(api, profile, user, user_name, before, changes):
         if absent:
             api.add_user_roles(user_name, absent)
             changes.append({'change': 'user_roles_added', 'user': user_name, 'roles': absent})
+        # Roles an earlier profile version assigned: removed from this integration user only.
+        retired = sorted(set(profile.get('retired_roles', [])) & set(user['roles']))
+        if retired:
+            api.remove_user_roles(user_name, retired)
+            changes.append({'change': 'user_roles_retired', 'user': user_name, 'roles': retired})
     return added
 
 
@@ -367,7 +377,7 @@ def provision(api, request):
             raise IdentityError('user_type_mismatch', 'Frappe derived a different user type from the assigned roles',
                                 expected=profile['user']['user_type'], actual=refreshed['user_type'])
         missing_roles = sorted(set(profile['assign_roles']) - effective)
-        present = sorted(forbidden & effective)
+        present = sorted((forbidden | set(profile.get('retired_roles', []))) & effective)
         if missing_roles or present:
             raise IdentityError('effective_roles_invalid', 'Effective roles do not match the profile',
                                 missing=missing_roles, forbidden=present)

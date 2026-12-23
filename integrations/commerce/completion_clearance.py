@@ -1,4 +1,8 @@
-"""Short-lived, single-order Clover clearance for the reviewed recovery process only."""
+"""Short-lived, single-order completion clearance for the reviewed recovery process only.
+
+``authorize`` needs current Clover and acquirer evidence for a paid order. ``authorize_zero_balance`` is a
+separate scope for an order with nothing to pay: it never carries or implies payment evidence.
+"""
 import hashlib
 import hmac
 import json
@@ -64,5 +68,38 @@ def authorize(event, review, origin, terminal_sent):
                   checked_at=review['checked_at'], terminal_email_sent=terminal_sent,
                   review_sha256=hashlib.sha256(json.dumps(review, sort_keys=True).encode()).hexdigest(),
                   event=event)
+    return _signed(claims, key)
+
+
+ZERO_BALANCE_DIGEST = hashlib.sha256(b'|USD|0.00').hexdigest()
+
+
+def authorize_zero_balance(event, review, origin, terminal_sent, *, policy):
+    """Clear one order whose verified total is 0.00 and which has no transaction, under a named test policy.
+
+    The caller has matched the order to the verified ERPNext zero-balance receipt in MushroomProcess, which
+    is what makes ``payment_digest`` present in the event.
+    """
+    key = os.environ['ROOTEDOPS_COMPLETION_KEY']
+    if (not re.fullmatch('[0-9a-f]{64}', key) or not isinstance(policy, str)
+            or not re.fullmatch(r'[a-z0-9][a-z0-9-]{7,63}', policy)
+            or set(review) != {'order_id', 'number', 'policy', 'total', 'currency', 'checked_at', 'source',
+                               'reviewer', 'reference', 'evidence_sha256', 'terminal_email_sent'}
+            or review['policy'] != policy or review['order_id'] != event['order_id']
+            or review['evidence_sha256'] != event['evidence_sha256']
+            or review['terminal_email_sent'] is not terminal_sent
+            or review['source'] != 'verified_zero_balance_receipt'
+            or review['total'] != '0.00' or review['currency'] != 'USD'
+            or not all(isinstance(review[k], str) and review[k].strip() for k in ('number', 'reviewer', 'reference'))
+            or type(review['checked_at']) is not int or not 0 <= time.time() - review['checked_at'] < 300
+            or event['payment_digest'] != ZERO_BALANCE_DIGEST):
+        raise ValueError('Current single-order zero-balance review required')
+    return _signed(dict(scope='zero-balance-v1', policy=policy, origin=origin, number=review['number'],
+                        checked_at=review['checked_at'], terminal_email_sent=terminal_sent,
+                        review_sha256=hashlib.sha256(json.dumps(review, sort_keys=True).encode()).hexdigest(),
+                        event=event), key)
+
+
+def _signed(claims, key):
     body = json.dumps(claims, separators=(',', ':'), sort_keys=True, allow_nan=False)
     return dict(body=body, mac=hmac.new(key.encode(), body.encode(), 'sha256').hexdigest())
