@@ -9,6 +9,7 @@ oversized archive members before reading content.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -231,6 +232,61 @@ class ExportArchive:
     @property
     def is_zip(self) -> bool:
         return self._zip is not None
+
+    @property
+    def total_member_bytes(self) -> int:
+        return sum(m.size for m in self._members.values())
+
+    def archive_sha256(self) -> str | None:
+        """Compute streaming SHA-256 of the source ZIP file without duplicating it."""
+        if not self.is_zip:
+            return None
+        hasher = hashlib.sha256()
+        with self.source_path.open("rb") as handle:
+            while True:
+                chunk = handle.read(65536)
+                if not chunk:
+                    break
+                hasher.update(chunk)
+        return hasher.hexdigest()
+
+    def sha256_member(self, relpath: str) -> str:
+        """Compute streaming SHA-256 of one validated archive member without copying the archive."""
+        if relpath not in self._members:
+            raise FileNotFoundError(f"Archive member not found: {relpath}")
+        hasher = hashlib.sha256()
+        read_total = 0
+        if self._is_dir:
+            target = (self.source_path.resolve() / relpath).resolve()
+            base = self.source_path.resolve()
+            if not target.is_relative_to(base):
+                raise UnsafeArchiveError(f"Resolved path escapes export root: {relpath}")
+            with target.open("rb") as handle:
+                while True:
+                    chunk = handle.read(65536)
+                    if not chunk:
+                        break
+                    read_total += len(chunk)
+                    if read_total > self.max_member_bytes:
+                        raise UnsafeArchiveError(
+                            f"Archive member {relpath!r} exceeds size limit"
+                        )
+                    hasher.update(chunk)
+        else:
+            assert self._zip is not None
+            raw_name = self._zip_name_map[relpath]
+            with self._zip.open(raw_name, "r") as handle:
+                while True:
+                    chunk = handle.read(65536)
+                    if not chunk:
+                        break
+                    read_total += len(chunk)
+                    if read_total > self.max_member_bytes:
+                        raise UnsafeArchiveError(
+                            f"Archive member {relpath!r} expanded beyond declared size limit"
+                        )
+                    hasher.update(chunk)
+        return hasher.hexdigest()
 
     def list_members(self) -> list[ArchiveMemberInfo]:
         """Return all validated non-directory archive members sorted by path."""

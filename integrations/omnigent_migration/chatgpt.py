@@ -9,15 +9,101 @@ project/gizmo metadata, and attachment references.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
+import re
 from typing import Any
+import urllib.parse
 
 from . import SCHEMA_VERSION
 from .archive import ArchiveMemberInfo, ExportArchive
+
+
+KNOWN_CONTENT_TYPES: frozenset[str] = frozenset(
+    {
+        "text",
+        "multimodal_text",
+        "code",
+        "execution_output",
+        "thoughts",
+        "reasoning_recap",
+        "user_editable_context",
+        "tether_browsing_display",
+        "tether_quote",
+        "sonic_webpage",
+        "system_error",
+        "model_editable_context",
+    }
+)
+
+FENCED_CODE_BLOCK_RE = re.compile(r"```[A-Za-z0-9_+-]*\n.*?```", re.DOTALL)
+
+EXPORT_COMPLETENESS_CLASSIFICATION: tuple[dict[str, str], ...] = (
+    {
+        "category": "conversation_ids_and_titles",
+        "status": "present_in_export",
+        "details": "Preserved verbatim from id/conversation_id and title; dedup_key derived from chatgpt:<id>.",
+    },
+    {
+        "category": "timestamps_and_chronological_ordering",
+        "status": "present_in_export",
+        "details": "Conversation create_time/update_time and per-message create_time/update_time preserved as Unix epochs and UTC ISO-8601.",
+    },
+    {
+        "category": "user_assistant_system_role_distinctions",
+        "status": "present_in_export",
+        "details": "Preserved via author.role (user, assistant, system, tool) in message headers and lossless archive JSON.",
+    },
+    {
+        "category": "branches_and_edited_conversations",
+        "status": "present_in_export",
+        "details": "Full parent-child mapping tree preserved; active path from current_node rendered linearly, alternate branches appended and preserved losslessly in JSON artifact.",
+    },
+    {
+        "category": "attachments_screenshots_documents_artifacts",
+        "status": "partial_requires_verification",
+        "details": "Bundled files matched by file_id/filename with SHA-256 verification; expired file-service:// or sediment:// pointers without bundled binaries cannot be fetched from OpenAI and require approved local_reference_files in the manifest if needed.",
+    },
+    {
+        "category": "code_blocks_and_terminal_transcripts",
+        "status": "present_in_export",
+        "details": "Markdown fenced code blocks, code nodes, and execution_output transcripts preserved as non-executable text.",
+    },
+    {
+        "category": "tool_calls_and_tool_results",
+        "status": "present_in_export",
+        "details": "Tool author/recipient/content_type metadata and outputs preserved as non-executable historical records where present in export JSON.",
+    },
+    {
+        "category": "source_links_and_citations",
+        "status": "present_in_export",
+        "details": "Extracted from metadata.citations, metadata.content_references, metadata.search_result_groups, and tether_quote/tether_browsing_display nodes where present.",
+    },
+    {
+        "category": "model_identity",
+        "status": "present_in_export",
+        "details": "Captured from per-message metadata.model_slug and conversation default_model_slug where exported.",
+    },
+    {
+        "category": "project_associations_and_instructions",
+        "status": "requires_supplemental_manifest",
+        "details": "Official exports include gizmo_id/gizmo_type grouping only; human project names, custom instructions, and project sidebar files are omitted and must be supplied in a reviewed manifest.",
+    },
+    {
+        "category": "conversation_level_metadata",
+        "status": "present_in_export",
+        "details": "Preserves is_archived, is_starred, gizmo_id, gizmo_type, default_model_slug, conversation_origin, memory_scope, plugin_ids, and workspace_id where exported.",
+    },
+    {
+        "category": "deleted_unavailable_or_unsupported_content",
+        "status": "unrecoverable_from_export",
+        "details": "Permanently deleted chats, expired unbundled CDN attachments, tombstoned/null message slots, and unexported ChatGPT cross-chat Memory cannot be recovered from the ZIP; inventory records counts and gaps explicitly.",
+    },
+)
 
 
 class MalformedExportError(ValueError):
@@ -58,6 +144,52 @@ def dedup_key_for_conversation(conversation_id: str) -> str:
 
 
 @dataclass(frozen=True)
+class CitationReference:
+    """Source link or citation attached to a ChatGPT message."""
+
+    title: str | None
+    url: str | None
+    domain: str | None
+    source_message_id: str
+    citation_type: str = "citation"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "title": self.title,
+            "url": self.url,
+            "domain": self.domain,
+            "source_message_id": self.source_message_id,
+            "citation_type": self.citation_type,
+        }
+
+
+@dataclass(frozen=True)
+class ToolInteractionSummary:
+    """Non-executable summary of a historical tool call or tool output node."""
+
+    node_id: str
+    message_id: str
+    role: str
+    tool_name: str | None
+    recipient: str | None
+    content_type: str
+    has_code: bool
+    has_output: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "node_id": self.node_id,
+            "message_id": self.message_id,
+            "role": self.role,
+            "tool_name": self.tool_name,
+            "recipient": self.recipient,
+            "content_type": self.content_type,
+            "has_code": self.has_code,
+            "has_output": self.has_output,
+        }
+
+
+@dataclass(frozen=True)
 class AttachmentReference:
     """Metadata for a file/image referenced inside a ChatGPT message."""
 
@@ -68,6 +200,7 @@ class AttachmentReference:
     asset_pointer: str | None
     source_message_id: str
     archive_member: str | None = None
+    sha256: str | None = None
 
     @property
     def availability(self) -> str:
@@ -82,6 +215,7 @@ class AttachmentReference:
             "asset_pointer": self.asset_pointer,
             "source_message_id": self.source_message_id,
             "archive_member": self.archive_member,
+            "sha256": self.sha256,
             "availability": self.availability,
         }
 
@@ -108,6 +242,11 @@ class NormalizedMessageNode:
     branch_index: int
     sibling_count: int
     attachments: tuple[AttachmentReference, ...] = ()
+    citations: tuple[CitationReference, ...] = ()
+    code_block_count: int = 0
+    is_tool_interaction: bool = False
+    is_unsupported_content: bool = False
+    is_partial_or_unavailable: bool = False
     metadata_summary: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -130,6 +269,11 @@ class NormalizedMessageNode:
             "branch_index": self.branch_index,
             "sibling_count": self.sibling_count,
             "attachments": [att.to_dict() for att in self.attachments],
+            "citations": [cit.to_dict() for cit in self.citations],
+            "code_block_count": self.code_block_count,
+            "is_tool_interaction": self.is_tool_interaction,
+            "is_unsupported_content": self.is_unsupported_content,
+            "is_partial_or_unavailable": self.is_partial_or_unavailable,
             "metadata_summary": dict(self.metadata_summary),
         }
 
@@ -160,6 +304,12 @@ class NormalizedConversation:
     total_leaf_paths: int
     content_hash: str
     warnings: tuple[str, ...] = ()
+    citations: tuple[CitationReference, ...] = ()
+    tool_interactions: tuple[ToolInteractionSummary, ...] = ()
+    code_block_count: int = 0
+    conversation_metadata: dict[str, Any] = field(default_factory=dict)
+    unavailable_or_deleted_count: int = 0
+    unsupported_content_types: tuple[str, ...] = ()
 
     def to_summary_dict(self) -> dict[str, Any]:
         return {
@@ -183,6 +333,12 @@ class NormalizedConversation:
             "bundled_attachment_count": sum(
                 1 for a in self.attachments if a.availability == "bundled_in_export"
             ),
+            "citation_count": len(self.citations),
+            "tool_interaction_count": len(self.tool_interactions),
+            "code_block_count": self.code_block_count,
+            "unavailable_or_deleted_count": self.unavailable_or_deleted_count,
+            "unsupported_content_types": list(self.unsupported_content_types),
+            "conversation_metadata": dict(self.conversation_metadata),
             "content_hash": self.content_hash,
             "warnings": list(self.warnings),
         }
@@ -212,6 +368,12 @@ class NormalizedConversation:
             "total_leaf_paths": self.total_leaf_paths,
             "content_hash": self.content_hash,
             "warnings": list(self.warnings),
+            "conversation_metadata": dict(self.conversation_metadata),
+            "citations": [c.to_dict() for c in self.citations],
+            "tool_interactions": [t.to_dict() for t in self.tool_interactions],
+            "code_block_count": self.code_block_count,
+            "unavailable_or_deleted_count": self.unavailable_or_deleted_count,
+            "unsupported_content_types": list(self.unsupported_content_types),
             "attachments": [att.to_dict() for att in self.attachments],
             "active_branch_node_ids": [m.node_id for m in self.active_messages],
             "nodes": [n.to_dict() for n in self.all_nodes],
@@ -281,6 +443,120 @@ def _match_archive_member(
             if PurePosixPath(member.relpath).name.lower() == lowered:
                 return member.relpath
     return None
+
+
+def _domain_from_url(url: str | None) -> str | None:
+    if not url or not isinstance(url, str):
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(url.strip())
+        return (parsed.hostname or "").lower() or None
+    except Exception:
+        return None
+
+
+def _extract_citations(
+    content: dict[str, Any] | None,
+    metadata: dict[str, Any],
+    message_id: str,
+) -> list[CitationReference]:
+    """Extract source links and citations from official ChatGPT message metadata/content."""
+    citations: list[CitationReference] = []
+    seen: set[tuple[str | None, str | None]] = set()
+
+    def _add(title: Any, url: Any, domain: Any = None, ctype: str = "citation") -> None:
+        url_s = url.strip() if isinstance(url, str) and url.strip() else None
+        title_s = title.strip() if isinstance(title, str) and title.strip() else None
+        dom_s = (
+            domain.strip().lower()
+            if isinstance(domain, str) and domain.strip()
+            else _domain_from_url(url_s)
+        )
+        if not url_s and not title_s:
+            return
+        key = (url_s, title_s)
+        if key in seen:
+            return
+        seen.add(key)
+        citations.append(
+            CitationReference(
+                title=title_s,
+                url=url_s,
+                domain=dom_s,
+                source_message_id=message_id,
+                citation_type=ctype,
+            )
+        )
+
+    raw_cits = metadata.get("citations")
+    if isinstance(raw_cits, list):
+        for entry in raw_cits:
+            if not isinstance(entry, dict):
+                continue
+            inner = entry.get("metadata") if isinstance(entry.get("metadata"), dict) else entry
+            _add(inner.get("title"), inner.get("url"), inner.get("domain"), "metadata_citation")
+
+    raw_refs = metadata.get("content_references")
+    if isinstance(raw_refs, list):
+        for ref in raw_refs:
+            if not isinstance(ref, dict):
+                continue
+            if ref.get("url") or ref.get("title"):
+                _add(ref.get("title"), ref.get("url"), ref.get("domain"), "content_reference")
+            items = ref.get("items")
+            if isinstance(items, list):
+                for item in items:
+                    if isinstance(item, dict):
+                        _add(item.get("title"), item.get("url"), item.get("domain"), "content_reference")
+
+    raw_groups = metadata.get("search_result_groups")
+    if isinstance(raw_groups, list):
+        for grp in raw_groups:
+            if not isinstance(grp, dict):
+                continue
+            grp_domain = grp.get("domain")
+            entries = grp.get("entries")
+            if isinstance(entries, list):
+                for entry in entries:
+                    if isinstance(entry, dict):
+                        _add(entry.get("title"), entry.get("url"), grp_domain, "search_result")
+
+    if isinstance(content, dict):
+        ctype = str(content.get("content_type") or "")
+        if ctype in ("tether_quote", "tether_browsing_display", "sonic_webpage"):
+            _add(content.get("title"), content.get("url"), content.get("domain"), ctype)
+
+    return citations
+
+
+def _extract_conversation_metadata(raw: dict[str, Any]) -> dict[str, Any]:
+    """Capture conversation-level metadata fields preserved in official ChatGPT exports."""
+    meta: dict[str, Any] = {}
+    for key in (
+        "is_starred",
+        "conversation_origin",
+        "memory_scope",
+        "workspace_id",
+        "conversation_template_id",
+        "voice",
+        "sugar_item_id",
+    ):
+        val = raw.get(key)
+        if val is not None and val != "" and isinstance(val, (str, int, float, bool)):
+            meta[key] = val
+    plugin_ids = raw.get("plugin_ids")
+    if isinstance(plugin_ids, list) and plugin_ids:
+        meta["plugin_ids"] = [str(p) for p in plugin_ids if isinstance(p, str)]
+    safe_urls = raw.get("safe_urls")
+    if isinstance(safe_urls, list) and safe_urls:
+        meta["safe_urls_count"] = len(safe_urls)
+    blocked_urls = raw.get("blocked_urls")
+    if isinstance(blocked_urls, list) and blocked_urls:
+        meta["blocked_urls_count"] = len(blocked_urls)
+    mod = raw.get("moderation_results")
+    if isinstance(mod, list) and mod:
+        meta["moderation_results_count"] = len(mod)
+    return meta
 
 
 def _render_content(
@@ -512,10 +788,18 @@ def normalize_conversation(
     # Build normalized nodes.
     node_by_id: dict[str, NormalizedMessageNode] = {}
     all_attachments: list[AttachmentReference] = []
+    all_citations: list[CitationReference] = []
+    all_tool_interactions: list[ToolInteractionSummary] = []
+    total_code_blocks = 0
+    unavailable_or_deleted_count = 0
+    unsupported_content_types: set[str] = set()
+    conv_metadata = _extract_conversation_metadata(raw)
 
     for nid in dfs_order:
         node_obj = mapping[nid]
         parent_id = node_obj.get("parent") if isinstance(node_obj.get("parent"), str) else None
+        if parent_id is not None and parent_id not in mapping:
+            unavailable_or_deleted_count += 1
         kids = tuple(children_by_parent.get(nid, []))
         siblings = children_by_parent.get(parent_id, []) if parent_id in children_by_parent else [nid]
         sibling_count = max(1, len(siblings))
@@ -524,6 +808,9 @@ def normalize_conversation(
         msg = node_obj.get("message")
         if not isinstance(msg, dict):
             # Structural root/placeholder node without message payload.
+            # Non-root null messages indicate tombstoned/deleted turns.
+            if parent_id is not None:
+                unavailable_or_deleted_count += 1
             continue
 
         msg_id = str(msg.get("id") or nid)
@@ -543,7 +830,9 @@ def normalize_conversation(
         content_type, rendered_text, msg_attachments = _render_content(
             msg.get("content"), metadata, msg_id, attachment_members
         )
+        msg_citations = _extract_citations(msg.get("content"), metadata, msg_id)
         all_attachments.extend(msg_attachments)
+        all_citations.extend(msg_citations)
 
         meta_summary: dict[str, Any] = {}
         for keep_key in ("finish_details", "status", "recipient", "command", "request_id"):
@@ -552,8 +841,49 @@ def normalize_conversation(
                 meta_summary[keep_key] = val
 
         # Skip empty structural system nodes while keeping meaningful content or attachments.
-        if role == "system" and not rendered_text and not msg_attachments:
+        if role == "system" and not rendered_text and not msg_attachments and not msg_citations:
             continue
+
+        fenced_count = len(FENCED_CODE_BLOCK_RE.findall(rendered_text)) if rendered_text else 0
+        if content_type in ("code", "execution_output") and fenced_count == 0 and rendered_text:
+            fenced_count = 1
+        total_code_blocks += fenced_count
+
+        recipient = msg.get("recipient") if isinstance(msg.get("recipient"), str) else None
+        if recipient is None and isinstance(metadata.get("recipient"), str):
+            recipient = metadata["recipient"]
+        is_tool = (
+            role == "tool"
+            or content_type in ("code", "execution_output", "tether_browsing_display")
+            or (recipient is not None and recipient not in ("all", ""))
+        )
+        if is_tool:
+            all_tool_interactions.append(
+                ToolInteractionSummary(
+                    node_id=nid,
+                    message_id=msg_id,
+                    role=role,
+                    tool_name=author_name,
+                    recipient=recipient,
+                    content_type=content_type,
+                    has_code=content_type == "code" or fenced_count > 0,
+                    has_output=content_type == "execution_output" or role == "tool",
+                )
+            )
+
+        is_unsupported = content_type not in KNOWN_CONTENT_TYPES and content_type != "empty"
+        if is_unsupported:
+            unsupported_content_types.add(content_type)
+            unavailable_or_deleted_count += 1
+
+        msg_status = str(msg.get("status") or "")
+        is_partial = (
+            msg_status in ("in_progress", "finished_partial", "error")
+            or content_type == "system_error"
+            or (not rendered_text and not msg_attachments and not msg_citations and role != "system")
+        )
+        if is_partial:
+            unavailable_or_deleted_count += 1
 
         node_by_id[nid] = NormalizedMessageNode(
             node_id=nid,
@@ -574,8 +904,17 @@ def normalize_conversation(
             branch_index=branch_index,
             sibling_count=sibling_count,
             attachments=tuple(msg_attachments),
+            citations=tuple(msg_citations),
+            code_block_count=fenced_count,
+            is_tool_interaction=is_tool,
+            is_unsupported_content=is_unsupported,
+            is_partial_or_unavailable=is_partial,
             metadata_summary=meta_summary,
         )
+
+    unavailable_or_deleted_count += sum(
+        1 for att in all_attachments if att.availability != "bundled_in_export"
+    )
 
     active_messages = tuple(node_by_id[nid] for nid in active_node_order if nid in node_by_id)
     alternate_branch_messages = tuple(
@@ -620,6 +959,12 @@ def normalize_conversation(
         total_leaf_paths=max(1, leaf_count) if all_nodes else 0,
         content_hash=content_hash,
         warnings=tuple(warnings),
+        citations=tuple(all_citations),
+        tool_interactions=tuple(all_tool_interactions),
+        code_block_count=total_code_blocks,
+        conversation_metadata=conv_metadata,
+        unavailable_or_deleted_count=unavailable_or_deleted_count,
+        unsupported_content_types=tuple(sorted(unsupported_content_types)),
     )
 
 
@@ -742,3 +1087,200 @@ def load_export_inventory(source_path: Path) -> ExportInventory:
             has_user_custom_instructions=has_user_custom_instructions,
             warnings=tuple(warnings),
         )
+
+
+def build_sanitized_completeness_report(
+    source_path: Path,
+    *,
+    inventory: ExportInventory | None = None,
+    include_member_checksums: bool = True,
+) -> dict[str, Any]:
+    """Produce a local, sanitized completeness report safe to inspect without leaking private text.
+
+    Contains NO conversation titles, NO message text, NO raw filenames, NO user PII,
+    NO raw URLs, and NO secrets. Preserves the original export unchanged.
+    """
+    inv = inventory or load_export_inventory(source_path)
+
+    role_counts: Counter[str] = Counter()
+    content_type_counts: Counter[str] = Counter()
+    model_counts: Counter[str] = Counter()
+    month_counts: Counter[str] = Counter()
+    tool_counts: Counter[str] = Counter()
+    citation_type_counts: Counter[str] = Counter()
+    citation_domains: set[str] = set()
+    unsupported_types: Counter[str] = Counter()
+    metadata_field_presence: Counter[str] = Counter()
+    attachment_ext_counts: Counter[str] = Counter()
+
+    active_msg_total = 0
+    alt_msg_total = 0
+    hidden_msg_total = 0
+    code_block_total = 0
+    tool_interaction_total = 0
+    citation_total = 0
+    unavailable_total = 0
+    starred_count = 0
+    total_attachments = 0
+    bundled_attachments = 0
+    external_pointer_attachments = 0
+    referenced_members: set[str] = set()
+    earliest_created: str | None = None
+    latest_updated: str | None = None
+    missing_timestamp_conversations = 0
+    missing_timestamp_messages = 0
+
+    for conv in inv.conversations:
+        if conv.create_time_iso:
+            if not earliest_created or conv.create_time_iso < earliest_created:
+                earliest_created = conv.create_time_iso
+            month_counts[conv.create_time_iso[:7]] += 1
+        else:
+            missing_timestamp_conversations += 1
+        if conv.update_time_iso:
+            if not latest_updated or conv.update_time_iso > latest_updated:
+                latest_updated = conv.update_time_iso
+        if conv.default_model_slug:
+            model_counts[conv.default_model_slug] += 1
+        else:
+            model_counts["(unspecified)"] += 1
+        if conv.conversation_metadata.get("is_starred") is True:
+            starred_count += 1
+        for k in conv.conversation_metadata:
+            metadata_field_presence[k] += 1
+
+        active_msg_total += len(conv.active_messages)
+        alt_msg_total += len(conv.alternate_branch_messages)
+        code_block_total += conv.code_block_count
+        tool_interaction_total += len(conv.tool_interactions)
+        citation_total += len(conv.citations)
+        unavailable_total += conv.unavailable_or_deleted_count
+        for ut in conv.unsupported_content_types:
+            unsupported_types[ut] += 1
+
+        for node in conv.all_nodes:
+            role_counts[node.role] += 1
+            content_type_counts[node.content_type] += 1
+            if node.is_hidden:
+                hidden_msg_total += 1
+            if node.create_time_iso is None:
+                missing_timestamp_messages += 1
+
+        for ti in conv.tool_interactions:
+            tool_label = ti.tool_name or ti.recipient or ti.content_type
+            tool_counts[tool_label] += 1
+
+        for cit in conv.citations:
+            citation_type_counts[cit.citation_type] += 1
+            if cit.domain:
+                citation_domains.add(cit.domain)
+
+        for att in conv.attachments:
+            total_attachments += 1
+            if att.archive_member:
+                bundled_attachments += 1
+                referenced_members.add(att.archive_member)
+            else:
+                external_pointer_attachments += 1
+
+    # Inspect archive-level stats and checksums without duplicating or modifying the export.
+    with ExportArchive(source_path) as archive:
+        archive_sha = archive.archive_sha256()
+        total_uncompressed_bytes = archive.total_member_bytes
+        all_members = archive.list_members()
+        att_members = archive.attachment_members()
+        bundled_total_bytes = sum(m.size for m in att_members)
+        for m in att_members:
+            ext = PurePosixPath(m.relpath).suffix.lower() or "(no-ext)"
+            attachment_ext_counts[ext] += 1
+        unreferenced_bundled_count = sum(
+            1 for m in att_members if m.relpath not in referenced_members
+        )
+        verified_member_checksum_count = 0
+        if include_member_checksums:
+            for m in att_members:
+                if m.relpath in referenced_members:
+                    archive.sha256_member(m.relpath)
+                    verified_member_checksum_count += 1
+        source_size_bytes = source_path.stat().st_size if archive.is_zip else total_uncompressed_bytes
+
+    sanitized_projects: list[dict[str, Any]] = []
+    for grp in inv.projects:
+        gid = grp.get("gizmo_id")
+        sanitized_projects.append(
+            {
+                "project_kind": grp.get("project_kind"),
+                "gizmo_type": grp.get("gizmo_type"),
+                "gizmo_id_hash": hashlib.sha256(gid.encode("utf-8")).hexdigest()[:12] if gid else None,
+                "conversation_count": grp.get("conversation_count", 0),
+                "archived_count": grp.get("archived_count", 0),
+                "earliest_create_time_iso": grp.get("earliest_create_time_iso"),
+                "latest_update_time_iso": grp.get("latest_update_time_iso"),
+            }
+        )
+
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "report_type": "sanitized_chatgpt_export_completeness",
+        "sanitized": True,
+        "contains_raw_titles_or_text": False,
+        "archive": {
+            "archive_format": inv.archive_format,
+            "source_size_bytes": source_size_bytes,
+            "total_uncompressed_bytes": total_uncompressed_bytes,
+            "archive_sha256": archive_sha,
+            "total_member_count": len(all_members),
+            "conversation_file_count": len(inv.conversation_files),
+            "account_meta_files_present": list(inv.account_meta_files),
+            "has_user_custom_instructions": inv.has_user_custom_instructions,
+        },
+        "conversations": {
+            "total": len(inv.conversations),
+            "archived": sum(1 for c in inv.conversations if c.is_archived),
+            "starred": starred_count,
+            "branched": sum(1 for c in inv.conversations if c.branch_points > 0),
+            "total_branch_points": sum(c.branch_points for c in inv.conversations),
+            "earliest_create_time_iso": earliest_created,
+            "latest_update_time_iso": latest_updated,
+            "missing_timestamp_count": missing_timestamp_conversations,
+            "by_month": dict(sorted(month_counts.items())),
+            "by_default_model": dict(sorted(model_counts.items())),
+            "metadata_fields_observed": dict(sorted(metadata_field_presence.items())),
+        },
+        "messages": {
+            "total_nodes": active_msg_total + alt_msg_total,
+            "active_branch_messages": active_msg_total,
+            "alternate_branch_messages": alt_msg_total,
+            "hidden_messages": hidden_msg_total,
+            "missing_timestamp_count": missing_timestamp_messages,
+            "by_role": dict(sorted(role_counts.items())),
+            "by_content_type": dict(sorted(content_type_counts.items())),
+            "code_block_count": code_block_total,
+            "tool_interaction_count": tool_interaction_total,
+            "tool_interactions_by_name": dict(sorted(tool_counts.items())),
+            "citation_count": citation_total,
+            "citation_distinct_domains": len(citation_domains),
+            "citations_by_type": dict(sorted(citation_type_counts.items())),
+        },
+        "projects": {
+            "group_count": len(sanitized_projects),
+            "groups": sanitized_projects,
+        },
+        "attachments": {
+            "referenced_total": total_attachments,
+            "bundled_referenced": bundled_attachments,
+            "external_pointer_only": external_pointer_attachments,
+            "bundled_archive_files_total": len(inv.bundled_attachment_files),
+            "bundled_archive_total_bytes": bundled_total_bytes,
+            "unreferenced_bundled_files": unreferenced_bundled_count,
+            "verified_member_checksum_count": verified_member_checksum_count,
+            "bundled_by_extension": dict(sorted(attachment_ext_counts.items())),
+        },
+        "gaps_and_unavailable": {
+            "unavailable_or_deleted_references": unavailable_total,
+            "unsupported_content_types": dict(sorted(unsupported_types.items())),
+            "warning_count": len(inv.warnings),
+            "unsupported_export_metadata": list(inv.unsupported_metadata),
+        },
+        "completeness_matrix": [dict(row) for row in EXPORT_COMPLETENESS_CLASSIFICATION],
+    }

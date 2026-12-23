@@ -239,7 +239,7 @@ class MockOmnigentV024Server:
             for token in raw_text.split('filename="'):
                 if '"' in token:
                     filename = token.split('"', 1)[0]
-            rec = {"id": f"file_{len(self.session_files.get(sid, [])) + 1}", "filename": filename, "bytes": len(body or b"")}
+            rec = {"id": f"file_{len(self.session_files.get(sid, [])) + 1}", "filename": filename, "bytes": len(body or b""), "raw_body": raw_text}
             self.session_files.setdefault(sid, []).append(rec)
             return self._json_resp(201, rec)
 
@@ -969,6 +969,293 @@ class MigrationWorkflowAndOmnigentContractTests(unittest.TestCase):
         self.assertIn("omnigent_data.tgz", restore_sh)
         self.assertIn("Refusing Omnigent restore over an existing container", restore_sh)
         self.assertIn("Omnigent database restored and stopped", restore_sh)
+
+    def test_sanitized_completeness_report_extracts_citations_tools_gaps_without_leaking_text(self) -> None:
+        import hashlib
+        from integrations.omnigent_migration.chatgpt import build_sanitized_completeness_report
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            secret_title = "PRIVATE_TITLE_DO_NOT_LEAK_9981"
+            secret_body = "SUPER_SECRET_BODY_PHRASE_4421"
+            zip_path = tmp_path / "synthetic-rich.zip"
+            convs = [
+                {
+                    "id": "conv-rich-001",
+                    "title": secret_title,
+                    "create_time": 1762000000.0,
+                    "update_time": 1762007200.0,
+                    "is_archived": True,
+                    "is_starred": True,
+                    "conversation_origin": "web",
+                    "gizmo_id": "g-p-rich-proj-001",
+                    "gizmo_type": "snorlax",
+                    "default_model_slug": "gpt-5",
+                    "current_node": "n-a2",
+                    "mapping": {
+                        "n-root": {"id": "n-root", "parent": None, "children": ["n-u1", "n-tomb"], "message": None},
+                        "n-tomb": {"id": "n-tomb", "parent": "n-root", "children": [], "message": None},
+                        "n-u1": {
+                            "id": "n-u1",
+                            "parent": "n-root",
+                            "children": ["n-tool", "n-unsupported"],
+                            "message": {
+                                "id": "m-u1",
+                                "author": {"role": "user"},
+                                "create_time": 1762000100.0,
+                                "content": {
+                                    "content_type": "text",
+                                    "parts": [f"{secret_body}\n```bash\necho hello\n```"],
+                                },
+                                "metadata": {
+                                    "attachments": [
+                                        {"id": "file-rich-1", "name": "private-notes-7731.txt", "mimeType": "text/plain", "size": 24},
+                                        {"id": "file-expired-2", "name": "missing-shot.png", "mimeType": "image/png", "size": 500},
+                                    ]
+                                },
+                            },
+                        },
+                        "n-tool": {
+                            "id": "n-tool",
+                            "parent": "n-u1",
+                            "children": ["n-a2"],
+                            "message": {
+                                "id": "m-tool",
+                                "author": {"role": "tool", "name": "python"},
+                                "create_time": 1762000200.0,
+                                "content": {"content_type": "execution_output", "text": "exit 0"},
+                                "metadata": {},
+                            },
+                        },
+                        "n-unsupported": {
+                            "id": "n-unsupported",
+                            "parent": "n-u1",
+                            "children": [],
+                            "message": {
+                                "id": "m-unsup",
+                                "author": {"role": "assistant"},
+                                "create_time": 1762000210.0,
+                                "content": {"content_type": "canvas_future_widget", "text": "widget"},
+                                "metadata": {"is_visually_hidden_from_conversation": True},
+                            },
+                        },
+                        "n-a2": {
+                            "id": "n-a2",
+                            "parent": "n-tool",
+                            "children": [],
+                            "message": {
+                                "id": "m-a2",
+                                "author": {"role": "assistant"},
+                                "create_time": 1762000300.0,
+                                "content": {"content_type": "text", "parts": ["Verified citation answer."]},
+                                "metadata": {
+                                    "model_slug": "gpt-5",
+                                    "citations": [
+                                        {
+                                            "metadata": {
+                                                "title": "PostgreSQL Docs",
+                                                "url": "https://www.postgresql.org/docs/16/textsearch.html",
+                                            }
+                                        }
+                                    ],
+                                },
+                            },
+                        },
+                    },
+                }
+            ]
+            with zipfile.ZipFile(zip_path, "w") as zf:
+                zf.writestr("conversations-000.json", json.dumps(convs))
+                zf.writestr("file-rich-1-private-notes-7731.txt", "private attachment content")
+                zf.writestr("user.json", json.dumps({"custom_instructions": "stay concise"}))
+
+            before_sha = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+            report = build_sanitized_completeness_report(zip_path)
+            after_sha = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+            self.assertEqual(before_sha, after_sha)
+
+            serialized = json.dumps(report)
+            self.assertTrue(report["sanitized"])
+            self.assertFalse(report["contains_raw_titles_or_text"])
+            self.assertNotIn(secret_title, serialized)
+            self.assertNotIn(secret_body, serialized)
+            self.assertNotIn("private-notes-7731.txt", serialized)
+            self.assertNotIn("g-p-rich-proj-001", serialized)
+
+            self.assertEqual(report["archive"]["archive_sha256"], before_sha)
+            self.assertTrue(report["archive"]["has_user_custom_instructions"])
+            self.assertEqual(report["conversations"]["total"], 1)
+            self.assertEqual(report["conversations"]["starred"], 1)
+            self.assertEqual(report["messages"]["code_block_count"], 2)
+            self.assertEqual(report["messages"]["tool_interaction_count"], 1)
+            self.assertEqual(report["messages"]["citation_count"], 1)
+            self.assertEqual(report["messages"]["citation_distinct_domains"], 1)
+            self.assertEqual(report["messages"]["hidden_messages"], 1)
+            self.assertEqual(report["attachments"]["bundled_referenced"], 1)
+            self.assertEqual(report["attachments"]["external_pointer_only"], 1)
+            self.assertEqual(report["attachments"]["verified_member_checksum_count"], 1)
+            self.assertEqual(report["gaps_and_unavailable"]["unsupported_content_types"], {"canvas_future_widget": 1})
+            self.assertGreaterEqual(report["gaps_and_unavailable"]["unavailable_or_deleted_references"], 3)
+            self.assertEqual(len(report["completeness_matrix"]), 12)
+
+            # Verify CLI completeness-report subcommand works end-to-end.
+            cli_script = str(ROOT / "scripts/omnigent_chatgpt_migrate.py")
+            out_path = tmp_path / "completeness.json"
+            proc = subprocess.run(
+                [sys.executable, cli_script, "completeness-report", str(zip_path), "--output", str(out_path), "--json"],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            cli_report = json.loads(proc.stdout)
+            self.assertTrue(cli_report["sanitized"])
+            self.assertEqual(stat.S_IMODE(out_path.stat().st_mode), 0o600)
+
+    def test_date_range_selection_and_full_tree_plus_attachment_redaction_and_checksums(self) -> None:
+        from integrations.omnigent_migration.manifests import MigrationManifest, ProjectContextSpec
+        from integrations.omnigent_migration.redaction import RedactionRule
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            export_dir = tmp_path / "export"
+            export_dir.mkdir()
+            # Attachment containing a synthetic probable secret + redactable token
+            att_text = "Deployment note with token sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ1234 and secret-phrase-77.\n"
+            (export_dir / "file-att-001-notes.txt").write_text(att_text, encoding="utf-8")
+            convs = [
+                {
+                    "id": "conv-old",
+                    "title": "Older conversation outside date window",
+                    "create_time": 1700000000.0,
+                    "update_time": 1700001000.0,
+                    "gizmo_id": "g-p-date-test",
+                    "gizmo_type": "snorlax",
+                    "current_node": "o-a",
+                    "mapping": {
+                        "o-r": {"id": "o-r", "parent": None, "children": ["o-a"], "message": None},
+                        "o-a": {
+                            "id": "o-a",
+                            "parent": "o-r",
+                            "children": [],
+                            "message": {
+                                "id": "mo-a",
+                                "author": {"role": "user"},
+                                "create_time": 1700000100.0,
+                                "content": {"content_type": "text", "parts": ["Old message."]},
+                                "metadata": {},
+                            },
+                        },
+                    },
+                },
+                {
+                    "id": "conv-in-range",
+                    "title": "Secret-in-title secret-phrase-77",
+                    "create_time": 1762000000.0,
+                    "update_time": 1762005000.0,
+                    "gizmo_id": "g-p-date-test",
+                    "gizmo_type": "snorlax",
+                    "current_node": "n-act",
+                    "mapping": {
+                        "n-r": {"id": "n-r", "parent": None, "children": ["n-act", "n-alt"], "message": None},
+                        "n-act": {
+                            "id": "n-act",
+                            "parent": "n-r",
+                            "children": [],
+                            "message": {
+                                "id": "m-act",
+                                "author": {"role": "user"},
+                                "create_time": 1762000100.0,
+                                "content": {"content_type": "text", "parts": ["Active turn referencing attachment."]},
+                                "metadata": {
+                                    "attachments": [
+                                        {"id": "file-att-001", "name": "file-att-001-notes.txt", "mimeType": "text/plain", "size": len(att_text)}
+                                    ]
+                                },
+                            },
+                        },
+                        "n-alt": {
+                            "id": "n-alt",
+                            "parent": "n-r",
+                            "children": [],
+                            "message": {
+                                "id": "m-alt",
+                                "author": {"role": "assistant"},
+                                "create_time": 1762000200.0,
+                                "content": {"content_type": "text", "parts": ["Non-visible branch with secret-phrase-77."]},
+                                "metadata": {"is_visually_hidden_from_conversation": True},
+                            },
+                        },
+                    },
+                },
+            ]
+            (export_dir / "conversations.json").write_text(json.dumps(convs), encoding="utf-8")
+
+            inv = load_export_inventory(export_dir)
+            base_manifest = MigrationManifest(
+                schema_version="chatgpt-v1",
+                projects=(
+                    ProjectContextSpec(
+                        omnigent_project_name="DateRangeProject",
+                        selected=True,
+                        chatgpt_gizmo_ids=("g-p-date-test",),
+                        created_after="2025-01-01T00:00:00Z",
+                    ),
+                ),
+                include_bundled_attachments=True,
+                block_on_probable_secrets=True,
+            )
+
+            # Without redaction rule, conv-old is excluded by date range and conv-in-range is BLOCKED by attachment secret!
+            plan_blocked = build_migration_plan(inv, base_manifest, source_path=export_dir)
+            by_id = {c.conversation.conversation_id: c for c in plan_blocked.conversations}
+            self.assertEqual(by_id["conv-old"].action, "skip_excluded")
+            self.assertIn("created_after", by_id["conv-old"].reason)
+            self.assertEqual(by_id["conv-in-range"].action, "blocked_secrets")
+            self.assertTrue(any("attachment:" in k for k in by_id["conv-in-range"].secret_findings))
+
+            # With redaction rules covering both the OpenAI key and secret-phrase-77, import succeeds with redacted attachment + checksums!
+            redacted_manifest = MigrationManifest(
+                schema_version="chatgpt-v1",
+                projects=base_manifest.projects,
+                redaction_rules=(
+                    RedactionRule("openai_key", r"sk-proj-[A-Za-z0-9]+", "[REDACTED_KEY]"),
+                    RedactionRule("phrase", r"secret-phrase-77", "[REDACTED_PHRASE]"),
+                ),
+                include_bundled_attachments=True,
+                block_on_probable_secrets=True,
+            )
+            fake_server = MockOmnigentV024Server()
+            client = OmnigentClient("http://127.0.0.1:18080", transport=fake_server.transport)
+            ledger = ImportStateLedger(tmp_path / "ledger.json")
+            plan_ok = build_migration_plan(inv, redacted_manifest, ledger=ledger, client=client, source_path=export_dir)
+            self.assertEqual(plan_ok.blocked_count, 0)
+            res = execute_migration_plan(
+                source_path=export_dir,
+                inventory=inv,
+                manifest=redacted_manifest,
+                plan=plan_ok,
+                client=client,
+                ledger=ledger,
+                apply=True,
+                confirm_import=True,
+            )
+            self.assertEqual(res["failures"], [])
+            self.assertEqual(len(res["imported_sessions"]), 1)
+            imp = res["imported_sessions"][0]
+            self.assertEqual(len(imp["attachment_checksums"]), 1)
+            chk = imp["attachment_checksums"][0]
+            self.assertTrue(chk["redacted"])
+            self.assertNotEqual(chk["source_sha256"], chk["uploaded_sha256"])
+
+            # Verify uploaded session title, lossless JSON, AND uploaded text attachment contain ZERO secret text!
+            sid = imp["session_id"]
+            self.assertNotIn("secret-phrase-77", fake_server.sessions[sid]["title"])
+            uploaded_map = {rec["filename"]: rec["raw_body"] for rec in fake_server.session_files[sid]}
+            self.assertNotIn("sk-proj-", uploaded_map["file-att-001-notes.txt"])
+            self.assertNotIn("secret-phrase-77", uploaded_map["file-att-001-notes.txt"])
+            self.assertIn("[REDACTED_KEY]", uploaded_map["file-att-001-notes.txt"])
+            lossless_name = [k for k in uploaded_map if k.startswith("chatgpt-archive-")][0]
+            self.assertNotIn("secret-phrase-77", uploaded_map[lossless_name])
 
 
 if __name__ == "__main__":

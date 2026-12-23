@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 from typing import Any, Sequence
 
-from .chatgpt import load_export_inventory
+from .chatgpt import build_sanitized_completeness_report, load_export_inventory
 from .client import OmnigentClient, resolve_bearer_token
 from .continuation import (
     ContinuationSpec,
@@ -83,6 +83,63 @@ def _cmd_inventory(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_completeness_report(args: argparse.Namespace) -> int:
+    report = build_sanitized_completeness_report(
+        args.archive,
+        include_member_checksums=not bool(args.skip_member_checksums),
+    )
+    if args.output:
+        write_private_json(args.output, report)
+    if args.json:
+        _print_json(report)
+        return 0
+
+    arch = report["archive"]
+    convs = report["conversations"]
+    msgs = report["messages"]
+    atts = report["attachments"]
+    gaps = report["gaps_and_unavailable"]
+    print("Sanitized ChatGPT Export Completeness Report (NO raw titles, text, filenames, or secrets)")
+    print(
+        f"  Archive: format={arch['archive_format']} size={arch['source_size_bytes']}B "
+        f"uncompressed={arch['total_uncompressed_bytes']}B members={arch['total_member_count']} "
+        f"sha256={arch['archive_sha256'] or '(directory)'}"
+    )
+    print(
+        f"  Conversations: {convs['total']} total | {convs['archived']} archived | "
+        f"{convs['starred']} starred | {convs['branched']} branched ({convs['total_branch_points']} branch points)"
+    )
+    print(
+        f"  Date span: {convs['earliest_create_time_iso'] or 'unknown'} .. "
+        f"{convs['latest_update_time_iso'] or 'unknown'}"
+    )
+    print(
+        f"  Messages: {msgs['total_nodes']} total ({msgs['active_branch_messages']} active, "
+        f"{msgs['alternate_branch_messages']} alternate, {msgs['hidden_messages']} hidden) | "
+        f"code_blocks={msgs['code_block_count']} | tool_nodes={msgs['tool_interaction_count']} | "
+        f"citations={msgs['citation_count']} ({msgs['citation_distinct_domains']} domains)"
+    )
+    print(
+        f"  Attachments: {atts['referenced_total']} referenced ({atts['bundled_referenced']} bundled, "
+        f"{atts['external_pointer_only']} external-pointer-only) | "
+        f"verified_checksums={atts['verified_member_checksum_count']} | "
+        f"unreferenced_bundled={atts['unreferenced_bundled_files']}"
+    )
+    print(
+        f"  Gaps/unavailable references: {gaps['unavailable_or_deleted_references']} | "
+        f"unsupported_content_types={gaps['unsupported_content_types']}"
+    )
+    print(f"  Project/gizmo groups (anonymized): {report['projects']['group_count']}")
+    for grp in report["projects"]["groups"]:
+        print(
+            f"    - [{grp['project_kind']}] hash={grp['gizmo_id_hash'] or '(unassigned)'}: "
+            f"{grp['conversation_count']} convs ({grp['archived_count']} archived)"
+        )
+    if args.output:
+        print(f"Wrote sanitized completeness report (mode 0600) to {args.output}")
+    return 0
+
+
 def _cmd_init_manifest(args: argparse.Namespace) -> int:
     inventory = load_export_inventory(args.archive)
     starter = build_starter_manifest(inventory)
@@ -106,6 +163,11 @@ def _cmd_plan(args: argparse.Namespace) -> int:
         client=client,
         only_projects=tuple(args.project or ()),
         only_conversation_ids=tuple(args.conversation or ()),
+        created_after=args.created_after,
+        created_before=args.created_before,
+        updated_after=args.updated_after,
+        updated_before=args.updated_before,
+        source_path=args.archive,
     )
     payload = plan.to_dict()
     if args.output:
@@ -154,6 +216,11 @@ def _cmd_import(args: argparse.Namespace) -> int:
         client=client,
         only_projects=tuple(args.project or ()),
         only_conversation_ids=tuple(args.conversation or ()),
+        created_after=args.created_after,
+        created_before=args.created_before,
+        updated_after=args.updated_after,
+        updated_before=args.updated_before,
+        source_path=args.archive,
     )
     is_live = bool(args.apply and args.confirm_import)
     if is_live and client is None:
@@ -356,6 +423,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_inv.add_argument("--json", action="store_true", help="Print JSON output to stdout.")
     p_inv.set_defaults(func=_cmd_inventory)
 
+    p_comp = sub.add_parser(
+        "completeness-report",
+        help="Generate a sanitized local completeness report (no raw titles, text, or secrets).",
+    )
+    p_comp.add_argument("archive", type=Path, help="Path to official ChatGPT export .zip or directory.")
+    p_comp.add_argument("--skip-member-checksums", action="store_true", help="Skip SHA-256 verification of bundled members.")
+    p_comp.add_argument("--output", type=Path, default=None, help="Optional private mode-0600 JSON output path.")
+    p_comp.add_argument("--json", action="store_true", help="Print JSON output to stdout.")
+    p_comp.set_defaults(func=_cmd_completeness_report)
+
     p_init = sub.add_parser("init-manifest", help="Generate a default-deny starter selection manifest.")
     p_init.add_argument("archive", type=Path, help="Path to official ChatGPT export .zip or directory.")
     p_init.add_argument("--output", type=Path, required=True, help="Output path for private mode-0600 manifest JSON.")
@@ -369,6 +446,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan.add_argument("--token-file", type=Path, default=None, help="Optional mode-0600 bearer token file.")
     p_plan.add_argument("--project", action="append", help="Restrict plan to named Omnigent project(s).")
     p_plan.add_argument("--conversation", action="append", help="Restrict plan to specific ChatGPT conversation ID(s).")
+    p_plan.add_argument("--created-after", default=None, help="Only include conversations created at/after ISO-8601 date/time.")
+    p_plan.add_argument("--created-before", default=None, help="Only include conversations created at/before ISO-8601 date/time.")
+    p_plan.add_argument("--updated-after", default=None, help="Only include conversations updated at/after ISO-8601 date/time.")
+    p_plan.add_argument("--updated-before", default=None, help="Only include conversations updated at/before ISO-8601 date/time.")
     p_plan.add_argument("--require-private-manifest", action="store_true", help="Require manifest file to be mode 0600.")
     p_plan.add_argument("--output", type=Path, default=None, help="Optional private mode-0600 JSON plan output.")
     p_plan.add_argument("--json", action="store_true", help="Print JSON output to stdout.")
@@ -384,6 +465,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_imp.add_argument("--staged-dir", type=Path, default=None, help="Private directory for context packets / staged memories.")
     p_imp.add_argument("--project", action="append", help="Restrict import to named Omnigent project(s).")
     p_imp.add_argument("--conversation", action="append", help="Restrict import to specific ChatGPT conversation ID(s).")
+    p_imp.add_argument("--created-after", default=None, help="Only include conversations created at/after ISO-8601 date/time.")
+    p_imp.add_argument("--created-before", default=None, help="Only include conversations created at/before ISO-8601 date/time.")
+    p_imp.add_argument("--updated-after", default=None, help="Only include conversations updated at/after ISO-8601 date/time.")
+    p_imp.add_argument("--updated-before", default=None, help="Only include conversations updated at/before ISO-8601 date/time.")
     p_imp.add_argument("--require-private-manifest", action="store_true", help="Require manifest file to be mode 0600.")
     p_imp.add_argument("--apply", action="store_true", help="Enable live server mutation (also requires --confirm-import).")
     p_imp.add_argument("--confirm-import", action="store_true", help="Explicit confirmation for live Omnigent import.")

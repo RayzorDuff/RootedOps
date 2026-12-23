@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import io
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -47,7 +48,26 @@ from integrations.omnigent_migration.web import (
 FIXTURE_EXPORT = REPO_ROOT / "tests" / "fixtures" / "omnigent_migration" / "synthetic_export"
 FIXTURE_MANIFEST = REPO_ROOT / "tests" / "fixtures" / "omnigent_migration" / "synthetic_manifest.json"
 PROJECTS_DIR = REPO_ROOT / "integrations" / "omnigent_migration" / "projects"
-OMNIGENT_BIN = Path("/home/ai-rooted/.local/opt/omnigent-v0.24.0/bin/omnigent")
+def _discover_omnigent_bin() -> Path | None:
+    """Safely locate an installed Omnigent v0.24.0 binary without probing inaccessible homes."""
+    candidates: list[Path] = []
+    env_bin = os.environ.get("OMNIGENT_BIN", "").strip()
+    if env_bin:
+        candidates.append(Path(env_bin))
+    candidates.append(Path.home() / ".local" / "opt" / "omnigent-v0.24.0" / "bin" / "omnigent")
+    which_bin = shutil.which("omnigent")
+    if which_bin:
+        candidates.append(Path(which_bin))
+    for candidate in candidates:
+        try:
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+OMNIGENT_BIN = _discover_omnigent_bin()
 
 
 def _free_port() -> int:
@@ -298,7 +318,7 @@ class WebOperatorConsoleTests(unittest.TestCase):
         self.assertEqual(task_sub["issue"], 208)
 
 
-@unittest.skipUnless(OMNIGENT_BIN.exists(), "Local Omnigent v0.24.0 binary not installed")
+@unittest.skipUnless(OMNIGENT_BIN is not None, "Local Omnigent v0.24.0 binary not installed")
 class LiveDisposableOmnigentAcceptanceTests(unittest.TestCase):
     """End-to-end synthetic acceptance against a real disposable SQLite Omnigent v0.24.0 server."""
 

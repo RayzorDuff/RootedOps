@@ -9,6 +9,7 @@ operator-reviewed manifest.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
@@ -65,6 +66,27 @@ class MemoryEntrySpec:
             )
 
 
+def parse_iso_timestamp_to_epoch(value: str | None, field_name: str) -> float | None:
+    """Parse an ISO-8601 date or UTC timestamp string into Unix epoch seconds."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ManifestValidationError(f"Field {field_name!r} must be an ISO-8601 date/timestamp string")
+    raw = value.strip()
+    if not raw:
+        return None
+    normalized = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+    try:
+        dt_val = datetime.fromisoformat(normalized)
+    except ValueError as exc:
+        raise ManifestValidationError(
+            f"Field {field_name!r} has invalid ISO-8601 timestamp {value!r}: {exc}"
+        ) from exc
+    if dt_val.tzinfo is None:
+        dt_val = dt_val.replace(tzinfo=timezone.utc)
+    return dt_val.timestamp()
+
+
 @dataclass(frozen=True)
 class ProjectContextSpec:
     """Operator-reviewed project metadata, instructions, references, and selection scope."""
@@ -87,6 +109,10 @@ class ProjectContextSpec:
     local_reference_files: tuple[str, ...] = ()
     default_workspace: str | None = None
     memory_entries: tuple[MemoryEntrySpec, ...] = ()
+    created_after: str | None = None
+    created_before: str | None = None
+    updated_after: str | None = None
+    updated_before: str | None = None
 
     def validate(self) -> None:
         name = self.omnigent_project_name.strip()
@@ -97,6 +123,18 @@ class ProjectContextSpec:
         if self.selected and not (self.chatgpt_gizmo_ids or self.conversation_ids):
             raise ManifestValidationError(
                 f"Selected project {name!r} must specify at least one chatgpt_gizmo_id or conversation_id"
+            )
+        ca = parse_iso_timestamp_to_epoch(self.created_after, f"{name}.created_after")
+        cb = parse_iso_timestamp_to_epoch(self.created_before, f"{name}.created_before")
+        if ca is not None and cb is not None and ca > cb:
+            raise ManifestValidationError(
+                f"Project {name!r} created_after ({self.created_after}) is after created_before ({self.created_before})"
+            )
+        ua = parse_iso_timestamp_to_epoch(self.updated_after, f"{name}.updated_after")
+        ub = parse_iso_timestamp_to_epoch(self.updated_before, f"{name}.updated_before")
+        if ua is not None and ub is not None and ua > ub:
+            raise ManifestValidationError(
+                f"Project {name!r} updated_after ({self.updated_after}) is after updated_before ({self.updated_before})"
             )
         for mem in self.memory_entries:
             mem.validate()
@@ -167,6 +205,10 @@ class MigrationManifest:
     upload_lossless_tree_artifact: bool = True
     archive_imported_sessions: bool = True
     block_on_probable_secrets: bool = True
+    created_after: str | None = None
+    created_before: str | None = None
+    updated_after: str | None = None
+    updated_before: str | None = None
 
     def compiled_exclude_title_patterns(self) -> tuple[re.Pattern[str], ...]:
         compiled: list[re.Pattern[str]] = []
@@ -295,6 +337,10 @@ def load_manifest(path: Path, *, require_private_mode: bool = False) -> Migratio
                 else None
             ),
             memory_entries=tuple(memories),
+            created_after=entry.get("created_after"),
+            created_before=entry.get("created_before"),
+            updated_after=entry.get("updated_after"),
+            updated_before=entry.get("updated_before"),
         )
         proj.validate()
         projects.append(proj)
@@ -325,8 +371,20 @@ def load_manifest(path: Path, *, require_private_mode: bool = False) -> Migratio
         upload_lossless_tree_artifact=bool(raw.get("upload_lossless_tree_artifact", True)),
         archive_imported_sessions=bool(raw.get("archive_imported_sessions", True)),
         block_on_probable_secrets=bool(raw.get("block_on_probable_secrets", True)),
+        created_after=raw.get("created_after"),
+        created_before=raw.get("created_before"),
+        updated_after=raw.get("updated_after"),
+        updated_before=raw.get("updated_before"),
     )
-    # Validate regex patterns eagerly.
+    # Validate global date range bounds & regex patterns eagerly.
+    ca = parse_iso_timestamp_to_epoch(manifest.created_after, "created_after")
+    cb = parse_iso_timestamp_to_epoch(manifest.created_before, "created_before")
+    if ca is not None and cb is not None and ca > cb:
+        raise ManifestValidationError("Manifest created_after is after created_before")
+    ua = parse_iso_timestamp_to_epoch(manifest.updated_after, "updated_after")
+    ub = parse_iso_timestamp_to_epoch(manifest.updated_before, "updated_before")
+    if ua is not None and ub is not None and ua > ub:
+        raise ManifestValidationError("Manifest updated_after is after updated_before")
     manifest.compiled_exclude_title_patterns()
     return manifest
 

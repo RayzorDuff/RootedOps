@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -131,3 +132,93 @@ def scan_probable_secrets(text: str) -> dict[str, int]:
         if matches:
             findings[name] = len(matches)
     return findings
+
+
+TEXT_ATTACHMENT_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        ".txt",
+        ".md",
+        ".markdown",
+        ".rst",
+        ".json",
+        ".jsonl",
+        ".csv",
+        ".tsv",
+        ".log",
+        ".py",
+        ".sh",
+        ".bash",
+        ".zsh",
+        ".ps1",
+        ".yml",
+        ".yaml",
+        ".toml",
+        ".ini",
+        ".cfg",
+        ".conf",
+        ".env",
+        ".sql",
+        ".xml",
+        ".html",
+        ".htm",
+        ".css",
+        ".js",
+        ".mjs",
+        ".ts",
+        ".tsx",
+        ".jsx",
+        ".php",
+        ".rb",
+        ".go",
+        ".rs",
+        ".java",
+        ".c",
+        ".h",
+        ".cpp",
+        ".hpp",
+        ".diff",
+        ".patch",
+    }
+)
+
+
+def is_redactable_text_filename(filename: str) -> bool:
+    """Return True if *filename* has a known text extension safe for UTF-8 redaction."""
+    suffix = Path(filename).suffix.lower()
+    return suffix in TEXT_ATTACHMENT_EXTENSIONS
+
+
+def redact_and_scan_attachment_bytes(
+    filename: str,
+    raw_bytes: bytes,
+    rules: list[RedactionRule] | tuple[RedactionRule, ...],
+) -> tuple[bytes, dict[str, int], dict[str, int], bool, str, str]:
+    """Checksum, optionally redact, and secret-scan a selected bundled attachment.
+
+    Text attachments are decoded as UTF-8, redacted with *rules*, and scanned
+    for probable secrets. Binary attachments are preserved verbatim with
+    checksums intact.
+
+    Returns ``(processed_bytes, redaction_counts, secret_findings, is_text,
+    source_sha256, output_sha256)``.
+    """
+    source_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+    if not is_redactable_text_filename(filename):
+        return raw_bytes, {}, {}, False, source_sha256, source_sha256
+    try:
+        decoded = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw_bytes, {}, {}, False, source_sha256, source_sha256
+
+    redacted, redaction_counts = apply_redaction_rules(decoded, rules)
+    secret_findings = scan_probable_secrets(redacted)
+    processed_bytes = redacted.encode("utf-8")
+    output_sha256 = hashlib.sha256(processed_bytes).hexdigest()
+    return (
+        processed_bytes,
+        redaction_counts,
+        secret_findings,
+        True,
+        source_sha256,
+        output_sha256,
+    )
