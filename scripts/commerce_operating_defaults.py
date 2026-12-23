@@ -122,9 +122,11 @@ def status(config, run_dir=Path('/run/rootedops'), systemd=Path('/etc/systemd/sy
             installed, source = systemd / f'{unit}{suffix}', ROOT / 'config/systemd' / f'{unit}{suffix}'
             if installed.exists() and installed.read_bytes() != source.read_bytes():
                 overrides.append(f'{installed} differs from this checkout')
+        ran = _systemctl('show', '-p', 'ExecMainExitTimestamp', '--value', unit + '.service', run=run)
         report[component] = dict(policy_installed=(config / policy).exists(), authorized=(run_dir / marker).exists(),
                                  timer=_systemctl('is-active', unit + '.timer', run=run),
-                                 last_result=_systemctl('show', '-p', 'Result', '--value', unit + '.service', run=run),
+                                 last_run=ran or None,
+                                 last_result=_systemctl('show', '-p', 'Result', '--value', unit + '.service', run=run) if ran else None,
                                  local_overrides=overrides)
     order = read(config / 'commerce-order.json') or {}
     legacy = [u for u in LEGACY_STOCK if _systemctl('is-active', u, run=run) in ('active', 'activating')

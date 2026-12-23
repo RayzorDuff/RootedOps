@@ -35,6 +35,9 @@ REDELIVERY = {'enabled', 'grace_minutes', 'window_days'}
 
 PHP = r'''<?php
 $input = json_decode(base64_decode('__INPUT__'), true, 16, JSON_THROW_ON_ERROR);
+// This load must not start WP-Cron itself: that takes the one-minute cron lock and then depends on a request the
+// shop sends to its own public address. Where that request fails, repeated loads would hold the lock forever.
+$_GET['doing_wp_cron'] = 'rootedops';
 require 'wp-load.php';
 if (untrailingslashit(get_option('home')) !== $input['home'] || !function_exists('WC'))
     throw new RuntimeException('Reviewed WooCommerce site required');
@@ -45,7 +48,16 @@ foreach ($ids as $id) {
     if ($w && str_ends_with((string) wp_parse_url($w->get_delivery_url(), PHP_URL_PATH), '/webhooks/woocommerce/' . $input['site_key'])) $hooks[] = $w;
 }
 $out = array('cron_disabled' => defined('DISABLE_WP_CRON') && DISABLE_WP_CRON);
-if ($input['step'] === 'orders') {
+if ($input['step'] === 'run' && !$out['cron_disabled']) {
+    // The WooCommerce queue claims its actions in the database, so a second runner is safe.
+    $out['actions'] = ActionScheduler::runner()->run('WP Cron');
+    $ready = wp_get_ready_cron_jobs();
+    $out['cron_overdue_seconds'] = $ready ? max(0, time() - (int) min(array_keys($ready))) : 0;
+    $lock = (float) get_transient('doing_cron');
+    // A lock is honoured for a minute, unless events have been due for so long that its holder is not working.
+    $run_cron = $ready && ($lock + WP_CRON_LOCK_TIMEOUT <= microtime(true) || $out['cron_overdue_seconds'] > 300);
+    $out['cron_run'] = (bool) $run_cron;
+} elseif ($input['step'] === 'orders') {
     $out['overdue_actions'] = (int) ActionScheduler::store()->query_actions(array('status' => 'pending',
         'date' => as_get_datetime_object('-10 minutes'), 'date_compare' => '<='), 'count');
     $cutoff = defined('ROOTEDOPS_MP_WOO_CUTOFF') && is_int(ROOTEDOPS_MP_WOO_CUTOFF) ? ROOTEDOPS_MP_WOO_CUTOFF : PHP_INT_MAX;
@@ -90,6 +102,11 @@ $out['webhooks'] = array_map(function ($w) {
     return array('id' => $w->get_id(), 'topic' => $w->get_topic(), 'status' => $w->get_status(), 'failures' => $w->get_failure_count());
 }, $hooks);
 echo "\nROOTEDOPS-RESULT:" . wp_json_encode($out) . "\n";
+if (!empty($run_cron)) {
+    $doing_wp_cron = sprintf('%.22F', microtime(true));
+    set_transient('doing_cron', $doing_wp_cron);
+    require ABSPATH . 'wp-cron.php';
+}
 '''
 
 
@@ -121,12 +138,6 @@ def wordpress(dest, step, *, run=subprocess.run, **values):
     if result.returncode or len(line) != 1:
         raise RuntimeError(f'WooCommerce {step} check failed')
     return json.loads(line[0].partition(':')[2])
-
-
-def run_due_actions(dest, *, run=subprocess.run):
-    result = run(['docker', 'exec', '--user', 'www-data', '-w', '/var/www/html', dest.wordpress_container,
-                  'php', 'wp-cron.php'], text=True, capture_output=True, timeout=120)
-    return result.returncode == 0
 
 
 def missing_receipts(db, site, orders):
@@ -164,12 +175,10 @@ def connect_inbox(dest, config):
 def cycle(config, dest, state, *, connect=connect_inbox, run=subprocess.run, now=None):
     now = int((now or datetime.now(timezone.utc)).timestamp())
     settings = config['redelivery']
-    first = wordpress(dest, 'check', site_key=config['site_key'], run=run)
-    if first['cron_disabled']:
+    ran = wordpress(dest, 'run', site_key=config['site_key'], run=run)
+    if ran['cron_disabled']:
         raise Refused('DISABLE_WP_CRON is set in WordPress: this is a restored or fenced site')
-    report = dict(actions_run=run_due_actions(dest, run=run), attention=[])
-    if not report['actions_run']:
-        report['attention'].append('wordpress_cron_failed')
+    report = dict(actions=ran['actions'], cron_run=ran['cron_run'], cron_overdue_seconds=ran['cron_overdue_seconds'], attention=[])
     found = wordpress(dest, 'orders', site_key=config['site_key'], run=run, after=now - settings['window_days'] * 86400,
                       before=now - settings['grace_minutes'] * 60)
     report.update(overdue_actions=found['overdue_actions'], webhooks=found['webhooks'])
@@ -244,8 +253,6 @@ def main():
         report = cycle(config, dest, args.state_dir)
         (args.state_dir / 'last-report.json').write_text(json.dumps(report, indent=2) + '\n')
         print(json.dumps(report))
-        if not report['actions_run']:
-            sys.exit(1)
 
 
 if __name__ == '__main__':

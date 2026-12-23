@@ -30,13 +30,13 @@ class Site:
 
     def __call__(self, command, input=None, **_):
         self.command = command
-        if command[-1] == 'wp-cron.php':
-            self.cron_runs += 1
-            return subprocess.CompletedProcess(command, 0, '', '')
         import base64
         import re
         request = json.loads(base64.b64decode(re.search(r"base64_decode\('([^']+)'\)", input).group(1)))
         out = dict(cron_disabled=self.cron_disabled, webhooks=ACTIVE)
+        if request['step'] == 'run' and not self.cron_disabled:
+            self.cron_runs += 1
+            out.update(actions=2, cron_run=True, cron_overdue_seconds=30)
         if request['step'] == 'orders':
             out.update(overdue_actions=self.overdue, orders=self.orders)
         if request['step'] == 'redeliver':
@@ -66,6 +66,9 @@ class Scheduler(unittest.TestCase):
         report = self.run_once(site)
         self.assertEqual((site.cron_runs, report['attention'], report['redelivered']), (1, [], []))
         self.assertEqual(site.command[:5], ['docker', 'exec', '-i', '--user', 'www-data'])
+
+    def test_a_check_never_takes_the_cron_lock(self):
+        self.assertLess(ws.PHP.index("$_GET['doing_wp_cron']"), ws.PHP.index("require 'wp-load.php'"))
 
     def test_a_restored_site_is_never_started(self):
         site = Site(cron_disabled=True)
