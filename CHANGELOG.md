@@ -4,7 +4,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
-- Require independent session workspaces on the orchestrated launch path, add a fail-closed workspace policy shim for browser-created Omnigent sessions (`docker/omnigent/workspace_policy/`, optional Compose override, `audit` before `enforce`), and document operator-assisted cross-account recovery acceptance.
+- Require independent session workspaces on the orchestrated launch path, and authorize Omnigent 0.24.0 runner launches, prompts and terminal attach (browser and programmatic) against issuer-written records that observe the workspace, launch environment and harness (`docker/omnigent/enforcement/`, `ai_session_authorize.py`; optional Compose override, `audit` before `enforce`). Rollout rollback now keeps its journal when unverified, refuses superseded receipts and concurrent agent-directory edits, and restarts the server when mounted enforcement code changes.
 - Add a read-only `storage` operation to the Omnigent rollout (inventory, backup size forecast, retention plan that protects recovery points and never deletes) and an append-only worker-observation store with historical ingestion (`ai_worker_observations.py`).
 
 - Enforce billing policy in orchestration (`prepare-dispatch` and `release-prompt` require verified billing authorization), classify OpenRouter routers so the free-only router stays usable while routers that can choose paid models are refused, collect Claude 5-hour/weekly usage from the native `/usage` screen without inference, complete the read-only OpenRouter usage collector, and add a free-worker activation report with exact exact-model OpenRouter free agents and account-specific operator commands.

@@ -134,7 +134,7 @@ def load_registry(registry, uids):
 
 
 def select(records, *, host_id, workspace):
-    """The newest record for exactly this host and canonical directory (no prefix or traversal matching)."""
+    """The active record for exactly this host and canonical directory (no prefix or traversal matching)."""
     if not isinstance(workspace, str) or not workspace.startswith("/") or os.path.normpath(workspace) != workspace:
         raise Refused("workspace_not_provisioned", "not a canonical absolute path")
     here = [r for r in records if r.get("workspace") == workspace]
@@ -143,10 +143,11 @@ def select(records, *, host_id, workspace):
     mine = [r for r in here if (r.get("host") or {}).get("host_id") == host_id]
     if not mine or not host_id:
         raise Refused("host_not_eligible")
-    record = max(mine, key=lambda r: str(r.get("issued_at")))
-    if record.get("state") != "active":
+    # Issuing supersedes earlier records, so state decides; timestamps only break a tie between active records.
+    active = [r for r in mine if r.get("state") == "active"]
+    if not active:
         raise Refused("authorization_revoked")
-    return record
+    return max(active, key=lambda r: (str(r.get("issued_at")), r["authorization_id"]))
 
 
 def check_current(record, *, now=None):
@@ -263,6 +264,11 @@ def claim(state_dir, record, session_id):
         raise Refused("session_mismatch")
     state_dir = Path(state_dir)
     state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if pinned is None:  # a renewal of the same directory stays with the session that already used it
+        for earlier in record.get("continues") or []:
+            old = state_dir / f"{earlier}.claim"
+            if AUTHORIZATION_ID.fullmatch(str(earlier)) and old.exists() and old.read_text().strip() != session_id:
+                raise Refused("session_mismatch", "this directory belongs to an earlier session")
     path = state_dir / f"{record['authorization_id']}.claim"
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)

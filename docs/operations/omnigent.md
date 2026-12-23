@@ -655,13 +655,77 @@ It confirms the Linux account and the runner's Omnigent host name (read from the
 
 `prepare_dispatch` (and `prepare-dispatch` on the command line) now defaults to `require_session_workspace=True`: a repository task whose receipt is not an independent session-workspace receipt is refused with `launch_request_invalid` and the attempt stays `planned`. There is no fallback to a shared or linked checkout; only a caller that deliberately passes `False` reaches the legacy worktree path.
 
-### Workspace policy for browser-created sessions
+### Launch authorization (browser and programmatic sessions)
 
-Omnigent v0.24.0 has no pre-launch hook and no session-scoped token, and the only workspace guard it applies to a web-created session is the agent's `os_env.cwd` boundary, which the packaged agents do not set. A user choosing a directory in the browser can therefore still bind a shared checkout. The three server paths that accept a workspace (`POST /v1/sessions`, `POST /v1/hosts/{id}/runners` and scheduled-task fires) all call `validate_workspace` through a lazy import, so the narrow, version-controlled shim in `docker/omnigent/workspace_policy/` wraps that one function after Omnigent's own checks. The installed package is not modified.
+Choosing a directory, agent and model in the web interface does not by itself permit execution. A session runs only while an **authorization record** covers its host, exact canonical directory, harness, model and agent, with verified billing and allowance. The code is in `docker/omnigent/enforcement/` and is verified for Omnigent **0.24.0 only**; the installed package is not modified, and another version stops the server at start-up.
 
-With the policy on, the canonical workspace (as resolved by the worker host, symlinks included) must be inside a configured root (default `~/omnigent-workspaces/sessions`) and inside a session directory that contains the manager's `workspace.json`. Shared project checkouts, bare caches, `$HOME` and unrecorded directories are refused with a message naming `ai_session_workspace.py`.
+#### Trust model
 
-Enable it by listing `docker/docker-compose.omnigent-workspace-policy.yml` in the rollout configuration's `compose_override_files`. `ROOTEDOPS_WORKSPACE_POLICY` is `off` (nothing patched), `audit` (the default of the override; log and allow) or `enforce`; `ROOTEDOPS_WORKSPACE_ROOTS` is a colon-separated list of absolute or `~/` roots. Start with `audit`, read the `rootedops.workspace_policy` warnings in the server log for a few days, then switch to `enforce`. A mistyped mode, an unusable root or an Omnigent release lacking the expected functions stops the server at start-up instead of running unprotected. Roll back by removing the override and re-running the rollout. Both modes were exercised against the real v0.24.0 server image on test3 with no network and no login; the policy is not enabled on any installation. Limits: it checks the directory, not what a user later does inside it; it depends on the v0.24.0 call shape (re-verify on every Omnigent upgrade with `tests/test_omnigent_workspace_policy.py`); and a session created through an agent or API path that never calls `validate_workspace` is not covered.
+| Party | Can do | Cannot do |
+| --- | --- | --- |
+| Issuer (root on the worker host, `scripts/ai_session_authorize.py`) | write records in `/etc/rootedops/authorizations` (root-owned, not group or world writable) | observe billing entitlement or allowance; those are operator attestations, recorded as such |
+| Omnigent server | read the registry (mounted read-only); remember which session used each record under `/data/rootedops-authz` | create or change a record |
+| Development worker accounts | create workspaces and markers | create, edit or forge an authorization; a `workspace.json` or digest is not one |
+
+The issuer observes, rather than accepts: the directory is canonical, inside the account's session root, managed by the workspace manager and not archived; its `.git` is a real directory with no `commondir` or alternates; origin, branch and starting revision match what the operator names (a resumed clone may be ahead, with uncommitted work); the running host daemon belongs to that account and its environment variable **names** contain no metered credential (an environment that cannot be read is refused, never treated as empty); Claude and Codex settings do not select another provider or login; and the harness executable's path and digest. Values, tokens and credential files are not read.
+
+#### Enforcement points
+
+| Path | Boundary |
+| --- | --- |
+| Create, relaunch, `POST /v1/hosts/{id}/runners`, scheduled tasks | server, every `host.launch_runner` frame |
+| Prompts (web, API, agent-sent, scheduled), compaction, shell, new terminals, background titles | server, every state-changing server-to-runner request for a session (only interrupt and stop are always allowed) |
+| Typing into a native harness in the browser | server, terminal attach WebSocket; loopback direct attach is disabled |
+| Environment the runner actually receives; settings files added after issue | worker host daemon, at spawn |
+
+Records are read on every decision, so `revoke` and `quota --state exhausted` apply at the next launch, prompt or attach. There is no fallback: a refusal never substitutes another harness, model or billing route. The message starts `RootedOps [code]:` and names the reason (workspace not provisioned, host not eligible, billing evidence stale, model not qualified, allowance exhausted or unknown, unexpected metered credential, fallback prohibited, another session's authorization).
+
+**Not covered.** Enforcement is not universal. It does not reach: a terminal already attached when a record is revoked, or work the running harness starts by itself; `tmux attach` or any CLI run directly on the worker host, including `omnigent claude` typed there (its web prompts are refused, its local terminal is not); what a user does in a shell inside an authorized session; a worker who restarts the host daemon without the host gate (it runs as that account; the server gate still applies); server-side model calls such as smart routing or LLM-judged policies (keep them unconfigured); and account settings no process can see, such as Claude "extra usage", which must be disabled at the provider and attested. The host daemon also runs the harness outside sessions to list models; in acceptance those probes sent only the local `/model` command.
+
+**Withheld harnesses.** Only a harness and exact model with an attested, qualified route can be authorized. Unpinned models, routers that can choose a paid model, agent bundles carrying their own credentials, and launch arguments other than permission or sandbox flags are refused.
+
+#### Enable, in order
+
+```bash
+# 1. worker host: a root-owned copy of the gate code and an empty registry
+sudo install -d -m 0755 /etc/rootedops/authorizations /usr/local/lib/rootedops/enforcement
+sudo install -m 0644 docker/omnigent/enforcement/*.py /usr/local/lib/rootedops/enforcement/
+# 2. each worker account: host daemon drop-in (audit first), then restart only when no run is active
+systemctl --user edit omnigent-host.service
+#    [Service]
+#    Environment=PYTHONPATH=/usr/local/lib/rootedops/enforcement
+#    Environment=ROOTEDOPS_HOST_ENFORCEMENT=audit
+systemctl --user restart omnigent-host.service
+# 3. server: add docker/docker-compose.omnigent-enforcement.yml to compose_override_files in the rollout
+#    configuration (ROOTEDOPS_ENFORCEMENT defaults to audit), then plan and apply as in "Repeatable rollout"
+```
+
+Run in `audit` while issuing records and read `audit (would refuse)` lines; then set `ROOTEDOPS_ENFORCEMENT=enforce` in `.env` and `ROOTEDOPS_HOST_ENFORCEMENT=enforce` in the drop-ins. In `audit` nothing is blocked, so it is not protection. A mistyped mode or unsupported version stops start-up.
+
+#### Authorize a session
+
+```bash
+# worker account
+python3 scripts/ai_session_workspace.py provision --session-id SESSION ...        # as above
+# operator, as root: write the attestation after checking the provider's billing and usage pages
+sudo install -m 0600 /dev/null /root/att.json && sudoedit /root/att.json
+sudo python3 scripts/ai_session_authorize.py issue --account ai-rooted --host-id HOST_ID --host-name NAME \
+  --workspace /home/ai-rooted/omnigent-workspaces/sessions/SESSION/repositories/RootedOps \
+  --repository RootedOps --origin ORIGIN_URL --base-revision FULL_SHA --branch BRANCH \
+  --attestation /root/att.json --daemon-pid "$(pgrep -u ai-rooted -f 'omnigent host' | head -1)"
+```
+
+The attestation is `{"kind": "rootedops.billing_attestation", "harness": "claude-native", "model": "EXACT_MODEL", "provider": "anthropic", "billing_status": "subscription_included", "billing_observed_at": "…Z", "qualified": true, "attested_by": "NAME", "quota": {"state": "available", "observed_at": "…Z", "max_age_seconds": 28800}}`. Add `"subscription_token_env": "CLAUDE_CODE_OAUTH_TOKEN"` only if the daemon authenticates that way. A verified free route may carry only its own provider key. Then create the web session with that exact directory, agent and model.
+
+Records last 8 hours (at most 24); billing evidence 24. **Renew** by running `issue` again: the directory stays bound to the session that used it. Use `--session-id` to bind an existing session explicitly, and `--new-session` only to let a different session use the directory. **Fork:** a fork needs its own directory and record. **Recover or transfer:** move the work with `recover-export`/`recover-import`, then `issue` for the destination with `--supersedes OLD_ID`. **Finish:** `revoke ID --state archived --reason done`. **Drift:** `sudo python3 scripts/ai_session_authorize.py refresh` revokes records whose daemon environment or settings changed; schedule it if wanted.
+
+#### Existing sessions
+
+Conversations and their history are untouched and stay readable. In `enforce`, a legacy session in a shared or linked checkout is refused on its next prompt. Commit or export its work, provision a session workspace, import, authorize, and start a new session there; do not authorize the shared checkout (the issuer refuses it).
+
+#### Troubleshooting and rollback
+
+`sudo python3 scripts/ai_session_authorize.py list` shows records, states and expiry. `registry_untrusted` means an owner or mode is wrong, or a record was edited: the whole registry is refused until fixed. `host_not_eligible` usually means the wrong `--host-id` (see `GET /v1/hosts`). To roll back, set `ROOTEDOPS_ENFORCEMENT=off` in `.env` or remove the override and re-run the rollout, and remove the drop-ins. After upgrading Omnigent, run `ROOTEDOPS_ACCEPTANCE=1 python3 -m unittest tests.test_omnigent_enforcement_acceptance` against the new version before raising the version check; it uses an isolated server and a stand-in harness and performs no inference.
 
 ### Cross-account recovery acceptance (operator-assisted, synthetic repositories)
 
@@ -679,9 +743,9 @@ Record the exact commands, the two digests and the withheld-file report in a pri
 
 ### Billing protection and free workers
 
-`scripts/ai_billing_guard.py` makes the launch decision fail closed, using environment-variable names only. It is enforced in the orchestrator, not left to the operator: `ai_worker_orchestration.py prepare-dispatch` and `release-prompt` both require `--billing FILE` and re-run the guard, so no launch request is built and no prompt is released without an allowed decision. Refusals are recorded as `billing_refused` events; `billing_authorized` is recorded on success, and a dispatch prepared before enforcement cannot release a prompt. The file holds `environment_names` (collect with `ai_billing_guard.py environment --pid RUNNER_PID`, as the worker account), `billing_evidence` (`verified_free` or `subscription_included`, with provider, exact model and `verified_at`), `qualified_models` (`HARNESS:MODEL` → `{"status": "qualified"}`) and the worker's `quota` state. The worker's cost tier, paid-model flag and free-model allowlist come from the routing policy, never from this file.
+Execution is authorized by the records and gates described under "Launch authorization"; caller-written JSON is not evidence. `ai_worker_orchestration.py prepare-dispatch` and `release-prompt` require `--billing FILE` holding only `{"authorization_id": "auth-…"}` and check that record against the attempt's account, host, directory, harness, model and provider, recording `billing_authorized` or `billing_refused`. The orchestrator runs as its caller and is not itself a security boundary.
 
-A launch is refused unless the billing status is verified, fresh (24 hours) and about the same provider and exact model; the model is qualified for the harness; a mixed free provider is running one of its verified free models; and no credential for another or metered route is present (for example `ANTHROPIC_API_KEY` on a Claude subscription worker, or any other provider's key on a free route). An exhausted worker is not moved to another route, and a restored environment may not hold production billing credentials. Unknown billing is never treated as free.
+`scripts/ai_billing_guard.py` remains the policy library for routing and planning (exact models, router classes, pool coexistence, usage collection). An environment that was not inspected is `environment_unobserved`, not empty.
 
 Routers are classified, not blanket-refused. OpenRouter's Free Models Router (`openrouter/openrouter/free`, also spelled `openrouter/free`) selects only zero-price models, so it is a verified free-only route: it stays usable when it is qualified and billing is `verified_free`, and the existing `ro-opencode-openrouter-free` managed agent is unaffected. Routing and the launch adapter admit it only for a worker with `free_only_router_qualified: true` in the routing policy. Any router that can choose a paid model (`openrouter/auto`, `:nitro`, `:floor`, `:online`, `:exacto`, unknown routers) is refused outright: free-only behaviour cannot be established, so an exact qualified model is required. Registration of managed picker agents applies the same classification, so a browser-created session can only reach an exact free model or the free-only router.
 

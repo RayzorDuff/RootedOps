@@ -2000,7 +2000,7 @@ def build_parser():
                    help="operator accepts that this harness's model is verified on the first task turn")
     p.add_argument("--permission-mode")
     p.add_argument("--billing", required=True, metavar="FILE",
-                   help="billing authorization inputs JSON (see ai_billing_guard); required, fail closed")
+                   help='JSON {"authorization_id": "auth-..."} naming an issuer-written authorization')
     p.add_argument("--feature", action="append", default=[], help="harness feature, for example auto-mode")
     p = sub.add_parser("record-session", help="record an observed Omnigent session")
     p.add_argument("task_id")
@@ -2059,7 +2059,7 @@ def build_parser():
     p = sub.add_parser("release-prompt", help="release the task prompt once the model is verified (not sent)")
     p.add_argument("task_id")
     p.add_argument("--billing", required=True, metavar="FILE",
-                   help="current billing authorization inputs JSON; re-verified before release")
+                   help='JSON {"authorization_id": "auth-..."} naming an issuer-written authorization')
     p = sub.add_parser("resolve-dispatch", help="operator resolution of an uncertain dispatch")
     p.add_argument("task_id")
     p.add_argument("--outcome", required=True, choices=("not_dispatched", "dispatched"))

@@ -218,6 +218,18 @@ class IssuerTests(Base):
         with mock.patch.dict(os.environ, {"ROOTEDOPS_AUTHZ_ISSUER_UIDS": str(os.getuid() + 1)}):
             self.refused_to_issue("not_issuer")
 
+    def test_a_renewal_stays_with_the_session_that_used_the_directory(self):
+        self.issue()
+        self.decide(session="conv_a")
+        renewed = self.issue()
+        self.assertEqual(len(renewed["continues"]), 1)
+        self.refused("session_mismatch", session="conv_b")
+        self.decide(session="conv_a")
+        self.issue()                                       # renewals chain even if one was never used
+        self.refused("session_mismatch", session="conv_b")
+        self.issue(extra=("--new-session",))
+        self.decide(session="conv_b")
+
     def test_recovery_supersedes_the_source_and_refresh_revokes_drift(self):
         first = self.issue()
         target = self.workspace("s-recovered")

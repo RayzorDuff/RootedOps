@@ -264,14 +264,17 @@ def issue(args):
         authz.check_current(record, now=now)
     except authz.Refused as exc:
         raise IssueError(exc.code, exc.message) from None
-    superseded = []
+    superseded, continues = [], set()
     for old in records(registry):
         same_place = (old.get("workspace") == args.workspace and (old.get("host") or {}).get("host_id") == args.host_id)
+        if same_place and not args.new_session:
+            continues.update([old["authorization_id"], *(old.get("continues") or [])])
         if old["state"] == "active" and (same_place or old["authorization_id"] == args.supersedes):
             superseded.append(old)
     require(not args.supersedes or any(o["authorization_id"] == args.supersedes for o in superseded),
             "supersedes_unknown", "the record to supersede is not active in this registry")
     record["supersedes"] = [o["authorization_id"] for o in superseded] or None
+    record["continues"] = sorted(continues)
     for old in superseded:
         set_state(registry, old, "superseded", f"replaced by {record['authorization_id']}")
     write_record(registry, record)
@@ -331,6 +334,8 @@ def build_parser():
     i.add_argument("--daemon-pid", type=int, required=True, help="PID of the account's running 'omnigent host' daemon")
     i.add_argument("--agent-name", help="restrict to this agent")
     i.add_argument("--session-id", help="pin to an existing session (resume, fork replacement or recovery)")
+    i.add_argument("--new-session", action="store_true",
+                   help="let a different session use a directory an earlier session used")
     i.add_argument("--supersedes", help="authorization withdrawn by this one (transfer or recovery)")
     i.add_argument("--sessions-root")
     i.add_argument("--harness-executable")
