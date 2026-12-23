@@ -14,7 +14,9 @@ def reconcile_shipment(inventory, erp, key, reference, secret, *, production=Fal
         staging_pair(erp.base, 'https://' + site)
     if provider != 'woocommerce' or not reference or not isinstance(secret, str) or len(secret) < 32:
         raise ValueError('Reviewed movement, staging identity and private proof key required')
-    erp_site = urlsplit(erp.base).hostname
+    # The recorded link names the ERPNext site, which an isolated target may serve on another host name.
+    destination = getattr(erp, 'destination', None)
+    erp_site = destination.erp_site if production and destination is not None else urlsplit(erp.base).hostname
     with inventory.connect() as db:
         # Assignment can create movement rows before physical handover. Only the
         # dispatch transaction enqueues the ERP target. Keep delivered rows replayable.

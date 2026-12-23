@@ -18,7 +18,7 @@ from orders import TAX_REVIEW_ACTIONS, normalize_order
 from shipment_reconciliation import reconcile_shipment
 from zero_balance_reconciliation import reconcile_zero_balance
 from functools import partial
-from mp_publication import publish, woo_request
+from mp_publication import deliver_dispatches, publish, woo_request
 from isolated_target import PRODUCTION, resolve as resolve_destination, verify_database
 
 SITE, ERP = 'danks.store', 'https://erp.danks.store'
@@ -50,7 +50,7 @@ def order_scope(config, command, selected=None):
     if config.get('mode') != 'review' or config.get('enabled') is not True:
         raise ValueError('Explicit production review mode required')
     cutoff = datetime.strptime(config['not_before_gmt'], STAMP)
-    if command in ('serve', 'operator', 'init', 'queue', 'publish', 'cycle', 'catalog-observed'):
+    if command in ('serve', 'operator', 'init', 'queue', 'publish', 'deliver-shipments', 'cycle', 'catalog-observed'):
         if selected is not None:
             raise ValueError('This command does not take an order ID')
         return None, cutoff
@@ -483,9 +483,16 @@ def _proxy_decision_token():
     return os.environ.get('COMMERCE_ORDER_DECISION_TOKEN') or None
 
 
+def deliver_shipments(mp, config):
+    """Send committed shipments to ERPNext and WooCommerce without publishing stock."""
+    erp = ReviewedERP(DEST.erp_origin, os.environ['ERP_AUTHORIZATION'], {}, request_erp_customer, production=True,
+                      destination=DEST)
+    return deliver_dispatches(mp, erp, config, partial(woo_request, destination=DEST))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('init', 'serve', 'status', 'queue', 'review', 'ledger', 'admission-status', 'work-once', 'capture', 'shipment', 'zero-balance', 'replay', 'publish', 'cycle', 'operator', 'catalog-observed'))
+    parser.add_argument('command', choices=('init', 'serve', 'status', 'queue', 'review', 'ledger', 'admission-status', 'work-once', 'capture', 'shipment', 'zero-balance', 'replay', 'publish', 'deliver-shipments', 'cycle', 'operator', 'catalog-observed'))
     parser.add_argument('--config', required=True, type=Path)
     parser.add_argument('--port', type=int)
     parser.add_argument('--order-id')
@@ -627,7 +634,14 @@ def main():
             erp = ReviewedERP(DEST.erp_origin, os.environ['ERP_AUTHORIZATION'], {}, request_erp_customer, production=True,
                               destination=DEST)
             result['publication'] = publish(mp, erp, config, partial(woo_request, destination=DEST))
+        elif config.get('shipment_delivery_enabled') is True:
+            result['shipments'] = deliver_shipments(mp, config)
         print(json.dumps(result))
+        return
+    if command == 'deliver-shipments':
+        if config.get('shipment_delivery_enabled') is not True:
+            parser.error('Explicit shipment delivery opt-in required')
+        print(json.dumps(dict(shipments=deliver_shipments(mp, config))))
         return
     if command == 'publish':
         if config.get('publication_enabled') is not True:

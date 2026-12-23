@@ -89,6 +89,24 @@ class StockAuthorizationTests(unittest.TestCase):
                                    if type(exc) is not ValueError else f'ValueError: {exc}\n')
         return SimpleNamespace(returncode=0, stdout=out.getvalue(), stderr='')
 
+    def test_only_one_component_publishes_stock(self):
+        order = self.run_dir / 'commerce-order.json'
+        self.write(order, json.dumps(dict(publication_enabled=True)))
+        self.write(self.run_dir / 'commerce-order-worker-authorized', 'admission:x\n')
+        with self.assertRaisesRegex(ValueError, 'order worker already publishes stock'):
+            self.activate()
+        self.assertFalse((self.run_dir / 'commerce-stock-authorized').exists())
+        self.write(order, json.dumps(dict(publication_enabled=False, shipment_delivery_enabled=True)))
+        self.activate()
+        cfg = dict(automation_enabled=True, automatic_capture=False, publication_enabled=True,
+                   channel_tax_policy=dict(enabled=True, policy_id='t', gift_only=True),
+                   routine_order_policy=dict(enabled=True, policy_id='r', tax_policy_id='t', gift_only=True))
+        self.write(order, json.dumps(cfg))
+        with self.assertRaisesRegex(ValueError, 'shipment_delivery_enabled'):
+            deploy.activate_component('gift-admission', self.run_dir, order, deploy.sha256_file(order))
+        self.write(order, json.dumps(dict(cfg, publication_enabled=False, shipment_delivery_enabled=True)))
+        deploy.activate_component('gift-admission', self.run_dir, order, deploy.sha256_file(order))
+
     def activate(self, path=None, sha=None):
         path = path or self.policy
         return deploy.activate_component('stock', self.run_dir, path, sha or deploy.sha256_file(path),

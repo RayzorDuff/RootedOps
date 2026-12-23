@@ -24,7 +24,7 @@ ROLES = {
                      'CLOVER_LIVE_MERCHANT_ID', 'CLOVER_LIVE_PRIVATE_KEY'},
         'optional': {'CLOVER_LIVE_PLATFORM_TOKEN', 'COMMERCE_JURISDICTION_EVIDENCE_KEY',
                      'COMMERCE_SHIPMENT_EVIDENCE_KEY', 'COMMERCE_CHECKOUT_TAX_EVIDENCE_KEY',
-                     'COMMERCE_ERP_LOCAL_TLS', 'COMMERCE_ORDER_ERP_AUTHORIZATION'},
+                     'COMMERCE_ERP_LOCAL_TLS', 'COMMERCE_ORDER_ERP_AUTHORIZATION', 'WOO_MP_AUTHORIZATION'},
     },
     'checkout-tax': {
         'required': {'COMMERCE_CHECKOUT_TAX_TOKEN', 'COMMERCE_CHECKOUT_TAX_EVIDENCE_KEY'},
@@ -39,7 +39,8 @@ ROLES = {
     'gift-worker': {
         'required': {'COMMERCE_LIVE_INBOX_DSN', 'COMMERCE_LIVE_MP_DSN', 'ERP_AUTHORIZATION',
                      'COMMERCE_CHANNEL_TAX_EVIDENCE_KEY'},
-        'optional': {'COMMERCE_ORDER_ERP_AUTHORIZATION'},
+        # The last two are used only with shipment_delivery_enabled.
+        'optional': {'COMMERCE_ORDER_ERP_AUTHORIZATION', 'COMMERCE_SHIPMENT_EVIDENCE_KEY', 'WOO_MP_AUTHORIZATION'},
     },
     # Appsmith-facing status, guided decisions, and bounded requeue. No payment or ERP posting credential.
     'operator': {

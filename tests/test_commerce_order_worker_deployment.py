@@ -155,7 +155,7 @@ class OrderUnitContractTests(unittest.TestCase):
     def test_example_config_is_inert(self):
         config = json.loads((ROOT / 'config' / 'commerce-order.example.json').read_text())
         for key in ('enabled', 'automation_enabled', 'automatic_capture', 'operator_admission_enabled',
-                    'publication_enabled'):
+                    'publication_enabled', 'shipment_delivery_enabled'):
             self.assertIs(config[key], False, key)
         self.assertIs(config['routine_order_policy']['enabled'], False)
         self.assertIs(config['channel_tax_policy']['enabled'], False)

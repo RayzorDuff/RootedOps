@@ -201,6 +201,7 @@ def migrate_legacy_config(source: Path, destination: Path, *, preserve_enabled: 
         upgraded['automation_enabled'] = False
         upgraded['automatic_capture'] = False
         upgraded['publication_enabled'] = False
+        upgraded['shipment_delivery_enabled'] = False
     upgraded.setdefault('operator_admission_enabled', False)
     upgraded.setdefault('channel_tax_policy', dict(
         enabled=False, version=2, site_key=upgraded['site_key'],
@@ -442,6 +443,9 @@ def activate_component(component: str, run_dir: Path, config_path: Path, confirm
                     or cfg.get('automation_enabled') is not True
                     or (not gift and tax.get('prepayment_required') is not True)):
                 raise ValueError('Worker requires a matching enabled ordinary or gift policy')
+            if cfg.get('publication_enabled') is True and (run_dir / 'commerce-stock-authorized').exists():
+                raise ValueError('publication_enabled also publishes stock, and the stock component is authorized. '
+                                 'Use shipment_delivery_enabled instead')
     text, target_identity = f'{component}:{actual}\n', None
     if component == 'stock':
         installed, projection = etc_dir / 'commerce-stock.json', run_dir / 'commerce-stock.env'
@@ -449,6 +453,11 @@ def activate_component(component: str, run_dir: Path, config_path: Path, confirm
             raise ValueError(f'Review the exact installed stock policy before activation: {installed}')
         if _safe_stat_file(projection) != (True, True):
             raise ValueError('The private stock projection is not staged; run install --components stock first')
+        order = run_dir / 'commerce-order.json'
+        if ((run_dir / 'commerce-order-worker-authorized').exists() and order.is_file()
+                and json.loads(order.read_text()).get('publication_enabled') is True):
+            raise ValueError('The authorized order worker already publishes stock (publication_enabled). '
+                             'Activate it with shipment_delivery_enabled first')
         approved = authorize_stock(installed, projection, runtime_root, run=run)
         text, target_identity = approved['authorization'], approved['target']
         if not text.startswith(f'stock:{actual}\n'):

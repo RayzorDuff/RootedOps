@@ -1,7 +1,11 @@
+import io
+import json
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'integrations' / 'commerce'))
 import production_order  # noqa: E402
@@ -48,6 +52,34 @@ class CycleGateTests(unittest.TestCase):
     def test_zero_tax_fixture_is_refused_for_routine_admission(self):
         config = policies(draft_policy=dict(allow_zero_tax_fixture=True))
         self.untouched(config, 'requires channel tax evidence')
+
+
+
+class ShipmentDeliveryTests(unittest.TestCase):
+    def run_main(self, command, **flags):
+        config = policies(inbox_database='inbox', mp_database='mp', **flags)
+        env = dict(COMMERCE_LIVE_INBOX_DSN='x', COMMERCE_LIVE_MP_DSN='x', ERP_AUTHORIZATION='token a:b',
+                   COMMERCE_PRODUCTION_ORDER_PILOT='1')
+        out = io.StringIO()
+        with tempfile.NamedTemporaryFile('w', suffix='.json') as handle, patch.dict(os.environ, env), \
+                patch.object(sys, 'argv', ['production_order.py', command, '--config', handle.name]), \
+                patch.object(production_order, 'connector'), patch.object(production_order, 'cycle', return_value=[]), \
+                patch.object(production_order, 'publish', return_value='stock and shipments') as publish, \
+                patch.object(production_order, 'deliver_dispatches', return_value=['sent']) as deliver, \
+                patch('sys.stdout', out), patch('sys.stderr', io.StringIO()):
+            json.dump(config, handle)
+            handle.flush()
+            production_order.main()
+        return json.loads(out.getvalue()), publish.call_count, deliver.call_count
+
+    def test_shipment_delivery_does_not_publish_stock(self):
+        self.assertEqual(self.run_main('cycle'), ({'orders': []}, 0, 0))
+        self.assertEqual(self.run_main('cycle', shipment_delivery_enabled=True), ({'orders': [], 'shipments': ['sent']}, 0, 1))
+        self.assertEqual(self.run_main('deliver-shipments', shipment_delivery_enabled=True), ({'shipments': ['sent']}, 0, 1))
+        self.assertEqual(self.run_main('cycle', publication_enabled=True),
+                         ({'orders': [], 'publication': 'stock and shipments'}, 1, 0))
+        with self.assertRaises(SystemExit):
+            self.run_main('deliver-shipments')
 
 
 if __name__ == '__main__':
