@@ -116,4 +116,3 @@ A reasoning model, local or subscribed, should be able to reconstruct project st
 - **Authority.** A model may recommend and may submit a structured dispatch request through `ai_worker_orchestration.py`, which applies the same eligibility and billing checks as for a person. It cannot issue authorizations, weaken billing policy, approve a deployment or hold administrative access; those stay with the root issuer and the operator.
 
 Remaining work: the generator and its manifest schema, a GitHub reader with a repository allowlist, a redaction test, and a qualification exercise that uses a generated package instead of a hand-written fixture.
-

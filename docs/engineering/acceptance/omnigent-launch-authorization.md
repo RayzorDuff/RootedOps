@@ -51,4 +51,3 @@ Verified on one host with the pinned Omnigent 0.24.0 server, host daemon and run
 - From inside the session: the reference answers and user credential directories did not exist, the deny proxy refused a public URL (including through OpenCode's web tool), a direct connection had no route, and `DELETE /api/delete` was refused.
 
 Not verified: an Omnigent session against the real Dell (its tunnel was down), issuance by root for another account, the Windows telemetry script, and any real model's ability on these exercises. Separately observed on the real server: Ollama 0.40.25 reported cloud disabled from the environment, and the ten installed digests matched the operator's list.
-
