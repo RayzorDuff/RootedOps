@@ -1173,6 +1173,8 @@ sudo python3 scripts/commerce_credentials.py check --dotenv "$PWD/.env" --roles 
 sudo python3 scripts/commerce_credentials.py generate --dotenv "$PWD/.env" --name DANK_MP_ZERO_BALANCE_KEY
 ```
 
+   Give the notifications worker a MushroomProcess login of its own in `COMMERCE_NOTIFICATIONS_MP_DSN`, so that the order worker cannot record completions. As the migration owner, run MushroomProcess `schema/pgsql/ops/commerce_completion_grants.sql` for that login after migration 103.
+
 2. Write the zero-balance policy to a private file (mode 0600). `treatments` lists the accounting treatments that accounting has approved for automatic completion: `owner_distribution`, `promotional_expense`, or both. The period may be at most 366 days. Orders created before `valid_from` stay with the operator.
 
 ```json

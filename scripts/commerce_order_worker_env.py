@@ -97,8 +97,9 @@ ROLES = {
     # WooCommerce and its existing WordPress mailer own customer email transport and sender identity.
     'notifications': {
         'required': {'COMMERCE_LIVE_MP_DSN', 'COMMERCE_WOO_FULFILLMENT_AUTHORIZATION'},
-        # Signs completion of orders that need no payment. It can never sign a paid order.
-        'optional': {'DANK_MP_ZERO_BALANCE_KEY'},
+        # The key signs completion of orders that need no payment and can never sign a paid order.
+        # The DSN is a login of its own; without it this role shares the order worker's login.
+        'optional': {'DANK_MP_ZERO_BALANCE_KEY', 'COMMERCE_NOTIFICATIONS_MP_DSN'},
     },
     # WordPress background work and missed order webhooks: read-only inbox login, no API credential.
     'woo-scheduler': {
@@ -197,6 +198,8 @@ def project(source, destination, role):
             raise ValueError('Catalog endpoint token must be high entropy')
     if role == 'notifications':
         seen['WOO_AUTHORIZATION'] = seen.pop('COMMERCE_WOO_FULFILLMENT_AUTHORIZATION')
+        if 'COMMERCE_NOTIFICATIONS_MP_DSN' in seen:
+            seen['COMMERCE_LIVE_MP_DSN'] = seen.pop('COMMERCE_NOTIFICATIONS_MP_DSN')
         if 'DANK_MP_ZERO_BALANCE_KEY' in seen:
             seen['ROOTEDOPS_ZERO_BALANCE_KEY'] = seen.pop('DANK_MP_ZERO_BALANCE_KEY')
             if not re.fullmatch('[0-9a-f]{64}', seen['ROOTEDOPS_ZERO_BALANCE_KEY']):

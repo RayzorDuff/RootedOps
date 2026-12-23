@@ -1433,6 +1433,14 @@ def reconcile_order_completions(db, loaded_orders, *, cutoff_iso, deliver, recon
     return plan
 
 
+def _audit_connection():
+    """Records completion checks through granted functions only. The login itself may default to read only."""
+    import os
+    import psycopg
+    return psycopg.connect(os.environ['COMMERCE_LIVE_MP_DSN'], autocommit=True,
+                           options='-c default_transaction_read_only=off')
+
+
 def _main():
     import argparse
     import os
@@ -1521,7 +1529,7 @@ def _main():
                 conn.execute('SELECT idempotency_key,state,evidence_sha256 FROM shipment_notifications LIMIT 0')
             from zero_balance_completion import Records
             with psycopg.connect(os.environ['COMMERCE_LIVE_MP_DSN']) as pg, \
-                    psycopg.connect(os.environ['COMMERCE_LIVE_MP_DSN'], autocommit=True) as audit:
+                    _audit_connection() as audit:
                 pg.read_only = True
                 records = Records(audit, cfg.get('site_key', 'danks.store'))
                 loaded = _load_order_snapshots(pg, cfg, woo_origin, woo_auth, order_ids=args.order_ids,
@@ -1586,7 +1594,7 @@ def _main():
         init_ledger(conn)
         dispatched = []
         with psycopg.connect(os.environ['COMMERCE_LIVE_MP_DSN']) as pg, \
-                psycopg.connect(os.environ['COMMERCE_LIVE_MP_DSN'], autocommit=True) as audit:
+                _audit_connection() as audit:
             records = None
             if zero_balance:
                 # Every missing requirement leaves notifications running and completion off.
