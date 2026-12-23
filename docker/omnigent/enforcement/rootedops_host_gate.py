@@ -33,6 +33,7 @@ def verify_spawn(runner_env, *, workspace, host_id, harness, inference_config, s
         raise authz.Refused("workspace_path_substituted")
     record = authz.select(authz.load_registry(registry, uids), host_id=host_id, workspace=workspace)
     authz.check_current(record)
+    authz.check_clone(record, workspace)
     if harness and not any(r.get("harness") == harness for r in record.get("routes", [])):
         raise authz.Refused("model_not_qualified", harness)
     authz.check_environment(record, list(runner_env))

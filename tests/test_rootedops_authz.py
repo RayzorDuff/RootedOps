@@ -299,6 +299,17 @@ class DecisionTests(Base):
             with self.subTest(code=code), self.assertRaises(authz.Refused) as ctx:
                 host_gate.verify_spawn({**ok, **env_over}, **{**kw, **kw_over})
             self.assertEqual(ctx.exception.code, code)
+        alternates = self.repo / ".git" / "objects" / "info" / "alternates"
+        alternates.write_text("/shared\n")                                  # starts sharing objects after issue
+        with self.assertRaises(authz.Refused) as ctx:
+            host_gate.verify_spawn(ok, **kw)
+        self.assertEqual(ctx.exception.code, "workspace_path_substituted")
+        alternates.unlink()
+        self.repo.rename(self.tmp / "moved-away")                            # another clone takes over the path
+        self.git("clone", "-q", self.origin, str(self.repo))
+        with self.assertRaises(authz.Refused) as ctx:
+            host_gate.verify_spawn(ok, **kw)
+        self.assertEqual(ctx.exception.code, "workspace_path_substituted")
         link = self.tmp / "swapped"
         link.symlink_to(self.repo)
         with self.assertRaises(authz.Refused) as ctx:

@@ -676,7 +676,7 @@ The issuer observes, rather than accepts: the directory is canonical, inside the
 | Create, relaunch, `POST /v1/hosts/{id}/runners`, scheduled tasks | server, every `host.launch_runner` frame |
 | Prompts (web, API, agent-sent, scheduled), compaction, shell, new terminals, background titles | server, every state-changing server-to-runner request for a session (only interrupt and stop are always allowed) |
 | Typing into a native harness in the browser | server, terminal attach WebSocket; loopback direct attach is disabled |
-| Environment the runner actually receives; settings files added after issue | worker host daemon, at spawn |
+| Environment the runner actually receives; settings files added after issue; the authorized clone replaced or made to share objects | worker host daemon, at spawn |
 
 Records are read on every decision, so `revoke` and `quota --state exhausted` apply at the next launch, prompt or attach. There is no fallback: a refusal never substitutes another harness, model or billing route. The message starts `RootedOps [code]:` and names the reason (workspace not provisioned, host not eligible, billing evidence stale, model not qualified, allowance exhausted or unknown, unexpected metered credential, fallback prohibited, another session's authorization).
 

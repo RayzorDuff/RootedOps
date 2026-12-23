@@ -255,6 +255,20 @@ def check_provider_config(record, *, home, workspace, owner_uid):
             raise Refused("unexpected_metered_credential", ".codex/config.toml selects a model provider")
 
 
+def check_clone(record, workspace):
+    """The directory must still hold the independent clone the issuer inspected, not a replacement at its path."""
+    expected = (record.get("clone") or {}).get("git_dir")
+    dot_git = os.path.join(workspace, ".git")
+    try:
+        info = os.lstat(dot_git)
+    except OSError:
+        info = None
+    if not info or not stat.S_ISDIR(info.st_mode) or expected != [info.st_dev, info.st_ino] or \
+            any(os.path.lexists(os.path.join(dot_git, n)) for n in ("commondir", "objects/info/alternates")) or \
+            os.path.islink(os.path.join(dot_git, "objects")):
+        raise Refused("workspace_path_substituted", "the authorized clone was replaced or now shares objects")
+
+
 def claim(state_dir, record, session_id):
     """Bind a record to the first session that uses it. Atomic: concurrent claimants cannot both win."""
     if not isinstance(session_id, str) or not SESSION_ID.fullmatch(session_id):
