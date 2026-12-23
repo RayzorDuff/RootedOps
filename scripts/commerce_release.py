@@ -266,7 +266,14 @@ class Release:
             differ = [n for n in differ if n != 'rootedops-order-operator.service']  # preserved by the installer
         revision = self.git(self.args.repo, 'rev-parse', 'HEAD')
         previous = self.state().get('host_services_revision')
-        return done('current' if not differ and previous == revision else 'pending', units=differ, last_revision=previous)
+        return done('current' if not differ and previous == revision else 'pending', units=differ, last_revision=previous, **self.renewals())
+
+    def renewals(self):
+        """Components that still run with an earlier credential. Renewing one needs its own reviewed activation."""
+        if not self.args.dotenv.is_file() or not os.access(self.args.run_dir, os.R_OK | os.X_OK):
+            return {}
+        stale = deploy.scoped.stale_projections(self.args.dotenv, self.args.run_dir, deploy.project_env)
+        return dict(credentials_to_renew=stale, renew_note='.env changed after these components were installed. Install and activate each one again') if stale else {}
 
     def service_command(self, *extra):
         return ['bash', self.args.repo / 'scripts/deploy_commerce.sh', '--dotenv', self.args.dotenv, '--python', self.python,
@@ -470,6 +477,7 @@ def main():
     parser.add_argument('--profile', type=Path, help='JSON file with container and database names of another host')
     parser.add_argument('--state-dir', type=Path, default=Path.home() / 'private-backups/commerce-release')
     parser.add_argument('--systemd-dir', type=Path, default=Path('/etc/systemd/system'))
+    parser.add_argument('--run-dir', type=Path, default=Path('/run/rootedops'))
     parser.add_argument('--runtime-user', default=os.environ.get('USER') or deploy.PRODUCTION_USER)
     args = parser.parse_args()
     args.dotenv = args.dotenv or args.repo / '.env'

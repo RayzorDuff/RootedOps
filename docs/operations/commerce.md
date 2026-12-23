@@ -755,6 +755,11 @@ reports whether the endpoint is authorized and configured, without values.
   and reconciliation cover an interrupted request.
 - **Change configuration or rotate a credential**: unpublish, disable, plan,
   install, enable with the new projection digest, publish (steps 4–8).
+  A plan of the [release tool](commerce-release-b.md#8-install-or-upgrade) lists
+  components that still use an earlier credential under
+  `credentials_to_renew`. It never replaces a credential of an authorized
+  component itself, and `enable-catalog` refuses a projection that no longer
+  matches `.env`.
 - **Backup**: the backup writer fence stops the two sockets and waits for any
   running request to finish before capture, then restarts only sockets that were
   running.

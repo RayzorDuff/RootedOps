@@ -857,6 +857,7 @@ def main():
     en = sub.add_parser('enable-catalog', help='Verify, authorize, start and health-check one catalog endpoint')
     en.add_argument('--component', required=True, choices=sorted(scoped.CATALOG_PORTS))
     en.add_argument('--confirm-projection-sha256', required=True)
+    en.add_argument('--dotenv', type=Path, help='Private .env the staged projection must match (default: <repo>/.env)')
 
     dis = sub.add_parser('disable-catalog', help='Stop one catalog endpoint, drain running calls, remove its authorization')
     dis.add_argument('--component', required=True, choices=sorted(scoped.CATALOG_PORTS))
@@ -915,7 +916,8 @@ def main():
         render = lambda path: render_unit(path, args.runtime_root, args.runtime_user)  # noqa: E731
         res = scoped.enable_catalog(args.component, repo=args.repo, systemd_dir=args.systemd_dir,
                                     run_dir=args.run_dir, confirm_sha256=args.confirm_projection_sha256,
-                                    render=render, activate=activate_component, rollback=rollback_component)
+                                    render=render, activate=activate_component, rollback=rollback_component,
+                                    dotenv=args.dotenv or next(filter(Path.is_file, [args.repo / '.env']), None), project=project_env)
         print(json.dumps(res, indent=2, sort_keys=True))
         sys.exit(0 if res['enabled'] else 1)
     elif args.command == 'disable-catalog':

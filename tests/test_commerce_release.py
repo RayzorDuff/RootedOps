@@ -31,7 +31,7 @@ class ReleaseTests(unittest.TestCase):
             (self.repo / 'config/systemd' / name).write_text('[Unit]\n')
         self.env = self.base / '.env'; self.write_env(LIVE)
         self.args = SimpleNamespace(repo=self.repo, mp_repo=self.mp, dotenv=self.env, python=None, profile=None, state_dir=self.base / 'state',
-                                    systemd_dir=self.base / 'systemd', runtime_user='worker')
+                                    systemd_dir=self.base / 'systemd', run_dir=self.base / 'run', runtime_user='worker')
         self.args.state_dir.mkdir(mode=0o700)
         self.host = dict(running=True, migrations=2, identity=False, grants=False, app='old', plugins=False, n8n='update', published=True,
                          revision='a' * 40, dirty='', branch='main', receiver=True)
@@ -148,6 +148,17 @@ class ReleaseTests(unittest.TestCase):
         self.host.update(running=True, app='new', plugins=True, n8n='unchanged')
         plan = self.plan(); self.assertEqual(plan['pending'], ['mushroomprocess_migrations'])
         self.apply(plan['plan_sha256']); self.assertEqual(self.changes, ['backup', 'migrations'])
+
+    def test_components_with_an_earlier_credential_are_named(self):
+        run_dir = self.args.run_dir; run_dir.mkdir()
+        dsn = 'COMMERCE_STOCK_MP_DSN=user=mp_stock_publisher password=TOPSECRET'
+        self.write_env(LIVE + dsn + '\n')
+        release.deploy.project_env(self.env, run_dir / 'commerce-stock.env', 'stock')
+        self.assertNotIn('credentials_to_renew', self.plan()['steps']['host_services'])
+        self.write_env(LIVE + dsn + '2\n')
+        plan = self.plan()
+        self.assertEqual(plan['steps']['host_services']['credentials_to_renew'], ['stock'])
+        self.assertNotIn('TOPSECRET', json.dumps(plan))
 
     def test_a_failed_role_check_is_repeated_although_the_schema_is_current(self):
         plan = self.plan(); self.failing = 'migrations'

@@ -308,6 +308,18 @@ class ScopedPlanTests(unittest.TestCase):
         digest = hashlib.sha256(b'catalog-metadata:projection-v1\n').hexdigest()
         self.assertTrue(any(digest in step for step in plan['next_steps']), plan['next_steps'])
 
+    def test_enable_refuses_a_projection_that_no_longer_matches_the_private_env(self):
+        self.install(self.plan())
+        digest = scoped.projection_sha256(self.run_dir, 'catalog-metadata')
+        self.env_value = 'rotated'
+        self.assertEqual(scoped.stale_projections(self.dotenv, self.run_dir, self.project), ['catalog-metadata', 'catalog-requests'])
+        report = scoped.enable_catalog('catalog-metadata', repo=self.repo, systemd_dir=self.systemd, run_dir=self.run_dir, confirm_sha256=digest,
+                                       render=lambda p: p.read_text(), activate=self.fail, rollback=self.fail, dotenv=self.dotenv, project=self.project)
+        self.assertFalse(report['enabled'])
+        self.assertIn('no longer matches .env', report['error'])
+        self.env_value = 'projection-v1'
+        self.assertEqual(scoped.stale_projections(self.dotenv, self.run_dir, self.project), [])
+
     def test_unit_that_would_enable_itself_is_rejected(self):
         (self.repo / 'config/systemd/rootedops-catalog-metadata@.service').write_text(
             '[Service]\nUser=x\n[Install]\nWantedBy=multi-user.target\n')

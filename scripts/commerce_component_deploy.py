@@ -55,6 +55,13 @@ COMPONENT_RUNTIME = {
 }
 LEGACY_STOCK_UNITS = ('dank-woo-stock.timer', 'dank-woo-stock.service')
 CATALOG_PORTS = {'catalog-requests': 8104, 'catalog-metadata': 8105}
+ROLE_FILES = {'catalog-requests': 'commerce-catalog-requests.env', 'catalog-metadata': 'commerce-catalog-metadata.env',
+              'checkout-tax': 'commerce-checkout-tax.env', 'catalog-tax': 'commerce-catalog-tax.env',
+              'catalog-participant': 'commerce-catalog-participant.env', 'operator': 'commerce-order-operator.env',
+              'receiver': 'commerce-order-receiver.env', 'worker': 'commerce-order-worker.env',
+              'gift-worker': 'commerce-order-worker.env', 'postage': 'commerce-postage.env',
+              'notifications': 'commerce-notifications.env', 'stock': 'commerce-stock.env',
+              'woo-scheduler': 'commerce-woo-scheduler.env'}
 CATALOG_PROJECTIONS = {'catalog-requests': 'commerce-catalog-requests.env',
                        'catalog-metadata': 'commerce-catalog-metadata.env'}
 CATALOG_WORKFLOWS = {'catalog-requests': 'RoCatRequests001', 'catalog-metadata': 'RoCatMetadata001'}
@@ -130,6 +137,24 @@ def projection_change(dotenv, run_dir, role_file, role, project):
     if staged.is_symlink() or not staged.is_file():
         return 'unsafe', hashlib.sha256(data).hexdigest()
     return ('unchanged' if staged.read_bytes() == data else 'update'), hashlib.sha256(data).hexdigest()
+
+
+def stale_projections(dotenv, run_dir, project, components=None):
+    """Staged credential files that differ from .env. An installer or an activation has to renew them."""
+    stale = set()
+    for component, roles in COMPONENT_ROLES.items():
+        # The order worker file belongs to one of two roles; its own activation checks which.
+        if (components and component not in components) or component in ('admission', 'gift-admission'):
+            continue
+        for role in roles:
+            if (run_dir / ROLE_FILES[role]).is_file():
+                try:
+                    state = projection_change(dotenv, run_dir, ROLE_FILES[role], role, project)[0]
+                except (SystemExit, ValueError, OSError):
+                    state = 'update'  # .env no longer yields this role
+                if state != 'unchanged':
+                    stale.add(component)
+    return sorted(stale)
 
 
 # --- runtime state --------------------------------------------------------------------
@@ -353,18 +378,11 @@ def scoped_plan(*, repo, systemd_dir, run_dir, dotenv, components, render, proje
                 blockers.append('sandbox_path_missing:' + path)
     projections = []
     if role_check['ok']:
-        role_files = {'catalog-requests': 'commerce-catalog-requests.env', 'catalog-metadata': 'commerce-catalog-metadata.env',
-                      'checkout-tax': 'commerce-checkout-tax.env', 'catalog-tax': 'commerce-catalog-tax.env',
-                      'catalog-participant': 'commerce-catalog-participant.env', 'operator': 'commerce-order-operator.env',
-                      'receiver': 'commerce-order-receiver.env', 'worker': 'commerce-order-worker.env',
-                      'gift-worker': 'commerce-order-worker.env', 'postage': 'commerce-postage.env',
-                      'notifications': 'commerce-notifications.env', 'stock': 'commerce-stock.env',
-                      'woo-scheduler': 'commerce-woo-scheduler.env'}
         for role in roles:
-            state, digest = projection_change(dotenv, run_dir, role_files[role], role, project)
+            state, digest = projection_change(dotenv, run_dir, ROLE_FILES[role], role, project)
             if state == 'unsafe':
-                blockers.append('unsafe_projection:' + role_files[role])
-            projections.append(dict(role=role, target=role_files[role], state=state, sha256=digest))
+                blockers.append('unsafe_projection:' + ROLE_FILES[role])
+            projections.append(dict(role=role, target=ROLE_FILES[role], state=state, sha256=digest))
     binds = []
     for component in components:
         if component not in CATALOG_PORTS:
@@ -586,7 +604,7 @@ def endpoint_health(component, listen, run_dir, *, timeout=10):
 
 
 def enable_catalog(component, *, repo, systemd_dir, run_dir, confirm_sha256, render, activate, rollback,
-                   health_attempts=10, run=_run):
+                   dotenv=None, project=None, health_attempts=10, run=_run):
     """configure -> verify -> authorize -> start -> health; fence again on any failure."""
     steps = []
     report = dict(component=component, enabled=False, steps=steps)
@@ -603,6 +621,9 @@ def enable_catalog(component, *, repo, systemd_dir, run_dir, confirm_sha256, ren
         return report
     if digest != confirm_sha256:
         report['error'] = 'Projection SHA-256 mismatch; review the staged projection before enabling'
+        return report
+    if dotenv and stale_projections(dotenv, run_dir, project, [component]):
+        report['error'] = 'The staged projection no longer matches .env; run install --components first'
         return report
     steps.append('projection_reviewed')
     service_unit = next(u for u in changes if u['unit'].endswith('@.service'))
