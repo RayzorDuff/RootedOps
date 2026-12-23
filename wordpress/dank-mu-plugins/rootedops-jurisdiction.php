@@ -232,6 +232,9 @@ function rootedops_checkout_tax_failure($response, string $operation): string {
     };
     $error = $safe($detail['error'] ?? null, $code);
     $correlation = $safe($detail['correlation'] ?? null, 'none');
+    if ($operation === 'calculation' && $error === 'checkout_review') {
+        return 'Checkout address is not complete yet'; // Expected while the customer is typing.
+    }
     wc_get_logger()->warning(sprintf('%s refused: error=%s reason=%s correlation=%s', $operation, $error,
         $safe($detail['reason'] ?? null, 'none'), $correlation), ['source' => 'rootedops-checkout-tax']);
     return 'Checkout tax ' . $operation . ' refused: ' . $error;
@@ -403,6 +406,23 @@ function rootedops_dynamic_tax_request($config, array $request): array {
 }
 
 add_filter('woocommerce_cart_totals_get_item_tax_rates', 'rootedops_dynamic_tax_rates', PHP_INT_MAX, 3);
+
+/**
+ * ERPNext decides how each product is taxed. WooCommerce's own per-product tax setting must not hide that
+ * tax in the cart, because the order charges it. Only this request's cart changes; the product is not saved.
+ */
+function rootedops_dynamic_cart_taxable($cart): void {
+    if (!rootedops_dynamic_tax_enabled()) {
+        return;
+    }
+    foreach ($cart->get_cart() as $row) {
+        if (($row['data'] ?? null) instanceof WC_Product) {
+            $row['data']->set_tax_status('taxable');
+        }
+    }
+}
+
+add_action('woocommerce_before_calculate_totals', 'rootedops_dynamic_cart_taxable', PHP_INT_MAX);
 
 add_filter('woocommerce_shipping_method_add_rate_args', static function ($args) {
     if (rootedops_dynamic_tax_enabled()) {

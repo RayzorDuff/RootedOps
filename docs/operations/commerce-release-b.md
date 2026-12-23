@@ -485,6 +485,15 @@ revisions, this host profile and these steps. A blocked step says why.
 | `host_services` | `deploy_commerce.sh` with a private inbox backup |
 | `n8n_workflows` | import; only workflows that were published before are published again |
 
+`host_services` also connects an already authorized checkout service to ERPNext
+and restarts it; the plan announces this. It leaves the tax policy, its digest
+and the authorization unchanged. ERPNext is updated first because the new service
+asks it for [products at checkout](commerce.md#products-at-checkout).
+
+Before returning to a release without that connection, stop order admission and
+finish the orders already placed: older workers and ERPNext apps cannot validate
+evidence that names an ERPNext review.
+
 If a step fails, `apply` stops and names a private log. Correct the cause and
 repeat the same command: finished steps are skipped. Backups, the previous
 `.env`, workflow exports and logs stay in `~/private-backups/commerce-release`.
