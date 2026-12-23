@@ -488,6 +488,11 @@ timer list. Check schema, privileges, units and projections against the backup,
 repair or roll back, and repeat acceptance before manually starting only the
 listed timers. Keep notifications paused. There is no automatic rollback.
 
+Upgrades never create, recreate or rotate ERPNext integration users. After an
+ERPNext upgrade, run `verify` for each integration identity in use and create
+any new one only with its reviewed profile, as described in
+[ERPNext integration identities](identity-and-access.md#erpnext-integration-identities).
+
 Backup and deployment both lock `.rootedops-backup.lock` under the exported
 `LOCAL_STAGING_PARENT`, then the canonical dotenv value, defaulting to
 `/var/tmp/rootedops-backups`. Use a literal absolute path and the same

@@ -20,6 +20,44 @@ Use explicit organization/application groups and least-privilege roles. Test aut
 
 Board file delivery additionally requires curated roots, file/path guards and independently managed external sharing. Removing a menu item or changing a WordPress role alone is not comprehensive offboarding.
 
+## ERPNext integration identities
+
+Every ERPNext user that a RootedOps integration authenticates as is created, checked and recovered with `scripts/provision_erpnext_integration_user.py` and a reviewed profile in `config/erpnext-integration-identities/`. Do not create integration users, roles, permissions or API keys by hand. A profile names the user pattern and user type, a dedicated role, the exact permission rows that role receives (Export is always off), roles the user must not hold, the permissions that must be allowed and denied, and the private `.env` key that stores the `token <api_key>:<api_secret>` value.
+
+| Profile | Used by | `.env` key |
+| --- | --- | --- |
+| `catalog-metadata` | Catalog Item Group refresh (read Item Group only, Website User) | `COMMERCE_CATALOG_ERP_READ_AUTHORIZATION` |
+| `catalog-requests` | Catalog request processing (reviewed creation, linking and publication checks) | `COMMERCE_CATALOG_ERP_AUTHORIZATION` |
+
+A new integration needs a new reviewed profile with a rationale for each permission. Run the tool from the RootedOps checkout as root, so it can run Frappe as the bench user and keep the `.env` owner. It runs Frappe in the bench `sites` directory and sends secrets only on standard input. It never prints a secret, puts one in a command line or writes one to a receipt.
+
+Set the bench and identity once:
+
+```bash
+id_args=(--profile catalog-metadata --user "catalog-metadata@$ERP_DOMAIN" --site "$ERP_SITE"
+         --bench-user frappe --bench-root /home/frappe/frappe-bench --dotenv "$PWD/.env")
+# Containerized bench: replace the two --bench-* options with --docker-container "$ERP_CONTAINER".
+```
+
+1. **Plan.** `sudo python3 scripts/provision_erpnext_integration_user.py plan "${id_args[@]}"` changes nothing. It reports the Frappe and ERPNext versions, the user, its effective (inherited) roles, the role's permission rows, whether an API key exists, whether the `.env` key is set (never its value) and every difference from the profile.
+2. **Provision.** `sudo python3 scripts/provision_erpnext_integration_user.py provision "${id_args[@]}" --receipt-dir "$HOME/identity-receipts"` creates only what is missing. It adds the role's permission rows through Frappe's permission API, so standard and custom rows of every other role stay exactly as they were. Anything else rolls the whole change back. The user is created without a password or welcome email. A new key is written first to a private pending file next to `.env`, then stored in ERPNext, then placed in `.env` (the only line that changes), then the pending file is removed. An existing identity whose key already matches `.env` is reused unchanged; it is never recreated or given a new key. Keep the receipt; it lists the rows that were added.
+3. **Verify.** `sudo python3 scripts/provision_erpnext_integration_user.py verify "${id_args[@]}" --origin "https://$ERP_DOMAIN"` checks effective roles, each allowed and denied permission, and that the `.env` value matches ERPNext. With `--origin` it also calls the profile's allowed and denied URLs over HTTPS with the same client the commerce integrations use. An allowed URL must answer 200 and a denied one must be refused by ERPNext itself (`frappe_denied`). `edge_denied` means a proxy or CDN in front of ERPNext refused the request before ERPNext saw it; `authentication_failed` means ERPNext rejected the key. Add `--ca-file` when the site uses a private certificate authority.
+
+**Interrupted runs.** If a run stops partway, `verify` reports `pending_credential` and `reconcile` finishes it: a key that ERPNext already stored is copied into `.env`, and a first key that ERPNext never stored is stored. `reconcile` also restores missing or changed permission rows and role assignments. It never issues a replacement key.
+
+**Mismatched keys and rotation.** When the `.env` value does not match ERPNext, `provision`, `verify` and `reconcile` exit with status 3 and `credential_mismatch` and print the rotation command; they change nothing. Rotate only when an administrator decides to, for example after exposure:
+
+```bash
+sudo python3 scripts/provision_erpnext_integration_user.py rotate "${id_args[@]}" \
+  --confirm-rotate "catalog-metadata@$ERP_DOMAIN"
+```
+
+Rotation changes the projected environment of every endpoint using that key, so project and authorize those endpoints again as described in [Commerce integrations](commerce.md#install-and-enable-administrator-once-per-host). If a rotation was interrupted before ERPNext stored the new key, the old key keeps working: run the same `rotate` command again, or discard the unused key with `reconcile --discard-pending`.
+
+**Rollback.** `rollback --receipt <file> --confirm-rollback <user>` removes only the permission rows that receipt recorded as added. The user, its roles, its key and every other role's permissions stay.
+
+**After a restore.** Restored integration identities are verified, not provisioned: run `verify --after-restore` (without `--origin`, or with the isolated environment's own origin). It only reads. It never creates users, rotates keys or writes authorization markers, and it reports any `/run/rootedops/*-authorized` marker as a finding. Integrations stay unauthorized until an administrator authorizes each one again after reviewing its configuration. If the restored `.env` and ERPNext disagree, keep the integration disabled and decide deliberately whether to rotate in that environment.
+
 ## MailFlow and mailbox access
 
 Start MailFlow's mail profile only after configuring its database, session/encryption keys and HTTPS URL. Complete the installed version's initial administration through private access. Keep its emergency/local login until SSO is verified. Linking SSO must return to the intended existing user, not create an accidental duplicate.

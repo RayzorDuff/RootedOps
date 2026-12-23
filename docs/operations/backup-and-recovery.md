@@ -142,6 +142,8 @@ The report path must be new. Check database counts, required keys, exact images 
 
 Before application startup, inspect saved datasource destinations and disable recovered workflows, workers, scheduled tasks and outbound integrations. Preserve internal networking and test-only signing. Environment variables alone do not rewrite URLs stored inside Appsmith, n8n or application databases.
 
+Verify restored ERPNext integration identities with `scripts/provision_erpnext_integration_user.py verify --after-restore` for each profile in use ([ERPNext integration identities](identity-and-access.md#erpnext-integration-identities)). It only reads: it never creates users, rotates keys or authorizes an integration, and integrations stay unauthorized until an administrator authorizes each one.
+
 There is no generic safe "start everything" command for recovered production data. Use a reviewed service-by-service startup plan and verify authenticated application access before enabling more writers. **Do not run `host_recovery.py start` on the recovered environment.** For persistent execution across disconnects, the existing controller uses sealed plans, explicit startup hooks and durable receipts described in [recovery contracts](../engineering/specifications/recovery.md). The [source record index](../engineering/archive/README.md) retains detailed transport/fixture recipes for maintainers; they must be reconciled with the chosen target and current source.
 
 ### Appsmith datasource recovery
