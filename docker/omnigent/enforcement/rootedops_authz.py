@@ -27,7 +27,7 @@ import urllib.request
 
 KIND = "rootedops.session_authorization"
 SCHEMA_VERSION = 1
-DEFAULT_REGISTRY = "/etc/rootedops/authorizations"
+DEFAULT_REGISTRY = "/etc/rootedops-authz"
 AUTHORIZATION_ID = re.compile(r"auth-[0-9a-f]{24}")
 SESSION_ID = re.compile(r"[A-Za-z0-9_-]{4,96}")
 BILLING_STATUSES = ("subscription_included", "verified_free")

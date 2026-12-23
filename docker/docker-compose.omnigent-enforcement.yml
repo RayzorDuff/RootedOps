@@ -6,8 +6,8 @@ services:
     environment:
       PYTHONPATH: /opt/rootedops/enforcement
       ROOTEDOPS_ENFORCEMENT: ${ROOTEDOPS_ENFORCEMENT:-audit}
-      ROOTEDOPS_AUTHZ_REGISTRY: /etc/rootedops/authorizations
+      ROOTEDOPS_AUTHZ_REGISTRY: /etc/rootedops-authz
       ROOTEDOPS_AUTHZ_STATE: /data/rootedops-authz
     volumes:
       - ./omnigent/enforcement:/opt/rootedops/enforcement:ro
-      - ${ROOTEDOPS_AUTHZ_HOST_DIR:-/etc/rootedops/authorizations}:/etc/rootedops/authorizations:ro
+      - ${ROOTEDOPS_AUTHZ_HOST_DIR:-/etc/rootedops-authz}:/etc/rootedops-authz:ro

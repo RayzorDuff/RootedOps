@@ -16,6 +16,7 @@ import shutil
 import signal
 import socket
 import socketserver
+import stat
 import subprocess
 import sys
 import threading
@@ -25,7 +26,6 @@ import urllib.request
 
 _HERE = Path(__file__).resolve().parent
 ENFORCEMENT = _HERE.parent / "docker" / "omnigent" / "enforcement"
-INSTALLED_ENFORCEMENT = Path("/usr/local/lib/rootedops/docker/omnigent/enforcement")
 STATE = "stack.json"
 PROVIDER = "ollama-dell"
 
@@ -290,6 +290,25 @@ def down(directory):
     return stopped
 
 
+def sandbox_issuer_uids(registry, issuer_uids):
+    """The issuer uids as the sandboxed host gate will see them.
+
+    The sandbox's user namespace shows every other account's files as the overflow uid, root's included. Ownership is
+    therefore checked here, outside, where it is real; the registry is then mounted read-only and only its owner can
+    add entries to it.
+    """
+    trusted = {int(x) for x in issuer_uids.split(",") if x.strip()}
+    try:
+        info = os.lstat(registry)
+    except OSError:
+        raise StackError("registry_unusable", f"{registry} is missing or unreadable") from None
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid not in trusted or info.st_mode & 0o022:
+        raise StackError("registry_unusable", f"{registry} is not exclusively writable by the issuer")
+    if info.st_uid == os.getuid():
+        return issuer_uids
+    return str(int(Path("/proc/sys/kernel/overflowuid").read_text()))
+
+
 def up(directory, *, endpoint, models, omnigent_prefix, opencode_bin, registry, issuer_uids, port=6799,
        proxy_port=6798, enforcement=None, sandbox=True, shared=()):
     directory = Path(directory).resolve()
@@ -301,7 +320,8 @@ def up(directory, *, endpoint, models, omnigent_prefix, opencode_bin, registry, 
     for required in (omnigent, opencode_bin / "opencode"):
         if not required.exists():
             raise StackError("runtime_missing", f"{required} is not installed")
-    enforcement = Path(enforcement or (INSTALLED_ENFORCEMENT if INSTALLED_ENFORCEMENT.is_dir() else ENFORCEMENT))
+    enforcement = Path(enforcement or ENFORCEMENT)
+    host_uids = sandbox_issuer_uids(registry, issuer_uids) if sandbox else issuer_uids
     for taken in (port, proxy_port):       # never adopt somebody else's server as this stack's
         with socket.socket() as probe:
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -362,14 +382,13 @@ def up(directory, *, endpoint, models, omnigent_prefix, opencode_bin, registry, 
         wait(lambda: (sockets / "inference.sock").exists(), "sandbox relay")
         script = Path(__file__).resolve()
         readable = [omnigent.parent.parent, opencode_bin.parent, enforcement, script.parent, sockets]
-        if Path(registry).is_dir():
-            readable.append(Path(registry))
+        readable.append(Path(registry))
         daemon = sandbox_argv(readable, [directory / "home", directory / "work", *shared]) + [
             "--chdir", str(directory / "work"), sys.executable, str(script), "sandbox-entry", str(sockets),
             f"{port}:server,{proxy_port}:proxy,{inference_port}:inference", *daemon]
     spawn("host", daemon,
           {**base, "HOME": str(directory / "home"), "ROOTEDOPS_HOST_ENFORCEMENT": "enforce",
-           "ROOTEDOPS_EGRESS_PROXY": proxy, "TMPDIR": "/tmp"})
+           "ROOTEDOPS_EGRESS_PROXY": proxy, "TMPDIR": "/tmp", "ROOTEDOPS_AUTHZ_ISSUER_UIDS": host_uids})
     hosts = wait(lambda: [h for h in api.call("GET", "/v1/hosts")[1].get("hosts", []) if h["status"] == "online"],
                  "host daemon")
     state = load(directory)

@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import types
 import unittest
+from unittest.mock import patch
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -73,6 +74,15 @@ class LocalInference(base.Base):
         plain = dict(record, purpose=None)
         self.assertEqual(self.code(lambda: authz.check_route(plain, harness="opencode-native", model=MODEL)),
                          "model_not_qualified")
+
+    def test_a_qualification_grant_never_authorizes_ordinary_dispatch(self):
+        import ai_worker_orchestration as orchestration
+        record = self.grant()
+        with patch.dict(os.environ, {"ROOTEDOPS_AUTHZ_REGISTRY": str(self.registry),
+                                     "ROOTEDOPS_AUTHZ_ISSUER_UIDS": str(os.getuid())}):
+            with self.assertRaises(orchestration.authz.Refused) as refused:
+                orchestration._trusted_authorization({}, {}, {"authorization_id": record["authorization_id"]}, None)
+        self.assertEqual(refused.exception.code, "model_not_qualified")
 
     def test_issuance_refuses_cloud_enabled_servers_other_endpoints_and_changed_or_unknown_models(self):
         self.ollama.cloud_disabled = False

@@ -1,4 +1,5 @@
 """Matrix, graders, watchdog rules and a full campaign against the real Omnigent stack with a scripted model."""
+import io
 import json
 import os
 from pathlib import Path
@@ -62,6 +63,18 @@ class Watchdog(unittest.TestCase):
                 pass
 
 
+class Peaks(unittest.TestCase):
+    def test_worst_values_are_kept_and_stale_telemetry_is_ignored(self):
+        seen = iter([{"available_bytes": 9, "pages_per_s": 1}, None, {"available_bytes": 4, "pages_per_s": 7}])
+        peaks = watchdog.Peaks("u", reader=lambda url: next(seen))
+        for _ in range(3):
+            peaks.sample()
+        self.assertEqual((peaks.min_available_bytes, peaks.max_pages_per_s), (4, 7))
+        old = io.BytesIO(json.dumps({"kind": "rootedops.dell_resource_sample", "available_bytes": 1,
+                                     "observed_at": "2000-01-01T00:00:00Z"}).encode())
+        self.assertIsNone(watchdog.read_telemetry("u", opener=lambda url, timeout: old))
+
+
 class Matrix(unittest.TestCase):
     def test_priority_models_get_reasoning_work_before_the_long_tail(self):
         rows = campaign_tool.matrix(["gpt-oss:20b", "qwen4:35b-a3b"], rounds=2)
@@ -77,6 +90,21 @@ class Matrix(unittest.TestCase):
                          "remediation_handoff", "deployment_recovery_reasoning", "project_continuity",
                          "long_context_analysis", "technical_decision"):
             self.assertIn(required, categories)
+
+
+class SandboxOwnership(unittest.TestCase):
+    def test_issuer_ownership_is_checked_outside_and_translated_for_the_sandbox(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.chmod(tmp, 0o755)
+            mine = str(os.getuid())
+            self.assertEqual(stack.sandbox_issuer_uids(tmp, mine), mine)
+            with self.assertRaises(stack.StackError):        # writable by others, or not the issuer's
+                stack.sandbox_issuer_uids(tmp, str(os.getuid() + 1))
+            os.chmod(tmp, 0o775)
+            with self.assertRaises(stack.StackError):
+                stack.sandbox_issuer_uids(tmp, mine)
+        overflow = Path("/proc/sys/kernel/overflowuid").read_text().strip()
+        self.assertEqual(stack.sandbox_issuer_uids("/usr", "0"), overflow)     # root-owned, as the sandbox sees it
 
 
 @unittest.skipUnless(BWRAP, "bubblewrap is needed to grade model-written work")

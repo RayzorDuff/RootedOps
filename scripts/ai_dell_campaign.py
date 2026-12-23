@@ -163,9 +163,10 @@ def prepare(campaign, client, *, limit, rounds, context, models=None, tasks=None
 
 # ------------------------------------------------------------------ one session
 
-def authorized(registry, host_id, cell):
+def authorized(state, cell):
     try:
-        record = authz.select(authz.load_registry(registry, authz.trusted_uids()), host_id=host_id,
+        uids = authz.trusted_uids({"ROOTEDOPS_AUTHZ_ISSUER_UIDS": state["issuer_uids"]})
+        record = authz.select(authz.load_registry(state["registry"], uids), host_id=state["host_id"],
                               workspace=cell["workspace"])
         authz.check_current(record)
     except authz.Refused as exc:
@@ -403,7 +404,7 @@ def run(campaign, client, *, settings, telemetry_url=None, max_cells=None, hours
             if deadline and clock() >= deadline:
                 log("time budget reached; remaining cells stay pending")
                 break
-            refusal = authorized(state["registry"], state["host_id"], cell)
+            refusal = authorized(state, cell)
             if refusal:
                 cell["last_skip"] = {"reason": refusal, "at": utc_now()}
                 log(f"{cell['cell_id']}: not authorized ({refusal})")

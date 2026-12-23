@@ -663,7 +663,7 @@ Choosing a directory, agent and model in the web interface does not by itself pe
 
 | Party | Can do | Cannot do |
 | --- | --- | --- |
-| Issuer (root on the worker host, `scripts/ai_session_authorize.py`) | write records in `/etc/rootedops/authorizations` (root-owned, not group or world writable) | observe billing entitlement or allowance; those are operator attestations, recorded as such |
+| Issuer (root on the worker host, `scripts/ai_session_authorize.py`) | write records in `/etc/rootedops-authz` (root-owned, not group or world writable) | observe billing entitlement or allowance; those are operator attestations, recorded as such |
 | Omnigent server | read the registry (mounted read-only); remember which session used each record under `/data/rootedops-authz` | create or change a record |
 | Development worker accounts | create workspaces and markers | create, edit or forge an authorization; a `workspace.json` or digest is not one |
 
@@ -688,7 +688,9 @@ Records are read on every decision, so `revoke` and `quota --state exhausted` ap
 
 ```bash
 # 1. worker host: a root-owned copy of the gate code and an empty registry
-sudo install -d -m 0755 /etc/rootedops/authorizations /usr/local/lib/rootedops/enforcement
+# The registry is deliberately outside /etc/rootedops, which holds root-only secrets and cannot be traversed by
+# worker accounts.
+sudo install -d -m 0755 /etc/rootedops-authz /usr/local/lib/rootedops/enforcement
 sudo install -m 0644 docker/omnigent/enforcement/*.py /usr/local/lib/rootedops/enforcement/
 # 2. each worker account: host daemon drop-in (audit first), then restart only when no run is active
 systemctl --user edit omnigent-host.service

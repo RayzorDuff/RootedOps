@@ -32,7 +32,7 @@ Unit coverage that runs without Omnigent is in `tests/test_rootedops_authz.py`.
 
 1. On a test host with real worker accounts, install per the guide in `audit`, issue one record per account as root, and confirm `audit (would refuse)` appears for an unauthorized directory and not for the authorized one.
 2. Switch to `enforce`. In the browser: create a session on the authorized directory, agent and model and confirm it starts; choose the shared checkout and confirm the `RootedOps [workspace_not_provisioned]` message; change the model and confirm refusal; `quota --state exhausted` and confirm the next prompt is refused with no substitution.
-3. As a worker account, confirm it cannot write to `/etc/rootedops/authorizations`.
+3. As a worker account, confirm it cannot write to `/etc/rootedops-authz`.
 4. Run the cross-account recovery acceptance, then `issue --supersedes`.
 5. Each live provider canary needs its own authorization to spend inference.
 

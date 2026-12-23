@@ -14,6 +14,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import threading
 import urllib.request
 
 GIB = 1024 ** 3
@@ -74,6 +75,46 @@ def read_telemetry(url, *, now=None, opener=None, max_age=DEFAULTS["telemetry_ma
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
     return sample
+
+
+class Peaks:
+    """Sample telemetry in the background while one request runs; reports the worst values seen."""
+
+    def __init__(self, url, *, interval=5, reader=None):
+        self.url, self.interval, self.reader = url, interval, reader or read_telemetry
+        self.min_available_bytes = self.max_pages_per_s = self.max_vram_used_mib = None
+
+    def sample(self):
+        current = self.reader(self.url)
+        if current:
+            self.min_available_bytes = min(v for v in (self.min_available_bytes, current["available_bytes"])
+                                           if v is not None)
+            for name, key in (("max_pages_per_s", "pages_per_s"), ("max_vram_used_mib", "vram_used_mib")):
+                if current.get(key) is not None:
+                    setattr(self, name, max(current[key], getattr(self, name) or 0))
+
+    def __enter__(self):
+        self._stop = threading.Event()
+
+        def loop():
+            while True:
+                self.sample()
+                if self._stop.wait(self.interval):
+                    return
+
+        self._thread = threading.Thread(target=loop, daemon=True) if self.url else None
+        if self._thread:
+            self._thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=15)
+            self.sample()
+
+    def report(self):
+        return {k: getattr(self, k) for k in ("min_available_bytes", "max_pages_per_s", "max_vram_used_mib")}
 
 
 def estimate_gib(size_bytes, context, settings=DEFAULTS):
