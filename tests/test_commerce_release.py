@@ -137,6 +137,11 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(self.changes[len(before)], step)  # nothing finished is repeated
                 self.assertTrue(self.host['published'])
 
+    def test_an_order_policy_without_a_private_env_installs_nothing(self):
+        self.env.unlink(); self.host.update(running=False)
+        plan = self.plan()
+        self.assertEqual((plan['ok'], plan['pending'], plan['steps']['host_services']['state']), (True, [], 'unconfigured'))
+
     def test_a_clean_host_without_credentials_is_not_blocked(self):
         self.write_env('OTHER=1\n'); self.host.update(running=False, receiver=False)
         plan = self.plan()

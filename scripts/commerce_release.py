@@ -256,6 +256,8 @@ class Release:
         self.must(self.wordpress_command(), 'The WordPress plugin refresh failed')
 
     def services(self):
+        if not self.args.dotenv.is_file():
+            return done('unconfigured', reason='No private .env')
         root = self.args.systemd_dir
         installed = [n for n in deploy.SYSTEMD_UNITS if (root / n).is_file()]
         if not installed and self.call(['sudo', 'test', '-f', self.profile['receiver_config'] or '/nonexistent']).returncode:
