@@ -7,15 +7,21 @@ Implements the recovery artifact lifecycle contract (RootedOps #175, #210, #212,
 
 Default operation is strictly read-only. Completion, issue closure, PR merge,
 and archival trigger eligibility evaluation only; they are never sufficient
-authorization for deletion. Execution requires a hashed plan, explicit operator
-approval, an exclusive lock, preserved compact evidence, and immediate live
-revalidation before any removal.
+authorization for deletion. Execution requires:
+- an approved managed root covering every target path,
+- a hashed plan bound to exact immutable registry records, paths, owners,
+  and evidence sets,
+- explicit operator approval of ``plan_sha256`` plus ``--confirm-delete``,
+- an exclusive lock, preserved collision-safe compact evidence, and
+- immediate fail-closed live revalidation (mounts, processes, markers,
+  parent/child overlaps, and symlink safety) before any removal.
 """
 from __future__ import annotations
 
 import argparse
 import contextlib
 import datetime as dt
+import errno
 import fcntl
 import hashlib
 import json
@@ -122,6 +128,23 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def record_identity_hash(record: dict[str, Any]) -> str:
+    """Immutable identity hash binding a plan to the exact registry record."""
+    return sha256_json({
+        "resource_id": record["resource_id"],
+        "owner_run_id": record["owner_run_id"],
+        "session_id": record.get("session_id"),
+        "kind": record["kind"],
+        "state": record["state"],
+        "paths": list(record["paths"]),
+        "evidence_paths": list(record.get("evidence_paths") or []),
+        "published": bool(record.get("published", False)),
+        "accepted": bool(record.get("accepted", False)),
+        "is_rollback_point": bool(record.get("is_rollback_point", False)),
+        "is_shared": bool(record.get("is_shared", False)),
+    })
+
+
 def private_write_json(path: Path, payload: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     tmp = path.with_suffix(path.suffix + ".new")
@@ -149,13 +172,27 @@ def exclusive_lock(lock_path: Path):
             fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
 
 
-def disk_usage_stats(path: Path) -> dict[str, int | bool]:
+def disk_usage_stats(path: Path) -> dict[str, int | bool | str]:
     """Return both allocated bytes (st_blocks * 512) and apparent bytes (st_size).
 
     Hardlinks are deduplicated by (st_dev, st_ino). Symlinks are never followed.
     """
-    if not path.exists() and not path.is_symlink():
-        return {"exists": False, "allocated_bytes": 0, "apparent_bytes": 0, "files": 0}
+    try:
+        root_st = path.lstat()
+    except FileNotFoundError:
+        return {"exists": False, "entry_type": "absent", "allocated_bytes": 0, "apparent_bytes": 0, "files": 0}
+    except OSError as exc:
+        raise LifecycleError(f"Cannot inspect path {path}: {exc}") from exc
+
+    if stat.S_ISLNK(root_st.st_mode):
+        entry_type = "symlink"
+    elif stat.S_ISDIR(root_st.st_mode):
+        entry_type = "dir"
+    elif stat.S_ISREG(root_st.st_mode):
+        entry_type = "file"
+    else:
+        entry_type = "other"
+
     seen: set[tuple[int, int]] = set()
     allocated = 0
     apparent = 0
@@ -165,8 +202,10 @@ def disk_usage_stats(path: Path) -> dict[str, int | bool]:
         nonlocal allocated, apparent, files
         try:
             st = target.lstat()
-        except OSError:
+        except FileNotFoundError:
             return
+        except OSError as exc:
+            raise LifecycleError(f"Inaccessible entry under {path}: {target} ({exc})") from exc
         key = (st.st_dev, st.st_ino)
         if key in seen:
             return
@@ -177,8 +216,11 @@ def disk_usage_stats(path: Path) -> dict[str, int | bool]:
             files += 1
 
     account(path)
-    if path.is_dir() and not path.is_symlink():
-        for root, dirs, filenames in os.walk(path, followlinks=False):
+    if entry_type == "dir":
+        def on_walk_error(exc: OSError) -> None:
+            raise LifecycleError(f"Inaccessible directory under {path}: {exc}") from exc
+
+        for root, dirs, filenames in os.walk(path, followlinks=False, onerror=on_walk_error):
             root_path = Path(root)
             for name in dirs:
                 account(root_path / name)
@@ -186,6 +228,7 @@ def disk_usage_stats(path: Path) -> dict[str, int | bool]:
                 account(root_path / name)
     return {
         "exists": True,
+        "entry_type": entry_type,
         "allocated_bytes": allocated,
         "apparent_bytes": apparent,
         "files": files,
@@ -193,13 +236,18 @@ def disk_usage_stats(path: Path) -> dict[str, int | bool]:
 
 
 def read_system_mounts(mounts_file: Path = Path("/proc/mounts")) -> list[str]:
-    if not mounts_file.is_file():
-        return []
+    """Read active mounts; fail closed if the mount table cannot be inspected."""
+    try:
+        raw = mounts_file.read_text(encoding="utf-8", errors="strict")
+    except OSError as exc:
+        raise LifecycleError(f"Cannot read mount table {mounts_file}; failing closed: {exc}") from exc
     mounts = []
-    for line in mounts_file.read_text(encoding="utf-8", errors="replace").splitlines():
+    for line in raw.splitlines():
         parts = line.split()
         if len(parts) >= 2:
             mounts.append(parts[1].replace("\\040", " "))
+    if not mounts:
+        raise LifecycleError(f"Mount table {mounts_file} returned no entries; failing closed")
     return mounts
 
 
@@ -214,36 +262,60 @@ def path_has_active_mount(target: Path, mounts: list[str]) -> list[str]:
     return sorted(set(hits))
 
 
-def find_active_processes(target: Path, proc_root: Path = Path("/proc")) -> list[int]:
-    """Best-effort detection of processes whose cwd or open fds live under target."""
+def find_active_processes(target: Path, proc_root: Path = Path("/proc")) -> tuple[list[int], list[str]]:
+    """Detect processes using target; report any inaccessible process checks."""
     resolved = str(target.resolve(strict=False))
     prefix = resolved.rstrip("/") + "/"
     pids: set[int] = set()
+    inaccessible: list[str] = []
     if not proc_root.is_dir():
-        return []
+        return [], [f"proc_unreadable:{proc_root}"]
     my_pid = os.getpid()
-    for entry in proc_root.iterdir():
+    try:
+        entries = list(proc_root.iterdir())
+    except OSError as exc:
+        return [], [f"proc_unreadable:{exc}"]
+    for entry in entries:
         if not entry.name.isdigit():
             continue
         pid = int(entry.name)
         if pid == my_pid:
             continue
-        candidates = [entry / "cwd"]
+        cwd_link = entry / "cwd"
+        try:
+            dest = os.readlink(cwd_link)
+            if dest == resolved or dest.startswith(prefix):
+                pids.add(pid)
+                continue
+        except OSError as exc:
+            if exc.errno in (errno.EACCES, errno.EPERM):
+                inaccessible.append(f"proc_permission_denied:pid={pid}")
+                continue
+            # ESRCH / ENOENT means the process exited concurrently; not an access failure.
+            if exc.errno not in (errno.ENOENT, errno.ESRCH):
+                inaccessible.append(f"proc_read_error:pid={pid}")
+                continue
         fd_dir = entry / "fd"
         try:
-            if fd_dir.is_dir():
-                candidates.extend(fd_dir.iterdir())
-        except OSError:
-            pass
-        for link in candidates:
+            fd_entries = list(fd_dir.iterdir())
+        except OSError as exc:
+            if exc.errno in (errno.EACCES, errno.EPERM):
+                inaccessible.append(f"proc_permission_denied:pid={pid}")
+            elif exc.errno not in (errno.ENOENT, errno.ESRCH):
+                inaccessible.append(f"proc_read_error:pid={pid}")
+            continue
+        for link in fd_entries:
             try:
                 dest = os.readlink(link)
-            except OSError:
+            except OSError as exc:
+                if exc.errno in (errno.EACCES, errno.EPERM):
+                    inaccessible.append(f"proc_permission_denied:pid={pid}")
+                    break
                 continue
             if dest == resolved or dest.startswith(prefix):
                 pids.add(pid)
                 break
-    return sorted(pids)
+    return sorted(pids), sorted(set(inaccessible))[:5]
 
 
 def is_protected_path(target: Path) -> bool:
@@ -260,6 +332,67 @@ def is_protected_path(target: Path) -> bool:
     return False
 
 
+def has_symlink_component(target: Path, boundary: Path) -> bool:
+    """Return True if target or any parent down to boundary is a symlink."""
+    cur = target
+    boundary_norm = Path(os.path.normpath(str(boundary)))
+    while True:
+        if cur.is_symlink():
+            return True
+        if Path(os.path.normpath(str(cur))) == boundary_norm or cur.parent == cur:
+            break
+        cur = cur.parent
+    return False
+
+
+def within_managed_roots(target: Path, managed_roots: list[str]) -> tuple[bool, str | None]:
+    """Verify target lives strictly inside an approved managed root without symlinks."""
+    if not managed_roots:
+        return False, "no_managed_roots_configured"
+    if target.is_symlink():
+        return False, "target_is_symlink"
+    norm_target = Path(os.path.normpath(str(target)))
+    resolved_target = target.resolve(strict=False)
+    for raw_root in managed_roots:
+        root = Path(raw_root)
+        if not root.is_absolute() or root.is_symlink() or is_protected_path(root):
+            continue
+        resolved_root = root.resolve(strict=False)
+        if norm_target == resolved_root or resolved_target == resolved_root:
+            return False, "target_equals_managed_root"
+        if norm_target.is_relative_to(resolved_root) and resolved_target.is_relative_to(resolved_root):
+            if has_symlink_component(norm_target, resolved_root):
+                return False, "symlink_component_in_path"
+            return True, None
+    return False, "outside_managed_roots"
+
+
+def paths_overlap(a: Path, b: Path) -> bool:
+    ra = a.resolve(strict=False)
+    rb = b.resolve(strict=False)
+    return ra == rb or ra.is_relative_to(rb) or rb.is_relative_to(ra)
+
+
+def find_registry_overlaps(record: dict[str, Any], all_records: list[dict[str, Any]]) -> list[str]:
+    overlaps: list[str] = []
+    own_paths = [Path(p) for p in record["paths"]]
+    # Reject internal parent/child overlap within the same record too.
+    for i, pa in enumerate(own_paths):
+        for pb in own_paths[i + 1 :]:
+            if paths_overlap(pa, pb):
+                overlaps.append(f"self_overlap:{pa}")
+    for other in all_records:
+        if other["resource_id"] == record["resource_id"]:
+            continue
+        if other.get("state") == "cleaned":
+            continue
+        for pa in own_paths:
+            for raw_pb in other.get("paths", []):
+                if paths_overlap(pa, Path(raw_pb)):
+                    overlaps.append(f"path_overlap:{other['resource_id']}")
+    return sorted(set(overlaps))
+
+
 def detect_markers(target: Path, marker_names: tuple[str, ...]) -> list[str]:
     found = []
     if not target.exists() or target.is_symlink():
@@ -268,8 +401,6 @@ def detect_markers(target: Path, marker_names: tuple[str, ...]) -> list[str]:
         if target.is_dir() and (target / marker).exists():
             found.append(str(target / marker))
         if target.parent.is_dir() and (target.parent / marker).exists():
-            # Sibling in-use marker only blocks targets sharing the marker prefix
-            # or explicit directory hold files.
             if marker == ".rootedops-hold":
                 found.append(str(target.parent / marker))
     return sorted(set(found))
@@ -277,10 +408,13 @@ def detect_markers(target: Path, marker_names: tuple[str, ...]) -> list[str]:
 
 def load_registry(path: Path) -> dict[str, Any]:
     if not path.exists():
-        return {"schema_version": SCHEMA_VERSION, "resources": []}
+        return {"schema_version": SCHEMA_VERSION, "managed_roots": [], "resources": []}
     data = json.loads(path.read_text(encoding="utf-8"))
     if data.get("schema_version") != SCHEMA_VERSION or not isinstance(data.get("resources"), list):
         raise LifecycleError(f"Unsupported recovery artifact registry format: {path}")
+    data.setdefault("managed_roots", [])
+    if not isinstance(data["managed_roots"], list):
+        raise LifecycleError(f"Invalid managed_roots in registry: {path}")
     return data
 
 
@@ -296,16 +430,22 @@ def validate_record(record: dict[str, Any]) -> None:
     paths = record.get("paths")
     if not isinstance(paths, list) or not paths or any(not isinstance(p, str) or not p.startswith("/") for p in paths):
         raise LifecycleError("Artifact paths must be a nonempty list of absolute paths")
+    for raw in paths:
+        if ".." in Path(raw).parts:
+            raise LifecycleError(f"Parent traversal forbidden in artifact path: {raw}")
 
 
 def evaluate_resource(
     record: dict[str, Any],
     *,
+    all_records: list[dict[str, Any]] | None = None,
+    managed_roots: list[str] | None = None,
     mounts: list[str] | None = None,
     process_checker=find_active_processes,
 ) -> dict[str, Any]:
     validate_record(record)
     active_mounts = mounts if mounts is not None else read_system_mounts()
+    roots = list(managed_roots or [])
     path_reports = []
     total_alloc = 0
     total_apparent = 0
@@ -313,10 +453,10 @@ def evaluate_resource(
     any_exists = False
     reasons: list[str] = []
 
-    if record.get("state") == "cleaned":
-        disposition = "already_cleaned"
-    else:
-        disposition = None
+    disposition = "already_cleaned" if record.get("state") == "cleaned" else None
+
+    if all_records is not None:
+        reasons.extend(find_registry_overlaps(record, all_records))
 
     for raw_path in record["paths"]:
         p = Path(raw_path)
@@ -326,16 +466,21 @@ def evaluate_resource(
         total_apparent += int(stats["apparent_bytes"])
         total_files += int(stats["files"])
         mount_hits = path_has_active_mount(p, active_mounts)
-        proc_hits = process_checker(p) if stats["exists"] else []
+        proc_hits, proc_errors = process_checker(p) if stats["exists"] else ([], [])
         hold_hits = detect_markers(p, HOLD_MARKERS)
         interrupted_hits = detect_markers(p, INTERRUPTED_MARKERS)
         protected = is_protected_path(p)
+        in_root, root_reason = within_managed_roots(p, roots)
         if protected:
             reasons.append(f"protected_path:{raw_path}")
+        if not in_root and root_reason:
+            reasons.append(f"unmanaged_path:{root_reason}:{raw_path}")
         if mount_hits:
             reasons.append(f"active_mount:{mount_hits[0]}")
         if proc_hits:
             reasons.append(f"active_process:{proc_hits[0]}")
+        if proc_errors:
+            reasons.extend(f"inaccessible_process_state:{err}" for err in proc_errors)
         if hold_hits:
             reasons.append(f"hold_marker:{hold_hits[0]}")
         if interrupted_hits:
@@ -344,22 +489,28 @@ def evaluate_resource(
             "path": raw_path,
             **stats,
             "protected": protected,
+            "within_managed_root": in_root,
             "active_mounts": mount_hits,
             "active_pids": proc_hits,
+            "process_check_errors": proc_errors,
             "hold_markers": hold_hits,
             "interrupted_markers": interrupted_hits,
         })
 
     evidence_paths = list(record.get("evidence_paths") or [])
-    missing_evidence = [ep for ep in evidence_paths if not Path(ep).is_file()]
+    missing_evidence = [ep for ep in evidence_paths if not Path(ep).is_file() or Path(ep).is_symlink()]
 
     state = record["state"]
     if disposition is None:
-        if any(r.startswith(("protected_path:", "active_mount:", "active_process:")) for r in reasons):
+        if any(
+            r.startswith(("protected_path:", "unmanaged_path:", "active_mount:", "active_process:", "inaccessible_process_state:"))
+            for r in reasons
+        ):
             disposition = "retain_active"
-        elif record.get("is_shared"):
+        elif record.get("is_shared") or any(r.startswith(("path_overlap:", "self_overlap:")) for r in reasons):
             disposition = "retain_shared"
-            reasons.append("shared_resource")
+            if record.get("is_shared"):
+                reasons.append("shared_resource")
         elif record.get("is_rollback_point"):
             disposition = "retain_rollback"
             reasons.append("rollback_point")
@@ -394,6 +545,7 @@ def evaluate_resource(
 
     return {
         "resource_id": record["resource_id"],
+        "record_sha256": record_identity_hash(record),
         "owner_run_id": record["owner_run_id"],
         "session_id": record.get("session_id"),
         "kind": record["kind"],
@@ -438,13 +590,21 @@ def build_inventory(
     registry_path: Path,
     *,
     scan_root: Path | None = None,
+    managed_roots: list[str] | None = None,
     mounts: list[str] | None = None,
     process_checker=find_active_processes,
 ) -> dict[str, Any]:
     reg = load_registry(registry_path)
+    effective_roots = list(managed_roots) if managed_roots is not None else list(reg.get("managed_roots") or [])
     active_mounts = mounts if mounts is not None else read_system_mounts()
     evaluated = [
-        evaluate_resource(rec, mounts=active_mounts, process_checker=process_checker)
+        evaluate_resource(
+            rec,
+            all_records=reg["resources"],
+            managed_roots=effective_roots,
+            mounts=active_mounts,
+            process_checker=process_checker,
+        )
         for rec in reg["resources"]
     ]
     registered_paths = {
@@ -465,6 +625,7 @@ def build_inventory(
         "schema_version": SCHEMA_VERSION,
         "generated_at": utc_now(),
         "registry": str(registry_path),
+        "managed_roots": effective_roots,
         "read_only": True,
         "summary_by_disposition": summary_by_disposition,
         "resources": evaluated,
@@ -476,10 +637,20 @@ def create_plan(
     registry_path: Path,
     *,
     resource_ids: list[str] | None = None,
+    managed_roots: list[str] | None = None,
     mounts: list[str] | None = None,
     process_checker=find_active_processes,
 ) -> dict[str, Any]:
-    inventory = build_inventory(registry_path, mounts=mounts, process_checker=process_checker)
+    reg = load_registry(registry_path)
+    effective_roots = sorted(set(managed_roots if managed_roots is not None else reg.get("managed_roots") or []))
+    if not effective_roots:
+        raise LifecycleError("Cannot create cleanup plan without at least one approved managed root")
+    inventory = build_inventory(
+        registry_path,
+        managed_roots=effective_roots,
+        mounts=mounts,
+        process_checker=process_checker,
+    )
     selected_ids = set(resource_ids) if resource_ids else None
     items = []
     skipped = []
@@ -489,10 +660,14 @@ def create_plan(
         if item["disposition"] == "eligible_for_cleanup":
             items.append({
                 "resource_id": item["resource_id"],
+                "record_sha256": item["record_sha256"],
                 "owner_run_id": item["owner_run_id"],
+                "session_id": item["session_id"],
                 "kind": item["kind"],
                 "paths": [p["path"] for p in item["paths"]],
+                "path_types": {p["path"]: p["entry_type"] for p in item["paths"]},
                 "evidence_paths": item["evidence_paths"],
+                "evidence_sha256": {ep: sha256_file(Path(ep)) for ep in item["evidence_paths"]},
                 "allocated_bytes": item["allocated_bytes"],
                 "apparent_bytes": item["apparent_bytes"],
             })
@@ -510,6 +685,8 @@ def create_plan(
     body = {
         "schema_version": SCHEMA_VERSION,
         "registry": str(registry_path.resolve(strict=False)),
+        "registry_sha256": sha256_json(reg),
+        "managed_roots": effective_roots,
         "items": items,
         "total_reclaimable_allocated_bytes": sum(i["allocated_bytes"] for i in items),
         "total_reclaimable_apparent_bytes": sum(i["apparent_bytes"] for i in items),
@@ -526,20 +703,31 @@ def create_plan(
     }
 
 
-def _preserve_evidence(evidence_paths: list[str], archive_dir: Path, resource_id: str) -> list[dict[str, str]]:
+def _preserve_evidence(
+    evidence_paths: list[str],
+    expected_hashes: dict[str, str],
+    archive_dir: Path,
+    resource_id: str,
+) -> list[dict[str, str]]:
+    """Copy compact evidence with collision-safe names and exclusive creation."""
     preserved = []
     if not evidence_paths:
         return preserved
     dest_dir = archive_dir / resource_id
     dest_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    for raw in evidence_paths:
+    for index, raw in enumerate(evidence_paths):
         src = Path(raw)
         if not src.is_file() or src.is_symlink():
             raise LifecycleError(f"Evidence file missing or unsafe before deletion: {raw}")
         src_hash = sha256_file(src)
-        dest = dest_dir / src.name
-        shutil.copy2(src, dest)
-        dest.chmod(0o600)
+        expected = expected_hashes.get(raw)
+        if expected is not None and src_hash != expected:
+            raise LifecycleError(f"Evidence file changed after plan approval: {raw}")
+        path_tag = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+        dest = dest_dir / f"{index:02d}-{path_tag}-{src.name}"
+        fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as out_stream, src.open("rb") as in_stream:
+            shutil.copyfileobj(in_stream, out_stream, length=1024 * 1024)
         if sha256_file(dest) != src_hash:
             raise LifecycleError(f"Preserved evidence checksum mismatch for {raw}")
         preserved.append({"source": raw, "preserved_path": str(dest), "sha256": src_hash})
@@ -560,51 +748,96 @@ def execute_plan(
     if not confirm_delete:
         raise LifecycleError("Deletion refused: --confirm-delete is required after reviewing the plan")
     plan = json.loads(plan_path.read_text(encoding="utf-8"))
-    body = {
-        "schema_version": plan["schema_version"],
-        "registry": plan["registry"],
-        "items": plan["items"],
-        "total_reclaimable_allocated_bytes": plan["total_reclaimable_allocated_bytes"],
-        "total_reclaimable_apparent_bytes": plan["total_reclaimable_apparent_bytes"],
-    }
+    required_plan_fields = (
+        "schema_version",
+        "registry",
+        "registry_sha256",
+        "managed_roots",
+        "items",
+        "total_reclaimable_allocated_bytes",
+        "total_reclaimable_apparent_bytes",
+    )
+    if any(field not in plan for field in required_plan_fields):
+        raise LifecycleError("Incomplete cleanup plan; regenerate with current recovery_artifact_cleanup.py")
+    body = {field: plan[field] for field in required_plan_fields}
     actual_sha = sha256_json(body)
     if actual_sha != plan.get("plan_sha256") or actual_sha != approve_plan_sha256:
         raise LifecycleError("Plan SHA-256 mismatch; regenerate and re-approve the cleanup plan")
     if Path(plan["registry"]).resolve(strict=False) != registry_path.resolve(strict=False):
         raise LifecycleError("Plan registry path does not match target registry")
+    plan_roots = list(plan["managed_roots"])
+    if not plan_roots:
+        raise LifecycleError("Cleanup plan has no approved managed roots")
 
     lock_path = registry_path.with_suffix(".lock")
     results = []
     with exclusive_lock(lock_path):
         reg = load_registry(registry_path)
+        active_roots = sorted(set(reg.get("managed_roots") or []))
+        if active_roots != sorted(set(plan_roots)):
+            raise LifecycleError("Stale cleanup plan: managed_roots changed since planning")
         by_id = {rec["resource_id"]: rec for rec in reg["resources"]}
         for item in plan["items"]:
             rid = item["resource_id"]
             rec = by_id.get(rid)
             if rec is None:
                 raise LifecycleError(f"Resource disappeared from registry before execution: {rid}")
-            if rec.get("state") == "cleaned":
+            if rec.get("state") == "cleaned" and rec.get("cleanup_plan_sha256") == actual_sha:
                 results.append({"resource_id": rid, "status": "already_cleaned", "removed": [], "preserved_evidence": []})
                 continue
-            live = evaluate_resource(rec, mounts=mounts, process_checker=process_checker)
+            # Fail closed on ANY record drift (path re-registration, owner change, evidence change, state change).
+            if (
+                record_identity_hash(rec) != item.get("record_sha256")
+                or list(rec["paths"]) != list(item["paths"])
+                or rec["owner_run_id"] != item["owner_run_id"]
+                or list(rec.get("evidence_paths") or []) != list(item.get("evidence_paths") or [])
+            ):
+                raise LifecycleError(
+                    f"Stale cleanup plan: registry record for {rid} changed since plan approval; regenerate plan"
+                )
+            live = evaluate_resource(
+                rec,
+                all_records=reg["resources"],
+                managed_roots=active_roots,
+                mounts=mounts,
+                process_checker=process_checker,
+            )
             if live["disposition"] != "eligible_for_cleanup":
                 raise LifecycleError(
                     f"Live revalidation refused deletion for {rid}: {live['disposition']} ({', '.join(live['reasons'])})"
                 )
+            # Verify path entry types did not mutate (e.g. dir swapped for symlink) after planning.
+            planned_types = item.get("path_types") or {}
+            for path_info in live["paths"]:
+                raw_path = path_info["path"]
+                expected_type = planned_types.get(raw_path)
+                if path_info["exists"] and expected_type and path_info["entry_type"] != expected_type:
+                    raise LifecycleError(
+                        f"Live revalidation refused deletion for {rid}: path type changed for {raw_path} "
+                        f"({expected_type} -> {path_info['entry_type']})"
+                    )
             preserved = []
             if rec.get("evidence_paths"):
                 if evidence_archive is None:
                     raise LifecycleError(f"Resource {rid} requires --evidence-archive to preserve compact evidence before deletion")
-                preserved = _preserve_evidence(rec["evidence_paths"], evidence_archive, rid)
+                preserved = _preserve_evidence(
+                    rec["evidence_paths"],
+                    item.get("evidence_sha256") or {},
+                    evidence_archive,
+                    rid,
+                )
             removed = []
-            for raw_path in item["paths"]:
+            for raw_path in rec["paths"]:
                 p = Path(raw_path)
-                if is_protected_path(p):
-                    raise LifecycleError(f"Refusing protected path during execution: {raw_path}")
+                in_root, root_reason = within_managed_roots(p, active_roots)
+                if is_protected_path(p) or not in_root:
+                    raise LifecycleError(f"Refusing unauthorized path during execution: {raw_path} ({root_reason})")
                 if not p.exists() and not p.is_symlink():
                     removed.append({"path": raw_path, "status": "already_absent"})
                     continue
-                if p.is_symlink() or p.is_file():
+                if p.is_symlink():
+                    raise LifecycleError(f"Refusing symlink deletion during execution: {raw_path}")
+                if p.is_file():
                     p.unlink()
                 else:
                     shutil.rmtree(p)
@@ -632,6 +865,19 @@ def execute_plan(
     return receipt
 
 
+def register_managed_root(registry_path: Path, root_path: Path) -> list[str]:
+    if not root_path.is_absolute() or root_path.is_symlink() or is_protected_path(root_path):
+        raise LifecycleError(f"Refusing protected or unsafe managed root: {root_path}")
+    resolved = str(root_path.resolve(strict=False))
+    lock_path = registry_path.with_suffix(".lock")
+    with exclusive_lock(lock_path):
+        reg = load_registry(registry_path)
+        roots = sorted(set(reg.get("managed_roots") or []) | {resolved})
+        reg["managed_roots"] = roots
+        private_write_json(registry_path, reg)
+    return roots
+
+
 def register_resource(registry_path: Path, record: dict[str, Any]) -> dict[str, Any]:
     validate_record(record)
     lock_path = registry_path.with_suffix(".lock")
@@ -650,6 +896,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--registry", type=Path, default=DEFAULT_REGISTRY)
     sub = parser.add_subparsers(dest="action", required=True)
+
+    p_root = sub.add_parser("add-root", help="Register an approved managed recovery artifact root")
+    p_root.add_argument("root", type=Path)
 
     p_reg = sub.add_parser("register", help="Register or update a recovery artifact ownership record")
     p_reg.add_argument("--resource-id", required=True)
@@ -681,7 +930,10 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     try:
-        if args.action == "register":
+        if args.action == "add-root":
+            roots = register_managed_root(args.registry, args.root)
+            print(json.dumps({"managed_roots": roots}, indent=2, sort_keys=True))
+        elif args.action == "register":
             entry = register_resource(args.registry, {
                 "resource_id": args.resource_id,
                 "owner_run_id": args.owner_run_id,
