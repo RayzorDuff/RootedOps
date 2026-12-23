@@ -19,7 +19,7 @@ from shipment_reconciliation import reconcile_shipment
 from zero_balance_reconciliation import reconcile_zero_balance
 from functools import partial
 from mp_publication import publish, woo_request
-from isolated_target import PRODUCTION, resolve as resolve_destination
+from isolated_target import PRODUCTION, resolve as resolve_destination, verify_database
 
 SITE, ERP = 'danks.store', 'https://erp.danks.store'
 # Reviewed destination for this process: the production pin unless main() resolves a
@@ -227,7 +227,8 @@ def admission_status(receipts, ledger):
 def connector(dsn, expected_name):
     import psycopg
     from psycopg.conninfo import conninfo_to_dict
-    if not expected_name or conninfo_to_dict(dsn).get('dbname') != expected_name:
+    info = conninfo_to_dict(dsn)
+    if not expected_name or info.get('dbname') != expected_name:
         raise ValueError('Explicit reviewed Postgres database identity required')
 
     def connect():
@@ -235,6 +236,11 @@ def connector(dsn, expected_name):
         if db.execute('SELECT current_database()').fetchone()[0] != expected_name:
             db.close()
             raise ValueError('Postgres database identity drift')
+        try:
+            verify_database(DEST, info, db)
+        except Exception:
+            db.close()
+            raise
         return db
     return connect
 

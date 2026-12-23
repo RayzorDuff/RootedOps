@@ -15,7 +15,10 @@ production code paths against different destinations only when all of these hold
 * every origin in the declaration uses a reserved ``.test`` host name (RFC 6761),
   which public DNS never resolves, so a misrouted request cannot reach production;
 * no production origin, ERPNext site, database name or WordPress container appears;
-* the configuration's own database names and Woo origin equal the declaration.
+* the configuration's own database names and Woo origin equal the declaration;
+* the PostgreSQL connection goes to the declared ``database_host`` and the server
+  reports the declared ``database_system_identifier``. A database name alone never
+  proves isolation (``verify_database``).
 
 The logical channel identity (``site_key``, normally ``danks.store``) is not a
 destination and is kept, so MushroomProcess and ERPNext records keep their
@@ -35,7 +38,8 @@ PRODUCTION_HOST_SUFFIXES = ('danks.store', 'dankmushrooms.net', 'rootedpsyche.or
 PRODUCTION_DATABASES = frozenset({'mushroomprocess', 'mushroomprocess_bridge', 'commerce_inbox'})
 PRODUCTION_CONTAINERS = frozenset({'dank-store-test-dank-wordpress-1'})
 DECLARATION_KEYS = {'schema_version', 'target_id', 'description', 'erp_origin', 'erp_site', 'woo_origin',
-                    'wordpress_container', 'inbox_database', 'mp_database', 'ca_file'}
+                    'wordpress_container', 'inbox_database', 'mp_database', 'ca_file',
+                    'database_host', 'database_system_identifier'}
 
 
 @dataclass(frozen=True)
@@ -49,6 +53,8 @@ class Destination:
     wordpress_container: str
     inbox_database: str = ''
     ca_file: str = ''
+    database_host: str = ''
+    database_system_identifier: str = ''
 
     @property
     def isolated(self):
@@ -130,9 +136,17 @@ def destination_from_declaration(data):
     ca = data.get('ca_file', '')
     if ca and (not isinstance(ca, str) or not ca.startswith('/etc/rootedops/') or '..' in ca):
         raise IsolatedTargetError('ca_file must be a CA bundle under /etc/rootedops')
+    host = data.get('database_host', '')
+    if host and (not isinstance(host, str) or _production_host(host.lower())
+                 or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.:-]{0,253}', host)):
+        raise IsolatedTargetError('database_host must be the exact host of the isolated PostgreSQL server')
+    system = data.get('database_system_identifier', '')
+    if system and (not isinstance(system, str) or not re.fullmatch(r'[0-9]{10,20}', system)):
+        raise IsolatedTargetError('database_system_identifier must be the quoted PostgreSQL system identifier')
     return Destination(name='isolated:' + data['target_id'], erp_origin=erp, erp_site=site, woo_origin=woo,
                        order_shop_origin=woo, mp_database=dbs['mp_database'], inbox_database=dbs['inbox_database'],
-                       wordpress_container=container, ca_file=ca)
+                       wordpress_container=container, ca_file=ca,
+                       database_host=host, database_system_identifier=system)
 
 
 def resolve(config, *, root=TARGET_ROOT, ownership=True):
@@ -147,6 +161,25 @@ def resolve(config, *, root=TARGET_ROOT, ownership=True):
     if 'woo_origin' in config and config['woo_origin'] != dest.woo_origin:
         raise IsolatedTargetError('Configuration woo_origin differs from the isolated target declaration')
     return dest
+
+
+def database_identity(db):
+    """The server and database actually reached, as reported by PostgreSQL itself."""
+    row = db.execute("SELECT current_database(), (SELECT oid::text FROM pg_database WHERE datname=current_database()), "
+                     "(SELECT system_identifier::text FROM pg_control_system())").fetchone()
+    return dict(database=row[0], database_oid=row[1], system_identifier=row[2])
+
+
+def verify_database(destination, dsn_info, db):
+    """Refuse an isolated worker whose connection does not reach the declared PostgreSQL server."""
+    if not destination.isolated:
+        return
+    if not destination.database_host or not destination.database_system_identifier:
+        raise IsolatedTargetError('Isolated target declares no database_host and database_system_identifier')
+    if (dsn_info.get('host') != destination.database_host or dsn_info.get('hostaddr') or dsn_info.get('service')):
+        raise IsolatedTargetError('Database host differs from the isolated target declaration')
+    if database_identity(db)['system_identifier'] != destination.database_system_identifier:
+        raise IsolatedTargetError('The database server is not the declared isolated server')
 
 
 def accepts_erp(destination, base=None, site=None):

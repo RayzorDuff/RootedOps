@@ -32,6 +32,9 @@ commerce_systemctl() {{
     show:rootedops-commerce-notifications.timer:--property=LoadState) echo "${{notif_load:-not-found}}" ;;
     show:rootedops-commerce-notifications.service:--property=LoadState) echo not-found ;;
     show:rootedops-commerce-notifications.timer:--property=ActiveState) echo active ;;
+    show:dank-usps-label@production.timer:--property=LoadState) echo "${{label_load:-not-found}}" ;;
+    show:dank-usps-label@production.service:--property=LoadState) echo not-found ;;
+    show:dank-usps-label@production.timer:--property=ActiveState) echo active ;;
     show:dank-usps-tracking@production.timer:--property=LoadState) echo "${{tracking_load:-not-found}}" ;;
     show:dank-usps-tracking@production.service:--property=LoadState) echo not-found ;;
     show:dank-usps-tracking@production.timer:--property=ActiveState) echo active ;;
@@ -55,16 +58,18 @@ commerce_systemctl() {{
         return subprocess.run(['bash', '-c', script], text=True, capture_output=True)
 
     def test_catalog_fence(self):
-        result = self.run_fence('catalog_load=loaded\npostage_load=loaded\nnotif_load=loaded\ntracking_load=loaded',
+        result = self.run_fence('catalog_load=loaded\npostage_load=loaded\nnotif_load=loaded\nlabel_load=loaded\ntracking_load=loaded',
                                 'fence_commerce_timers; echo captured; resume_commerce_timers')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('stop rootedops-catalog-tax.timer', result.stdout)
         self.assertIn('stop rootedops-postage-reconciliation.timer', result.stdout)
         self.assertIn('stop rootedops-commerce-notifications.timer', result.stdout)
+        self.assertIn('stop dank-usps-label@production.timer', result.stdout)
         self.assertIn('stop dank-usps-tracking@production.timer', result.stdout)
         self.assertIn('start rootedops-catalog-tax.timer', result.stdout)
         self.assertIn('start rootedops-postage-reconciliation.timer', result.stdout)
         self.assertIn('start rootedops-commerce-notifications.timer', result.stdout)
+        self.assertIn('start dank-usps-label@production.timer', result.stdout)
         self.assertIn('start dank-usps-tracking@production.timer', result.stdout)
 
     def test_catalog_endpoint_socket_stops_and_runs_drain_before_capture(self):

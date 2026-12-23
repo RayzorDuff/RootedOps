@@ -386,7 +386,22 @@ def build_readiness_report(repo: Path, systemd_dir: Path, run_dir: Path,
     return report
 
 
-def activate_component(component: str, run_dir: Path, config_path: Path, confirm_sha256: str) -> dict:
+def authorize_stock(config_path, projection, runtime_root, *, run=subprocess.run):
+    """Marker text for the stock publisher, computed by the installed runtime that will check it."""
+    result = run([str(runtime_root / '.commerce-venv/bin/python'), '-B',
+                  str(runtime_root / 'scripts/commerce_stock_publish_local.py'),
+                  '--authorize', str(projection), '--config', str(config_path)], text=True, capture_output=True)
+    if result.returncode:
+        # The last line names the failed check. A connection error may quote its DSN, so only pass on known refusals.
+        last = (result.stderr.strip().splitlines() or [''])[-1]
+        known = last.startswith(('Stock publication refused: ', 'ValueError: ', 'isolated_target.IsolatedTargetError: '))
+        raise ValueError(last if known else 'The stock publication target could not be verified')
+    return json.loads(result.stdout)
+
+
+def activate_component(component: str, run_dir: Path, config_path: Path, confirm_sha256: str, *,
+                       etc_dir: Path = Path('/etc/rootedops'), runtime_root: Path = PRODUCTION_ROOT,
+                       run=subprocess.run) -> dict:
     if component not in COMPONENT_MARKERS:
         raise ValueError(f'Unknown component: {component}')
     if not config_path.is_file():
@@ -427,26 +442,29 @@ def activate_component(component: str, run_dir: Path, config_path: Path, confirm
                     or cfg.get('automation_enabled') is not True
                     or (not gift and tax.get('prepayment_required') is not True)):
                 raise ValueError('Worker requires a matching enabled ordinary or gift policy')
+    text, target_identity = f'{component}:{actual}\n', None
     if component == 'stock':
-        # The same destination and cohort checks the publisher applies at every run.
-        import importlib.util
-        spec = importlib.util.spec_from_file_location('commerce_stock_publish_local',
-                                                      Path(__file__).with_name('commerce_stock_publish_local.py'))
-        stock = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(stock)
-        cfg = json.loads(config_path.read_text())
-        stock.reviewed_config(cfg, stock.destination(cfg))
+        installed, projection = etc_dir / 'commerce-stock.json', run_dir / 'commerce-stock.env'
+        if config_path.is_symlink() or installed.is_symlink() or config_path.resolve() != installed.resolve():
+            raise ValueError(f'Review the exact installed stock policy before activation: {installed}')
+        if _safe_stat_file(projection) != (True, True):
+            raise ValueError('The private stock projection is not staged; run install --components stock first')
+        approved = authorize_stock(installed, projection, runtime_root, run=run)
+        text, target_identity = approved['authorization'], approved['target']
+        if not text.startswith(f'stock:{actual}\n'):
+            raise ValueError('The stock policy changed during activation; review it again')
     run_dir.mkdir(parents=True, exist_ok=True)
     written = []
     for marker in COMPONENT_MARKERS[component]:
         target = run_dir / marker
-        atomic_write_private(target, f'{component}:{actual}\n', mode=0o600)
+        atomic_write_private(target, text, mode=0o600)
         written.append(marker)
     return dict(
         activated=component,
         policy_sha256=actual,
         markers=written,
         systemd_start_commands=[f'sudo systemctl start {u}' for u in COMPONENT_UNITS[component]],
+        **({'target': target_identity} if target_identity else {}),
     )
 
 
@@ -476,7 +494,7 @@ def rollback_component(component: str, run_dir: Path) -> dict:
     if component == 'all':
         targets = sorted({m for markers in COMPONENT_MARKERS.values() for m in markers})
         units = []
-        for comp in ('notifications', 'postage', 'admission', 'catalog-requests', 'catalog-metadata',
+        for comp in ('stock', 'notifications', 'postage', 'admission', 'catalog-requests', 'catalog-metadata',
                      'catalog-tax', 'catalog-participants', 'checkout-tax', 'receiver', 'operator'):
             units.extend(COMPONENT_UNITS[comp])
     elif component in COMPONENT_MARKERS:
@@ -900,7 +918,8 @@ def main():
                          indent=2, sort_keys=True))
     elif args.command == 'activate':
         print(json.dumps(activate_component(args.component, args.run_dir, args.config,
-                                            args.confirm_policy_sha256), indent=2, sort_keys=True))
+                                            args.confirm_policy_sha256, etc_dir=args.etc_dir,
+                                            runtime_root=args.runtime_root), indent=2, sort_keys=True))
     elif args.command == 'accept':
         res = operational_acceptance(args.repo, args.systemd_dir, args.run_dir,
                                      config_path=args.config, mp_repo=args.mp_repo,

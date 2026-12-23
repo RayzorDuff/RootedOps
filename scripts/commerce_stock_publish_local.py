@@ -7,12 +7,16 @@ No order intake, accounting, dispatch, or external payment requests.
 import argparse
 import base64
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 from types import SimpleNamespace
+
+AUTHORIZATION = Path('/run/rootedops/commerce-stock-authorized')
+LEGACY_UNITS = ('dank-woo-stock.timer', 'dank-woo-stock.service')
 
 PHP = r'''<?php
 $input = json_decode(base64_decode('__INPUT__'), true, 512, JSON_THROW_ON_ERROR);
@@ -145,20 +149,108 @@ def reviewed_config(config, dest=None):
     return cutoff, mappings
 
 
+class NotAuthorized(ValueError):
+    """The activation does not cover what this run would use."""
+
+
+def projected_dsn(raw):
+    """The stock DSN from the exact bytes of the staged role projection."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from commerce_catalog_endpoint import environment_value
+    values = [line.partition('=')[2] for line in raw.decode().splitlines()
+              if line.partition('=')[0].strip() == 'COMMERCE_STOCK_MP_DSN']
+    if len(values) != 1 or not environment_value(values[0]):
+        raise ValueError('Restricted stock DSN required')
+    return environment_value(values[0])
+
+
+def target_identity(config, dsn, *, connect=None):
+    """Where this configuration really publishes from and to, read from the database server itself."""
+    from psycopg.conninfo import conninfo_to_dict
+    dest = destination(config)
+    reviewed_config(config, dest)
+    from isolated_target import database_identity, verify_database
+    info = conninfo_to_dict(dsn)
+    if info.get('dbname') != dest.mp_database:
+        raise ValueError('Unexpected MP database')
+    if connect is None:
+        import psycopg
+        connect = psycopg.connect
+    with connect(dsn, connect_timeout=10) as db:
+        verify_database(dest, info, db)
+        identity = database_identity(db)
+    if identity['database'] != dest.mp_database:
+        raise ValueError('Unexpected MP database')
+    return dict(identity, destination=dest.name, woo_origin=dest.woo_origin,
+                wordpress_container=dest.wordpress_container, database_host=info.get('host', ''),
+                database_port=str(info.get('port', '')))
+
+
+def authorization_text(config_raw, projection_raw, identity):
+    """The marker of one activation: exact policy bytes, exact DSN projection and the reached target."""
+    target = json.dumps(identity, sort_keys=True).encode()
+    return ''.join(f'{name}:{hashlib.sha256(raw).hexdigest()}\n' for name, raw in
+                   (('stock', config_raw), ('projection', projection_raw), ('target', target)))
+
+
+def authorized_run(credentials, *, connect=None):
+    """Configuration and DSN of this run, only when the activation covers exactly these bytes and this target.
+
+    systemd copies the marker, policy and projection at each start, so the bytes checked are the bytes used.
+    """
+    credentials = Path(credentials)
+    config_raw = (credentials / 'commerce-stock.json').read_bytes()
+    projection_raw = (credentials / 'commerce-stock.env').read_bytes()
+    approved = dict(line.split(':', 1) for line in (credentials / 'authorized').read_text().splitlines() if ':' in line)
+    # Compare the files before connecting anywhere: an unreviewed DSN is never used.
+    for name, raw in (('stock', config_raw), ('projection', projection_raw)):
+        if approved.get(name) != hashlib.sha256(raw).hexdigest():
+            raise NotAuthorized(f'The authorization does not match the installed {name} configuration; '
+                                'review it and activate again')
+    config, dsn = json.loads(config_raw), projected_dsn(projection_raw)
+    expected = authorization_text(config_raw, projection_raw, target_identity(config, dsn, connect=connect))
+    if (credentials / 'authorized').read_text() != expected:
+        raise NotAuthorized('The authorization does not cover this publication target; review it and activate again')
+    return config, {'COMMERCE_LIVE_MP_DSN': dsn}
+
+
+def unit_property(name, prop, run):
+    result = run(['systemctl', 'show', '--value', '-p', prop, name], text=True, capture_output=True)
+    if result.returncode:
+        raise NotAuthorized('Cannot verify that the previous stock publisher is stopped')
+    return result.stdout.strip()
+
+
+def refuse_legacy_publisher(*, activation=False, run=subprocess.run):
+    """One stock publisher per host. An unknown state counts as running."""
+    for unit in LEGACY_UNITS:
+        if unit_property(unit, 'ActiveState', run) not in ('inactive', 'failed'):
+            raise NotAuthorized(f'The previous stock publisher is running: {unit}')
+        # An enabled timer would start again at the next boot.
+        if activation and unit_property(unit, 'UnitFileState', run).startswith('enabled'):
+            raise NotAuthorized(f'The previous stock publisher is still enabled: {unit}')
+
+
 def publish(config, worker, state, *, run=subprocess.run):
     import psycopg
     from psycopg.conninfo import conninfo_to_dict
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'integrations/commerce'))
-    from catalog_mapping import load_reviewed_cohort
-    from mp_publication import inventory_snapshot
     dest = destination(config)
+    from isolated_target import verify_database
     cutoff, legacy_mappings = reviewed_config(config, dest)
     dsn = worker['COMMERCE_LIVE_MP_DSN']
-    if conninfo_to_dict(dsn).get('dbname') != dest.mp_database:
+    info = conninfo_to_dict(dsn)
+    if info.get('dbname') != dest.mp_database:
         raise ValueError('Unexpected MP database')
 
     def connect():
-        return psycopg.connect(dsn, options='-c jit=off -c statement_timeout=30000 -c lock_timeout=10000')
+        db = psycopg.connect(dsn, options='-c jit=off -c statement_timeout=30000 -c lock_timeout=10000')
+        try:
+            verify_database(dest, info, db)
+        except Exception:
+            db.close()
+            raise
+        return db
 
     mp = SimpleNamespace(connect=connect)
     from catalog_mapping import publication_guard
@@ -229,16 +321,30 @@ def _locked(mp, config, state, run, legacy_mappings, cutoff, dest=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--config', required=True, type=Path)
-    parser.add_argument('--worker-env', type=Path,
-                        help='Private JSON with COMMERCE_LIVE_MP_DSN; without it COMMERCE_STOCK_MP_DSN is read from the environment '
-                             '(rootedops-stock-publisher.service projection)')
-    parser.add_argument('--state-dir', required=True, type=Path)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--credentials-dir', type=Path,
+                      help='systemd credentials of rootedops-stock-publisher.service: policy, DSN projection, authorization')
+    mode.add_argument('--worker-env', type=Path,
+                      help='Previous dank-woo-stock unit only: private JSON with COMMERCE_LIVE_MP_DSN')
+    mode.add_argument('--authorize', type=Path, metavar='PROJECTION',
+                      help='Print the authorization for --config and this DSN projection; publishes nothing')
+    parser.add_argument('--config', type=Path)
+    parser.add_argument('--state-dir', type=Path)
     args = parser.parse_args()
     os.umask(0o077)
-    for path in (args.config, args.worker_env):
+    if (args.credentials_dir is None) != (args.config is not None):
+        parser.error('--config belongs to --worker-env and --authorize only')
+    if args.authorize is None and args.state_dir is None:
+        parser.error('--state-dir is required')
+    for path in (args.config, args.worker_env, args.authorize):
         if path is not None and path.stat().st_mode & 0o077:
             raise ValueError('Private configuration files required')
+    if args.authorize is not None:
+        refuse_legacy_publisher(activation=True)
+        config_raw, projection_raw = args.config.read_bytes(), args.authorize.read_bytes()
+        identity = target_identity(json.loads(config_raw), projected_dsn(projection_raw))
+        print(json.dumps(dict(authorization=authorization_text(config_raw, projection_raw, identity), target=identity)))
+        return
     args.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     if args.state_dir.stat().st_mode & 0o077:
         raise ValueError('Private publisher state directory required')
@@ -248,15 +354,18 @@ def main():
         except BlockingIOError:
             print('Stock publication already running')
             return
-        if args.worker_env is not None:
-            worker = json.loads(args.worker_env.read_text())
-        elif os.environ.get('COMMERCE_STOCK_MP_DSN'):
-            worker = {'COMMERCE_LIVE_MP_DSN': os.environ['COMMERCE_STOCK_MP_DSN']}
+        if args.credentials_dir is not None:
+            refuse_legacy_publisher()
+            config, worker = authorized_run(args.credentials_dir)
         else:
-            raise ValueError('Restricted stock DSN required')
-        receipt = publish(json.loads(args.config.read_text()), worker, args.state_dir)
-        print(json.dumps(receipt))
+            if AUTHORIZATION.exists():
+                raise NotAuthorized('The rootedops-stock-publisher component is authorized on this host')
+            config, worker = json.loads(args.config.read_text()), json.loads(args.worker_env.read_text())
+        print(json.dumps(publish(config, worker, args.state_dir)))
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except NotAuthorized as exc:
+        sys.exit(f'Stock publication refused: {exc}')

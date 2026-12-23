@@ -25,7 +25,8 @@ DECLARATION = {'schema_version': 1, 'target_id': 'c5', 'description': 'synthetic
                'erp_origin': 'https://erp.c5.test', 'erp_site': 'erp-test.danks.store',
                'woo_origin': 'https://shop.c5.test', 'wordpress_container': 'c5-woo',
                'inbox_database': 'commerce_inbox_c5', 'mp_database': 'commerce_test',
-               'ca_file': '/etc/rootedops/isolated-commerce-targets/c5-ca.crt'}
+               'ca_file': '/etc/rootedops/isolated-commerce-targets/c5-ca.crt',
+               'database_host': '10.205.0.10', 'database_system_identifier': '7721608081110310956'}
 
 
 class Targets:
@@ -154,13 +155,14 @@ class StockPublisherTests(Targets, unittest.TestCase):
         docker = Mock(return_value=SimpleNamespace(returncode=0, stdout=json.dumps(receipt), stderr=''))
         db = MagicMock()
         db.__enter__.return_value.execute.return_value.fetchone.return_value = [3]
+        db.execute.return_value.fetchone.return_value = ('commerce_test', '16384', '7721608081110310956')
         resolve = lambda config: REAL_RESOLVE(config, root=self.root, ownership=False)  # noqa: E731
         cohort = dict(catalog_mode='dynamic_reviewed', cohort_revision='r', active_mappings=[],
                       paused_mappings=[], disable_pending_mappings=[], order_mappings=[])
         with TemporaryDirectory() as directory, patch.object(it, 'resolve', resolve), \
                 patch.dict(sys.modules, {'psycopg': SimpleNamespace(connect=Mock(return_value=db)),
                                          'psycopg.conninfo': SimpleNamespace(
-                                             conninfo_to_dict=lambda _: {'dbname': 'commerce_test'})}), \
+                                             conninfo_to_dict=lambda _: {'dbname': 'commerce_test', 'host': '10.205.0.10'})}), \
                 patch('catalog_mapping.publication_guard', MagicMock()), \
                 patch('catalog_mapping.load_reviewed_cohort', return_value=cohort), \
                 patch('catalog_mapping.confirm_stock'), patch('catalog_mapping.record_stock_visibility'):
