@@ -66,12 +66,12 @@ export DEBIAN_FRONTEND=noninteractive
 if (( WITH_CODEX )); then
   source "$REPO_ROOT/scripts/install-native-codex.sh"
   native_codex_apt_update
-  native_codex_apt_install ca-certificates curl gnupg ufw fail2ban git openssl python3 python3-yaml \
+  native_codex_apt_install ca-certificates curl gnupg ufw fail2ban git openssl python3 python3-venv python3-yaml \
     python3-cryptography nginx certbot python3-certbot-nginx rclone postgresql-client
   native_codex_install_user "$SUDO_UID"
 else
   apt-get update
-  apt-get install -y ca-certificates curl gnupg ufw fail2ban git openssl python3 python3-yaml \
+  apt-get install -y ca-certificates curl gnupg ufw fail2ban git openssl python3 python3-venv python3-yaml \
     python3-cryptography nginx certbot python3-certbot-nginx rclone postgresql-client
 fi
 # Use Ubuntu's maintained packages on a fresh host. Preserve existing Docker CE.

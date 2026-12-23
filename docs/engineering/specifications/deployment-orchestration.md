@@ -60,14 +60,20 @@ Existing maintained CLI tools can plug directly into `CliComponentAdapter` using
 - Database state classification (`scripts/clean_install_apps.py inspect-mp-db` / `inspect-sg-db`): distinguishes `empty`, `initialized`, `needs_forward_migration`, and `partial_or_unknown` from the repository's actual DDL/manifest rather than testing a single table.
 - Provenance-checked Compose resume (`scripts/host_recovery.py`): `owned_published_ports()` matches both `com.docker.compose.project` and the exact resolved `com.docker.compose.project.config_files` path; `start --resume` uses `start.lock` and skips a completed stage only after an independent live readback confirms its expected state.
 
-## Coordination boundary and remaining C.6 dependencies
+## Coordination boundary and integrated C.6 commerce component
 
 | Area | Owner | Current state |
 | --- | --- | --- |
 | Host bootstrap, provenance-checked Compose resume, ERPNext v16 assets/Socket.IO, durable plan/lock/stage receipts, MP/SG clean-init & 4-state DB classification, verified offline WooCommerce mount, Appsmith provenance check, Mac/Linux preservation verification | PR `#306` (`feature/test3-clean-reinstall`) | Implemented and verified in unit and isolated native tests |
-| Forward MP migrations, restricted grants/stock-read enrollment, ERPNext integration identity reconciliation without rotation (`#302`), scoped nftables/UFW firewall rules, stale WordPress MU-plugin digest refresh, n8n execution-retention/history cleanup, exclusive scoped stock publication cutover and ordinary unattended commerce defaults | C.6 (`#235`, `feature/catalog-c6-final-integration`) | Active separate workstream; plug into `DeploymentOrchestrator` via `DeploymentComponent` or `CliComponentAdapter` |
+| Forward MP migrations (`103`–`105`), restricted grants/stock-read enrollment, ERPNext `rootedops_commerce` verification, stale WordPress MU-plugin digest refresh, Git-managed catalog n8n workflow installation, exclusive scoped stock publication cutover and ordinary unattended commerce defaults | C.6 (`#235`, merged via RootedOps PR `#310` at `517ac0b9` and MushroomProcess PR `#197` at `7de8ce3a`) | Integrated into `DeploymentOrchestrator` via `build_commerce_release_adapter()` calling `scripts/commerce_release.py --component-interface` across `plan`, `apply`, `verify`, `activate`, and `fence` |
 
-When `--require-c6-commerce` is passed prior to C.6 adapter integration, the orchestrator registers an `UnavailableRequiredComponent` and fails closed rather than skipping commerce stages or manufacturing acceptance.
+`build_default_components()` always requires the real `commerce-release` adapter (consolidating n8n catalog workflow installation under C.6 to eliminate duplicate stages) and binds `commerce-profile.json` (`commerce_profile_sha256`), repository paths, `.env`, `.commerce-venv`, `runtime_user`, `systemd_dir`, `run_dir`, and WooCommerce ZIP SHA-256 into the sealed `deployment-plan.json` `runtime_binding`. If `scripts/commerce_release.py` is absent from the checkout, `build_commerce_release_adapter()` registers an `UnavailableRequiredComponent` and fails closed rather than skipping commerce stages or manufacturing acceptance.
+
+Inside `scripts/commerce_release.py --component-interface`:
+
+- **Outer-plan binding**: `Component.apply()` validates `profile_sha256`, `sources`, and the outer orchestrator's `reviewed_preflight`, allowing `unconfigured -> pending` transitions only for the explicit `FRESH_BOOTSTRAP_PREREQ_STEPS` set during `fresh-install` and refusing any unreviewed pending step during `in-place-upgrade` or `full-data-recovery`.
+- **Real live readback & strict internal completeness**: `Component.report()` reads live writer state from `commerce_operating_defaults.py status` (scoped via `--run-dir` / `--systemd-dir`), volatile `*-authorized` markers, and live n8n `published` workflow IDs; separates `missing_required_internal` (failing closed when `require_internal_components=True`) from `intentionally_disabled_external` and `manual_acceptance_pending` (`full_acceptance_complete: false` until browser acceptance completes); and enforces zero active stock writers on isolated `fresh-install` / `full-data-recovery` targets.
+- **Quiescent drain fencing**: `Component.rollback_or_fence()` stops commerce timers and catalog sockets, unpublishes catalog n8n workflows, polls active writer services until drained (respecting `drain_timeout_seconds`), and fails closed (`drain_timeout` / `quiescence_uncertain`) if any writer cannot be confirmed idle.
 
 ## Component reference for clean Test3 installations
 

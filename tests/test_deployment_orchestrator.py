@@ -958,6 +958,51 @@ class DeploymentOrchestratorTests(unittest.TestCase):
                 with self.assertRaisesRegex(crel.Stopped, "Refusing production stock publisher activation"):
                     crel.Component(crel.Release(ns, run=fake_run), req_act).activate()
 
+    def test_mushroomprocess_delegated_upgrade_reconcile_accepts_initialized_and_rejects_drift(self):
+        from deployment_component import ExecutionContext, MushroomProcessDbComponent
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            mp_repo = root / "mp"
+            mp_repo.mkdir()
+            comp = MushroomProcessDbComponent()
+            ctx = ExecutionContext(
+                mode="in-place-upgrade",
+                plan_sha256="a" * 64,
+                target={"deployment_dir": str(root)},
+                revisions={"MushroomProcess": "b" * 40},
+                deployment_dir=root,
+                state_dir=root / "state",
+                repos={"MushroomProcess": mp_repo},
+            )
+            delegated_prior = {
+                "status": "completed",
+                "state_digest": "pre-migration-digest",
+                "readback": {"state": "needs_forward_migration", "delegated_to": "commerce-release"},
+            }
+            # After commerce-release applies forward migrations, live DB is "initialized":
+            # repeat-apply reconciliation must accept it as complete-verified.
+            with patch.object(
+                comp,
+                "_inspect",
+                return_value={"state": "initialized", "state_digest": "post-migration-digest", "reason": "ok"},
+            ):
+                rec = comp.reconcile(ctx, delegated_prior)
+            self.assertTrue(rec.ok)
+            self.assertEqual(rec.status, "complete-verified")
+            self.assertEqual(rec.state_digest, "post-migration-digest")
+
+            # Unexpected partial/unknown state must still fail closed.
+            with patch.object(
+                comp,
+                "_inspect",
+                return_value={"state": "partial_or_unknown", "state_digest": "bad-digest", "reason": "broken"},
+            ):
+                rec_bad = comp.reconcile(ctx, delegated_prior)
+            self.assertFalse(rec_bad.ok)
+            self.assertEqual(rec_bad.status, "drifted")
+
 
 if __name__ == "__main__":
     unittest.main()
