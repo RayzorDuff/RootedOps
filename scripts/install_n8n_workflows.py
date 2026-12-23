@@ -33,6 +33,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import subprocess
 import sys
@@ -167,6 +168,49 @@ class N8n:
         if result.returncode != 0:
             raise RuntimeError(f'n8n unpublish of {workflow_id} failed (exit {result.returncode})')
 
+    def running_executions(self, workflow_ids=None):
+        """Read-only inspection of in-flight executions inside n8n's SQLite store.
+
+        Fails closed (raises RuntimeError) when DB_TYPE is non-sqlite, the database
+        file cannot be opened, or the query cannot be verified.
+        """
+        ids = list(workflow_ids or [])
+        for wid in ids:
+            if not WORKFLOW_ID.match(wid):
+                raise ValueError('Workflow IDs are fixed 16-character identifiers')
+        script = (
+            "const fs = require('fs');"
+            "const dbType = (process.env.DB_TYPE || 'sqlite').toLowerCase();"
+            "if (dbType !== 'sqlite') { console.error('UNSUPPORTED_DB_TYPE:' + dbType); process.exit(2); }"
+            "const dbPath = (process.env.N8N_USER_FOLDER || '/home/node/.n8n') + '/database.sqlite';"
+            "if (!fs.existsSync(dbPath)) { console.error('DB_NOT_FOUND:' + dbPath); process.exit(3); }"
+            "const { DatabaseSync } = require('node:sqlite');"
+            "const db = new DatabaseSync(dbPath, { readOnly: true });"
+            "const ids = JSON.parse(process.argv[1]);"
+            "let rows;"
+            "if (ids.length > 0) {"
+            "  const ph = ids.map(() => '?').join(',');"
+            "  rows = db.prepare(`SELECT id, workflowId, status FROM execution_entity "
+            "    WHERE status IN ('running','new','waiting') AND deletedAt IS NULL AND workflowId IN (${ph})`).all(...ids);"
+            "} else {"
+            "  rows = db.prepare(\"SELECT id, workflowId, status FROM execution_entity "
+            "    WHERE status IN ('running','new','waiting') AND deletedAt IS NULL\").all();"
+            "}"
+            "db.close();"
+            "console.log(JSON.stringify(rows));"
+        )
+        result = self._exec(['node', '-e', script, json.dumps(ids)])
+        if result.returncode != 0:
+            detail = (self._text(result.stderr) or self._text(result.stdout)).strip()
+            raise RuntimeError(f'n8n running-execution check failed (exit {result.returncode}): {detail[:200]}')
+        try:
+            rows = json.loads(self._text(result.stdout).strip() or '[]')
+        except ValueError as exc:
+            raise RuntimeError(f'n8n running-execution check returned unreadable JSON: {exc}') from None
+        if not isinstance(rows, list):
+            raise RuntimeError('n8n running-execution check returned non-list payload')
+        return rows
+
 
 def published(installed):
     """True when n8n serves a published version (``activeVersionId`` in n8n 2+, ``active`` before)."""
@@ -224,18 +268,44 @@ def plan(paths, n8n):
     return report, loaded
 
 
-def backup(installed, backup_dir, workflow_id):
+def _resolve_backup_owner(backup_dir, backup_owner=None):
+    """Return (uid, gid) to chown private rollback exports when running elevated, or None."""
+    if os.geteuid() != 0:
+        return None
+    if backup_owner:
+        pw = pwd.getpwnam(backup_owner)
+        return pw.pw_uid, pw.pw_gid
+    sudo_uid = os.environ.get('SUDO_UID')
+    sudo_gid = os.environ.get('SUDO_GID')
+    if sudo_uid and sudo_gid and sudo_uid.isdigit() and sudo_gid.isdigit():
+        uid, gid = int(sudo_uid), int(sudo_gid)
+        # Only auto-assign to invoking sudo user when backup_dir is inside a directory they own.
+        parent = backup_dir.parent
+        if uid != 0 and parent.exists() and parent.stat().st_uid == uid:
+            return uid, gid
+    return None
+
+
+def backup(installed, backup_dir, workflow_id, *, backup_owner=None):
+    base_dir = backup_dir.parent
+    base_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     backup_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    for directory in (backup_dir.parent, backup_dir):
+    for directory in (base_dir, backup_dir):
         os.chmod(directory, 0o700)
     target = backup_dir / f'{workflow_id}.json'
     fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, 'w') as handle:
         json.dump(installed, handle, indent=2, sort_keys=True)
+    owner_ids = _resolve_backup_owner(base_dir, backup_owner=backup_owner)
+    if owner_ids is not None:
+        uid, gid = owner_ids
+        os.chown(target, uid, gid)
+        os.chown(backup_dir, uid, gid)
+        os.chown(base_dir, uid, gid)
     return str(target)
 
 
-def install(paths, n8n, *, dry_run=False, backup_dir=None):
+def install(paths, n8n, *, dry_run=False, backup_dir=None, backup_owner=None):
     report, loaded = plan(paths, n8n)
     report['dry_run'] = dry_run
     if dry_run or not report['ok']:
@@ -248,7 +318,7 @@ def install(paths, n8n, *, dry_run=False, backup_dir=None):
             continue
         current = n8n.export(entry['id'])
         if current is not None and backup_dir is not None:
-            entry['rollback_export'] = backup(current, Path(backup_dir) / stamp, entry['id'])
+            entry['rollback_export'] = backup(current, Path(backup_dir) / stamp, entry['id'], backup_owner=backup_owner)
         n8n.import_workflow(entry['id'], by_id[entry['id']]['path'].read_bytes())
         after = n8n.export(entry['id'])
         entry['imported'] = after is not None and installed_digest(after) == entry['source_sha256']
@@ -257,6 +327,14 @@ def install(paths, n8n, *, dry_run=False, backup_dir=None):
         entry['republish_required'] = entry['published'] and not entry['published_now']
         report['ok'] = report['ok'] and entry['imported']
     return report
+
+
+def executions(workflow_ids, n8n):
+    try:
+        rows = n8n.running_executions(workflow_ids or None)
+    except (RuntimeError, ValueError) as exc:
+        return {'action': 'executions', 'ok': False, 'running': None, 'error': str(exc)}
+    return {'action': 'executions', 'ok': True, 'running': rows, 'running_count': len(rows)}
 
 
 def publish(workflow_ids, n8n, *, unpublish=False):
@@ -301,10 +379,12 @@ def main(argv=None):
     parser.add_argument('--dry-run', action='store_true', help='Alias of the plan subcommand')
     parser.add_argument('--backup-dir', type=Path, default=Path('/var/backups/rootedops/n8n-workflows'),
                         help='Private directory for rollback exports of replaced workflows')
+    parser.add_argument('--backup-owner', default=None,
+                        help='Optional non-root owner for private rollback exports when running via sudo')
     parser.add_argument('command', nargs='?', default='install',
-                        choices=['plan', 'install', 'publish', 'unpublish', 'status'])
+                        choices=['plan', 'install', 'publish', 'unpublish', 'status', 'executions'])
     parser.add_argument('--workflow-id', action='append', default=[],
-                        help='Workflow to publish or unpublish (repeat; order is resolved by dependency)')
+                        help='Workflow to publish, unpublish or inspect (repeat; order is resolved by dependency)')
     args = parser.parse_args(argv)
     paths = args.workflow or [ROOT / p for p in CATALOG_WORKFLOWS]
     n8n = N8n(args.container)
@@ -313,7 +393,9 @@ def main(argv=None):
         report, _ = plan(paths, n8n)
         report['dry_run'] = True
     elif command == 'install':
-        report = install(paths, n8n, backup_dir=args.backup_dir)
+        report = install(paths, n8n, backup_dir=args.backup_dir, backup_owner=args.backup_owner)
+    elif command == 'executions':
+        report = executions(args.workflow_id, n8n)
     else:
         if not args.workflow_id:
             parser.error('--workflow-id is required')

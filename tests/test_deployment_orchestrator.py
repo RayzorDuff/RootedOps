@@ -800,8 +800,13 @@ class DeploymentOrchestratorTests(unittest.TestCase):
                 "plugins": True,
                 "n8n_action": "unchanged",
                 "n8n_published": False,
+                "n8n_running_execs": [],
+                "n8n_exec_error": False,
                 "stock_writers": [],
+                "operating_defaults_fail": False,
+                "active_timers": {},
                 "svc_active": "inactive",
+                "systemctl_fail": False,
                 "n8n_unpublished_called": False,
             }
 
@@ -833,18 +838,26 @@ class DeploymentOrchestratorTests(unittest.TestCase):
                         host["n8n_unpublished_called"] = True
                         host["n8n_published"] = False
                         return ok(json.dumps({"ok": True}))
+                    if "executions" in argv:
+                        if host["n8n_exec_error"]:
+                            return ok(json.dumps({"ok": False, "running": None, "error": "DB_NOT_FOUND"}), 1)
+                        return ok(json.dumps({"ok": True, "running": host["n8n_running_execs"], "running_count": len(host["n8n_running_execs"])}))
                     host["n8n_action"] = "unchanged"
                     return ok(json.dumps({"ok": True}))
                 if "commerce_operating_defaults.py" in cmd:
+                    if host["operating_defaults_fail"]:
+                        return ok("", 1, "boom")
                     return ok(json.dumps({
                         "stock_writers": host["stock_writers"],
                         "one_stock_writer": len(host["stock_writers"]) == 1,
                         "shipment_delivery_enabled": False,
-                        "components": {},
+                        "components": host["active_timers"],
                     }))
                 if "deploy_commerce_release_b.py" in cmd:
                     return ok(json.dumps({"ok": True}))
                 if argv[:2] == ["systemctl", "show"]:
+                    if host["systemctl_fail"]:
+                        return ok("", 1, "Failed to connect to bus")
                     unit = argv[-1]
                     if unit.endswith(".service"):
                         return ok(f"loaded\n{host['svc_active']}\n")
@@ -852,6 +865,8 @@ class DeploymentOrchestratorTests(unittest.TestCase):
                 if argv[:3] == ["sudo", "systemctl", "stop"]:
                     return ok()
                 if argv[:2] == ["systemctl", "list-units"]:
+                    if host["systemctl_fail"]:
+                        return ok("", 1, "Failed to connect to bus")
                     return ok("")
                 if argv[:3] == ["sudo", "test", "-f"]:
                     return ok("", 1)
@@ -936,19 +951,83 @@ class DeploymentOrchestratorTests(unittest.TestCase):
                 self.assertFalse(ver_iso["readback"]["writers_enabled"])
                 host["stock_writers"] = []
 
-                # 6. Fence unpublishes n8n workflows and waits for drain; fails closed if a writer stays active past timeout.
+                # 5b. Undetermined writer status MUST fail closed (never report verified isolation!).
+                host["operating_defaults_fail"] = True
+                ver_undet = crel.Component(crel.Release(ns, run=fake_run), req_verify_strict).verify()
+                self.assertFalse(ver_undet["ok"])
+                self.assertEqual(ver_undet["status"], "writer_state_undetermined")
+                self.assertFalse(ver_undet["readback"]["writer_state_determined"])
+                host["operating_defaults_fail"] = False
+
+                # 5c. Unauthorized active timer/marker OR unauthorized published workflow on isolated fresh-install fails closed;
+                #     explicitly authorized local synthetic workflow passes while keeping production_writers_enabled=False.
+                host["active_timers"] = {"admission": {"timer": "active", "authorized": False, "last_result": None}}
+                ver_timer = crel.Component(crel.Release(ns_host, run=fake_run), req_verify_strict).verify()
+                self.assertFalse(ver_timer["ok"])
+                self.assertEqual(ver_timer["status"], "unexpected_active_writers")
+                host["active_timers"] = {}
+
+                host["n8n_published"] = True
+                ver_unauth_wf = crel.Component(crel.Release(ns, run=fake_run), req_verify_strict).verify()
+                self.assertFalse(ver_unauth_wf["ok"])
+                self.assertEqual(ver_unauth_wf["status"], "unexpected_published_workflows")
+                req_verify_local_wf = dict(
+                    req_fresh,
+                    extra={"profile_sha256": p_sha, "require_internal_components": True, "authorized_local_workflows": ["RoCatRequests001"]},
+                )
+                ver_auth_wf = crel.Component(crel.Release(ns, run=fake_run), req_verify_local_wf).verify()
+                self.assertTrue(ver_auth_wf["ok"], ver_auth_wf)
+                self.assertFalse(ver_auth_wf["readback"]["production_writers_enabled"])
+                self.assertEqual(ver_auth_wf["readback"]["writers_live"]["authorized_local_workflows"], ["RoCatRequests001"])
+                host["n8n_published"] = False
+
+                # 6. Fence unpublishes n8n workflows and proves BOTH systemd services AND in-flight n8n executions drained;
+                #    fails closed on drain timeout, n8n execution read error, or systemctl read error!
                 host["svc_active"] = "active"
                 req_fence_timeout = dict(req_fresh, extra={"profile_sha256": p_sha, "drain_timeout_seconds": 0})
                 f_fail = crel.Component(crel.Release(ns_host, run=fake_run), req_fence_timeout).rollback_or_fence()
                 self.assertFalse(f_fail["ok"])
                 self.assertEqual(f_fail["status"], "drain_timeout")
                 self.assertTrue(host["n8n_unpublished_called"])
-
                 host["svc_active"] = "inactive"
+
+                host["n8n_running_execs"] = [{"id": 7, "workflowId": "RoCatRequests001", "status": "running"}]
+                f_n8n_busy = crel.Component(crel.Release(ns, run=fake_run), req_fence_timeout).rollback_or_fence()
+                self.assertFalse(f_n8n_busy["ok"])
+                self.assertEqual(f_n8n_busy["status"], "drain_timeout")
+                host["n8n_running_execs"] = []
+
+                host["n8n_exec_error"] = True
+                f_n8n_err = crel.Component(crel.Release(ns, run=fake_run), req_fence_timeout).rollback_or_fence()
+                self.assertFalse(f_n8n_err["ok"])
+                self.assertEqual(f_n8n_err["status"], "quiescence_uncertain")
+                host["n8n_exec_error"] = False
+
+                host["systemctl_fail"] = True
+                f_sysd_err = crel.Component(crel.Release(ns_host, run=fake_run), req_fence_timeout).rollback_or_fence()
+                self.assertFalse(f_sysd_err["ok"])
+                self.assertEqual(f_sysd_err["status"], "quiescence_uncertain")
+                host["systemctl_fail"] = False
+
                 f_ok = crel.Component(crel.Release(ns_host, run=fake_run), req_fence_timeout).rollback_or_fence()
-                self.assertTrue(f_ok["ok"])
+                self.assertTrue(f_ok["ok"], f_ok)
                 self.assertTrue(f_ok["readback"]["drained"])
                 self.assertTrue(f_ok["readback"]["n8n_fenced"])
+                self.assertTrue(f_ok["readback"]["n8n_drained"])
+
+                # 6b. Browser acceptance evidence binds to profile, revisions, and Appsmith export hash.
+                self.assertFalse(crel.Component(crel.Release(ns, run=fake_run), req_verify_strict).verify()["readback"]["full_acceptance_complete"])
+                rec_res = crel.record_browser_acceptance(crel.Release(ns, run=fake_run), operator="operator-test", notes="Stage 5 complete")
+                self.assertTrue(rec_res["ok"])
+                ver_full = crel.Component(crel.Release(ns, run=fake_run), req_verify_strict).verify()
+                self.assertTrue(ver_full["readback"]["full_acceptance_complete"])
+                self.assertFalse(ver_full["readback"]["appsmith_browser_acceptance_required"])
+                # Changing the Appsmith export invalidates prior browser acceptance automatically.
+                (mp_repo / "appsmith/MushroomProcess.json").write_text('{"app":"mp-v2"}')
+                ver_stale = crel.Component(crel.Release(ns, run=fake_run), req_verify_strict).verify()
+                self.assertFalse(ver_stale["readback"]["full_acceptance_complete"])
+                self.assertTrue(ver_stale["readback"]["appsmith_browser_acceptance_required"])
+                (mp_repo / "appsmith/MushroomProcess.json").write_text('{"app":"mp"}')
 
                 # 7. Activation on isolated fresh-install refused without explicit isolated target & override.
                 req_act = dict(req_fresh, extra={

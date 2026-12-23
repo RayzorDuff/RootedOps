@@ -61,7 +61,15 @@ class ReleaseTests(unittest.TestCase):
         if 'pg_restore' in text:
             return ok()
         if 'deploy_latest_migrations.sh' in text:
-            return ok(f"DEPLOY_LATEST_MIGRATIONS_PLAN_OK: pending_first={h['migrations']} (x)\n") if '--dry-run' in argv else self.change('migrations', migrations=0)
+            if '--dry-run' in argv:
+                return ok(f"DEPLOY_LATEST_MIGRATIONS_PLAN_OK: pending_first={h['migrations']} (x)\n")
+            if '--skip-verify' in argv:
+                return self.change('migrations', migrations=0)
+            # Simulate the real C.5.2 -> C.6 circular grant dependency: final 104 role verification
+            # fails if an existing stock-publisher role still has old grants (identity not yet reconciled).
+            if h.get('stock_role_exists') and not h['identity']:
+                return SimpleNamespace(returncode=1, stdout='', stderr='ERROR: mp_stock_publisher cannot use its interface')
+            return self.change('role_verify')
         if 'provision_stock_publisher.py' in text:
             if 'check' in argv:
                 return ok(json.dumps(dict(ready=h['identity'], credential=dict(login='x'), problems=[])), 0 if h['identity'] else 1)
@@ -105,14 +113,18 @@ class ReleaseTests(unittest.TestCase):
             return release.Release(self.args, run=self.run_host).apply(digest)
 
     def test_upgrade_repeat_and_verify(self):
+        self.host['stock_role_exists'] = True  # Existing C.5.2 stock role with old grants before identity reconciliation!
         plan = self.plan()
         self.assertEqual(self.changes, [])
-        self.assertEqual(plan['pending'], ['mushroomprocess_migrations', 'stock_publisher_identity', 'completion_grants', 'erpnext_app',
+        self.assertEqual(plan['pending'], ['mushroomprocess_migrations', 'stock_publisher_identity',
+                                           'mushroomprocess_role_verification', 'completion_grants', 'erpnext_app',
                                            'wordpress_plugins', 'host_services', 'n8n_workflows'])
+        self.assertEqual(plan['steps']['mushroomprocess_migrations']['pending_first'], 2)
+        self.assertTrue(plan['steps']['mushroomprocess_migrations']['has_pending_migrations'])
         self.assertEqual(plan['steps']['n8n_workflows']['publish_again'], ['RoCatRequests001'])
         self.assertIn('image_note', plan['steps']['erpnext_app'])
         report = self.apply(plan['plan_sha256'])
-        expected = ['backup', 'migrations', 'identity', 'grants', 'erpnext', 'wordpress', 'services', 'n8n', 'publish']
+        expected = ['backup', 'migrations', 'identity', 'role_verify', 'grants', 'erpnext', 'wordpress', 'services', 'n8n', 'publish']
         self.assertEqual(self.changes, expected)
         self.assertFalse(report['writers_authorized'])
         self.assertNotIn('TOPSECRET', json.dumps([plan, report]))
@@ -124,8 +136,9 @@ class ReleaseTests(unittest.TestCase):
         self.assertTrue(release.Release(self.args, run=self.run_host).verify()['ok'])
 
     def test_a_failed_step_stops_and_the_same_plan_continues(self):
-        for step in ('migrations', 'identity', 'grants', 'erpnext', 'wordpress', 'services', 'n8n', 'publish'):
+        for step in ('migrations', 'identity', 'role_verify', 'grants', 'erpnext', 'wordpress', 'services', 'n8n', 'publish'):
             self.doCleanups(); self.setUp()
+            self.host['stock_role_exists'] = True
             digest = self.plan()['plan_sha256']
             self.failing = step
             with self.subTest(step):
@@ -149,10 +162,10 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual({r['state'] for n, r in plan['steps'].items() if n not in ('sources', 'runtime', 'internal_credentials', 'appsmith')}, {'unconfigured'})
         self.assertIn('stock', plan['steps']['internal_credentials']['roles_without_settings'])
         self.apply(plan['plan_sha256']); self.assertEqual(self.changes, [])
-        # The database exists already, but nothing external: only its schema is brought up to date.
+        # The database exists already, but nothing external: schema runs, then mandatory role check runs.
         self.host.update(running=True, app='new', plugins=True, n8n='unchanged')
-        plan = self.plan(); self.assertEqual(plan['pending'], ['mushroomprocess_migrations'])
-        self.apply(plan['plan_sha256']); self.assertEqual(self.changes, ['backup', 'migrations'])
+        plan = self.plan(); self.assertEqual(plan['pending'], ['mushroomprocess_migrations', 'mushroomprocess_role_verification'])
+        self.apply(plan['plan_sha256']); self.assertEqual(self.changes, ['backup', 'migrations', 'role_verify'])
 
     def test_components_with_an_earlier_credential_are_named(self):
         run_dir = self.args.run_dir; run_dir.mkdir()
@@ -166,17 +179,23 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotIn('TOPSECRET', json.dumps(plan))
 
     def test_a_failed_role_check_is_repeated_although_the_schema_is_current(self):
-        plan = self.plan(); self.failing = 'migrations'
+        self.host['stock_role_exists'] = True
+        plan = self.plan(); self.failing = 'role_verify'
         with self.assertRaisesRegex(release.Stopped, 'role check failed'):
             self.apply(plan['plan_sha256'])
-        self.host['migrations'] = 0  # the migrations were committed before the role check failed
-        with self.assertRaises(release.Stopped):
+        # Schema migrations and stock identity already committed; backup dump and unchecked state stay retained!
+        self.assertEqual(self.host['migrations'], 0)
+        self.assertTrue(self.host['identity'])
+        self.assertTrue((self.args.state_dir / plan['plan_sha256'][:16] / 'mushroomprocess.dump').is_file())
+        self.assertEqual(self.plan()['steps']['mushroomprocess_migrations']['state'], 'current')
+        self.assertEqual(self.plan()['steps']['mushroomprocess_role_verification']['state'], 'pending')
+        with self.assertRaisesRegex(release.Stopped, 'role check failed'):
             self.apply(plan['plan_sha256'])
-        self.assertEqual(self.plan()['steps']['mushroomprocess_migrations']['state'], 'pending')
         self.failing = None
         self.apply(plan['plan_sha256'])
-        self.assertEqual(self.changes[:4], ['backup', 'migrations', 'migrations', 'migrations'])
-        self.assertEqual(self.plan()['steps']['mushroomprocess_migrations']['state'], 'current')
+        # Backup, migrations, and identity were NOT repeated; only mandatory role verification resumed!
+        self.assertEqual(self.changes[:6], ['backup', 'migrations', 'identity', 'role_verify', 'role_verify', 'role_verify'])
+        self.assertEqual(self.plan()['steps']['mushroomprocess_role_verification']['state'], 'current')
 
     def test_what_was_not_reviewed_is_not_applied(self):
         digest = self.plan()['plan_sha256']
