@@ -22,8 +22,6 @@ RALLLY_REV='26927f4703b8b72f7df2947756e6a04ea9360f9b'
 ERPNEXT_BASE_IMAGE_PIN='frappe/erpnext:version-16@sha256:84fe6a72aad9f0c43dd3244c6e8c49365cee34c8f193b5d42ab2121a757b0a00'
 ERPNEXT_HRMS_PIN='e1cfb4c16c6370ef857a32c7898effe4c5387c2d'
 ERPNEXT_ESS_PIN='8c96161273541dce6a420489c32f402992f6634f'
-ERP_FRESH_ASSET_RW_SERVICES=('erpnext-configurator','erpnext-bootstrap','erpnext-backend',
- 'erpnext-websocket','erpnext-queue-short','erpnext-queue-long','erpnext-scheduler')
 # The templates remain -test; generated hostnames come from the deployment suffix.
 DEFAULT_HOSTS={'erpnext':'erp-test.dankmushrooms.net','appsmith':'appsmith-test.dankmushrooms.net',
  'n8n':'n8n-test.dankmushrooms.net','nocodb':'nocodb-test.dankmushrooms.net',
@@ -259,17 +257,6 @@ def prepare(output,rallly_path=None,hostname_suffix="-test",link_env=True):
             config['services']['documenso']['image']='ghcr.io/documenso/documenso:v2.20.0'
             config['services']['documenso']['volumes'][0]=str(output/'certs/cert.p12')+':/opt/documenso/cert.p12:ro'
             config['services']['listmonk']['volumes']=[str(listmonk_uploads)+':/listmonk/uploads:rw']
-            # Fresh isolated installations use one shared named assets volume instead of
-            # per-container anonymous volumes (#239), without changing production Compose.
-            # Full restores replace these mounts via recovery_bundle.configure_asset_volumes().
-            config.setdefault('volumes',{})['erpnext_assets']=None
-            if 'erpnext-apps-init' in config['services']:
-                config['services']['erpnext-apps-init'].setdefault('volumes',[]).append('erpnext_assets:/out-assets')
-            for svc in ERP_FRESH_ASSET_RW_SERVICES:
-                if svc in config['services']:
-                    config['services'][svc].setdefault('volumes',[]).append('erpnext_assets:/home/frappe/frappe-bench/sites/assets')
-            if 'erpnext-frontend' in config['services']:
-                config['services']['erpnext-frontend'].setdefault('volumes',[]).append('erpnext_assets:/home/frappe/frappe-bench/sites/assets:ro')
             config['services'].pop('minecraft-bedwars',None) # explicit off; no automatic world creation
             config['services']['mailpit']={'image':'axllent/mailpit:v1.27','restart':'unless-stopped'}
         if name=='core':
@@ -297,7 +284,7 @@ def prepare(output,rallly_path=None,hostname_suffix="-test",link_env=True):
     private_write(rallly/'compose.yml',yaml.safe_dump(config,sort_keys=False))
     receipt={'schema_version':1,'source_commit':subprocess.check_output(['git','-C',str(ROOT),'rev-parse','HEAD'],text=True).strip(),
        'mode':'isolated-full-test','hostname_suffix':hostname_suffix,'hosts':HOSTS,'rallly_revision':RALLLY_REV,
-       'erpnext_pins':{'base_image':ERPNEXT_BASE_IMAGE_PIN,'hrms':ERPNEXT_HRMS_PIN,'employee_self_service':ERPNEXT_ESS_PIN,'shared_assets_volume':'erpnext_assets'},
+       'erpnext_pins':{'base_image':ERPNEXT_BASE_IMAGE_PIN,'hrms':ERPNEXT_HRMS_PIN,'employee_self_service':ERPNEXT_ESS_PIN,'assets_layout':'image-baked-symlink'},
        'minecraft':'disabled',
        'outbound':'internal Docker networks; no production SMTP/OAuth/payment credentials',
        'credential_isolation':{

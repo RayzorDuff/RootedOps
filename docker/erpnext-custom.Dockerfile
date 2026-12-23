@@ -17,9 +17,7 @@ COPY erpnext/apps/rootedops_payroll /home/frappe/frappe-bench/apps/rootedops_pay
 RUN chown -R frappe /home/frappe/frappe-bench/apps/rootedops_payroll
 
 COPY erpnext/apps/rootedops_commerce /home/frappe/frappe-bench/apps/rootedops_commerce
-RUN chown -R frappe /home/frappe/frappe-bench/apps/rootedops_commerce && \
-    mkdir -p /home/frappe/frappe-bench/sites/assets && \
-    chown -R frappe /home/frappe/frappe-bench/sites/assets
+RUN chown -R frappe /home/frappe/frappe-bench/apps/rootedops_commerce
 COPY docker/fetch-frappe-app.sh /usr/local/bin/fetch-frappe-app.sh
 
 USER frappe
@@ -29,6 +27,19 @@ RUN rm -rf apps/hrms apps/employee_self_service && \
     bash /usr/local/bin/fetch-frappe-app.sh apps/hrms https://github.com/frappe/hrms.git "${ERPNEXT_HRMS_BRANCH:-version-16}" && \
     bash /usr/local/bin/fetch-frappe-app.sh apps/employee_self_service https://github.com/nesscale-com/employee_self_service.git "${ERPNEXT_ESS_BRANCH:-version-16}" && \
     ./env/bin/pip install --no-cache-dir -e apps/hrms -e apps/employee_self_service -e apps/rootedops_payroll -e apps/rootedops_commerce
+
+# Bake custom app public asset symlinks into image-owned /home/frappe/frappe-bench/assets
+# (frappe/erpnext v16 entrypoint.sh links sites/assets -> /home/frappe/frappe-bench/assets
+# on every container startup, eliminating per-container anonymous assets volumes).
+RUN if [ -d /home/frappe/frappe-bench/assets ]; then \
+      for app in hrms employee_self_service rootedops_payroll rootedops_commerce; do \
+        if [ -d "/home/frappe/frappe-bench/apps/${app}/${app}/public" ]; then \
+          ln -sfn "/home/frappe/frappe-bench/apps/${app}/${app}/public" "/home/frappe/frappe-bench/assets/${app}"; \
+        fi; \
+      done; \
+      test -d /home/frappe/frappe-bench/assets/rootedops_payroll/js && \
+      test -d /home/frappe/frappe-bench/assets/rootedops_commerce/js; \
+    fi
 
 # Register all required apps in image sites/apps.txt and fail build before publication
 # if any app is only present as source or fails zero-volume import.

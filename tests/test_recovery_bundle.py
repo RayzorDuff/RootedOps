@@ -108,6 +108,47 @@ class VolumeArchiveTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('Unsafe archive member underneath Authentik media symlink', result.stderr)
 
+    def test_erpnext_v16_assets_symlink_allowed_only_exact_and_blocks_nested_payloads(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for archive_name, member_name, destination, valid in (
+                ('erpnext_sites.tgz', './assets', '/home/frappe/frappe-bench/assets', True),
+                ('erpnext_sites.tgz', './assets', '/etc', False),
+                ('erpnext_sites.tgz', './other', '/home/frappe/frappe-bench/assets', False),
+                ('appsmith_stacks.tgz', './assets', '/home/frappe/frappe-bench/assets', False),
+            ):
+                path = Path(directory) / archive_name
+                with tarfile.open(path, 'w:gz') as archive:
+                    cfg = tarfile.TarInfo('common_site_config.json')
+                    cfg.size = 2
+                    archive.addfile(cfg, io.BytesIO(b'{}'))
+                    link = tarfile.TarInfo(member_name)
+                    link.type = tarfile.SYMTYPE
+                    link.linkname = destination
+                    archive.addfile(link)
+                result = subprocess.run(
+                    ['bash', '-c', 'source backup/volume-tools.sh; validate_managed_volume_archive "$1"',
+                     'test', str(path)], cwd=ROOT, capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, valid,
+                                 f'{archive_name} {member_name} -> {destination}: {result.stderr}')
+
+            nested_path = Path(directory) / 'erpnext_sites.tgz'
+            with tarfile.open(nested_path, 'w:gz') as archive:
+                cfg = tarfile.TarInfo('common_site_config.json')
+                cfg.size = 2
+                archive.addfile(cfg, io.BytesIO(b'{}'))
+                link = tarfile.TarInfo('assets')
+                link.type = tarfile.SYMTYPE
+                link.linkname = '/home/frappe/frappe-bench/assets'
+                archive.addfile(link)
+                payload = tarfile.TarInfo('assets/escape.txt')
+                payload.size = 1
+                archive.addfile(payload, io.BytesIO(b'x'))
+            result = subprocess.run(
+                ['bash', '-c', 'source backup/volume-tools.sh; validate_managed_volume_archive "$1"',
+                 'test', str(nested_path)], cwd=ROOT, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Unsafe archive member underneath ERPNext v16 assets symlink', result.stderr)
+
 
     def test_authentik_optional_archives_may_be_empty_without_weakening_required_volumes(self):
         with tempfile.TemporaryDirectory() as directory:

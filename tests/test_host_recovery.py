@@ -148,13 +148,9 @@ class HostRecoveryTests(unittest.TestCase):
         self.assertEqual(receipt['credential_isolation']['rclone_and_gdrive'],'absent-disabled')
         self.assertEqual(receipt['credential_isolation']['payments_and_usps'],'absent-disabled')
         self.assertIn('@sha256:',env['ERPNEXT_BASE_IMAGE'])
-        self.assertEqual(receipt['erpnext_pins']['shared_assets_volume'],'erpnext_assets')
+        self.assertEqual(receipt['erpnext_pins']['assets_layout'],'image-baked-symlink')
         core_cfg=yaml.safe_load((output/'core.yml').read_text())
-        self.assertIn('erpnext_assets',core_cfg['volumes'])
-        self.assertIn('erpnext_assets:/out-assets',core_cfg['services']['erpnext-apps-init']['volumes'])
-        for svc in recovery.ERP_FRESH_ASSET_RW_SERVICES:
-            self.assertIn('erpnext_assets:/home/frappe/frappe-bench/sites/assets',core_cfg['services'][svc]['volumes'])
-        self.assertIn('erpnext_assets:/home/frappe/frappe-bench/sites/assets:ro',core_cfg['services']['erpnext-frontend']['volumes'])
+        self.assertNotIn('erpnext_assets',core_cfg.get('volumes') or {})
 
  def test_select_hosts_and_resume_port_validation(self):
     import json,socket,yaml

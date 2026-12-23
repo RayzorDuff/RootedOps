@@ -8,7 +8,7 @@ Use this operator runbook to reconstruct an isolated, credential-free RootedOps 
 
 | Layer | Components | Status on clean Test3 |
 | --- | --- | --- |
-| Required baseline infrastructure | Ubuntu 24.04 LTS, Docker Engine & Compose v2, Nginx, UFW, fail2ban, Appsmith (`v2.4.2`), PostgreSQL (`16` / `17-alpine`), NocoDB, n8n, ERPNext/HRMS/ESS + `rootedops_payroll` + `rootedops_commerce` (pinned base digest & app commits, shared `erpnext_assets` volume), Documenso (`ghcr.io/documenso/documenso:v2.20.0` + test-only P12), Listmonk (isolated uploads dir), Tymeslot (`1.48.1`), Rallly (pinned `26927f47`), internal Mailpit SMTP sink | Locally functional with generated secrets |
+| Required baseline infrastructure | Ubuntu 24.04 LTS, Docker Engine & Compose v2, Nginx, UFW, fail2ban, Appsmith (`v2.4.2`), PostgreSQL (`16` / `17-alpine`), NocoDB, n8n, ERPNext/HRMS/ESS + `rootedops_payroll` + `rootedops_commerce` (pinned base digest & app commits, image-baked `sites/assets -> /home/frappe/frappe-bench/assets` symlink with zero anonymous asset volumes), Documenso (`ghcr.io/documenso/documenso:v2.20.0` + test-only P12), Listmonk (isolated uploads dir), Tymeslot (`1.48.1`), Rallly (pinned `26927f47`), internal Mailpit SMTP sink | Locally functional with generated secrets |
 | Required application schemas & artifacts | MushroomProcess PostgreSQL schema (`scripts/migration_manifest.py`), restricted roles (`066`/`074`), synthetic recipe fixture & Appsmith export; SignatureGate PostgreSQL schema (`db/schema.sql`), seeds, initial Directory Manager & packaged Appsmith export; Dank Mushrooms & Rooted Psyche WordPress stacks (synthetic data + offline reviewed WooCommerce ZIP); approved Git-managed n8n workflows imported inactive | Locally functional on synthetic fixtures |
 | Optional profiles (disabled by default) | Authentik (`identity`), MailFlow (`mail`), LibreChat / LibreChat Kids (external AI keys blank), Omnigent (`omnigent`) | `COMPOSE_PROFILES=""`; enable only when specifically testing that profile |
 | Intentionally unavailable external integrations | Google OAuth, Clover/payments, USPS shipping/postage, Google Drive/rclone board mounts (isolated read-only empty fixtures), external SMTP, OpenRouter/AI APIs, Dell inference tunnel, remote rclone backups | Absent and disabled; never copy production credentials |
@@ -231,7 +231,7 @@ sudo python3 "$HOME/RootedOps/scripts/host_recovery.py" validate "$DEPLOY_DIR"
 
 - **Expected result**:
   - Packages, Docker Engine, Compose v2, Nginx, fail2ban, and UFW installed/enabled.
-  - `$DEPLOY_DIR` created (`0700`) with generated unique local secrets, internal Docker networks, isolated read-only Board fixtures under `$DEPLOY_DIR/board-fixtures/`, isolated `$DEPLOY_DIR/listmonk-uploads`, test-only Documenso P12, pinned ERPNext base digest and HRMS/ESS commits, shared `erpnext_assets` volume in `$DEPLOY_DIR/core.yml`, and `receipt.json`.
+  - `$DEPLOY_DIR` created (`0700`) with generated unique local secrets, internal Docker networks, isolated read-only Board fixtures under `$DEPLOY_DIR/board-fixtures/`, isolated `$DEPLOY_DIR/listmonk-uploads`, test-only Documenso P12, pinned ERPNext base digest and HRMS/ESS commits, and `receipt.json`.
   - `validate` prints `Compose interpolation, isolation, unique/available ports and bind sources validated.`
 - **Stop condition**: `validate` fails, or `prepare` reports an existing `$DEPLOY_DIR` or `.env`.
 - **Safe continuation**: Do not delete credentials blindly. If you need to regenerate configuration before any container/volume exists, run `sudo python3 "$HOME/RootedOps/scripts/host_recovery.py" regenerate "$DEPLOY_DIR" --hostname-suffix=-test3`.
@@ -284,7 +284,7 @@ core=(sudo docker compose --env-file "$DEPLOY_DIR/.env" -f "$DEPLOY_DIR/core.yml
 
 - **Expected result**: All 6 apps listed (`frappe`, `erpnext`, `hrms`, `employee_self_service`, `rootedops_payroll`, `rootedops_commerce`), `ALL_SIX_APPS_OK`, HTTP `200 OK` on `item_commerce.js`, and `POST_RECREATE_IMPORTS_OK` after container recreation.
 - **Stop condition**: Any app missing, HTTP 404 on assets, or import error after recreation.
-- **Safe continuation**: Inspect `erpnext-configurator` and `erpnext-bootstrap` logs and check that `erpnext-backend` and `erpnext-frontend` both mount the single `rootedops-full-test_erpnext_assets` volume (`ro` on frontend).
+- **Safe continuation**: Inspect `erpnext-configurator`, `erpnext-bootstrap`, and `erpnext-frontend` logs and verify `/home/frappe/frappe-bench/sites/assets` symlinks to `/home/frappe/frappe-bench/assets` (with zero anonymous `sites/assets` volumes).
 
 ### 3.4 Clone application repositories and initialize MushroomProcess schema, roles, and fixtures
 
@@ -581,7 +581,7 @@ ssh rootedops@appsmith-test3.dankmushrooms.net 'hostname && whoami'
 
 - [ ] Ubuntu 24.04 LTS, UFW active, only approved SSH public keys installed, strict host-key verification confirmed.
 - [ ] `host_recovery.py validate` and `status` pass; all generated networks remain `internal: true` and all published ports bind `127.0.0.1` only.
-- [ ] ERPNext has all 6 apps installed (`frappe`, `erpnext`, `hrms`, `employee_self_service`, `rootedops_payroll`, `rootedops_commerce`), serves `item_commerce.js` via shared `erpnext_assets`, and survives container recreation without manual repair.
+- [ ] ERPNext has all 6 apps installed (`frappe`, `erpnext`, `hrms`, `employee_self_service`, `rootedops_payroll`, `rootedops_commerce`), serves `item_commerce.js` via image-baked `/home/frappe/frappe-bench/assets` (`sites/assets` symlink, zero anonymous asset volumes), and survives container recreation without manual repair.
 - [ ] MushroomProcess manifest schema (`clean_install_apps.py mp-init`), restricted roles (`066`/`074`), companion verification scripts, and double-import Appsmith datasource bindings pass.
 - [ ] SignatureGate schema (`clean_install_apps.py sg-init`), terminology seeds, Directory Manager bootstrap, and packaged Appsmith export pass authorized/denied checks.
 - [ ] Both WordPress sites and offline reviewed WooCommerce initialize with 5 tracked MU plugins verified and commerce webhooks/payments/Ecwid disabled.

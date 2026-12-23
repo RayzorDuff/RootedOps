@@ -137,10 +137,17 @@ if [ "${ERPNEXT_INSTALL_COMMERCE:-0}" = "1" ]; then
     || { echo "RootedOps Commerce install did not complete cleanly." >&2; exit 1; }
 fi
 
-echo "Ensuring custom app asset links exist in shared sites/assets..."
-mkdir -p sites/assets
-ln -sfn ../../apps/rootedops_payroll/rootedops_payroll/public sites/assets/rootedops_payroll
-ln -sfn ../../apps/rootedops_commerce/rootedops_commerce/public sites/assets/rootedops_commerce
+echo "Ensuring custom app asset links exist in sites/assets..."
+if [ -d /home/frappe/frappe-bench/assets ]; then
+  if [ ! -L sites/assets ]; then
+    rm -rf sites/assets
+    ln -s /home/frappe/frappe-bench/assets sites/assets
+  fi
+else
+  mkdir -p sites/assets
+  ln -sfn ../../apps/rootedops_payroll/rootedops_payroll/public sites/assets/rootedops_payroll
+  ln -sfn ../../apps/rootedops_commerce/rootedops_commerce/public sites/assets/rootedops_commerce
+fi
 test -d sites/assets/rootedops_payroll/js && test -d sites/assets/rootedops_commerce/js || {
   echo "ERROR: Required custom app public asset links are missing or broken." >&2
   exit 1
