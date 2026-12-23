@@ -1,7 +1,9 @@
 name: Commerce integration contracts
 on:
+  push:
+    paths: ['scripts/commerce_history_*', 'scripts/commerce_ecwid_*', 'integrations/commerce/shipment_notifications.py', 'integrations/commerce/paid_completion.py']
   pull_request:
-    paths: ['integrations/commerce/**', 'erpnext/apps/rootedops_commerce/**', 'tests/test_commerce*', 'tests/php/commerce-checkout-tax-native.php', 'scripts/commerce_woo_webhook_ci.sh', 'wordpress/dank-mu-plugins/rootedops-jurisdiction.php', '.github/workflows/commerce-integration.yml']
+    paths: ['integrations/commerce/**', 'erpnext/apps/rootedops_commerce/**', 'tests/test_commerce*', 'tests/php/commerce-checkout-tax-native.php', 'scripts/commerce_woo_webhook_ci.sh', 'scripts/commerce_history_*', 'wordpress/dank-mu-plugins/rootedops-jurisdiction.php', '.github/workflows/commerce-integration.yml']
 permissions:
   contents: read
 jobs:
@@ -105,6 +107,8 @@ jobs:
           docker run --rm --network host --entrypoint bash -e COMMERCE_NATIVE_CI=1 \
             -v "$PWD/erpnext/apps/rootedops_commerce:/opt/rootedops_commerce:ro" \
             -v "$PWD/scripts/commerce_frappe_ci.sh:/opt/commerce_frappe_ci.sh:ro" \
+            -v "$PWD/scripts/commerce_history_accounting_erp.py:/opt/history/commerce_history_accounting_erp.py:ro" \
+            -v "$PWD/scripts/commerce_history_readback_erp.py:/opt/history/commerce_history_readback_erp.py:ro" \
             frappe/erpnext:v16.13.0 /opt/commerce_frappe_ci.sh
   appsmith-harness-contracts:
     name: SignatureGate offline harness contracts (not browser E2E)
