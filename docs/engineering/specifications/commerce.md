@@ -102,6 +102,12 @@ available for controlled cutover and rollback:
 - **Google Shopping & Meta commerce feed migration (`#155`)**: `integrations/commerce/channel_feeds.py` and `scripts/commerce_channel_feeds.py` generate validated Google Merchant Center RSS 2.0 XML (`g:` namespace) and Meta Commerce Manager CSV feeds grounded in ERPNext commercial authority, MushroomProcess-derived availability (with stale-stock drift exclusion), WordPress public media (`https://dankmushrooms.net`), and reviewed external offer/retailer ID crosswalks with legacy Ecwid diff verification. See [Google Shopping & Meta Commerce Migration Plan](../../operations/google-meta-commerce-migration.md).
 
 
+### Publication authorization and completion scopes
+
+- The stock marker holds `stock:<policy sha256>`, `projection:<DSN file sha256>` and `target:<sha256 of the reached target>`. The publisher recomputes the first two from its own systemd credentials before connecting and the third from the open connection. A marker of any other shape is refused.
+- An isolated target is identified by the declared database host and PostgreSQL system identifier in addition to its database name.
+- WooCommerce order completion accepts two signed scopes: the Clover clearance, and `zero-balance-v1`. The second requires the same policy name in the worker configuration and in `ROOTEDOPS_ZERO_BALANCE_POLICY`, a verified ERPNext zero-balance receipt, a 0.00 total, and no payment method or transaction. The worker offers it only for an isolated target.
+
 ## Checkout tax policy v2
 
 ERP policy approval must cover the exact collector, storefront, effective

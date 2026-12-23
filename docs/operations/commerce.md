@@ -1130,13 +1130,44 @@ sudo python3 scripts/deploy_commerce_release_b.py activate --component stock \
 sudo systemctl start rootedops-stock-publisher.timer
 ```
 
+**What the activation covers.** Only the installed `/etc/rootedops/commerce-stock.json` can be activated, not a copy. Activation connects to MushroomProcess once and records three digests: the policy, the projected DSN, and the target the publisher reached (WooCommerce origin, WordPress container, database host, name and server identifier). At every run systemd copies the policy, the DSN and the authorization for that run, and the publisher compares them before it connects and checks the target after. If any of them changed, it publishes nothing and the unit fails with `Stock publication refused`. Review the change, then stop the timer and activate again.
+
+A failed publisher also makes the next fenced backup stop before capture, because the fence requires the last run to have succeeded. After resolving the cause, run `sudo systemctl reset-failed rootedops-stock-publisher.service`.
+
+**One stock publisher.** Activation and every run refuse while a `dank-woo-stock` timer or service is active, and the old command refuses while the new component is authorized. The order worker's `publication_enabled` also publishes stock, so activation refuses to combine it with the `stock` component. Use `shipment_delivery_enabled` instead: the worker then sends committed shipments to ERPNext and WooCommerce and leaves stock alone. It needs `COMMERCE_SHIPMENT_EVIDENCE_KEY`, `WOO_MP_AUTHORIZATION` and `woo_origin` in the order policy. `production_order.py deliver-shipments` does the same once.
+
 The worker's MushroomProcess login needs only the read grants in MushroomProcess `schema/pgsql/ops/commerce_stock_read_grants.sql`. The backup writer fence stops and drains this timer like the other commerce writers.
 
 **After a reboot or restore**, the role projection and marker in `/run/rootedops` are gone, and the timer's runs are skipped (`ConditionPathExists`). The same applies to the admission worker. To reauthorize either one, stop its timer and remove any leftover marker, because `install` refuses to change an active or authorized component and prints this step. Then run `install` and `activate` with the reviewed policy hash, and start the timer again. An activation with a different hash is refused.
 
 ### Isolated acceptance targets
 
-The order, stock and notification workers and the Woo shipment projection target production by default, and their production allow-lists are unchanged. To point an evaluation stack at its own synthetic ERPNext and WooCommerce, the host administrator writes a root-owned declaration at `/etc/rootedops/isolated-commerce-targets/<id>.json`. It contains `erp_origin`, `erp_site`, `woo_origin`, `wordpress_container`, `inbox_database`, `mp_database` and an optional `ca_file` under `/etc/rootedops`. The private worker configuration then names `"isolated_target": "<id>"`. Every origin must be a `.test` host. A production host, a declaration that root does not own, or a configuration naming different origins is refused. A configuration alone can never redirect a worker. An isolated notifications worker refuses the Clover completion path, so it cannot complete a WooCommerce order.
+The order, stock and notification workers and the Woo shipment projection target production by default, and their production allow-lists are unchanged. To point an evaluation stack at its own synthetic ERPNext and WooCommerce, the host administrator writes a root-owned declaration at `/etc/rootedops/isolated-commerce-targets/<id>.json`. It contains `erp_origin`, `erp_site`, `woo_origin`, `wordpress_container`, `inbox_database`, `mp_database`, `database_host`, `database_system_identifier` and an optional `ca_file` under `/etc/rootedops`. The private worker configuration then names `"isolated_target": "<id>"`. Every origin must be a `.test` host. A production host, a declaration that root does not own, or a configuration naming different origins is refused. A configuration alone can never redirect a worker. An isolated notifications worker refuses the Clover completion path.
+
+`database_host` is the exact `host` of the worker's DSN. `database_system_identifier` identifies the PostgreSQL server itself, so a DSN that reaches another server with the same database name is refused. Read it on the isolated server:
+
+```bash
+sudo docker exec "$ISOLATED_PG" psql -XAt -U "$PG_ADMIN" -c 'SELECT system_identifier FROM pg_control_system()'
+```
+
+A restored or rebuilt server has a new identifier; a physical copy keeps the old one. Without both values the stock and order workers refuse an isolated target.
+
+#### Complete a zero-balance test order
+
+An order with a verified total of 0.00 has no payment, so the Clover clearance cannot apply to it. A separate policy completes such an order on a declared isolated target only. It is off by default, and production has no approved policy.
+
+1. Agree on a policy name, for example `test-zero-balance-v1`. Set `zero_balance_completion_policy` in the private notifications configuration, and define `ROOTEDOPS_ZERO_BALANCE_POLICY` with the same name and `ROOTEDOPS_COMPLETION_KEY` (64 hexadecimal characters) in the isolated shop's `wp-config.php`. The command needs the same key in its environment.
+2. After all units are delivered and notifications have run, run the command below. It reads only and prints `evidence_sha256`.
+3. Check the ERPNext zero-balance invoice and the shipments. Write a private review file (mode 600) with `order_id`, `number`, `policy`, `total` (`"0.00"`), `currency`, `checked_at` (Unix time, valid for five minutes), `source` (`verified_zero_balance_receipt`), `reviewer`, `reference`, `evidence_sha256` and `terminal_email_sent` (from the plan).
+4. Run the same command with `--apply --completion-review "$REVIEW"`. A repeated run reports `already_completed`.
+5. Remove both constants from the shop when the test ends.
+
+```bash
+python integrations/commerce/shipment_notifications.py reconcile-completions \
+  --config "$CONFIG" --ledger "$LEDGER" --order-id "$ORDER_ID"
+```
+
+WooCommerce refuses the request if the policy differs, or if the order has a payment method, a transaction or a nonzero total. WooCommerce sends its own completed-order email when the status changes.
 
 ### Equivalent re-rendered receipts
 
