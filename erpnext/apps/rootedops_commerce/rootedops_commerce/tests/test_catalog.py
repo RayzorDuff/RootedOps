@@ -578,3 +578,47 @@ class TestCatalog(IntegrationTestCase):
                                          utc_day())['reason'], 'fulfillment_destination_changed')
         self.assertEqual(channel_item_tax_status('woocommerce', 'synthetic', '12345')['geographic']['revision'],
                          geographic['revision'])
+
+    def test_checkout_reads_current_identity_and_retained_review(self):
+        from unittest.mock import patch
+
+        from rootedops_commerce import item_tax_review as tax
+        from rootedops_commerce.catalog_mapping import sync_channel_mapping
+
+        suffix = frappe.generate_hash(length=8)
+        codes = [f'_Test Checkout {name} {suffix}' for name in ('Stock', 'Native', 'Known')]
+        for code in codes:
+            frappe.get_doc(dict(doctype='Item', item_code=code, item_name=code, item_group='_Test Commerce Group',
+                                stock_uom='Nos', is_stock_item=0)).insert()
+        site = 'synthetic-checkout'
+        sync_channel_mapping(dict(item_code=codes[0], provider='woocommerce', site_key=site,
+                                  external_product_id='70252', external_sku=codes[0], ecommerce_id=89))
+        # Sold directly in WooCommerce: a variation without a MushroomProcess listing.
+        frappe.get_doc(dict(doctype='Commerce Channel Mapping', item=codes[1], provider='woocommerce', site_key=site,
+                            external_product_id='70300', external_variation_id='70301', external_sku=codes[1])).insert()
+
+        def read(products):
+            with patch('frappe.get_roles', return_value=[tax.METADATA_ROLE]):
+                return tax.checkout_products(site, frappe.as_json(products), frappe.as_json([codes[2]]))
+
+        first = read(['70252', '70301', '70300', '70999'])
+        self.assertEqual(first['products']['70252'], dict(item=codes[0], sku=codes[0], product_id=70252, ecommerce_id=89))
+        self.assertEqual(first['products']['70301'], dict(item=codes[1], sku=codes[1], product_id=70300, ecommerce_id=None))
+        self.assertIsNone(first['products']['70300'])  # A variable parent is not sellable itself.
+        self.assertIsNone(first['products']['70999'])
+        self.assertEqual(first['items'][codes[2]], dict(disabled=False, review=None))
+        self.assertIsNone(first['items'][codes[0]]['review'])
+
+        review = tax.approve_item_tax(codes[0], 'cultivation_supply', tax.utc_day(), 'Synthetic one-time review')
+        state = read(['70252'])['items'][codes[0]]['review']
+        self.assertEqual((state['review_id'], state['commercial_class'], state['gis_classification']),
+                         (review['name'], 'cultivation_supply', 1))
+        evidence = {key: state[key] for key in ('review_id', 'commercial_class', 'gis_classification')}
+        self.assertEqual(tax.verify_checkout_review(codes[0], evidence, tax.utc_day()), 'cultivation_supply')
+        for item, changed, day in ((codes[1], evidence, tax.utc_day()), (codes[0], evidence, '2020-01-01'),
+                                   (codes[0], dict(evidence, commercial_class='grocery_food'), tax.utc_day()),
+                                   (codes[0], dict(evidence, review_id='f' * 64), tax.utc_day())):
+            with self.assertRaises(ValueError):
+                tax.verify_checkout_review(item, changed, day)
+        with patch('frappe.get_roles', return_value=['Guest']), self.assertRaises(frappe.PermissionError):
+            tax.checkout_products(site, '["70252"]')

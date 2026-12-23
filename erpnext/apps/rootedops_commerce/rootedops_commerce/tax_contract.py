@@ -294,6 +294,15 @@ def validate_channel_evidence(quote, event, values, policy, classes, *, checkout
             raise ValueError('ERP pre-payment proof differs from checkout determination')
     elif native_coupons and not _validate_native_coupons(quote.get('promotion_codes'), policy):
         raise ValueError('Channel tax coupon evidence is outside the current ERP policy')
+    item_tax = quote.get('item_tax')
+    if item_tax is not None:
+        from .co_gis_policy import with_item_reviews
+
+        # Signed with the checkout. The caller has compared each entry with its ERP review.
+        if (not scoped or not item_tax or set(item_tax) - {row['erp_item_code'] for row in event['lines']}
+                or any(classes.get(item) != row['commercial_class'] for item, row in item_tax.items())):
+            raise ValueError('Checkout classification evidence differs from the order Items')
+        policy = with_item_reviews(policy, item_tax)
     dynamic = quote.get('co_gis')
     if dynamic is not None:
         from .co_gis_policy import effective_rule

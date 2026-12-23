@@ -976,8 +976,11 @@ def main():
                               preserve_operator=plan['preserve_operator'], runtime_root=args.runtime_root,
                               runtime_user=args.runtime_user)
         roles = project_roles(args.dotenv, args.run_dir, args.roles, dry_run=args.dry_run) if args.dotenv else []
+        checkout = (scoped.refresh_checkout_catalog(args.dotenv, args.run_dir, project_env)
+                    if args.dotenv and args.in_place_upgrade else 'not_applicable')
         binds = install_catalog_bind(args.systemd_dir, args.catalog_bind, dry_run=args.dry_run) if args.catalog_bind else []
         print(json.dumps(dict(installed_units=units, projected_roles=roles, catalog_endpoint_binds=binds,
+                              checkout_catalog=checkout,
                               standalone_operator_preserved=standalone['present'],
                               inbox_schema_prepared=bool(inbox_roles and not args.in_place_upgrade), writers_activated=False), indent=2, sort_keys=True))
     elif args.command == 'migrate-config':

@@ -215,6 +215,28 @@ function rootedops_checkout_tax_post(string $url, array $config, string $body) {
     }
 }
 
+/**
+ * Record why the verifier refused, without order, customer or product data. The correlation finds the
+ * same request in the rootedops-checkout-tax journal.
+ */
+function rootedops_checkout_tax_failure($response, string $operation): string {
+    $code = 'unreachable';
+    $detail = [];
+    if (!is_wp_error($response)) {
+        $code = 'http_' . (int) wp_remote_retrieve_response_code($response);
+        $detail = json_decode(wp_remote_retrieve_body($response), true);
+        $detail = is_array($detail) ? $detail : [];
+    }
+    $safe = static function ($value, string $default): string {
+        return is_string($value) && preg_match('/^[a-z0-9_:-]{1,64}$/D', $value) ? $value : $default;
+    };
+    $error = $safe($detail['error'] ?? null, $code);
+    $correlation = $safe($detail['correlation'] ?? null, 'none');
+    wc_get_logger()->warning(sprintf('%s refused: error=%s reason=%s correlation=%s', $operation, $error,
+        $safe($detail['reason'] ?? null, 'none'), $correlation), ['source' => 'rootedops-checkout-tax']);
+    return 'Checkout tax ' . $operation . ' refused: ' . $error;
+}
+
 function rootedops_verify_before_payment($order, ?string $pay_method = null): void {
     $config = apply_filters('rootedops_checkout_tax_configuration', null);
     $url = is_array($config) ? parse_url($config['url'] ?? '') : false;
@@ -227,16 +249,6 @@ function rootedops_verify_before_payment($order, ?string $pay_method = null): vo
         ))) {
         throw new RuntimeException('Checkout tax verification unavailable');
     }
-    if (defined('ROOTEDOPS_CHECKOUT_CATALOG_FILE')) {
-        foreach ($order->get_items() as $line) {
-            $id = $line->get_variation_id() ?: $line->get_product_id();
-            $product = $line->get_product();
-            if (!$product || !isset($config['catalog_active'][$id])
-                || $config['catalog_active'][$id]['sku'] !== $product->get_sku()) {
-                throw new RuntimeException('Checkout mapping unavailable');
-            }
-        }
-    }
     // Address evidence is optional only when the verifier establishes a
     // decision from an approved independent scope, such as reviewed no nexus.
     rootedops_checkout_jurisdiction($order);
@@ -244,7 +256,7 @@ function rootedops_verify_before_payment($order, ?string $pay_method = null): vo
     $response = rootedops_checkout_tax_post($config['url'], $config,
         json_encode(rootedops_checkout_tax_payload($order, $nonce), JSON_THROW_ON_ERROR));
     if (is_wp_error($response) || wp_remote_retrieve_response_code($response) !== 200) {
-        throw new RuntimeException('Checkout tax verification unavailable');
+        throw new RuntimeException(rootedops_checkout_tax_failure($response, 'verification'));
     }
     $raw = wp_remote_retrieve_body($response);
     $envelope = json_decode($raw, true, 32, JSON_THROW_ON_ERROR);
@@ -380,6 +392,8 @@ function rootedops_dynamic_tax_request($config, array $request): array {
             if (($decoded['policy_sha256'] ?? null) === $config['policy_sha256'] && is_array($decoded['rates'] ?? null)) {
                 $responses[$key] = $decoded['rates'];
             }
+        } else {
+            rootedops_checkout_tax_failure($response, 'calculation');
         }
     }
     if (!is_array($responses[$key])) {
