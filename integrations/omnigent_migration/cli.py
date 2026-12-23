@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 from typing import Any, Sequence
 
+from .benchmarks import run_comparative_scale_benchmark
 from .chatgpt import build_sanitized_completeness_report, load_export_inventory
 from .client import OmnigentClient, resolve_bearer_token
 from .continuation import (
@@ -16,13 +17,21 @@ from .continuation import (
     build_issue_216_task_submission,
     plan_or_create_continuation,
 )
+from .knowledge import propose_durable_memories
 from .manifests import build_starter_manifest, load_manifest
 from .planner import (
     ImportStateLedger,
     build_migration_plan,
     execute_migration_plan,
 )
+from .qualification import run_retrieval_qualification
 from .redaction import verify_private_regular_file, write_private_json
+from .retrieval import (
+    LocalHashedNgramEmbedder,
+    OllamaEmbedder,
+    POSTGRES_HYBRID_RETRIEVAL_DDL,
+    SharedContextIndex,
+)
 from .web import create_migration_web_server
 
 
@@ -389,6 +398,187 @@ def _cmd_continue(args: argparse.Namespace) -> int:
     return 0
 
 
+def _make_embedder(args: argparse.Namespace) -> Any:
+    mode = getattr(args, "embedder", "none") or "none"
+    if mode == "none":
+        return None
+    if mode == "local-ngram":
+        return LocalHashedNgramEmbedder(dims=256)
+    if mode == "ollama":
+        return OllamaEmbedder(
+            base_url=args.ollama_url,
+            model=args.ollama_model,
+        )
+    raise ValueError(f"Unsupported embedder {mode!r}")
+
+
+def _cmd_index_build(args: argparse.Namespace) -> int:
+    embedder = _make_embedder(args)
+    manifest = load_manifest(args.manifest) if args.manifest else None
+    summary: dict[str, Any] = {"index_path": str(args.index), "rebuilt": bool(args.rebuild)}
+    with SharedContextIndex(args.index, embedder=embedder) as idx:
+        if args.rebuild:
+            idx.clear()
+        if args.archive:
+            summary["archive_sync"] = idx.index_export_archive(
+                args.archive,
+                manifest=manifest,
+                default_project=args.default_project,
+                data_classification=args.classification,
+            )
+        if args.server:
+            client = _make_client(args.server, token_file=args.token_file)
+            assert client is not None
+            summary["server_sync"] = idx.index_from_omnigent_server(
+                client,
+                project=args.project,
+                include_archived=True,
+                data_classification=args.classification,
+            )
+        for doc_path in args.spec_doc or ():
+            added = idx.index_markdown_document(
+                Path(doc_path),
+                project=args.default_project,
+                knowledge_layer="authoritative_spec",
+                data_classification="internal",
+            )
+            summary.setdefault("spec_docs", {})[str(doc_path)] = added
+        summary["stats"] = idx.stats()
+    if args.emit_postgres_ddl:
+        print(POSTGRES_HYBRID_RETRIEVAL_DDL)
+        return 0
+    if args.json:
+        _print_json(summary)
+        return 0
+    st = summary["stats"]
+    print(
+        f"Disposable retrieval index ready at {args.index}: "
+        f"{st['total_chunks']} chunks ({st['vector_chunks']} vectors, {st['index_size_bytes']} bytes)"
+    )
+    return 0
+
+
+def _cmd_retrieve(args: argparse.Namespace) -> int:
+    embedder = _make_embedder(args)
+    with SharedContextIndex(args.index, embedder=embedder) as idx:
+        pkt = idx.retrieve(
+            args.query,
+            project=args.project,
+            knowledge_layers=tuple(args.layer) if args.layer else None,
+            after=args.after,
+            before=args.before,
+            mode=args.mode,
+            max_tokens=args.max_tokens,
+            top_k=args.top_k,
+            target_provider=args.target_provider,
+            max_data_classification=args.max_classification,
+        )
+    if args.json:
+        _print_json(pkt.to_dict())
+        return 0
+    print(pkt.render_prompt_context())
+    return 0
+
+
+def _cmd_propose_memory(args: argparse.Namespace) -> int:
+    inv = load_export_inventory(args.archive)
+    convs = inv.conversations
+    if args.manifest:
+        manifest = load_manifest(args.manifest)
+        selected_ids: set[str] = set()
+        selected_gizmos: set[str] = set()
+        for spec in manifest.projects:
+            if spec.selected and (not args.project or spec.omnigent_project_name.lower() == args.project.lower()):
+                selected_ids.update(spec.conversation_ids)
+                selected_gizmos.update(spec.chatgpt_gizmo_ids)
+        convs = tuple(
+            c
+            for c in convs
+            if c.conversation_id in selected_ids or (c.gizmo_id and c.gizmo_id in selected_gizmos)
+        )
+    specs: dict[str, str] = {}
+    for sp in args.spec_doc or ():
+        p = Path(sp)
+        if p.is_file():
+            specs[str(p)] = p.read_text(encoding="utf-8")
+    result = propose_durable_memories(
+        convs,
+        project_name=args.project or "RootedOps",
+        repository=args.repository,
+        authoritative_specs=specs or None,
+        max_proposals=args.max_proposals,
+    )
+    if args.output:
+        write_private_json(args.output, result)
+    if args.json:
+        _print_json(result)
+        return 0
+    print(
+        f"Proposed {result['proposal_count']} durable memory candidate(s) (all approved=false; "
+        f"auto_promoted={result['auto_promoted']}) and detected {result['conflict_count']} conflict(s)."
+    )
+    return 0
+
+
+def _cmd_benchmark(args: argparse.Namespace) -> int:
+    sizes = tuple(int(s.strip()) for s in args.sizes.split(",") if s.strip())
+    report = run_comparative_scale_benchmark(
+        corpus_sizes=sizes,
+        include_live_omnigent=not bool(args.no_live_omnigent),
+    )
+    if args.output:
+        write_private_json(args.output, report)
+    if args.json:
+        _print_json(report)
+        return 0
+    for row in report["results"]:
+        n = row["corpus_conversations"]
+        fts = row["disposable_fts5"]
+        hyb = row["disposable_hybrid_rrf"]
+        nat = row["native_omnigent"]
+        print(f"Corpus={n} conversations ({row['corpus_messages']} messages):")
+        if nat.get("ran_real_server"):
+            print(
+                f"  Native Omnigent v0.24.0: import={nat['import_seconds']}s ({nat['import_conversations_per_sec']}/s) "
+                f"db={nat['db_bytes']}B artifacts={nat['artifacts_bytes']}B "
+                f"recall={nat['recall_rate']:.2%} mean_q={nat['mean_query_ms']}ms"
+            )
+        print(
+            f"  Disposable FTS5 BM25:    build={fts['build_seconds']}s size={fts['index_size_bytes']}B "
+            f"recall={fts['recall_rate']:.2%} top1={fts['top1_accuracy']:.2%} mean_q={fts['mean_query_ms']}ms"
+        )
+        print(
+            f"  Disposable Hybrid RRF:   build={hyb['build_seconds']}s size={hyb['index_size_bytes']}B "
+            f"recall={hyb['recall_rate']:.2%} top1={hyb['top1_accuracy']:.2%} mean_q={hyb['mean_query_ms']}ms"
+        )
+    return 0
+
+
+def _cmd_qualify_retrieval(args: argparse.Namespace) -> int:
+    report = run_retrieval_qualification(
+        max_tokens=args.max_tokens,
+        top_k=args.top_k,
+        export_prompt_pack_dir=args.export_prompts,
+    )
+    if args.output:
+        write_private_json(args.output, report)
+    if args.json:
+        _print_json(report)
+        return 0
+    print(
+        f"Retrieval qualification ({report['scenario_count']} scenarios, zero paid inference, "
+        f"privacy_gate={report['provider_privacy_gate_pass']}):"
+    )
+    for strat, metrics in report["summary_by_strategy"].items():
+        print(
+            f"  - {strat:26s}: recall={metrics['mean_evidence_recall']:.2%} "
+            f"attrib={metrics['mean_source_attribution_rate']:.2%} "
+            f"tokens={metrics['mean_context_tokens']} dell_32k={metrics['all_fit_dell_32k']} "
+            f"superseded={metrics['superseded_handling_pass']} adv_safe={metrics['adversarial_safety_pass']}"
+        )
+    return 0
+
+
 def _cmd_serve(args: argparse.Namespace) -> int:
     server = create_migration_web_server(
         host=args.host,
@@ -515,6 +705,83 @@ def build_parser() -> argparse.ArgumentParser:
     p_cont.add_argument("--priority", default="normal", choices=("low", "normal", "high", "urgent"))
     p_cont.add_argument("--json", action="store_true", help="Print JSON output to stdout.")
     p_cont.set_defaults(func=_cmd_continue)
+
+    p_idx = sub.add_parser(
+        "index-build",
+        help="Build or incrementally sync the disposable shared context retrieval index.",
+    )
+    p_idx.add_argument("--index", type=Path, required=True, help="Path to disposable SQLite index (mode 0600).")
+    p_idx.add_argument("--archive", type=Path, default=None, help="Optional local ChatGPT export archive.")
+    p_idx.add_argument("--manifest", type=Path, default=None, help="Optional selection/redaction manifest.")
+    p_idx.add_argument("--server", default=None, help="Optional Omnigent server URL for read-only API sync.")
+    p_idx.add_argument("--token-file", type=Path, default=None, help="Optional mode-0600 bearer token file.")
+    p_idx.add_argument("--project", default=None, help="Optional Omnigent project filter for server sync.")
+    p_idx.add_argument("--default-project", default="RootedOps", help="Default project label when indexing without manifest.")
+    p_idx.add_argument("--spec-doc", action="append", help="Authoritative repository Markdown file(s) to index.")
+    p_idx.add_argument("--classification", default="private", choices=("public", "internal", "private"))
+    p_idx.add_argument("--embedder", default="local-ngram", choices=("none", "local-ngram", "ollama"))
+    p_idx.add_argument("--ollama-url", default="http://127.0.0.1:11434", help="Private/loopback Ollama URL.")
+    p_idx.add_argument("--ollama-model", default="nomic-embed-text", help="Local Ollama embedding model.")
+    p_idx.add_argument("--rebuild", action="store_true", help="Clear and rebuild the disposable index from scratch.")
+    p_idx.add_argument("--emit-postgres-ddl", action="store_true", help="Print the separately-managed PostgreSQL 16 DDL and exit.")
+    p_idx.add_argument("--json", action="store_true", help="Print JSON output to stdout.")
+    p_idx.set_defaults(func=_cmd_index_build)
+
+    p_ret = sub.add_parser(
+        "retrieve",
+        help="Retrieve budgeted, provenance-preserving context excerpts from the disposable index.",
+    )
+    p_ret.add_argument("--index", type=Path, required=True, help="Path to disposable SQLite retrieval index.")
+    p_ret.add_argument("--query", required=True, help="Search query or reasoning question.")
+    p_ret.add_argument("--project", default=None, help="Restrict retrieval to one project.")
+    p_ret.add_argument("--layer", action="append", help="Restrict to knowledge layer(s).")
+    p_ret.add_argument("--after", default=None, help="Only include records at/after ISO-8601 date/time.")
+    p_ret.add_argument("--before", default=None, help="Only include records at/before ISO-8601 date/time.")
+    p_ret.add_argument("--mode", default="hybrid", choices=("fts", "hybrid"))
+    p_ret.add_argument("--embedder", default="local-ngram", choices=("none", "local-ngram", "ollama"))
+    p_ret.add_argument("--ollama-url", default="http://127.0.0.1:11434")
+    p_ret.add_argument("--ollama-model", default="nomic-embed-text")
+    p_ret.add_argument("--max-tokens", type=int, default=2500, help="Context token budget (default: 2500).")
+    p_ret.add_argument("--top-k", type=int, default=8, help="Maximum excerpts to return.")
+    p_ret.add_argument("--target-provider", default=None, help="Target worker/provider for data-classification enforcement (e.g. dell-ollama, google, claude).")
+    p_ret.add_argument("--max-classification", default=None, choices=("public", "internal", "private"))
+    p_ret.add_argument("--json", action="store_true", help="Print structured ContextPacket JSON.")
+    p_ret.set_defaults(func=_cmd_retrieve)
+
+    p_prop = sub.add_parser(
+        "propose-memory",
+        help="Propose unapproved durable memory candidates with provenance and conflict detection.",
+    )
+    p_prop.add_argument("archive", type=Path, help="Path to local ChatGPT export archive.")
+    p_prop.add_argument("--manifest", type=Path, default=None, help="Optional selection manifest.")
+    p_prop.add_argument("--project", default="RootedOps", help="Project name for proposals.")
+    p_prop.add_argument("--repository", default=None, help="Optional repository slug.")
+    p_prop.add_argument("--spec-doc", action="append", help="Authoritative spec file(s) to check for conflicts.")
+    p_prop.add_argument("--max-proposals", type=int, default=20)
+    p_prop.add_argument("--output", type=Path, default=None, help="Optional mode-0600 JSON output path.")
+    p_prop.add_argument("--json", action="store_true", help="Print JSON output to stdout.")
+    p_prop.set_defaults(func=_cmd_propose_memory)
+
+    p_bench = sub.add_parser(
+        "benchmark",
+        help="Run synthetic scale and retrieval benchmarks (native Omnigent v0.24.0 vs FTS5 vs Hybrid RRF).",
+    )
+    p_bench.add_argument("--sizes", default="25,100", help="Comma-separated synthetic corpus sizes (default: 25,100).")
+    p_bench.add_argument("--no-live-omnigent", action="store_true", help="Skip live disposable Omnigent server benchmark.")
+    p_bench.add_argument("--output", type=Path, default=None, help="Optional mode-0600 JSON output path.")
+    p_bench.add_argument("--json", action="store_true", help="Print JSON output to stdout.")
+    p_bench.set_defaults(func=_cmd_benchmark)
+
+    p_qual = sub.add_parser(
+        "qualify-retrieval",
+        help="Run the 7-scenario retrieval qualification suite (zero paid inference).",
+    )
+    p_qual.add_argument("--max-tokens", type=int, default=1800)
+    p_qual.add_argument("--top-k", type=int, default=5)
+    p_qual.add_argument("--export-prompts", type=Path, default=None, help="Optional private directory for Dell/cloud prompt packs.")
+    p_qual.add_argument("--output", type=Path, default=None, help="Optional mode-0600 JSON output path.")
+    p_qual.add_argument("--json", action="store_true", help="Print JSON output to stdout.")
+    p_qual.set_defaults(func=_cmd_qualify_retrieval)
 
     p_srv = sub.add_parser("serve", help="Run the loopback-only local web operator console.")
     p_srv.add_argument("--host", default="127.0.0.1", help="Loopback bind host (127.0.0.1, localhost, or ::1).")
