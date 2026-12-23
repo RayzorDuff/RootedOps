@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "enabled": false,
+  "site_key": "danks.store",
+  "inbox_database": "REQUIRED_DEDICATED_INBOX_DATABASE",
+  "redelivery": {
+    "enabled": true,
+    "grace_minutes": 10,
+    "window_days": 14
+  }
+}

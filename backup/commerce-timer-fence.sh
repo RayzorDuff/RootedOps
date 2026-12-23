@@ -20,10 +20,10 @@ fence_commerce_timers() {
   [[ "${BACKUP_FENCE_COMMERCE_TIMERS:-false}" == true ]] || return 0
   [[ -z "${TEST_DEPLOYMENT:-}" ]] || { echo 'Host timer fencing forbidden in test profile' >&2; return 1; }
   [[ "${BACKUP_COMMERCE_DRAIN_SECONDS:-300}" =~ ^[1-9][0-9]*$ ]] || return 1
-  # Admission, stock, catalog, postage, notification, label, and tracking timers may be absent on hosts that precede installation.
-  for timer in dank-customer-sync.timer dank-woo-stock.timer rootedops-stock-publisher.timer rootedops-order-admission.timer rootedops-catalog-tax.timer rootedops-postage-reconciliation.timer rootedops-commerce-notifications.timer dank-usps-label@production.timer dank-usps-tracking@production.timer; do
+  # Admission, stock, catalog, postage, notification, WooCommerce scheduler, label, and tracking timers may be absent on hosts that precede installation.
+  for timer in dank-customer-sync.timer dank-woo-stock.timer rootedops-stock-publisher.timer rootedops-order-admission.timer rootedops-catalog-tax.timer rootedops-postage-reconciliation.timer rootedops-commerce-notifications.timer rootedops-woo-scheduler.timer dank-usps-label@production.timer dank-usps-tracking@production.timer; do
     state=$(commerce_systemctl show "$timer" --property=LoadState --value) || return 1
-    if [[ ( "$timer" == rootedops-stock-publisher.timer || "$timer" == rootedops-order-admission.timer || "$timer" == rootedops-catalog-tax.timer || "$timer" == rootedops-postage-reconciliation.timer || "$timer" == rootedops-commerce-notifications.timer || "$timer" == dank-usps-label@production.timer || "$timer" == dank-usps-tracking@production.timer ) && "$state" == not-found ]]; then
+    if [[ ( "$timer" == rootedops-stock-publisher.timer || "$timer" == rootedops-order-admission.timer || "$timer" == rootedops-catalog-tax.timer || "$timer" == rootedops-postage-reconciliation.timer || "$timer" == rootedops-commerce-notifications.timer || "$timer" == rootedops-woo-scheduler.timer || "$timer" == dank-usps-label@production.timer || "$timer" == dank-usps-tracking@production.timer ) && "$state" == not-found ]]; then
       state=$(commerce_systemctl show "${timer%.timer}.service" --property=LoadState --value) || return 1
       [[ "$state" == not-found ]] && continue
       [[ "$state" == loaded ]] || return 1

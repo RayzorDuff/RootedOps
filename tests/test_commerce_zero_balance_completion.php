@@ -3,6 +3,7 @@ define('ABSPATH', '/unused/');
 function add_action() {}
 function add_filter($name, $fn) { $GLOBALS['filters'][$name] = $fn; }
 define('ROOTEDOPS_COMPLETION_KEY', str_repeat('a', 64));
+if (getenv('EQUAL_KEYS')) define('ROOTEDOPS_ZERO_BALANCE_KEY', ROOTEDOPS_COMPLETION_KEY);
 function home_url() { return 'https://dankmushrooms.net'; }
 function apply_filters($name, ...$args) { return $GLOBALS['filters'][$name](...$args); }
 function wc_get_order($id) { return new WC_Order($id); }
@@ -20,6 +21,7 @@ class WC_Order {
     function get_id() { return 99; }
     function get_items() { return [11 => $this]; }
     function get_quantity() { return 2; }
+    function get_name() { return 'sample'; }
     function get_total() { return self::$total; }
     function get_currency() { return 'USD'; }
     function get_transaction_id() { return self::$txn; }
@@ -50,8 +52,22 @@ function refused($data, $code) {
 // Off by default: a site without the policy refuses a correctly signed clearance.
 refused($p, 2);
 define('ROOTEDOPS_ZERO_BALANCE_POLICY', 'c5-synthetic-zero-balance');
-$sign = function ($claims) { $body = json_encode($claims);
-    return ['body'=>$body, 'mac'=>hash_hmac('sha256', $body, ROOTEDOPS_COMPLETION_KEY)]; };
+$sign = function ($claims, $key = null) { $body = json_encode($claims);
+    return ['body'=>$body, 'mac'=>hash_hmac('sha256', $body, $key ?? ROOTEDOPS_ZERO_BALANCE_KEY)]; };
+// The scope has its own key: without it, or with the paid-order key, nothing is accepted.
+if (rootedops_mp_fulfillment_events_status(['id'=>99])['zero_balance_check'] !== null) exit(16);
+if (getenv('EQUAL_KEYS')) {
+    $p['clearance'] = $sign(json_decode($p['clearance']['body'], true), ROOTEDOPS_COMPLETION_KEY);
+    refused($p, 17);
+    echo "Equal keys refused.\n";
+    exit(0);
+}
+refused($p, 17);
+define('ROOTEDOPS_ZERO_BALANCE_KEY', str_repeat('b', 64));
+if (rootedops_mp_fulfillment_events_status(['id'=>99])['zero_balance_check'] !== 'SITE_CHECK') exit(18);
+$paid_key = $p;
+$paid_key['clearance'] = $sign(json_decode($p['clearance']['body'], true), ROOTEDOPS_COMPLETION_KEY);
+refused($paid_key, 19);
 $claims = json_decode($p['clearance']['body'], true);
 foreach ([['policy'=>'another-policy-1'], ['scope'=>'reviewed-clover-v1'], ['merchant'=>''], ['checked_at'=>time()-300],
           ['origin'=>'https://shop.example.test'], ['number'=>'100']] as $n=>$change) {

@@ -31,6 +31,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 PRODUCTION_ROOT = Path('/home/dankmushrooms/RootedOps')
 PRODUCTION_USER = 'dankmushrooms'
+sys.path.insert(0, str(ROOT / 'integrations/commerce'))
 sys.path.insert(0, str(ROOT / 'scripts'))
 from commerce_order_worker_env import ROLES, project as project_env  # noqa: E402
 import commerce_component_deploy as scoped  # noqa: E402
@@ -54,6 +55,8 @@ SYSTEMD_UNITS = (
     'rootedops-commerce-notifications.timer',
     'rootedops-stock-publisher.service',
     'rootedops-stock-publisher.timer',
+    'rootedops-woo-scheduler.service',
+    'rootedops-woo-scheduler.timer',
 )
 
 COMPONENT_MARKERS = {
@@ -74,6 +77,7 @@ COMPONENT_MARKERS = {
     'postage': ('commerce-postage-authorized',),
     'notifications': ('commerce-notifications-authorized',),
     'stock': ('commerce-stock-authorized',),
+    'woo-scheduler': ('commerce-woo-scheduler-authorized',),
 }
 
 COMPONENT_UNITS = {
@@ -94,6 +98,7 @@ COMPONENT_UNITS = {
     'postage': ('rootedops-postage-reconciliation.timer', 'rootedops-postage-reconciliation.service'),
     'notifications': ('rootedops-commerce-notifications.timer', 'rootedops-commerce-notifications.service'),
     'stock': ('rootedops-stock-publisher.timer', 'rootedops-stock-publisher.service'),
+    'woo-scheduler': ('rootedops-woo-scheduler.timer', 'rootedops-woo-scheduler.service'),
 }
 
 
@@ -175,6 +180,7 @@ def project_roles(dotenv: Path, run_dir: Path, roles: list, *, dry_run: bool = F
         'postage': 'commerce-postage.env',
         'notifications': 'commerce-notifications.env',
         'stock': 'commerce-stock.env',
+        'woo-scheduler': 'commerce-woo-scheduler.env',
     }
     for role in roles:
         if role not in ROLES:
@@ -307,6 +313,7 @@ def detect_interrupted_activation(run_dir: Path) -> dict:
         'commerce-postage-authorized': 'commerce-postage.env',
         'commerce-notifications-authorized': 'commerce-notifications.env',
         'commerce-stock-authorized': 'commerce-stock.env',
+        'commerce-woo-scheduler-authorized': 'commerce-woo-scheduler.env',
         'catalog-requests-authorized': 'commerce-catalog-requests.env',
         'catalog-metadata-authorized': 'commerce-catalog-metadata.env',
     }
@@ -400,6 +407,33 @@ def authorize_stock(config_path, projection, runtime_root, *, run=subprocess.run
     return json.loads(result.stdout)
 
 
+def projected_names(path: Path) -> set:
+    """Setting names in a staged role projection. Values are never returned."""
+    if _safe_stat_file(path) != (True, True):
+        return set()
+    return {line.partition('=')[0] for line in path.read_text().splitlines() if line.partition('=')[2]}
+
+
+def check_operating_requirements(component: str, cfg: dict, run_dir: Path) -> None:
+    """Refuse an activation whose enabled functions could only fail later in the unattended worker."""
+    if component in ('admission', 'gift-admission') and cfg.get('shipment_delivery_enabled') is True:
+        if not cfg.get('woo_origin'):
+            raise ValueError('shipment_delivery_enabled requires the reviewed woo_origin')
+        missing = {'COMMERCE_SHIPMENT_EVIDENCE_KEY', 'WOO_MP_AUTHORIZATION'} - projected_names(run_dir / 'commerce-order-worker.env')
+        if missing:
+            raise ValueError('shipment_delivery_enabled requires these staged settings: ' + ', '.join(sorted(missing)))
+    if component == 'notifications':
+        from completion_policy import load, require_current
+        policy = load(cfg)
+        if policy:
+            require_current(policy)
+            if 'ROOTEDOPS_ZERO_BALANCE_KEY' not in projected_names(run_dir / 'commerce-notifications.env'):
+                raise ValueError('zero_balance_completion requires DANK_MP_ZERO_BALANCE_KEY in the staged notifications settings')
+    if component == 'woo-scheduler':
+        from commerce_woo_scheduler import validate
+        validate(cfg)
+
+
 def activate_component(component: str, run_dir: Path, config_path: Path, confirm_sha256: str, *,
                        etc_dir: Path = Path('/etc/rootedops'), runtime_root: Path = PRODUCTION_ROOT,
                        run=subprocess.run) -> dict:
@@ -446,6 +480,8 @@ def activate_component(component: str, run_dir: Path, config_path: Path, confirm
             if cfg.get('publication_enabled') is True and (run_dir / 'commerce-stock-authorized').exists():
                 raise ValueError('publication_enabled also publishes stock, and the stock component is authorized. '
                                  'Use shipment_delivery_enabled instead')
+    if component in ('admission', 'gift-admission', 'notifications', 'woo-scheduler'):
+        check_operating_requirements(component, json.loads(config_path.read_text()), run_dir)
     text, target_identity = f'{component}:{actual}\n', None
     if component == 'stock':
         installed, projection = etc_dir / 'commerce-stock.json', run_dir / 'commerce-stock.env'
@@ -503,7 +539,7 @@ def rollback_component(component: str, run_dir: Path) -> dict:
     if component == 'all':
         targets = sorted({m for markers in COMPONENT_MARKERS.values() for m in markers})
         units = []
-        for comp in ('stock', 'notifications', 'postage', 'admission', 'catalog-requests', 'catalog-metadata',
+        for comp in ('stock', 'woo-scheduler', 'notifications', 'postage', 'admission', 'catalog-requests', 'catalog-metadata',
                      'catalog-tax', 'catalog-participants', 'checkout-tax', 'receiver', 'operator'):
             units.extend(COMPONENT_UNITS[comp])
     elif component in COMPONENT_MARKERS:
@@ -639,6 +675,7 @@ def upgrade_authorizations(run_dir, etc_dir, markers, blockers):
         'commerce-order-worker-authorized': ('admission', run_dir / 'commerce-order.json', 'worker'),
         'commerce-checkout-tax-authorized': ('checkout-tax', run_dir / 'commerce-checkout-tax.json', 'checkout-tax'),
         'commerce-notifications-authorized': ('notifications', etc_dir / 'commerce-notifications.json', 'notifications'),
+        'commerce-woo-scheduler-authorized': ('woo-scheduler', etc_dir / 'commerce-woo-scheduler.json', 'woo-scheduler'),
         'catalog-requests-authorized': ('catalog-requests', run_dir / CATALOG_ENDPOINTS['catalog-requests'],
                                         'catalog-requests'),
         'catalog-metadata-authorized': ('catalog-metadata', run_dir / CATALOG_ENDPOINTS['catalog-metadata'],

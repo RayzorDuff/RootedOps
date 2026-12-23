@@ -104,8 +104,33 @@ class StockAuthorizationTests(unittest.TestCase):
         self.write(order, json.dumps(cfg))
         with self.assertRaisesRegex(ValueError, 'shipment_delivery_enabled'):
             deploy.activate_component('gift-admission', self.run_dir, order, deploy.sha256_file(order))
-        self.write(order, json.dumps(dict(cfg, publication_enabled=False, shipment_delivery_enabled=True)))
+        # Shipment delivery that could only fail later in the unattended worker is refused now.
+        cfg.update(publication_enabled=False, shipment_delivery_enabled=True)
+        settings = self.run_dir / 'commerce-order-worker.env'
+        for change, env, reason in ((dict(), '', 'woo_origin'),
+                                    (dict(woo_origin='https://shop.example.test'), 'WOO_MP_AUTHORIZATION="x"\n', 'COMMERCE_SHIPMENT_EVIDENCE_KEY')):
+            cfg.update(change)
+            self.write(settings, env)
+            self.write(order, json.dumps(cfg))
+            with self.assertRaisesRegex(ValueError, reason):
+                deploy.activate_component('gift-admission', self.run_dir, order, deploy.sha256_file(order))
+        self.write(settings, 'WOO_MP_AUTHORIZATION="x"\nCOMMERCE_SHIPMENT_EVIDENCE_KEY="y"\n')
         deploy.activate_component('gift-admission', self.run_dir, order, deploy.sha256_file(order))
+
+    def test_notifications_and_scheduler_policies_are_checked_before_activation(self):
+        policy = dict(enabled=True, version=1, policy_id='zero-balance-2026', treatments=['owner_distribution'],
+                      reviewer='Synthetic', review_reference='synthetic', valid_from='2020-01-01T00:00:00Z',
+                      valid_through='2020-06-01T00:00:00Z')
+        config = self.run_dir / 'policy.json'
+        self.write(self.run_dir / 'commerce-notifications.env', 'WOO_MP_AUTHORIZATION="x"\n')
+        for component, value, reason in (
+                ('notifications', dict(zero_balance_completion=policy), 'policy_not_current'),
+                ('notifications', dict(zero_balance_completion=dict(policy, valid_from='2026-01-01T00:00:00Z',
+                                                                    valid_through='2026-12-31T23:00:00Z')), 'DANK_MP_ZERO_BALANCE_KEY|policy_not_current'),
+                ('woo-scheduler', dict(version=1, enabled=False), '')):
+            self.write(config, json.dumps(value))
+            with self.subTest(component), self.assertRaisesRegex(ValueError, reason):
+                deploy.check_operating_requirements(component, value, self.run_dir)
 
     def activate(self, path=None, sha=None):
         path = path or self.policy

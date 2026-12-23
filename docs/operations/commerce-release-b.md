@@ -387,6 +387,8 @@ sudo systemctl start rootedops-postage-reconciliation.timer
 # Customer milestone email uses the WooCommerce notification path.
 ```
 
+The unattended defaults for shipments, stock, zero-balance completion and quiet shops are described in [Ordinary operating policy](commerce.md#ordinary-operating-policy).
+
 ## 6. Rollback, Interrupted Rollout Recovery, and Restore Fencing
 
 ### Immediate Rollback (Fence All Writers)
@@ -395,10 +397,12 @@ sudo systemctl start rootedops-postage-reconciliation.timer
 sudo python3 /home/dankmushrooms/RootedOps/scripts/deploy_commerce_release_b.py rollback --component all
 sudo systemctl stop \
   rootedops-order-admission.timer rootedops-catalog-tax.timer \
-  rootedops-postage-reconciliation.timer rootedops-commerce-notifications.timer
+  rootedops-postage-reconciliation.timer rootedops-commerce-notifications.timer \
+  rootedops-stock-publisher.timer rootedops-woo-scheduler.timer
 sudo systemctl stop \
   rootedops-order-admission.service rootedops-catalog-tax.service \
-  rootedops-postage-reconciliation.service rootedops-commerce-notifications.service
+  rootedops-postage-reconciliation.service rootedops-commerce-notifications.service \
+  rootedops-stock-publisher.service rootedops-woo-scheduler.service
 for p in erp worker woo checkout; do sudo systemctl stop "rootedops-catalog-participant@${p}.service"; done
 sudo systemctl stop rootedops-checkout-tax.service rootedops-order-receiver.service rootedops-order-operator.service
 /home/dankmushrooms/mushroomprocess/scripts/shipping_carrier_policy.sh pause --reason "Rollback hold"

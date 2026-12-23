@@ -47,7 +47,7 @@ Both modes retain inventory drift checks, archive validation, checksums, remote 
 
 ### Commerce timer fencing
 
-With fencing enabled, the backup stops future triggers from `dank-customer-sync.timer`, `dank-woo-stock.timer` and, where installed, the scoped `rootedops-stock-publisher.timer`, the USPS label timer `dank-usps-label@production.timer` and the other commerce writer timers, then waits for their corresponding service work to finish successfully. It does not terminate in-flight writers. A failed service or drain timeout aborts before SQL/file capture.
+With fencing enabled, the backup stops future triggers from `dank-customer-sync.timer`, `dank-woo-stock.timer` and, where installed, the scoped `rootedops-stock-publisher.timer`, the WooCommerce scheduler `rootedops-woo-scheduler.timer`, the USPS label timer `dank-usps-label@production.timer` and the other commerce writer timers, then waits for their corresponding service work to finish successfully. It does not terminate in-flight writers. A failed service or drain timeout aborts before SQL/file capture.
 
 Only timers active before backup are restarted. Timers remain fenced through remote publication and retention; container/timer cleanup also runs on failure, interrupt or termination. A hard kill or host power loss cannot run shell cleanup and requires manual state reconciliation.
 

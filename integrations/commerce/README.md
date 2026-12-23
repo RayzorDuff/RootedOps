@@ -49,7 +49,9 @@ separately approved repair. Never delete history or replay package events.
 Keep scheduled completion disabled. Recovery retains the notification and Woo
 cutoffs, line coverage, ERP payment match, terminal receipts and order lock.
 Use it only for a reviewed processing order with a positive USD Clover payment.
-Zero-balance orders, other gateways and routine workers have no clearance here.
+Other gateways and routine workers have no clearance here. Zero-balance orders use
+their own policy and key, described in the
+[ordinary operating policy](../../docs/operations/commerce.md#ordinary-operating-policy).
 
 1. Run the single-order preview above. Save the evidence digest and
    `terminal_email_sent` result privately. Check the Woo order ID, display

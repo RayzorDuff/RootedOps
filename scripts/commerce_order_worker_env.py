@@ -8,6 +8,7 @@ and the operator API never holds payment or ERP posting credentials.
 import argparse
 import os
 from pathlib import Path
+import re
 import stat
 import tempfile
 
@@ -96,6 +97,12 @@ ROLES = {
     # WooCommerce and its existing WordPress mailer own customer email transport and sender identity.
     'notifications': {
         'required': {'COMMERCE_LIVE_MP_DSN', 'COMMERCE_WOO_FULFILLMENT_AUTHORIZATION'},
+        # Signs completion of orders that need no payment. It can never sign a paid order.
+        'optional': {'DANK_MP_ZERO_BALANCE_KEY'},
+    },
+    # WordPress background work and missed order webhooks: read-only inbox login, no API credential.
+    'woo-scheduler': {
+        'required': {'COMMERCE_OPERATOR_INBOX_DSN'},
         'optional': set(),
     },
 }
@@ -190,6 +197,10 @@ def project(source, destination, role):
             raise ValueError('Catalog endpoint token must be high entropy')
     if role == 'notifications':
         seen['WOO_AUTHORIZATION'] = seen.pop('COMMERCE_WOO_FULFILLMENT_AUTHORIZATION')
+        if 'DANK_MP_ZERO_BALANCE_KEY' in seen:
+            seen['ROOTEDOPS_ZERO_BALANCE_KEY'] = seen.pop('DANK_MP_ZERO_BALANCE_KEY')
+            if not re.fullmatch('[0-9a-f]{64}', seen['ROOTEDOPS_ZERO_BALANCE_KEY']):
+                raise ValueError('The zero-balance completion key must be 64 hexadecimal characters')
     if role == 'receiver' and len(seen['COMMERCE_LIVE_WEBHOOK_SECRET']) < 32:
         raise ValueError('Webhook secret must be at least 32 characters')
     seen['COMMERCE_PRODUCTION_ORDER_PILOT'] = '1'

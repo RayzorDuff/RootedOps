@@ -39,13 +39,14 @@ COMPONENT_UNIT_FILES = {
     'postage': ('rootedops-postage-reconciliation.service', 'rootedops-postage-reconciliation.timer'),
     'notifications': ('rootedops-commerce-notifications.service', 'rootedops-commerce-notifications.timer'),
     'stock': ('rootedops-stock-publisher.service', 'rootedops-stock-publisher.timer'),
+    'woo-scheduler': ('rootedops-woo-scheduler.service', 'rootedops-woo-scheduler.timer'),
 }
 COMPONENT_ROLES = {
     'operator': ('operator',), 'receiver': ('receiver',), 'checkout-tax': ('checkout-tax',),
     'catalog-participants': ('catalog-participant',), 'catalog-tax': ('catalog-tax',),
     'catalog-requests': ('catalog-requests',), 'catalog-metadata': ('catalog-metadata',),
     'admission': ('worker',), 'gift-admission': ('gift-worker',), 'postage': ('postage',),
-    'notifications': ('notifications',), 'stock': ('stock',),
+    'notifications': ('notifications',), 'stock': ('stock',), 'woo-scheduler': ('woo-scheduler',),
 }
 # Units whose activity means the component is running (instances are matched by prefix).
 COMPONENT_RUNTIME = {
@@ -241,7 +242,10 @@ def validate_bind(component, address, systemd_dir, *, run=_run):
 
 
 def ufw_status(run=_run):
-    result = run(['ufw', 'status'])
+    try:
+        result = run(['ufw', 'status'])
+    except FileNotFoundError:
+        return None
     if result.returncode != 0:
         return None
     return result.stdout
@@ -289,17 +293,16 @@ def _covers(network, address):
 
 
 def firewall_check(binds, source, *, run=_run):
-    """Verify ufw admits ``source`` to each catalog bind and exposes it to nobody else.
+    """Verify the host firewall admits ``source`` to each catalog bind and exposes it to nobody else.
 
-    Returns dict(ok, state, missing, exposure, commands)."""
+    An active ufw is read through its rules. Without one, the installed nftables ruleset is evaluated; an
+    unreadable or undetermined ruleset is a blocker, not an approval.
+    Returns dict(ok, state, missing, exposure, undetermined, commands)."""
     status = ufw_status(run)
-    report = dict(state='unknown', missing=[], exposure=[], commands=[])
-    if status is None:
-        report.update(state='ufw_unavailable', ok=False)
-        return report
-    if 'Status: active' not in status:
-        report.update(state='ufw_inactive', ok=True)
-        return report
+    report = dict(state='unknown', missing=[], exposure=[], undetermined=[], commands=[])
+    if status is None or 'Status: active' not in status:
+        import nft_input_check
+        return nft_input_check.check(binds, source, run=run)
     report['state'] = 'ufw_active'
     rules = parse_ufw_rules(status)
     source_net = ipaddress.ip_network(source, strict=False)
@@ -355,7 +358,8 @@ def scoped_plan(*, repo, systemd_dir, run_dir, dotenv, components, render, proje
                       'catalog-participant': 'commerce-catalog-participant.env', 'operator': 'commerce-order-operator.env',
                       'receiver': 'commerce-order-receiver.env', 'worker': 'commerce-order-worker.env',
                       'gift-worker': 'commerce-order-worker.env', 'postage': 'commerce-postage.env',
-                      'notifications': 'commerce-notifications.env', 'stock': 'commerce-stock.env'}
+                      'notifications': 'commerce-notifications.env', 'stock': 'commerce-stock.env',
+                      'woo-scheduler': 'commerce-woo-scheduler.env'}
         for role in roles:
             state, digest = projection_change(dotenv, run_dir, role_files[role], role, project)
             if state == 'unsafe':
@@ -383,7 +387,7 @@ def scoped_plan(*, repo, systemd_dir, run_dir, dotenv, components, render, proje
             blockers.append('firewall_rule_missing')
         if firewall['exposure']:
             blockers.append('firewall_public_exposure')
-        if firewall['state'] == 'ufw_unavailable':
+        if firewall['undetermined'] or firewall['state'] == 'nft_unavailable':
             blockers.append('firewall_state_unknown')
     elif any(not b['listen'].startswith('127.') for b in binds):
         warnings.append('firewall_not_validated: pass --n8n-source <n8n network CIDR>')
@@ -413,7 +417,7 @@ def scoped_plan(*, repo, systemd_dir, run_dir, dotenv, components, render, proje
         projections=projections, binds=binds, firewall=firewall, changes=changes,
         unrelated_active_services=unrelated_active_services(components, run),
         unrelated_units_untouched=True,
-        next_steps=_next_steps(components, blockers, changes, projections),
+        next_steps=_next_steps(components, blockers, changes, projections, firewall),
     )
 
 
@@ -422,7 +426,7 @@ def _component_markers(component):
     return COMPONENT_MARKERS[component]
 
 
-def _next_steps(components, blockers, changes, projections=()):
+def _next_steps(components, blockers, changes, projections=(), firewall=None):
     steps = []
     for blocker in blockers:
         if blocker.startswith(('selected_component_active:', 'selected_component_authorized:')):
@@ -438,7 +442,12 @@ def _next_steps(components, blockers, changes, projections=()):
                              f'(then install, then activate --component {component} with the reviewed policy hash '
                              'and start it again)')
         elif blocker == 'firewall_rule_missing':
-            steps.append('Add the reported ufw rule(s), then re-run plan')
+            steps.append('Add the reported ufw rule(s), then re-run plan' if firewall and firewall.get('commands') else
+                         'The nftables rules drop the n8n network. Admit it in the existing chain, then re-run plan')
+        elif blocker == 'firewall_public_exposure' and firewall and firewall.get('commands'):
+            steps.append('Review and add the reported nftables table, make it persistent, then re-run plan')
+        elif blocker == 'firewall_state_unknown':
+            steps.append('Run plan with sudo so the nftables ruleset can be read; review firewall.undetermined by hand')
         elif blocker.startswith('port_in_use:'):
             steps.append(f'{blocker}: choose a different private address for --catalog-bind; '
                          'never share an address and port with another listener')

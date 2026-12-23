@@ -494,6 +494,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=('init', 'serve', 'status', 'queue', 'review', 'ledger', 'admission-status', 'work-once', 'capture', 'shipment', 'zero-balance', 'replay', 'publish', 'deliver-shipments', 'cycle', 'operator', 'catalog-observed'))
     parser.add_argument('--config', required=True, type=Path)
+    parser.add_argument('--authorization', type=Path,
+                        help='Copy of the activation marker; the configuration must match it')
     parser.add_argument('--port', type=int)
     parser.add_argument('--order-id')
     parser.add_argument('--charge-id')
@@ -509,6 +511,9 @@ def main():
         config = read_private_json(args.config, expected_credential_names={'commerce-order.json'})
     except (OSError, ValueError):
         parser.error('Explicit production opt-in and private config required')
+    if args.authorization:
+        from runtime_authorization import require as require_authorization
+        require_authorization(args.authorization, args.config, ('admission', 'gift-admission'))
     if config.get('catalog_mode', 'legacy_24') not in SUPPORTED_CATALOG_MODES:
         parser.error('Unsupported catalog_mode')
     global DEST
@@ -629,7 +634,14 @@ def main():
         print(json.dumps(order_ledger(mp, key), default=str))
         return
     if command == 'cycle':
-        result = {'orders': cycle(inbox, mp, config)}
+        # Committed shipments do not wait for order admission. An admission failure is reported afterwards.
+        failure = None
+        try:
+            result = {'orders': cycle(inbox, mp, config)}
+        except Exception as error:
+            if config.get('publication_enabled') is True or config.get('shipment_delivery_enabled') is not True:
+                raise
+            failure, result = error, {'orders': 'failed'}
         if config.get('publication_enabled') is True:
             erp = ReviewedERP(DEST.erp_origin, os.environ['ERP_AUTHORIZATION'], {}, request_erp_customer, production=True,
                               destination=DEST)
@@ -637,6 +649,8 @@ def main():
         elif config.get('shipment_delivery_enabled') is True:
             result['shipments'] = deliver_shipments(mp, config)
         print(json.dumps(result))
+        if failure is not None:
+            raise failure
         return
     if command == 'deliver-shipments':
         if config.get('shipment_delivery_enabled') is not True:

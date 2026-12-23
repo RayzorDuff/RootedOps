@@ -106,7 +106,11 @@ available for controlled cutover and rollback:
 
 - The stock marker holds `stock:<policy sha256>`, `projection:<DSN file sha256>` and `target:<sha256 of the reached target>`. The publisher recomputes the first two from its own systemd credentials before connecting and the third from the open connection. A marker of any other shape is refused.
 - An isolated target is identified by the declared database host and PostgreSQL system identifier in addition to its database name.
-- WooCommerce order completion accepts two signed scopes: the Clover clearance, and `zero-balance-v1`. The second requires the same policy name in the worker configuration and in `ROOTEDOPS_ZERO_BALANCE_POLICY`, a verified ERPNext zero-balance receipt, a 0.00 total, and no payment method or transaction. The worker offers it only for an isolated target.
+- WooCommerce order completion accepts two signed scopes with separate keys: the Clover clearance (`ROOTEDOPS_COMPLETION_KEY`) and `zero-balance-v1` (`ROOTEDOPS_ZERO_BALANCE_KEY`). Equal keys disable the second scope. It requires the same policy ID in the worker's `zero_balance_completion` block and in `ROOTEDOPS_ZERO_BALANCE_POLICY`, a 0.00 total, and no payment method, transaction or refund.
+- Automatic completion is authorized per order by MushroomProcess migration 103. `mp_commerce_completion_evidence` returns ready or the first unmet reason; `mp_commerce_record_completion` records `authorized` with the evidence and policy digests before WooCommerce is asked, and `completed` or `review` after. `completed` is final. The audit table is append-only.
+- A refused completion is held until its evidence or policy digest changes. A lost reply is settled from the WooCommerce receipt and never by a second request with different evidence.
+- The notifications, admission and scheduler units receive a copy of their activation marker (`<component>:<policy sha256>`) as a systemd credential and exit before any connection when the policy differs.
+- The scheduler reads the order inbox and uses WooCommerce's own webhook object for redelivery. It does not sign, build or change an order payload. The receiver answers WooCommerce's unsigned connection ping (`webhook_id=N`) with 200 and stores nothing.
 
 ## Checkout tax policy v2
 

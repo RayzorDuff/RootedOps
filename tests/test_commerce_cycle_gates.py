@@ -56,20 +56,23 @@ class CycleGateTests(unittest.TestCase):
 
 
 class ShipmentDeliveryTests(unittest.TestCase):
-    def run_main(self, command, **flags):
+    def run_main(self, command, failure=None, **flags):
         config = policies(inbox_database='inbox', mp_database='mp', **flags)
         env = dict(COMMERCE_LIVE_INBOX_DSN='x', COMMERCE_LIVE_MP_DSN='x', ERP_AUTHORIZATION='token a:b',
                    COMMERCE_PRODUCTION_ORDER_PILOT='1')
         out = io.StringIO()
         with tempfile.NamedTemporaryFile('w', suffix='.json') as handle, patch.dict(os.environ, env), \
                 patch.object(sys, 'argv', ['production_order.py', command, '--config', handle.name]), \
-                patch.object(production_order, 'connector'), patch.object(production_order, 'cycle', return_value=[]), \
+                patch.object(production_order, 'connector'), patch.object(production_order, 'cycle', return_value=[], side_effect=failure), \
                 patch.object(production_order, 'publish', return_value='stock and shipments') as publish, \
                 patch.object(production_order, 'deliver_dispatches', return_value=['sent']) as deliver, \
                 patch('sys.stdout', out), patch('sys.stderr', io.StringIO()):
             json.dump(config, handle)
             handle.flush()
-            production_order.main()
+            try:
+                production_order.main()
+            finally:
+                self.printed, self.delivered = out.getvalue(), deliver.call_count
         return json.loads(out.getvalue()), publish.call_count, deliver.call_count
 
     def test_shipment_delivery_does_not_publish_stock(self):
@@ -80,6 +83,14 @@ class ShipmentDeliveryTests(unittest.TestCase):
                          ({'orders': [], 'publication': 'stock and shipments'}, 1, 0))
         with self.assertRaises(SystemExit):
             self.run_main('deliver-shipments')
+
+    def test_committed_shipments_do_not_wait_for_a_failed_admission(self):
+        with self.assertRaisesRegex(RuntimeError, 'admission'):
+            self.run_main('cycle', failure=RuntimeError('admission'), shipment_delivery_enabled=True)
+        self.assertEqual((json.loads(self.printed), self.delivered), ({'orders': 'failed', 'shipments': ['sent']}, 1))
+        with self.assertRaisesRegex(RuntimeError, 'admission'):
+            self.run_main('cycle', failure=RuntimeError('admission'))
+        self.assertEqual((self.printed, self.delivered), ('', 0))
 
 
 if __name__ == '__main__':

@@ -621,7 +621,8 @@ sudo python3 scripts/deploy_commerce_release_b.py plan --in-place-upgrade --dote
    | Blocker | Meaning and action |
    | --- | --- |
    | `firewall_rule_missing` | `firewall.commands` lists the exact `ufw allow` rule admitting only the n8n network to the bind address and port; review and add it, then plan again. |
-   | `firewall_public_exposure` | a rule admits the port from *Anywhere*; remove it. |
+   | `firewall_public_exposure` | other senders can reach the port. With ufw, remove the rule that admits *Anywhere*. On a host that uses nftables without ufw, `firewall.commands` prints a separate table that guards only these ports; review it, add it and make it persistent. It never flushes or replaces existing rules. |
+   | `firewall_state_unknown` | the nftables rules could not be read, or contain a match the check cannot interpret (`firewall.undetermined`). Run the plan with `sudo`; review an undetermined rule by hand and state the guard for these ports in plain nftables rules. ufw is not required. |
    | `port_in_use:<addr>:<port>` | another listener holds that address and port; choose a different private `--catalog-bind`. The same port on a different address is allowed (for example checkout tax on `127.0.0.1:8104` and catalog requests on `<bridge>:8104`) and is shown under `other_listeners_same_port`. |
    | `bind_address_not_private` / `bind_address_not_local` | the bind must be a private address configured on this host. |
    | `sandbox_path_missing:<path>` | the runtime checkout is incomplete (for example `erpnext/apps/rootedops_commerce`, which catalog tax checks import). |
@@ -1152,22 +1153,110 @@ sudo docker exec "$ISOLATED_PG" psql -XAt -U "$PG_ADMIN" -c 'SELECT system_ident
 
 A restored or rebuilt server has a new identifier; a physical copy keeps the old one. Without both values the stock and order workers refuse an isolated target.
 
-#### Complete a zero-balance test order
+### Ordinary operating policy
 
-An order with a verified total of 0.00 has no payment, so the Clover clearance cannot apply to it. A separate policy completes such an order on a declared isolated target only. It is off by default, and production has no approved policy.
+In ordinary operation an eligible order needs no terminal step and no approval of its own. Installing the software turns nothing on. You activate each component once with a reviewed policy, and again after a reboot, a restore or any change to that policy.
 
-1. Agree on a policy name, for example `test-zero-balance-v1`. Set `zero_balance_completion_policy` in the private notifications configuration, and define `ROOTEDOPS_ZERO_BALANCE_POLICY` with the same name and `ROOTEDOPS_COMPLETION_KEY` (64 hexadecimal characters) in the isolated shop's `wp-config.php`. The command needs the same key in its environment.
-2. After all units are delivered and notifications have run, run the command below. It reads only and prints `evidence_sha256`.
-3. Check the ERPNext zero-balance invoice and the shipments. Write a private review file (mode 600) with `order_id`, `number`, `policy`, `total` (`"0.00"`), `currency`, `checked_at` (Unix time, valid for five minutes), `source` (`verified_zero_balance_receipt`), `reviewer`, `reference`, `evidence_sha256` and `terminal_email_sent` (from the plan).
-4. Run the same command with `--apply --completion-review "$REVIEW"`. A repeated run reports `already_completed`.
-5. Remove both constants from the shop when the test ends.
+| Component | Policy file in `/etc/rootedops` | What it does unattended |
+| --- | --- | --- |
+| `admission` or `gift-admission` | `commerce-order.json` | admits orders, records their finance evidence, and delivers committed shipments to ERPNext and WooCommerce |
+| `notifications` | `commerce-notifications.json` | sends package milestones to WooCommerce and completes orders that need no payment |
+| `stock` | `commerce-stock.json` | publishes WooCommerce stock; nothing else may |
+| `woo-scheduler` | `commerce-woo-scheduler.json` | runs WooCommerce background work on a quiet shop and requests missed order webhooks again |
+
+#### Review and activate
+
+1. Create missing generated credentials. The tool prints names, never values, and leaves existing values alone. It reports, but cannot create, credentials that another system issues.
+
+```bash
+sudo python3 scripts/commerce_credentials.py check --dotenv "$PWD/.env" --roles admission notifications stock woo-scheduler
+sudo python3 scripts/commerce_credentials.py generate --dotenv "$PWD/.env" --name DANK_MP_ZERO_BALANCE_KEY
+```
+
+2. Write the zero-balance policy to a private file (mode 0600). `treatments` lists the accounting treatments that accounting has approved for automatic completion: `owner_distribution`, `promotional_expense`, or both. The period may be at most 366 days. Orders created before `valid_from` stay with the operator.
+
+```json
+{"enabled": true, "version": 1, "policy_id": "zero-balance-2027", "treatments": ["owner_distribution"],
+ "reviewer": "NAME", "review_reference": "REFERENCE", "valid_from": "2027-01-01T00:00:00Z", "valid_through": "2028-01-01T00:00:00Z"}
+```
+
+3. Print the exact changes to the installed policies and write candidate files. Nothing is installed.
+
+```bash
+sudo python3 scripts/commerce_operating_defaults.py plan --zero-balance-review "$REVIEW" --output "$CANDIDATES"
+```
+
+4. Set `DANK_MP_ZERO_BALANCE_POLICY` in `.env` to the same `policy_id`, recreate only the WordPress service, and run `python3 scripts/dank-wordpress-production.py`. It compares the image, settings and plugin files in the running container with this checkout. Plugin files are mounted one by one, so a container that was not recreated after a Git update still runs the old plugin and is reported as `STALE OR DIFFERENT`. Completion constants that were added to `wp-config.php` by hand must be removed first.
+5. Stop the timers of the components you are changing, copy the reviewed candidates into place (root, 0600), then plan, install and activate each component:
+
+```bash
+sudo python3 scripts/deploy_commerce_release_b.py plan --in-place-upgrade --components notifications woo-scheduler --dotenv "$PWD/.env"
+sudo python3 scripts/deploy_commerce_release_b.py install --in-place-upgrade --components notifications woo-scheduler --dotenv "$PWD/.env"
+SHA=$(sudo sha256sum /etc/rootedops/commerce-notifications.json | cut -d' ' -f1)
+sudo python3 scripts/deploy_commerce_release_b.py activate --component notifications \
+  --config /etc/rootedops/commerce-notifications.json --confirm-policy-sha256 "$SHA"
+sudo systemctl start rootedops-commerce-notifications.timer
+```
+
+6. Check the result with `sudo python3 scripts/commerce_operating_defaults.py status`. It lists what is authorized and running, whether there is exactly one stock writer, and local systemd overrides. An install does not remove overrides. Keep each one until the maintained unit covers it, then remove it deliberately.
+
+The notifications, admission, stock and scheduler workers compare their policy with the activation at every start. If the policy was edited afterwards, the run stops and changes nothing.
+
+#### Orders that need no payment
+
+The worker completes an order automatically only when all of the following agree:
+
+- the WooCommerce total, tax and currency match the verified receipt, the total is 0.00, and there is no payment method, transaction or refund;
+- ERPNext holds the submitted order and zero-balance invoice with one of the approved accounting treatments;
+- the inventory reservation is settled, every unit is assigned and shipped, and ERPNext and WooCommerce acknowledged every shipment;
+- every package has a final carrier delivery, local delivery or customer collection receipt.
+
+WooCommerce checks its own order again, sets it to completed once and sends its normal completed-order email once. No Payment Entry or Clover record is created. The accounting treatment itself remains the decision that owner or accounting made for the order.
+
+**Delivery and Completion** in MushroomProcess shows each order as *Completed*, or the first thing that is still missing. A mismatch stops at *review* and is not tried again until its evidence or the policy changes.
+
+**Exceptions.** To keep one order out of automatic completion, add its ID and a reason to `exceptions` in the policy block and activate again. To complete such an order after review:
+
+1. Run the command below. It only reads, and prints `evidence_sha256` and `terminal_email_sent`.
+2. Write a private review file (0600) with `order_id`, `number`, `policy`, `total` (`"0.00"`), `currency`, `checked_at` (Unix time, valid for five minutes), `source` (`verified_zero_balance_receipt`), `reviewer`, `reference` and the two printed values.
+3. Repeat the command with `--apply --completion-review "$REVIEW"`. The exception, reviewer and reference are recorded in MushroomProcess.
 
 ```bash
 python integrations/commerce/shipment_notifications.py reconcile-completions \
   --config "$CONFIG" --ledger "$LEDGER" --order-id "$ORDER_ID"
 ```
 
-WooCommerce refuses the request if the policy differs, or if the order has a payment method, a transaction or a nonzero total. WooCommerce sends its own completed-order email when the status changes.
+**Turn it off.** Set `enabled` to `false` in the block and activate again, or clear both `DANK_MP_ZERO_BALANCE_*` settings and recreate WordPress. Completed orders keep their records.
+
+Orders with an amount to pay are never covered. They keep the separate Clover review described in the [integration guide](../../integrations/commerce/README.md).
+
+#### Quiet shops and missed webhooks
+
+WordPress runs scheduled work only when somebody opens a page, and WooCommerce sends each order webhook once from that same queue. The `woo-scheduler` component runs that work every minute as the web server user. It then compares recent orders with the order inbox and asks WooCommerce to send its own signed webhook again when a change never arrived, up to five times. If WooCommerce disabled the webhook after repeated failures, it is turned on again after a delivery succeeds. A webhook that a person disabled stays disabled.
+
+Its journal output lists `attention` when WooCommerce actions are overdue, a change could not be delivered, or no usable `order.updated` webhook exists. The component can read the order inbox and holds no payment, ERPNext or WooCommerce key. It refuses to run while `DISABLE_WP_CRON` is set, which is how a restored shop is kept quiet.
+
+#### n8n webhook credentials
+
+n8n stores request headers in saved executions, including the key of an authenticated webhook. Check for workflows that still save executions, and for stored copies:
+
+```bash
+sudo python3 scripts/n8n_credential_history.py check --container n8n
+```
+
+To remove the exposure:
+
+1. Import the maintained MushroomProcess workflows, which save no executions. Keep `EXECUTIONS_DATA_PRUNE=true`.
+2. In the n8n editor, delete the listed executions. n8n erases the rows at its next cleanup, normally within 15 minutes. Repeat the check until it reports `"ok": true`.
+3. Generate a new key in the private secret store. Set it in the n8n Header Auth credential, then in the Appsmith datasource. Requests fail between the two changes, so do this while nobody is picking.
+4. Confirm that the old key is refused. The command calls only the read-only list webhook:
+
+```bash
+sudo python3 scripts/n8n_credential_history.py verify-rotation --url "$LIST_WEBHOOK_URL" --header "$HEADER_NAME" \
+  --old-key-file "$OLD" --new-key-file "$NEW"
+```
+
+Backups taken before the cleanup still hold the old key. That is why it must be rotated and not only deleted.
 
 ### Equivalent re-rendered receipts
 

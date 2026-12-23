@@ -61,16 +61,31 @@ add_filter('woocommerce_email_enabled_customer_completed_order', function ($enab
     return $enabled && empty($proof['terminal_email_sent']);
 }, 10, 2);
 
-// Only the independent, operator-run recovery process can sign this exact event.
+// Each scope has its own key. The unattended worker holds only the zero-balance key, so it cannot
+// clear an order that has an amount to pay. Equal keys disable the zero-balance scope.
+function rootedops_mp_clearance_key($scope) {
+    $names = array('reviewed-clover-v1' => 'ROOTEDOPS_COMPLETION_KEY', 'zero-balance-v1' => 'ROOTEDOPS_ZERO_BALANCE_KEY');
+    $name = is_string($scope) ? ($names[$scope] ?? '') : '';
+    $key = $name && defined($name) ? constant($name) : '';
+    if (!is_string($key) || !preg_match('/^[a-f0-9]{64}$/D', $key)) return '';
+    if ($scope === 'zero-balance-v1' && defined('ROOTEDOPS_COMPLETION_KEY') && ROOTEDOPS_COMPLETION_KEY === $key) return '';
+    return $key;
+}
+
+function rootedops_mp_zero_balance_policy() {
+    return defined('ROOTEDOPS_ZERO_BALANCE_POLICY') && is_string(ROOTEDOPS_ZERO_BALANCE_POLICY)
+        && preg_match('/^[a-z0-9][a-z0-9-]{7,63}$/D', ROOTEDOPS_ZERO_BALANCE_POLICY) ? ROOTEDOPS_ZERO_BALANCE_POLICY : '';
+}
+
+// Only a RootedOps process holding the scope's key can sign this exact event.
 function rootedops_mp_reviewed_clearance($allow, $order, $event = null, $sent = null) {
-    if (!defined('ROOTEDOPS_COMPLETION_KEY')
-        || !is_string(ROOTEDOPS_COMPLETION_KEY) || !preg_match('/^[a-f0-9]{64}$/D', ROOTEDOPS_COMPLETION_KEY)
-        || !is_array($event) || !is_bool($sent)) return false;
+    if (!is_array($event) || !is_bool($sent)) return false;
     $auth = $event['clearance'] ?? null;
     unset($event['clearance']);
-    if (!is_array($auth) || !is_string($auth['body'] ?? null) || !is_string($auth['mac'] ?? null)
-        || !hash_equals(hash_hmac('sha256', $auth['body'], ROOTEDOPS_COMPLETION_KEY), $auth['mac'])) return false;
+    if (!is_array($auth) || !is_string($auth['body'] ?? null) || !is_string($auth['mac'] ?? null)) return false;
     $claims = json_decode($auth['body'], true);
+    $key = is_array($claims) ? rootedops_mp_clearance_key($claims['scope'] ?? '') : '';
+    if (!$key || !hash_equals(hash_hmac('sha256', $auth['body'], $key), $auth['mac'])) return false;
     $checked = $claims['checked_at'] ?? null;
     $now = time();
     return is_int($checked) && $checked <= $now && $now - $checked < 300
@@ -91,10 +106,9 @@ function rootedops_mp_clover_scope($claims, $order) {
 
 // Off unless this site names the same policy. No payment evidence is accepted or implied.
 function rootedops_mp_zero_balance_scope($claims, $order) {
-    return defined('ROOTEDOPS_ZERO_BALANCE_POLICY') && is_string(ROOTEDOPS_ZERO_BALANCE_POLICY)
-        && preg_match('/^[a-z0-9][a-z0-9-]{7,63}$/D', ROOTEDOPS_ZERO_BALANCE_POLICY)
+    return rootedops_mp_zero_balance_policy()
         && ($claims['scope'] ?? '') === 'zero-balance-v1'
-        && ($claims['policy'] ?? '') === ROOTEDOPS_ZERO_BALANCE_POLICY
+        && ($claims['policy'] ?? '') === rootedops_mp_zero_balance_policy()
         && !array_key_exists('merchant', $claims)
         && (float) $order->get_total() === 0.0 && $order->get_payment_method() === ''
         && !$order->get_transaction_id();
@@ -955,6 +969,11 @@ function rootedops_mp_fulfillment_events_status($request) {
         'order_status' => $order->get_status(),
         'fulfillment_status' => (string) $order->get_meta('_rootedops_fulfillment_status', true),
         'completion_state' => rootedops_mp_completion_state($order, $events),
+        'order_number' => (string) $order->get_order_number(),
+        // Lets the worker see before signing whether this site holds the same policy and key.
+        'zero_balance_check' => rootedops_mp_zero_balance_policy() && rootedops_mp_clearance_key('zero-balance-v1')
+            ? hash('sha256', 'zero-balance-v1|' . rootedops_mp_zero_balance_policy() . '|' . rootedops_mp_clearance_key('zero-balance-v1'))
+            : null,
         'events' => $events,
     );
 }
