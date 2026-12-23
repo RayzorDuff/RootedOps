@@ -46,6 +46,7 @@ commerce_systemctl() {{
     show:rootedops-catalog-requests.socket:--property=ActiveState) echo "${{endpoint_state:-active}}" ;;
     show:rootedops-catalog-metadata.socket:--property=ActiveState) echo inactive ;;
     list-units:*:*) echo "${{endpoint_runs:-}}" ;;
+    show:dank-woo-stock.timer:--property=LoadState) echo "${{stock_load:-loaded}}" ;;
     show:*.timer:--property=LoadState) echo loaded ;;
     show:dank-customer-sync.timer:--property=ActiveState) echo active ;;
     show:dank-woo-stock.timer:--property=ActiveState) echo "${{stock_state:-inactive}}" ;;
@@ -111,6 +112,15 @@ commerce_systemctl() {{
             'stop dank-customer-sync.timer', 'stop rootedops-stock-publisher.timer',
             'drained', 'captured', 'start dank-customer-sync.timer', 'start rootedops-stock-publisher.timer',
         ])
+
+    def test_previous_stock_timer_may_be_absent_only_when_the_scoped_publisher_replaced_it(self):
+        replaced = self.run_fence('stock_load=not-found\npublisher_timer_load=loaded\npublisher_timer_state=active',
+                                  'fence_commerce_timers; echo captured')
+        self.assertEqual(replaced.returncode, 0, replaced.stderr)
+        self.assertEqual(replaced.stdout.splitlines(), ['stop dank-customer-sync.timer', 'stop rootedops-stock-publisher.timer', 'captured'])
+        neither = self.run_fence('stock_load=not-found', 'fence_commerce_timers; echo captured')
+        self.assertNotEqual(neither.returncode, 0)
+        self.assertIn('Missing commerce timer: dank-woo-stock.timer', neither.stderr); self.assertNotIn('captured', neither.stdout)
 
     def test_admission_timer_stops_and_writer_drains_before_capture(self):
         result = self.run_fence(

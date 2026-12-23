@@ -658,6 +658,9 @@ def operational_acceptance(repo: Path, systemd_dir: Path, run_dir: Path, *,
 # An authorization is never permission to start an inactive unit.
 SCHEDULED = {
     'rootedops-order-admission': 'commerce-order-worker-authorized',
+    'rootedops-stock-publisher': 'commerce-stock-authorized',
+    'rootedops-commerce-notifications': 'commerce-notifications-authorized',
+    'rootedops-woo-scheduler': 'commerce-woo-scheduler-authorized',
     'dank-usps-label@production': 'usps-production-authorized',
     'dank-usps-tracking@production': 'usps-tracking-production-authorized',
 }
@@ -693,6 +696,13 @@ def upgrade_authorizations(run_dir, etc_dir, markers, blockers):
                     or path.read_bytes().strip() != f'{component}:{sha256_file(policy)}'.encode()):
                 blockers.append('active_authorization_markers')
             roles.add(role)
+        elif marker == 'commerce-stock-authorized':
+            # Three digests; the third needs the database and is checked again by every run.
+            files = (('stock', etc_dir / 'commerce-stock.json'), ('projection', run_dir / 'commerce-stock.env'))
+            approved = path.read_text().splitlines()
+            if any(_safe_stat_file(f) != (True, True) or f'{name}:{sha256_file(f)}' not in approved for name, f in files):
+                blockers.append('active_authorization_markers')
+            roles.add('stock')
         elif marker == DAEMONS['rootedops-order-operator.service']:
             roles.add('operator')
         elif marker in SCHEDULED.values():

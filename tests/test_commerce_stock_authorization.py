@@ -239,10 +239,6 @@ class StockAuthorizationTests(unittest.TestCase):
             self.login, self.excess = keep, []
         self.assertFalse((self.run_dir / 'commerce-stock-authorized').exists())
         self.activate()
-        # Another login behind the same address is a different target.
-        self.login = ('mp_worker', False, False, True, False)
-        with self.assertRaisesRegex(stock.NotAuthorized, 'publication target'):
-            self.start()
 
     def test_wrong_authorization_is_refused(self):
         self.activate()

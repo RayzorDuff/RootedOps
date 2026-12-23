@@ -234,7 +234,7 @@ if (( ! SKIP_SYSTEMD )) && [[ "$SYSTEMD_DIR" == /etc/systemd/system ]]; then
   trap cleanup EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  workers=(rootedops-order-admission dank-usps-label@production dank-usps-tracking@production)
+  workers=(rootedops-order-admission rootedops-stock-publisher rootedops-commerce-notifications rootedops-woo-scheduler dank-usps-label@production dank-usps-tracking@production)
   for base in "${workers[@]}"; do
     if grep -Fxq "$base.timer" <<<"$active"; then
       paused+=("$base.timer")

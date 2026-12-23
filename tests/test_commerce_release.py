@@ -1,0 +1,207 @@
+"""One plan/apply/verify entry point: order, resume, clean installs without credentials, and no writer activation."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / 'scripts'), str(ROOT / 'integrations/commerce')]
+import commerce_release as release  # noqa: E402
+
+LIVE = 'COMMERCE_LIVE_MP_DSN="host=10.0.0.5 dbname=mushroomprocess_bridge user=worker password=TOPSECRET"\n'
+
+
+class ReleaseTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.repo, self.mp = self.base / 'ro', self.base / 'mp'
+        for path in (self.repo / release.APP, self.repo / 'config/systemd', self.mp / 'appsmith', self.mp / 'schema/pgsql/ops', self.base / 'systemd'):
+            path.mkdir(parents=True)
+        (self.repo / release.APP / 'hooks.py').write_text('new')
+        (self.mp / 'appsmith/MushroomProcess.json').write_text('{}')
+        (self.mp / 'schema/pgsql/ops/commerce_completion_grants.sql').write_text('GRANTS')
+        for name in release.deploy.SYSTEMD_UNITS:
+            (self.repo / 'config/systemd' / name).write_text('[Unit]\n')
+        self.env = self.base / '.env'; self.write_env(LIVE)
+        self.args = SimpleNamespace(repo=self.repo, mp_repo=self.mp, dotenv=self.env, python=None, profile=None, state_dir=self.base / 'state',
+                                    systemd_dir=self.base / 'systemd', runtime_user='worker')
+        self.args.state_dir.mkdir(mode=0o700)
+        self.host = dict(running=True, migrations=2, identity=False, grants=False, app='old', plugins=False, n8n='update', published=True,
+                         revision='a' * 40, dirty='', branch='main', receiver=True)
+        self.changes, self.failing = [], None
+        p = patch.object(release.deploy, 'check_venv_psycopg', lambda path: dict(ok=True, version='3')); p.start(); self.addCleanup(p.stop)
+
+    def write_env(self, text):
+        self.env.write_text(text); self.env.chmod(0o600)
+
+    def change(self, name, **state):
+        self.changes.append(name)
+        if self.failing == name:
+            return SimpleNamespace(returncode=1, stdout='', stderr='boom password=TOPSECRET')
+        self.host.update(state)
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+    def run_host(self, argv, *, input=None, stdout=None, **_):
+        h, text = self.host, ' '.join(argv)
+        ok = lambda out='', code=0: SimpleNamespace(returncode=code, stdout=out, stderr='')  # noqa: E731
+        if argv[0] == 'git':
+            return ok({'rev-parse': h['revision'], 'branch': h['branch'], 'status': h['dirty'], 'ls-files': release.APP + '/hooks.py'}[argv[3]] + '\n')
+        if 'inspect' in argv:
+            return ok('true\n' if h['running'] and 'State' in text else 'sha256:img\n' if h['running'] else '', 0 if h['running'] else 1)
+        if 'pg_dump' in text:
+            self.changes.append('backup'); stdout.write(b'dump'); return ok()
+        if 'pg_restore' in text:
+            return ok()
+        if 'deploy_latest_migrations.sh' in text:
+            return ok(f"DEPLOY_LATEST_MIGRATIONS_PLAN_OK: pending_first={h['migrations']} (x)\n") if '--dry-run' in argv else self.change('migrations', migrations=0)
+        if 'provision_stock_publisher.py' in text:
+            if 'check' in argv:
+                return ok(json.dumps(dict(ready=h['identity'], credential=dict(login='x'), problems=[])), 0 if h['identity'] else 1)
+            return self.change('identity', identity=True)
+        if 'psql' in text:
+            return ok('true' if h['grants'] else 'false') if input != 'GRANTS' else self.change('grants', grants=True)
+        if 'sha256sum' in text:
+            return ok(hashlib.sha256((h['app'] if 'exec' in argv else 'old').encode()).hexdigest() + '  hooks.py\n')
+        if 'erpnext/deploy.sh' in text:
+            return self.change('erpnext', app='new')
+        if 'deploy_wordpress.sh' in text:
+            if '--dry-run' in argv:
+                return ok() if h['plugins'] else SimpleNamespace(returncode=1, stdout='', stderr='DRY_RUN: bind-mount refresh would recreate only x')
+            return self.change('wordpress', plugins=True)
+        if 'deploy_commerce.sh' in text:
+            for name in release.deploy.SYSTEMD_UNITS:
+                (self.args.systemd_dir / name).write_text('[Unit]\n')
+            return self.change('services')
+        if 'install_n8n_workflows.py' in text:
+            if 'plan' in argv:
+                return ok(json.dumps(dict(ok=True, workflows=[dict(id='RoCatRequests001', action=h['n8n'], published=h['published'])])))
+            if 'install' in argv:
+                if h['n8n'] == 'unchanged':
+                    return ok()
+                return self.change('n8n', n8n='unchanged', published=False)
+            return self.change('publish', published=True)
+        if argv[:3] == ['sudo', 'test', '-f']:
+            return ok(code=0 if h['receiver'] else 1)
+        if 'commerce_operating_defaults.py' in text:
+            return ok(json.dumps(dict(stock_writers=['stock component'], one_stock_writer=True, shipment_delivery_enabled=True, components={})))
+        raise AssertionError(text)
+
+    def plan(self):
+        report = release.Release(self.args, run=self.run_host).plan()
+        if report['ok']:
+            release.deploy.atomic_write_private(self.args.state_dir / report['plan_sha256'][:16] / 'plan.json', json.dumps(report))
+        return report
+
+    def apply(self, digest):
+        with open(os.devnull, 'w') as quiet, patch.object(sys, 'stderr', quiet):
+            return release.Release(self.args, run=self.run_host).apply(digest)
+
+    def test_upgrade_repeat_and_verify(self):
+        plan = self.plan()
+        self.assertEqual(self.changes, [])
+        self.assertEqual(plan['pending'], ['mushroomprocess_migrations', 'stock_publisher_identity', 'completion_grants', 'erpnext_app',
+                                           'wordpress_plugins', 'host_services', 'n8n_workflows'])
+        self.assertEqual(plan['steps']['n8n_workflows']['publish_again'], ['RoCatRequests001'])
+        self.assertIn('image_note', plan['steps']['erpnext_app'])
+        report = self.apply(plan['plan_sha256'])
+        expected = ['backup', 'migrations', 'identity', 'grants', 'erpnext', 'wordpress', 'services', 'n8n', 'publish']
+        self.assertEqual(self.changes, expected)
+        self.assertFalse(report['writers_authorized'])
+        self.assertNotIn('TOPSECRET', json.dumps([plan, report]))
+        evidence = Path(report['evidence'])
+        self.assertEqual({p.stat().st_mode & 0o077 for p in evidence.iterdir() if p.is_file()}, {0})
+        self.apply(plan['plan_sha256']); self.assertEqual(self.changes, expected)
+        again = self.plan(); self.assertEqual(again['pending'], [])
+        self.apply(again['plan_sha256']); self.assertEqual(self.changes, expected)
+        self.assertTrue(release.Release(self.args, run=self.run_host).verify()['ok'])
+
+    def test_a_failed_step_stops_and_the_same_plan_continues(self):
+        for step in ('migrations', 'identity', 'grants', 'erpnext', 'wordpress', 'services', 'n8n', 'publish'):
+            self.doCleanups(); self.setUp()
+            digest = self.plan()['plan_sha256']
+            self.failing = step
+            with self.subTest(step):
+                with self.assertRaises(release.Stopped) as raised:
+                    self.apply(digest)
+                self.assertNotIn('TOPSECRET', str(raised.exception)); self.assertEqual(self.changes[-1], step)
+                before = list(self.changes); self.failing = None
+                self.apply(digest)
+                self.assertEqual(self.changes[len(before)], step)  # nothing finished is repeated
+                self.assertTrue(self.host['published'])
+
+    def test_a_clean_host_without_credentials_is_not_blocked(self):
+        self.write_env('OTHER=1\n'); self.host.update(running=False, receiver=False)
+        plan = self.plan()
+        self.assertTrue(plan['ok']); self.assertEqual(plan['pending'], [])
+        self.assertEqual({r['state'] for n, r in plan['steps'].items() if n not in ('sources', 'runtime', 'internal_credentials', 'appsmith')}, {'unconfigured'})
+        self.assertIn('stock', plan['steps']['internal_credentials']['roles_without_settings'])
+        self.apply(plan['plan_sha256']); self.assertEqual(self.changes, [])
+        # The database exists already, but nothing external: only its schema is brought up to date.
+        self.host.update(running=True, app='new', plugins=True, n8n='unchanged')
+        plan = self.plan(); self.assertEqual(plan['pending'], ['mushroomprocess_migrations'])
+        self.apply(plan['plan_sha256']); self.assertEqual(self.changes, ['backup', 'migrations'])
+
+    def test_what_was_not_reviewed_is_not_applied(self):
+        digest = self.plan()['plan_sha256']
+        with self.assertRaisesRegex(release.Stopped, 'No stored plan'):
+            self.apply('0' * 64)
+        self.host['revision'] = 'b' * 40
+        with self.assertRaisesRegex(release.Stopped, 'changed since the plan'):
+            self.apply(digest)
+        self.host['revision'] = 'a' * 40; self.host['dirty'] = ' M x'
+        with self.assertRaisesRegex(release.Stopped, 'sources'):
+            self.apply(digest)
+        self.assertEqual(self.changes, [])
+        self.host['dirty'] = ''; self.host['branch'] = 'feature'
+        self.assertEqual(self.plan()['blocked'], ['erpnext_app'])
+
+    def test_no_step_activates_a_writer(self):
+        text = (ROOT / 'scripts/commerce_release.py').read_text()
+        for word in ("'activate'", 'enable-catalog', "'systemctl'", '-authorized'):
+            self.assertNotIn(word, text)
+
+
+class WordPressImageTests(unittest.TestCase):
+    """deploy_wordpress.sh recreates the container only with the image that is running."""
+    def test_refresh_keeps_the_image(self):
+        for resolved, expected in (('sha256:old', 0), ('sha256:new', 1)):
+            with self.subTest(resolved), TemporaryDirectory() as tmp:
+                base = Path(tmp); calls = base / 'calls'; done = base / 'done'
+                (base / 'docker').write_text(f'''#!/usr/bin/env bash
+printf '%s\\n' "$*" >> {calls}
+case "$*" in
+ *State.Running*) echo true ;;
+ "inspect --format {{{{.Image}}}} wp") echo sha256:old ;;
+ *compose.service*) echo dank-wordpress ;;
+ *"compose.project\\"}}}}"*) echo store ;;
+ *config_files*) echo {base}/compose.yml ;;
+ *working_dir*) echo {base} ;;
+ *"json .Mounts"*) python3 -c 'import json; print(json.dumps([dict(Type="bind", RW=False, Source="{ROOT}/wordpress/dank-mu-plugins/" + n, Destination="/var/www/html/wp-content/mu-plugins/" + n) for n in ("rootedops-customer-webhook.php", "rootedops-fulfillment.php", "rootedops-ecwid-history.php", "rootedops-shipping-default.php", "rootedops-jurisdiction.php")]))' ;;
+ *"config --format json"*) echo '{{"services":{{"dank-wordpress":{{"image":"wp:reviewed"}}}}}}' ;;
+ "image inspect"*) echo {resolved} ;;
+ *" up "*) touch {done} ;;
+ *sha256sum*) if [[ -e {done} ]]; then sha256sum "{ROOT}/wordpress/dank-mu-plugins/${{@: -1}}" 2>/dev/null || sha256sum "{ROOT}/wordpress/dank-mu-plugins/$(basename "${{@: -1}}")"; else echo "stale  x"; fi ;;
+esac
+''')
+                (base / 'docker').chmod(0o755); (base / 'compose.yml').write_text('services: {}\n')
+                (base / 'sleep').write_text('#!/bin/sh\n'); (base / 'sleep').chmod(0o755)
+                result = subprocess.run(['bash', str(ROOT / 'scripts/deploy_wordpress.sh'), '--container', 'wp', '--skip-http', '--env-file', str(base / 'none')],
+                                        env=dict(os.environ, PATH=f'{base}:' + os.environ['PATH'], DANK_WP_DOCKER_DIRECT='1'), text=True, capture_output=True)
+                self.assertEqual(result.returncode, expected, result.stdout[-800:] + result.stderr[-800:])
+                recreated = [c for c in calls.read_text().splitlines() if ' up ' in c]
+                self.assertEqual(len(recreated), 1 - expected)
+                if recreated:
+                    self.assertIn('--no-deps --pull never dank-wordpress', recreated[0]); self.assertIn('IMAGE_UNCHANGED', result.stdout)
+                else:
+                    self.assertIn('names another WordPress image', result.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()

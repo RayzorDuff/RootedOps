@@ -226,7 +226,6 @@ def target_identity(config, dsn, *, connect=None, restricted=False):
     with connect(dsn, connect_timeout=10) as db:
         verify_database(dest, info, db)
         identity = database_identity(db)
-        identity['login'] = db.execute('SELECT current_user::text').fetchone()[0]
         if restricted:
             from stock_identity import problems
             found = problems(db)

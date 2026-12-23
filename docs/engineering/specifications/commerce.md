@@ -105,6 +105,8 @@ available for controlled cutover and rollback:
 ### Publication authorization and completion scopes
 
 - The stock marker holds `stock:<policy sha256>`, `projection:<DSN file sha256>` and `target:<sha256 of the reached target>`. The publisher recomputes the first two from its own systemd credentials before connecting and the third from the open connection. A marker of any other shape is refused.
+- The stock login may execute only MushroomProcess `mp_stock_publisher(jsonb)` (actions `active_cohort`, `inventory`, `confirm_stock`, `record_visibility`). Activation tests effective rights as that login, including inherited and `PUBLIC` ones. A maintained unit never falls back to direct table reads.
+- WordPress settings are compared with the proposed stock policy (`shop_check`) before any previous publisher stops: origin, integration switch, required functions, and an integer cutoff equal to the policy's.
 - An isolated target is identified by the declared database host and PostgreSQL system identifier in addition to its database name.
 - WooCommerce order completion accepts two signed scopes with separate keys: the Clover clearance (`ROOTEDOPS_COMPLETION_KEY`) and `zero-balance-v1` (`ROOTEDOPS_ZERO_BALANCE_KEY`). Equal keys disable the second scope. It requires the same policy ID in the worker's `zero_balance_completion` block and in `ROOTEDOPS_ZERO_BALANCE_POLICY`, a 0.00 total, and no payment method, transaction or refund.
 - Automatic completion is authorized per order by MushroomProcess migration 103. `mp_commerce_completion_evidence` returns ready or the first unmet reason; `mp_commerce_record_completion` records `authorized` with the evidence and policy digests before WooCommerce is asked, and `completed` or `review` after. `completed` is final. The audit table is append-only.
@@ -152,3 +154,14 @@ municipal decisions or retailer fee exemption. Operator approval is still
 required for the jurisdiction/method cohorts, exemptions, retailer status,
 liability accounts and Woo parity. See the
 [operator contract](../../operations/commerce.md#address-resolution-contract).
+
+### Release and recovery interface
+
+`scripts/commerce_release.py` is the one entry point for bringing commerce software up to date. Bare-metal recovery calls it instead of keeping a second procedure:
+
+- Fresh installation, restore and upgrade differ only in what already exists. Each step reports `current`, `pending`, `unconfigured`, `manual` or `blocked`; a missing container or credential is `unconfigured` and never stops unrelated steps.
+- Host differences are data: `--profile` names containers, databases, the ERPNext site and an isolated target. A null value leaves that part unmanaged.
+- `apply` accepts only the SHA-256 of a stored plan, which covers both revisions, the profile and the pending steps. It is resumable, and exit status 0 means that every step ended `current`, `unconfigured` or `manual`.
+- It writes no authorization marker, enables no timer and does not run the stock and catalog cutover. A recovery therefore ends with writers off. Enabling them is a later reviewed step on that host, with new activations; markers and projections are never restored.
+- After a restore, `provision_stock_publisher.py provision` reconciles the login with the credential in the restored `.env`.
+- It never builds or promotes an ERPNext image and never changes the WordPress image.

@@ -403,6 +403,25 @@ class ReleaseBDeployTests(unittest.TestCase):
                                                runtime_root=runtime, in_place_upgrade=True)
             self.assertIn('active_authorization_markers', blocked['blockers'])
 
+    def test_in_place_upgrade_accepts_the_stock_marker_only_for_the_installed_policy_and_projection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run, etc = Path(tmp) / 'run', Path(tmp) / 'etc'
+            run.mkdir(); etc.mkdir()
+            def write(path, text):
+                path.write_text(text); path.chmod(0o600)
+            write(etc / 'commerce-stock.json', '{}'); write(run / 'commerce-stock.env', 'X=1\n')
+            marker = run / 'commerce-stock-authorized'
+            write(marker, f"stock:{deploy.sha256_file(etc / 'commerce-stock.json')}\n"
+                          f"projection:{deploy.sha256_file(run / 'commerce-stock.env')}\ntarget:{'a' * 64}\n")
+            blockers = []
+            self.assertEqual(deploy.upgrade_authorizations(run, etc, [marker.name], blockers), {'stock'})
+            self.assertEqual(blockers, [])
+            for path in (etc / 'commerce-stock.json', run / 'commerce-stock.env'):
+                keep = path.read_text(); write(path, keep + ' '); blockers = []
+                deploy.upgrade_authorizations(run, etc, [marker.name], blockers)
+                self.assertEqual(blockers, ['active_authorization_markers']); write(path, keep)
+        self.assertLessEqual({'rootedops-stock-publisher', 'rootedops-commerce-notifications', 'rootedops-woo-scheduler'}, set(deploy.SCHEDULED))
+
     def test_catalog_endpoints_project_minimal_roles_and_activate_only_the_exact_projection(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location('endpoint', ROOT / 'scripts/commerce_catalog_endpoint.py')

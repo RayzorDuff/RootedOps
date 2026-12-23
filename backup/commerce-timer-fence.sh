@@ -30,6 +30,10 @@ fence_commerce_timers() {
       services+=("${timer%.timer}.service")
       continue
     fi
+    if [[ "$timer" == dank-woo-stock.timer && "$state" == not-found ]]; then
+      # Replaced by the scoped publisher; a clean installation never had it.
+      [[ $(commerce_systemctl show rootedops-stock-publisher.timer --property=LoadState --value) == loaded ]] && continue
+    fi
     [[ "$state" == loaded ]] || { echo "Missing commerce timer: $timer" >&2; return 1; }
     services+=("${timer%.timer}.service")
     state=$(commerce_systemctl show "$timer" --property=ActiveState --value) || return 1

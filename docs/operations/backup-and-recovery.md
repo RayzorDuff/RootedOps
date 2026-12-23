@@ -51,6 +51,8 @@ With fencing enabled, the backup stops future triggers from `dank-customer-sync.
 
 Only timers active before backup are restarted. Timers remain fenced through remote publication and retention; container/timer cleanup also runs on failure, interrupt or termination. A hard kill or host power loss cannot run shell cleanup and requires manual state reconciliation.
 
+A host without `dank-woo-stock.timer` is accepted only when `rootedops-stock-publisher.timer` is installed.
+
 This safeguard covers the reviewed timer and service pairs only. It does not block manual sync commands, other schedulers or external providers. Keep those writers out of the maintenance window. Before enabling fencing on another installation, verify unit names, oneshot behavior and the backup owner's sudo access.
 
 ### Scheduler and configuration review

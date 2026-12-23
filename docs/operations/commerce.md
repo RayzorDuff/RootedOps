@@ -339,15 +339,13 @@ explicitly reviewed mapping lifecycle shared consistently by stock publication
 1. Apply MushroomProcess migration `074_inventory_commerce_mapping.sql` then
    `075_preserve_disabled_order_holds.sql`. Provision `mp_catalog_operator` and `mp_catalog_worker` with
    `074_catalog_provision.sql` / `074_catalog_verify_roles.sql`.
-2. Deploy `rootedops_commerce` `0.3.12` and update the stock publisher checkout
-   (`~/commerce-migration/woo-public-opening-code` on the Linode host).
+2. Deploy the current `rootedops_commerce` app.
 3. Run `bootstrap_existing_cohort` against the exact existing 24-product
    `orders.json` cohort (`ecommerce_id` 62–85) without altering published stock
    or storefront content.
-4. Set `"catalog_mode": "dynamic_reviewed"` and `"min_active_mappings": 24` in
-   private `orders.json` only after verifying readback. Legacy 24-product mode
-   (`"catalog_mode": "legacy_24"`) remains the default when `catalog_mode` is
-   omitted; any unrecognized `catalog_mode` fails closed.
+4. Switch both policies to `"catalog_mode": "dynamic_reviewed"` with the
+   [cutover procedure](#move-from-the-previous-publisher). `legacy_24` remains the
+   default when `catalog_mode` is omitted; any unrecognized value fails closed.
 5. **Consistent fail-closed admission (`dynamic_reviewed`)**: Stock publication
    (`scripts/commerce_stock_publish_local.py`, `integrations/commerce/mp_publication.py`),
    order review (`production_order.py review`), and order admission (`work-once`,
@@ -554,7 +552,7 @@ recorded in the [catalog request execution decision](../engineering/decisions/ca
 | Reviewed publication, editorial check | same run, after creation and link requests | every minute |
 | Visibility apply (*Apply to Woo*) and its reconciliation | same run, after publication | every minute |
 | ERPNext Item Groups | n8n **RootedOps - Catalog Item Groups** | operator request within 5 minutes; otherwise every 12 hours |
-| Remote shutdown after *Disable* | stock publication readback (`dank-woo-stock.timer`) | every minute |
+| Remote shutdown after *Disable* | stock publication readback (`rootedops-stock-publisher.timer`) | every minute |
 | Tax readiness | reviewed catalog tax reconciler (`rootedops-catalog-tax.timer`) | its existing schedule |
 
 Each request has exactly one executor, so nothing is claimed twice. Automatic
@@ -1120,7 +1118,58 @@ Receipts and idempotency stay in the inbox and ERP. Before activation, enable an
 
 ### Scoped stock publisher
 
-The `stock` component installs `rootedops-stock-publisher.{service,timer}`, which run `scripts/commerce_stock_publish_local.py` under the `stock` role projection and the `commerce-stock-authorized` marker. It replaces the hand-made `dank-woo-stock` units. The installer refuses while `dank-woo-stock.timer` is still active, so the two publishers never run together. Migrate one host at a time: stop and disable the old timer, then install and activate the new component.
+The `stock` component installs `rootedops-stock-publisher.{service,timer}`, which run `scripts/commerce_stock_publish_local.py` under the `stock` role projection and the `commerce-stock-authorized` marker. It replaces the hand-made `dank-woo-stock` units.
+
+#### Stock publisher login
+
+The publisher uses its own MushroomProcess login, `mp_stock_publisher`, stored as `COMMERCE_STOCK_MP_DSN` in the private `.env`. After MushroomProcess migration 104 its only right is to run the function `mp_stock_publisher(jsonb)`. Through it the publisher reads the reviewed cohort and its inventory, takes a publication revision number and records stock and visibility confirmations. It is restricted, but not read-only. It cannot read tables, or change orders, payments, fulfillment, physical inventory or other catalog fields. The general catalog functions stay closed to it because they also allow unrelated catalog changes.
+
+Run as root with the commerce environment:
+
+```bash
+PY="$PWD/.commerce-venv/bin/python"
+sudo "$PY" scripts/provision_stock_publisher.py check --dotenv "$PWD/.env"
+sudo "$PY" scripts/provision_stock_publisher.py provision --dotenv "$PWD/.env"
+```
+
+`provision` can be repeated. It keeps a stored password that works, and reduces an existing `mp_stock_publisher` login to the one function. It checks direct, inherited and `PUBLIC` rights as that login before it stores anything. After a database restore, run it again. To change the password, stop the timer, remove the authorization, rotate, and then install and activate the component again:
+
+```bash
+sudo systemctl stop rootedops-stock-publisher.timer
+sudo python3 scripts/deploy_commerce_release_b.py rollback --component stock
+sudo "$PY" scripts/provision_stock_publisher.py rotate --confirm mp_stock_publisher --dotenv "$PWD/.env"
+```
+
+#### Compare the stock policy with WordPress
+
+WordPress accepts stock only when `ROOTEDOPS_MP_WOO_CUTOFF` is an integer equal to the policy's `not_before_gmt`. This cutoff can differ from the one for order admission, so never copy it from the order policy without this check:
+
+```bash
+sudo "$PY" -B scripts/commerce_stock_publish_local.py --preflight --config /etc/rootedops/commerce-stock.json
+```
+
+It compares the origin, integration switch, required functions, and the cutoff's value and type with the running WordPress. It changes nothing and can run while another publisher works. `plan` and `install` for the `stock` component, the activation and the cutover all make the same comparison and stop on a difference. Keep the established cutoff and correct the policy, not WordPress.
+
+#### Move from the previous publisher
+
+Use this once on a host where `dank-woo-stock.timer` still publishes and orders still use the fixed list (`legacy_24`). First bring the software up to date with the [release procedure](commerce-release-b.md#8-install-or-upgrade), which also creates the login.
+
+```bash
+sudo "$PY" scripts/commerce_catalog_cutover.py plan --dotenv "$PWD/.env"
+# Review the output, then use its plan_sha256:
+sudo "$PY" scripts/commerce_catalog_cutover.py apply --dotenv "$PWD/.env" --confirm-plan-sha256 "$PLAN"
+sudo "$PY" scripts/commerce_catalog_cutover.py status --dotenv "$PWD/.env"
+```
+
+`plan` changes no service. It compares the reviewed cohort with the fixed list, WooCommerce and ERPNext, and checks inventory pool ownership and open orders. It lists products that would start or stop being published, and writes candidate policies. The order policy changes only `catalog_mode`. The stock cutoff comes from the previous publisher's own policy. If that cannot be read, the order policy's value is proposed, and `stock_cutoff.source` says so. Use `--stock-not-before-gmt` to state it. In every case it must match WordPress.
+
+`apply` checks again and then stops order admission and the previous publisher, waits for running work, disables the previous timer, installs and activates the scoped publisher, and waits for a verified publication. Only then does it activate order admission with the same reviewed catalog. Admission that was off stays off. A failed check before the first stop leaves the previous publisher running. If a later step fails, neither publisher runs. Correct the cause and repeat the same `apply`; it continues, also after a reboot.
+
+`rollback --confirm-plan-sha256 "$PLAN"` returns to the previous publisher only while the catalog still equals the fixed list, as described under [rollback preconditions](#cohort-bootstrap-dynamic-publication-and-rollback). Otherwise it refuses and leaves the running publisher alone. The cutover never bootstraps a catalog or enables a disabled mapping.
+
+#### Install and activate by hand
+
+A new installation has no previous publisher, so it uses the component commands directly. The installer refuses while `dank-woo-stock.timer` is active.
 
 ```bash
 sudo python3 scripts/deploy_commerce_release_b.py plan --components stock --roles stock --dotenv "$PWD/.env"
@@ -1137,7 +1186,7 @@ A failed publisher also makes the next fenced backup stop before capture, becaus
 
 **One stock publisher.** Activation and every run refuse while a `dank-woo-stock` timer or service is active, and the old command refuses while the new component is authorized. The order worker's `publication_enabled` also publishes stock, so activation refuses to combine it with the `stock` component. Use `shipment_delivery_enabled` instead: the worker then sends committed shipments to ERPNext and WooCommerce and leaves stock alone. It needs `COMMERCE_SHIPMENT_EVIDENCE_KEY`, `WOO_MP_AUTHORIZATION` and `woo_origin` in the order policy. `production_order.py deliver-shipments` does the same once.
 
-The worker's MushroomProcess login needs only the read grants in MushroomProcess `schema/pgsql/ops/commerce_stock_read_grants.sql`. The backup writer fence stops and drains this timer like the other commerce writers.
+The backup writer fence stops and drains this timer like the other commerce writers.
 
 **After a reboot or restore**, the role projection and marker in `/run/rootedops` are gone, and the timer's runs are skipped (`ConditionPathExists`). The same applies to the admission worker. To reauthorize either one, stop its timer and remove any leftover marker, because `install` refuses to change an active or authorized component and prints this step. Then run `install` and `activate` with the reviewed policy hash, and start the timer again. An activation with a different hash is refused.
 
