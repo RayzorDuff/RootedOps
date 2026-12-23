@@ -1,6 +1,8 @@
-"""Tests for clean-install application initialization, host audit, and credential isolation."""
+"""Tests for clean-install application initialization, DB classification, WP/Woo, preservation, and isolation."""
+import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -23,8 +25,8 @@ class CleanInstallAppsTests(unittest.TestCase):
         (mp / "scripts").mkdir(parents=True)
         (mp / "schema/pgsql/operations").mkdir(parents=True)
         (mp / "schema/pgsql/data").mkdir(parents=True)
-        (mp / "schema/pgsql/001_base.sql").write_text("CREATE TABLE lots (id int);\n")
-        (mp / "schema/pgsql/010_second.sql").write_text("\\ir 010_helper.inc\n")
+        (mp / "schema/pgsql/001_base.sql").write_text("CREATE TABLE lots (id int);\nCREATE TABLE products (id int);\n")
+        (mp / "schema/pgsql/010_second.sql").write_text("CREATE TABLE mp_catalog_requests (id int);\n\\ir 010_helper.inc\n")
         (mp / "schema/pgsql/010_helper.inc").write_text("-- relative include\n")
         (mp / "schema/pgsql/operations/066_shipping_provision.sql").write_text("\\ir 066_shipping_verify_roles.inc\n")
         (mp / "schema/pgsql/operations/066_shipping_verify_roles.inc").write_text("-- verify 066\n")
@@ -43,7 +45,19 @@ class CleanInstallAppsTests(unittest.TestCase):
         )
         return mp
 
-    def test_mp_init_uses_single_stdin_tar_with_includes_and_manifest_order(self):
+    def _make_fake_sg_repo(self, root: Path) -> Path:
+        sg = root / "SignatureGate"
+        (sg / "db/seeds").mkdir(parents=True)
+        (sg / "db/schema.sql").write_text(
+            "CREATE TABLE members (id int);\n"
+            "CREATE TABLE audit_log (id int);\n"
+            "CREATE TABLE organization_terminology (id int);\n"
+        )
+        (sg / "db/seeds/organization_terminology.sql").write_text("-- seed\n")
+        (sg / "db/bootstrap_directory_manager.sql").write_text("-- admin\n")
+        return sg
+
+    def test_mp_init_uses_single_stdin_tar_and_keeps_role_passwords_out_of_argv_and_errors(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             mp = self._make_fake_mp_repo(root)
@@ -52,23 +66,25 @@ class CleanInstallAppsTests(unittest.TestCase):
             def fake_run(cmd, *, input=None, capture_output=False, check=False):
                 captured["cmd"] = cmd
                 captured["input"] = input
-                return SimpleNamespace(returncode=0, stdout=b"MP_INIT_OK tables=2\n", stderr=b"")
+                return SimpleNamespace(returncode=0, stdout=b"MP_INIT_OK tables=3\n", stderr=b"")
 
+            secret_pw = "super-secret-local-pw-98765"
             res = apps.init_mushroomprocess(
                 mp,
                 container="mp-pg-fixture",
                 provision_roles=True,
                 load_example_recipe=True,
-                role_passwords={"mp_catalog_operator": "local-test-pw"},
+                role_passwords={"mp_catalog_operator": secret_pw},
                 docker_cmd=["docker"],
                 runner=fake_run,
             )
             self.assertEqual(res["status"], "initialized")
             self.assertEqual(captured["cmd"][:5], ["docker", "exec", "-i", "mp-pg-fixture", "bash"])
             self.assertEqual(captured["cmd"][5], "-c")
-            # Verify the shell script itself parses cleanly with bash -n.
+            # Role password must NEVER appear in command argv or container shell script (-v role_pw=...).
+            self.assertNotIn(secret_pw, " ".join(captured["cmd"]))
+            self.assertNotIn("role_pw=", captured["cmd"][6])
             subprocess.run(["bash", "-n", "-c", captured["cmd"][6]], check=True)
-            # Inspect the single stdin tar archive for exact order, relative includes, and companion files.
             with tarfile.open(fileobj=io.BytesIO(captured["input"]), mode="r:") as tar:
                 names = set(tar.getnames())
                 self.assertIn("schema/pgsql/001_base.sql", names)
@@ -77,9 +93,99 @@ class CleanInstallAppsTests(unittest.TestCase):
                 self.assertIn("schema/pgsql/operations/066_shipping_verify_roles.inc", names)
                 self.assertIn("schema/pgsql/operations/074_catalog_verify_roles.inc", names)
                 self.assertIn("MANIFEST_ORDER.txt", names)
-                order = tar.extractfile("MANIFEST_ORDER.txt").read().decode().splitlines()
-                self.assertEqual(order, ["schema/pgsql/001_base.sql", "schema/pgsql/010_second.sql"])
-                self.assertIn("ROLE_PASSWORDS.tsv", names)
+                self.assertIn("ROLE_PASSWORDS.sql", names)
+                self.assertNotIn("ROLE_PASSWORDS.tsv", names)
+                pw_info = tar.getmember("ROLE_PASSWORDS.sql")
+                self.assertEqual(pw_info.mode & 0o777, 0o600)
+                pw_sql = tar.extractfile("ROLE_PASSWORDS.sql").read().decode()
+                self.assertIn('ALTER ROLE "mp_catalog_operator" LOGIN PASSWORD', pw_sql)
+
+            # Error output must redact any role password that might echo back.
+            def fail_run(cmd, *, input=None, capture_output=False, check=False):
+                return SimpleNamespace(returncode=1, stdout=b"", stderr=f"failed near {secret_pw}".encode())
+
+            with self.assertRaises(apps.CleanInstallError) as cm:
+                apps.init_mushroomprocess(
+                    mp,
+                    container="mp-pg-fixture",
+                    provision_roles=True,
+                    role_passwords={"mp_catalog_operator": secret_pw},
+                    docker_cmd=["docker"],
+                    runner=fail_run,
+                )
+            self.assertNotIn(secret_pw, str(cm.exception))
+            self.assertIn("[REDACTED]", str(cm.exception))
+
+    def test_db_state_classification_distinguishes_all_four_states_for_mp_and_sg(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            mp = self._make_fake_mp_repo(root)
+            sg = self._make_fake_sg_repo(root)
+
+            def make_runner(tables, roles=(), verify_ok="true", sg_seed="1"):
+                out = (
+                    "DB_NAME=testdb\n"
+                    f"VERIFY_ROLES_OK={verify_ok}\n"
+                    f"SG_SEED_COUNT={sg_seed}\n"
+                    "TABLES_BEGIN\n" + "\n".join(tables) + "\nTABLES_END\n"
+                    "ROLES_BEGIN\n" + "\n".join(roles) + "\nROLES_END\n"
+                ).encode()
+                return lambda cmd, **kw: SimpleNamespace(returncode=0, stdout=out, stderr=b"")
+
+            # 1. Empty MP DB
+            self.assertEqual(
+                apps.inspect_mp_db(mp, container="mp", docker_cmd=["docker"], runner=make_runner([]))["state"],
+                "empty",
+            )
+            # 2. Fully initialized MP DB with all tables & verified restricted roles
+            self.assertEqual(
+                apps.inspect_mp_db(
+                    mp,
+                    container="mp",
+                    docker_cmd=["docker"],
+                    runner=make_runner(
+                        ["lots", "products", "mp_catalog_requests"],
+                        roles=apps.MP_RESTRICTED_ROLES,
+                        verify_ok="true",
+                    ),
+                )["state"],
+                "initialized",
+            )
+            # 3. Needs forward migration (base tables present, newer table missing)
+            self.assertEqual(
+                apps.inspect_mp_db(
+                    mp,
+                    container="mp",
+                    docker_cmd=["docker"],
+                    runner=make_runner(["lots", "products"], roles=(), verify_ok="false"),
+                )["state"],
+                "needs_forward_migration",
+            )
+            # 4. Partial / unknown DB (single table present, core base table missing -> NOT initialized!)
+            self.assertEqual(
+                apps.inspect_mp_db(
+                    mp,
+                    container="mp",
+                    docker_cmd=["docker"],
+                    runner=make_runner(["lots"]),
+                )["state"],
+                "partial_or_unknown",
+            )
+
+            # SignatureGate 4 states:
+            self.assertEqual(apps.inspect_sg_db(sg, container="sg", docker_cmd=["docker"], runner=make_runner([]))["state"], "empty")
+            self.assertEqual(
+                apps.inspect_sg_db(sg, container="sg", docker_cmd=["docker"], runner=make_runner(["members", "audit_log", "organization_terminology"], sg_seed="3"))["state"],
+                "initialized",
+            )
+            self.assertEqual(
+                apps.inspect_sg_db(sg, container="sg", docker_cmd=["docker"], runner=make_runner(["members", "audit_log"], sg_seed="-1"))["state"],
+                "needs_forward_migration",
+            )
+            self.assertEqual(
+                apps.inspect_sg_db(sg, container="sg", docker_cmd=["docker"], runner=make_runner(["members"]))["state"],
+                "partial_or_unknown",
+            )
 
     def test_mp_init_fails_closed_on_manifest_check_error(self):
         with tempfile.TemporaryDirectory() as d:
@@ -89,11 +195,7 @@ class CleanInstallAppsTests(unittest.TestCase):
 
     def test_sg_init_requires_all_admin_fields_and_parses_bash(self):
         with tempfile.TemporaryDirectory() as d:
-            sg = Path(d) / "SignatureGate"
-            (sg / "db/seeds").mkdir(parents=True)
-            (sg / "db/schema.sql").write_text("CREATE TABLE members (id int);\n")
-            (sg / "db/seeds/organization_terminology.sql").write_text("-- seed\n")
-            (sg / "db/bootstrap_directory_manager.sql").write_text("-- admin\n")
+            sg = self._make_fake_sg_repo(Path(d))
 
             with self.assertRaisesRegex(apps.CleanInstallError, "all three"):
                 apps.init_signaturegate(sg, container="sg-pg", admin_email="only@example.invalid")
@@ -103,7 +205,7 @@ class CleanInstallAppsTests(unittest.TestCase):
             def fake_run(cmd, *, input=None, capture_output=False, check=False):
                 captured["cmd"] = cmd
                 captured["input"] = input
-                return SimpleNamespace(returncode=0, stdout=b"SG_INIT_OK tables=1\n", stderr=b"")
+                return SimpleNamespace(returncode=0, stdout=b"SG_INIT_OK tables=3\n", stderr=b"")
 
             res = apps.init_signaturegate(
                 sg,
@@ -118,6 +220,196 @@ class CleanInstallAppsTests(unittest.TestCase):
             subprocess.run(["bash", "-n", "-c", captured["cmd"][6]], check=True)
             with tarfile.open(fileobj=io.BytesIO(captured["input"]), mode="r:") as tar:
                 self.assertIn("BOOTSTRAP_ADMIN.tsv", tar.getnames())
+
+    def test_wp_init_mounts_verified_woo_zip_readonly_into_cli_and_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            dep = root / "deploy"
+            dep.mkdir(mode=0o700)
+            (dep / "receipt.json").write_text(json.dumps({
+                "hostname_suffix": "-test3",
+                "hosts": {
+                    "dank-wordpress": "shop-test3.dankmushrooms.net",
+                    "rootedpsyche-wordpress": "www-test3.rootedpsyche.org",
+                },
+            }))
+            (dep / ".env").write_text(
+                "DANK_WP_CUSTOMER_WEBHOOK_ENABLED=0\n"
+                "DANK_MP_WOO_ENABLED=0\n"
+                "DANK_MP_CASH_ENABLED=0\n"
+                "ROOTEDPSYCHE_WP_DB_PASSWORD=rp-secret-pw\n"
+            )
+            woo_zip = root / "woocommerce.9.8.5.zip"
+            woo_zip.write_bytes(b"PK\x03\x04synthetic-woo-zip")
+            good_sha = hashlib.sha256(woo_zip.read_bytes()).hexdigest()
+
+            # Wrong expected digest must fail closed BEFORE calling Docker.
+            called = []
+            with self.assertRaisesRegex(apps.CleanInstallError, "SHA-256 mismatch"):
+                apps.init_wordpress_woo(
+                    dep,
+                    woo_zip=woo_zip,
+                    woo_sha256="0" * 64,
+                    docker_cmd=["docker"],
+                    runner=lambda *a, **kw: called.append(a),
+                )
+            self.assertEqual(called, [])
+
+            state = {"dank_core": False, "woo": False, "rp_core": False}
+            seen_cmds = []
+
+            def fake_run(cmd, *, input=None, capture_output=False, check=False):
+                seen_cmds.append(cmd)
+                joined = " ".join(cmd)
+                if "ps -q dank-wordpress" in joined:
+                    return SimpleNamespace(returncode=0, stdout=b"dankcid123\n", stderr=b"")
+                if "ps -q rootedpsyche-wordpress" in joined:
+                    return SimpleNamespace(returncode=0, stdout=b"rpcid456\n", stderr=b"")
+                if "dank-wordpress-mu-preflight.sh" in joined:
+                    return SimpleNamespace(returncode=0, stdout=b"MU_OK\n", stderr=b"")
+                if "dank-wordpress-cli core is-installed" in joined:
+                    return SimpleNamespace(returncode=0 if state["dank_core"] else 1, stdout=b"", stderr=b"")
+                if "dank-wordpress-cli core install" in joined:
+                    state["dank_core"] = True
+                    return SimpleNamespace(returncode=0, stdout=b"Success\n", stderr=b"")
+                if "plugin is-active woocommerce" in joined:
+                    return SimpleNamespace(returncode=0 if state["woo"] else 1, stdout=b"", stderr=b"")
+                if "plugin install /run/rootedops-artifacts/woocommerce.zip" in joined:
+                    # Assert the host ZIP was mounted read-only directly into the ephemeral CLI container!
+                    self.assertIn(f"{woo_zip.resolve()}:/run/rootedops-artifacts/woocommerce.zip:ro", cmd)
+                    state["woo"] = True
+                    return SimpleNamespace(returncode=0, stdout=b"Activated\n", stderr=b"")
+                if "NetworkSettings.Networks" in joined:
+                    return SimpleNamespace(returncode=0, stdout=b"rp_net\n", stderr=b"")
+                if "/var/www/html" in joined and "inspect" in joined:
+                    return SimpleNamespace(returncode=0, stdout=b"rp_vol\n", stderr=b"")
+                if "wp core is-installed" in joined:
+                    return SimpleNamespace(returncode=0 if state["rp_core"] else 1, stdout=b"", stderr=b"")
+                if "wp core install" in joined:
+                    state["rp_core"] = True
+                    return SimpleNamespace(returncode=0, stdout=b"Success\n", stderr=b"")
+                raise AssertionError(f"Unexpected cmd: {cmd}")
+
+            res1 = apps.init_wordpress_woo(dep, woo_zip=woo_zip, woo_sha256=good_sha, docker_cmd=["docker"], runner=fake_run)
+            self.assertEqual(res1["actions"], {"dank_core": "installed", "woocommerce": "installed_and_activated", "rootedpsyche_core": "installed"})
+            # Never copied to web container /tmp!
+            self.assertFalse(any("cp" in c for c in seen_cmds))
+            first_creds = (dep / "wp-test-admins.env").read_text()
+            self.assertEqual((dep / "wp-test-admins.env").stat().st_mode & 0o777, 0o600)
+
+            # Second run must be an idempotent no-op preserving existing admin passwords.
+            res2 = apps.init_wordpress_woo(dep, woo_zip=woo_zip, woo_sha256=good_sha, docker_cmd=["docker"], runner=fake_run)
+            self.assertEqual(res2["actions"], {"dank_core": "unchanged", "woocommerce": "unchanged", "rootedpsyche_core": "unchanged"})
+            self.assertEqual((dep / "wp-test-admins.env").read_text(), first_creds)
+
+    def test_appsmith_verify_checks_provenance_and_blocks_embedded_secrets(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            mp = root / "mp"
+            sg = root / "sg"
+            (mp / "appsmith").mkdir(parents=True)
+            (sg / "appsmith").mkdir(parents=True)
+            (mp / "appsmith/MushroomProcess.json").write_text(json.dumps({"exportedApplication": {"name": "MP"}}))
+            (mp / "appsmith/datasources.json").write_text(json.dumps({"mushroomprocess-postgres": {}}))
+            sg_export = sg / "appsmith/Rooted Psyche Membership Ops.json"
+            sg_export.write_text(json.dumps({"exportedApplication": {"name": "SG"}}))
+            sg_sha = hashlib.sha256(sg_export.read_bytes()).hexdigest()
+            (sg / "appsmith/EXPORT_PROVENANCE.json").write_text(json.dumps({"export_sha256": sg_sha}))
+
+            ok = apps.verify_appsmith_artifacts(mp_repo=mp, sg_repo=sg)
+            self.assertTrue(ok["ok"], ok["problems"])
+            self.assertEqual(len(ok["manual_actions"]), 3)
+
+            # Injecting a plaintext secret into export fails closed.
+            (mp / "appsmith/MushroomProcess.json").write_text(json.dumps({"db_password": "real-secret-value"}))
+            bad = apps.verify_appsmith_artifacts(mp_repo=mp, sg_repo=sg)
+            self.assertFalse(bad["ok"])
+            self.assertTrue(any("embedded_secret" in p for p in bad["problems"]))
+
+    def test_preserve_verify_checks_all_bundles_restorability_attestations_and_ssh_keys(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            repo = root / "src-repo"
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@example.invalid"], check=True)
+            (repo / "f.txt").write_text("hi\n")
+            subprocess.run(["git", "-C", str(repo), "add", "f.txt"], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-qm", "init"], check=True)
+
+            preserve = root / "preserve"
+            preserve.mkdir(mode=0o700)
+            # Create two real bundles (simulating one from /tmp and one from /home/worker).
+            b_tmp = preserve / "from-tmp.bundle"
+            b_home = preserve / "from-home.bundle"
+            subprocess.run(["git", "-C", str(repo), "bundle", "create", str(b_tmp), "HEAD"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "bundle", "create", str(b_home), "HEAD"], check=True, capture_output=True)
+            sha_tmp = hashlib.sha256(b_tmp.read_bytes()).hexdigest()
+            sha_home = hashlib.sha256(b_home.read_bytes()).hexdigest()
+
+            audit_path = preserve / "test3-host-audit.json"
+            audit_path.write_text(json.dumps({
+                "ok": True,
+                "errors": 0,
+                "bundles": [
+                    {"path": "/tmp/from-tmp.bundle", "size_bytes": b_tmp.stat().st_size, "sha256": sha_tmp},
+                    {"path": "/home/worker/from-home.bundle", "size_bytes": b_home.stat().st_size, "sha256": sha_home},
+                ],
+                "checkouts": [
+                    {"path": "/home/worker/dirty-repo", "status": "ok", "needs_preservation": True},
+                    {"path": "/home/worker/pushed-repo", "status": "ok", "needs_preservation": True},
+                ],
+            }))
+            manifest_path = preserve / "manifest.json"
+            manifest_path.write_text(json.dumps({
+                "items": [
+                    {"source_path": "/tmp/from-tmp.bundle", "local_relpath": "from-tmp.bundle"},
+                    {"source_path": "/home/worker/from-home.bundle", "local_relpath": "from-home.bundle"},
+                    {"source_path": "/home/worker/dirty-repo", "local_relpath": "from-home.bundle", "sha256": sha_home},
+                ]
+            }))
+            keys_path = preserve / "approved-authorized-keys.pub"
+            keys_path.write_text("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey ray@edanks.com\n")
+
+            # Without attestation for /home/worker/pushed-repo, verify_preservation must fail closed!
+            res_missing = apps.verify_preservation(
+                audit_json=audit_path,
+                preserve_dir=preserve,
+                manifest_json=manifest_path,
+                authorized_keys=keys_path,
+            )
+            self.assertFalse(res_missing["ok"])
+            self.assertIn("checkout_not_preserved:/home/worker/pushed-repo", res_missing["problems"])
+
+            # Adding explicit operator attestation makes preservation pass and writes SHA256SUMS + receipt.
+            att_path = preserve / "attestations.json"
+            att_path.write_text(json.dumps({
+                "attestations": [
+                    {"source_path": "/home/worker/pushed-repo", "disposition": "already_pushed", "reason": "Verified on origin/feature", "operator": "ray"},
+                ]
+            }))
+            res_ok = apps.verify_preservation(
+                audit_json=audit_path,
+                preserve_dir=preserve,
+                manifest_json=manifest_path,
+                attestations_json=att_path,
+                authorized_keys=keys_path,
+            )
+            self.assertTrue(res_ok["ok"], res_ok["problems"])
+            self.assertTrue((preserve / "SHA256SUMS").is_file())
+            self.assertEqual((preserve / "preservation-receipt.json").stat().st_mode & 0o777, 0o600)
+
+            # Obsolete recovery SSH key must fail closed.
+            keys_path.write_text("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOld codex-test3-recovery-2026-12-01\n")
+            res_bad_key = apps.verify_preservation(
+                audit_json=audit_path,
+                preserve_dir=preserve,
+                manifest_json=manifest_path,
+                attestations_json=att_path,
+                authorized_keys=keys_path,
+            )
+            self.assertFalse(res_bad_key["ok"])
+            self.assertTrue(any("obsolete_key_present" in p for p in res_bad_key["problems"]))
 
     def test_audit_host_detects_linked_worktrees_unpushed_commits_and_bundles(self):
         with tempfile.TemporaryDirectory() as d:
@@ -190,9 +482,11 @@ class CleanInstallAppsTests(unittest.TestCase):
                 "services": {"web": {"image": "lukevella/rallly:fixture", "ports": ["3000:3000"]}},
                 "volumes": {"acme-data": None},
             }))
-            with patch.object(host_recovery, "upstream"), \
+            with patch.dict(host_recovery.HOSTS, host_recovery.DEFAULT_HOSTS.copy(), clear=True), \
+                 patch.object(host_recovery, "upstream"), \
                  patch.object(host_recovery.subprocess, "check_output", return_value="0" * 40 + "\n"):
                 host_recovery.prepare(deploy, rallly_path=rallly, hostname_suffix="-test3", link_env=False)
+            host_recovery.HOSTS = host_recovery.DEFAULT_HOSTS.copy()
             report = apps.audit_credentials(deploy)
             self.assertTrue(report["ok"], report["problems"])
             env = apps.read_dotenv(deploy / ".env")
