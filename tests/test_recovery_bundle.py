@@ -267,6 +267,38 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual([call.args for call in recovery.volume.call_args_list],
                              [('core', 'erpnext-backend', bundle.ERP_ASSETS_TARGET, 'erpnext_assets_00.tgz')])
 
+    def test_historical_multi_volume_restore_replaces_fresh_shared_assets_mount(self):
+        # Fresh host_recovery.prepare() injects a shared erpnext_assets mount into core.yml.
+        # Restoring a historical multi-volume production snapshot must replace that mount cleanly.
+        config = {
+            'volumes': {'erpnext_sites': None, 'erpnext_assets': None},
+            'services': {
+                'erpnext-backend': {'volumes': ['erpnext_sites:/home/frappe/frappe-bench/sites',
+                                                'erpnext_assets:/home/frappe/frappe-bench/sites/assets']},
+                'erpnext-frontend': {'volumes': ['erpnext_sites:/home/frappe/frappe-bench/sites',
+                                                 'erpnext_assets:/home/frappe/frappe-bench/sites/assets:ro']},
+            },
+        }
+        manifest = {
+            'volumes': [
+                {'kind': 'erp-assets', 'project': 'core', 'service': 'erpnext-backend',
+                 'destination': bundle.ERP_ASSETS_TARGET, 'volume': 'old-anon-0',
+                 'archive': 'volumes/erpnext_assets_00.tgz', 'consumers': ['erpnext-backend'], 'read_only_consumers': []},
+                {'kind': 'erp-assets', 'project': 'core', 'service': 'erpnext-frontend',
+                 'destination': bundle.ERP_ASSETS_TARGET, 'volume': 'old-anon-1',
+                 'archive': 'volumes/erpnext_assets_01.tgz', 'consumers': ['erpnext-frontend'], 'read_only_consumers': ['erpnext-frontend']},
+            ],
+        }
+        bundle.configure_asset_volumes(config, manifest)
+        self.assertIn('recovered_erp_assets_00:/home/frappe/frappe-bench/sites/assets',
+                      config['services']['erpnext-backend']['volumes'])
+        self.assertNotIn('erpnext_assets:/home/frappe/frappe-bench/sites/assets',
+                         config['services']['erpnext-backend']['volumes'])
+        self.assertIn('recovered_erp_assets_01:/home/frappe/frappe-bench/sites/assets:ro',
+                      config['services']['erpnext-frontend']['volumes'])
+        self.assertNotIn('erpnext_assets:/home/frappe/frappe-bench/sites/assets:ro',
+                         config['services']['erpnext-frontend']['volumes'])
+
     def test_every_installed_service_image_and_persistent_volume_is_in_contract(self):
         source = containers()
         source[0]['Config']['Env'].append('PASSWORD=secret')

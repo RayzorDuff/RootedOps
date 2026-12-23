@@ -17,6 +17,13 @@ import yaml
 
 ROOT=Path(__file__).resolve().parents[1]
 RALLLY_REV='26927f4703b8b72f7df2947756e6a04ea9360f9b'
+# Reviewed compatible upstream pins for clean isolated TestN ERPNext builds (#239).
+# Existing production Compose keeps ERPNEXT_IMAGE_TAG without silent base upgrades.
+ERPNEXT_BASE_IMAGE_PIN='frappe/erpnext:version-16@sha256:84fe6a72aad9f0c43dd3244c6e8c49365cee34c8f193b5d42ab2121a757b0a00'
+ERPNEXT_HRMS_PIN='e1cfb4c16c6370ef857a32c7898effe4c5387c2d'
+ERPNEXT_ESS_PIN='8c96161273541dce6a420489c32f402992f6634f'
+ERP_FRESH_ASSET_RW_SERVICES=('erpnext-configurator','erpnext-bootstrap','erpnext-backend',
+ 'erpnext-websocket','erpnext-queue-short','erpnext-queue-long','erpnext-scheduler')
 # The templates remain -test; generated hostnames come from the deployment suffix.
 DEFAULT_HOSTS={'erpnext':'erp-test.dankmushrooms.net','appsmith':'appsmith-test.dankmushrooms.net',
  'n8n':'n8n-test.dankmushrooms.net','nocodb':'nocodb-test.dankmushrooms.net',
@@ -90,6 +97,9 @@ def environment():
        MP_REGULATED_BUSINESS_URL='https://'+HOSTS['rootedpsyche-wordpress'],
        MINECRAFT_BEDWARS_HOST=HOSTS['erpnext'].replace('erp','minecraft',1),
        MP_BRIDGE_DB_NAME='mushroomprocess_test',MP_BRIDGE_DB_USER='mushroomprocess_test',
+       ERPNEXT_BASE_IMAGE=ERPNEXT_BASE_IMAGE_PIN,
+       ERPNEXT_HRMS_BRANCH=ERPNEXT_HRMS_PIN,
+       ERPNEXT_ESS_BRANCH=ERPNEXT_ESS_PIN,
        ERPNEXT_SITE_NAME=HOSTS['erpnext'],ERPNEXT_PUBLIC_URL='https://'+HOSTS['erpnext'],
        N8N_HOST=HOSTS['n8n'],N8N_EDITOR_BASE_URL='https://'+HOSTS['n8n']+'/',
        WEBHOOK_URL='https://'+HOSTS['n8n']+'/',TYMESLOT_PUBLIC_HOST=HOSTS['tymeslot'],
@@ -249,6 +259,15 @@ def prepare(output,rallly_path=None,hostname_suffix="-test",link_env=True):
             config['services']['documenso']['image']='ghcr.io/documenso/documenso:v2.20.0'
             config['services']['documenso']['volumes'][0]=str(output/'certs/cert.p12')+':/opt/documenso/cert.p12:ro'
             config['services']['listmonk']['volumes']=[str(listmonk_uploads)+':/listmonk/uploads:rw']
+            # Fresh isolated installations use one shared named assets volume instead of
+            # per-container anonymous volumes (#239), without changing production Compose.
+            # Full restores replace these mounts via recovery_bundle.configure_asset_volumes().
+            config.setdefault('volumes',{})['erpnext_assets']=None
+            for svc in ERP_FRESH_ASSET_RW_SERVICES:
+                if svc in config['services']:
+                    config['services'][svc].setdefault('volumes',[]).append('erpnext_assets:/home/frappe/frappe-bench/sites/assets')
+            if 'erpnext-frontend' in config['services']:
+                config['services']['erpnext-frontend'].setdefault('volumes',[]).append('erpnext_assets:/home/frappe/frappe-bench/sites/assets:ro')
             config['services'].pop('minecraft-bedwars',None) # explicit off; no automatic world creation
             config['services']['mailpit']={'image':'axllent/mailpit:v1.27','restart':'unless-stopped'}
         if name=='core':
@@ -275,7 +294,9 @@ def prepare(output,rallly_path=None,hostname_suffix="-test",link_env=True):
     config['services']['mailpit']={'image':'axllent/mailpit:v1.27','restart':'unless-stopped'}
     private_write(rallly/'compose.yml',yaml.safe_dump(config,sort_keys=False))
     receipt={'schema_version':1,'source_commit':subprocess.check_output(['git','-C',str(ROOT),'rev-parse','HEAD'],text=True).strip(),
-       'mode':'isolated-full-test','hostname_suffix':hostname_suffix,'hosts':HOSTS,'rallly_revision':RALLLY_REV,'minecraft':'disabled',
+       'mode':'isolated-full-test','hostname_suffix':hostname_suffix,'hosts':HOSTS,'rallly_revision':RALLLY_REV,
+       'erpnext_pins':{'base_image':ERPNEXT_BASE_IMAGE_PIN,'hrms':ERPNEXT_HRMS_PIN,'employee_self_service':ERPNEXT_ESS_PIN,'shared_assets_volume':'erpnext_assets'},
+       'minecraft':'disabled',
        'outbound':'internal Docker networks; no production SMTP/OAuth/payment credentials',
        'credential_isolation':{
            'local_secrets':'generated',
@@ -373,9 +394,30 @@ def regenerate(output,hostname_suffix='-test',rallly_path=None):
 def command(env,path,profiles):return ['docker','compose','--env-file',str(env),'-f',str(path),*profiles]
 
 
-def validate(output):
+def owned_published_ports(output):
+    """Return {(protocol, published_port_str)} bound by running containers owned by this deployment."""
+    owned=set()
+    project_names=set()
+    for _,path,_ in projects(output):
+        config=yaml.safe_load(path.read_text())
+        if config.get('name'):project_names.add(config['name'])
+    for project in sorted(project_names):
+        ids=subprocess.check_output(['docker','ps','-q','--filter','label=com.docker.compose.project='+project],text=True).split()
+        if not ids:continue
+        for container in json.loads(subprocess.check_output(['docker','inspect',*ids],text=True)):
+            bindings=(container.get('NetworkSettings') or {}).get('Ports') or {}
+            for container_port,host_bindings in bindings.items():
+                proto=container_port.split('/',1)[1] if '/' in container_port else 'tcp'
+                for entry in host_bindings or []:
+                    if entry.get('HostIp')=='127.0.0.1' and entry.get('HostPort'):
+                        owned.add((proto,str(entry['HostPort'])))
+    return owned
+
+
+def validate(output,allow_running_owned=False):
     if (output/'TEST_ENVIRONMENT').read_text().strip()!='rootedops-full-test':raise ValueError('Not a test environment')
     used=set()
+    owned_ports=owned_published_ports(output) if allow_running_owned else set()
     for env,path,profiles in projects(output):
         config=yaml.safe_load(path.read_text())
         if not config.get('networks') or any(n.get('internal') is not True or n.get('external') for n in config['networks'].values()):raise ValueError('External egress forbidden on every network')
@@ -394,11 +436,15 @@ def validate(output):
                 valid=(len(entrypoint)==3 and isinstance(entrypoint[2],str) and not cmd) or (len(entrypoint)==2 and len(cmd)==1)
                 if not valid:raise ValueError('Shell initializer must receive exactly one script argument')
             for port in service.get('ports',[]):
-                key=(port.get('protocol','tcp'),port['published'])
+                key=(port.get('protocol','tcp'),str(port['published']))
                 if key in used:raise ValueError('Duplicate host port: '+str(key))
                 used.add(key)
                 sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM if key[0]=='udp' else socket.SOCK_STREAM)
                 try:sock.bind(('127.0.0.1',int(key[1])))
+                except OSError:
+                    if allow_running_owned and key in owned_ports:
+                        continue
+                    raise
                 finally:sock.close()
             for mount in service.get('volumes',[]):
                 if mount['type']=='bind':
@@ -414,7 +460,7 @@ def validate(output):
 def _write_failure_diagnostic(output,step,detail,returncode=None):
     diag={'status':'failed','step':step,'detail':detail,'returncode':returncode,
           'timestamp_utc':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()),
-          'next_action':'Inspect failed service logs; preserve partial state and volumes rather than deleting or rerunning prepare blindly.'}
+          'next_action':'Inspect failed service logs; preserve partial state and volumes, fix the cause, then continue with `host_recovery.py start <output> --resume`.'}
     path=output/'startup-failure.json'
     temporary=path.with_suffix('.new')
     if temporary.exists():temporary.unlink()
@@ -422,10 +468,10 @@ def _write_failure_diagnostic(output,step,detail,returncode=None):
     temporary.replace(path)
 
 
-def start(output):
+def start(output,resume=False):
     if (output/'RESTORE_STARTED').exists():
         raise ValueError('Refusing empty-install start on a restored environment; use the reviewed service-by-service restore plan instead')
-    validate(output)
+    validate(output,allow_running_owned=resume)
     def run_step(step,cmd):
         try:
             subprocess.run(cmd,check=True)
@@ -452,6 +498,11 @@ def start(output):
     for env,path,profiles in projects(output):
         run_step('project-up-'+path.stem,command(env,path,profiles)+['up','-d'])
     status(output)
+    failure_receipt=output/'startup-failure.json'
+    if resume and failure_receipt.exists():
+        # Archive prior failure receipt privately instead of deleting evidence.
+        archived=output/('startup-failure-resolved-'+time.strftime('%Y%m%dT%H%M%SZ',time.gmtime())+'.json')
+        failure_receipt.rename(archived)
     print('Startup commands completed. Verify application setup, health and reboot receipt before acceptance.')
 
 
@@ -516,9 +567,16 @@ def rendered_vhosts(hosts,private_upstreams=None):
     return rendered
 
 
-def publish(output,expected,email,confirmed,private_upstreams=None):
+def select_hosts(hosts,services=None):
+    if not services:return hosts
+    unknown=sorted(set(services)-set(hosts))
+    if unknown:raise ValueError('Unknown service(s): '+', '.join(unknown))
+    return {name:hosts[name] for name in services}
+
+
+def publish(output,expected,email,confirmed,private_upstreams=None,services=None):
     if not confirmed:raise ValueError('Configure initial accounts through SSH tunnels before publishing')
-    hosts=deployment_hosts(output)
+    hosts=select_hosts(deployment_hosts(output),services)
     if not dns(expected,[],live=True,hosts=hosts):raise ValueError('All live A/AAAA records must match the new test host before TLS')
     # Probe every actual HTTP path before writing any vhost or requesting TLS.
     rendered=rendered_vhosts(hosts,private_upstreams)
@@ -548,16 +606,20 @@ if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__);s=p.add_subparsers(dest='action',required=True)
     for action in ('prepare','regenerate','validate','start','status'):
         q=s.add_parser(action);q.add_argument('output',type=Path)
-    q=s.add_parser('dns');q.add_argument('--deployment',type=Path,default=ROOT/'.test-deployment');q.add_argument('--expected-ip',required=True);q.add_argument('exports',nargs='*',type=Path);q.add_argument('--live',action='store_true')
-    q=s.add_parser('publish');q.add_argument('output',type=Path);q.add_argument('--expected-ip',required=True);q.add_argument('--email',required=True);q.add_argument('--accounts-configured',action='store_true')
+    s.choices['validate'].add_argument('--allow-running-owned',action='store_true',help='Allow loopback ports already bound by running containers owned by this deployment')
+    s.choices['start'].add_argument('--resume',action='store_true',help='Resume after partial clean-install failure; allows ports held by own running containers')
+    q=s.add_parser('dns');q.add_argument('--deployment',type=Path,default=ROOT/'.test-deployment');q.add_argument('--expected-ip',required=True);q.add_argument('exports',nargs='*',type=Path);q.add_argument('--live',action='store_true');q.add_argument('--services',nargs='+',default=None,help='Optional subset of service keys to verify')
+    q=s.add_parser('publish');q.add_argument('output',type=Path);q.add_argument('--expected-ip',required=True);q.add_argument('--email',required=True);q.add_argument('--accounts-configured',action='store_true');q.add_argument('--services',nargs='+',default=None,help='Optional subset of active services to publish')
     q.add_argument('--private-upstreams',type=Path,help='Optional JSON service-to-loopback relay addresses; every HTTP upstream is probed before publication')
     s.choices['prepare'].add_argument('--hostname-suffix',default='-test')
     s.choices['prepare'].add_argument('--rallly-path',type=Path,default=None)
     s.choices['regenerate'].add_argument('--hostname-suffix',required=True)
     s.choices['regenerate'].add_argument('--rallly-path',type=Path,default=None)
     a=p.parse_args()
-    if a.action=='dns':raise SystemExit(0 if dns(a.expected_ip,a.exports,a.live,hosts=deployment_hosts(a.deployment.resolve())) else 1)
-    if a.action=='publish':publish(a.output.resolve(),a.expected_ip,a.email,a.accounts_configured,json.loads(a.private_upstreams.read_text()) if a.private_upstreams else None)
+    if a.action=='dns':raise SystemExit(0 if dns(a.expected_ip,a.exports,a.live,hosts=select_hosts(deployment_hosts(a.deployment.resolve()),a.services)) else 1)
+    if a.action=='publish':publish(a.output.resolve(),a.expected_ip,a.email,a.accounts_configured,json.loads(a.private_upstreams.read_text()) if a.private_upstreams else None,services=a.services)
     elif a.action=='prepare':prepare(a.output.resolve(),rallly_path=a.rallly_path,hostname_suffix=a.hostname_suffix)
     elif a.action=='regenerate':regenerate(a.output.absolute(),hostname_suffix=a.hostname_suffix,rallly_path=a.rallly_path)
+    elif a.action=='validate':validate(a.output.resolve(),allow_running_owned=a.allow_running_owned)
+    elif a.action=='start':start(a.output.resolve(),resume=a.resume)
     else:globals()[a.action](a.output.resolve())

@@ -6,6 +6,7 @@ x-erpnext-image: &erpnext_image
     dockerfile: docker/erpnext-custom.Dockerfile
     args:
       ERPNEXT_IMAGE_TAG: ${ERPNEXT_IMAGE_TAG}
+      ERPNEXT_BASE_IMAGE: ${ERPNEXT_BASE_IMAGE:-frappe/erpnext:${ERPNEXT_IMAGE_TAG}}
       ERPNEXT_HRMS_BRANCH: ${ERPNEXT_HRMS_BRANCH}
       ERPNEXT_ESS_BRANCH: ${ERPNEXT_ESS_BRANCH}
 
@@ -650,7 +651,6 @@ services:
     volumes:
       - erpnext_apps:/home/frappe/frappe-bench/apps
       - erpnext_sites:/home/frappe/frappe-bench/sites
-      - erpnext_assets:/home/frappe/frappe-bench/sites/assets
       - erpnext_logs:/home/frappe/frappe-bench/logs
     restart: "no"
 
@@ -662,7 +662,6 @@ services:
     volumes:
       - erpnext_apps:/home/frappe/frappe-bench/apps
       - erpnext_sites:/home/frappe/frappe-bench/sites
-      - erpnext_assets:/home/frappe/frappe-bench/sites/assets
       - erpnext_logs:/home/frappe/frappe-bench/logs
     environment:
       FRAPPE_REDIS_CACHE: redis://${ERPNEXT_REDIS_CACHE_HOST}:${ERPNEXT_REDIS_CACHE_PORT}
@@ -680,7 +679,6 @@ services:
     volumes:
       - erpnext_apps:/home/frappe/frappe-bench/apps
       - erpnext_sites:/home/frappe/frappe-bench/sites
-      - erpnext_assets:/home/frappe/frappe-bench/sites/assets
       - erpnext_logs:/home/frappe/frappe-bench/logs
     environment:
       FRAPPE_SITE_NAME_HEADER: ${ERPNEXT_SITE_NAME}
@@ -700,7 +698,6 @@ services:
     volumes:
       - erpnext_apps:/home/frappe/frappe-bench/apps
       - erpnext_sites:/home/frappe/frappe-bench/sites
-      - erpnext_assets:/home/frappe/frappe-bench/sites/assets
       - erpnext_logs:/home/frappe/frappe-bench/logs
     environment:
       FRAPPE_REDIS_CACHE: redis://${ERPNEXT_REDIS_CACHE_HOST}:${ERPNEXT_REDIS_CACHE_PORT}
@@ -720,7 +717,6 @@ services:
     volumes:
       - erpnext_apps:/home/frappe/frappe-bench/apps
       - erpnext_sites:/home/frappe/frappe-bench/sites
-      - erpnext_assets:/home/frappe/frappe-bench/sites/assets
       - erpnext_logs:/home/frappe/frappe-bench/logs
     environment:
       FRAPPE_REDIS_CACHE: redis://${ERPNEXT_REDIS_CACHE_HOST}:${ERPNEXT_REDIS_CACHE_PORT}
@@ -738,7 +734,6 @@ services:
     volumes:
       - erpnext_apps:/home/frappe/frappe-bench/apps
       - erpnext_sites:/home/frappe/frappe-bench/sites
-      - erpnext_assets:/home/frappe/frappe-bench/sites/assets
       - erpnext_logs:/home/frappe/frappe-bench/logs
     environment:
       FRAPPE_REDIS_CACHE: redis://${ERPNEXT_REDIS_CACHE_HOST}:${ERPNEXT_REDIS_CACHE_PORT}
@@ -767,7 +762,6 @@ services:
     volumes:
       - erpnext_apps:/home/frappe/frappe-bench/apps:ro
       - erpnext_sites:/home/frappe/frappe-bench/sites
-      - erpnext_assets:/home/frappe/frappe-bench/sites/assets:ro
       - erpnext_logs:/home/frappe/frappe-bench/logs
     restart: unless-stopped
 
@@ -805,7 +799,6 @@ services:
       - ./erpnext-bootstrap.sh:/bootstrap/erpnext-bootstrap.sh:ro
       - erpnext_apps:/home/frappe/frappe-bench/apps
       - erpnext_sites:/home/frappe/frappe-bench/sites
-      - erpnext_assets:/home/frappe/frappe-bench/sites/assets
       - erpnext_logs:/home/frappe/frappe-bench/logs
     restart: "no"
 
@@ -916,7 +909,6 @@ volumes:
   erpnext_redis_cache_data:
   erpnext_redis_queue_data:
   erpnext_sites:
-  erpnext_assets:
   erpnext_logs:
   erpnext_apps:
 

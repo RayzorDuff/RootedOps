@@ -60,10 +60,9 @@ class HostRecoveryTests(unittest.TestCase):
         self.assertTrue(script.startswith('set -e\n'))
         self.assertIn('rootedops_commerce',script)
         subprocess.run(['bash','-n','-c',script],check=True)
-    self.assertIn('erpnext_assets',config['volumes'])
-    for name in ('erpnext-configurator','erpnext-bootstrap','erpnext-backend','erpnext-websocket','erpnext-queue-short','erpnext-queue-long','erpnext-scheduler'):
-        self.assertIn('erpnext_assets:/home/frappe/frappe-bench/sites/assets',config['services'][name]['volumes'])
-    self.assertIn('erpnext_assets:/home/frappe/frappe-bench/sites/assets:ro',config['services']['erpnext-frontend']['volumes'])
+    # Production Compose preserves existing multi-volume ERP topology without silently
+    # introducing a new erpnext_assets volume over live anonymous mounts (#239).
+    self.assertNotIn('erpnext_assets',config['volumes'])
     apps_init_script=config['services']['erpnext-apps-init']['command'][0]
     self.assertIn('/out-apps/$$app',apps_init_script)
     self.assertNotIn('/out-apps/$app',apps_init_script)
@@ -148,6 +147,54 @@ class HostRecoveryTests(unittest.TestCase):
         receipt=json.loads((output/'receipt.json').read_text())
         self.assertEqual(receipt['credential_isolation']['rclone_and_gdrive'],'absent-disabled')
         self.assertEqual(receipt['credential_isolation']['payments_and_usps'],'absent-disabled')
+        self.assertIn('@sha256:',env['ERPNEXT_BASE_IMAGE'])
+        self.assertEqual(receipt['erpnext_pins']['shared_assets_volume'],'erpnext_assets')
+        core_cfg=yaml.safe_load((output/'core.yml').read_text())
+        self.assertIn('erpnext_assets',core_cfg['volumes'])
+        for svc in recovery.ERP_FRESH_ASSET_RW_SERVICES:
+            self.assertIn('erpnext_assets:/home/frappe/frappe-bench/sites/assets',core_cfg['services'][svc]['volumes'])
+        self.assertIn('erpnext_assets:/home/frappe/frappe-bench/sites/assets:ro',core_cfg['services']['erpnext-frontend']['volumes'])
+
+ def test_select_hosts_and_resume_port_validation(self):
+    import json,socket,yaml
+    from unittest.mock import patch
+    hosts=recovery.hosts_for_suffix('-test3')
+    selected=recovery.select_hosts(hosts,['erpnext','appsmith'])
+    self.assertEqual(selected,{'erpnext':'erp-test3.dankmushrooms.net','appsmith':'appsmith-test3.dankmushrooms.net'})
+    with self.assertRaisesRegex(ValueError,'Unknown service'):
+        recovery.select_hosts(hosts,['not-a-service'])
+
+    # Bind a live ephemeral loopback port and verify validate() rejects it normally,
+    # rejects it when unowned under allow_running_owned=True, and accepts it only when
+    # owned_published_ports() confirms it belongs to this deployment's running container.
+    listener=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+    listener.bind(('127.0.0.1',0))
+    listener.listen(1)
+    busy_port=listener.getsockname()[1]
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            output=Path(d)/'deploy';output.mkdir()
+            (output/'TEST_ENVIRONMENT').write_text('rootedops-full-test\n')
+            (output/'.env').write_text('')
+            compose_path=output/'core.yml'
+            compose_path.write_text(yaml.safe_dump({
+                'name':'rootedops-full-test',
+                'networks':{'default':{'internal':True}},
+                'services':{'app':{'image':'alpine:3.20','ports':[f'127.0.0.1:{busy_port}:80']}},
+            }))
+            resolved=json.dumps({'services':{'app':{'ports':[{'protocol':'tcp','published':str(busy_port)}],'volumes':[]}}})
+            with patch.object(recovery,'projects',return_value=[(output/'.env',compose_path,[])]), \
+                 patch.object(recovery.subprocess,'run'), \
+                 patch.object(recovery.subprocess,'check_output',return_value=resolved):
+                with self.assertRaises(OSError):
+                    recovery.validate(output,allow_running_owned=False)
+                with patch.object(recovery,'owned_published_ports',return_value=set()):
+                    with self.assertRaises(OSError):
+                        recovery.validate(output,allow_running_owned=True)
+                with patch.object(recovery,'owned_published_ports',return_value={('tcp',str(busy_port))}):
+                    recovery.validate(output,allow_running_owned=True)
+    finally:
+        listener.close()
 
  def test_start_refuses_restored_target_and_records_failure_diagnostics(self):
     import json,subprocess
