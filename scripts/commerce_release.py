@@ -23,6 +23,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'scripts'), str(ROOT / 'integrations/commerce')]
@@ -41,7 +42,21 @@ BENCH = '/home/frappe/frappe-bench/apps/rootedops_commerce'
 GRANTS = "has_function_privilege('{role}', 'public.mp_commerce_record_completion(jsonb)', 'EXECUTE')"
 FENCED = ('rootedops-order-admission', 'rootedops-stock-publisher', 'rootedops-commerce-notifications', 'rootedops-woo-scheduler',
           'rootedops-catalog-tax', 'rootedops-postage-reconciliation')
+FENCED_SOCKETS = ('rootedops-catalog-requests.socket', 'rootedops-catalog-metadata.socket')
+FENCED_CATALOG_WORKFLOWS = ('RoCatRequests001', 'RoCatMetadata001', 'RoCatOutcomes001')
+REQUIRED_INTERNAL_STEPS = {
+    'mushroomprocess_migrations': 'mp_container',
+    'erpnext_app': 'erp_backend',
+    'wordpress_plugins': 'wordpress_container',
+    'n8n_workflows': 'n8n_container',
+}
+INTENTIONALLY_DISABLED_EXTERNAL_STEPS = ('internal_credentials', 'stock_identity', 'completion_grants', 'host_services')
+FRESH_BOOTSTRAP_PREREQ_STEPS = frozenset(REQUIRED_INTERNAL_STEPS)
 DONE = ('current', 'unconfigured', 'manual')
+
+
+def profile_sha256(profile):
+    return hashlib.sha256(json.dumps(profile, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
 class Stopped(RuntimeError):
@@ -305,6 +320,7 @@ class Release:
         again = [w['id'] for w in report['workflows'] if w['action'] == 'update' and w['published']]
         owed = [i for i in self.state().get('n8n_republish', []) if not next((w['published'] for w in report['workflows'] if w['id'] == i), True)]
         return done('pending' if changed or owed else 'current', import_unpublished=changed, publish_again=sorted(set(again + owed)),
+                    published=[w['id'] for w in report['workflows'] if w['published']],
                     not_published=[w['id'] for w in report['workflows'] if not w['published']])
 
     def apply_n8n(self):
@@ -414,31 +430,189 @@ class Component:
             wanted = (request.get('revisions') or {}).get(name)
             if found['state'] != 'current' or wanted != found[key]['revision']:
                 raise Stopped(f'The {name} checkout is not at the planned revision')
+        extra = request.get('extra') or {}
+        expected_profile_sha = extra.get('profile_sha256')
+        actual_profile_sha = profile_sha256(release.profile)
+        if expected_profile_sha and expected_profile_sha != actual_profile_sha:
+            raise Stopped('Host profile digest does not match the reviewed deployment plan')
 
-    def report(self, plan, ok, status, changes=()):
+    def _unit_active_state(self, unit):
+        result = self.release.call(['systemctl', 'show', '--value', '-p', 'LoadState', '-p', 'ActiveState', unit])
+        if result.returncode != 0:
+            return None, None
+        lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+        if len(lines) < 2:
+            return None, None
+        return lines[0], lines[1]
+
+    def _live_writer_readback(self, plan):
+        """Inspect actual live writers via commerce_operating_defaults.py, volatile markers, and n8n state."""
+        active_timers, active_markers, published_workflows, stock_writers_active = [], [], [], []
+        operating_defaults = None
+        res = self.release.call(['sudo', self.release.python, '-B', self.args.repo / 'scripts/commerce_operating_defaults.py', 'status'])
+        if res.returncode == 0:
+            try:
+                found = json.loads(res.stdout)
+                stock_writers_active = list(found.get('stock_writers') or [])
+                comps = found.get('components') or {}
+                for cname, info in sorted(comps.items()):
+                    if isinstance(info, dict):
+                        if info.get('timer') in ('active', 'activating'):
+                            active_timers.append(cname)
+                        if info.get('authorized'):
+                            active_markers.append(f'authorized:{cname}')
+                operating_defaults = dict(
+                    stock_writers=stock_writers_active,
+                    one_stock_writer=bool(found.get('one_stock_writer', False)),
+                    shipment_delivery_enabled=bool(found.get('shipment_delivery_enabled', False)),
+                    components={k: {n: v.get(n) for n in ('authorized', 'timer', 'last_result')}
+                                for k, v in comps.items() if isinstance(v, dict)},
+                )
+            except (ValueError, KeyError, TypeError):
+                operating_defaults = None
+
+        if self.args.run_dir.is_dir():
+            try:
+                for p in sorted(self.args.run_dir.iterdir()):
+                    if p.is_file() and p.name.endswith('-authorized') and p.name not in active_markers:
+                        active_markers.append(p.name)
+            except OSError:
+                pass
+
+        n8n_step = plan['steps'].get('n8n_workflows') or {}
+        if n8n_step.get('state') in ('current', 'pending'):
+            published_workflows = sorted(n8n_step.get('published') or [])
+
+        writers_enabled = bool(active_timers or active_markers or published_workflows or stock_writers_active)
+        return dict(
+            writers_enabled=writers_enabled,
+            active_timers=sorted(active_timers),
+            active_markers=sorted(active_markers),
+            published_workflows=published_workflows,
+            stock_writers_active=stock_writers_active,
+            operating_defaults=operating_defaults,
+        )
+
+    def _classify_steps(self, plan):
+        missing_internal, disabled_external, manual_pending = [], [], []
+        for step_name, profile_key in REQUIRED_INTERNAL_STEPS.items():
+            step = plan['steps'].get(step_name) or {}
+            if step.get('state') == 'unconfigured' and self.release.profile.get(profile_key):
+                missing_internal.append(step_name)
+        for step_name in INTENTIONALLY_DISABLED_EXTERNAL_STEPS:
+            step = plan['steps'].get(step_name) or {}
+            if step.get('state') == 'unconfigured':
+                disabled_external.append(step_name)
+        for step_name, step in plan['steps'].items():
+            if step.get('state') == 'manual':
+                manual_pending.append(step_name)
+        return missing_internal, disabled_external, manual_pending
+
+    def report(self, plan, ok, status, changes=(), *, enforce_internal=False):
         states = {name: r['state'] for name, r in plan['steps'].items()}
         manual = [dict(component=n, action=r['action']) for n, r in plan['steps'].items() if r['state'] == 'manual']
-        blocked = '; '.join(f"{n}: {plan['steps'][n].get('reason', 'blocked')}" for n in plan['blocked'])
-        digest = hashlib.sha256(json.dumps([plan['facts']['sources'], states], sort_keys=True).encode()).hexdigest()
-        return dict(ok=ok, status=status, state_digest=digest, changes=list(changes), readback=dict(steps=states, writers_enabled=False),
-                    manual_actions=manual, evidence={}, next_action='', error=None if ok else blocked or 'Steps are pending: ' + ', '.join(plan['pending']))
+        live = self._live_writer_readback(plan)
+        missing_internal, disabled_external, manual_pending = self._classify_steps(plan)
+        mode = self.request.get('mode') or ''
+
+        errors = []
+        if plan['blocked']:
+            errors.append('; '.join(f"{n}: {plan['steps'][n].get('reason', 'blocked')}" for n in plan['blocked']))
+        if enforce_internal and missing_internal:
+            ok = False
+            status = 'missing_required_internal'
+            errors.append('Required internal components are missing/not running: ' + ', '.join(missing_internal))
+        if len(live['stock_writers_active']) > 1:
+            ok = False
+            status = 'dual_stock_writer_detected'
+            errors.append('Multiple stock publishers active: ' + ', '.join(live['stock_writers_active']))
+        if mode in ('fresh-install', 'full-data-recovery') and live['stock_writers_active']:
+            ok = False
+            status = 'unexpected_active_stock_writer'
+            errors.append('Isolated target must have zero active stock publishers: ' + ', '.join(live['stock_writers_active']))
+
+        p_sha = profile_sha256(self.release.profile)
+        digest = hashlib.sha256(json.dumps([
+            plan['facts']['sources'],
+            p_sha,
+            states,
+            live['active_timers'],
+            live['active_markers'],
+            live['published_workflows'],
+        ], sort_keys=True).encode()).hexdigest()
+
+        readback = dict(
+            steps=states,
+            profile_sha256=p_sha,
+            writers_enabled=live['writers_enabled'],
+            writers_live=live,
+            missing_required_internal=missing_internal,
+            intentionally_disabled_external=disabled_external,
+            manual_acceptance_pending=manual_pending,
+            appsmith_browser_acceptance_required='appsmith' in manual_pending,
+            full_acceptance_complete=False,
+        )
+        evidence = dict(
+            inner_plan_sha256=plan['plan_sha256'],
+            profile_sha256=p_sha,
+            sources=plan['facts']['sources'],
+            pending=list(plan['pending']),
+            unconfigured=sorted(n for n, r in plan['steps'].items() if r['state'] == 'unconfigured'),
+        )
+        err_msg = None
+        if not ok:
+            err_msg = '; '.join(errors) if errors else ('Steps are pending: ' + ', '.join(plan['pending']))
+        return dict(ok=ok, status=status, state_digest=digest, changes=list(changes), readback=readback,
+                    manual_actions=manual, evidence=evidence, next_action='', error=err_msg)
 
     def preflight(self):
         plan = self.release.plan()
-        return self.report(plan, plan['ok'], 'planned' if plan['pending'] else 'unchanged', plan['pending'])
+        return self.report(plan, plan['ok'], 'planned' if plan['pending'] else 'unchanged', plan['pending'], enforce_internal=False)
 
     def apply(self):
-        plan = self.release.plan()
-        if not plan['ok']:
-            return self.report(plan, False, 'blocked')
-        self.release.store(plan)
-        self.release.apply(plan['plan_sha256'])
-        return self.report(self.release.plan(), True, 'applied' if plan['pending'] else 'unchanged', plan['pending'])
+        extra = self.request.get('extra') or {}
+        reviewed = extra.get('reviewed_preflight')
+        if extra.get('require_reviewed_plan') and not isinstance(reviewed, dict):
+            raise Stopped('Component apply requires reviewed_preflight bound to the outer deployment plan')
+
+        now_plan = self.release.plan()
+        if not now_plan['ok']:
+            return self.report(now_plan, False, 'blocked')
+
+        if isinstance(reviewed, dict):
+            actual_p_sha = profile_sha256(self.release.profile)
+            if reviewed.get('profile_sha256') != actual_p_sha:
+                raise Stopped('Host profile drifted from the reviewed outer deployment plan; re-plan before applying')
+            if reviewed.get('sources') and reviewed.get('sources') != now_plan['facts']['sources']:
+                raise Stopped('Source revisions drifted from the reviewed outer deployment plan; re-plan before applying')
+            reviewed_pending = set(reviewed.get('pending') or [])
+            reviewed_unconfigured = set(reviewed.get('unconfigured') or [])
+            new_pending = sorted(set(now_plan['pending']) - reviewed_pending)
+            if new_pending:
+                mode = self.request.get('mode') or ''
+                if mode == 'fresh-install':
+                    disallowed = [s for s in new_pending if s not in FRESH_BOOTSTRAP_PREREQ_STEPS or s not in reviewed_unconfigured]
+                    if disallowed:
+                        raise Stopped('Unreviewed pending operations appeared since plan: ' + ', '.join(disallowed))
+                else:
+                    raise Stopped('Unreviewed pending operations appeared since plan: ' + ', '.join(new_pending))
+
+        # Bind stored inner plan to the outer orchestrator plan_sha256 before applying.
+        bound_plan = dict(now_plan, outer_plan_sha256=self.request.get('plan_sha256'))
+        self.release.store(bound_plan)
+        self.release.apply(now_plan['plan_sha256'])
+        after_plan = self.release.plan()
+        enforce_internal = bool(extra.get('require_internal_components'))
+        return self.report(after_plan, after_plan['ok'] and not after_plan['pending'],
+                           'applied' if now_plan['pending'] else 'unchanged', now_plan['pending'],
+                           enforce_internal=enforce_internal)
 
     def verify(self):
+        extra = self.request.get('extra') or {}
         plan = self.release.plan()
         ok = plan['ok'] and not plan['pending']
-        return self.report(plan, ok, 'verified' if ok else 'pending')
+        enforce_internal = bool(extra.get('require_internal_components'))
+        return self.report(plan, ok, 'verified' if ok else 'pending', enforce_internal=enforce_internal)
 
     def deploy(self, *extra):
         self.release.must(['sudo', 'python3', '-B', self.args.repo / 'scripts/deploy_commerce_release_b.py', *extra],
@@ -446,24 +620,98 @@ class Component:
 
     def activate(self):
         """Only the scoped stock publisher on a host without a previous one; a populated host uses the cutover."""
-        authorization = (self.request.get('extra') or {}).get('authorization') or {}
+        extra = self.request.get('extra') or {}
+        authorization = extra.get('authorization') or {}
         digest = authorization.get('policy_sha256', '')
         if authorization.get('authorized') is not True or not re.fullmatch('[0-9a-f]{64}', digest):
             raise Stopped('Activation needs an explicit authorization and the reviewed policy SHA-256')
+        mode = self.request.get('mode') or ''
+        if mode in ('fresh-install', 'full-data-recovery'):
+            if not authorization.get('allow_isolated_policy_activation') or not self.release.profile.get('isolated_target'):
+                raise Stopped('Refusing production stock publisher activation on an isolated fresh/recovery target')
         self.deploy('install', '--components', 'stock', '--roles', 'stock', '--dotenv', str(self.args.dotenv))
         self.deploy('activate', '--component', 'stock', '--config', '/etc/rootedops/commerce-stock.json', '--confirm-policy-sha256', digest)
         self.release.must(['sudo', 'systemctl', 'start', 'rootedops-stock-publisher.timer'], 'The stock publisher timer did not start')
-        return dict(ok=True, status='activated', readback=dict(component='stock', policy_sha256=digest))
+        return dict(ok=True, status='activated', readback=dict(component='stock', policy_sha256=digest, profile_sha256=profile_sha256(self.release.profile)))
 
     def rollback_or_fence(self):
+        extra = self.request.get('extra') or {}
+        drain_timeout = float(extra.get('drain_timeout_seconds', 30))
         self.deploy('rollback', '--component', 'all')
-        for base in FENCED:
-            for unit in (base + '.timer', base + '.service'):
-                state = self.release.call(['systemctl', 'show', '--value', '-p', 'LoadState', unit]).stdout.strip()
-                if state == 'loaded' and unit.endswith('.timer'):
-                    self.release.must(['sudo', 'systemctl', 'stop', unit], f'{unit} did not stop')
-        return dict(ok=True, status='fenced', readback=dict(stopped_timers=list(FENCED)),
-                    next_action='Runs that had already started finish by themselves')
+
+        stopped_units = []
+        uncertain = []
+        for base in (*FENCED, 'dank-woo-stock'):
+            unit = base + '.timer'
+            load_s, active_s = self._unit_active_state(unit)
+            if load_s is None:
+                uncertain.append(unit)
+            elif load_s == 'loaded':
+                self.release.must(['sudo', 'systemctl', 'stop', unit], f'{unit} did not stop')
+                stopped_units.append(unit)
+        for sock in FENCED_SOCKETS:
+            load_s, active_s = self._unit_active_state(sock)
+            if load_s is None:
+                uncertain.append(sock)
+            elif load_s == 'loaded':
+                self.release.must(['sudo', 'systemctl', 'stop', sock], f'{sock} did not stop')
+                stopped_units.append(sock)
+
+        # Fence n8n catalog workflow publication when n8n is configured and running.
+        n8n_fenced = False
+        if self.release.running(self.release.profile['n8n_container']):
+            self.release.must(
+                self.release.n8n_command('unpublish', *[x for wid in FENCED_CATALOG_WORKFLOWS for x in ('--workflow-id', wid)]),
+                'Failed to unpublish catalog n8n workflows during fence',
+            )
+            n8n_fenced = True
+
+        # Wait for running service executions and socket-activated instances to drain quiescently.
+        deadline = time.monotonic() + max(0.0, drain_timeout)
+        still_active = []
+        systemd_available = len(uncertain) < len(FENCED) + 1 + len(FENCED_SOCKETS)
+        if systemd_available:
+            while True:
+                still_active = []
+                for base in (*FENCED, 'dank-woo-stock'):
+                    svc = base + '.service'
+                    load_s, active_s = self._unit_active_state(svc)
+                    if load_s == 'loaded' and active_s not in ('inactive', 'failed', 'dead'):
+                        still_active.append(f'{svc}:{active_s}')
+                inst_res = self.release.call([
+                    'systemctl', 'list-units', '--plain', '--no-legend', '--all',
+                    '--state=active,activating,deactivating', 'rootedops-catalog-*@.service',
+                ])
+                if inst_res.returncode == 0:
+                    for line in inst_res.stdout.splitlines():
+                        if line.strip():
+                            still_active.append(line.split()[0])
+                if not still_active or time.monotonic() >= deadline:
+                    break
+                time.sleep(0.5)
+
+        if still_active:
+            return dict(
+                ok=False,
+                status='drain_timeout',
+                readback=dict(stopped_units=stopped_units, still_active=still_active, n8n_fenced=n8n_fenced),
+                error='Writers did not drain quiescently before timeout: ' + ', '.join(still_active),
+                next_action='Inspect running writer processes and confirm quiescence before backup, schema change, or recovery.',
+            )
+        if extra.get('require_systemd_quiescence') and not systemd_available:
+            return dict(
+                ok=False,
+                status='quiescence_uncertain',
+                readback=dict(stopped_units=stopped_units, uncertain=uncertain, n8n_fenced=n8n_fenced),
+                error='Cannot prove systemd writer quiescence: systemctl inspection unavailable',
+                next_action='Verify systemd writer units are stopped manually before proceeding.',
+            )
+        return dict(
+            ok=True,
+            status='fenced',
+            readback=dict(stopped_units=stopped_units, still_active=[], n8n_fenced=n8n_fenced, drained=True),
+            next_action='All fenced timers, sockets, workflows, and writer services verified quiescent.',
+        )
 
 
 def main():
