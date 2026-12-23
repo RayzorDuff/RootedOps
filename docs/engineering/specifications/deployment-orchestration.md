@@ -1,0 +1,103 @@
+# Coordinated deployment orchestration specification
+
+This specification defines the shared deployment interface and durable execution contract used across `fresh-install`, `in-place-upgrade`, and `full-data-recovery` operations in RootedOps. It extends the existing maintained entrypoints (`scripts/host_recovery.py`, `scripts/full_restore.py`, `scripts/clean_install_apps.py`, `scripts/recovery_orchestrator.py`, and commerce component helpers) without introducing a separate provisioning framework.
+
+## Operator lifecycle contract
+
+Every supported lifecycle mode uses the same three-step operator flow:
+
+1. **Plan and preflight** (`python3 scripts/host_recovery.py deploy-plan ...` or `python3 scripts/deployment_orchestrator.py plan ...`): read-only inspection of target identity, exact repository revisions, required backup/recovery receipts, existing credential fingerprints, and component preflight checks. Produces a sealed, mode-`0600` `deployment-plan.json` bound by `plan_sha256`.
+2. **Apply or resume** (`python3 scripts/host_recovery.py deploy-apply <plan.json> ...`): acquires an exclusive target lock (`target.lock`), re-verifies `plan_sha256`, target identity, repository revisions, and evidence before every stage, records durable per-stage receipts, and verifies live state independently after every stage. Never activates external writers automatically.
+3. **Explicit reviewed activation** (`python3 scripts/host_recovery.py deploy-activate <plan.json> --component <id> --policy-sha256 <64-hex> --authorize ...`): separately authorized enablement of a single applied component with reviewed policy digest verification and exclusive ownership checks. Installation, upgrade, recovery, and host reboot never activate production writers automatically.
+
+Read-only verification (`deploy-verify`) and reverse-order rollback/fencing (`deploy-fence`) share the same sealed plan and lock contract.
+
+## Version 1 component interface (`scripts/deployment_component.py`)
+
+`COMPONENT_INTERFACE_VERSION = 1` defines the shared boundary between recovery/host orchestration (PR `#306`) and commerce-specific deployment adapters owned by C.6 (`#235`).
+
+### Descriptor fields (`ComponentDescriptor`)
+
+| Field | Requirement |
+| --- | --- |
+| `interface_version` | Exact integer `1` |
+| `component_id` | Unique slug matching `^[a-z0-9][a-z0-9_-]{1,63}$` |
+| `component_version` | Non-empty component version or revision string |
+| `owner` | `"recovery"` or `"c6-commerce"` |
+| `required_repos` | Mapping of required repositories (`RootedOps`, `MushroomProcess`, `SignatureGate`, `SignatureGate-Appsmith`) to pin rules |
+| `supported_modes` | Non-empty subset of `("fresh-install", "in-place-upgrade", "full-data-recovery")` |
+| `prerequisites` | Ordered prerequisite `component_id`s (validated acyclic DAG) |
+| `quiescence_required` | Affected writer groups drained before apply; unrelated services remain running |
+| `external_credentials` | Declared external credential key names (never secret values) |
+| `authorization_required` | Boolean; `true` for any component that enables external or scheduled writers |
+| `exclusive_ownership_group` / `exclusive_owner_id` | Optional mutual-exclusion group (for example `stock-publisher` -> `scoped:rootedops-stock-publisher` vs `legacy:dank-woo-stock`) |
+| `manual_interventions` | Structured list of unavoidable operator actions (browser UI, DNS, external credentials) |
+| `available` / `is_synthetic_fixture` | Unavailable required components fail closed (`UnavailableRequiredComponent`); synthetic fixtures are refused unless explicitly enabled for non-production testing |
+
+### Operations (`DeploymentComponent` / `CliComponentAdapter`)
+
+Every component implements six methods returning sanitized JSON-serializable `ComponentResult` records (`ok`, `status`, `state_digest`, `changes`, `readback`, `manual_actions`, `evidence`, `next_action`, `error`). `assert_sanitized()` rejects any payload containing plaintext secret fields; only one-way `sha256:<64-hex>` fingerprints or key names are permitted.
+
+1. `preflight(ctx)`: read-only inspection and planned-change calculation; never mutates the target.
+2. `apply(ctx)`: idempotent installation, forward migration, or recovery wiring; never activates external writers or rotates existing upgrade credentials.
+3. `verify(ctx)`: independent live state readback returning a deterministic `state_digest`.
+4. `reconcile(ctx, prior_receipt)`: compares durable receipt against live `verify(ctx)` readback and classifies as `complete-verified` (safe to skip), `partial-resumable`, `drifted` (fail closed), or `unknown` (fail closed).
+5. `activate(ctx, authorization)`: explicit activation requiring matching `plan_sha256`, reviewed `policy_sha256`, completed live-verified apply receipt, isolation policy check, and exclusive ownership check.
+6. `rollback_or_fence(ctx, reason)`: stops/unpublishes writers and clears volatile authorization markers so backup, restore, or reboot cannot auto-activate writers.
+
+Existing maintained CLI tools can plug directly into `CliComponentAdapter` using fixed argument vectors (no shell interpolation) exchanging JSON over stdin/stdout.
+
+## Common deployment plan and durable safety invariants
+
+`deployment-plan.json` (mode `0600`) records and seals (`plan_sha256`):
+
+- Target identity: `hostname`, `machine_id`, `environment_id`, `hostname_suffix`, `deployment_dir`, `compose_projects`, `approved_overrides` + SHA-256 digests, `persistent_volumes`, and `db_identities`.
+- Pinned 40-character Git revisions for `RootedOps`, `MushroomProcess`, `SignatureGate`, plus `SignatureGate-Appsmith` export provenance SHA-256.
+- Compatible schema, application, and pinned image versions (including `ERPNEXT_BASE_IMAGE_PIN`, `ERPNEXT_HRMS_PIN`, `ERPNEXT_ESS_PIN`).
+- Required evidence: pre-upgrade backup receipt SHA-256 (`in-place-upgrade`) or verified `SHA256SUMS` + `meta/recovery-inventory.json` digest (`full-data-recovery`).
+- Existing credential fingerprints (`sha256:<hex>`): during `in-place-upgrade`, the orchestrator verifies before and after `apply` that no existing integration credential was rotated or removed unexpectedly.
+- Unrelated active services baseline: post-apply checks fail closed if any unrelated active service was disrupted.
+- Database state classification (`scripts/clean_install_apps.py inspect-mp-db` / `inspect-sg-db`): distinguishes `empty`, `initialized`, `needs_forward_migration`, and `partial_or_unknown` from the repository's actual DDL/manifest rather than testing a single table.
+- Provenance-checked Compose resume (`scripts/host_recovery.py`): `owned_published_ports()` matches both `com.docker.compose.project` and the exact resolved `com.docker.compose.project.config_files` path; `start --resume` uses `start.lock` and skips a completed stage only after an independent live readback confirms its expected state.
+
+## Coordination boundary and remaining C.6 dependencies
+
+| Area | Owner | Current state |
+| --- | --- | --- |
+| Host bootstrap, provenance-checked Compose resume, ERPNext v16 assets/Socket.IO, durable plan/lock/stage receipts, MP/SG clean-init & 4-state DB classification, verified offline WooCommerce mount, Appsmith provenance check, Mac/Linux preservation verification | PR `#306` (`feature/test3-clean-reinstall`) | Implemented and verified in unit and isolated native tests |
+| Forward MP migrations, restricted grants/stock-read enrollment, ERPNext integration identity reconciliation without rotation (`#302`), scoped nftables/UFW firewall rules, stale WordPress MU-plugin digest refresh, n8n execution-retention/history cleanup, exclusive scoped stock publication cutover and ordinary unattended commerce defaults | C.6 (`#235`, `feature/catalog-c6-final-integration`) | Active separate workstream; plug into `DeploymentOrchestrator` via `DeploymentComponent` or `CliComponentAdapter` |
+
+When `--require-c6-commerce` is passed prior to C.6 adapter integration, the orchestrator registers an `UnavailableRequiredComponent` and fails closed rather than skipping commerce stages or manufacturing acceptance.
+
+## Component reference for clean Test3 installations
+
+### Appsmith datasource bindings (`appsmith-verify`)
+
+`scripts/clean_install_apps.py appsmith-verify` verifies canonical export digests, checks `SignatureGate/appsmith/EXPORT_PROVENANCE.json` (`ee26d58474d845ea295d71379fd4923da45fb8ae80160fc53825d86ef7e41370`), scans exports for embedded secrets, and emits the sanitized datasource binding plan:
+
+- **MushroomProcess** (host `mushroomprocess-bridge-postgres:5432`, DB `mushroomprocess_test`): `mushroomprocess-postgres` (`MP_BRIDGE_DB_PASSWORD`), `mushroomprocess-shipping` (`mp_shipping_operator` / `MP_SHIPPING_OPERATOR_PASSWORD`), `mushroomprocess-catalog` (`mp_catalog_operator` / `MP_CATALOG_OPERATOR_PASSWORD`), `mushroomprocess-commerce-n8n` (`http://n8n:5678`), and optional `mushroomprocess-commerce-admission`.
+- **SignatureGate** (host `signaturegate-postgres:5432`, DB `signaturegate`): `signaturegate-postgres` (`SIG_DB_USER` / `SIG_DB_PASSWORD`).
+
+### Cross-repository n8n workflow inventory (`install_n8n_workflows.py`)
+
+| Repository | Workflow export | Fixed ID | Source `active` | Clean Test3 handling |
+| --- | --- | --- | --- | --- |
+| RootedOps | `n8n/RootedOps - Catalog Run Outcomes.json` | `RoCatOutcomes001` | `false` | Imported inactive via `install_n8n_workflows.py install` |
+| RootedOps | `n8n/RootedOps - Catalog Requests.json` | `RoCatRequests001` | `false` | Imported inactive via `install_n8n_workflows.py install` |
+| RootedOps | `n8n/RootedOps - Catalog Item Groups.json` | `RoCatMetadata001` | `false` | Imported inactive via `install_n8n_workflows.py install` |
+| RootedOps | `n8n/Bank CSV Upload to ERPNext API (Webhook).json` | `BczEfbmzoNNfek8k` | `false` | Optional inactive import via `--workflow` |
+| RootedOps | `n8n/SignatureGate - Cash Deposit to ERPNext.json`, `SignatureGate - ERP Bank Accounts.json` | `0ZuleFnfUSSklwkp`, `RmQPZZokNYbzsyUb` | `true` | Import selectively only after local ERP/PG credentials exist; keep inactive |
+| MushroomProcess | `n8n/workflows/* - PGSQL.json` (Fulfillment API, QR Resolver, Shipping Print, Woo Pack and Dispatch) | Per file | Mixed | Import selectively with local credentials; skip Airtable/Ecwid/Clover/SMTP exports |
+| SignatureGate | `n8n/workflows/SignatureGate - PGSQL - *.json`, Documenso, Listmonk, NocoDB Upload | Per file | Mostly `true` | Import selectively after local service tokens exist; keep inactive; skip Airtable/Givebutter/Google Drive exports |
+
+`install_n8n_workflows.py install` never publishes workflows; `publish` runs only during explicit reviewed `deploy-activate` in dependency order (`RoCatOutcomes001` before `RoCatMetadata001` and `RoCatRequests001`).
+
+## Separate full-data disaster recovery acceptance plan
+
+Full-data disaster recovery acceptance is executed as a **separate, explicitly authorized exercise** after the clean Test3 rebuild and C.6 integration are accepted, using the same maintained entrypoints (`scripts/full_restore.py`, `scripts/recovery_bundle.py`, `scripts/recovery_acceptance.py`, and `scripts/deployment_orchestrator.py --mode full-data-recovery`):
+
+1. **Preflight and bundle seal**: validate format-2 bundle `SHA256SUMS` and `meta/recovery-inventory.json` via `scripts/recovery_bundle.py validate`, and generate a sealed `full-data-recovery` plan binding exact target `machine_id`, bundle digests, and repository SHAs.
+2. **Offline image preparation and restore**: execute `scripts/full_restore.py --prepare-images` and `scripts/full_restore.py --source-site <prod-site>` on an empty isolated target; verify `RESTORE_STARTED` refuses empty-install `host_recovery.py start`.
+3. **Fencing and link-origin reconciliation**: confirm carrier/payment/mail/stock timers remain fenced (`backup/commerce-timer-fence.sh`), verify `scripts/commerce_link_origins.py` reconciles catalog link origins to the isolated target, and confirm `deploy-activate` refuses activation on the isolated recovery target unless explicitly authorized with a reviewed isolated policy.
+4. **Independent data and application acceptance**: run `scripts/recovery_acceptance.py` (data counts, encryption keys, image identities, scoped archives) followed by separate application-level authenticated probes and reboot persistence verification.
+5. **Cleanup governance**: register all temporary recovery images/bundles in `scripts/recovery_artifact_cleanup.py` with explicit run ownership and remove disposable resources only after compact acceptance evidence is published and operator cleanup approval is recorded.
