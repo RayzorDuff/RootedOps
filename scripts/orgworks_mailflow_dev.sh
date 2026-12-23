@@ -154,7 +154,10 @@ regressions() {
     printf '== native-postgres\n'
     docker_ run --rm --pull never --network none --user postgres -v "$root:/src:ro" -w /src \
         -e ORGWORKS_PG_BIN=/usr/lib/postgresql/16/bin postgres:16 sh tests/orgworks/native-postgres.sh
-    for suite in native-n8n native-gateway-worker native-broker; do
+    # native-n8n calls docker directly and is documented to run under sudo.
+    printf '== native-n8n\n'
+    sudo -n sh "$root/tests/orgworks/native-n8n.sh"
+    for suite in native-gateway-worker native-broker; do
         printf '== %s\n' "$suite"
         ORGWORKS_PYTHON="$python" "$root/tests/orgworks/$suite.sh"
     done
