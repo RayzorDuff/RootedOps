@@ -817,6 +817,9 @@ def main():
     plan.add_argument('--catalog-bind', help='Private address for the selected catalog endpoint sockets')
     plan.add_argument('--n8n-source', help='n8n container network (CIDR) that must reach the catalog endpoints')
 
+    plan.add_argument('--stock-policy', type=Path, help='Proposed stock policy to compare with WordPress '
+                      '(default: commerce-stock.json in --etc-dir)')
+
     inst = sub.add_parser('install', help='Install units and project role .env files without activating writers')
     inst.add_argument('--dotenv', type=Path, help='Private RootedOps .env file')
     inst.add_argument('--roles', nargs='*', default=[], choices=sorted(ROLES))
@@ -831,6 +834,8 @@ def main():
                       help='Additive, component-scoped install: writes only these units, projections and binds; '
                            'other services keep running')
     inst.add_argument('--n8n-source', help='n8n container network (CIDR) that must reach the catalog endpoints')
+
+    inst.add_argument('--stock-policy', type=Path, help='As for plan')
 
     en = sub.add_parser('enable-catalog', help='Verify, authorize, start and health-check one catalog endpoint')
     en.add_argument('--component', required=True, choices=sorted(scoped.CATALOG_PORTS))
@@ -878,7 +883,8 @@ def main():
             repo=args.repo, systemd_dir=args.systemd_dir, run_dir=args.run_dir, dotenv=args.dotenv,
             components=args.components, render=render, project=project_env, validate_roles=validate_dotenv_for_roles,
             runtime_root=args.runtime_root, check_runtime=check_venv_psycopg,
-            catalog_bind=args.catalog_bind, n8n_source=args.n8n_source)
+            catalog_bind=args.catalog_bind, n8n_source=args.n8n_source,
+            stock_policy=args.stock_policy or args.etc_dir / 'commerce-stock.json')
         if args.command == 'install' and not args.dry_run and plan['ok']:
             plan['applied'] = scoped.scoped_install(
                 plan, repo=args.repo, systemd_dir=args.systemd_dir, run_dir=args.run_dir, dotenv=args.dotenv,

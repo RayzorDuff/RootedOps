@@ -82,6 +82,15 @@ def write(path, info, text):
         Path(temporary).unlink(missing_ok=True)
 
 
+def assign(text, name, value):
+    """The dotenv text with exactly one definition of name."""
+    pattern = re.compile(rf'^[ \t]*{name}[ \t]*=.*$', re.M)
+    if len(pattern.findall(text)) > 1:
+        raise ValueError(f'{name} is defined twice')
+    line = f'{name}={value}'
+    return pattern.sub(lambda _: line, text) if pattern.search(text) else text.rstrip('\n') + '\n' + line + '\n'
+
+
 def store(path, names, *, replace=False):
     text, info = read(path)
     current = settings(text)
@@ -89,9 +98,7 @@ def store(path, names, *, replace=False):
     for name in names:
         if usable(current.get(name)) and not replace:
             continue
-        line = f'{name}={GENERATED[name][0]()}'
-        pattern = re.compile(rf'^[ \t]*{name}[ \t]*=.*$', re.M)
-        text = pattern.sub(lambda _: line, text, count=1) if pattern.search(text) else text.rstrip('\n') + '\n' + line + '\n'
+        text = assign(text, name, GENERATED[name][0]())
         changed.append(name)
     if changed:
         write(path, info, text)

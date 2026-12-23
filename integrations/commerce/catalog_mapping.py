@@ -119,6 +119,30 @@ def validate_cohort_rows(rows, *, require_nonempty=True, min_count=1):
 SUPPORTED_CATALOG_MODES = ("legacy_24", "dynamic_reviewed")
 
 
+def stock_interface(mp):
+    """True when this connection may use only MushroomProcess's narrow stock publisher function (MP 104)."""
+    return getattr(mp, "stock_interface", False) is True
+
+
+def stock_call(mp, action, site, **fields):
+    with mp.connect() as db:
+        raw = db.execute("SELECT public.mp_stock_publisher(%s::jsonb)",
+                         (json.dumps(dict(fields, action=action, provider="woocommerce", site_key=site)),)).fetchone()[0]
+        db.commit()
+    return json.loads(raw) if isinstance(raw, str) else raw
+
+
+def read_cohort(mp, provider, site):
+    if stock_interface(mp):
+        return stock_call(mp, "active_cohort", site)
+    with mp.connect() as db:
+        raw = db.execute(
+            "SELECT public.mp_catalog_worker(%s::jsonb)",
+            (json.dumps({"action": "active_cohort", "provider": provider, "site_key": site}),),
+        ).fetchone()[0]
+    return json.loads(raw) if isinstance(raw, str) else raw
+
+
 def validate_legacy_24_rollback(mp, config, *, site="danks.store", provider="woocommerce"):
     """Enforce rollback preconditions before operating in legacy_24 when MP 074 has dynamic state.
 
@@ -129,11 +153,7 @@ def validate_legacy_24_rollback(mp, config, *, site="danks.store", provider="woo
     if mp is None or not callable(getattr(mp, "connect", None)):
         return {"checked": False, "reason": "no_mp_connection"}
     try:
-        with mp.connect() as db:
-            raw = db.execute(
-                "SELECT public.mp_catalog_worker(%s::jsonb)",
-                (json.dumps({"action": "active_cohort", "provider": provider, "site_key": site}),),
-            ).fetchone()[0]
+        cohort = read_cohort(mp, provider, site) or {}
     except Exception as exc:
         # Allow pre-074 installations where mp_catalog_worker does not yet exist to keep running legacy_24.
         msg = str(exc).lower()
@@ -141,7 +161,6 @@ def validate_legacy_24_rollback(mp, config, *, site="danks.store", provider="woo
             return {"checked": False, "reason": "pre_074_schema"}
         raise
 
-    cohort = json.loads(raw) if isinstance(raw, str) else (raw or {})
     if not all(isinstance(cohort.get(k), list) for k in (
             "active_mappings", "paused_mappings", "disable_pending_mappings",
             "order_mappings", "disabled_ecommerce_ids")):
@@ -280,12 +299,7 @@ def load_reviewed_cohort(mp, config, *, site="danks.store", provider="woocommerc
     if mp is None:
         raise ValueError("MushroomProcess connection required in dynamic_reviewed mode")
 
-    with mp.connect() as db:
-        raw = db.execute(
-            "SELECT public.mp_catalog_worker(%s::jsonb)",
-            (json.dumps({"action": "active_cohort", "provider": provider, "site_key": site}),),
-        ).fetchone()[0]
-    cohort = json.loads(raw) if isinstance(raw, str) else raw
+    cohort = read_cohort(mp, provider, site)
     if not cohort.get("cohort_revision"):
         raise ValueError("Missing reviewed cohort revision")
     min_active = int(config.get("min_active_mappings", 0 if cohort.get("disable_pending_mappings") else 1))
@@ -554,6 +568,8 @@ def record_stock_visibility(mp, site, active, receipt, actor):
     if not rows:
         return {"updated": 0}
     try:
+        if stock_interface(mp):
+            return stock_call(mp, "record_visibility", site, results=rows)
         return _visibility_worker(mp, {"action": "record_readback", "provider": "woocommerce", "site_key": site,
                                        "actor": actor, "source": "stock_publication", "results": rows})
     except Exception as exc:  # reported, never fatal to stock publication
@@ -1241,7 +1257,9 @@ def confirm_stock(mp, site, snapshot, active, pending, receipt, actor):
                          woo_editorial_hash=item.get("woo_editorial_hash")))
     if expected:
         raise ValueError("Incomplete Woo stock readback")
-    if rows:
+    if rows and stock_interface(mp):
+        stock_call(mp, "confirm_stock", site, revision=str(snapshot["revision"]), results=rows)
+    elif rows:
         with mp.connect() as db:
             db.execute("SELECT public.mp_catalog_worker(%s::jsonb)", (json.dumps(dict(
                 action="record_sync_readback", provider="woocommerce", site_key=site, actor=actor,

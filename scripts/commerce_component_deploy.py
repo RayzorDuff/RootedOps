@@ -335,7 +335,7 @@ def firewall_check(binds, source, *, run=_run):
 # --- scoped plan and install ------------------------------------------------------------
 
 def scoped_plan(*, repo, systemd_dir, run_dir, dotenv, components, render, project, validate_roles,
-                runtime_root, check_runtime, catalog_bind=None, n8n_source=None, run=_run):
+                runtime_root, check_runtime, catalog_bind=None, n8n_source=None, stock_policy=None, run=_run):
     blockers, warnings = [], []
     roles = sorted({role for component in components for role in COMPONENT_ROLES[component]})
     role_check = validate_roles(dotenv, roles) if dotenv else dict(ok=False, failed_roles=roles)
@@ -391,6 +391,11 @@ def scoped_plan(*, repo, systemd_dir, run_dir, dotenv, components, render, proje
             blockers.append('firewall_state_unknown')
     elif any(not b['listen'].startswith('127.') for b in binds):
         warnings.append('firewall_not_validated: pass --n8n-source <n8n network CIDR>')
+    stock_check = None
+    if 'stock' in components and stock_policy is not None:
+        # Before anything asks the operator to stop the previous publisher.
+        stock_check = stock_preflight(stock_policy, runtime_root, run=run)
+        blockers.extend(stock_check['problems'])
     if 'stock' in components:
         # One stock publisher per host: the legacy cutover unit and this component would double-publish.
         for legacy in LEGACY_STOCK_UNITS:
@@ -414,11 +419,24 @@ def scoped_plan(*, repo, systemd_dir, run_dir, dotenv, components, render, proje
         ok=not blockers, mode='component', components=components, blockers=blockers, warnings=warnings,
         roles=roles, role_requirements=role_check, runtime_venv=runtime,
         units=[{k: v for k, v in u.items() if k != 'text'} for u in units],
-        projections=projections, binds=binds, firewall=firewall, changes=changes,
+        projections=projections, binds=binds, firewall=firewall, changes=changes, stock_policy_check=stock_check,
         unrelated_active_services=unrelated_active_services(components, run),
         unrelated_units_untouched=True,
         next_steps=_next_steps(components, blockers, changes, projections, firewall),
     )
+
+
+def stock_preflight(policy, runtime_root, *, run=_run):
+    """The proposed stock policy against the running WordPress, by the runtime that will publish. Reads only."""
+    if not policy.is_file():
+        return dict(ok=False, problems=['stock_policy_missing:' + str(policy)])
+    result = run([str(runtime_root / '.commerce-venv/bin/python'), '-B', str(runtime_root / 'scripts/commerce_stock_publish_local.py'),
+                  '--preflight', '--config', str(policy)])
+    try:
+        report = json.loads(result.stdout.strip().splitlines()[-1])
+        return dict(ok=report['ok'] is True, problems=list(report['problems']), proposed_cutoff=report.get('proposed_cutoff'), shop=report.get('shop'))
+    except (ValueError, IndexError, KeyError, TypeError):
+        return dict(ok=False, problems=['stock_policy_check_failed'])
 
 
 def _component_markers(component):

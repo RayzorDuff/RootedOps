@@ -116,6 +116,51 @@ echo wp_json_encode(array('publication' => $result, 'products' => $readback)), P
 '''
 
 
+# Reads only. A command line run must not take WP-Cron's lock, hence doing_wp_cron.
+SHOP_PHP = r"""<?php $_GET['doing_wp_cron'] = 'inspect'; $in = json_decode(base64_decode('__INPUT__'), true); require 'wp-load.php';
+wp_set_current_user(1); $cutoff = defined('ROOTEDOPS_MP_WOO_CUTOFF') ? ROOTEDOPS_MP_WOO_CUTOFF : null;
+$out = array('home' => untrailingslashit(get_option('home')), 'cutoff' => $cutoff, 'cutoff_type' => gettype($cutoff),
+  'enabled' => function_exists('rootedops_mp_enabled') && rootedops_mp_enabled() === true, 'manager' => current_user_can('manage_woocommerce'),
+  'missing' => array_values(array_filter(array('rootedops_mp_enabled', 'rootedops_mp_stock', 'wc_get_product'), fn($f) => !function_exists($f))),
+  'products' => array());
+foreach (function_exists('wc_get_product') ? $in : array() as $m) { $p = wc_get_product($m['woo_id']); $why = null;
+  if (!$p) $why = 'missing'; elseif ($p->get_sku() !== $m['sku']) $why = 'sku';
+  elseif (!$p->managing_stock()) $why = 'stock_not_managed';
+  else { $o = $p->get_parent_id() ? wc_get_product($p->get_parent_id()) : $p;
+    if (!$o || $o->get_meta('_rootedops_source_key', true) !== $m['source_key']) $why = 'source_key'; }
+  if ($why) $out['products'][] = $m['woo_id'] . ':' . $why; }
+echo PHP_EOL, wp_json_encode($out);"""
+
+
+def shop_check(config, dest=None, *, mappings=(), run=subprocess.run):
+    """Compare the proposed policy with what the running WordPress really uses. Changes neither.
+
+    The publication itself refuses the same differences, but by then the previous publisher is already off."""
+    dest = dest or destination(config)
+    cutoff, _ = reviewed_config(config, dest)
+    encoded = base64.b64encode(json.dumps(list(mappings)).encode()).decode()
+    result = run(['docker', 'exec', '-i', '-w', '/var/www/html', dest.wordpress_container, 'php'],
+                 input=SHOP_PHP.replace('__INPUT__', encoded), text=True, capture_output=True)
+    try:
+        shop = json.loads(result.stdout.strip().splitlines()[-1])
+        problems = ['shop_function_missing:' + name for name in shop['missing']]
+        problems += ['shop_product:' + p for p in shop['products']]
+        found = {k: shop[k] for k in ('home', 'enabled', 'manager', 'cutoff', 'cutoff_type')}
+    except (ValueError, IndexError, KeyError, TypeError):
+        return dict(ok=False, problems=['shop_configuration_unreadable'], proposed_cutoff=cutoff, shop=None)
+    if found['home'] != dest.woo_origin:
+        problems.append('shop_origin_differs')
+    if found['enabled'] is not True:
+        problems.append('shop_integration_disabled')
+    if found['manager'] is not True:
+        problems.append('shop_user_cannot_manage_stock')
+    if found['cutoff_type'] != 'integer':
+        problems.append('shop_cutoff_is_not_an_integer:' + str(found['cutoff_type']))
+    elif type(found['cutoff']) is not int or found['cutoff'] != cutoff:
+        problems.append(f"shop_cutoff_differs:policy={cutoff},shop={found['cutoff']}")
+    return dict(ok=not problems, problems=problems, proposed_cutoff=cutoff, shop=found)
+
+
 def destination(config):
     """The production pin, or a host-declared isolated acceptance target (integrations/commerce/isolated_target.py)."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'integrations/commerce'))
@@ -164,8 +209,10 @@ def projected_dsn(raw):
     return environment_value(values[0])
 
 
-def target_identity(config, dsn, *, connect=None):
-    """Where this configuration really publishes from and to, read from the database server itself."""
+def target_identity(config, dsn, *, connect=None, restricted=False):
+    """Where this configuration really publishes from and to, read from the database server itself.
+
+    restricted: also refuse a login that can do more than publish stock (checked at activation)."""
     from psycopg.conninfo import conninfo_to_dict
     dest = destination(config)
     reviewed_config(config, dest)
@@ -179,6 +226,12 @@ def target_identity(config, dsn, *, connect=None):
     with connect(dsn, connect_timeout=10) as db:
         verify_database(dest, info, db)
         identity = database_identity(db)
+        identity['login'] = db.execute('SELECT current_user::text').fetchone()[0]
+        if restricted:
+            from stock_identity import problems
+            found = problems(db)
+            if found:
+                raise ValueError('The stock login is not the restricted publisher identity: ' + '; '.join(found))
     if identity['database'] != dest.mp_database:
         raise ValueError('Unexpected MP database')
     return dict(identity, destination=dest.name, woo_origin=dest.woo_origin,
@@ -231,7 +284,8 @@ def refuse_legacy_publisher(*, activation=False, run=subprocess.run):
             raise NotAuthorized(f'The previous stock publisher is still enabled: {unit}')
 
 
-def publish(config, worker, state, *, run=subprocess.run):
+def publish(config, worker, state, *, run=subprocess.run, interface=False):
+    """interface: use only MushroomProcess's stock publisher function, as the dedicated login must."""
     import psycopg
     from psycopg.conninfo import conninfo_to_dict
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'integrations/commerce'))
@@ -252,7 +306,7 @@ def publish(config, worker, state, *, run=subprocess.run):
             raise
         return db
 
-    mp = SimpleNamespace(connect=connect)
+    mp = SimpleNamespace(connect=connect, stock_interface=interface)
     from catalog_mapping import publication_guard
     with publication_guard(mp):
         return _locked(mp, config, state, run, legacy_mappings, cutoff, dest)
@@ -260,7 +314,7 @@ def publish(config, worker, state, *, run=subprocess.run):
 
 def _locked(mp, config, state, run, legacy_mappings, cutoff, dest=None):
     from mp_publication import inventory_snapshot
-    from catalog_mapping import confirm_stock, load_reviewed_cohort, record_stock_visibility
+    from catalog_mapping import confirm_stock, load_reviewed_cohort, record_stock_visibility, stock_call, stock_interface
     connect = mp.connect
     site = config.get('site_key', 'danks.store')
     catalog_mode = config.get('catalog_mode', 'legacy_24')
@@ -277,9 +331,12 @@ def _locked(mp, config, state, run, legacy_mappings, cutoff, dest=None):
 
     snapshot = inventory_snapshot(mp, mappings, site) if mappings else {'revision': 0, 'products': []}
     if not mappings and disable_pending:
-        with connect() as db:
-            rev = db.execute("SELECT nextval('public.mp_commerce_inventory_revision')").fetchone()[0]
-            snapshot = {'revision': int(rev), 'products': []}
+        if stock_interface(mp):
+            rev = stock_call(mp, 'inventory', site, ecommerce_ids=[])['revision']
+        else:
+            with connect() as db:
+                rev = db.execute("SELECT nextval('public.mp_commerce_inventory_revision')").fetchone()[0]
+        snapshot = {'revision': int(rev), 'products': []}
 
     # Build lookup from woo_id -> ecommerce_id for readback persistence
     woo_to_ec = {m['woo_id']: m['ecommerce_id'] for m in (mappings + disable_pending)}
@@ -328,21 +385,30 @@ def main():
                       help='Previous dank-woo-stock unit only: private JSON with COMMERCE_LIVE_MP_DSN')
     mode.add_argument('--authorize', type=Path, metavar='PROJECTION',
                       help='Print the authorization for --config and this DSN projection; publishes nothing')
+    mode.add_argument('--preflight', action='store_true',
+                      help='Compare --config with the running WordPress; publishes nothing and works while another publisher runs')
     parser.add_argument('--config', type=Path)
     parser.add_argument('--state-dir', type=Path)
     args = parser.parse_args()
     os.umask(0o077)
     if (args.credentials_dir is None) != (args.config is not None):
-        parser.error('--config belongs to --worker-env and --authorize only')
-    if args.authorize is None and args.state_dir is None:
+        parser.error('--config belongs to --worker-env, --authorize and --preflight only')
+    if args.authorize is None and not args.preflight and args.state_dir is None:
         parser.error('--state-dir is required')
     for path in (args.config, args.worker_env, args.authorize):
         if path is not None and path.stat().st_mode & 0o077:
             raise ValueError('Private configuration files required')
+    if args.preflight:
+        report = shop_check(json.loads(args.config.read_bytes()))
+        print(json.dumps(report))
+        sys.exit(0 if report['ok'] else 1)
     if args.authorize is not None:
         refuse_legacy_publisher(activation=True)
         config_raw, projection_raw = args.config.read_bytes(), args.authorize.read_bytes()
-        identity = target_identity(json.loads(config_raw), projected_dsn(projection_raw))
+        identity = target_identity(json.loads(config_raw), projected_dsn(projection_raw), restricted=True)
+        shop = shop_check(json.loads(config_raw))
+        if not shop['ok']:
+            raise NotAuthorized('WordPress does not match this stock policy: ' + ', '.join(shop['problems']))
         print(json.dumps(dict(authorization=authorization_text(config_raw, projection_raw, identity), target=identity)))
         return
     args.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -357,11 +423,13 @@ def main():
         if args.credentials_dir is not None:
             refuse_legacy_publisher()
             config, worker = authorized_run(args.credentials_dir)
+            interface = True
         else:
             if AUTHORIZATION.exists():
                 raise NotAuthorized('The rootedops-stock-publisher component is authorized on this host')
             config, worker = json.loads(args.config.read_text()), json.loads(args.worker_env.read_text())
-        print(json.dumps(publish(config, worker, args.state_dir)))
+            interface = False  # the previous unit keeps its own login and its direct reads
+        print(json.dumps(publish(config, worker, args.state_dir, interface=interface)))
 
 
 if __name__ == '__main__':

@@ -50,7 +50,8 @@ class StockAuthorizationTests(unittest.TestCase):
         self.write(self.projection, "COMMERCE_STOCK_MP_DSN='host=10.205.0.10 dbname=commerce_test password=private'\n")
         self.declare()
         self.server = dict(database='commerce_test', oid='16384', system=SYSTEM)
-        self.states = {}
+        self.states, self.shop = {}, {}
+        self.login, self.excess = ('mp_stock_publisher', False, False, True, False), []
         self.connect = Mock(side_effect=self.connection)
         for target in (patch.object(it, 'resolve', lambda c: REAL_RESOLVE(c, root=self.targets, ownership=False)),
                        patch.dict(sys.modules, {'psycopg': SimpleNamespace(connect=self.connect),
@@ -66,8 +67,23 @@ class StockAuthorizationTests(unittest.TestCase):
     def connection(self, dsn, **_):
         db = MagicMock()
         db.__enter__.return_value = db
-        db.execute.return_value.fetchone.side_effect = lambda: tuple(self.server[k] for k in ('database', 'oid', 'system'))
+        def execute(sql, params=None):
+            cursor = MagicMock()
+            cursor.fetchall.return_value = [(name,) for name in self.excess if (name.endswith(')')) == ('pg_proc' in sql) and 'pg_namespace' in sql
+                                            and 'CREATE' not in sql]
+            if 'pg_roles' in sql:
+                cursor.fetchone.return_value = self.login
+            elif 'system_identifier' in sql:
+                cursor.fetchone.return_value = tuple(self.server[k] for k in ('database', 'oid', 'system'))
+            else:
+                cursor.fetchone.return_value = (self.login[0],)
+            return cursor
+        db.execute.side_effect = execute
         return db
+
+    def docker(self, argv, **_):
+        return SimpleNamespace(returncode=0, stderr='', stdout=json.dumps(dict(dict(
+            home='https://shop.c5.test', enabled=True, manager=True, cutoff=1797811200, cutoff_type='integer', missing=[], products=[]), **self.shop)))
 
     def systemctl(self, argv, **_):
         return SimpleNamespace(returncode=0, stdout=self.states.get((argv[-1], argv[4]), 'inactive\n'), stderr='')
@@ -76,9 +92,10 @@ class StockAuthorizationTests(unittest.TestCase):
         """Run the publisher's --authorize in process, as activation does with the installed runtime."""
         if argv[0] == 'systemctl':
             return self.systemctl(argv)
+        self.assertNotIn('docker', argv)
         out = io.StringIO()
         try:
-            with patch.object(sys, 'argv', argv[2:]), contextlib.redirect_stdout(out), \
+            with patch.object(sys, 'argv', argv[2:]), patch.object(stock, 'shop_check', lambda c, real=stock.shop_check: real(c, run=self.docker)), contextlib.redirect_stdout(out), \
                     patch.object(stock, 'refuse_legacy_publisher',
                                  lambda activation=False, real=stock.refuse_legacy_publisher: real(activation=activation, run=self.systemctl)):
                 stock.main()
@@ -186,6 +203,46 @@ class StockAuthorizationTests(unittest.TestCase):
             self.connect.assert_not_called()
             self.write(path, original)
         self.start()
+
+    def test_activation_and_preflight_need_matching_shop_settings(self):
+        self.shop = dict(cutoff=1795402930)
+        with self.assertRaisesRegex(ValueError, 'shop_cutoff_differs:policy=1797811200,shop=1795402930'):
+            self.activate()
+        self.assertFalse((self.run_dir / 'commerce-stock-authorized').exists())
+        # The check itself runs while the previous publisher is still working.
+        self.states = {('dank-woo-stock.timer', 'ActiveState'): 'active'}
+        import commerce_component_deploy as scoped
+        def runtime(argv):
+            out = io.StringIO()
+            with patch.object(sys, 'argv', argv[2:]), patch.object(stock, 'shop_check', lambda c, real=stock.shop_check: real(c, run=self.docker)), \
+                    contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+                stock.main()
+            return SimpleNamespace(stdout=out.getvalue())
+        report = scoped.stock_preflight(self.policy, self.base, run=runtime)
+        self.assertEqual((report['ok'], report['problems']), (False, ['shop_cutoff_differs:policy=1797811200,shop=1795402930']))
+        self.shop = {}
+        self.assertTrue(scoped.stock_preflight(self.policy, self.base, run=runtime)['ok'])
+        self.assertEqual(scoped.stock_preflight(self.base / 'none', self.base)['problems'], [f"stock_policy_missing:{self.base / 'none'}"])
+
+    def test_activation_needs_the_restricted_login(self):
+        for login, excess, reason in (
+                (('mp_worker', False, False, True, False), [], 'the login is mp_worker'),
+                (('mp_stock_publisher', True, False, True, False), [], 'administrative role attributes'),
+                (('mp_stock_publisher', False, True, True, False), [], 'belongs to another role'),
+                (('mp_stock_publisher', False, False, False, False), [], 'cannot execute'),
+                (('mp_stock_publisher', False, False, True, True), [], 'can create objects'),
+                (self.login, ['mp_catalog_worker(jsonb)'], 'other privileged functions: mp_catalog_worker'),
+                (self.login, ['public.mp_commerce_orders'], 'direct table or sequence access: public.mp_commerce_orders')):
+            keep, self.login, self.excess = self.login, login, excess
+            with self.subTest(reason), self.assertRaisesRegex(ValueError, reason):
+                self.activate()
+            self.login, self.excess = keep, []
+        self.assertFalse((self.run_dir / 'commerce-stock-authorized').exists())
+        self.activate()
+        # Another login behind the same address is a different target.
+        self.login = ('mp_worker', False, False, True, False)
+        with self.assertRaisesRegex(stock.NotAuthorized, 'publication target'):
+            self.start()
 
     def test_wrong_authorization_is_refused(self):
         self.activate()
