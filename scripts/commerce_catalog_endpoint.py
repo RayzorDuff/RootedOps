@@ -88,7 +88,13 @@ def read_projection(credentials_dir, component):
     for line in raw.decode().splitlines():
         name, separator, value = line.partition('=')
         if separator:
-            settings[name.strip()] = dotenv_dsn(value) if name.strip().endswith('_DSN') else value.strip()
+            key = name.strip()
+            normalize = key.endswith('_DSN') or key in (
+                'ERP_AUTHORIZATION',
+                'WOO_AUTHORIZATION',
+                'COMMERCE_CATALOG_ERP_READ_AUTHORIZATION',
+            )
+            settings[key] = dotenv_dsn(value) if normalize else value.strip()
     marker = directory / 'authorized'
     expected = f'{component}:{hashlib.sha256(raw).hexdigest()}'
     if not marker.is_file():
