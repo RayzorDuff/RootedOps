@@ -59,6 +59,9 @@ STANDARD = {
                  perm('Sales Master Manager', *FULL)],
     'Commerce Order State': [perm('Sales Manager', 'read', 'write', 'create'), perm('Accounts Manager', 'read', 'write', 'create')],
     'Commerce Financial Link': [perm('Accounts Manager', 'read', 'create')],
+    'Address': [perm('Sales User', *FULL)],
+    'Commerce Customer Link': [perm('Sales Manager', 'read', 'write', 'create')],
+    'Company': [perm('Accounts User', 'read'), perm('Accounts Manager', *FULL)],
     'Account': [perm('Accounts User', 'read'), perm('Accounts Manager', *FULL)],
     'Stock Entry': [perm('Stock User', *FULL)],
     'Delivery Note': [perm('Stock User', *FULL)],
@@ -459,8 +462,8 @@ class ProvisionTest(Harness):
         for grant in json.loads((ROOT / 'config/erpnext-integration-identities/order-worker.json').read_text())['grants']:
             for flag in ('delete', 'cancel', 'amend', 'export'):
                 self.assertEqual(grant[flag], 0, (grant['doctype'], flag))
-            if grant['submit']:
-                self.assertEqual(grant['write'], 0, grant['doctype'])
+            if grant['submit']:  # Frappe refuses to submit a document without write
+                self.assertEqual(grant['write'], 1, grant['doctype'])
 
     def test_existing_identity_with_a_differently_named_role_is_reconciled_explicitly(self):
         prior = 'Item Group Reader'
