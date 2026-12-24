@@ -1509,11 +1509,19 @@ def build_standing(source_data: dict, *, authorization_reference: str, new_tax_p
                 node['standing_authorization_reference'] = reference
                 if review_due:
                     node['review_due'] = review_due
-                if isinstance(rdf, dict) and rdf.get('valid_through') == sunset:
-                    rdf.pop('valid_through')
                 opened.append(path)
             elif node['valid_through'] is not None:
                 kept.append(f"{path} (ends {node['valid_through']})")
+        if isinstance(rdf, dict) and rdf.get('valid_through') is not None:
+            rdf_path = f'{path}.retail_delivery_fee'
+            # A fee determination inherits the parent's window when no explicit end is set.
+            # Never remove an explicitly protected or independently dated fee expiry.
+            if (path in opened and rdf.get('valid_through') == sunset
+                    and rdf_path not in keep_expiry):
+                rdf.pop('valid_through')
+                opened.append(rdf_path)
+            else:
+                kept.append(f"{rdf_path} (ends {rdf['valid_through']})")
         for key, value in node.items():
             if key != 'retail_delivery_fee' and not _is_history_key(key):
                 walk(value, f'{path}.{key}')
