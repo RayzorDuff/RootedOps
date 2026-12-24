@@ -122,6 +122,38 @@ class PostageRoleTests(unittest.TestCase):
                         self.assertRegex(result.stderr, "running|in progress")
                 subprocess.run(deploy, env=env, check=True, capture_output=True)
 
+    def test_a_repeated_upgrade_starts_the_timers_a_failed_one_stopped(self):
+        script = (ROOT / "scripts/deploy_commerce.sh").read_text()
+        section = script[script.index("\nmutating=0\n"):script.index('\nif [[ -n "$BACKUP_DIR" ]]; then\n  echo "==> [2/6]')]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shim = root / "systemctl"
+            shim.write_text('''#!/bin/bash
+running="$STATE/running"
+case "$1" in
+  start) echo "$2" >>"$running" ;;
+  stop) grep -Fxv "$2" "$running" >"$running.new"; mv "$running.new" "$running" ;;
+  is-active) grep -Fxq "$3" "$running" ;;
+  show) [[ "$*" == *Result* ]] && echo success || echo inactive ;;
+esac
+''')
+            shim.chmod(0o700)
+            running, kept = root / "running", root / "commerce-deploy-paused-timers"
+            timer = "rootedops-commerce-notifications.timer"
+            running.write_text(timer + "\n")
+
+            def deploy(outcome):
+                return subprocess.run(["bash", "-c", '''set -euo pipefail
+SUDO=(env) RUN_DIR="$STATE" SKIP_SYSTEMD=0 SYSTEMD_DIR=/etc/systemd/system DRAIN_SECONDS=1 active=$(cat "$STATE/running")
+''' + section + "\nmutating=1\n" + outcome], capture_output=True, text=True,
+                                      env=dict(os.environ, STATE=tmp, PATH=f"{tmp}:{os.environ['PATH']}"))
+            failed = deploy("exit 1")
+            self.assertEqual((1, "", timer), (failed.returncode, running.read_text(), kept.read_text().strip()), failed.stderr)
+            self.assertIn("run the upgrade again", failed.stderr)
+            repeated = deploy("resume_timers\nmutating=0\npaused=()")
+            self.assertEqual((0, timer), (repeated.returncode, running.read_text().strip()), repeated.stderr)
+            self.assertFalse(kept.exists())
+
     def test_deploy_passes_postage_role_as_psql_variable(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

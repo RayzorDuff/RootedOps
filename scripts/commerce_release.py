@@ -268,14 +268,25 @@ class Release:
             differ = [n for n in differ if n != 'rootedops-order-operator.service']  # preserved by the installer
         revision = self.git(self.args.repo, 'rev-parse', 'HEAD')
         previous = self.state().get('host_services_revision')
-        return done('current' if not differ and previous == revision else 'pending', units=differ, last_revision=previous, **self.renewals())
+        return dict(done('current' if not differ and previous == revision else 'pending', units=differ, last_revision=previous),
+                    **self.renewals())
 
     def renewals(self):
         """Components that still run with an earlier credential. Renewing one needs its own reviewed activation."""
         if not self.args.dotenv.is_file() or not os.access(self.args.run_dir, os.R_OK | os.X_OK):
             return {}
+        checkout = deploy.scoped.refresh_checkout_catalog(self.args.dotenv, self.args.run_dir, deploy.project_env, dry_run=True)
+        if checkout == 'catalog_settings_missing':
+            return dict(state='blocked', reason='Checkout cannot read products from ERPNext. Set '
+                        + ' and '.join(deploy.scoped.CHECKOUT_CATALOG_SETTINGS) + ' in .env')
         stale = deploy.scoped.stale_projections(self.args.dotenv, self.args.run_dir, deploy.project_env)
-        return dict(credentials_to_renew=stale, renew_note='.env changed after these components were installed. Install and activate each one again') if stale else {}
+        report = {}
+        if checkout == 'pending':
+            stale.remove('checkout-tax')
+            report.update(state='pending', checkout_products='apply lets checkout read products and classifications from ERPNext')
+        if stale:
+            report.update(credentials_to_renew=stale, renew_note='.env changed after these components were installed. Install and activate each one again')
+        return report
 
     def service_command(self, *extra):
         return ['bash', self.args.repo / 'scripts/deploy_commerce.sh', '--dotenv', self.args.dotenv, '--python', self.python,
@@ -289,7 +300,8 @@ class Release:
         self.save_state(host_services_revision=self.git(self.args.repo, 'rev-parse', 'HEAD'))
 
     def n8n_command(self, *extra):
-        return ['python3', '-B', self.args.repo / 'scripts/install_n8n_workflows.py', '--container', self.profile['n8n_container'], *extra]
+        return ['python3', '-B', self.args.repo / 'scripts/install_n8n_workflows.py', '--sudo-docker',
+                '--container', self.profile['n8n_container'], *extra]
 
     def n8n(self):
         if not self.running(self.profile['n8n_container']):
@@ -397,10 +409,11 @@ class Release:
             found = json.loads(self.call(['sudo', self.python, '-B', self.args.repo / 'scripts/commerce_operating_defaults.py', 'status']).stdout)
             writers = dict(stock_writers=found['stock_writers'], one_stock_writer=found['one_stock_writer'],
                            shipment_delivery_enabled=found['shipment_delivery_enabled'],
-                           components={k: {n: v[n] for n in ('authorized', 'timer', 'last_result')} for k, v in found['components'].items()})
+                           components={k: {n: v[n] for n in ('authorized', 'timer', 'last_result')} for k, v in found['components'].items()},
+                           attention={k: v['attention'] for k, v in found['components'].items() if v.get('attention')})
         except (ValueError, KeyError):
             writers = None
-        return dict(ok=not waiting and bool(writers) and writers['one_stock_writer'], not_current=waiting, steps=report, writers=writers)
+        return dict(ok=not waiting and bool(writers) and writers['one_stock_writer'] and not writers['attention'], not_current=waiting, steps=report, writers=writers)
 
 
 class Component:

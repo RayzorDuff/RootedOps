@@ -8,6 +8,7 @@ Preserves system ownership:
 """
 from decimal import Decimal, InvalidOperation
 import hashlib
+import html
 import json
 
 from editorial_html import compare_html, presentation_differs
@@ -724,7 +725,7 @@ def execute_new_product_request(mp, erp, woo, req, *, actor="catalog-worker", pr
         "currency": p["currency"], "price_list": price_list, "tax_class": tax_hint, "source_key": source_key,
         "provider": provider, "site_key": site, "sku": sku, "ecommerce_id": req.get("ecommerce_id"),
     }
-    for field in ("short_description", "full_description"):
+    for field in ("short_description", "full_description", "seo_title", "seo_description"):
         if p.get(field):
             erp_payload[field] = p[field]
 
@@ -773,6 +774,8 @@ def execute_new_product_request(mp, erp, woo, req, *, actor="catalog-worker", pr
             body["meta_data"].append({"key": "_rootedops_tax_class_review", "value": tax_hint})
         if p.get("weight_oz"):
             body["weight"] = str(p["weight_oz"])
+        if p.get("woo_categories"):  # chosen from WooCommerce's own list (MP 106); a new product only
+            body["categories"] = [{"id": int(c["id"])} for c in p["woo_categories"]]
         if p.get("dimensions"):
             body["dimensions"] = p["dimensions"]
         try:
@@ -1021,7 +1024,7 @@ def _content_approved(req, content):
     fields = approved.get("fields")
     # Entered on the page. ERPNext may store the same text with other markup.
     return (bool(fields) and (fields.get("title") or "").strip() == (content.get("public_title") or "").strip()
-            and not content.get("seo_title") and not content.get("seo_description")
+            and all((fields.get(k) or "").strip() == (content.get(k) or "").strip() for k in ("seo_title", "seo_description"))
             and all(compare_html(fields.get(k), content.get(k))[0] != "content" for k in RICH_TEXT_FIELDS))
 
 
@@ -1370,6 +1373,33 @@ def refresh_tax_options(mp, erp, *, site, provider="woocommerce", actor="catalog
     _catalog_worker(mp, {"action": "record_tax_options", "provider": provider, "site_key": site, "actor": actor,
                          "options": [{"value": o["value"], "label": o["label"]} for o in options]})
     return len(options)
+
+
+def refresh_storefront_categories(mp, woo, *, site, provider="woocommerce", actor="catalog-request-worker"):
+    """Record WooCommerce's product categories for the page's dropdown when they are due (MP 106; read-only on Woo)."""
+    base = {"provider": provider, "site_key": site, "actor": actor}
+    try:
+        if not _catalog_worker(mp, dict(base, action="claim_storefront_categories")).get("due"):
+            return None
+    except Exception as exc:
+        if "Unsupported mp_catalog_worker action" in str(exc):  # MushroomProcess without migration 106
+            return None
+        raise
+    rows = {int(r["id"]): r for r in woo.list_categories()}
+    if not rows:
+        raise ValueError("WooCommerce returned no product categories; the previous list is kept")
+
+    def path(row):
+        names, seen = [], set()
+        while row and int(row["id"]) not in seen:
+            seen.add(int(row["id"]))
+            names.insert(0, html.unescape(str(row["name"])).strip())
+            row = rows.get(int(row.get("parent") or 0))
+        return " > ".join(names)
+
+    _catalog_worker(mp, dict(base, action="record_storefront_categories", categories=[
+        {"id": i, "name": html.unescape(str(r["name"])).strip(), "path": path(r)} for i, r in rows.items()]))
+    return len(rows)
 
 
 def advance_publish_authorizations(mp, *, site, provider="woocommerce", actor="catalog-request-worker"):

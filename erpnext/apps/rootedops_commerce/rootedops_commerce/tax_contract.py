@@ -252,7 +252,7 @@ def validate_channel_evidence(quote, event, values, policy, classes, *, checkout
             or quote.get('source_order') != event['external_order_id']
             or quote.get('revision') != event['revision'] or quote.get('source_event') != event['event_id']
             or quote.get('policy_id') != policy.get('policy_id') or not quote.get('policy_id')
-            or not policy['valid_from'] <= day <= policy['valid_through']
+            or not policy['valid_from'] <= day <= (day if policy['valid_through'] is None else policy['valid_through'])
             or quote.get('currency') != values['currency'] or quote['currency'] != 'USD'
             or quote.get('payment_reference') != event.get('processor_payment_id')
             or quote.get('promotion_digest') != event.get('commercial_sha256')
@@ -294,6 +294,15 @@ def validate_channel_evidence(quote, event, values, policy, classes, *, checkout
             raise ValueError('ERP pre-payment proof differs from checkout determination')
     elif native_coupons and not _validate_native_coupons(quote.get('promotion_codes'), policy):
         raise ValueError('Channel tax coupon evidence is outside the current ERP policy')
+    item_tax = quote.get('item_tax')
+    if item_tax is not None:
+        from .co_gis_policy import with_item_reviews
+
+        # Signed with the checkout. The caller has compared each entry with its ERP review.
+        if (not scoped or not item_tax or set(item_tax) - {row['erp_item_code'] for row in event['lines']}
+                or any(classes.get(item) != row['commercial_class'] for item, row in item_tax.items())):
+            raise ValueError('Checkout classification evidence differs from the order Items')
+        policy = with_item_reviews(policy, item_tax)
     dynamic = quote.get('co_gis')
     if dynamic is not None:
         from .co_gis_policy import effective_rule
@@ -359,7 +368,7 @@ def validate_channel_evidence(quote, event, values, policy, classes, *, checkout
     evidence_id = rule.get('evidence_id')
     if (not isinstance(evidence_id, str) or not evidence_id.strip()
             or quote.get('jurisdiction_evidence') != evidence_id
-            or not rule['valid_from'] <= day <= rule['valid_through']
+            or not rule['valid_from'] <= day <= (day if rule['valid_through'] is None else rule['valid_through'])
             or quote.get('responsibility') != responsibility):
         raise ValueError('Unapproved jurisdiction or tax responsibility')
     rounding = rule.get('rounding')

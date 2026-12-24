@@ -114,6 +114,59 @@ def catalog_item_classification(item):
                 scheduled=_public(latest) if latest and latest != current else None)
 
 
+@frappe.whitelist(methods=['GET'])
+def checkout_products(site_key, products, items='[]', provider='woocommerce'):
+    """Items and effective classifications behind sellable WooCommerce IDs (a variation or a simple product).
+
+    Read-only input for the pre-payment tax check. A product without an ERPNext mapping is null, and an
+    Item without a review has none; nothing is assumed. ``items`` adds Items the caller already knows.
+    """
+    _require_role(METADATA_ROLE)
+    products, codes = ({str(value) for value in frappe.parse_json(raw)} for raw in (products, items))
+    if len(products) > 100 or len(codes) > 100 or any(not re.fullmatch('[1-9][0-9]{0,18}', value) for value in products):
+        frappe.throw('Bounded list of WooCommerce product IDs required')
+    scope = dict(provider=provider, site_key=site_key)
+    found = {}
+    for column in ('external_product_id', 'external_variation_id') if products else ():
+        for row in frappe.get_all('Commerce Channel Mapping', filters=dict(scope, **{column: ('in', sorted(products))}),
+                                  fields=['name', 'item', 'external_product_id', 'external_variation_id', 'external_sku',
+                                          'mushroomprocess_ecommerce_id'], limit_page_length=0):
+            variation = row.external_variation_id if row.external_variation_id not in (None, '', '0') else ''
+            if (variation or row.external_product_id) in products:
+                found.setdefault(variation or row.external_product_id, {})[row.name] = row
+    mapped = {}
+    for product in products:
+        rows = list(found.get(product, {}).values())
+        if len(rows) == 1:
+            row, ecommerce_id = rows[0], str(rows[0].mushroomprocess_ecommerce_id or '')
+            codes.add(row.item)
+            mapped[product] = dict(item=row.item, sku=row.external_sku or '', product_id=int(row.external_product_id),
+                                   ecommerce_id=int(ecommerce_id) if ecommerce_id.isdigit() and int(ecommerce_id) else None)
+        else:
+            mapped[product] = dict(item=None, ambiguous=True) if rows else None
+    day = utc_day()
+    disabled = {row.name: bool(row.disabled) for row in frappe.get_all(
+        'Item', filters={'name': ('in', sorted(codes))}, fields=['name', 'disabled'], limit_page_length=0)} if codes else {}
+    state = {}
+    for code in codes & set(disabled):
+        review = _review(code, day)
+        state[code] = dict(disabled=disabled[code], review=review and dict(
+            review_id=review['name'], commercial_class=review['commercial_class'],
+            gis_classification=int(review['gis_classification']), effective_from=review['effective_from']))
+    return dict(day=day, products=mapped, items=state)
+
+
+def verify_checkout_review(item, evidence, on_date):
+    """Compare classification evidence signed at checkout with the retained review it names."""
+    review = frappe.db.get_value(DOCTYPE, evidence['review_id'],
+                                 ['item', 'effective_from', 'commercial_class', 'gis_classification'], as_dict=True)
+    if (not review or review.item != item or str(review.effective_from) > on_date
+            or review.commercial_class != evidence['commercial_class']
+            or int(review.gis_classification) != evidence['gis_classification']):
+        raise ValueError('Checkout classification differs from its ERP Item tax review')
+    return review.commercial_class
+
+
 @frappe.whitelist(methods=['POST'])
 def record_catalog_classification(item, category, operator, request_id, mapping='', expected_prior=''):
     """Record the classification an operator chose in MushroomProcess.

@@ -12,7 +12,8 @@ import re
 from uuid import uuid4
 from wsgiref.simple_server import WSGIRequestHandler, make_server
 
-from checkout_co_gis import cart_rates, determine, scope
+import checkout_catalog
+from checkout_co_gis import cart_rates, determine, scope, with_item_reviews
 from co_ttr import DATASET as CO_TTR_DATASET, PROVIDER as CO_TTR_PROVIDER, TOKEN_ENV as CO_TTR_TOKEN, ColoradoGIS
 from destination_jurisdiction import FIELDS, METADATA_KEY, address_identity, attest, broker_lookup, policy_digest
 from draft_mapping import cents
@@ -26,7 +27,7 @@ TOTALS = ('total', 'total_tax', 'cart_tax', 'shipping_tax', 'shipping_total', 'd
 TRANSIENT = frozenset({
     'destination_jurisdiction_review', 'tax_rate_review', 'tax_policy_expired_review',
     'tax_delivery_fee_review', 'channel_tax_configuration_review', 'tax_evidence_unavailable',
-    'colorado_gis_review',
+    'colorado_gis_review', 'catalog_identity_unavailable',
 })
 LOG = logging.getLogger('rootedops.checkout_tax')
 
@@ -113,7 +114,7 @@ def optional_resolution(order, policy, resolver):
     return encode(result).decode()
 
 
-def issue(raw, config, secret, now, *, resolver=None, calculator=None):
+def issue(raw, config, secret, now, *, resolver=None, calculator=None, catalog=None):
     from channel_tax import woo_evidence, zero_consideration
 
     policy = config['channel_tax_policy']
@@ -129,12 +130,15 @@ def issue(raw, config, secret, now, *, resolver=None, calculator=None):
             or policy.get('gift_only') is True):
         raise OrderReview('tax_policy_expired_review')
     facts = snapshot(order)
-    mappings = config['mappings']
+    mappings, item_tax = checkout_catalog.resolve(
+        config, [row['variation_id'] or row['product_id'] for row in order['line_items']], catalog,
+        order['date_created_gmt'][:10])
     # Use the same mapping and commercial validation as the webhook. Tender
     # evidence is supplied later by the genuine paid Woo snapshot and Clover.
     candidate = dict(order, status='pending', payment_method='', transaction_id='', refunds=[])
     event = normalize_order(candidate, identity, mappings, {'': 'manual_unpaid'},
-                            reviewed_mapping=True, pilot_items={m['erp_item_code'] for m in mappings.values()})
+                            reviewed_mapping=True, inventory_required=False,
+                            pilot_items={m['erp_item_code'] for m in mappings.values()})
     dynamic = resolved = None
     if len(order['shipping_lines']) == 1:
         shipping = order['shipping_lines'][0]
@@ -147,13 +151,14 @@ def issue(raw, config, secret, now, *, resolver=None, calculator=None):
                     not (zero_consideration(order) and 'CO' in policy.get('zero_consideration', {}))):
                 items = {row['line_id']: row['erp_item_code'] for row in event['lines']}
                 required = {items[str(row['id'])] for row in order['line_items'] if cents(row['total'])}
-                dynamic, _ = determine(policy, address, reference, order['date_created_gmt'][:10], method,
+                dynamic, _ = determine(with_item_reviews(policy, item_tax), address, reference,
+                                       order['date_created_gmt'][:10], method,
                                        required, bool(cents(shipping['total'])), calculator)
         if dynamic is None:
             resolved = optional_resolution(order, policy, resolver)
     if resolved:
         order = dict(order, meta_data=[*order.get('meta_data', []), dict(key=METADATA_KEY, value=resolved)])
-    tax = woo_evidence(order, event, policy, issuing=True, dynamic=dynamic)
+    tax = woo_evidence(order, event, policy, issuing=True, dynamic=dynamic, item_tax=item_tax)
     expires_at = min(now + MAX_VALIDITY, (now // 86400 + 1) * 86400 - 1)
     proof = dict(version=1, site_key=policy['site_key'], merchant_id=policy['merchant_id'],
                  order_id=order['id'],
@@ -164,7 +169,18 @@ def issue(raw, config, secret, now, *, resolver=None, calculator=None):
         result['jurisdiction'] = resolved
     if dynamic is not None:
         result['co_gis'] = dynamic
+    if item_tax:
+        result['item_tax'] = item_tax
     return result
+
+
+def recorded_item_tax(order):
+    """Classifications stored with the checkout proof. ``verify_order_proof`` authenticates them."""
+    try:
+        raw, = [row['value'] for row in order.get('meta_data', []) if row['key'] == META]
+        return json.loads(raw).get('item_tax')
+    except (AttributeError, TypeError, ValueError):
+        return None
 
 
 def verify_order_proof(order, quote):
@@ -212,14 +228,14 @@ def policy_for_paid_order(order, current, retained):
         raise OrderReview('tax_evidence_unavailable') from error
 
 
-def application(config, token, secret, *, resolver=None, calculator=None, clock=lambda: int(datetime.now(timezone.utc).timestamp())):
+def application(config, token, secret, *, resolver=None, calculator=None, catalog=None, clock=lambda: int(datetime.now(timezone.utc).timestamp())):
     policy = config['channel_tax_policy']
     if (not re.fullmatch(r'[A-Za-z0-9_-]{43,128}', token)
             or token == secret or not isinstance(secret, str) or len(secret) < 32
             or policy.get('enabled') is not True or policy.get('prepayment_required') is not True
             or policy.get('version') != 2 or not policy.get('site_key') or not policy.get('policy_id')
             or not policy.get('merchant_id')
-            or not config.get('mappings')):
+            or not (catalog or config.get('mappings'))):
         raise ValueError('Private checkout verification configuration required')
 
     def handle(environ, respond):
@@ -230,10 +246,11 @@ def application(config, token, secret, *, resolver=None, calculator=None, clock=
             now = clock()
             if (method, path) == ('GET', '/health'):
                 day = datetime.fromtimestamp(now, timezone.utc).date().isoformat()
-                active = policy['valid_from'] <= day <= policy['valid_through']
+                active = policy['valid_from'] <= day <= (day if policy['valid_through'] is None else policy['valid_through'])
                 status = '200 OK' if active else '503 Service Unavailable'
                 body = dict(policy_sha256=policy_digest(policy), policy_current=active,
-                            mapped_products=len(config['mappings']),
+                            catalog_source='erpnext' if catalog else 'installed_list',
+                            mapped_products=len(config.get('mappings') or {}),
                             colorado_dynamic=calculator is not None,
                             colorado_reviewed_item_classes=len(policy.get('co_gis', {}).get('item_classifications', {})),
                             colorado_reviewed_authorities=len(policy.get('co_gis', {}).get('authorities', {})),
@@ -251,10 +268,10 @@ def application(config, token, secret, *, resolver=None, calculator=None, clock=
                         if not policy.get('co_gis'):
                             raise ValueError('Dynamic tax is disabled')
                         day = datetime.fromtimestamp(now, timezone.utc).date().isoformat()
-                        body = dict(rates=cart_rates(json.loads(raw), config, day, calculator),
+                        body = dict(rates=cart_rates(json.loads(raw), config, day, calculator, catalog),
                                     policy_sha256=policy_digest(policy))
                     else:
-                        body = issue(raw, config, secret, now, resolver=resolver, calculator=calculator)
+                        body = issue(raw, config, secret, now, resolver=resolver, calculator=calculator, catalog=catalog)
                     status = '200 OK'
                 except OrderReview as error:
                     status = '503 Service Unavailable' if error.code in TRANSIENT else '422 Unprocessable Entity'
@@ -318,6 +335,7 @@ if __name__ == '__main__':
         parser.error('Private checkout configuration file required')
     try:
         resolver = configured_resolver(settings, os.environ)
+        catalog = checkout_catalog.configured(settings, os.environ)
         calculator = (ColoradoGIS(os.environ.get(CO_TTR_TOKEN)).determine
                       if settings['channel_tax_policy'].get('co_gis') else None)
     except (KeyError, TypeError, ValueError):
@@ -329,7 +347,7 @@ if __name__ == '__main__':
         try:
             current = checkout_runtime(args.config, os.environ)
             current_service = application(current, os.environ['COMMERCE_CHECKOUT_TAX_TOKEN'], os.environ[KEY_ENV],
-                                          resolver=resolver, calculator=calculator)
+                                          resolver=resolver, calculator=calculator, catalog=catalog)
         except (OSError, KeyError, ValueError, TypeError):
             respond('503 Service Unavailable', [('Content-Type', 'application/json')])
             return [b'{"error":"checkout_unavailable"}']

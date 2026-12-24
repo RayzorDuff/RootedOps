@@ -29,7 +29,9 @@ ROLES = {
     },
     'checkout-tax': {
         'required': {'COMMERCE_CHECKOUT_TAX_TOKEN', 'COMMERCE_CHECKOUT_TAX_EVIDENCE_KEY'},
-        'optional': {'COMMERCE_JURISDICTION_EVIDENCE_KEY', 'COMMERCE_CHECKOUT_RESOLVER_TOKEN',
+        # The read-only ERPNext identity supplies current product identity and classification.
+        'optional': {'COMMERCE_CATALOG_ERP_READ_AUTHORIZATION', 'COMMERCE_CATALOG_ERP_ORIGIN',
+                     'COMMERCE_JURISDICTION_EVIDENCE_KEY', 'COMMERCE_CHECKOUT_RESOLVER_TOKEN',
                      'COMMERCE_CO_TTR_API_TOKEN', 'COMMERCE_CHECKOUT_CATALOG_RUNTIME'},
     },
     # Reviewed stock publication (scripts/commerce_stock_publish_local.py): restricted MP DSN only.
@@ -99,7 +101,9 @@ ROLES = {
         'required': {'COMMERCE_LIVE_MP_DSN', 'COMMERCE_WOO_FULFILLMENT_AUTHORIZATION'},
         # The key signs completion of orders that need no payment and can never sign a paid order.
         # The DSN is a login of its own; without it this role shares the order worker's login.
-        'optional': {'DANK_MP_ZERO_BALANCE_KEY', 'COMMERCE_NOTIFICATIONS_MP_DSN'},
+        # Clover reads are projected only together with the paid completion key.
+        'optional': {'DANK_MP_ZERO_BALANCE_KEY', 'COMMERCE_NOTIFICATIONS_MP_DSN', 'DANK_MP_PAID_COMPLETION_KEY',
+                     'CLOVER_LIVE_MERCHANT_ID', 'CLOVER_LIVE_PRIVATE_KEY', 'CLOVER_LIVE_PLATFORM_TOKEN'},
     },
     # WordPress background work and missed order webhooks: read-only inbox login, no API credential.
     'woo-scheduler': {
@@ -204,6 +208,17 @@ def project(source, destination, role):
             seen['ROOTEDOPS_ZERO_BALANCE_KEY'] = seen.pop('DANK_MP_ZERO_BALANCE_KEY')
             if not re.fullmatch('[0-9a-f]{64}', seen['ROOTEDOPS_ZERO_BALANCE_KEY']):
                 raise ValueError('The zero-balance completion key must be 64 hexadecimal characters')
+        clover = ('CLOVER_LIVE_MERCHANT_ID', 'CLOVER_LIVE_PRIVATE_KEY', 'CLOVER_LIVE_PLATFORM_TOKEN')
+        if 'DANK_MP_PAID_COMPLETION_KEY' in seen:
+            seen['ROOTEDOPS_PAID_COMPLETION_KEY'] = seen.pop('DANK_MP_PAID_COMPLETION_KEY')
+            if (not re.fullmatch('[0-9a-f]{64}', seen['ROOTEDOPS_PAID_COMPLETION_KEY'])
+                    or seen['ROOTEDOPS_PAID_COMPLETION_KEY'] == seen.get('ROOTEDOPS_ZERO_BALANCE_KEY')):
+                raise ValueError('The paid completion key must be its own 64 hexadecimal characters')
+            if any(name not in seen for name in clover):
+                raise MissingSetting('Paid completion needs ' + ', '.join(clover))
+        else:
+            for name in clover:
+                seen.pop(name, None)
     if role == 'receiver' and len(seen['COMMERCE_LIVE_WEBHOOK_SECRET']) < 32:
         raise ValueError('Webhook secret must be at least 32 characters')
     seen['COMMERCE_PRODUCTION_ORDER_PILOT'] = '1'

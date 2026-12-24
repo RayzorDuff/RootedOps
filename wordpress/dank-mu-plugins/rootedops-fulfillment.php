@@ -64,12 +64,21 @@ add_filter('woocommerce_email_enabled_customer_completed_order', function ($enab
 // Each scope has its own key. The unattended worker holds only the zero-balance key, so it cannot
 // clear an order that has an amount to pay. Equal keys disable the zero-balance scope.
 function rootedops_mp_clearance_key($scope) {
-    $names = array('reviewed-clover-v1' => 'ROOTEDOPS_COMPLETION_KEY', 'zero-balance-v1' => 'ROOTEDOPS_ZERO_BALANCE_KEY');
+    $names = array('reviewed-clover-v1' => 'ROOTEDOPS_COMPLETION_KEY', 'zero-balance-v1' => 'ROOTEDOPS_ZERO_BALANCE_KEY',
+        'standing-clover-v1' => 'ROOTEDOPS_PAID_COMPLETION_KEY');
     $name = is_string($scope) ? ($names[$scope] ?? '') : '';
     $key = $name && defined($name) ? constant($name) : '';
     if (!is_string($key) || !preg_match('/^[a-f0-9]{64}$/D', $key)) return '';
-    if ($scope === 'zero-balance-v1' && defined('ROOTEDOPS_COMPLETION_KEY') && ROOTEDOPS_COMPLETION_KEY === $key) return '';
+    // No scope may share another scope's key.
+    foreach ($names as $other => $constant) {
+        if ($other !== $scope && $scope !== 'reviewed-clover-v1' && defined($constant) && constant($constant) === $key) return '';
+    }
     return $key;
+}
+
+function rootedops_mp_paid_policy() {
+    return defined('ROOTEDOPS_PAID_COMPLETION_POLICY') && is_string(ROOTEDOPS_PAID_COMPLETION_POLICY)
+        && preg_match('/^[a-z0-9][a-z0-9-]{7,63}$/D', ROOTEDOPS_PAID_COMPLETION_POLICY) ? ROOTEDOPS_PAID_COMPLETION_POLICY : '';
 }
 
 function rootedops_mp_zero_balance_policy() {
@@ -94,7 +103,20 @@ function rootedops_mp_reviewed_clearance($allow, $order, $event = null, $sent = 
         && ($claims['terminal_email_sent'] ?? null) === $sent
         && ($claims['event'] ?? null) === $event
         && $order->get_currency() === 'USD'
-        && (rootedops_mp_clover_scope($claims, $order) || rootedops_mp_zero_balance_scope($claims, $order));
+        && (rootedops_mp_clover_scope($claims, $order) || rootedops_mp_zero_balance_scope($claims, $order)
+            || rootedops_mp_standing_paid_scope($claims, $order));
+}
+
+// Off unless this site names the same policy. Disputed or refunded orders are refused before this point.
+function rootedops_mp_standing_paid_scope($claims, $order) {
+    return rootedops_mp_paid_policy()
+        && ($claims['scope'] ?? '') === 'standing-clover-v1'
+        && ($claims['policy'] ?? '') === rootedops_mp_paid_policy()
+        && defined('ROOTEDOPS_CLOVER_MERCHANT') && ROOTEDOPS_CLOVER_MERCHANT
+        && ($claims['merchant'] ?? '') === ROOTEDOPS_CLOVER_MERCHANT
+        && $order->get_payment_method() === 'clover_payments' && (float) $order->get_total() > 0
+        && $order->get_transaction_id()
+        && !$order->get_meta('_rootedops_disputed', true) && !$order->get_meta('_rootedops_chargeback', true);
 }
 
 function rootedops_mp_clover_scope($claims, $order) {
@@ -409,6 +431,20 @@ function rootedops_mp_register_email_classes($emails) {
                 return $sent;
             }
 
+            // One package of several: the subject and heading say so, as the text does.
+            protected function partial_wording($text) {
+                return !empty($this->rootedops_event['partial_shipment'])
+                    ? preg_replace('/^Your (?=(?:.* )?order\b)/', 'Part of your ', (string) $text) : $text;
+            }
+
+            public function get_subject() {
+                return $this->partial_wording(parent::get_subject());
+            }
+
+            public function get_heading() {
+                return $this->partial_wording(parent::get_heading());
+            }
+
             protected function event_scope_text() {
                 return !empty($this->rootedops_event['partial_shipment'])
                     ? __('Part of your order', 'rootedops')
@@ -447,7 +483,7 @@ function rootedops_mp_register_email_classes($emails) {
                     if ($method === 'local_delivery') {
                         return array(
                             sprintf(__('Good news — we have started preparing your order (#%s) for local delivery.', 'rootedops'), $order_num),
-                            __('We will send another update once your order is out for local delivery.', 'rootedops'),
+                            __('We will send another update once your order is packed.', 'rootedops'),
                         );
                     }
                     return array(
@@ -464,6 +500,12 @@ function rootedops_mp_register_email_classes($emails) {
                 if ($this->milestone_key === 'customer_collected') {
                     return array(
                         sprintf(__('%1$s (#%2$s) has been picked up. Thank you for your order!', 'rootedops'), $scope, $order_num),
+                    );
+                }
+                if ($this->milestone_key === 'ready_for_local_delivery') {
+                    return array(
+                        sprintf(__('%1$s (#%2$s) is packed and ready for local delivery.', 'rootedops'), $scope, $order_num),
+                        __('We will send another update when it is out for delivery.', 'rootedops'),
                     );
                 }
                 if ($this->milestone_key === 'local_delivery_started') {
@@ -523,7 +565,7 @@ function rootedops_mp_register_email_classes($emails) {
                 foreach ($this->render_intro_lines() as $line) {
                     echo '<p>' . esc_html($line) . '</p>';
                 }
-                if ($tracking_number !== '' && !in_array($this->milestone_key, array('ready_for_customer_pickup', 'customer_collected', 'local_delivery_started', 'local_delivery_completed'), true)) {
+                if ($tracking_number !== '' && !in_array($this->milestone_key, array('ready_for_customer_pickup', 'customer_collected', 'ready_for_local_delivery', 'local_delivery_started', 'local_delivery_completed'), true)) {
                     echo '<p><strong>' . esc_html__('Tracking number:', 'rootedops') . '</strong> ' . esc_html($tracking_number);
                     if ($tracking_url !== '' && strpos($tracking_url, 'https://') === 0) {
                         echo '<br><a href="' . esc_url($tracking_url) . '" target="_blank" rel="noopener noreferrer">' . esc_html__('Track your package', 'rootedops') . '</a>';
@@ -569,7 +611,7 @@ function rootedops_mp_register_email_classes($emails) {
                 foreach ($this->render_intro_lines() as $line) {
                     $out .= $line . "\n\n";
                 }
-                if ($tracking_number !== '' && !in_array($this->milestone_key, array('ready_for_customer_pickup', 'customer_collected', 'local_delivery_started', 'local_delivery_completed'), true)) {
+                if ($tracking_number !== '' && !in_array($this->milestone_key, array('ready_for_customer_pickup', 'customer_collected', 'ready_for_local_delivery', 'local_delivery_started', 'local_delivery_completed'), true)) {
                     $out .= "Tracking number: {$tracking_number}\n";
                     if ($tracking_url !== '' && strpos($tracking_url, 'https://') === 0) {
                         $out .= 'Track your package: ' . esc_url_raw($tracking_url) . "\n";
@@ -701,6 +743,23 @@ function rootedops_mp_register_email_classes($emails) {
             }
         }
 
+        class WC_Email_RootedOps_Local_Delivery_Ready extends WC_Email_RootedOps_Fulfillment {
+            public function __construct() {
+                parent::__construct(
+                    'rootedops_local_delivery_ready',
+                    __('Ready for local delivery (MushroomProcess)', 'rootedops'),
+                    __('Sent to customers when a package is prepared for our own local delivery.', 'rootedops'),
+                    'ready_for_local_delivery'
+                );
+            }
+            public function get_default_subject() {
+                return __('Your {site_title} order #{order_number} is ready for local delivery', 'rootedops');
+            }
+            public function get_default_heading() {
+                return __('Your order is ready for local delivery', 'rootedops');
+            }
+        }
+
         class WC_Email_RootedOps_Local_Delivery_Started extends WC_Email_RootedOps_Fulfillment {
             public function __construct() {
                 parent::__construct(
@@ -741,6 +800,7 @@ function rootedops_mp_register_email_classes($emails) {
     $emails['WC_Email_RootedOps_Shipment_Delivered'] = new WC_Email_RootedOps_Shipment_Delivered();
     $emails['WC_Email_RootedOps_Customer_Pickup_Ready'] = new WC_Email_RootedOps_Customer_Pickup_Ready();
     $emails['WC_Email_RootedOps_Customer_Collected'] = new WC_Email_RootedOps_Customer_Collected();
+    $emails['WC_Email_RootedOps_Local_Delivery_Ready'] = new WC_Email_RootedOps_Local_Delivery_Ready();
     $emails['WC_Email_RootedOps_Local_Delivery_Started'] = new WC_Email_RootedOps_Local_Delivery_Started();
     $emails['WC_Email_RootedOps_Local_Delivery_Completed'] = new WC_Email_RootedOps_Local_Delivery_Completed();
     return $emails;
@@ -974,6 +1034,9 @@ function rootedops_mp_fulfillment_events_status($request) {
         'zero_balance_check' => rootedops_mp_zero_balance_policy() && rootedops_mp_clearance_key('zero-balance-v1')
             ? hash('sha256', 'zero-balance-v1|' . rootedops_mp_zero_balance_policy() . '|' . rootedops_mp_clearance_key('zero-balance-v1'))
             : null,
+        'paid_completion_check' => rootedops_mp_paid_policy() && rootedops_mp_clearance_key('standing-clover-v1')
+            ? hash('sha256', 'standing-clover-v1|' . rootedops_mp_paid_policy() . '|' . rootedops_mp_clearance_key('standing-clover-v1'))
+            : null,
         'events' => $events,
     );
 }
@@ -1001,6 +1064,7 @@ function rootedops_mp_fulfillment_event($request) {
         'delivered' => 'delivered',
         'ready_for_customer_pickup' => 'ready_for_customer_pickup',
         'customer_collected' => 'customer_collected',
+        'ready_for_local_delivery' => 'ready_for_local_delivery',
         'local_delivery_started' => 'out_for_local_delivery',
         'local_delivery_completed' => 'local_delivery_completed',
     );
@@ -1103,7 +1167,7 @@ function rootedops_mp_fulfillment_event($request) {
     }
     $carrier_milestones = array('ready_for_pickup', 'carrier_handover', 'delivered');
     $pickup_milestones = array('ready_for_customer_pickup', 'customer_collected');
-    $local_milestones = array('local_delivery_started', 'local_delivery_completed');
+    $local_milestones = array('ready_for_local_delivery', 'local_delivery_started', 'local_delivery_completed');
     if (in_array($milestone, $carrier_milestones, true)) {
         if ($fulfillment_method !== 'shipping') {
             throw new InvalidArgumentException('Carrier shipping milestone is only valid for commercial shipping');
@@ -1143,10 +1207,11 @@ function rootedops_mp_fulfillment_event($request) {
         'delivered' => 'WC_Email_RootedOps_Shipment_Delivered',
         'ready_for_customer_pickup' => 'WC_Email_RootedOps_Customer_Pickup_Ready',
         'customer_collected' => 'WC_Email_RootedOps_Customer_Collected',
+        'ready_for_local_delivery' => 'WC_Email_RootedOps_Local_Delivery_Ready',
         'local_delivery_started' => 'WC_Email_RootedOps_Local_Delivery_Started',
         'local_delivery_completed' => 'WC_Email_RootedOps_Local_Delivery_Completed',
     );
-    $default_send = in_array($milestone, array('preparing', 'ready_for_pickup', 'carrier_handover', 'ready_for_customer_pickup', 'local_delivery_started'), true);
+    $default_send = in_array($milestone, array('preparing', 'ready_for_pickup', 'carrier_handover', 'ready_for_customer_pickup', 'ready_for_local_delivery', 'local_delivery_started'), true);
     $send_email = array_key_exists('send_email', $p) ? (bool) $p['send_email'] : $default_send;
     $email_class = $email_class_map[$milestone] ?? null;
 
@@ -1238,6 +1303,7 @@ function rootedops_mp_fulfillment_event($request) {
         'event_at' => $event_at,
         'recorded_at' => gmdate('c'),
         'evidence_sha256' => sanitize_text_field((string) ($p['evidence_sha256'] ?? '')),
+        'email_withheld' => in_array($p['email_withheld'] ?? '', array('late', 'superseded'), true) ? $p['email_withheld'] : null,
     );
     $order->update_meta_data('_rootedops_mp_fulfillment_events', $events);
     $order->save();

@@ -7,7 +7,7 @@ from orders import OrderReview
 
 # The same pure contract ships in the root-owned source and persistent ERP app.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'erpnext/apps/rootedops_commerce'))
-from rootedops_commerce.co_gis_policy import DATASET, PROVIDER, classification, effective_rule
+from rootedops_commerce.co_gis_policy import DATASET, PROVIDER, classification, effective_rule, with_item_reviews
 
 
 def scope(policy, destination, method, pickup_origin=None):
@@ -76,19 +76,24 @@ def determine(policy, address, reference, day, method, item_codes, paid_freight,
         raise OrderReview('colorado_gis_review', reason=_gis_diagnostic_reason(error)) from error
 
 
-def cart_rates(data, config, day, provider):
+def cart_rates(data, config, day, provider, catalog=None):
     from channel_tax import ordinary_domestic
+    from checkout_catalog import resolve
 
     policy = config['channel_tax_policy']
     method = data['method']
-    if not policy['valid_from'] <= day <= policy['valid_through']:
+    if not policy['valid_from'] <= day <= (day if policy['valid_through'] is None else policy['valid_through']):
         raise ValueError('Checkout policy is out of date')
     address, reference, pickup = scope(policy, data['address'], method, data.get('pickup_origin'))
     products = data['products']
     if not isinstance(products, list) or not 1 <= len(products) <= 100 or any(
             type(product) is not int or not 0 < product < 2**63 for product in products):
         raise ValueError('Bounded set of native Woo products required')
-    mappings = {str(product): config['mappings'][str(product)]['erp_item_code'] for product in products}
+    known, item_tax = resolve(config, products, catalog, day)
+    if any(str(product) not in known for product in products):
+        raise OrderReview('item_unmapped')
+    mappings = {str(product): known[str(product)]['erp_item_code'] for product in products}
+    policy = with_item_reviews(policy, item_tax)
     if not ordinary_domestic(address):
         raise ValueError('Unsupported commerce destination')
     if address['state'] != 'CO':
@@ -99,6 +104,8 @@ def cart_rates(data, config, day, provider):
         by_product = {product: {} for product in mappings}
     elif pickup is not None and pickup.get('co_gis') is not True:
         rule = pickup
+        if any(policy['item_classes'][item] not in rule['classes'] for item in mappings.values()):
+            raise OrderReview('tax_classification_review', reason='class_missing_in_tax_policy')
         by_product = {product: {rate: rule['rates'][rate] for rate in
                                rule['classes'][policy['item_classes'][item]]['rate_ids']}
                       for product, item in mappings.items()}
@@ -106,7 +113,7 @@ def cart_rates(data, config, day, provider):
         _, rule = determine(policy, address, reference, day, method, mappings.values(), False, provider)
         by_product = {product: {rate: rule['rates'][rate] for rate in rule['dynamic_classes'][item]['rate_ids']}
                       for product, item in mappings.items()}
-    if (not rule['valid_from'] <= day <= rule['valid_through'] or method and method not in rule['shipping_methods']
+    if (not rule['valid_from'] <= day <= (day if rule['valid_through'] is None else rule['valid_through']) or method and method not in rule['shipping_methods']
             or rule['retail_delivery_fee']['disposition'] != 'not_due'):
         raise ValueError('Cart is outside the approved tax scope')
     return {product: {key: {field: row[field] for field in ('rate_percent', 'native_label') if field in row}

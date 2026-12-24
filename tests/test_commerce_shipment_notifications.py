@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sqlite3
 import sys
@@ -37,6 +38,7 @@ class FakeWooFulfillmentEndpoint:
             'delivered': 'rootedops_shipment_delivered',
             'ready_for_customer_pickup': 'rootedops_customer_pickup_ready',
             'customer_collected': 'rootedops_customer_collected',
+            'ready_for_local_delivery': 'rootedops_local_delivery_ready',
             'local_delivery_started': 'rootedops_local_delivery_started',
             'local_delivery_completed': 'rootedops_local_delivery_completed',
         }
@@ -337,6 +339,7 @@ class ShipmentNotificationTests(unittest.TestCase):
             order_created_at='2026-12-15T10:00:00Z',
             payment_mode='paid',
             order_items=[dict(name='Blue Oyster Grain Spawn', quantity=1)],
+            all_units_boxed=True,
             first_assigned_unit_code='PROD-9200-1',
             first_assigned_at='2026-12-15T11:00:00Z',
             assigned_contents=[dict(name='Blue Oyster Grain Spawn', quantity=1)],
@@ -367,12 +370,13 @@ class ShipmentNotificationTests(unittest.TestCase):
         )
         statuses = {r['idempotency_key']: r['status'] for r in results}
         self.assertEqual(statuses['order:9200:order_received'], 'recorded')
-        self.assertEqual(statuses['order:9200:preparing'], 'sent')
+        # Handover and delivery already happened: preparing and ready are recorded, not emailed.
+        self.assertEqual(statuses['order:9200:preparing'], 'recorded')
         self.assertEqual(statuses['BOX-9200:packaged'], 'recorded')
-        self.assertEqual(statuses['BOX-9200:ready_for_pickup:9400111899223456789200'], 'sent')
-        self.assertEqual(statuses['BOX-9200:carrier_handover:9400111899223456789200'], 'sent')
+        self.assertEqual(statuses['BOX-9200:ready_for_pickup:9400111899223456789200'], 'recorded')
+        self.assertEqual(statuses['BOX-9200:carrier_handover:9400111899223456789200'], 'recorded')
         self.assertEqual(statuses['BOX-9200:delivered:9400111899223456789200'], 'recorded')
-        self.assertEqual(len(self.woo.emails), 3)
+        self.assertEqual(self.woo.emails, [])
 
         # Re-running sync sends zero additional emails.
         results2 = sn.sync_order_notifications(
@@ -381,7 +385,7 @@ class ShipmentNotificationTests(unittest.TestCase):
             require_pickup_scheduled=True, send_delivered_email=False,
         )
         self.assertTrue(all(r['status'] == 'duplicate' for r in results2))
-        self.assertEqual(len(self.woo.emails), 3)
+        self.assertEqual(self.woo.emails, [])
 
     def test_curl_timeout_exit_28_maps_to_timeout_error_for_ambiguous_handling(self):
         class FakeCompleted:
@@ -454,8 +458,7 @@ class ShipmentNotificationTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM shipment_notifications WHERE tracking_number<>''").fetchone(), (0,))
         fixed = self.corrected_order(carrier='UPS', tracking_number='1Z0000000000000001', handoff_at='2026-12-14T18:00:00Z')
         self.sync(fixed); self.sync(fixed)
-        self.assertEqual(self.emails(), [('rootedops_shipment_ready', '1Z0000000000000001'),
-                                         ('rootedops_carrier_handover', '1Z0000000000000001')])
+        self.assertEqual(self.emails(), [('rootedops_carrier_handover', '1Z0000000000000001')])
 
     def test_corrected_tracking_after_handover_sends_one_new_handover_email(self):
         handoff = '2026-12-14T18:00:00Z'
@@ -509,11 +512,10 @@ class ShipmentNotificationTests(unittest.TestCase):
         )
         milestones = [r['event']['milestone'] for r in results]
         self.assertEqual(milestones, ['order_received', 'preparing', 'ready_for_customer_pickup', 'customer_collected'])
-        # Only preparing + ready_for_customer_pickup send emails by default (customer_collected is recorded without duplicating Woo completed email)
+        # Collection already happened, so "ready for pickup" is no longer announced.
         emailed = [(eid, ev['milestone']) for _, eid, ev in self.woo.emails]
         self.assertEqual(emailed, [
             ('rootedops_order_preparing', 'preparing'),
-            ('rootedops_customer_pickup_ready', 'ready_for_customer_pickup'),
         ])
         for r in results:
             ev = r['event']
@@ -557,11 +559,10 @@ class ShipmentNotificationTests(unittest.TestCase):
             send_delivered_email=True,
         )
         milestones = [r['event']['milestone'] for r in results]
-        self.assertEqual(milestones, ['order_received', 'preparing', 'packaged', 'local_delivery_started', 'local_delivery_completed'])
+        self.assertEqual(milestones, ['order_received', 'preparing', 'ready_for_local_delivery', 'local_delivery_started', 'local_delivery_completed'])
         emailed = [(eid, ev['milestone']) for _, eid, ev in self.woo.emails]
         self.assertEqual(emailed, [
             ('rootedops_order_preparing', 'preparing'),
-            ('rootedops_local_delivery_started', 'local_delivery_started'),
             ('rootedops_local_delivery_completed', 'local_delivery_completed'),
         ])
         for r in results:
@@ -578,6 +579,64 @@ class ShipmentNotificationTests(unittest.TestCase):
                 self.db, hist, cutoff_iso=self.cutoff,
                 deliver=self.woo.deliver, reconcile=self.woo.reconcile, enabled=True,
             )
+
+    def step(self, method, *stages, boxed=True, **options):
+        """Run the worker once with a box that has reached exactly these stages, recorded just now."""
+        now = (datetime.now(timezone.utc) - timedelta(hours=options.pop('hours_ago', 0))).isoformat()
+        box = dict(self.shipment, order_id='77', shipment_id='BOX-77', fulfillment_method=method, partial_shipment=False,
+                   dropoff_planned=method == 'shipping', pickup_recorded_at=now)
+        if method != 'shipping':
+            for name in ('carrier', 'service', 'tracking_number', 'postage_mode'):
+                box.pop(name)
+        if 'ready' in stages:
+            box.update(preparation='ready', packaged_at=now)
+        else:
+            box['print_state'] = 'unqueued'
+        if 'out' in stages:
+            box['handoff_at'] = now
+        if 'done' in stages:
+            box.update(delivered_at=now, delivery_evidence='Recorded')
+        order = dict(order_id='77', order_created_at='2026-12-14T10:00:00Z', order_status='processing', payment_mode='paid',
+                     order_items=box['box_contents'], fulfillment_method=method, all_units_boxed=boxed,
+                     boxes=[box] if stages and stages != ('assigned',) else [])
+        if stages:
+            order.update(first_assigned_unit_code='LOT-1', first_assigned_at=now, assigned_contents=box['box_contents'])
+        before = len(self.woo.emails)
+        for _ in range(2):  # Every step is evaluated again on the next run.
+            sn.sync_order_notifications(self.db, order, cutoff_iso=self.cutoff, deliver=self.woo.deliver,
+                                        reconcile=self.woo.reconcile, enabled=True, send_delivered_email=True,
+                                        send_collected_email=True, max_age_hours=options.get('max_age', 24))
+        return [event['milestone'] for _, _, event in self.woo.emails[before:]]
+
+    def test_each_method_sends_its_own_sequence_once(self):
+        expected = {
+            'pickup': [(('assigned',), ['preparing']), (('ready',), ['ready_for_customer_pickup']),
+                       (('ready', 'done'), ['customer_collected'])],
+            'local_delivery': [(('assigned',), ['preparing']), (('ready',), ['ready_for_local_delivery']),
+                               (('ready', 'out'), ['local_delivery_started']),
+                               (('ready', 'out', 'done'), ['local_delivery_completed'])],
+            'shipping': [(('assigned',), ['preparing']), (('ready',), ['ready_for_pickup']),
+                         (('ready', 'out'), ['carrier_handover']), (('ready', 'out', 'done'), ['delivered'])],
+        }
+        for method, steps in expected.items():
+            with self.subTest(method):
+                self.setUp()
+                self.assertEqual(self.step(method), [], 'viewing or reserving an order sends nothing')
+                for stages, emails in steps:
+                    self.assertEqual(self.step(method, *stages), emails, stages)
+
+    def test_restarted_worker_does_not_announce_old_steps(self):
+        # The timer was off while the whole order was prepared and collected (production order 261).
+        self.assertEqual(self.step('pickup', 'ready', 'done', hours_ago=30), [])
+        self.assertTrue(all(row['status'] == 'recorded' for row in self.woo.events.values()))
+        # Recorded steps stay recorded, also when the limit is raised later.
+        self.assertEqual(self.step('pickup', 'ready', 'done', hours_ago=30, max_age=168), [])
+        # A short interruption still sends what is true now.
+        self.setUp()
+        self.assertEqual(self.step('pickup', 'ready', 'done', hours_ago=2), ['customer_collected'])
+
+    def test_partly_packed_order_is_still_being_prepared(self):
+        self.assertEqual(self.step('pickup', 'ready', 'done', boxed=False), ['preparing', 'customer_collected'])
 
 
 if __name__ == '__main__':

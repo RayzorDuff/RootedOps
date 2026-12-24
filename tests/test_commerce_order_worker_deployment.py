@@ -213,7 +213,8 @@ class OrderUnitContractTests(unittest.TestCase):
             self.assertIn(setting, service)
         role = ROLES['checkout-tax']
         self.assertEqual(role['required'], {'COMMERCE_CHECKOUT_TAX_TOKEN', 'COMMERCE_CHECKOUT_TAX_EVIDENCE_KEY'})
-        self.assertEqual(role['optional'], {'COMMERCE_JURISDICTION_EVIDENCE_KEY',
+        self.assertEqual(role['optional'], {'COMMERCE_CATALOG_ERP_READ_AUTHORIZATION', 'COMMERCE_CATALOG_ERP_ORIGIN',
+                                            'COMMERCE_JURISDICTION_EVIDENCE_KEY',
                                             'COMMERCE_CHECKOUT_RESOLVER_TOKEN', 'COMMERCE_CO_TTR_API_TOKEN',
                                             'COMMERCE_CHECKOUT_CATALOG_RUNTIME'})
 

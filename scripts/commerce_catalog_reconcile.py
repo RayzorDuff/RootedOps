@@ -46,7 +46,7 @@ def prepare(base, snapshot, day):
             selected.append(key)
     plan = compile_policy(base, rows, projected, selected)
     require(plan['ready'] and base.get('enabled') is True and base.get('prepayment_required') is True
-            and base['valid_from'] <= day <= base['valid_through'])
+            and base['valid_from'] <= day <= (day if base['valid_through'] is None else base['valid_through']))
     # Construct the only authorized delta independently, preserving every other term.
     allowed = deepcopy(base)
     gis = allowed['co_gis']

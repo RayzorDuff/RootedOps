@@ -67,7 +67,7 @@ class Policy(unittest.TestCase):
 
     def test_incomplete_or_unbounded_policies_are_refused(self):
         for change in [dict(version=2), dict(policy_id='Short'), dict(treatments=[]), dict(treatments=['gift']),
-                       dict(reviewer=' '), dict(review_reference='REPLACE_ME'), dict(valid_through='2030-01-01T00:00:00Z'),
+                       dict(reviewer=' '), dict(review_reference='REPLACE_ME'), dict(valid_through='2023-01-01T00:00:00Z'),
                        dict(valid_from='2024-01-01'), dict(enabled='true'), dict(extra=1),
                        dict(exceptions={'0': 'x'}), dict(exceptions={'12': ''})]:
             with self.subTest(change=change), self.assertRaises(ValueError):
