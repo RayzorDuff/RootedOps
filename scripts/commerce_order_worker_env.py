@@ -25,7 +25,9 @@ ROLES = {
                      'CLOVER_LIVE_MERCHANT_ID', 'CLOVER_LIVE_PRIVATE_KEY'},
         'optional': {'CLOVER_LIVE_PLATFORM_TOKEN', 'COMMERCE_JURISDICTION_EVIDENCE_KEY',
                      'COMMERCE_SHIPMENT_EVIDENCE_KEY', 'COMMERCE_CHECKOUT_TAX_EVIDENCE_KEY',
-                     'COMMERCE_ERP_LOCAL_TLS', 'COMMERCE_ORDER_ERP_AUTHORIZATION', 'WOO_MP_AUTHORIZATION'},
+                     'COMMERCE_ERP_LOCAL_TLS', 'COMMERCE_ORDER_ERP_AUTHORIZATION', 'WOO_MP_AUTHORIZATION',
+                     # Signs recorded cash receipts for ERPNext. Used only with routine_order_policy.cash.
+                     'COMMERCE_CASH_EVIDENCE_KEY'},
     },
     'checkout-tax': {
         'required': {'COMMERCE_CHECKOUT_TAX_TOKEN', 'COMMERCE_CHECKOUT_TAX_EVIDENCE_KEY'},
@@ -103,7 +105,7 @@ ROLES = {
         # The DSN is a login of its own; without it this role shares the order worker's login.
         # Clover reads are projected only together with the paid completion key.
         'optional': {'DANK_MP_ZERO_BALANCE_KEY', 'COMMERCE_NOTIFICATIONS_MP_DSN', 'DANK_MP_PAID_COMPLETION_KEY',
-                     'CLOVER_LIVE_MERCHANT_ID', 'CLOVER_LIVE_PRIVATE_KEY', 'CLOVER_LIVE_PLATFORM_TOKEN'},
+                     'DANK_MP_CASH_COMPLETION_KEY', 'CLOVER_LIVE_MERCHANT_ID', 'CLOVER_LIVE_PRIVATE_KEY', 'CLOVER_LIVE_PLATFORM_TOKEN'},
     },
     # WordPress background work and missed order webhooks: read-only inbox login, no API credential.
     'woo-scheduler': {
@@ -208,6 +210,11 @@ def project(source, destination, role):
             seen['ROOTEDOPS_ZERO_BALANCE_KEY'] = seen.pop('DANK_MP_ZERO_BALANCE_KEY')
             if not re.fullmatch('[0-9a-f]{64}', seen['ROOTEDOPS_ZERO_BALANCE_KEY']):
                 raise ValueError('The zero-balance completion key must be 64 hexadecimal characters')
+        if 'DANK_MP_CASH_COMPLETION_KEY' in seen:
+            key = seen['ROOTEDOPS_CASH_COMPLETION_KEY'] = seen.pop('DANK_MP_CASH_COMPLETION_KEY')
+            if (not re.fullmatch('[0-9a-f]{64}', key)
+                    or key in (seen.get('ROOTEDOPS_ZERO_BALANCE_KEY'), seen.get('DANK_MP_PAID_COMPLETION_KEY'))):
+                raise ValueError('The cash completion key must be its own 64 hexadecimal characters')
         clover = ('CLOVER_LIVE_MERCHANT_ID', 'CLOVER_LIVE_PRIVATE_KEY', 'CLOVER_LIVE_PLATFORM_TOKEN')
         if 'DANK_MP_PAID_COMPLETION_KEY' in seen:
             seen['ROOTEDOPS_PAID_COMPLETION_KEY'] = seen.pop('DANK_MP_PAID_COMPLETION_KEY')

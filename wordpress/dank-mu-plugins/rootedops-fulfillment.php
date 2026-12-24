@@ -65,7 +65,7 @@ add_filter('woocommerce_email_enabled_customer_completed_order', function ($enab
 // clear an order that has an amount to pay. Equal keys disable the zero-balance scope.
 function rootedops_mp_clearance_key($scope) {
     $names = array('reviewed-clover-v1' => 'ROOTEDOPS_COMPLETION_KEY', 'zero-balance-v1' => 'ROOTEDOPS_ZERO_BALANCE_KEY',
-        'standing-clover-v1' => 'ROOTEDOPS_PAID_COMPLETION_KEY');
+        'standing-clover-v1' => 'ROOTEDOPS_PAID_COMPLETION_KEY', 'standing-cash-v1' => 'ROOTEDOPS_CASH_COMPLETION_KEY');
     $name = is_string($scope) ? ($names[$scope] ?? '') : '';
     $key = $name && defined($name) ? constant($name) : '';
     if (!is_string($key) || !preg_match('/^[a-f0-9]{64}$/D', $key)) return '';
@@ -79,6 +79,11 @@ function rootedops_mp_clearance_key($scope) {
 function rootedops_mp_paid_policy() {
     return defined('ROOTEDOPS_PAID_COMPLETION_POLICY') && is_string(ROOTEDOPS_PAID_COMPLETION_POLICY)
         && preg_match('/^[a-z0-9][a-z0-9-]{7,63}$/D', ROOTEDOPS_PAID_COMPLETION_POLICY) ? ROOTEDOPS_PAID_COMPLETION_POLICY : '';
+}
+
+function rootedops_mp_cash_policy() {
+    return defined('ROOTEDOPS_CASH_COMPLETION_POLICY') && is_string(ROOTEDOPS_CASH_COMPLETION_POLICY)
+        && preg_match('/^[a-z0-9][a-z0-9-]{7,63}$/D', ROOTEDOPS_CASH_COMPLETION_POLICY) ? ROOTEDOPS_CASH_COMPLETION_POLICY : '';
 }
 
 function rootedops_mp_zero_balance_policy() {
@@ -104,7 +109,7 @@ function rootedops_mp_reviewed_clearance($allow, $order, $event = null, $sent = 
         && ($claims['event'] ?? null) === $event
         && $order->get_currency() === 'USD'
         && (rootedops_mp_clover_scope($claims, $order) || rootedops_mp_zero_balance_scope($claims, $order)
-            || rootedops_mp_standing_paid_scope($claims, $order));
+            || rootedops_mp_standing_paid_scope($claims, $order) || rootedops_mp_standing_cash_scope($claims, $order));
 }
 
 // Off unless this site names the same policy. Disputed or refunded orders are refused before this point.
@@ -117,6 +122,26 @@ function rootedops_mp_standing_paid_scope($claims, $order) {
         && $order->get_payment_method() === 'clover_payments' && (float) $order->get_total() > 0
         && $order->get_transaction_id()
         && !$order->get_meta('_rootedops_disputed', true) && !$order->get_meta('_rootedops_chargeback', true);
+}
+
+// The receipt that MushroomProcess recorded for this cash order, while it still covers the exact total.
+function rootedops_mp_cash_receipt_id($order) {
+    if ($order->get_payment_method() !== 'cod' || $order->get_transaction_id()) return '';
+    $receipt = $order->get_meta('_rootedops_mp_cash_receipt', true);
+    return is_array($receipt) && preg_match('/^[0-9a-f-]{36}$/D', $receipt['receipt_id'] ?? '')
+        && ($receipt['currency'] ?? '') === $order->get_currency()
+        && number_format((float) ($receipt['amount'] ?? -1), 2, '.', '') === number_format((float) $order->get_total(), 2, '.', '')
+        ? $receipt['receipt_id'] : '';
+}
+
+// Off unless this site names the same policy. A recorded receipt is required: Processing alone is not payment.
+function rootedops_mp_standing_cash_scope($claims, $order) {
+    $receipt = rootedops_mp_cash_receipt_id($order);
+    return $receipt && rootedops_mp_cash_policy()
+        && ($claims['scope'] ?? '') === 'standing-cash-v1'
+        && ($claims['policy'] ?? '') === rootedops_mp_cash_policy()
+        && !array_key_exists('merchant', $claims)
+        && ($claims['receipt_id'] ?? '') === $receipt && (float) $order->get_total() > 0;
 }
 
 function rootedops_mp_clover_scope($claims, $order) {
@@ -146,7 +171,8 @@ function rootedops_mp_complete_physical($order, $p, $events) {
         || ($p['all_order_units_delivered'] ?? false) !== true || empty($p['completed_shipments'])
         || !is_array($p['completed_shipments']) || !preg_match('/^[a-f0-9]{64}$/D', $p['evidence_sha256'] ?? '')
         || !hash_equals(rootedops_mp_payment_digest($order), $p['payment_digest'] ?? '')
-        || (!$zero && (!$order->is_paid() || !$order->get_date_paid() || !$order->get_transaction_id()))
+        || (!$zero && (!$order->is_paid() || !$order->get_date_paid()
+            || (!$order->get_transaction_id() && !rootedops_mp_cash_receipt_id($order))))
         || ($zero && $order->get_transaction_id())
         || $order->get_meta('_rootedops_disputed', true) || $order->get_meta('_rootedops_chargeback', true)) {
         throw new InvalidArgumentException('Order requires financial or fulfillment review');
@@ -206,8 +232,26 @@ function rootedops_mp_complete_physical($order, $p, $events) {
 }
 
 function rootedops_mp_payment_digest($order) {
-    return hash('sha256', $order->get_transaction_id() . '|' . $order->get_currency() . '|' .
+    $receipt = rootedops_mp_cash_receipt_id($order);
+    return hash('sha256', ($receipt ? "cash:$receipt" : $order->get_transaction_id()) . '|' . $order->get_currency() . '|' .
         number_format((float) $order->get_total(), 2, '.', ''));
+}
+
+// WooCommerce can stamp a payment date when an order becomes Processing. Cash that nobody has recorded is not paid.
+function rootedops_mp_unpaid_cash($order) {
+    return defined('ROOTEDOPS_MP_CASH_ENABLED') && ROOTEDOPS_MP_CASH_ENABLED === true && defined('ROOTEDOPS_MP_WOO_CUTOFF')
+        && $order->get_date_created() && $order->get_date_created()->getTimestamp() >= ROOTEDOPS_MP_WOO_CUTOFF
+        && $order->get_payment_method() === 'cod' && !$order->get_transaction_id() && (float) $order->get_total() > 0
+        && !$order->get_meta('_rootedops_mp_cash_receipt', true);
+}
+add_action('woocommerce_before_order_object_save', function ($order) {
+    if (rootedops_mp_enabled() && $order->get_date_paid('edit') && rootedops_mp_unpaid_cash($order)) $order->set_date_paid(null);
+}, -890);
+
+// The amount the customer still has to bring, or an empty string.
+function rootedops_mp_cash_due_text($order) {
+    if (!$order || !method_exists($order, 'get_payment_method') || !rootedops_mp_unpaid_cash($order)) return '';
+    return html_entity_decode(wp_strip_all_tags(wc_price($order->get_total(), array('currency' => $order->get_currency()))), ENT_QUOTES, 'UTF-8');
 }
 
 function rootedops_mp_guard_completion($order) {
@@ -463,6 +507,14 @@ function rootedops_mp_register_email_classes($emails) {
             }
 
             protected function render_intro_lines() {
+                $lines = $this->milestone_lines();
+                $due = in_array($this->milestone_key, array('ready_for_customer_pickup', 'ready_for_local_delivery', 'local_delivery_started'), true)
+                    ? rootedops_mp_cash_due_text($this->object) : '';
+                if ($due !== '') $lines[] = sprintf(__('Please have %s ready in cash to pay for your order.', 'rootedops'), $due);
+                return $lines;
+            }
+
+            protected function milestone_lines() {
                 $order_num = $this->object ? $this->object->get_order_number() : '';
                 $scope = $this->event_scope_text();
                 $ev = $this->rootedops_event;
@@ -1009,6 +1061,13 @@ function rootedops_mp_cash_receipt($request) {
         if (!$order->update_status('processing', 'Cash received; ERP receipt linked by MushroomProcess')) {
             throw new RuntimeException('Cash status projection failed; retry same receipt');
         }
+    } elseif (!$order->get_date_paid()) {
+        // The order was prepared unpaid. It is already Processing, so only the payment date is missing.
+        $order->set_date_paid(time());
+        $order->save();
+        $saved = new WC_Order($order->get_id());
+        if (!$saved->get_date_paid()) throw new RuntimeException('Cash payment date save failed; retry same receipt');
+        $order->add_order_note('Cash received; ERP receipt linked by MushroomProcess');
     }
     return array('status' => $stored ? 'duplicate' : 'recorded', 'order_status' => $order->get_status());
 }
@@ -1036,6 +1095,9 @@ function rootedops_mp_fulfillment_events_status($request) {
             : null,
         'paid_completion_check' => rootedops_mp_paid_policy() && rootedops_mp_clearance_key('standing-clover-v1')
             ? hash('sha256', 'standing-clover-v1|' . rootedops_mp_paid_policy() . '|' . rootedops_mp_clearance_key('standing-clover-v1'))
+            : null,
+        'cash_completion_check' => rootedops_mp_cash_policy() && rootedops_mp_clearance_key('standing-cash-v1')
+            ? hash('sha256', 'standing-cash-v1|' . rootedops_mp_cash_policy() . '|' . rootedops_mp_clearance_key('standing-cash-v1'))
             : null,
         'events' => $events,
     );

@@ -134,6 +134,52 @@ class CheckoutTaxTests(unittest.TestCase):
             validate_channel_evidence(quote, event, draft, self.policy, self.policy['item_classes'],
                                       checkout_key=SECRET)
 
+    def cash_event(self, order):
+        _, identity = woo_source(json.dumps(order).encode(), self.policy['site_key'], 'synthetic-webhook')
+        return normalize_order(order, identity, self.config['mappings'], {'cod': 'cash'}, reviewed_mapping=True,
+                               pilot_items={'FOOD'}, cash_receipt_pilot=True, channel_tax_policy=self.policy, production=True)
+
+    def test_cash_proof_covers_the_order_and_never_a_payment(self):
+        self.order['tender'] = 'cash'
+        proof = self.issue()
+        self.assertEqual((proof['proof']['version'], proof['proof']['tender']), (2, 'cash'))
+        meta = [dict(key=META, value=json.dumps(proof))]
+        native = {key: value for key, value in self.order.items() if key != 'tender'}
+        placed = dict(native, status='processing', payment_method='cod', transaction_id='', meta_data=meta)
+        event = self.cash_event(placed)
+        draft, quote = compile_draft(event, self.draft)
+        self.assertEqual((event['payment_processor'], quote['payment_reference'], quote['paid_at_gmt']), ('cash', None, None))
+
+        def contract(current):
+            current['quote_id'] = digest({key: value for key, value in current.items() if key != 'quote_id'})
+            return validate_channel_evidence(current, event, draft, self.policy, self.policy['item_classes'],
+                                             checkout_key=SECRET)
+        self.assertEqual(contract(dict(quote)), [dict(account_head='Synthetic Payable', tax_amount='0.50')])
+        # The payment date that WooCommerce gets with the recorded receipt does not change the evidence.
+        later = self.cash_event(dict(placed, date_paid_gmt=DAY + 'T18:00:00'))
+        self.assertEqual(later['channel_tax_evidence'], event['channel_tax_evidence'])
+        for change in (dict(paid_at_gmt=DAY + 'T12:00:01'), dict(payment_reference='synthetic-claim')):
+            with self.assertRaises(ValueError):
+                contract(dict(quote, **change))
+        # Neither kind of proof stands in for the other.
+        with self.assertRaises(OrderReview):
+            self.event(dict(native, status='processing', payment_method='clover_payments', transaction_id='synthetic-clover',
+                            date_paid_gmt=DAY + 'T12:00:01', meta_data=meta))
+        for change in (dict(transaction_id='synthetic-clover'), dict(date_created_gmt='2026-12-12T23:59:59')):
+            with self.assertRaises(OrderReview):
+                self.cash_event(dict(placed, **change))
+        self.order.pop('tender')
+        with self.assertRaises(OrderReview):
+            self.cash_event(dict(placed, meta_data=[dict(key=META, value=json.dumps(self.issue()))]))
+
+    def test_only_an_unpaid_administrator_cash_order_may_already_be_processing(self):
+        self.order.update(status='processing', tender='cash', created_via='admin')
+        self.assertEqual(self.issue()['proof']['tender'], 'cash')
+        for change in (dict(created_via='store-api'), dict(tender=None), dict(date_paid_gmt=DAY + 'T12:00:00'),
+                       dict(tender='check')):
+            with self.subTest(change), patch.dict(self.order, change), self.assertRaisesRegex(ValueError, 'not eligible'):
+                self.issue()
+
     def test_no_collection_unseen_address_bypasses_irrelevant_rates(self):
         self.zero_tax()
         self.order.update(total='10.00', shipping=dict(self.order['shipping'], state='OR'))

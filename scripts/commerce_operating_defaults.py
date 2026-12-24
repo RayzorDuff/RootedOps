@@ -42,7 +42,7 @@ def read(path):
     return value
 
 
-def defaults(config, zero_balance=None, paid=None):
+def defaults(config, zero_balance=None, paid=None, cash=None):
     """(candidates by file name, changes, notes)."""
     order, notices = read(config / 'commerce-order.json'), read(config / 'commerce-notifications.json')
     wanted, notes = {}, []
@@ -71,6 +71,11 @@ def defaults(config, zero_balance=None, paid=None):
                                                          completion_start_iso=start)
         elif not (notices.get('paid_completion') or {}).get('enabled'):
             notes.append('Paid orders stay in processing until the operator completes them after the Clover review')
+        if cash:
+            wanted['commerce-notifications.json']['cash_completion'] = cash
+        elif (((order or {}).get('routine_order_policy') or {}).get('cash') or {}).get('enabled') is True \
+                and not (notices.get('cash_completion') or {}).get('enabled'):
+            notes.append('Orders paid in cash stay in processing: no reviewed cash_completion policy was given')
     if order and order.get('inbox_database') and order.get('site_key', (notices or {}).get('site_key')):
         wanted['commerce-woo-scheduler.json'] = dict(
             version=1, enabled=True, site_key=order.get('site_key') or notices['site_key'], inbox_database=order['inbox_database'],
@@ -96,11 +101,12 @@ def defaults(config, zero_balance=None, paid=None):
     if 'commerce-notifications.json' in candidates:
         completion_policy.load(candidates['commerce-notifications.json'])
         completion_policy.load_paid(candidates['commerce-notifications.json'])
+        completion_policy.load_cash(candidates['commerce-notifications.json'])
     return candidates, changes, notes
 
 
-def plan(config, output, zero_balance=None, paid=None):
-    candidates, changes, notes = defaults(config, zero_balance, paid)
+def plan(config, output, zero_balance=None, paid=None, cash=None):
+    candidates, changes, notes = defaults(config, zero_balance, paid, cash)
     changed = sorted({c['file'] for c in changes})
     output.mkdir(mode=0o700)
     files = {}
@@ -157,6 +163,8 @@ def main():
                         help='Private JSON file with the reviewed zero_balance_completion block (plan)')
     parser.add_argument('--paid-completion-review', type=Path,
                         help='Private JSON file with the reviewed paid_completion block (plan)')
+    parser.add_argument('--cash-completion-review', type=Path,
+                        help='Private JSON file with the reviewed cash_completion block (plan)')
     args = parser.parse_args()
     if args.command == 'status':
         report = status(args.config_dir)
@@ -165,7 +173,8 @@ def main():
             parser.error('plan needs --output')
         report = plan(args.config_dir, args.output,
                       read(args.zero_balance_review) if args.zero_balance_review else None,
-                      read(args.paid_completion_review) if args.paid_completion_review else None)
+                      read(args.paid_completion_review) if args.paid_completion_review else None,
+                      read(args.cash_completion_review) if args.cash_completion_review else None)
     print(json.dumps(report, indent=2))
 
 
