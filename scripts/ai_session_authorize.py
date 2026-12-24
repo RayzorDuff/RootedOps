@@ -373,10 +373,15 @@ def refresh(args):
             continue
         try:
             account = pwd.getpwnam(record["linux_account"])
-            names, _, _ = observe_daemon(account, record["environment"]["daemon_pid"])
+            names, search_path, _ = observe_daemon(account, record["environment"]["daemon_pid"])
             authz.check_environment(record, names)
             authz.check_provider_config(record, home=record["home"], workspace=record["workspace"],
                                         owner_uid=account.pw_uid)
+            authz.check_clone(record, record["workspace"])
+            authz.check_executable(record, search_path=search_path)
+            if record.get("local_provider"):
+                authz.check_local_isolation(home=record["home"], workspace=record["workspace"])
+                authz.check_local_provider(record)
             authz.check_current(record)
             results.append({"authorization_id": record["authorization_id"], "result": "unchanged"})
         except (IssueError, authz.Refused, KeyError) as exc:

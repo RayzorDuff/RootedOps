@@ -33,12 +33,27 @@ VERIFIED_STATUSES = {"verified_free", "subscription_included"}
 
 # Credentials that turn a subscription or free harness into a metered one if it merely exists in the environment.
 METERED_CREDENTIALS = {
-    "claude-native": {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK",
-                      "CLAUDE_CODE_USE_VERTEX", "AWS_BEARER_TOKEN_BEDROCK"},
-    "codex-native": {"OPENAI_API_KEY", "OPENAI_BASE_URL", "AZURE_OPENAI_API_KEY"},
-    "antigravity-native": {"GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS"},
-    # OpenCode forwards OPENAI_/ANTHROPIC_ variables to its harness (Omnigent 0.24.0); a free worker carries none.
-    "opencode-native": {"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_BASE_URL", "ANTHROPIC_BASE_URL"},
+    "claude-native": {
+        "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS",
+        "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_SKIP_BEDROCK_AUTH", "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_GATEWAY", "CLAUDE_CONFIG_DIR",
+        "ANTHROPIC_BEDROCK_BASE_URL", "ANTHROPIC_VERTEX_BASE_URL", "ANTHROPIC_FOUNDRY_API_KEY",
+        "AWS_BEARER_TOKEN_BEDROCK",
+    },
+    "codex-native": {
+        "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY", "CODEX_HOME", "AZURE_OPENAI_API_KEY",
+        "AZURE_OPENAI_ENDPOINT",
+    },
+    "antigravity-native": {
+        "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT",
+        "GOOGLE_CLOUD_QUOTA_PROJECT", "VERTEX_API_KEY", "AGY_ADC_AUTH",
+    },
+    # OpenCode forwards OPENAI_/ANTHROPIC_/OPENCODE_ variables to its harness (Omnigent 0.24.0); a free worker carries none.
+    "opencode-native": {
+        "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_BASE_URL", "ANTHROPIC_BASE_URL",
+        "CODEX_API_KEY", "AZURE_OPENAI_API_KEY", "OPENCODE_API_KEY", "OPENCODE_AUTH_CONTENT", "OPENCODE_CONFIG",
+        "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR", "OLLAMA_API_KEY",
+    },
 }
 PROVIDER_CREDENTIALS = {
     "google": {"GEMINI_API_KEY"}, "groq": {"GROQ_API_KEY"}, "openrouter": {"OPENROUTER_API_KEY"},
@@ -84,9 +99,7 @@ def _paid_model(worker, model, kind):
     if provider == "openrouter":
         return not str(model).endswith(":free")
     allowlist = worker.get("free_model_allowlist")
-    if worker.get("zero_cost_enforced") or allowlist is not None:
-        return not (isinstance(allowlist, list) and model in allowlist)
-    return False
+    return not (isinstance(allowlist, list) and model in allowlist)
 
 
 def _now(now):
@@ -153,7 +166,12 @@ def decide_launch(*, worker, model, environment, billing_evidence, qualified_mod
     allowed = set(PROVIDER_CREDENTIALS.get(provider, ())) if status == "verified_free" else set()
     if not (provider and harness):
         refuse("route_incomplete", "the worker's provider and harness must be known")
-    unexpected = sorted((names & (METERED_CREDENTIALS.get(harness, set()) | ALL_PROVIDER_CREDENTIALS)) - allowed)
+    blocked_vars = METERED_CREDENTIALS.get(harness, set()) | ALL_PROVIDER_CREDENTIALS
+    unexpected = sorted(
+        n for n in names
+        if (n in blocked_vars or n.removeprefix("OMNIGENT_") in blocked_vars)
+        and n not in allowed and n.removeprefix("OMNIGENT_") not in allowed
+    )
     if unexpected:
         refuse("unexpected_credentials", "credentials for another or metered route are present in the launch "
                "environment", names=unexpected)
@@ -161,8 +179,14 @@ def decide_launch(*, worker, model, environment, billing_evidence, qualified_mod
     if requested_route is not None and requested_route != route:
         refuse("route_change_refused", "a different route was requested than the verified one",
                verified=route, requested=requested_route)
-    if (quota or {}).get("state") == "exhausted":
-        refuse("quota_exhausted_no_fallback", "the worker's allowance is exhausted; there is no automatic fallback")
+    if isinstance(quota, dict):
+        qstate = quota.get("state")
+        if qstate == "exhausted":
+            refuse("quota_exhausted_no_fallback", "the worker's allowance is exhausted; there is no automatic fallback")
+        elif qstate not in ("available", "bounded_manual"):
+            refuse("quota_unavailable_no_fallback",
+                   "worker allowance is unknown or unavailable; unknown allowance is never available",
+                   quota_state=qstate)
     # 5. restored environments
     if restored_environment:
         prod = sorted(n for n in names if n.startswith(PRODUCTION_BILLING_MARKERS))
@@ -390,7 +414,12 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if args.cmd == "decide":
         req = json.load(sys.stdin)
-        env = os.environ if args.env_names_from_environ else {n: "x" for n in req.get("environment_names", [])}
+        if args.env_names_from_environ:
+            env = os.environ
+        elif "environment_names" not in req or req["environment_names"] is None:
+            env = None
+        else:
+            env = {n: "x" for n in req["environment_names"]}
         out = decide_launch(worker=req["worker"], model=req.get("model"), environment=env,
                             billing_evidence=req.get("billing_evidence"), qualified_models=req.get("qualified_models"),
                             quota=req.get("quota"), requested_route=req.get("requested_route"),

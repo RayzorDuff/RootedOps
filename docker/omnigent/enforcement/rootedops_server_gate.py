@@ -28,7 +28,7 @@ TARGET = "omnigent.server.app"
 MODES = ("off", "audit", "enforce")
 LOG = logging.getLogger("rootedops.enforcement")
 SESSION_PATH = re.compile(r"^/v1/sessions/([^/]+)(/.*)?$")
-ATTACH_PATH = re.compile(r"/v1/sessions/([^/]+)/resources/terminals/[^/]+/attach$")
+ATTACH_PATH = re.compile(r"/v1/sessions/([^/]+)/resources/terminals/[^/]+/attach/?$")
 CONTROL_EVENTS = ("interrupt", "stop_session")  # stopping is always allowed
 
 
@@ -57,6 +57,7 @@ class Gate:
         self.registry = env.get("ROOTEDOPS_AUTHZ_REGISTRY") or authz.DEFAULT_REGISTRY
         self.state = env.get("ROOTEDOPS_AUTHZ_STATE") or "/data/rootedops-authz"
         self.uids = authz.trusted_uids(env)
+        self.allow_qualification = authz.allow_qualification(env)
 
     def _agent(self, conv):
         agent = self.agents.get(conv.agent_id) if conv.agent_id else None
@@ -71,7 +72,9 @@ class Gate:
         if conv is None:
             raise authz.Refused("session_unknown")
         root, seen = conv, {conv.id}
-        while root.parent_conversation_id and root.parent_conversation_id not in seen:
+        while root.parent_conversation_id:
+            if root.parent_conversation_id in seen:
+                raise authz.Refused("session_unknown", "parent session cycle")
             seen.add(root.parent_conversation_id)
             root = self.conversations.get_conversation(root.parent_conversation_id)
             if root is None:
@@ -86,7 +89,9 @@ class Gate:
         executor = spec.executor
         harness = canonicalize_harness(conv.harness_override or executor.harness_kind)
         model = conv.model_override or executor.model or (executor.config or {}).get("model")
-        args = list(conv.terminal_launch_args or [])
+        args = list(root.terminal_launch_args or [])
+        if conv.id != root.id:
+            args += list(conv.terminal_launch_args or [])
         if conv.workspace and root.workspace and conv.workspace != root.workspace:
             raise authz.Refused("workspace_not_provisioned", "child session uses another directory")
         custom = agent.session_id is not None or bool(executor.auth) or bool(executor.connection)
@@ -100,7 +105,9 @@ class Gate:
             facts["host_id"] = frame["host_id"]
             facts["workspace"] = frame["workspace"]
             if frame["harness"]:
-                facts["harness"] = frame["harness"]
+                from omnigent.harness_aliases import canonicalize_harness
+
+                facts["harness"] = canonicalize_harness(frame["harness"])
             if frame["inference_config"] is not None or frame["session_env_handoff_id"]:
                 raise authz.Refused("fallback_prohibited", "the launch carries provider configuration or environment")
         if model:  # the model named in the request itself (per-message override, routing or model change)
@@ -111,7 +118,8 @@ class Gate:
         record = authz.select(authz.load_registry(self.registry, self.uids), host_id=facts["host_id"],
                               workspace=facts["workspace"])
         authz.check_current(record)
-        authz.check_route(record, harness=facts["harness"], model=facts["model"], agent_name=facts["agent_name"])
+        authz.check_route(record, harness=facts["harness"], model=facts["model"], agent_name=facts["agent_name"],
+                          allow_qualification=self.allow_qualification)
         authz.claim(self.state, record, facts["root"])
         return record["authorization_id"]
 
@@ -167,15 +175,29 @@ def patch_transport(transport_cls, gate_ref):
 
         match = SESSION_PATH.match(request.url.path)
         if match and request.method not in ("GET", "HEAD", "OPTIONS", "DELETE"):
-            control, model = False, None
+            control, model, forbidden_event = False, None, None
             if match.group(2) == "/events":
                 try:
                     event = json.loads(await request.aread())
+                    if not isinstance(event, dict):
+                        raise ValueError("event must be an object")
+                    data = event.get("data") if isinstance(event.get("data"), dict) else {}
                     control = event.get("type") in CONTROL_EVENTS
-                    model = event.get("model_override") or \
-                        (event.get("model") if event.get("type") == "model_change" else None)
+                    if event.get("inference_config") is not None or data.get("inference_config") is not None \
+                            or event.get("harness_override") or data.get("harness_override"):
+                        forbidden_event = authz.Refused(
+                            "fallback_prohibited", "per-event provider configuration or harness override is prohibited"
+                        )
+                    model = (
+                        event.get("model_override")
+                        or data.get("model_override")
+                        or (event.get("model") or data.get("model") if event.get("type") == "model_change" else None)
+                    )
                 except (ValueError, AttributeError):
                     control = False
+            if forbidden_event is not None and gate_ref["gate"].mode == "enforce":
+                return httpx.Response(403, request=request,
+                                      json={"error": {"code": "forbidden", "message": forbidden_event.message}})
             if not control:
                 refused = await asyncio.to_thread(gate_ref["gate"].refusal, match.group(1), "dispatch",
                                                   model=model if isinstance(model, str) else None)

@@ -83,8 +83,19 @@ class LaunchDecisionTests(unittest.TestCase):
     def test_exhausted_worker_cannot_switch_route_or_continue(self):
         out = decide(quota={"state": "exhausted"})
         self.assertIn("quota_exhausted_no_fallback", codes(out))
+        out = decide(quota={"state": "unknown"})
+        self.assertIn("quota_unavailable_no_fallback", codes(out))
         out = decide(requested_route="anthropic/claude-sonnet-5-5")
         self.assertIn("route_change_refused", codes(out))
+
+    def test_omnigent_prefixed_metered_vars_and_mixed_provider_without_allowlist_fail_closed(self):
+        ev = evidence("claude", "claude-sonnet-5-5", "subscription_included")
+        self.assertIn("unexpected_credentials", codes(decide(CLAUDE, "claude-sonnet-5-5",
+                                                             env={"OMNIGENT_ANTHROPIC_API_KEY": "x"}, ev=ev)))
+        mixed = {"worker_id": "oc/mixed", "harness": "opencode-native", "provider": "groq",
+                 "cost_tier": "free", "paid_models_present": True}
+        self.assertIn("paid_model_rejected", codes(decide(mixed, "openai/gpt-oss-20b",
+                                                          ev=evidence("groq", "openai/gpt-oss-20b"))))
 
     def test_restored_environment_cannot_activate_production_billing(self):
         out = decide(env={"STRIPE_SECRET_KEY": "x", "ERPNEXT_API_KEY": "y", "GROQ_API_KEY": "k"},

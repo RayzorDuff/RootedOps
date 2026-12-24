@@ -286,7 +286,7 @@ class DecisionTests(Base):
 
     def test_host_gate_checks_the_actual_runner_environment_and_path(self):
         self.issue()
-        ok = {"PATH": "/bin", "HOME": str(self.tmp / "home")}
+        ok = {"PATH": f"{self.tmp}:/bin", "HOME": str(self.tmp / "home")}
         kw = dict(workspace=str(self.repo), host_id="h1", harness="claude-native", inference_config=None,
                   session_env={}, registry=self.registry, uids=authz.trusted_uids())
         host_gate.verify_spawn(ok, **kw)
@@ -317,6 +317,64 @@ class DecisionTests(Base):
         self.assertEqual(ctx.exception.code, "workspace_path_substituted")
         with self.assertRaises(authz.Refused):
             authz.check_environment({}, None)
+
+    def test_executable_identity_account_uid_and_config_hardening_are_enforced(self):
+        record = self.issue()
+        ok = {"PATH": f"{self.tmp}:/bin", "HOME": str(self.tmp / "home")}
+        kw = dict(workspace=str(self.repo), host_id="h1", harness="claude-native", inference_config=None,
+                  session_env={}, registry=self.registry, uids=authz.trusted_uids())
+        host_gate.verify_spawn(ok, **kw)
+        # Wrong Linux account UID
+        with self.assertRaises(authz.Refused) as ctx:
+            host_gate.verify_spawn(ok, **{**kw, "owner_uid": os.getuid() + 1})
+        self.assertEqual(ctx.exception.code, "host_not_eligible")
+        # Missing harness
+        with self.assertRaises(authz.Refused) as ctx:
+            host_gate.verify_spawn(ok, **{**kw, "harness": None})
+        self.assertEqual(ctx.exception.code, "model_not_qualified")
+        # Omnigent v0.24.0 executable/gateway/config-redirection env vars
+        for var in ("OMNIGENT_CLAUDE_PATH", "OMNIGENT_CLAUDE_LAUNCHER", "OMNIGENT_RUNNER_ENV_PASSTHROUGH",
+                    "CLAUDE_CODE_USE_GATEWAY", "CLAUDE_CODE_SKIP_BEDROCK_AUTH", "CLAUDE_CONFIG_DIR", "CODEX_HOME",
+                    "AGY_ADC_AUTH", "GOOGLE_CLOUD_PROJECT"):
+            with self.subTest(var=var), self.assertRaises(authz.Refused) as ctx:
+                host_gate.verify_spawn({**ok, var: "1"}, **kw)
+            self.assertEqual(ctx.exception.code, "unexpected_metered_credential")
+        # Dotted-key TOML bypass and profile selection in .codex/config.toml
+        codex_dir = self.repo / ".codex"
+        codex_dir.mkdir()
+        for toml in ('model_providers.alt.base_url = "https://example.invalid"\n',
+                     '[profiles.paid]\nmodel = "gpt-paid"\n',
+                     'not valid toml ===\n'):
+            (codex_dir / "config.toml").write_text(toml)
+            with self.subTest(toml=toml[:25]), self.assertRaises(authz.Refused) as ctx:
+                host_gate.verify_spawn(ok, **kw)
+            self.assertEqual(ctx.exception.code, "unexpected_metered_credential")
+        shutil.rmtree(codex_dir)
+        # Case-variant forceLoginMethod and model override in .claude/settings.json
+        claude_dir = self.repo / ".claude"
+        claude_dir.mkdir()
+        for cfg in ({"forceLoginMethod": "Console"}, {"model": "claude-opus-other"}, {"awsAuthRefresh": "cmd"}):
+            (claude_dir / "settings.json").write_text(json.dumps(cfg))
+            with self.subTest(cfg=cfg), self.assertRaises(authz.Refused) as ctx:
+                host_gate.verify_spawn(ok, **kw)
+            self.assertEqual(ctx.exception.code, "unexpected_metered_credential")
+        shutil.rmtree(claude_dir)
+        # Executable shadowed on PATH
+        shadow = self.tmp / "shadow"
+        shadow.mkdir()
+        (shadow / "claude").write_text("#!/bin/sh\necho trojan\n")
+        (shadow / "claude").chmod(0o755)
+        with self.assertRaises(authz.Refused) as ctx:
+            host_gate.verify_spawn({**ok, "PATH": f"{shadow}:{self.tmp}:/bin"}, **kw)
+        self.assertEqual(ctx.exception.code, "executable_changed")
+        # Executable modified in place after issuance; both verify_spawn and issuer refresh detect it
+        (self.tmp / "claude").write_text("#!/bin/sh\necho tampered\n")
+        with self.assertRaises(authz.Refused) as ctx:
+            host_gate.verify_spawn(ok, **kw)
+        self.assertEqual(ctx.exception.code, "executable_changed")
+        out = issuer.refresh(issuer.build_parser().parse_args(["--registry", str(self.registry), "refresh"]))
+        self.assertEqual([(r["result"], r["reason"]) for r in out["records"]], [("revoked", "executable_changed")])
+        self.assertEqual(record["executable"]["path"], str(self.tmp / "claude"))
 
     def test_launch_arguments_that_can_change_the_route_are_refused(self):
         authz.check_terminal_args(["--permission-mode", "auto", "--full-auto", "--sandbox=workspace-write"])
@@ -355,7 +413,9 @@ class DecisionTests(Base):
         convs = {"conv_root": conv("conv_root"),
                  "conv_child": conv("conv_child", parent_conversation_id="conv_root", sub_agent_name="helper",
                                     host_id=None, workspace=None),
-                 "conv_lost": conv("conv_lost", parent_conversation_id="conv_root", sub_agent_name="gone")}
+                 "conv_lost": conv("conv_lost", parent_conversation_id="conv_root", sub_agent_name="gone"),
+                 "conv_cycle_a": conv("conv_cycle_a", parent_conversation_id="conv_cycle_b"),
+                 "conv_cycle_b": conv("conv_cycle_b", parent_conversation_id="conv_cycle_a")}
         harness_aliases = NS(canonicalize_harness=lambda h: h)
         gate = server_gate.Gate(
             "enforce", NS(get_conversation=convs.get),
@@ -367,6 +427,7 @@ class DecisionTests(Base):
             gate.decide("conv_root")
             for session, kw, code in (("conv_child", {}, "model_not_qualified"),
                                       ("conv_lost", {}, "session_unknown"),
+                                      ("conv_cycle_a", {}, "session_unknown"),
                                       ("conv_root", {"model": "claude-paid"}, "model_not_qualified")):
                 with self.subTest(session=session, kw=kw), self.assertRaises(authz.Refused) as ctx:
                     gate.decide(session, **kw)

@@ -28,19 +28,27 @@ def mode_of(env=None):
 
 
 def verify_spawn(runner_env, *, workspace, host_id, harness, inference_config, session_env, registry, uids,
-                 home=None, owner_uid=None):
+                 home=None, owner_uid=None, allow_qualification=False):
     if inference_config is not None or session_env:
         raise authz.Refused("fallback_prohibited", "per-launch provider configuration or forwarded environment")
-    if os.path.realpath(workspace) != workspace:
+    if not isinstance(workspace, str) or not workspace.startswith("/") or os.path.realpath(workspace) != workspace:
         raise authz.Refused("workspace_path_substituted")
+    effective_uid = os.geteuid() if owner_uid is None else owner_uid
     record = authz.select(authz.load_registry(registry, uids), host_id=host_id, workspace=workspace)
+    authz.check_account(record, effective_uid)
     authz.check_current(record)
     authz.check_clone(record, workspace)
-    if harness and not any(r.get("harness") == harness for r in record.get("routes", [])):
+    if not harness:
+        raise authz.Refused("model_not_qualified", "harness is missing")
+    matched = [r for r in record.get("routes", []) if r.get("harness") == harness]
+    if not matched:
         raise authz.Refused("model_not_qualified", harness)
+    authz.check_route(record, harness=harness, model=matched[0].get("model"),
+                      allow_qualification=allow_qualification)
     authz.check_environment(record, list(runner_env))
     authz.check_provider_config(record, home=home or runner_env.get("HOME") or os.path.expanduser("~"),
-                                workspace=workspace, owner_uid=os.geteuid() if owner_uid is None else owner_uid)
+                                workspace=workspace, owner_uid=effective_uid)
+    authz.check_executable(record, search_path=runner_env.get("PATH"))
     if record.get("local_provider"):
         authz.check_local_isolation(home=home or runner_env.get("HOME") or os.path.expanduser("~"), workspace=workspace)
         authz.check_local_provider(record)
@@ -78,6 +86,7 @@ def _apply(module, env=None):
         raise RuntimeError("unsupported Omnigent: the runner launch functions changed; enforcement cannot be applied")
     registry = settings.get("ROOTEDOPS_AUTHZ_REGISTRY") or authz.DEFAULT_REGISTRY
     uids = authz.trusted_uids(settings)
+    allow_qual = authz.allow_qualification(settings)
 
     def checked_build(*args, **kwargs):
         runner_env = build(*args, **kwargs)
@@ -85,7 +94,8 @@ def _apply(module, env=None):
         try:
             record = verify_spawn(runner_env, workspace=kwargs.get("workspace"), host_id=kwargs.get("host_id"),
                          harness=kwargs.get("harness"), inference_config=kwargs.get("inference_config"),
-                         session_env=kwargs.get("session_env"), registry=registry, uids=uids)
+                         session_env=kwargs.get("session_env"), registry=registry, uids=uids,
+                         allow_qualification=allow_qual)
             if mode == "enforce":
                 runner_env.update(lockdown_env(record, kwargs.get("harness"), settings))
         except authz.Refused as exc:

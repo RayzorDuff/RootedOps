@@ -51,12 +51,13 @@ class LocalInference(base.Base):
         return authz.load_registry(self.registry, authz.trusted_uids())[0]
 
     def spawn_env(self, record_env=None):
-        return dict({"PATH": "/usr/bin", "HOME": str(self.tmp / "home")}, **(record_env or {}))
+        return dict({"PATH": f"{self.tmp}:/usr/bin", "HOME": str(self.tmp / "home")}, **(record_env or {}))
 
-    def verify(self, env=None):
+    def verify(self, env=None, *, allow_qualification=True):
         return host_gate.verify_spawn(env or self.spawn_env(), workspace=str(self.repo), host_id="h1",
                                       harness="opencode-native", inference_config=None, session_env=None,
-                                      registry=self.registry, uids=authz.trusted_uids(), home=str(self.tmp / "home"))
+                                      registry=self.registry, uids=authz.trusted_uids(), home=str(self.tmp / "home"),
+                                      allow_qualification=allow_qualification)
 
     def code(self, call):
         with self.assertRaises((authz.Refused, issuer.IssueError)) as ctx:
@@ -67,13 +68,29 @@ class LocalInference(base.Base):
         record = self.grant()
         self.assertEqual((record["purpose"], record["routes"][0]["qualified"]), ("qualification", False))
         self.assertEqual(record["local_provider"]["digest"], DIGEST)
-        self.decide(harness="opencode-native", model=MODEL)
-        self.refused("model_not_qualified", harness="opencode-native", model="openrouter/openrouter/free")
-        self.refused("model_not_qualified", harness="opencode-native", model="opencode/big-pickle")
-        self.refused("session_mismatch", harness="opencode-native", model=MODEL, session="conv_other")
+        # Ordinary servers and host gates (allow_qualification=False) refuse qualification grants.
+        self.refused("model_not_qualified", harness="opencode-native", model=MODEL)
+        self.assertEqual(self.code(lambda: self.verify(allow_qualification=False)), "model_not_qualified")
+        # Isolated qualification stack explicitly sets allow_qualification=True.
+        authz.check_route(record, harness="opencode-native", model=MODEL, allow_qualification=True)
+        authz.claim(self.tmp / "state", record, "conv_a")
+        self.assertEqual(
+            self.code(lambda: authz.check_route(record, harness="opencode-native",
+                                                model="openrouter/openrouter/free", allow_qualification=True)),
+            "model_not_qualified",
+        )
+        self.assertEqual(
+            self.code(lambda: authz.check_route(record, harness="opencode-native",
+                                                model="opencode/big-pickle", allow_qualification=True)),
+            "model_not_qualified",
+        )
+        self.assertEqual(self.code(lambda: authz.claim(self.tmp / "state", record, "conv_other")), "session_mismatch")
         plain = dict(record, purpose=None)
-        self.assertEqual(self.code(lambda: authz.check_route(plain, harness="opencode-native", model=MODEL)),
-                         "model_not_qualified")
+        self.assertEqual(
+            self.code(lambda: authz.check_route(plain, harness="opencode-native", model=MODEL,
+                                                allow_qualification=True)),
+            "model_not_qualified",
+        )
 
     def test_a_qualification_grant_never_authorizes_ordinary_dispatch(self):
         import ai_worker_orchestration as orchestration
