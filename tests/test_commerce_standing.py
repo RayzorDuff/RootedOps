@@ -201,6 +201,14 @@ class StandingTests(unittest.TestCase):
         self.host.run(['systemctl', 'start', timer('admission')])
         self.reboot(); self.keeper.resume(); self.assertRunning('notifications', 'usps-label', 'stock', 'admission')
 
+    def test_the_documented_policy_change_keeps_admission_off_until_resume(self):
+        """commerce-policy-renewal.md: hold, activate the new policy, resume."""
+        self.activate('admission'); self.enroll(); self.keeper.change('admission', 'held')
+        self.reboot(orderly=False); self.keeper.resume(); self.assertRunning()
+        self.activate('admission', start=False); self.keeper.record('admission')
+        self.keeper.change('admission', 'running'); self.assertRunning('admission')
+        self.reboot(orderly=False); self.assertTrue(self.keeper.resume()['ok']); self.assertRunning('admission')
+
     def test_a_pause_between_two_attempts_of_the_boot_service_is_kept(self):
         self.activate('stock', 'admission'); self.enroll(); self.reboot(); self.host.wordpress = False
         self.keeper.resume(); self.assertRunning('admission')
