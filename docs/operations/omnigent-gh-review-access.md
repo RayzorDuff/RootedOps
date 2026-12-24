@@ -8,9 +8,11 @@ No live credentials or app installation are supplied by this repository.
 
 Create or reuse a dedicated private GitHub App owned by RayzorDuff, with no
 webhook and repository permissions Metadata (read), Contents (read), Pull
-requests (read), Checks (read), Actions (read), Issues (read/write). Give it
-no other permissions. Install it on **only** the explicitly approved
-repositories. Record its numeric App ID and installation ID. Transfer its
+requests (read/write), Checks (read/write), Actions (read or read/write),
+Issues (read/write). Give it no other unnecessary permissions. The operator
+may select individual repositories or all repositories under RayzorDuff.
+The grant defaults to read-only even when the App has write grants.
+Record its numeric App ID and installation ID. Transfer its
 private key to the operator securely and install it root-owned, mode 0600,
 under a root-controlled directory, for example
 `/etc/rootedops/github-app/private-key.pem`. Do not store it in Git, a worker
@@ -25,9 +27,10 @@ do not overwrite an existing unrelated executable.
 ## Review lease
 
 Run the following Bash as the operator, replacing the two numeric IDs with
-the actual App and installation IDs. Review the selected repository list
-before starting. New repositories require explicit addition and installation
-approval; no automatic access is granted.
+the actual App and installation IDs. Use repeated --repo flags for a fixed
+repository scope or --all-repositories for an explicitly authorized all-repo
+installation (including future repositories owned by RayzorDuff). Never mix
+these modes. Fixed scopes are permitted on both installation types.
 
 ```bash
 sudo systemd-run --unit=rootedops-gh-review --collect \
@@ -44,7 +47,11 @@ sudo systemd-run --unit=rootedops-gh-review --collect \
 sudo journalctl -u rootedops-gh-review -n 30 --no-pager
 ```
 
-The service grants read-only access to ai-rooted, ai-dank and ai-edanks.
+For an all-repository review, replace the entire list of --repo flags above
+with `--all-repositories`. The service validates the installation owner and
+App ID, then verifies the returned token permissions and paginated repository
+inventory before releasing any leases. The service grants read-only access to
+ai-rooted, ai-dank and ai-edanks.
 It validates actual repository IDs and permissions before releasing tokens,
 refreshes them every 40 minutes and stops at the stated deadline. Test:
 
@@ -64,10 +71,15 @@ For REST use rootedops-gh api, with pagination where needed.
 After Claude produces an evidence-based proposed closure list and the
 operator approves it, stop the service and repeat the grant command with
 `--issues-write-account ai-rooted` and a short lease duration, for example
-`--hours 2` instead of 8. All other workers remain read-only. GitHub App
-issue-write permission includes more than closing and commenting; this
-interim tool does not enforce a per-issue allowlist. Do not let a worker
-close uncertain or active work, merge PRs, deploy, or change project settings.
+`--hours 2` instead of 8. For other authorized development tasks use
+`--pr-checks-write-account ACCOUNT` or `--actions-write-account ACCOUNT`
+to grant pull-request/check writes or Actions writes, respectively. Each
+flag can be repeated for multiple workers. These are GitHub permission
+categories, not per-command or per-issue allowlists: PR write may permit
+merges depending on repository protections, check write can publish checks,
+and Actions write can affect workflow runs. No contents write or repository
+administration is granted by this script. Never fabricate test results or
+merge/deploy without explicit operator authorization.
 
 Stop access as soon as the review is finished:
 
