@@ -41,7 +41,7 @@ The first command changes nothing. Check three parts of its answer:
 - `not_covered` must be empty. It names an authorized component that a reboot could not rebuild, and why, for example a runtime file that differs from `.env`.
 - `forgets` names components of an earlier enrollment that are no longer authorized.
 
-Later activations with `activate` or `enable-catalog` are recorded by themselves; their answer says `survives_reboot`. Run `enroll` again after you create an authorization by hand, which applies to the order operator and the USPS workers, and after a change to the host firewall tables named `rootedops_*`.
+Later activations with `activate` or `enable-catalog` are recorded by themselves; their answer says `survives_reboot`. `enroll` is refused while a backup runs or an upgrade is unfinished, because their paused timers would be recorded as held. Run it again after you create an authorization by hand, which applies to the order operator and the USPS workers, and after a change to the host firewall tables named `rootedops_*`.
 
 ### What happens after a reboot
 
@@ -68,7 +68,7 @@ sudo python3 scripts/deploy_commerce_release_b.py resume --component stock     #
 sudo python3 scripts/deploy_commerce_release_b.py rollback --component stock   # no longer authorized; stop its unit too
 ```
 
-A run that had already started finishes. A plain `systemctl stop` or `start` is noticed at an orderly shutdown and kept, but not when power is lost, so use `hold` for a pause that has to last. `hold` and `resume` also accept `usps-label` and `usps-tracking`.
+A run that had already started finishes. A `hold` or `rollback` during a backup or upgrade is kept: neither starts that component again. A plain `systemctl stop` or `start` is noticed at an orderly shutdown and kept, but not when power is lost, so use `hold` for a pause that has to last. `hold` and `resume` also accept `usps-label` and `usps-tracking`.
 
 An upgrade that failed or was interrupted keeps its timers off, also after a reboot. Repeat the upgrade; it starts them when it succeeds. A reboot during a backup starts what the backup had stopped, once the containers run again.
 
