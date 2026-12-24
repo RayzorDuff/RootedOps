@@ -334,8 +334,8 @@ sudo systemd-run --wait --collect -p User=dankmushrooms -p Group=dankmushrooms \
      - Explicit `owner_distribution` rules mapping personal owner-distribution orders to an **Equity / Owner Drawing** account (`root_type = Equity`, never an Expense account). Personal gifts are never automatically classified as promotional business expenses; unconfigured zero-balance shipments remain cleanly held (`accounting_review_required`) for operator/accountant review without infinite retry loops.
 5. **Customer Fulfillment Notifications (`config/commerce-notifications.example.json`)**:
    - **WooCommerce owns customer-facing emails and mail transport**: RootedOps (`integrations/commerce/shipment_notifications.py`) does **not** run an independent SMTP mailer or require separate SMTP credentials/mailboxes. It synchronizes validated MushroomProcess fulfillment events to WooCommerce via authenticated server-side REST requests (`POST /wp-json/rootedops/v1/orders/{id}/fulfillment-events` and `GET` reconciliation) using a dedicated WordPress Application Password stored in `COMMERCE_WOO_FULFILLMENT_AUTHORIZATION` (projected to `/run/rootedops/commerce-notifications.env` as `WOO_AUTHORIZATION`; distinct from WooCommerce `wc/v3` consumer-key `WOO_AUTHORIZATION`).
-   - `wordpress/dank-mu-plugins/rootedops-fulfillment.php` registers native WooCommerce `WC_Email` milestone classes (`Order preparing`, `Shipment ready & tracking`, `Carrier handover / shipped`, and opt-in `Shipment delivered`) that reuse WooCommerce's existing customer identity, templates, branding, and configured WordPress mailer while leaving normal WooCommerce order emails (`customer_processing_order`, `customer_completed_order`, etc.) intact.
-   - Provision `/etc/rootedops/commerce-notifications.json` (`0600`) with `cutoff_iso` strictly **after** historical pre-activation orders (both `order_created_at` and milestone timestamps are enforced on both RootedOps and WooCommerce sides so historical orders never email when handover is reconciled later). Keep `send_delivered_email: false` until delivery emails are separately approved.
+   - `wordpress/dank-mu-plugins/rootedops-fulfillment.php` registers native WooCommerce `WC_Email` milestone classes (`Order preparing`, `Shipment ready & tracking`, `Carrier handover / shipped`, `Shipment delivered` and the pickup and local delivery steps) that reuse WooCommerce's existing customer identity, templates, branding, and configured WordPress mailer while leaving normal WooCommerce order emails (`customer_processing_order`, `customer_completed_order`, etc.) intact.
+   - Provision `/etc/rootedops/commerce-notifications.json` (`0600`) with `cutoff_iso` strictly **after** historical pre-activation orders (both `order_created_at` and milestone timestamps are enforced on both RootedOps and WooCommerce sides so historical orders never email when handover is reconciled later). `send_delivered_email` and `send_collected_email` turn the emails after delivery and pickup on. See [Emails to customers](commerce.md#emails-to-customers).
 6. **Catalog Migration and Ecwid Retirement Gates**:
    - Do **not** retire Ecwid solely because Release B is installed.
    - Ecwid retirement remains gated on: (a) complete identity reconciliation with zero ambiguous mappings, (b) verified four-party catalog readiness commit in MP (`mp_catalog_tax_commits`), (c) verified live Woo checkout-to-fulfillment acceptance on ordinary paid and zero-balance orders, and (d) explicit operator sign-off.
@@ -538,8 +538,10 @@ Before the first schema, grant or installation attempt, failures restore only
 the timers stopped by this run. After that boundary, a failed upgrade leaves
 those schedules fenced, including on failed acceptance. Record the printed
 timer list. Check schema, privileges, units and projections against the backup,
-repair or roll back, and repeat acceptance before manually starting only the
-listed timers. Keep notifications paused. There is no automatic rollback.
+repair or roll back, then run the upgrade again. When it succeeds, it starts the
+timers that the failed run had stopped, including customer notifications. Until
+then customers receive no fulfillment emails. There is no automatic rollback.
+`commerce_release.py verify` fails while an authorized worker is not running.
 
 Upgrades never create, recreate or rotate ERPNext integration users. After an
 ERPNext upgrade, run `verify` for each integration identity in use and create
