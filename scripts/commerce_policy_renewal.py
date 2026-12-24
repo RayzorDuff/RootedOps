@@ -99,6 +99,13 @@ def _is_history_key(key: str) -> bool:
 
 
 def _evaluate_window(valid_from_raw, valid_through_raw, as_of: date, warn_days: int):
+    if valid_through_raw is None:  # Standing: in force until revoked or superseded.
+        start = _try_parse_iso_date(valid_from_raw)
+        if start is None:
+            return None, None, None, 'invalid', False, True
+        if start > as_of:
+            return start, None, None, 'not_yet_effective', False, False
+        return start, None, None, 'ok', True, False
     try:
         start = _parse_iso_date(valid_from_raw, 'valid_from')
         stop = _parse_iso_date(valid_through_raw, 'valid_through')
@@ -136,6 +143,20 @@ def _audit_tree(
     active = parent_active and (node_enabled is not False)
 
     current_window = enclosing_window
+    if active and node.get('review_due') is not None:
+        due = _try_parse_iso_date(node['review_due'])
+        if due is None or (due - as_of).days <= warn_days:
+            warnings.append({
+                'code': 'review_due', 'path': path_prefix,
+                'message': f"Administrative review at {path_prefix} is due {node['review_due']}. Checkout is not affected.",
+            })
+    if active and isinstance(node.get('rates'), dict) and node['rates']:
+        percents = sorted({str(r.get('rate_percent')) for r in node['rates'].values() if isinstance(r, dict)})
+        warnings.append({
+            'code': 'static_rate_review', 'path': path_prefix,
+            'message': (f"{path_prefix} charges fixed rates ({', '.join(percents)} percent) that do not follow "
+                        f"Colorado GIS. Compare them with the current published rates."),
+        })
     has_dates = 'valid_from' in node or 'valid_through' in node
     if has_dates:
         start, stop, days_remaining, status, effective_on_as_of, invalid = _evaluate_window(
@@ -259,6 +280,15 @@ def _audit_tree(
                     rdf_status = 'ok'
 
         reassessment_required = False
+        sales_year = rdf.get('prior_year_sales_year')
+        if active and disposition == 'not_due' and win_stop is None and (
+                type(sales_year) is not int or sales_year < as_of.year - 1):
+            reassessment_required = True
+            warnings.append({
+                'code': 'rdf_prior_year_confirmation_due', 'path': rdf_path,
+                'message': (f"Confirm that {as_of.year - 1} Colorado retail sales were $500,000 or less, or revoke the "
+                            f"Retail Delivery Fee exemption at {rdf_path}."),
+            })
         if disposition == 'not_due':
             if rdf_stop is not None and (
                 (rdf_stop.month == 12 and rdf_stop.day == 31 and rdf_status in ('expiring_soon', 'expired'))
@@ -489,6 +519,7 @@ def audit_configs(
     erp_item_reviews=None,
     as_of: date = None,
     warn_days: int = 30,
+    expected_rates=(),
 ) -> dict:
     """Read-only strict audit across worker, checkout, ERP, WP digest, and ERP item reviews."""
     if not isinstance(config, dict):
@@ -826,6 +857,20 @@ def audit_configs(
     audited_item_reviews = _audit_item_reviews(
         erp_item_reviews, as_of=ref_date, warn_days=warn_days, failures=failures, warnings=warnings
     )
+
+    # 6. A published rate change needs its reviewed WooCommerce rate ID before GIS starts returning it.
+    for expected in expected_rates:
+        name, _, rate = expected.partition('=')
+        authorities = (((config.get('channel_tax_policy') or {}).get('co_gis') or {}).get('authorities') or {})
+        matched = {key: row for key, row in authorities.items() if name.lower() in str(row.get('name', '')).lower()}
+        missing = [key for key, row in matched.items()
+                   if rate not in ((row.get('tax_types') or {}).get('Sales') or {}).get('rate_ids', {})]
+        if not name or not rate or not matched or missing:
+            failures.append({
+                'code': 'upcoming_rate_unregistered', 'path': 'channel_tax_policy.co_gis.authorities',
+                'message': (f"No reviewed Woo rate ID for {name!r} at {rate}: "
+                            f"{', '.join(missing) or 'no matching authority'}."),
+            })
 
     active_policies = [p for p in policies if p['active']]
     active_rdfs = [r for r in rdf_entries if r['active']]
@@ -1417,9 +1462,112 @@ def build_staged_renewal(
     }
 
 
+def build_standing(source_data: dict, *, authorization_reference: str, new_tax_policy_id: str,
+                   new_routine_policy_id: str, new_guided_policy_id: str = None, review_due: str = None,
+                   keep_expiry: tuple = (), add_rates: tuple = (), rdf_sales_year: int = None, rdf_review_reference: str = None) -> tuple:
+    """Remove the shared review sunset from reviewed determinations. Nothing else changes.
+
+    Only an end date equal to the channel tax policy's own end date is the routine sunset. A different end
+    date is treated as deliberate (statutory or otherwise) and kept, as is every path named in keep_expiry.
+    """
+    reference = _clean_optional_text(authorization_reference, '--authorization-reference')
+    ids = {name: _clean_optional_text(value, name) for name, value in (
+        ('tax', new_tax_policy_id), ('routine', new_routine_policy_id), ('guided', new_guided_policy_id))}
+    if not reference or not ids['tax']:
+        raise ValueError('--authorization-reference and --new-tax-policy-id are required')
+    if review_due is not None:
+        _parse_iso_date(review_due, '--review-due')
+    if (rdf_sales_year is None) != (rdf_review_reference is None):
+        raise ValueError('--rdf-prior-year and --rdf-review-reference are given together')
+    present = [value for value in ids.values() if value]
+    if len(set(present)) != len(present) or set(present) & _collect_all_policy_ids(source_data):
+        raise ValueError('Every new policy_id must be distinct and never used before')
+    tax_keys = [k for k in TAX_POLICY_KEYS if isinstance(source_data.get(k), dict) and source_data[k].get('enabled') is not False]
+    routine_keys = [k for k in ROUTINE_POLICY_KEYS
+                    if isinstance(source_data.get(k), dict) and source_data[k].get('enabled') is not False]
+    if not tax_keys:
+        raise ValueError('No active channel tax policy section found')
+    if routine_keys and not ids['routine']:
+        raise ValueError('--new-routine-policy-id is required')
+    sunset = source_data[tax_keys[0]].get('valid_through')
+    if not _try_parse_iso_date(sunset):
+        raise ValueError('The channel tax policy has no dated sunset to remove')
+
+    candidate = deepcopy(source_data)
+    archived = [_archive_active_policy(candidate, key) for key in tax_keys + routine_keys]
+    opened, kept = [], []
+
+    def walk(node, path):
+        if not isinstance(node, dict) or node.get('enabled') is False:
+            return
+        rdf = node.get('retail_delivery_fee')
+        if isinstance(rdf, dict) and rdf_sales_year is not None and rdf.get('disposition') == 'not_due':
+            rdf.update(prior_year_sales_year=rdf_sales_year, review_reference=rdf_review_reference)
+        if 'valid_through' in node:
+            if node['valid_through'] == sunset and path not in keep_expiry:
+                node['valid_through'] = None
+                node['standing_authorization_reference'] = reference
+                if review_due:
+                    node['review_due'] = review_due
+                opened.append(path)
+            elif node['valid_through'] is not None:
+                kept.append(f"{path} (ends {node['valid_through']})")
+        if isinstance(rdf, dict) and rdf.get('valid_through') is not None:
+            rdf_path = f'{path}.retail_delivery_fee'
+            # A fee determination inherits the parent's window when no explicit end is set.
+            # Never remove an explicitly protected or independently dated fee expiry.
+            if (path in opened and rdf.get('valid_through') == sunset
+                    and rdf_path not in keep_expiry):
+                rdf.pop('valid_through')
+                opened.append(rdf_path)
+            else:
+                kept.append(f"{rdf_path} (ends {rdf['valid_through']})")
+        for key, value in node.items():
+            if key != 'retail_delivery_fee' and not _is_history_key(key):
+                walk(value, f'{path}.{key}')
+
+    for entry in add_rates:  # Register an announced rate identically for every participant.
+        try:
+            authority, tax_type, fraction, row_id = entry.split(',')
+        except ValueError:
+            raise ValueError('--add-rate is LEVEL:ID,TAX_TYPE,FRACTION,WOO_ROW_ID') from None
+        if not re.fullmatch(r'0\.[0-9]{1,6}', fraction) or not re.fullmatch(r'[1-9][0-9]{0,9}', row_id):
+            raise ValueError('--add-rate needs a canonical fraction and a numeric Woo row ID')
+        for key in tax_keys:
+            row = ((candidate[key].get('co_gis') or {}).get('authorities') or {}).get(authority)
+            if not row or tax_type not in row.get('tax_types', {}):
+                raise ValueError(f'No reviewed authority and tax type for --add-rate {authority},{tax_type}')
+            rate_ids = row['tax_types'][tax_type].setdefault('rate_ids', {})
+            if rate_ids.get(fraction, row_id) != row_id:
+                raise ValueError(f'A different Woo row is already registered for {authority} at {fraction}')
+            rate_ids[fraction] = row_id
+
+    for key in tax_keys:
+        walk(candidate[key], key)
+        candidate[key]['policy_id'] = ids['tax']
+    for key in routine_keys:
+        walk(candidate[key], key)
+        candidate[key]['policy_id'] = ids['routine']
+        if 'tax_policy_id' in candidate[key]:
+            candidate[key]['tax_policy_id'] = ids['tax']
+    if isinstance(candidate.get('guided_decisions'), dict):
+        walk(candidate['guided_decisions'], 'guided_decisions')
+    containers = [candidate.get('guided_decisions')] + [candidate[k].get('guided_decisions') for k in routine_keys]
+    for container in containers:
+        for treatment, entry in sorted((container or {}).items()):
+            if isinstance(entry, dict) and entry.get('enabled') is not False and 'policy_id' in entry \
+                    and entry.get('valid_through') is None:
+                if not ids['guided']:
+                    raise ValueError('--new-guided-policy-id is required for the active guided decisions')
+                entry['policy_id'] = f"{ids['guided']}-{treatment}"
+    return candidate, dict(archived_policies=archived, standing_paths=sorted(opened), kept_expiry=sorted(kept),
+                           authorization_reference=reference)
+
+
 def stage_renewal_file(
     source: Path,
     output: Path,
+    builder=None,
     **kwargs,
 ) -> dict:
     """Write a 0600 staged renewal candidate to a separate path without touching source."""
@@ -1431,7 +1579,7 @@ def stage_renewal_file(
         raise ValueError('Refusing to overwrite source configuration in-place; supply a separate --output path')
 
     source_data = json.loads(source.read_text(encoding='utf-8'))
-    candidate, meta = build_staged_renewal(source_data, **kwargs)
+    candidate, meta = (builder or build_staged_renewal)(source_data, **kwargs)
     rendered = json.dumps(candidate, indent=2, sort_keys=True) + '\n'
     _atomic_write_private(output, rendered, mode=0o600)
 
@@ -1500,6 +1648,24 @@ def main(argv=None) -> int:
     p_stage.add_argument('--zero-consideration-review-reference', default=None, help='Explicit review reference for zero_consideration.* determinations')
     p_stage.add_argument('--zero-consideration-valid-through', default=None, help='Optional zero_consideration.* end date YYYY-MM-DD')
 
+    p_standing = sub.add_parser('stage-standing',
+                                help='Stage a 0600 candidate without the shared end date, in force until revoked')
+    p_standing.add_argument('--source', type=Path, required=True)
+    p_standing.add_argument('--output', type=Path, required=True)
+    p_standing.add_argument('--authorization-reference', required=True, help='Recorded owner authorization')
+    p_standing.add_argument('--new-tax-policy-id', required=True)
+    p_standing.add_argument('--new-routine-policy-id')
+    p_standing.add_argument('--new-guided-policy-id')
+    p_standing.add_argument('--review-due', help='Administrative reminder date; never blocks checkout')
+    p_standing.add_argument('--keep-expiry', action='append', default=[], metavar='PATH')
+    p_standing.add_argument('--add-rate', action='append', default=[], metavar='LEVEL:ID,TYPE,FRACTION,ROW',
+                            help='Register an announced Colorado rate with its existing Woo tax row')
+    p_standing.add_argument('--rdf-prior-year', type=int, help='Year whose Colorado retail sales were confirmed')
+    p_standing.add_argument('--rdf-review-reference')
+
+    p_audit.add_argument('--expect-rate', action='append', default=[], metavar='AUTHORITY=RATE',
+                         help='Fail unless every reviewed Colorado authority of this name has a Woo rate ID for the rate')
+
     args = parser.parse_args(argv)
     try:
         if args.command == 'audit':
@@ -1528,12 +1694,23 @@ def main(argv=None) -> int:
                 erp_item_reviews=item_reviews,
                 as_of=as_of,
                 warn_days=args.warn_days,
+                expected_rates=args.expect_rate,
             )
             print(json.dumps(report, indent=2, sort_keys=True))
             if report['status'] == 'failed':
                 return 2
             if args.fail_on_warn and report['status'] == 'expiring_soon':
                 return 1
+            return 0
+
+        if args.command == 'stage-standing':
+            print(json.dumps(stage_renewal_file(
+                args.source, args.output, builder=build_standing,
+                authorization_reference=args.authorization_reference, new_tax_policy_id=args.new_tax_policy_id,
+                new_routine_policy_id=args.new_routine_policy_id, new_guided_policy_id=args.new_guided_policy_id,
+                review_due=args.review_due, keep_expiry=tuple(args.keep_expiry), add_rates=tuple(args.add_rate),
+                rdf_sales_year=args.rdf_prior_year, rdf_review_reference=args.rdf_review_reference,
+            ), indent=2, sort_keys=True))
             return 0
 
         if args.command == 'stage-renewal':

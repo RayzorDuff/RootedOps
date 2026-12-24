@@ -82,7 +82,7 @@ def cart_rates(data, config, day, provider, catalog=None):
 
     policy = config['channel_tax_policy']
     method = data['method']
-    if not policy['valid_from'] <= day <= policy['valid_through']:
+    if not policy['valid_from'] <= day <= (day if policy['valid_through'] is None else policy['valid_through']):
         raise ValueError('Checkout policy is out of date')
     address, reference, pickup = scope(policy, data['address'], method, data.get('pickup_origin'))
     products = data['products']
@@ -113,7 +113,7 @@ def cart_rates(data, config, day, provider, catalog=None):
         _, rule = determine(policy, address, reference, day, method, mappings.values(), False, provider)
         by_product = {product: {rate: rule['rates'][rate] for rate in rule['dynamic_classes'][item]['rate_ids']}
                       for product, item in mappings.items()}
-    if (not rule['valid_from'] <= day <= rule['valid_through'] or method and method not in rule['shipping_methods']
+    if (not rule['valid_from'] <= day <= (day if rule['valid_through'] is None else rule['valid_through']) or method and method not in rule['shipping_methods']
             or rule['retail_delivery_fee']['disposition'] != 'not_due'):
         raise ValueError('Cart is outside the approved tax scope')
     return {product: {key: {field: row[field] for field in ('rate_percent', 'native_label') if field in row}

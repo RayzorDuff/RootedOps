@@ -1333,11 +1333,11 @@ sudo python3 scripts/commerce_credentials.py generate --dotenv "$PWD/.env" --nam
 
    Give the notifications worker a MushroomProcess login of its own in `COMMERCE_NOTIFICATIONS_MP_DSN`, so that the order worker cannot record completions. As the migration owner, run MushroomProcess `schema/pgsql/ops/commerce_completion_grants.sql` for that login after migration 103.
 
-2. Write the zero-balance policy to a private file (mode 0600). `treatments` lists the accounting treatments that accounting has approved for automatic completion: `owner_distribution`, `promotional_expense`, or both. The period may be at most 366 days. Orders created before `valid_from` stay with the operator.
+2. Write the zero-balance policy to a private file (mode 0600). `treatments` lists the accounting treatments that accounting has approved for automatic completion: `owner_distribution`, `promotional_expense`, or both. `valid_through` may be `null` to stay in force until disabled; `review_due` adds a reminder only. Orders created before `valid_from` stay with the operator.
 
 ```json
-{"enabled": true, "version": 1, "policy_id": "zero-balance-2027", "treatments": ["owner_distribution"],
- "reviewer": "NAME", "review_reference": "REFERENCE", "valid_from": "2027-01-01T00:00:00Z", "valid_through": "2028-01-01T00:00:00Z"}
+{"enabled": true, "version": 1, "policy_id": "zero-balance-standing", "treatments": ["owner_distribution"],
+ "reviewer": "NAME", "review_reference": "REFERENCE", "valid_from": "2026-12-24T00:00:00Z", "valid_through": null}
 ```
 
 3. Print the exact changes to the installed policies and write candidate files. Nothing is installed.
@@ -1434,11 +1434,11 @@ A second reviewed policy completes delivered Clover orders without a per-order c
 The order must also have matching admitted payment evidence and a terminal receipt for every package. WooCommerce completes it once and sends its normal completed-order email once, or none when a delivery email already went out. An uncertain reply is read back, never repeated blindly.
 
 1. `sudo python3 scripts/commerce_credentials.py generate --dotenv "$PWD/.env" --name DANK_MP_PAID_COMPLETION_KEY`. The notifications settings then also receive the three `CLOVER_LIVE_*` values already in `.env`.
-2. Write the policy to a private file (0600). The period may be at most 366 days; earlier orders stay with the operator.
+2. Write the policy to a private file (0600). `valid_through` may be `null` to stay in force until disabled; earlier orders than `valid_from` stay with the operator.
 
 ```json
-{"enabled": true, "version": 1, "policy_id": "paid-2027", "reviewer": "NAME", "review_reference": "REFERENCE",
- "valid_from": "2027-01-01T00:00:00Z", "valid_through": "2028-01-01T00:00:00Z"}
+{"enabled": true, "version": 1, "policy_id": "paid-standing", "reviewer": "NAME", "review_reference": "REFERENCE",
+ "valid_from": "2026-12-24T00:00:00Z", "valid_through": null}
 ```
 
 3. Follow the activation steps above with `plan --paid-completion-review "$REVIEW"` and set `DANK_MP_PAID_COMPLETION_POLICY` to the same `policy_id`. `DANK_MP_CLOVER_MERCHANT` and `DANK_MP_COMPLETION_KEY` must already be set.

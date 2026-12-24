@@ -246,7 +246,7 @@ def application(config, token, secret, *, resolver=None, calculator=None, catalo
             now = clock()
             if (method, path) == ('GET', '/health'):
                 day = datetime.fromtimestamp(now, timezone.utc).date().isoformat()
-                active = policy['valid_from'] <= day <= policy['valid_through']
+                active = policy['valid_from'] <= day <= (day if policy['valid_through'] is None else policy['valid_through'])
                 status = '200 OK' if active else '503 Service Unavailable'
                 body = dict(policy_sha256=policy_digest(policy), policy_current=active,
                             catalog_source='erpnext' if catalog else 'installed_list',

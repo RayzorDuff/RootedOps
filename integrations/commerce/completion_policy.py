@@ -12,8 +12,7 @@ import re
 
 TREATMENTS = {'owner_distribution', 'promotional_expense'}
 FIELDS = {'enabled', 'version', 'policy_id', 'treatments', 'reviewer', 'review_reference',
-          'valid_from', 'valid_through', 'exceptions'}
-MAX_DAYS = 366
+          'valid_from', 'valid_through', 'exceptions', 'review_due'}
 
 
 class PolicyInactive(ValueError):
@@ -42,7 +41,7 @@ def _load(cfg, key, fields):
         raise ValueError(f'{key} has unknown or malformed fields')
     if not block['enabled']:
         return None
-    if fields - {'exceptions'} - set(block) or type(block['version']) is not int or block['version'] != 1:
+    if fields - {'exceptions', 'review_due'} - set(block) or type(block['version']) is not int or block['version'] != 1:
         raise ValueError(f'{key} is incomplete')
     if not re.fullmatch(r'[a-z0-9][a-z0-9-]{7,63}', str(block['policy_id'])):
         raise ValueError(f'{key}.policy_id must be 8 to 64 lowercase letters, digits or hyphens')
@@ -54,9 +53,11 @@ def _load(cfg, key, fields):
     for name in ('reviewer', 'review_reference'):
         if not isinstance(block[name], str) or not block[name].strip() or 'REPLACE' in block[name]:
             raise ValueError(f'{key}.{name} is required')
-    start, end = _time(block['valid_from'], 'valid_from', key), _time(block['valid_through'], 'valid_through', key)
-    if not start < end or (end - start).days > MAX_DAYS:
-        raise ValueError(f'{key} must be valid for at most {MAX_DAYS} days')
+    start = _time(block['valid_from'], 'valid_from', key)
+    # An explicit null stays in force until it is disabled or replaced.
+    end = None if block['valid_through'] is None else _time(block['valid_through'], 'valid_through', key)
+    if end is not None and not start < end:
+        raise ValueError(f'{key}.valid_through must be later than valid_from')
     exceptions = block.get('exceptions', {})
     if not isinstance(exceptions, dict) or not all(
             re.fullmatch('[1-9][0-9]*', str(order)) and isinstance(why, str) and why.strip()
@@ -77,7 +78,7 @@ def load_paid(cfg):
 
 def require_current(policy, now=None):
     now = now or datetime.now(timezone.utc)
-    if not policy['start'] <= now < policy['end']:
+    if now < policy['start'] or (policy['end'] is not None and now >= policy['end']):
         raise PolicyInactive('policy_not_current')
 
 

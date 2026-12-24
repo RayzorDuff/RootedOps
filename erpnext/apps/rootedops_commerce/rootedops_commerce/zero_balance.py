@@ -149,7 +149,8 @@ def _routine_review(event, state, order):
             or quote['policy_id'] != policy['tax_policy_id']
             or order.company != policy['company'] or order.selling_price_list != policy['selling_price_list']
             or order.docstatus not in (0, 1) or order.currency != 'USD' or order.grand_total != 0
-            or not policy['valid_from'] <= str(order.transaction_date) <= policy['valid_through']):
+            or not policy['valid_from'] <= str(order.transaction_date) <= (str(order.transaction_date)
+                    if policy['valid_through'] is None else policy['valid_through'])):
         raise ValueError('Routine zero checkout is outside the reviewed ERP scope')
     get_fiscal_year(order.transaction_date, company=order.company)
     if event.get('operator_decision') is not None:

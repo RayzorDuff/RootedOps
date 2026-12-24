@@ -115,10 +115,10 @@ class PaidCompletionTests(unittest.TestCase):
         with patch.dict(os.environ, {'ROOTEDOPS_ZERO_BALANCE_KEY': KEY}), self.assertRaisesRegex(ValueError, 'separate'):
             completion_clearance.paid_key()
 
-    def test_policy_is_off_by_default_and_time_limited(self):
+    def test_policy_is_off_by_default_and_respects_its_window(self):
         self.assertIsNone(completion_policy.load_paid({}))
         self.assertIsNone(completion_policy.load_paid(dict(paid_completion=dict(POLICY, enabled=False))))
-        for change in (dict(valid_through='2026-01-01T00:00:00Z'), dict(reviewer='REPLACE'),
+        for change in (dict(valid_through='2023-01-01T00:00:00Z'), dict(reviewer='REPLACE'),
                        dict(treatments=['owner_distribution'])):
             with self.assertRaises(ValueError):
                 completion_policy.load_paid(dict(paid_completion=dict(POLICY, **change)))

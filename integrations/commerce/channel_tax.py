@@ -112,7 +112,7 @@ def _woo_evidence(order, event, policy, *, issuing, dynamic, item_tax=None, ship
     if order.get('fee_lines'):
         raise OrderReview('tax_delivery_fee_review')
     day = event['commercial']['order_date']
-    if not policy['valid_from'] <= day <= policy['valid_through']:
+    if not policy['valid_from'] <= day <= (day if policy['valid_through'] is None else policy['valid_through']):
         raise OrderReview('tax_policy_expired_review')
     method = shipping[0]['method_id']
     pickup = method in ('local_pickup', 'pickup_location')
@@ -175,7 +175,7 @@ def _woo_evidence(order, event, policy, *, issuing, dynamic, item_tax=None, ship
         rule = policy.get('destinations', {}).get(address_ref)
         if rule is None:
             raise OrderReview('destination_jurisdiction_review')
-    if not rule['valid_from'] <= day <= rule['valid_through']:
+    if not rule['valid_from'] <= day <= (day if rule['valid_through'] is None else rule['valid_through']):
         raise OrderReview('tax_policy_expired_review')
     if method not in rule['shipping_methods'] and method != shipping_exception_method:
         raise OrderReview('tax_sourcing_method_review')
