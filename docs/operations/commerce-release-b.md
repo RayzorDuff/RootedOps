@@ -465,6 +465,8 @@ git pull --ff-only origin main
 
 python3 scripts/commerce_release.py plan
 python3 scripts/commerce_release.py apply --confirm-plan-sha256 "$PLAN"
+# Only where you paused it above. verify reports an authorized timer that is stopped.
+sudo systemctl start rootedops-stock-publisher.timer
 python3 scripts/commerce_release.py verify
 ```
 
@@ -501,8 +503,11 @@ Return a single part with its own procedure; restoring the MushroomProcess dump
 discards later work and needs a separate decision.
 
 No step authorizes or enables a writer. Scheduled work that was running continues
-afterwards. Start the paused stock publisher again when `verify` is clean, with
-`sudo systemctl start rootedops-stock-publisher.timer`. Activating new components
+afterwards. Start a stock publisher that you paused after `apply` succeeds and
+before `verify`. `verify` also fails for any other component that is authorized
+but stopped, such as customer notifications, and names it under `attention`. If
+you keep that component off on purpose, this is the only acceptable failure.
+Activating new components
 and the [stock and catalog cutover](commerce.md#move-from-the-previous-publisher)
 stay separate, reviewed steps.
 
