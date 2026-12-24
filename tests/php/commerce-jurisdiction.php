@@ -51,4 +51,39 @@ foreach (['ambiguous', 'unknown'] as $match) {
     throw new RuntimeException('Non-exact provider result was signed');
 }
 
+// A refusal is logged by code only, and an unfinished address is not logged at all.
+function is_wp_error($value) { return false; }
+function wp_remote_retrieve_response_code($response) { return $response['code']; }
+function wp_remote_retrieve_body($response) { return $response['body']; }
+function wc_get_logger() {
+    return new class { public function warning($line, $context) { $GLOBALS['logged'][] = $line; } };
+}
+$logged = [];
+$refusal = static fn($body) => ['code' => 422, 'body' => json_encode($body)];
+rootedops_checkout_tax_failure($refusal(['error' => 'checkout_review', 'correlation' => 'c1']), 'calculation');
+rootedops_checkout_tax_failure($refusal(['error' => 'item_unmapped', 'reason' => 'erp_mapping_missing', 'correlation' => 'c2']), 'verification');
+rootedops_checkout_tax_failure($refusal(['error' => "buyer@example.test\nx", 'reason' => ['x']]), 'verification');
+if ($logged !== ['verification refused: error=item_unmapped reason=erp_mapping_missing correlation=c2',
+    'verification refused: error=http_422 reason=none correlation=none']) {
+    throw new RuntimeException('Checkout refusal log differs: ' . json_encode($logged));
+}
+
+// The cart shows the tax that the order charges, whatever the native product setting says.
+class WC_Product { public string $status = 'none'; public function set_tax_status($value) { $this->status = $value; } }
+$product = new WC_Product();
+$cart = new class($product) {
+    public function __construct(private $product) {}
+    public function get_cart() { return [['data' => $this->product], ['data' => null]]; }
+};
+rootedops_dynamic_cart_taxable($cart);
+if ($product->status !== 'none') {
+    throw new RuntimeException('Native tax changed while dynamic tax is off');
+}
+define('ROOTEDOPS_CHECKOUT_TAX_REQUIRED', true);
+define('ROOTEDOPS_CO_DYNAMIC_TAX', true);
+rootedops_dynamic_cart_taxable($cart);
+if ($product->status !== 'taxable') {
+    throw new RuntimeException('Cart hides the tax that checkout charges');
+}
+
 echo "Woo jurisdiction resolver contract passed\n";

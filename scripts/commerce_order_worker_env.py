@@ -29,7 +29,9 @@ ROLES = {
     },
     'checkout-tax': {
         'required': {'COMMERCE_CHECKOUT_TAX_TOKEN', 'COMMERCE_CHECKOUT_TAX_EVIDENCE_KEY'},
-        'optional': {'COMMERCE_JURISDICTION_EVIDENCE_KEY', 'COMMERCE_CHECKOUT_RESOLVER_TOKEN',
+        # The read-only ERPNext identity supplies current product identity and classification.
+        'optional': {'COMMERCE_CATALOG_ERP_READ_AUTHORIZATION', 'COMMERCE_CATALOG_ERP_ORIGIN',
+                     'COMMERCE_JURISDICTION_EVIDENCE_KEY', 'COMMERCE_CHECKOUT_RESOLVER_TOKEN',
                      'COMMERCE_CO_TTR_API_TOKEN', 'COMMERCE_CHECKOUT_CATALOG_RUNTIME'},
     },
     # Reviewed stock publication (scripts/commerce_stock_publish_local.py): restricted MP DSN only.

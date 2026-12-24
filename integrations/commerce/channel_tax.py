@@ -8,6 +8,7 @@ import re
 
 from destination_jurisdiction import METADATA_KEY, address_identity, policy_digest, read_evidence
 from nexus_monitor import US_DESTINATIONS
+from checkout_co_gis import with_item_reviews
 
 from draft_mapping import cents
 from orders import OrderReview
@@ -86,11 +87,11 @@ def _channel_diagnostic_reason(exc):
     return 'channel_validation_error'
 
 
-def woo_evidence(order, event, policy, *, issuing=False, dynamic=None, shipping_exception_method=None):
+def woo_evidence(order, event, policy, *, issuing=False, dynamic=None, item_tax=None, shipping_exception_method=None):
     """Use signed checkout amounts and match rate IDs, never derive a tax charge."""
     try:
         return _woo_evidence(
-            order, event, policy, issuing=issuing, dynamic=dynamic,
+            order, event, policy, issuing=issuing, dynamic=dynamic, item_tax=item_tax,
             shipping_exception_method=shipping_exception_method,
         )
     except OrderReview:
@@ -99,7 +100,7 @@ def woo_evidence(order, event, policy, *, issuing=False, dynamic=None, shipping_
         raise OrderReview('channel_tax_review', reason=_channel_diagnostic_reason(exc)) from exc
 
 
-def _woo_evidence(order, event, policy, *, issuing, dynamic, shipping_exception_method=None):
+def _woo_evidence(order, event, policy, *, issuing, dynamic, item_tax=None, shipping_exception_method=None):
     if (policy['version'] not in (1, 2) or policy['enabled'] is not True
             or policy['site_key'] != event['site_key']
             or not policy['policy_id'] or event['currency'] != 'USD'
@@ -120,6 +121,11 @@ def _woo_evidence(order, event, policy, *, issuing, dynamic, shipping_exception_
     scoped = policy['version'] == 2 and policy.get('prepayment_required') is True
     if pickup and (not scoped or cents(shipping[0]['total'])):
         raise OrderReview('tax_sourcing_method_review')
+    if scoped and not issuing:
+        from checkout_tax import recorded_item_tax
+        item_tax = recorded_item_tax(order)
+    # Rules and the policy digest stay those of the reviewed policy.
+    classified = with_item_reviews(policy, item_tax)
     try:
         address, address_ref = address_identity(policy['pickup'][method]['origin'] if pickup else order['shipping'])
     except (ValueError, TypeError, AttributeError, KeyError) as exc:
@@ -138,7 +144,7 @@ def _woo_evidence(order, event, policy, *, issuing, dynamic, shipping_exception_
             dynamic = json.loads(raw)['co_gis']
         items = {row['line_id']: row['erp_item_code'] for row in event['lines']}
         required = {items[str(row['id'])] for row in order['line_items'] if cents(row['total'])}
-        rule = effective_rule(policy, dynamic, address_ref, day, method, required, bool(cents(shipping[0]['total'])))
+        rule = effective_rule(classified, dynamic, address_ref, day, method, required, bool(cents(shipping[0]['total'])))
     elif pickup:
         rule = policy['pickup'][method]
         if (address['country'], address['state']) != ('US', 'CO'):
@@ -195,7 +201,7 @@ def _woo_evidence(order, event, policy, *, issuing, dynamic, shipping_exception_
     for kind, row in rows:
         line_id = str(row['id'])
         item = mapped[line_id]['erp_item_code'] if kind == 'merchandise' else policy.get('shipping_item')
-        tax_class = policy['item_classes'].get(item) if kind == 'merchandise' else 'shipping'
+        tax_class = classified['item_classes'].get(item) if kind == 'merchandise' else 'shipping'
         if kind == 'merchandise' and tax_class not in ('grocery_food', 'cultivation_supply', 'other_reviewed'):
             raise OrderReview('tax_classification_review')
         net = cents(row['total'])
@@ -221,7 +227,7 @@ def _woo_evidence(order, event, policy, *, issuing, dynamic, shipping_exception_
             approved = (rule['dynamic_classes'].get(item) if dynamic is not None and kind == 'merchandise'
                         else rule['classes'].get(tax_class))
         if approved is None:
-            raise OrderReview('tax_classification_review')
+            raise OrderReview('tax_classification_review', reason='class_missing_in_tax_policy')
         allocations = {}
         for part in row['taxes']:
             rate = str(part['id'])
@@ -357,6 +363,8 @@ def _woo_evidence(order, event, policy, *, issuing, dynamic, shipping_exception_
         packet.update(resolution=resolution, jurisdiction_profile=resolution['profile'])
     if dynamic is not None:
         packet['co_gis'] = dynamic
+    if item_tax:
+        packet['item_tax'] = item_tax
     if no_collection:
         packet.update(collection_status='no_collection', nexus_state=no_collection)
     if zero_scope:

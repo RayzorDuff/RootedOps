@@ -90,7 +90,7 @@ def normalize_woo(raw, signature, secrets, site, mappings, gateways, tax_policy=
     return normalize_order(order, identity, mappings, gateways, tax_policy=tax_policy)
 
 
-def normalize_order(order, identity, mappings, gateways, *, tax_policy=None, pilot_items=None, reviewed_mapping=False, clover_capture_pilot=False, production=False, cash_receipt_pilot=False, catalog_revision=None, channel_tax_policy=None, channel_tax_policy_history=None, shipping_exception_method=None):
+def normalize_order(order, identity, mappings, gateways, *, tax_policy=None, pilot_items=None, reviewed_mapping=False, clover_capture_pilot=False, production=False, cash_receipt_pilot=False, catalog_revision=None, channel_tax_policy=None, channel_tax_policy_history=None, shipping_exception_method=None, inventory_required=True):
     exclude_history(order)
     statuses = {'pending', 'on-hold', 'processing', 'completed', 'cancelled', 'failed', 'refunded'}
     if order['status'] not in statuses:
@@ -140,8 +140,10 @@ def normalize_order(order, identity, mappings, gateways, *, tax_policy=None, pil
         if mapping.get('enabled', True) is not True:
             raise OrderReview('item_disabled')
         if (not mapping['sku'] or mapping['sku'] != line['sku']
-                or not mapping['erp_item_code'] or type(mapping['ecommerce_id']) is not int
-                or mapping['ecommerce_id'] <= 0
+                or not mapping['erp_item_code']
+                # Tax does not depend on physical inventory; admission and reservation do.
+                or not (mapping['ecommerce_id'] is None and not inventory_required)
+                and (type(mapping['ecommerce_id']) is not int or mapping['ecommerce_id'] <= 0)
                 or ('product_id' in mapping and mapping['product_id'] != product_id)):
             raise OrderReview('item_mapping_review')
         if pilot_items is not None:
