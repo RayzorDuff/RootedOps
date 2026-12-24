@@ -158,6 +158,8 @@ class PaidCompletionTests(unittest.TestCase):
                         redirect_stdout(io.StringIO()):
                     notifications._main()
                 self.assertFalse(sync.call_args.kwargs['complete_orders'])
+                # Stale steps are still recorded without email while the paid policy owns completion.
+                self.assertEqual(sync.call_args.kwargs['max_age_hours'], 24)
                 self.assertEqual(paid.call_count, expected)
 
     @unittest.skipUnless(shutil.which('php'), 'PHP CLI required')
