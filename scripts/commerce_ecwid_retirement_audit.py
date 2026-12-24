@@ -163,7 +163,8 @@ def inspect_open_ecwid_orders(archive_dir: Path, dispositions_path: Path = None)
         seen.add(str(ref))
         pair = (order.get('paymentStatus'), order.get('fulfillmentStatus'))
         if pair not in (('PAID', 'DELIVERED'), ('PAID', 'SHIPPED'), ('REFUNDED', 'DELIVERED'),
-                        ('REFUNDED', 'RETURNED'), ('CANCELLED', 'WILL_NOT_DELIVER')):
+                        ('REFUNDED', 'RETURNED'), ('REFUNDED', 'WILL_NOT_DELIVER'),
+                        ('CANCELLED', 'WILL_NOT_DELIVER')):
             if disposed(order, ref, dispositions):
                 decided += 1
             else:
@@ -244,11 +245,14 @@ def verify_history_reconciliation_report(path: Path) -> dict:
     duplicate_postings = int(data.get('duplicate_postings') or 0)
     reconciled_count = int(data.get('reconciled_order_count') or 0)
     signoff_ref = str(data.get('accounting_signoff_reference') or '').strip()
-    ok = reconciled_count > 0 and len(unresolved) == 0 and duplicate_postings == 0 and bool(signoff_ref)
+    deferred = data.get('deferred_accounting') or []
+    ok = (reconciled_count + len(deferred) > 0 and len(unresolved) == 0 and duplicate_postings == 0
+          and bool(signoff_ref))
     return dict(
         ok=ok,
         reconciled_order_count=reconciled_count,
         unresolved_count=len(unresolved),
+        deferred_accounting_count=len(deferred),
         duplicate_postings=duplicate_postings,
         accounting_signoff_reference=signoff_ref or None,
     )
@@ -367,7 +371,7 @@ def evaluate_gates(
     add_gate(
         'historical_accounting_reconciled', 'preparation',
         verify_history_reconciliation_report(history_reconcile_report),
-        'Historical Ecwid orders/refunds/tenders reconciled with ERPNext without duplicate postings (#131)',
+        'Historical Ecwid orders reconciled or their bookkeeping deferred by the owner, without duplicate postings (#131)',
     )
     add_gate(
         'physical_fulfillment_accepted', 'preparation',

@@ -3,6 +3,10 @@
 
 Only GET requests are sent to Ecwid. The output directory must not exist; it is created
 private and sealed with SHA256SUMS. It contains customer data and stays outside Git.
+
+A customers endpoint that answers 403 is recorded as a limitation, not as zero customers.
+n8n exports and any --include file (migration, reconciliation and payment evidence, channel
+and store configuration) are copied into the archive and sealed with it.
 """
 import argparse
 from datetime import datetime, timezone
@@ -110,7 +114,10 @@ def workflow_inventory(exports):
     return items
 
 
-def capture(output, store, get, *, exports=(), media=None, now=None):
+def capture(output, store, get, *, exports=(), media=None, include=(), now=None):
+    names = [path.name for path in include]
+    if len(set(names)) != len(names) or any(path.is_symlink() or not path.is_file() for path in include):
+        raise ValueError('--include needs regular files with distinct names')
     stamp = (now or datetime.now(timezone.utc)).isoformat()
     output.mkdir(mode=0o700)
     files = {}
@@ -134,7 +141,13 @@ def capture(output, store, get, *, exports=(), media=None, now=None):
                 captured_at=stamp, complete=True)
     write_json('ecwid-orders.json', dict(meta, total=len(orders), next=None, items=orders, pages=boundaries))
     write_json('ecwid-products.json', source['products'])
-    write_json('ecwid-customers.json', source['customers'])
+    unavailable = source.get('unavailable', {})
+    write_json('ecwid-customers.json', dict(unavailable=True, http_status=unavailable['customers'])
+               if 'customers' in unavailable else source['customers'])
+    for instance, data in exports:
+        write_json(f'n8n/{instance}.json', data)
+    for path in include:
+        write('evidence/' + path.name, path.read_bytes())
     if exports:
         items = workflow_inventory(exports)
         write_json('runtime-workflows.json', dict(
@@ -153,11 +166,18 @@ def capture(output, store, get, *, exports=(), media=None, now=None):
             write(name, body)
             index[url] = name
         write_json('media-index.json', dict(files=index, missing=missing))
+    summary = dict(captured_at=stamp, orders=len(orders),
+                   customers='unavailable' if 'customers' in unavailable else len(source['customers']),
+                   products=len(source['products']), categories=len(source.get('categories', [])),
+                   store_profile=bool(source.get('profile')),
+                   media=len(index) if media else 'not_requested', media_missing=len(missing),
+                   workflow_inventory=bool(exports), included_evidence=sorted(names),
+                   limitations=[f'{name} endpoint returned HTTP {code}; not captured'
+                                for name, code in sorted(unavailable.items())])
+    write_json('capture-summary.json', summary)
     lines = ''.join(f'{value}  {name}\n' for name, value in sorted(files.items()))
     write('SHA256SUMS', lines.encode())
-    return dict(orders=len(orders), customers=len(source['customers']), products=len(source['products']),
-                media=len(files) if media else 'not_requested', media_missing=len(missing),
-                workflow_inventory=bool(exports))
+    return summary
 
 
 class Ecwid:
@@ -165,7 +185,7 @@ class Ecwid:
         self.store, self.token = store, token
 
     def extract(self):
-        return extract(self.store, self.token)
+        return extract(self.store, self.token, optional=('customers',))
 
     def __call__(self, path):
         return api(f'https://app.ecwid.com/api/v3/{self.store}/{path}', 'Bearer ' + self.token)
@@ -178,6 +198,8 @@ def main():
     parser.add_argument('--n8n-export', action='append', default=[], metavar='INSTANCE=FILE',
                         help='Output of n8n export:workflow --all from each running instance')
     parser.add_argument('--media', action='store_true', help='Also download catalog images')
+    parser.add_argument('--include', action='append', default=[], type=Path, metavar='FILE',
+                        help='Private evidence or configuration file to seal into the archive')
     args = parser.parse_args()
     os.umask(0o077)
     store, token = settings(args.env_file)
@@ -188,7 +210,7 @@ def main():
             parser.error('--n8n-export is INSTANCE=FILE')
         exports.append((instance, json.loads(Path(path).read_text())))
     print(json.dumps(capture(args.output, store, Ecwid(store, token), exports=exports,
-                             media=fetch_media if args.media else None), indent=2))
+                             media=fetch_media if args.media else None, include=args.include), indent=2))
 
 
 if __name__ == '__main__':

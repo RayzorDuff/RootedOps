@@ -274,11 +274,126 @@ class StatusCorrectionTests(unittest.TestCase):
         decided = {'orders': {'2': {'open': {'decision': 'fulfilled_outside_ecwid', 'reference': 'seen'}}}}
         rows = history.status_corrections(source, woo, result, decided)
         self.assertEqual([(r['order_id'], r['to']) for r in rows], [('1', 'completed'), ('2', 'completed')])
+        # A record already corrected to completed is never reopened from the older Ecwid status.
+        woo['history'][1]['status'] = 'completed'
+        self.assertEqual([r['order_id'] for r in history.status_corrections(source, woo, result)], ['1'])
         result['exceptions'] = [dict(order_id='1', code='woo_total_differs')]
         self.assertEqual(history.status_corrections(source, woo, result), [])
 
 
+class EvidenceTests(Base):
+    CARD = dict(tender='Debit Card', report_datetime='2026-03-01T10:00', amount='10.00')
+
+    def row(self, oid, disposition, payment='AWAITING_PAYMENT', fulfillment='DELIVERED', receipts=(), **extra):
+        return dict(ecwid_id=oid, source_total='10.00', source_payment_status=payment,
+                    source_fulfillment_status=fulfillment, disposition=disposition,
+                    clover_report_candidates=list(receipts), **extra)
+
+    def evidence(self, rows, *args):
+        path = Path(self.temp.name) / 'worksheet.json'
+        reconcile.write(path, dict(orders=rows, sources=[]))
+        return self.run_tool('evidence', '--worksheet', str(path), '--reference', 'OWNER-1', *args)
+
+    def test_receipts_are_never_upgraded_or_shared_and_bookkeeping_is_deferred(self):
+        other = dict(self.CARD, report_datetime='2026-03-02T10:00')
+        export = {'Payment Date': '01-Mar-2026 10:00 AM MST', 'Payment ID': 'PAY-R', 'Tender': 'Debit Card',
+                  'Amount': '10.00', 'Refund Amount': '10.00'}
+        self.source['orders'] = [order('A', 'AWAITING_PAYMENT'), order('B', 'AWAITING_PAYMENT'),
+                                 order('C', 'AWAITING_PAYMENT'), order('D', 'PAID', 'AWAITING_PROCESSING'),
+                                 order('E', 'REFUNDED', 'WILL_NOT_DELIVER', refundedAmount=10)]
+        for plan in (reconcile.compile_one(self.source, raw, self.world.woo, self.world.erp)
+                     for raw in self.source['orders']):
+            self.world.add_history('woo', plan)
+            self.world.add_history('erp', plan)
+        self.world.mp = [dict(ecwid_order_id=oid, processor_payment_id='MP-' + oid, processor_payment_amount=10,
+                              order_total=10, clover_payment_id=None) for oid in ('A', 'B')]
+        rows = [self.row('A', 'strong_card_candidate', receipts=[other]),
+                # Listed as strong, but the same receipt also appears under another order.
+                self.row('B', 'strong_card_candidate', receipts=[self.CARD]),
+                self.row('C', 'ambiguous_card_candidate', receipts=[self.CARD]),
+                self.row('D', 'defer_unverified_payment', 'PAID', 'AWAITING_PROCESSING'),
+                self.row('E', 'full_refund_evidence', 'REFUNDED', 'WILL_NOT_DELIVER', clover_csv_candidate=export)]
+        self.run_tool('snapshot')
+        summary = self.evidence(rows)
+        self.assertEqual(summary['classifications'], dict(strong_card_match=1, ambiguous_card=2, unverified=1,
+                                                          refunded=1))
+        self.assertEqual((summary['processor_identities'], summary['needs_open_decision']), (2, ['D']))
+        entries = json.loads((self.work / 'dispositions.evidence.json').read_text())['orders']
+        self.assertEqual(entries['A']['payment'], dict(tender='clover', date='2026-03-02', reference='MP-A'))
+        self.assertNotIn('payment', entries['B'])
+        self.assertEqual({e['accounting']['decision'] for e in entries.values()}, {'deferred'})
+        self.assertEqual(os.stat(self.work / 'payment-evidence.json').st_mode & 0o777, 0o600)
+
+        self.evidence(rows, '--delivered', 'D')
+        decided = json.loads((self.work / 'dispositions.evidence.json').read_text())
+        summary = self.run_tool('report', dispositions=decided)
+        self.assertEqual((summary['orders_with_exceptions'], summary['orders_deferred']), (0, 5))
+        gate = audit.verify_history_reconciliation_report(self.work / 'history-reconcile.json')
+        self.assertEqual((gate['ok'], gate['deferred_accounting_count']), (True, 5))
+        # Nothing is offered for posting while the bookkeeping is deferred.
+        self.assertEqual(self.run_tool('accounting', dispositions=decided)['preview'], dict(actions=0))
+
+        # A voucher posted twice is an error today and is not covered by the deferral.
+        self.world.erp['payments'] = [dict(name='PE-1', docstatus=1, source_key=reconcile.source_key(
+            reconcile.STORE, 'A'), payment_type='Receive')]
+        self.world.erp['vouchers'] = [dict(name='PE-2', reference='MP-A')]
+        self.run_tool('verify', dispositions=decided, code=1)
+
+    def test_earlier_decisions_are_kept_and_changed_records_are_rejected(self):
+        rows = [self.row('A', 'defer_unverified_payment', 'PAID', 'DELIVERED'),
+                self.row('B', 'defer_unverified_payment', 'REFUNDED', 'RETURNED'),
+                self.row('C', 'defer_unverified_payment', 'AWAITING_PAYMENT', 'AWAITING_PROCESSING')]
+        self.run_tool('snapshot')
+        earlier = self.decisions(C=dict(open=dict(decision='abandoned_checkout', reference='EARLIER'),
+                                        accounting=dict(decision='none', reference='EARLIER')))
+        path = Path(self.temp.name) / 'worksheet.json'
+        reconcile.write(path, dict(orders=rows, sources=[]))
+        self.run_tool('evidence', '--worksheet', str(path), '--reference', 'OWNER-1', dispositions=earlier)
+        entry = json.loads((self.work / 'dispositions.evidence.json').read_text())['orders']['C']
+        self.assertEqual((entry['open']['reference'], entry['accounting']['decision']), ('EARLIER', 'none'))
+        rows[0]['source_total'] = '11.00'
+        with self.assertRaisesRegex(ValueError, 'differs from the worksheet'):
+            self.evidence(rows)
+        with self.assertRaisesRegex(ValueError, 'lacks captured orders: C'):
+            self.evidence(rows[:2])
+
+
 class CaptureTests(unittest.TestCase):
+    def test_refused_customer_endpoint_is_recorded_and_evidence_is_sealed(self):
+        import ecwid_migrate
+        from urllib.error import HTTPError
+
+        def api(url, token):
+            if '/customers?' in url:
+                raise HTTPError(url, 403, 'Forbidden', None, None)
+            return dict(total=0, items=[])
+
+        with patch.object(ecwid_migrate, 'api', api):
+            with self.assertRaises(HTTPError):
+                ecwid_migrate.extract('95802503', 'synthetic')
+            source = ecwid_migrate.extract('95802503', 'synthetic', optional=('customers',))
+
+        class Source:
+            def extract(self):
+                return source
+
+            def __call__(self, path):
+                return dict(total=0, items=[])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp) / 'migration-report.json'
+            report.write_text('{}')
+            out = Path(tmp) / 'archive'
+            summary = capture.capture(out, '95802503', Source(), exports=[('main', [])], include=[report])
+            self.assertEqual(summary['customers'], 'unavailable')
+            self.assertEqual(summary['limitations'], ['customers endpoint returned HTTP 403; not captured'])
+            self.assertEqual(json.loads((out / 'ecwid-customers.json').read_text()),
+                             dict(unavailable=True, http_status=403))
+            verified = audit.verify_archive_manifest(out)
+            self.assertTrue(verified['ok'])
+            self.assertLessEqual({'evidence/migration-report.json', 'n8n/main.json', 'capture-summary.json'},
+                                 set(verified['verified_files']))
+
     def test_archive_satisfies_the_retirement_audit(self):
         rows = [order('A'), order('B', 'AWAITING_PAYMENT', 'AWAITING_PROCESSING')]
 
