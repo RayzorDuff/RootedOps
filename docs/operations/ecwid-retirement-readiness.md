@@ -18,8 +18,9 @@ mkdir -p "$R" && chmod 700 "$R"
 | --- | --- | --- |
 | Inventory and UPC publication to Ecwid | n8n `Commercial Inventory Sync - PGSQL` (Ecwid branch) and `Ecwid Catalog Sync - PGSQL`; `MP_SYNC_ECWID_ENABLED` | disable |
 | Order intake | n8n `Ecwid Order Updated` and `Ecwid Order Updated - PGSQL`; the Ecwid app webhook pointing at them | disable |
-| Marking Ecwid orders reconciled | n8n `Clover Payment Reconciliation Poller` (both variants call Ecwid) | disable, or remove the Ecwid call if Clover polling is still needed |
+| Matching unpaid historical orders to Clover payments | n8n `Clover Payment Reconciliation Poller` (both variants; they also update the Ecwid order) | disable; it only reads orders still awaiting payment, so left running it could attach a receipt to an ambiguous historical order |
 | Manual stock helper | `mushroomprocess/scripts/ecwid_inventory_publish.py` | stop using it |
+| Older command-line sync | `mushroomprocess/integrations/ecwid/` (`sync_loop.ps1` and its scripts) | stop any scheduled copy, including on a Windows workstation |
 | Historical readers | MushroomProcess `ecommerce_orders` rows with provider `ecwid`, fulfillment and report workflows, ERPNext migration identities | keep |
 | Shared Clover and reporting | Clover payment reconciliation webhook, daily reconciliation report | keep |
 | Credentials | `ECWID_STORE_ID`, `ECWID_SECRET_TOKEN`, `ECWID_CLIENT_SECRET`, webhook header values | keep until the final archive is verified, then remove |
@@ -56,7 +57,7 @@ export CAPTURE="$R/capture-$(date +%F)"
 (cd "$CAPTURE" && sha256sum --quiet -c SHA256SUMS)
 ```
 
-Compare the printed order, customer and product counts with the Ecwid control panel. `media_missing` must be zero or explained. Store an encrypted copy off the host and restore it once to check it. Ecwid data that the API does not return (channel feed settings, tax and shipping settings, invoices, storefront design) needs a separate export or screenshots before cancellation.
+Compare the printed order, product and category counts with the Ecwid control panel. `media_missing` must be zero or explained. If the customers endpoint answers 403, the capture continues and records `customers: unavailable` with a limitation; the customers already migrated to WooCommerce are the record of them. Add `--include FILE` for each private file to seal with the archive: migration and reconciliation reports, payment evidence and its sources, and store or channel settings exports. The n8n exports are copied into the archive automatically. Store an encrypted copy off the host and restore it once to check it. Ecwid data that the API does not return (channel feed settings, tax and shipping settings, invoices, storefront design) needs a separate export or screenshots before cancellation.
 
 ## 3. Reconcile history (#131)
 
@@ -76,7 +77,7 @@ It writes:
 | `history-reconcile.json` | evidence for the retirement audit |
 | `report.json` | full per-order result |
 
-`technical` rows are missing, duplicate or conflicting records. `accounting` rows are decisions for you or your accountant. `operational` rows are orders that are not closed.
+`technical` rows are missing, duplicate or conflicting records. `accounting` rows are decisions for you or your accountant. `operational` rows are orders that are not closed. `deferred` rows are accounting rows the owner postponed; they stay listed and do not block retirement.
 
 | Code | What to do |
 | --- | --- |
@@ -99,7 +100,29 @@ python3 scripts/commerce_history_reconcile.py snapshot --source "$CAPTURE/source
 
 Each decision is bound to the exact Ecwid record; if the order changes it is reported `disposition_stale`.
 
-### 3.1 Import missing history
+### 3.1 Record payment evidence and defer the bookkeeping
+
+Historical invoices, payments and ledger entries are not required for retirement. Keep the private payment worksheet and record what it shows:
+
+```bash
+install -m 600 WORKSHEET.json "$R/payment-worksheet.json"
+python3 scripts/commerce_history_reconcile.py evidence --source "$CAPTURE/source.json" --work "$W" \
+  --worksheet "$R/payment-worksheet.json" --reference "OWNER_DECISION_REFERENCE"
+install -m 600 "$W/dispositions.evidence.json" "$R/dispositions.json"
+python3 scripts/commerce_history_reconcile.py snapshot --source "$CAPTURE/source.json" --work "$W" \
+  --dispositions "$R/dispositions.json"
+```
+
+`evidence` is offline; it needs the earlier `snapshot` in `$W` and writes nothing outside it. It stops if the worksheet and the capture disagree on an order, total or status. It never treats an ambiguous match as verified, never gives one receipt to two orders, and records a processor payment ID only where the receipt identifies it.
+
+| It writes | Content |
+| --- | --- |
+| `payment-evidence.json` | each order's class, receipts, processor identity and flags, with the worksheet's hash |
+| `dispositions.evidence.json` | `accounting: deferred`; `fulfilled_outside_ecwid` for delivered orders that are not closed; a `payment` block only for a strong match with an identity |
+
+Existing decisions passed with `--dispositions` are kept. Orders in `needs_open_decision` still need an `open` decision; use `--delivered ORDER` when the owner confirms a delivery Ecwid does not show. A duplicate voucher or any `technical` row still blocks.
+
+### 3.2 Import missing history
 
 The WordPress history guard (`rootedops-ecwid-history.php`) must be installed. Unpaid, unfulfilled checkouts are imported only when their entry has `"history": "import"`.
 
@@ -113,7 +136,7 @@ python3 scripts/commerce_history_reconcile.py verify "${H[@]}"
 
 Review `$W/missing-review.json` before applying. `--rehearse` creates the ERPNext drafts and rolls them back; it does not exercise WooCommerce. Repeating an apply, or retrying after a failure, reports `nothing_to_do` or creates only what is still absent.
 
-### 3.2 Correct history statuses
+### 3.3 Correct history statuses
 
 Imported orders never pass through MushroomProcess, so do not complete them with the fulfillment or notification tools. Correct their status from the Ecwid record:
 
@@ -125,11 +148,11 @@ python3 scripts/commerce_history_reconcile.py verify "${H[@]}"
 
 Review `$W/status-review.json`. The target is what Ecwid recorded; a `fulfilled_outside_ecwid` decision on a paid order gives `completed`, and `cancelled_outside_ecwid` or `abandoned_checkout` gives `cancelled`. The correction sends no email or webhook and creates no refund, payment or stock movement. Dates, amounts, lines and references stay; the earlier status is kept on the order. It needs the current WordPress plugins (`bash scripts/deploy_wordpress.sh`).
 
-For an order such as a paid, unfulfilled import that is still `processing`, record its `open` decision first. If the preview does not list an order, its status already matches the evidence.
+For an order such as a paid, unfulfilled import that is still `processing`, record its `open` decision first. A record already `completed` is never moved back to `processing` or `on-hold`. If the preview does not list an order, there is nothing to correct.
 
-### 3.3 Create draft accounting
+### 3.4 Create draft accounting (optional, later)
 
-For orders decided as `post`, fill `policy.cash_account` and `policy.clover_account` with the reviewed ERPNext accounts, and each order's `payment` (`tender` `cash` or `clover`, `date`, processor or receipt `reference`) and, for full refunds, `refund` (`date`, `reference`). Confirm that the fiscal periods are open.
+Only when you decide to post a sale: change its `accounting` decision from `deferred` to `post`. For orders decided as `post`, fill `policy.cash_account` and `policy.clover_account` with the reviewed ERPNext accounts, and each order's `payment` (`tender` `cash` or `clover`, `date`, processor or receipt `reference`) and, for full refunds, `refund` (`date`, `reference`). Confirm that the fiscal periods are open.
 
 ```bash
 python3 scripts/commerce_history_reconcile.py accounting "${H[@]}"                    # preview
@@ -220,17 +243,17 @@ E=(--env-file "$PWD/.env" --mp-repo "$HOME/mushroomprocess"
 python3 scripts/commerce_ecwid_retirement_audit.py --phase preparation "${E[@]}"
 ```
 
-`history-reconcile.json` passes only when no order is unresolved, no duplicate exists and the signoff reference is set.
+`history-reconcile.json` passes only when no order is unresolved, no duplicate exists and the signoff reference is set. Deferred bookkeeping is reported as `deferred_accounting_count`, not as reconciled.
 
 ### Shut down writers
 
 1. Close the Ecwid storefront to new orders in the Ecwid control panel.
 2. Back up `.env` and record which workflows are active.
-3. In each n8n instance, unpublish every workflow that the capture lists with role `ecwid_writer`. A `Clover Payment Reconciliation Poller` is listed too because it updates Ecwid orders. If you still need its Clover polling, remove or disable only its Ecwid node instead and keep it published:
+3. In each n8n instance, unpublish every workflow that the capture lists with role `ecwid_writer`. This includes `Clover Payment Reconciliation Poller`; see the table in section 1. The Clover webhook workflow and WooCommerce payments are unaffected. For an instance with another container name, add `--container NAME`:
 
 ```bash
 python3 -c 'import json,sys; [print(w["instance"], w["id"], w["active"], w["name"]) for w in json.load(open(sys.argv[1]))["items"] if w["role"]=="ecwid_writer"]' "$CAPTURE/runtime-workflows.json" | tee "$R/writers-before.txt"
-python3 scripts/install_n8n_workflows.py unpublish --workflow-id WORKFLOW_ID
+python3 scripts/install_n8n_workflows.py --sudo-docker unpublish --workflow-id WORKFLOW_ID
 ```
 
 4. Set `MP_SYNC_ECWID_ENABLED=false` in `.env` and recreate only n8n with your usual Compose command (`docker compose up -d --no-deps n8n`).
@@ -243,7 +266,9 @@ Capture again after the writers are off. First repeat the step 2 export into `$R
 ```bash
 export FINAL="$R/final"
 python3 scripts/commerce_ecwid_capture.py "$FINAL" --env-file "$PWD/.env" \
-  --n8n-export main="$R/n8n-main-after.json" --media
+  --n8n-export main="$R/n8n-main-after.json" --media \
+  --include "$R/payment-worksheet.json" --include "$R/dispositions.json" \
+  --include "$W/payment-evidence.json" --include "$W/report.json"
 python3 scripts/commerce_history_reconcile.py verify --source "$FINAL/source.json" --work "$W" \
   --dispositions "$R/dispositions.json"
 python3 scripts/commerce_ecwid_retirement_audit.py --phase cutover "${E[@]}" \
@@ -254,7 +279,7 @@ python3 scripts/commerce_ecwid_retirement_audit.py --phase cutover "${E[@]}" \
 
 ### Roll back before cancellation
 
-Set `MP_SYNC_ECWID_ENABLED=true`, recreate n8n, publish the workflows recorded as active in `writers-before.txt` (`install_n8n_workflows.py publish --workflow-id ...`), restore the webhook and reopen the storefront. Before reopening, reconcile Ecwid stock with MushroomProcess: it was not published while writers were off. Imported history and draft accounting stay; they do not depend on Ecwid.
+Set `MP_SYNC_ECWID_ENABLED=true`, recreate n8n, publish the workflows recorded as active in `writers-before.txt` (`install_n8n_workflows.py --sudo-docker publish --workflow-id ...`), restore the webhook and reopen the storefront. Before reopening, reconcile Ecwid stock with MushroomProcess: it was not published while writers were off. Imported history and draft accounting stay; they do not depend on Ecwid.
 
 ### Cancel
 
@@ -263,5 +288,6 @@ Only after `READY`, a verified off-host archive and the Clover confirmation: can
 ## 8. Reference
 
 - Reconciliation: `scripts/commerce_history_reconcile.py`; readbacks `commerce_history_readback_erp.py` and `commerce_history_readback_woo.php`; draft accounting `commerce_history_accounting_erp.py`.
+- Payment evidence: `scripts/commerce_history_evidence.py`.
 - Capture: `scripts/commerce_ecwid_capture.py`. Audit: `scripts/commerce_ecwid_retirement_audit.py`.
 - The earlier one-time import and review tools remain documented in the [commerce guide](commerce.md#historical-orders-and-draft-rehearsal).
