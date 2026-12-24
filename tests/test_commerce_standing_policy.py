@@ -13,6 +13,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from test_commerce_policy_renewal_runtime import RenewedPolicyRuntimeTests  # noqa: E402
 from test_commerce_policy_renewal import _sample_worker_config  # noqa: E402
 from checkout_tax import policy_for_paid_order, digest, KEY_ENV, META  # noqa: E402
+from checkout_co_gis import determine  # noqa: E402
+from destination_jurisdiction import address_identity  # noqa: E402
+import test_commerce_dynamic_co as dynamic  # noqa: E402
 from orders import OrderReview  # noqa: E402
 import completion_policy  # noqa: E402
 import commerce_policy_renewal as renewal  # noqa: E402
@@ -121,6 +124,42 @@ class StandingRoutinePolicyTests(unittest.TestCase):
             self.assertFalse(routine_order._valid_window(dict(valid_from='2026-01-01')))
             self.assertFalse(routine_order._valid_window(dict(valid_from=None, valid_through=None)))
             self.assertFalse(routine_order._valid_window(dict(valid_from='2026-02-01', valid_through='2026-01-01')))
+
+
+class LarimerRateChangeTests(unittest.TestCase):
+    """Synthetic GIS answers: the county rate changes on 1 January and food stays exempt."""
+
+    def setUp(self):
+        _, config, rule, _ = dynamic.fixtures()
+        self.policy = dynamic.settings(config, rule)
+        self.county = 'county:' + dynamic.geographic_id('Larimer')
+        self.policy['co_gis']['authorities'][self.county] = dict(name='Larimer', tax_types=dict(
+            Sales=dict(account_head='Larimer Sales Liability', rate_ids={'0.0105': '91'})))
+
+    def provider(self, address, day, kind):
+        result = dynamic.location(dict(address, city='Johnstown'), day, kind)
+        rate = dynamic.Decimal('0.0135' if day >= '2027-01-01' else '0.0105')
+        county = dict(level='county', id=self.county.split(':')[1], name='Larimer', tax_type='Sales',
+                      answer='exempt' if kind == 623 else 'taxable', rate=rate)
+        taxes = [row for row in result['taxes'] if row['level'] != 'county'] + [county]
+        return dict(result, matched_address_ref=address_identity(address)[1], taxes=taxes,
+                    total_rate=sum(row['rate'] for row in taxes if row['answer'] == 'taxable'))
+
+    def rates(self, day, item):
+        address, reference = address_identity(dynamic.destination('Johnstown'))
+        evidence, rule = determine(self.policy, address, reference, day, 'local_pickup:2', [item], False,
+                                   self.provider)
+        return evidence, sorted(row['rate_percent'] for row in rule['rates'].values())
+
+    def test_new_county_rate_needs_its_row_and_food_stays_exempt(self):
+        self.assertIn('1.05', self.rates('2026-12-31', 'KIT')[1])
+        with self.assertRaisesRegex(OrderReview, 'colorado_gis_review'):
+            self.rates('2027-01-01', 'KIT')
+        self.assertNotIn('1.35', self.rates('2027-01-01', 'FOOD')[1])
+        self.policy['co_gis']['authorities'][self.county]['tax_types']['Sales']['rate_ids']['0.0135'] = '92'
+        evidence, rates = self.rates('2027-01-01', 'KIT')
+        self.assertIn('1.35', rates)
+        self.assertEqual(evidence['day'], '2027-01-01')
 
 
 if __name__ == '__main__':
