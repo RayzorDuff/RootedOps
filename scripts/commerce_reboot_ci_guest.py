@@ -109,13 +109,15 @@ def override(unit, text):
     (folder / 'fixture.conf').write_text(text)
 
 
-def deploy(*argv, **options):
-    return sh(PYTHON, '-B', REPO / 'scripts/deploy_commerce_release_b.py', '--runtime-root', REPO, *argv, **options)
+def deploy(*argv):
+    result = subprocess.run([str(a) for a in (PYTHON, '-B', REPO / 'scripts/deploy_commerce_release_b.py', '--runtime-root', REPO, *argv)], text=True, capture_output=True)
+    if result.returncode:
+        sys.exit(f'{argv[0]} failed: {result.stdout[-2500:]}{result.stderr[-1500:]}')
 
 
 def activate():
     """The documented one-time activation of every component that production runs."""
-    deploy('install', '--in-place-upgrade', '--dotenv', REPO / '.env', '--roles', *ROLES, stdout=subprocess.DEVNULL)
+    deploy('install', '--in-place-upgrade', '--dotenv', REPO / '.env', '--roles', *ROLES)
     sh(sys.executable, REPO / 'scripts/commerce_shipping_worker_env.py', REPO / '.env', RUN / 'mp-shipping.env')
     for name in ('commerce-order.json', 'commerce-checkout-tax.json'):
         private(RUN / name, json.dumps(ORDER))
@@ -123,8 +125,7 @@ def activate():
                 'stock': ETC / 'commerce-stock.json', 'catalog-requests': RUN / 'commerce-catalog-requests.env',
                 'catalog-metadata': RUN / 'commerce-catalog-metadata.env'}
     for component, policy in policies.items():
-        deploy('activate', '--component', component, '--config', policy, '--confirm-policy-sha256', hashlib.sha256(policy.read_bytes()).hexdigest(),
-               stdout=subprocess.DEVNULL)
+        deploy('activate', '--component', component, '--config', policy, '--confirm-policy-sha256', hashlib.sha256(policy.read_bytes()).hexdigest())
     for marker in ('commerce-order-operator-authorized', 'usps-production-authorized', 'usps-tracking-production-authorized'):
         private(RUN / marker, '')
 
@@ -169,7 +170,7 @@ def setup():
     ETC.chmod(0o755)
     sh('chown', '-R', 'dankmushrooms:', HOME)
     database()
-    deploy('install', '--dotenv', REPO / '.env', '--roles', *ROLES, stdout=subprocess.DEVNULL)
+    deploy('install', '--in-place-upgrade', '--dotenv', REPO / '.env', '--roles', *ROLES)
     for name in ('label', 'tracking'):
         for kind in ('service', 'timer'):
             sh('install', '-m', '0644', REPO / f'config/systemd/dank-usps-{name}@.{kind}', SYSTEMD)

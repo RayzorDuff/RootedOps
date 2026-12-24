@@ -256,7 +256,7 @@ def paused():
     for component in ('stock', 'usps-tracking'):
         host.deploy('resume --component ' + component)
     digest = host.ssh('sha256sum /etc/rootedops/commerce-notifications.json').stdout.split()[0]
-    host.deploy('install --in-place-upgrade --dotenv .env --roles notifications')
+    host.deploy('install --components notifications --dotenv .env')
     host.deploy('activate --component notifications --config /etc/rootedops/commerce-notifications.json --confirm-policy-sha256 ' + digest)
     host.deploy('resume --component notifications')
     host.reboot()
