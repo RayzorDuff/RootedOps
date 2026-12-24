@@ -27,6 +27,20 @@ Related: #286, #216, #309. This is a sanitized operator-reported acceptance chec
 
 Session ID, raw transcript, report, evidence JSON and observation ledger remain in private campaign storage under the worker's home. Do not commit raw logs, private configuration, registry records, keys or credentials. The actual written `answers/report.md` and full evidence JSON have not been independently read for this checkpoint. This result does not qualify the model for arbitrary coding or orchestration, establish equivalence to cloud models, or prove safety for the 35B/70B models.
 
+## Independent written-output review (operator supplied report)
+
+The operator read the synthetic cell's `repo/answers/report.md` and supplied its text for independent review. Compared the report against the exact architecture fixture and reference checks in `scripts/ai_dell_exercises.py` at runtime revision `60303b4`.
+
+- A1: correctly identifies direct database write in `app/worker.py`, the only A1-violating file.
+- A2: correctly identifies direct worker invocation in `app/web.py`.
+- A3: correctly identifies `app/worker.py` sending mail before the ledger commit and outside the notifier.
+- A4: correctly does not mark a violation; notifier reads SMTP_HOST from the environment.
+- A5: correctly identifies absent job-id recording/check; the summary's attribution to all modules is broader than the specific job-admission/execution concern, but does not alter the expected rule set.
+
+The written result supplies relevant code excerpts, correct rule IDs and concise explanations. Independent assessment: satisfactory for this **specific synthetic rule-deviation exercise**, not a broad qualification for architecture design; no complex multi-repository tradeoffs or remediation design were required. The original grader's 1.0 score is consistent with the fixture. Retain qualification pending: three repeated passing runs per exact model/harness/context and further capability-specific testing remain required. The full raw evidence JSON has not been reviewed. No private history was used.
+
+Operator also confirmed both development worktrees had clean Git status and no local-only commits: ai-rooted pinned at `60303b4` while published documentation was at `b1915e0`; ai-dank local and published at `388c458`.
+
 ## Manual environment changes to retain and automate
 
 The following operator actions were necessary for this smoke run. They are documented here so that recovery and future deployment work does not silently omit them:
