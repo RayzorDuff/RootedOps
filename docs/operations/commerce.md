@@ -35,7 +35,7 @@ sudo python3 scripts/deploy_commerce_release_b.py enroll --confirm-enrollment-sh
 sudo python3 scripts/deploy_commerce_release_b.py standing
 ```
 
-The first command changes nothing. Check three parts of its answer:
+The first command changes nothing. Do not run this during a backup. Check three parts of its answer:
 
 - `components` lists each unit as `running` or `held`. Only `running` units start after a reboot. Installing a policy file is never enough to be listed.
 - `not_covered` must be empty. It names an authorized component that a reboot could not rebuild, and why, for example a runtime file that differs from `.env`.
@@ -82,7 +82,7 @@ sudo python3 scripts/deploy_commerce_release_b.py fence --reason "restore of the
 
 This removes every authorization, stops all commerce units and waits for running work. Nothing starts and nothing can be activated, also after reboots, until you have reconciled the data and released the fence with `enroll`. The release authorizes nothing: activate each component again, and enroll once more for those that you authorize by hand.
 
-A new installation, a rebuilt host and a copy of the disk on another machine start nothing, because the record belongs to one operating system installation on one machine. One case cannot be recognized by the host itself: an older image of the whole disk restored to the same machine. Before its first boot, create the fence from the provider's rescue system, with the disk mounted at `/mnt`:
+A new installation, a rebuilt host and a copy of the disk on another machine start nothing, because the record belongs to one operating system installation on one machine. This relies on the hardware serial that the provider assigns (`/sys/class/dmi/id/product_serial`). Before the first boot of a copy whose serial you have not compared, and before the first boot of an older image of the whole disk on the same machine, fence it, because such a host cannot recognize itself. Create the fence from the provider's rescue system, with the disk mounted at `/mnt`:
 
 ```bash
 sudo install -d -m 0700 /mnt/var/lib/rootedops-commerce
