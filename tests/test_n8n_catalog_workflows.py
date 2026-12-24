@@ -220,6 +220,40 @@ class InstallerTests(unittest.TestCase):
             tmp.unlink(missing_ok=True)
         self.assertEqual(3, len(problems))  # inactive, forbidden node, digest no longer matches
 
+    def test_cli_sudo_docker_preserves_stdin_and_covers_all_operations(self):
+        calls = []
+
+        def run(command, input=None, capture_output=True, check=False):
+            calls.append((command, input))
+            if command[:2] != ["sudo", "docker"]:
+                return subprocess.CompletedProcess(command, 1, b"", b"permission denied")
+            output = b"2.16.1\n" if "--version" in command else b"[]"
+            return subprocess.CompletedProcess(command, 0, output, b"")
+
+        n8n = inst.N8n("n8n", run=run, sudo_docker=True)
+        self.assertEqual("2.16.1", n8n.version())
+        self.assertIsNone(n8n.export("RoCatRequests001"))
+        n8n.import_workflow("RoCatRequests001", b"{}")
+        n8n.publish("RoCatRequests001")
+        n8n.unpublish("RoCatRequests001")
+        self.assertEqual(7, len(calls))
+        self.assertTrue(all(command[:3] == ["sudo", "docker", "exec"] for command, _ in calls))
+        self.assertEqual((["sudo", "docker", "exec", "-i", "n8n", "sh", "-c",
+                           "umask 077 && cat > /tmp/rootedops-workflow-RoCatRequests001.json"], b"{}"), calls[2])
+        self.assertEqual(["sudo", "docker", "exec", "n8n", "rm", "-f",
+                          "/tmp/rootedops-workflow-RoCatRequests001.json"], calls[4][0])
+
+    def test_docker_denial_is_not_a_missing_workflow(self):
+        def run(command, **kwargs):
+            return subprocess.CompletedProcess(command, 1, b"", b"permission denied")
+
+        report = inst.install(self.paths(), inst.N8n("n8n", run=run))
+        self.assertFalse(report["ok"])
+        self.assertIsNone(report["n8n_version"])
+        self.assertIn("--sudo-docker", report["problems"][0])
+        self.assertEqual({"unknown"}, {w["action"] for w in report["workflows"]})
+        self.assertTrue(all(w["installed"] is None and w["published"] is None for w in report["workflows"]))
+
     def test_cli_uses_fixed_argument_vectors(self):
         calls = []
 

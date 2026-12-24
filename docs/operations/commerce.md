@@ -690,11 +690,13 @@ sudo python3 scripts/deploy_commerce_release_b.py install --in-place-upgrade --d
    and install the workflows. Installation imports new or changed workflows
    unpublished, keeps their fixed IDs, skips unchanged ones (so a published
    workflow stays published), and writes a private rollback export of any
-   workflow it replaces:
+   workflow it replaces. `commerce_release.py` uses `--sudo-docker` automatically;
+   omit the option only if the operator already has Docker access. Do not run the
+   entire release as root or add the operator to the Docker group:
 
 ```bash
-python3 scripts/install_n8n_workflows.py plan
-python3 scripts/install_n8n_workflows.py install
+python3 scripts/install_n8n_workflows.py --sudo-docker plan
+python3 scripts/install_n8n_workflows.py --sudo-docker --backup-dir "$HOME/private-backups/n8n-workflows" install
 ```
 
 7. Enable each endpoint for exactly the projection you reviewed (the plan's
@@ -719,10 +721,10 @@ sudo python3 scripts/deploy_commerce_release_b.py enable-catalog --component cat
    production enablement:
 
 ```bash
-python3 scripts/install_n8n_workflows.py publish \
+python3 scripts/install_n8n_workflows.py --sudo-docker publish \
   --workflow-id RoCatOutcomes001 --workflow-id RoCatMetadata001
 # Confirm the page shows a fresh Item Group list, then:
-python3 scripts/install_n8n_workflows.py publish --workflow-id RoCatRequests001
+python3 scripts/install_n8n_workflows.py --sudo-docker publish --workflow-id RoCatRequests001
 ```
 
    The tool refuses to publish a dispatcher before **RootedOps - Catalog Run
@@ -752,7 +754,7 @@ reports whether the endpoint is authorized and configured, without values.
 
 #### Disable, restore and roll back
 
-- **Pause processing**: `python3 scripts/install_n8n_workflows.py unpublish
+- **Pause processing**: `python3 scripts/install_n8n_workflows.py --sudo-docker unpublish
   --workflow-id RoCatRequests001` (or unpublish in the editor). Requests stay
   queued and the page reports that automatic processing is not running.
 - **Disable an endpoint**: unpublish its workflow, then
