@@ -164,7 +164,7 @@ Record `customer-acceptance.json` with `tested_at` and `my_account_accessible`, 
 
 ## 6. Routine operation into 2027
 
-Effective policies end **2026-12-31**. Renew them before then with [commerce policy renewal](commerce-policy-renewal.md), activating on or after 2027-01-01 UTC. Also renew the unattended completion policies and any policy whose `valid_through` is in 2026. Without renewal, checkout tax verification and order admission stop on January 1.
+Current policies end **2026-12-31**. Before then, make the unchanged determinations [standing](commerce-policy-renewal.md#standing-policies-no-annual-shutdown) and register the 1 January rate changes. Without this, checkout tax verification and order admission stop.
 
 Accept these with ordinary orders, each to the end:
 
@@ -179,7 +179,7 @@ Accept these with ordinary orders, each to the end:
 | Postage | actual label cost reconciled once |
 | Refund or dispute | stays with the operator |
 
-Run the policy audit for 2027-01-01 with `commerce_policy_renewal.py audit --as-of 2027-01-01` before the date, and again live after activation.
+Audit the standing candidates for 2027-01-01 before activation, and again live after it.
 
 ## 7. Cutover
 

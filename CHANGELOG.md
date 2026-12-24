@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Remove the annual commerce shutdown (RootedOps #235, #215, #222, #264). A policy or rule with an explicit `valid_through: null` stays in force until disabled or replaced, in checkout, admission, ERPNext and the completion policies; dated ends are still enforced and a missing end date is refused. `commerce_policy_renewal.py stage-standing` removes only the shared end date, keeps the old policy by digest and registers announced Colorado rates. The audit turns review dates into warnings, reports rules with fixed rates and yearly Retail Delivery Fee confirmation, and can require a WooCommerce rate ID before a rate change.
+
 - Send customers every fulfillment step for shipping, local delivery and pickup, and make a stopped notification worker visible (RootedOps #255, #264; MushroomProcess #144, #175). Local delivery gets a ready email, and the delivered and picked-up emails are part of the reviewed defaults. Outdated steps are recorded without an email. Emails about one of several packages say so in the subject. `status` and `commerce_release.py verify` report an authorized worker that does not run, and a repeated upgrade starts the timers that a failed one left stopped. The cart and checkout show readable tax names and say when tax is added (#252); stored names and evidence are unchanged.
 
 - Offer WooCommerce's categories and optional search texts when a product is created (MushroomProcess #198, migration 106). The existing catalog run copies the category list; categories of existing products are never changed.
