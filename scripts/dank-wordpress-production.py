@@ -26,7 +26,8 @@ $flags = [];
 foreach ($keys as $key) $flags[$key] = defined($key) ? constant($key) : null;
 // Digests only: the values are signing keys.
 $pairs = ["clover_completion"=>["ROOTEDOPS_CLOVER_MERCHANT","ROOTEDOPS_COMPLETION_KEY"],
-    "zero_balance_completion"=>["ROOTEDOPS_ZERO_BALANCE_POLICY","ROOTEDOPS_ZERO_BALANCE_KEY"]];
+    "zero_balance_completion"=>["ROOTEDOPS_ZERO_BALANCE_POLICY","ROOTEDOPS_ZERO_BALANCE_KEY"],
+    "paid_completion"=>["ROOTEDOPS_PAID_COMPLETION_POLICY","ROOTEDOPS_PAID_COMPLETION_KEY"]];
 $signing = [];
 foreach ($pairs as $name => [$a, $b]) $signing[$name] = defined($a) && defined($b) ? hash("sha256", constant($a)."|".constant($b)) : null;
 $routes = [];
@@ -69,15 +70,18 @@ def expected_signing(env):
     """Digest of each completion setting pair; a half-configured pair or a shared key is an error."""
     result = {}
     for name, first, second in (('clover_completion', 'DANK_MP_CLOVER_MERCHANT', 'DANK_MP_COMPLETION_KEY'),
-                                ('zero_balance_completion', 'DANK_MP_ZERO_BALANCE_POLICY', 'DANK_MP_ZERO_BALANCE_KEY')):
+                                ('zero_balance_completion', 'DANK_MP_ZERO_BALANCE_POLICY', 'DANK_MP_ZERO_BALANCE_KEY'),
+                                ('paid_completion', 'DANK_MP_PAID_COMPLETION_POLICY', 'DANK_MP_PAID_COMPLETION_KEY')):
         values = [str(env.get(key) or '') for key in (first, second)]
         if any(values) and not all(values):
             raise ValueError(f'Set both {first} and {second}, or neither')
         if values[1] and not re.fullmatch('[0-9a-f]{64}', values[1]):
             raise ValueError(f'{second} must be 64 hexadecimal characters')
         result[name] = hashlib.sha256('|'.join(values).encode()).hexdigest() if all(values) else None
-    if env.get('DANK_MP_ZERO_BALANCE_KEY') and env.get('DANK_MP_ZERO_BALANCE_KEY') == env.get('DANK_MP_COMPLETION_KEY'):
-        raise ValueError('The two completion keys must differ')
+    keys = [env[name] for name in ('DANK_MP_COMPLETION_KEY', 'DANK_MP_ZERO_BALANCE_KEY', 'DANK_MP_PAID_COMPLETION_KEY')
+            if env.get(name)]
+    if len(keys) != len(set(keys)):
+        raise ValueError('The completion keys must differ')
     return result
 
 def compare(desired, actual, identity, runtime,canonical_url='https://dankmushrooms.net'):

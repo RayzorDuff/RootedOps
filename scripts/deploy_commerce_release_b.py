@@ -423,12 +423,19 @@ def check_operating_requirements(component: str, cfg: dict, run_dir: Path) -> No
         if missing:
             raise ValueError('shipment_delivery_enabled requires these staged settings: ' + ', '.join(sorted(missing)))
     if component == 'notifications':
-        from completion_policy import load, require_current
+        from completion_policy import load, load_paid, require_current
         policy = load(cfg)
         if policy:
             require_current(policy)
             if 'ROOTEDOPS_ZERO_BALANCE_KEY' not in projected_names(run_dir / 'commerce-notifications.env'):
                 raise ValueError('zero_balance_completion requires DANK_MP_ZERO_BALANCE_KEY in the staged notifications settings')
+        paid = load_paid(cfg)
+        if paid:
+            require_current(paid)
+            if cfg.get('complete_orders') is not True:
+                raise ValueError('paid_completion requires complete_orders and completion_start_iso')
+            if 'ROOTEDOPS_PAID_COMPLETION_KEY' not in projected_names(run_dir / 'commerce-notifications.env'):
+                raise ValueError('paid_completion requires DANK_MP_PAID_COMPLETION_KEY in the staged notifications settings')
     if component == 'woo-scheduler':
         from commerce_woo_scheduler import validate
         validate(cfg)
