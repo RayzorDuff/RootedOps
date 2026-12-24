@@ -41,6 +41,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ai_dell_availability_probe as probe_mod  # noqa: E402
+import ai_dell_watchdog as watchdog  # noqa: E402
 
 KIND = "rootedops.dell_inference_benchmark"
 SCHEMA_VERSION = 1
@@ -504,15 +505,13 @@ def evidence(runs, results, *, profiles, initial_state, availability, args, star
 
 @contextlib.contextmanager
 def host_lock(path):
-    import fcntl
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a+") as fh:
-        try:
-            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            raise BenchmarkError("benchmark_locked", f"another benchmark holds {path}") from None
-        yield
+    """The Dell is one resource for every account on this host; the campaign supervisor takes the same lock."""
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with watchdog.resource_lock(path):
+            yield
+    except watchdog.Busy as exc:
+        raise BenchmarkError("benchmark_locked", str(exc)) from None
 
 
 def execute(args, client, *, now=utc_now, runner=subprocess.run, sleep=time.sleep, log=None):
@@ -528,6 +527,7 @@ def execute(args, client, *, now=utc_now, runner=subprocess.run, sleep=time.slee
         raise BenchmarkError("model_absent", f"{missing} not installed; the benchmark never pulls models")
     check_idle(state, next(iter(targets)) if len(targets) == 1 else None, args.allow_evict)
     profiles = {m: model_profile(client, m) for m in sorted(targets)}
+    sizes = {m.get("name"): m.get("size") for m in client.get_json("/api/tags").get("models") or []}
     runs = build_plan(args, profiles)
     results = []
     for run in runs:
@@ -545,8 +545,20 @@ def execute(args, client, *, now=utc_now, runner=subprocess.run, sleep=time.slee
                 log(f"stopping: {exc}")
                 break
             row["resident_before"] = [m["name"] for m in current["loaded"]]
+            # Never load something the machine cannot hold: the same admission rule the campaign uses.
+            if sizes.get(run["model"]):
+                admitted, why, detail = watchdog.admit(
+                    sizes[run["model"]], run.get("num_ctx") or 16384, watchdog.read_telemetry(args.telemetry_url),
+                    resident_bytes=sum(m.get("size_bytes") or 0 for m in current["loaded"]))
+                if not admitted:
+                    row.update(skip=why, admission=detail)
+                    results.append(row)
+                    log(f"[{run['index']}] skipped: {why}")
+                    continue
+        peaks = watchdog.Peaks(args.telemetry_url if run["kind"] != "harness" else None)
         nonce = nonce_for(args.seed, run["index"])
         try:
+            peaks.__enter__()
             if run["kind"] == "generation":
                 prompt = synthetic_prompt(run["prompt_tokens"], nonce, seed=args.seed)
                 if run["path"] == "native":
@@ -569,6 +581,10 @@ def execute(args, client, *, now=utc_now, runner=subprocess.run, sleep=time.slee
                                                   if m["name"] == run["model"]), None)
         except (urllib.error.URLError, OSError, ValueError, BenchmarkError) as exc:
             row["error"] = getattr(exc, "code", type(exc).__name__)
+        finally:
+            peaks.__exit__(None, None, None)
+        if args.telemetry_url:
+            row["memory"] = peaks.report()
         results.append(row)
         log(f"[{run['index']}] {run['kind']} {run.get('path', run.get('harness'))} "
             f"{run.get('prompt_tokens', '')} -> {'error ' + str(row['error']) if 'error' in row else 'done'}")
@@ -604,8 +620,9 @@ def parser():
     p.add_argument("--allow-evict", action="store_true", help="permit displacing another resident model")
     p.add_argument("--pause", type=float, default=0.0, help="seconds between runs")
     p.add_argument("--seed", default="286")
-    p.add_argument("--lock-file", default=os.path.join(
-        os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir(), "rootedops-dell-benchmark.lock"))
+    p.add_argument("--telemetry-url", default=os.environ.get("ROOTEDOPS_DELL_TELEMETRY_URL"),
+                   help="Windows memory telemetry; without it large models are not loaded")
+    p.add_argument("--lock-file", default=os.environ.get("ROOTEDOPS_DELL_LOCK") or watchdog.LOCK_PATH)
     p.add_argument("--output", help="write evidence JSON here as well as stdout")
     return p
 

@@ -110,6 +110,68 @@
       "requires_acceptance": true
     },
     {
+      "agent_name": "ro-opencode-openrouter-gemma-4-31b",
+      "display_name": "OpenRouter Gemma 4 31B Free (OpenCode)",
+      "harness": "opencode-native",
+      "provider": "openrouter",
+      "model": "openrouter/google/gemma-4-31b-it:free",
+      "billing": "free",
+      "auth": {
+        "kind": "opencode_file_reference",
+        "reference": "providers.openrouter.settings.apiKey = {file:~/.config/opencode-secrets/<key>}"
+      },
+      "workers": [
+        "unassigned/openrouter-gemma-4-31b"
+      ],
+      "candidate_hosts": [
+        "ai-dank",
+        "ai-edanks",
+        "ai-rooted"
+      ],
+      "readiness": "opencode_provider_status",
+      "picker_rollout": "initial",
+      "max_data_classification": "public",
+      "policy_restrictions": [
+        "supervised_only",
+        "public_data_only",
+        "zero_cost_only",
+        "no_paid_fallback"
+      ],
+      "requires_acceptance": true,
+      "notes": "Exact pinned free model: not a router. Registered only after a passing fresh-session acceptance for this exact model."
+    },
+    {
+      "agent_name": "ro-opencode-openrouter-gemma-4-26b",
+      "display_name": "OpenRouter Gemma 4 26B A4B Free (OpenCode)",
+      "harness": "opencode-native",
+      "provider": "openrouter",
+      "model": "openrouter/google/gemma-4-26b-a4b-it:free",
+      "billing": "free",
+      "auth": {
+        "kind": "opencode_file_reference",
+        "reference": "providers.openrouter.settings.apiKey = {file:~/.config/opencode-secrets/<key>}"
+      },
+      "workers": [
+        "unassigned/openrouter-gemma-4-26b"
+      ],
+      "candidate_hosts": [
+        "ai-dank",
+        "ai-edanks",
+        "ai-rooted"
+      ],
+      "readiness": "opencode_provider_status",
+      "picker_rollout": "initial",
+      "max_data_classification": "public",
+      "policy_restrictions": [
+        "supervised_only",
+        "public_data_only",
+        "zero_cost_only",
+        "no_paid_fallback"
+      ],
+      "requires_acceptance": true,
+      "notes": "Exact pinned free model: not a router. Registered only after a passing fresh-session acceptance for this exact model."
+    },
+    {
       "agent_name": "ro-opencode-gemini-free",
       "display_name": "Gemini Free API (OpenCode)",
       "harness": "opencode-native",

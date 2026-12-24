@@ -19,3 +19,9 @@ Additional focused acceptance records:
 - [Omnigent manual task recovery](omnigent-manual-task-recovery.md) separates the observed cross-account recovery from synthetic coverage.
 
 See the [coordinated release rehearsal](commerce-release.md) for prerequisites and rollback.
+
+The [Omnigent repeatable rollout record](omnigent-repeatable-rollout.md) lists the Test3 evidence for the plan/apply/verify/rollback script and what it does not establish.
+
+The [free-worker activation record](omnigent-free-worker-activation.md) lists live public-catalog observations and the exact blockers per free provider.
+
+The [launch authorization record](omnigent-launch-authorization.md) scopes what the Omnigent execution-boundary acceptance did and did not establish.

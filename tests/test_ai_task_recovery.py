@@ -33,6 +33,7 @@ rec = _load("ai_task_recovery", ROOT / "scripts" / "ai_task_recovery.py")
 orch = rec.orch
 routing = rec.routing
 ofx = _load("orchestration_fixtures", ROOT / "tests" / "test_ai_worker_orchestration.py")
+_load("billing_fixtures", ROOT / "tests" / "billing_fixtures.py").install(orch)
 fx = ofx.fx
 NOW = ofx.NOW
 REPO = ofx.REPO

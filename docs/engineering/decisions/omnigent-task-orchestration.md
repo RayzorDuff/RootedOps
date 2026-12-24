@@ -105,3 +105,14 @@ Upstream requests that would remove RootedOps-side workarounds: pre-launch model
 ## Consequences
 
 Task state survives conversations, workers and restarts, and concurrent tasks cannot oversubscribe one pool. Handoff is deliberately conservative: a lost workspace with unknown state blocks replacement until it is inventoried, and an uncertain external effect waits for an operator. Workspaces are provisioned only after approval, as the worker account, and nothing is reset or removed. Nothing here launches a session, sends a prompt, alters permissions or activates paid resources. Enabling dispatch is a later, separately reviewed change.
+
+## Model-independent context package (assessment, not implemented)
+
+A reasoning model, local or subscribed, should be able to reconstruct project state without private conversation history. The inputs already exist: GitHub issues and pull requests, `docs/` specifications and decisions, source at a named revision, acceptance records, orchestration task events and handoffs, worker observations, and rollout receipts.
+
+- **Shape.** A generated, read-only directory per question: a manifest listing each item with its source, repository, revision or issue number, retrieval time and SHA-256, plus the items. A model cites manifest ids, so a claim can be checked against its source.
+- **Selection.** Start from the task's repository and issue, follow explicit references (linked issues, paths named in them, the decision index), then add the newest handoff and acceptance records. Mark superseded items as such; do not silently drop them. Keep the package within the model's effective context, which is 16K–32K for local agent sessions today, so retrieval must be selective.
+- **Excluded by construction.** Only an allowlist of sources is read. No credentials, `.env`, private configuration, login state, conversation transcripts unrelated to the task, or repositories outside the task's authorized project.
+- **Authority.** A model may recommend and may submit a structured dispatch request through `ai_worker_orchestration.py`, which applies the same eligibility and billing checks as for a person. It cannot issue authorizations, weaken billing policy, approve a deployment or hold administrative access; those stay with the root issuer and the operator.
+
+Remaining work: the generator and its manifest schema, a GitHub reader with a repository allowlist, a redaction test, and a qualification exercise that uses a generated package instead of a hand-written fixture.

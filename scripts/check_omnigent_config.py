@@ -46,6 +46,9 @@ def validate(values: dict[str, str]) -> None:
     for key in ("OMNIGENT_DB_PASSWORD", "OMNIGENT_OIDC_CLIENT_SECRET", "OMNIGENT_OIDC_COOKIE_SECRET"):
         if len(values[key]) < 32:
             raise ValueError(key + " must contain at least 32 characters")
+    # The pinned server decodes this as hex and refuses to start below 32 bytes (observed on test3 acceptance).
+    if not re.fullmatch(r"(?:[0-9A-Fa-f]{2}){32,}", values["OMNIGENT_OIDC_COOKIE_SECRET"]):
+        raise ValueError("OMNIGENT_OIDC_COOKIE_SECRET must be hexadecimal and at least 64 characters (32 bytes)")
     if values["OMNIGENT_DOMAIN"] != values["OMNIGENT_PUBLIC_HOST"] or not re.fullmatch(r"[A-Za-z0-9.-]+", values["OMNIGENT_DOMAIN"]):
         raise ValueError("Omnigent domain and public host must be the same hostname")
     if values.get("OMNIGENT_AUTH_ENABLED") not in (None, "", "1", "true", "TRUE"):
