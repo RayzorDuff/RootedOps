@@ -98,6 +98,11 @@ for archive in "$BACKUP_DIR"/volumes/*.tgz; do
   validate_managed_volume_archive "$archive"
 done
 
+# Restored data must never meet running commerce workers. This stops them, waits for work in progress and keeps them off,
+# also after a reboot, until an operator reviews the data and releases the fence.
+log "Fencing commerce workers"
+sudo python3 -B "$REPO_ROOT/scripts/deploy_commerce_release_b.py" fence --reason "restore of $(basename "$BACKUP_DIR")"
+
 log "Restoring non-database volumes"
 # Optional authentik volumes must be mounted before restoring the database.
 # Refuse existing containers: volume restore is destructive, even if stopped.

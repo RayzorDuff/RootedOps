@@ -64,7 +64,7 @@ class ReleaseBDeployTests(unittest.TestCase):
 
     def test_install_stages_units_and_env_without_activating_writers(self):
         units = deploy.install_units(ROOT, self.systemd)
-        self.assertEqual(len(units), len(deploy.SYSTEMD_UNITS))
+        self.assertEqual(len(units), len(deploy.SYSTEMD_UNITS) + len(deploy.standing.BOOT_UNITS))
         roles = deploy.project_roles(self.dotenv, self.run_dir,
                                      ['operator', 'receiver', 'checkout-tax', 'catalog-tax', 'worker'])
         self.assertEqual(len(roles), 5)

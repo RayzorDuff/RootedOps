@@ -2,7 +2,7 @@
 Description=RootedOps actual postage accounting reconciliation to ERPNext
 Wants=network-online.target
 After=network-online.target
-# Explicit activation gate. /run is tmpfs, so reboot or restore leaves this disabled.
+# Explicit activation gate. After a boot only rootedops-commerce-resume.service recreates it, on an enrolled host.
 ConditionPathExists=/run/rootedops/commerce-postage-authorized
 ConditionPathExists=/run/rootedops/commerce-postage.env
 

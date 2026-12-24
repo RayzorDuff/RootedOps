@@ -73,6 +73,13 @@ def copy_count_query(table):
     return f'SELECT count(*) FROM public."{identifier}"'
 
 
+def fence_commerce_workers(backup):
+    """Restored data never meets commerce workers that this host was authorized to run, now or after a reboot."""
+    if Path('/var/lib/rootedops-commerce').exists():
+        subprocess.run(['sudo', 'python3', '-B', str(ROOT/'scripts/deploy_commerce_release_b.py'), 'fence',
+                        '--reason', 'restore of '+Path(backup).name], check=True)
+
+
 def preflight(environment, backup, components, source_site):
     if not components or not set(components) <= COMPONENTS:
         raise ValueError('Select known components explicitly')
@@ -182,6 +189,7 @@ class Restore:
                                  capture_output=True, text=True, check=True).stdout.strip()
         if existing or volumes:
             raise ValueError('Restore requires a fresh project with no existing containers or volumes')
+        fence_commerce_workers(self.backup)
         marker = self.environment/'RESTORE_STARTED'
         with marker.open('x') as stream:
             stream.write('Do not retry automatically; inspect partial restore on failure.\n')

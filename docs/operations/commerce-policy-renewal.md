@@ -260,7 +260,7 @@ sudo python3 scripts/commerce_policy_renewal.py audit \
 
 Perform activation strictly on or after the new `valid_from` UTC date (never deploy a future-effective-only policy to live services before `valid_from`, because `checkout_tax.py` `/health` returns `503` and `channel_tax.py` / `tax_contract.py` reject out-of-window orders):
 
-1. **Drain and pause admission**: Stop `rootedops-order-admission.timer` and wait for a running `rootedops-order-admission.service` to finish. The receiver keeps queuing orders.
+1. **Drain and pause admission**: Stop `rootedops-order-admission.timer` and wait for a running `rootedops-order-admission.service` to finish. The receiver keeps queuing orders. On an [enrolled host](commerce.md#enroll-a-host-once), also run `sudo python3 scripts/deploy_commerce_release_b.py hold --component admission`, so that a reboot during the change does not start it.
 2. **Verify ERP fiscal year**: ERPNext must have an active Fiscal Year covering the new window.
 3. **Install ERPNext `site_config.json`**, keeping its owner and mode. `ERP_SITE_CONFIG` is its full host path:
 
@@ -310,7 +310,7 @@ sudo systemctl start rootedops-order-admission.service
 sudo journalctl -u rootedops-order-admission.service -n 20
 ```
 
-Use `gift-admission` instead where that is the installed worker. Orders paid before the change verify against `channel_tax_policy_history`.
+Use `gift-admission` instead where that is the installed worker. On an enrolled host, replace the two `systemctl start` commands with `sudo python3 scripts/deploy_commerce_release_b.py resume --component admission` (or `gift-admission`); a plain `systemctl start` is lost if power fails. Orders paid before the change verify against `channel_tax_policy_history`.
 
 ---
 
@@ -322,6 +322,6 @@ If verification fails or any participant drifts during cutover:
 2. **Stop or revert the checkout verifier**: Stop `rootedops-checkout-tax.service` while restoring configs so no checkout receives a mismatched proof.
 3. **Restore previous coordinated configs** (`0600`), then activate `checkout-tax` and admission again as in step 4. Restore from the Step 1 snapshot across ERPNext `site_config.json`, `/etc/rootedops/commerce-order.json`, `/etc/rootedops/commerce-checkout-tax.json` (and `/run/rootedops/*` runtime copies), and restore WordPress `policy_sha256` to `$CURRENT_WP_POLICY_SHA256`.
 4. **Preserve historical provenance**: If any paid order was already verified under `$NEW_POLICY_SHA256` before rollback, keep that policy in `channel_tax_policy_history` and `commerce_channel_tax_policy_history` (and its routine policy in `commerce_routine_order_history`) until every affected paid order and shipment receipt is reconciled. Never delete signed checkout proofs or historical policy entries prematurely.
-5. **Re-verify**: Restart `rootedops-checkout-tax.service`, confirm `GET /health` matches `$CURRENT_WP_POLICY_SHA256`, re-run `commerce_policy_renewal.py audit`, and only then resume `rootedops-order-admission.timer`.
+5. **Re-verify**: Restart `rootedops-checkout-tax.service`, confirm `GET /health` matches `$CURRENT_WP_POLICY_SHA256`, re-run `commerce_policy_renewal.py audit`, and only then resume `rootedops-order-admission.timer` (on an enrolled host with `resume --component`, as in step 4).
 
 Use a fresh, private output path for each candidate. Staging refuses existing files and symbolic links. Retain the reviewed source separately. Do not enable native_woo_coupons during renewal.
