@@ -64,6 +64,8 @@ jobs:
           psql -X -v ON_ERROR_STOP=1 -c 'SELECT public.mp_commerce_prepare_cash_packing()'
       - name: Verify dispatch acknowledgments against PostgreSQL
         run: python -m unittest discover -s tests -p test_commerce_dispatch_postgres.py -v
+      - name: Verify checkout admission and reservation against PostgreSQL
+        run: python -m unittest discover -s tests -p test_commerce_checkout_admission_postgres.py -v
       - name: Start native staging ERP for the Woo webhook test
         run: |
           set -euo pipefail

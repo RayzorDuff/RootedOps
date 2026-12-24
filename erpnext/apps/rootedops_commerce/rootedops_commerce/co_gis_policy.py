@@ -18,6 +18,30 @@ def classification(policy, item):
     return str(code)
 
 
+def with_item_reviews(policy, item_tax):
+    """Apply ERPNext classifications recorded with one checkout to a copy of the reviewed tax policy.
+
+    The policy and its digest do not change. Only the class of the named Items does; rates,
+    jurisdictions, validity and liabilities always come from the policy.
+    """
+    if not item_tax:
+        return policy
+    if not isinstance(item_tax, dict) or len(item_tax) > 100 or policy.get('shipping_item') in item_tax:
+        raise ValueError('Invalid checkout Item classification evidence')
+    for row in item_tax.values():
+        if (set(row) != {'review_id', 'commercial_class', 'gis_classification'}
+                or not re.fullmatch('[a-f0-9]{64}', row['review_id']) or type(row['gis_classification']) is not int
+                or row['commercial_class'] not in CLASSIFICATIONS.get(row['gis_classification'], ())):
+            raise ValueError('Invalid checkout Item classification evidence')
+    result = dict(policy, item_classes={**policy['item_classes'],
+                                        **{item: row['commercial_class'] for item, row in item_tax.items()}})
+    if policy.get('co_gis'):
+        result['co_gis'] = dict(policy['co_gis'], item_classifications={
+            **policy['co_gis']['item_classifications'],
+            **{item: row['gis_classification'] for item, row in item_tax.items()}})
+    return result
+
+
 def fraction(value):
     if not isinstance(value, str) or not re.fullmatch(r'(?:0(?:\.[0-9]{1,6})?|1)', value):
         raise ValueError('Invalid Colorado fractional tax rate')

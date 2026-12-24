@@ -570,9 +570,10 @@ Appsmith email address. That user must be enabled and hold Accounts Manager or S
 the save fails with that reason. The integration identity cannot review by itself. A later change
 that is already scheduled in ERPNext, or a review that changed after the page was loaded, stops the save.
 
-The classification shown on the page is this ERPNext readback. *Checkout tax enforcement* is separate:
-it depends on the signed tax policy and the tax reconciler (`rootedops-catalog-tax.timer`). A product can
-be classified while enforcement is inactive or has not verified it yet.
+The classification shown on the page is this ERPNext readback, and it is the only product tax decision.
+Checkout reads it from ERPNext when a customer buys, so a published product needs no further step. The page's
+*Checkout tax enforcement* line describes the optional tax reconciler (`rootedops-catalog-tax.timer`);
+checkout does not depend on it.
 
 **Deploy.** Pause catalog processing and the stock publisher, then use the
 [release entry point](commerce-release-b.md#8-install-or-upgrade) for the RootedOps revision and migration 105. Deploy the
@@ -1079,8 +1080,9 @@ cache. The resolver does not depend on USPS address validation.
 
 After operator approval and isolated acceptance, install the checkout verifier
 on the reviewed RootedOps host. Use the same pinned source installation as
-the finance-worker procedure. The verifier needs no database, ERP, carrier
-or merchant payment credentials.
+the finance-worker procedure. The verifier needs no database, ERP write, carrier
+or merchant payment credentials. For ERPNext it uses the read-only catalog identity described in
+[Products at checkout](#products-at-checkout).
 
 ```sh
 sudo install -m 0644 config/systemd/rootedops-checkout-tax.service /etc/systemd/system/rootedops-checkout-tax.service
@@ -1090,9 +1092,9 @@ sudo systemctl daemon-reload
 sudo systemd-analyze verify /etc/systemd/system/rootedops-checkout-tax.service
 ```
 
-The private verifier config contains `channel_tax_policy`, an exact Woo
-product/variation `mappings` snapshot using the existing admission fields, and
-the optional direct GIS switch or broker URL. Project `COMMERCE_CHECKOUT_TAX_TOKEN`,
+The private verifier config contains `channel_tax_policy`, the `mappings`
+recorded when the policy was installed, and the optional direct GIS switch or
+broker URL. Do not add products to it; see [Products at checkout](#products-at-checkout). Project `COMMERCE_CHECKOUT_TAX_TOKEN`,
 `COMMERCE_CHECKOUT_TAX_EVIDENCE_KEY` and, when used, the resolver key and
 `COMMERCE_CHECKOUT_RESOLVER_TOKEN`. Project the checkout evidence key into
 the routine worker too. Once operator approval and isolated acceptance are
@@ -1127,6 +1129,51 @@ with the matching worker and ERP policy and cutoff. A required verifier
 that is down blocks payment. Look for sanitized `checkout_tax` error codes
 and correlation IDs in the service journal. Keep the authorization marker
 absent across restore until the checkout environment is re-reviewed.
+
+#### Products at checkout
+
+WooCommerce decides what is for sale. Checkout asks ERPNext which Item a cart
+product is (`Commerce Channel Mapping`) and which tax classification applies
+today. Creating the product and choosing its classification once is enough;
+there is no list of approved products and no fixed catalog size. The installed
+tax policy still decides rates, destinations, shipping methods and dates. Its
+digest does not change when products are added.
+
+- An answer is reused for 30 seconds. While ERPNext is unreachable, the last
+  complete answer of the same day is reused for up to one hour. A product
+  without such an answer cannot be bought until ERPNext responds.
+- The signed evidence names the ERPNext review that applied. ERPNext compares
+  it with its own review before it books the order.
+- Products recorded in the installed policy keep that Item and class until
+  ERPNext holds a newer record.
+- `GET /health` reports `catalog_source: erpnext`. `installed_list` means that the
+  service has no ERPNext connection and knows only the installed products.
+
+The service reads with the `catalog-metadata` identity, using the existing
+`COMMERCE_CATALOG_ERP_READ_AUTHORIZATION` and `COMMERCE_CATALOG_ERP_ORIGIN`
+settings. The [release entry point](commerce-release-b.md#8-install-or-upgrade)
+connects an authorized checkout service itself. Its `host_services` step is
+`blocked`, with the reason, while either setting is missing.
+
+The customer always sees a neutral message. The cause, without customer data, is
+in WooCommerce > Status > Logs under `rootedops-checkout-tax`, and with the same
+correlation ID in `journalctl -u rootedops-checkout-tax`:
+
+| Error / reason | Meaning | What to do |
+| --- | --- | --- |
+| `item_unmapped` / `erp_mapping_missing` | ERPNext has no channel mapping for this WooCommerce product | Link the product on the Inventory & Commerce Mapping page, or add a Commerce Channel Mapping for a product sold only in WooCommerce |
+| `item_mapping_review` | the mapping is ambiguous or its SKU differs from the cart | Correct the mapping or SKU |
+| `item_disabled` | the ERPNext Item is disabled or missing | Enable the Item or unpublish the product |
+| `tax_classification_review` / `erp_item_unclassified` | the Item has no tax classification in force | Choose the classification |
+| `tax_classification_review` / `class_missing_in_tax_policy` | the tax policy has no reviewed rates for this class at this destination | Tax policy review; not a product setting |
+| `catalog_identity_unavailable` | ERPNext did not answer | Restore ERPNext or its read credential, then retry |
+| `colorado_gis_review` and other tax codes | the tax itself could not be determined | Resolve the address, provider or policy problem |
+
+**Products that MushroomProcess does not stock** are sold the same way: they need
+an ERPNext Item, a Commerce Channel Mapping and a classification. Automatic order
+admission does not reserve stock for them and holds the order as `item_unmapped`.
+Enter that order in ERPNext and fulfil it there. Never create MushroomProcess
+inventory for it.
 
 For rollback, fence routine admission before changing checkout policy.
 Restore the previous reviewed Woo policy and flag, worker and ERP policy

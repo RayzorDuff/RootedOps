@@ -240,6 +240,13 @@ class TestRoutineOrder(IntegrationTestCase):
                                                           tax_type='Sales', rate='0.029'),
                                                      dict(level='municipal', id=city_id, name='Synthetic Municipality',
                                                           answer='taxable', tax_type='Grocery', rate='0.0346')])}))
+                    # The policy does not list this Item; the signed ERP review supplies its classification.
+                    from rootedops_commerce.item_tax_review import approve_item_tax
+                    review = approve_item_tax(item.name, 'culinary_food', day, 'Synthetic checkout review')
+                    tax['item_classes'].pop(item.name)
+                    tax['co_gis']['item_classifications'].clear()
+                    quote.update(policy_sha256=hashlib.sha256(canonical(tax)).hexdigest(), item_tax={item.name: dict(
+                        review_id=review['name'], commercial_class='grocery_food', gis_classification=623)})
                     quote['lines'][0].update(zero_reason='rounded_zero', tax_outcome='positive_tax')
                     quote['lines'][1].update(tax_outcome='zero_taxable_base')
                     quote.update(merchant_id='synthetic-seller', rounding='line', fee_disposition='not_due')
@@ -296,6 +303,12 @@ class TestRoutineOrder(IntegrationTestCase):
 
                     with patch.dict(policy, max_order_total='9.99'):
                         with self.assertRaises(CommerceAdmissionLimitError):
+                            stage_order(packet)
+                if dynamic:
+                    from rootedops_commerce.order_service import CommerceTaxClassError
+
+                    with patch('rootedops_commerce.item_tax_review.verify_checkout_review', side_effect=ValueError('differs')):
+                        with self.assertRaises(CommerceTaxClassError):
                             stage_order(packet)
                 result = stage_order(packet)
                 self.assertEqual(frappe.db.get_value('Sales Order', result['sales_order'], 'docstatus'), 0)

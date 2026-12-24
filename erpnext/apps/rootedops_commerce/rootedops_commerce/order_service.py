@@ -59,10 +59,16 @@ def validate_draft(values,event, *, source_event=None, shipping_exception_method
         class_map = dict(frappe.conf.get('commerce_tax_item_class_map') or {})
         channel_event = source_event or event
         taxable_items = {line['erp_item_code'] for line in channel_event['lines']}
-        if 'item_reviews' in policy.get('co_gis', {}):
-            from rootedops_commerce.item_tax_review import validate_policy_review
+        item_tax = quote.get('item_tax') or {}
+        from rootedops_commerce.item_tax_review import validate_policy_review, verify_checkout_review
 
-            for item in taxable_items:
+        for item in taxable_items:
+            if item in item_tax:
+                try:
+                    class_map[item] = verify_checkout_review(item, item_tax[item], values['transaction_date'])
+                except (KeyError, TypeError, ValueError) as error:
+                    raise CommerceTaxClassError(str(error)) from error
+            elif 'item_reviews' in policy.get('co_gis', {}):
                 class_map[item] = validate_policy_review(policy, item, values['transaction_date'])
         if Decimal(str(channel_event['commercial']['shipping'])):
             taxable_items.add(frappe.conf.get('commerce_order_shipping_item'))

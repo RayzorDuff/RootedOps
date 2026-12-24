@@ -154,7 +154,8 @@ ADMIN_EXPLANATIONS = {
     ),
     'item_unmapped': (
         'One or more ordered products are not mapped in MushroomProcess catalog mapping',
-        'Add and approve the WooCommerce-to-ERP catalog mapping before retrying admission.',
+        'If MushroomProcess stocks the product, link and activate it, then retry admission. '
+        'Otherwise enter the order in ERPNext and fulfill it there; MushroomProcess has nothing to reserve.',
     ),
     'item_disabled': (
         'An ordered product mapping is currently disabled',
@@ -501,9 +502,6 @@ def _match_zero_balance_guided_policy(raw_order, config, section_key, *, item_co
     if item_codes is not None:
         allowed_items = guided.get('items')
         if allowed_items and (set(item_codes) - set(allowed_items)):
-            return None
-        tax_classes = ((config or {}).get('channel_tax_policy') or {}).get('item_classes') or {}
-        if tax_classes and any(code not in tax_classes for code in item_codes):
             return None
     if not _destination_covered_for_zero_balance(raw_order, config, guided):
         return None
