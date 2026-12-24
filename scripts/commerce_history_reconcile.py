@@ -3,6 +3,7 @@
 
 snapshot  read-only readback of the three destinations (production host)
 report    offline exception list, disposition template and retirement-audit evidence
+evidence  offline: turn the reviewed payment worksheet into dispositions, deferring bookkeeping
 missing   preview or apply history that exists in neither or only one destination
 accounting  preview or create the next DRAFT document for orders decided as "post"
 verify    fresh readback; non-zero exit while a technical exception or duplicate remains
@@ -27,7 +28,7 @@ STORE = '95802503'
 PAID = ('PAID', 'REFUNDED', 'PARTIALLY_REFUNDED')
 FULFILLED = ('SHIPPED', 'DELIVERED')
 CLOSED = {('PAID', 'DELIVERED'), ('PAID', 'SHIPPED'), ('REFUNDED', 'DELIVERED'), ('REFUNDED', 'RETURNED'),
-          ('CANCELLED', 'WILL_NOT_DELIVER')}
+          ('REFUNDED', 'WILL_NOT_DELIVER'), ('CANCELLED', 'WILL_NOT_DELIVER')}
 OPEN_DECISIONS = ('abandoned_checkout', 'cancelled_outside_ecwid', 'fulfilled_outside_ecwid', 'moved_to_woo')
 MP_SQL = """BEGIN TRANSACTION READ ONLY;
 SELECT coalesce(jsonb_agg(x), '[]') FROM (SELECT ecwid_order_id, status, payment_status, order_total,
@@ -158,6 +159,11 @@ def classify(source, raw, woo, erp, mp_rows, entry):
                 accounting('refund_not_paid_out')
     if payment in ('CANCELLED', 'INCOMPLETE', 'AWAITING_PAYMENT') and not booked and refs:
         accounting('unpaid_status_with_payment_reference')
+    if decision(entry, 'accounting', ('deferred',)):
+        # The owner postponed the bookkeeping, not the record: rows stay listed and never block.
+        # A duplicate voucher is an error in the books today and still blocks.
+        found = [('deferred' if kind == 'accounting' and code != 'duplicate_posting' else kind, code)
+                 for kind, code in found]
 
     facts = dict(id=oid, number=str(raw.get('orderNumber') or raw.get('vendorOrderNumber') or oid),
                  created=str(raw.get('createDate'))[:10], total=str(total), payment=payment,
@@ -209,17 +215,19 @@ def report(source, woo, erp, mp, dispositions=None, now=None):
     if woo.get('ecwid_content_references'):
         exceptions.append(dict(order_id='*', number='', created='', total='', payment='', fulfillment='',
                                kind='operational', code='published_content_still_references_ecwid'))
-    blocking = sorted({row['order_id'] for row in exceptions})
+    blocking = sorted({row['order_id'] for row in exceptions if row['kind'] != 'deferred'})
+    deferred = sorted({row['order_id'] for row in exceptions if row['kind'] == 'deferred'} - set(blocking))
     duplicates = sum(1 for row in exceptions if row['code'].startswith('duplicate'))
     signoff = str((dispositions or {}).get('accounting_signoff_reference') or '').strip()
     evidence = dict(generated_at=(now or datetime.now(timezone.utc)).isoformat(), source_sha256=digest(source),
-                    reconciled_order_count=len(seen - set(blocking)), source_order_count=len(seen),
+                    reconciled_order_count=len(seen - set(blocking) - set(deferred)), source_order_count=len(seen),
+                    deferred_accounting=deferred,
                     unresolved_items=blocking, duplicate_postings=duplicates,
                     accounting_signoff_reference=signoff)
     summary = dict(source_orders=len(seen), expected_in_history=sum(o['history_expected'] for o in orders),
                    statuses=dict(Counter(f"{o['payment']}/{o['fulfillment']}" for o in orders)),
                    exceptions=dict(Counter(f"{r['kind']}:{r['code'].split(':')[0]}" for r in exceptions)),
-                   orders_with_exceptions=len(blocking), duplicates=duplicates)
+                   orders_with_exceptions=len(blocking), orders_deferred=len(deferred), duplicates=duplicates)
     return dict(summary=summary, orders=orders, exceptions=exceptions, evidence=evidence)
 
 
@@ -288,6 +296,9 @@ def status_corrections(source, woo, result, dispositions=None):
         changed = (current['payment'], current['fulfillment']) != (raw[oid].get('paymentStatus'),
                                                                   raw[oid].get('fulfillmentStatus'))
         if current['status'] == target and not changed:
+            continue
+        if current['status'] == 'completed' and target in ('processing', 'on-hold'):
+            # Someone confirmed this order was finished; an older Ecwid record never reopens it.
             continue
         rows.append({'order_id': oid, 'woo_id': woo_id, 'source_key': source_key(source['store_id'], oid),
                      'total': order['total'], 'from': current['status'], 'to': target, 'payment': payment,
@@ -421,12 +432,17 @@ def save_report(result, directory, dispositions):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('command', choices=('snapshot', 'report', 'missing', 'status', 'accounting', 'verify'))
+    parser.add_argument('command', choices=('snapshot', 'report', 'evidence', 'missing', 'status',
+                                            'accounting', 'verify'))
     parser.add_argument('--source', type=Path, required=True, help='source.json from commerce_ecwid_capture.py')
     parser.add_argument('--work', type=Path, required=True, help='Private working directory (0700)')
     parser.add_argument('--dispositions', type=Path, help='Reviewed decisions, from dispositions.template.json')
     parser.add_argument('--approved', help='Digest printed by the preview; applies exactly that review')
     parser.add_argument('--rehearse', action='store_true', help='Create in ERPNext and roll back')
+    parser.add_argument('--worksheet', type=Path, help='evidence: private payment evidence worksheet (0600)')
+    parser.add_argument('--reference', help='evidence: reference of the owner decision to defer bookkeeping')
+    parser.add_argument('--delivered', action='append', default=[], metavar='ORDER',
+                        help='evidence: owner-confirmed delivery of an order Ecwid still shows as unfulfilled')
     args = parser.parse_args(argv)
     os.umask(0o077)
     args.work.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -434,6 +450,16 @@ def main(argv=None):
         raise ValueError('The working directory must be private (0700)')
     source = private_json(args.source)
     dispositions = private_json(args.dispositions) if args.dispositions else None
+    if args.command == 'evidence':
+        if not args.worksheet or not str(args.reference or '').strip():
+            parser.error('evidence requires --worksheet and --reference')
+        from commerce_history_evidence import build
+        merged, ledger = build(source, private_json(args.work / 'mp.json'), private_json(args.worksheet),
+                               dispositions, args.reference.strip(), args.delivered)
+        write(args.work / 'dispositions.evidence.json', merged)
+        write(args.work / 'payment-evidence.json', ledger)
+        print(json.dumps(ledger['summary'], indent=2, sort_keys=True))
+        return 0
     live = args.command != 'report'
     if live:
         woo, erp, mp = snapshot(source, args.work, dispositions)
