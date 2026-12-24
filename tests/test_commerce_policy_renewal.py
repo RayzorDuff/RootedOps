@@ -261,6 +261,39 @@ def _run_cli(argv):
 
 
 class CommercePolicyRenewalTests(unittest.TestCase):
+    def test_standing_preserves_explicit_nested_rdf_expiries(self):
+        source = _sample_worker_config()
+        tax = source['channel_tax_policy']
+        co = tax['co_gis']['rule']['retail_delivery_fee']
+        dest = tax['destinations']['addr_hash_1']['retail_delivery_fee']
+        pickup = tax['pickup']['local_pickup:1']['retail_delivery_fee']
+        interstate = tax['no_collection']['TX']['retail_delivery_fee']
+        co['valid_through'] = '2026-12-31'
+        dest['valid_through'] = '2026-12-31'
+        pickup['valid_through'] = '2027-06-30'
+        interstate['valid_through'] = '2026-12-31'
+        preserved = 'channel_tax_policy.co_gis.rule.retail_delivery_fee'
+        original = copy.deepcopy(source)
+        staged, meta = renewal.build_standing(
+            source, authorization_reference='synthetic-owner',
+            new_tax_policy_id='standing-tax-test',
+            new_routine_policy_id='standing-routine-test',
+            new_guided_policy_id='standing-guided-test',
+            keep_expiry=(preserved, 'channel_tax_policy.no_collection.TX'))
+        self.assertEqual(source, original)
+        new_tax = staged['channel_tax_policy']
+        self.assertIsNone(new_tax['co_gis']['rule']['valid_through'])
+        self.assertEqual(new_tax['co_gis']['rule']['retail_delivery_fee']['valid_through'], '2026-12-31')
+        self.assertNotIn('valid_through', new_tax['destinations']['addr_hash_1']['retail_delivery_fee'])
+        self.assertEqual(new_tax['pickup']['local_pickup:1']['retail_delivery_fee']['valid_through'], '2027-06-30')
+        self.assertEqual(new_tax['no_collection']['TX']['retail_delivery_fee']['valid_through'], '2026-12-31')
+        self.assertIn(f'{preserved} (ends 2026-12-31)', meta['kept_expiry'])
+        self.assertIn('channel_tax_policy.pickup.local_pickup:1.retail_delivery_fee (ends 2027-06-30)', meta['kept_expiry'])
+        self.assertIn('channel_tax_policy.no_collection.TX.retail_delivery_fee (ends 2026-12-31)', meta['kept_expiry'])
+        self.assertIn('channel_tax_policy.destinations.addr_hash_1.retail_delivery_fee', meta['standing_paths'])
+        report = renewal.audit_configs(staged, as_of=renewal.date(2027, 1, 1))
+        self.assertIn('rdf_expired', {item['code'] for item in report['failures']})
+
     def test_distinct_policy_identities_required_and_shared_id_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

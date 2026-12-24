@@ -34,6 +34,13 @@ OPEN_ECWID_FULFILLMENT_STATUSES = {
     'WILL_NOT_DELIVER',
 }
 
+OPEN_DECISIONS = ('abandoned_checkout', 'cancelled_outside_ecwid', 'fulfilled_outside_ecwid', 'moved_to_woo')
+
+DEFERRABLE_CHANNELS = ('google_shopping', 'facebook_instagram')
+
+DEFERRAL_CONFIRMATIONS = ('feed_interruption_accepted', 'configuration_preserved',
+                          'identifiers_preserved', 'exports_preserved')
+
 CLOVER_REQUIRED_CONFIRMATIONS = (
     'ecwid_only_cancellation_confirmed',
     'woo_gateway_retained',
@@ -116,7 +123,22 @@ def complete_capture(data):
             and data['total'] == len(items))
 
 
-def inspect_open_ecwid_orders(archive_dir: Path) -> dict:
+def order_digest(order):
+    return hashlib.sha256(json.dumps(order, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def disposed(order, ref, dispositions):
+    """A reviewed decision for this exact order record, with a reference."""
+    entry = dispositions.get(str(ref))
+    block = entry.get('open') if isinstance(entry, dict) else None
+    return (isinstance(block, dict) and entry.get('order_sha') == order_digest(order)
+            and block.get('decision') in OPEN_DECISIONS and bool(str(block.get('reference') or '').strip()))
+
+
+def inspect_open_ecwid_orders(archive_dir: Path, dispositions_path: Path = None) -> dict:
+    loaded = _load_json(dispositions_path) if dispositions_path else None
+    dispositions = loaded.get('orders') if isinstance(loaded, dict) else None
+    dispositions = dispositions if isinstance(dispositions, dict) else {}
     data = _load_json(archive_dir / 'ecwid-orders.json')
     invalid = dict(ok=False, reason='invalid_order_capture')
     if not complete_capture(data) or not isinstance(data.get('pages'), list) or not data['pages']:
@@ -131,7 +153,7 @@ def inspect_open_ecwid_orders(archive_dir: Path) -> dict:
     if offset != data['total'] or data.get('next', 'unknown') is not None:
         return invalid
     seen = set()
-    pending = 0
+    pending = decided = 0
     for order in data['items']:
         if not isinstance(order, dict):
             return invalid
@@ -140,10 +162,13 @@ def inspect_open_ecwid_orders(archive_dir: Path) -> dict:
             return invalid
         seen.add(str(ref))
         pair = (order.get('paymentStatus'), order.get('fulfillmentStatus'))
-        if pair not in (('PAID', 'DELIVERED'), ('REFUNDED', 'DELIVERED'),
+        if pair not in (('PAID', 'DELIVERED'), ('PAID', 'SHIPPED'), ('REFUNDED', 'DELIVERED'),
                         ('REFUNDED', 'RETURNED'), ('CANCELLED', 'WILL_NOT_DELIVER')):
-            pending += 1
-    return dict(ok=pending == 0, total_orders=len(seen), unresolved=pending)
+            if disposed(order, ref, dispositions):
+                decided += 1
+            else:
+                pending += 1
+    return dict(ok=pending == 0, total_orders=len(seen), unresolved=pending, closed_by_review=decided)
 
 
 def inspect_n8n_ecwid_workflows(archive_dir: Path) -> dict:
@@ -186,6 +211,29 @@ def verify_feed_parity_report(path: Path) -> dict:
         legacy_parity_verified=parity_ok,
         external_console_cutover_verified=console_cutover_ok,
     )
+
+
+def verify_channel_disposition(feed_report: Path, deferral: Path) -> dict:
+    """Parity evidence, or the owner's recorded decision to replace the channels later.
+
+    A deferral never counts as parity: the channels stay reported as not replaced.
+    """
+    if not deferral:
+        return verify_feed_parity_report(feed_report)
+    data = _load_json(deferral)
+    invalid = dict(ok=False, reason='invalid_channel_deferral', parity_verified=False)
+    if not isinstance(data, dict) or data.get('disposition') != 'deferred':
+        return invalid
+    missing = [k for k in DEFERRAL_CONFIRMATIONS if data.get(k) is not True]
+    missing += [k for k in ('authorized_by', 'authorized_at', 'reference', 'preserved_archive_reference')
+                if not str(data.get(k) or '').strip()]
+    channels = data.get('channels')
+    if (missing or not isinstance(channels, list) or set(channels) != set(DEFERRABLE_CHANNELS)
+            or data.get('follow_up_issue') != 'RayzorDuff/RootedOps#155'):
+        return dict(invalid, missing_confirmations=missing)
+    return dict(ok=True, status='deferred', parity_verified=False, channels=sorted(channels),
+                follow_up_issue=data['follow_up_issue'], reference=data['reference'],
+                authorized_by=data['authorized_by'], authorized_at=data['authorized_at'])
 
 
 def verify_history_reconciliation_report(path: Path) -> dict:
@@ -280,6 +328,8 @@ def evaluate_gates(
     clover_confirmation: Path = None,
     fulfillment_acceptance_report: Path = None,
     deployment_recovery_report: Path = None,
+    channel_deferral: Path = None,
+    open_order_dispositions: Path = None,
 ) -> dict:
     if phase not in ('preparation', 'cutover'):
         raise ValueError(f'Unsupported phase: {phase}')
@@ -304,10 +354,10 @@ def evaluate_gates(
         verify_clover_continuity(clover_confirmation),
         'Written merchant-specific Clover continuity confirmation after Ecwid-only cancellation (#26)',
     )
+    channels = verify_channel_disposition(feed_parity_report, channel_deferral)
     add_gate(
-        'google_meta_feeds_cutover_verified', 'preparation',
-        verify_feed_parity_report(feed_parity_report),
-        'Google Merchant Center and Meta catalog replacement feeds generated, parity-checked, and cut over (#155)',
+        'sales_channels_dispositioned', 'preparation', channels,
+        'Google and Meta catalog channels replaced, or explicitly deferred by the owner (#155 stays open)',
     )
     add_gate(
         'customer_accounts_verified', 'preparation',
@@ -349,11 +399,11 @@ def evaluate_gates(
         arch,
         'Final protected Ecwid archive exported and verified against SHA256SUMS at cutover',
     )
-    open_orders = inspect_open_ecwid_orders(archive_dir) if archive_dir else dict(ok=False, reason='archive_not_provided')
+    open_orders = inspect_open_ecwid_orders(archive_dir, open_order_dispositions) if archive_dir else dict(ok=False, reason='archive_not_provided')
     add_gate(
         'open_ecwid_orders_closed', 'cutover',
         open_orders,
-        'Zero open/unfulfilled Ecwid orders verified directly from final ecwid-orders.json archive',
+        'Every Ecwid order in the final archive is closed or has a reviewed disposition',
     )
 
     blockers = [g['gate'] for g in gates if g['blocking_in_phase'] and not g['ok']]
@@ -365,6 +415,7 @@ def evaluate_gates(
         blocker_count=len(blockers),
         blockers=blockers,
         cutover_pending=cutover_pending,
+        deferred=channels['channels'] if channels.get('status') == 'deferred' else [],
         gates=gates,
     )
 
@@ -381,6 +432,10 @@ def main():
     parser.add_argument('--clover-confirmation', type=Path)
     parser.add_argument('--fulfillment-acceptance-report', type=Path)
     parser.add_argument('--deployment-recovery-report', type=Path)
+    parser.add_argument('--channel-deferral', type=Path,
+                        help='Owner decision to replace Google and Meta channels after retirement')
+    parser.add_argument('--open-order-dispositions', type=Path,
+                        help='Reviewed decisions from commerce_history_reconcile.py')
     args = parser.parse_args()
     report = evaluate_gates(
         phase=args.phase,
@@ -393,6 +448,8 @@ def main():
         clover_confirmation=args.clover_confirmation,
         fulfillment_acceptance_report=args.fulfillment_acceptance_report,
         deployment_recovery_report=args.deployment_recovery_report,
+        channel_deferral=args.channel_deferral,
+        open_order_dispositions=args.open_order_dispositions,
     )
     print(json.dumps(report, indent=2, sort_keys=True))
     sys.exit(0 if report['ready'] else 1)

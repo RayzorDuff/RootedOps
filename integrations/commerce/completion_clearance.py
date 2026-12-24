@@ -65,7 +65,7 @@ def paid_key():
     return key
 
 
-def authorize_paid_policy(event, number, payment_id, total, origin, terminal_sent, *, policy):
+def authorize_paid_policy(event, number, payment_id, total, origin, terminal_sent, *, policy, suppress_email=False):
     """Clear one paid order under the reviewed standing policy, on Clover evidence read now.
 
     No acquirer dispute review is claimed: a dispute that Clover does not report on the payment is handled as
@@ -78,7 +78,8 @@ def authorize_paid_policy(event, number, payment_id, total, origin, terminal_sen
     _current_payment(event, number, payment_id, total)
     return _signed(dict(scope=PAID_SCOPE, policy=policy['policy_id'], policy_sha256=policy['sha256'],
                         merchant=os.environ['CLOVER_LIVE_MERCHANT_ID'], origin=origin, number=number,
-                        checked_at=int(time.time()), terminal_email_sent=terminal_sent, event=event), key)
+                        checked_at=int(time.time()), terminal_email_sent=terminal_sent, event=event,
+                        **(dict(suppress_email=True) if suppress_email else {})), key)
 
 
 def authorize(event, review, origin, terminal_sent):
@@ -149,11 +150,12 @@ def authorize_zero_balance(event, review, origin, terminal_sent, *, policy):
                    zero_balance_key())
 
 
-def authorize_zero_balance_policy(event, number, origin, terminal_sent, *, policy):
+def authorize_zero_balance_policy(event, number, origin, terminal_sent, *, policy, suppress_email=False):
     """Clear one order under the reviewed standing policy. The evidence was checked immediately before."""
     return _signed(_zero_balance_claims(event, number, origin, terminal_sent, policy['policy_id'],
                                         checked_at=int(time.time()), basis='standing_policy',
-                                        policy_sha256=policy['sha256']), zero_balance_key())
+                                        policy_sha256=policy['sha256'],
+                                        **(dict(suppress_email=True) if suppress_email else {})), zero_balance_key())
 
 
 def _signed(claims, key):

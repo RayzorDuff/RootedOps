@@ -34,7 +34,8 @@ function rootedops_jurisdiction_attest(array $shipping, string $day, array $conf
     if ($address['country'] !== 'US' || $address['state'] !== 'CO'
         || strlen($config['signing_key']) < 32
         || !preg_match('/^[a-f0-9]{64}$/D', $config['policy_sha256'])
-        || $day < $config['valid_from'] || $day > $config['valid_through']) {
+        || $day < $config['valid_from'] || !array_key_exists('valid_through', $config)
+        || ($config['valid_through'] !== null && $day > $config['valid_through'])) {
         throw new RuntimeException('Destination or issuer outside approved scope');
     }
     $result = $lookup($address, $day);
