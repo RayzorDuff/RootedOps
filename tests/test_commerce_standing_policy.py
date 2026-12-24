@@ -149,16 +149,16 @@ class LarimerRateChangeTests(unittest.TestCase):
         address, reference = address_identity(dynamic.destination('Johnstown'))
         evidence, rule = determine(self.policy, address, reference, day, 'local_pickup:2', [item], False,
                                    self.provider)
-        return evidence, sorted(row['rate_percent'] for row in rule['rates'].values())
+        return evidence, {dynamic.Decimal(row['rate_percent']) for row in rule['rates'].values()}
 
     def test_new_county_rate_needs_its_row_and_food_stays_exempt(self):
-        self.assertIn('1.05', self.rates('2026-12-31', 'KIT')[1])
+        self.assertIn(dynamic.Decimal('1.05'), self.rates('2026-12-31', 'KIT')[1])
         with self.assertRaisesRegex(OrderReview, 'colorado_gis_review'):
             self.rates('2027-01-01', 'KIT')
-        self.assertNotIn('1.35', self.rates('2027-01-01', 'FOOD')[1])
+        self.assertNotIn(dynamic.Decimal('1.35'), self.rates('2027-01-01', 'FOOD')[1])
         self.policy['co_gis']['authorities'][self.county]['tax_types']['Sales']['rate_ids']['0.0135'] = '92'
         evidence, rates = self.rates('2027-01-01', 'KIT')
-        self.assertIn('1.35', rates)
+        self.assertIn(dynamic.Decimal('1.35'), rates)
         self.assertEqual(evidence['day'], '2027-01-01')
 
 
