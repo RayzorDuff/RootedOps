@@ -3,7 +3,7 @@ Description=Run due WooCommerce actions and redeliver missed order webhooks
 Wants=network-online.target
 After=docker.service network-online.target
 Requires=docker.service
-# Explicit activation gate. /run is tmpfs, so reboot or restore leaves this disabled.
+# Explicit activation gate. After a boot only rootedops-commerce-resume.service recreates it, on an enrolled host.
 ConditionPathExists=/run/rootedops/commerce-woo-scheduler-authorized
 ConditionPathExists=/run/rootedops/commerce-woo-scheduler.env
 

@@ -3,15 +3,28 @@
 # Stop future triggers, drain running oneshot writers, restore only active timers.
 FENCED_COMMERCE_TIMERS=()
 commerce_systemctl() { sudo systemctl "$@"; }
+# Units that only this backup stopped. A reboot in the middle of a backup starts them again (commerce_standing.py).
+COMMERCE_PAUSED_UNITS=/run/rootedops/commerce-backup-paused-units
+COMMERCE_UNITS_NOTED=false
+note_paused_unit() {
+  [[ -d "${COMMERCE_PAUSED_UNITS%/*}" ]] || return 0
+  COMMERCE_UNITS_NOTED=true
+  printf '%s\n' "$1" | sudo tee -a "$COMMERCE_PAUSED_UNITS" >/dev/null
+}
+# An operator may have held or revoked a component while the backup ran: that removed it from the list.
+still_paused_unit() { [[ "$COMMERCE_UNITS_NOTED" != true ]] || ! sudo test -f "$COMMERCE_PAUSED_UNITS" || sudo grep -Fxq "$1" "$COMMERCE_PAUSED_UNITS"; }
+forget_paused_units() { [[ "$COMMERCE_UNITS_NOTED" != true ]] || sudo rm -f "$COMMERCE_PAUSED_UNITS"; }
 resume_commerce_timers() {
   local timer failed=0
   local -a remaining=()
   for timer in ${FENCED_COMMERCE_TIMERS[@]+"${FENCED_COMMERCE_TIMERS[@]}"}; do
+    still_paused_unit "$timer" || continue
     if ! commerce_systemctl start "$timer"; then
       remaining+=("$timer"); failed=1
     fi
   done
   FENCED_COMMERCE_TIMERS=(${remaining[@]+"${remaining[@]}"})
+  (( failed )) || forget_paused_units || failed=1
   return "$failed"
 }
 fence_commerce_timers() {
@@ -38,7 +51,7 @@ fence_commerce_timers() {
     services+=("${timer%.timer}.service")
     state=$(commerce_systemctl show "$timer" --property=ActiveState --value) || return 1
     case "$state" in
-      active) FENCED_COMMERCE_TIMERS+=("$timer"); commerce_systemctl stop "$timer" || return 1 ;;
+      active) FENCED_COMMERCE_TIMERS+=("$timer"); note_paused_unit "$timer" || return 1; commerce_systemctl stop "$timer" || return 1 ;;
       inactive) ;;
       *) echo "Unexpected timer state: $timer $state" >&2; return 1 ;;
     esac
@@ -50,7 +63,7 @@ fence_commerce_timers() {
     [[ "$state" == loaded ]] || return 1
     state=$(commerce_systemctl show "$socket" --property=ActiveState --value) || return 1
     case "$state" in
-      active) FENCED_COMMERCE_TIMERS+=("$socket"); commerce_systemctl stop "$socket" || return 1 ;;
+      active) FENCED_COMMERCE_TIMERS+=("$socket"); note_paused_unit "$socket" || return 1; commerce_systemctl stop "$socket" || return 1 ;;
       inactive) ;;
       *) echo "Unexpected endpoint socket state: $socket $state" >&2; return 1 ;;
     esac
