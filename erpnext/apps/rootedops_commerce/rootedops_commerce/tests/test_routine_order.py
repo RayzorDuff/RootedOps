@@ -423,7 +423,7 @@ class TestRoutineOrder(IntegrationTestCase):
         self.assertEqual((count('Sales Invoice'), count('Payment Entry')), (before[0] + 1, before[1] + 1))
         invoice, payment = (frappe.get_doc('Sales Invoice', first['sales_invoice']),
                             frappe.get_doc('Payment Entry', first['payment_entry']))
-        # The UTC day of the receipt, but never before the order. This fixture's order has the site's local day.
+        # The UTC day of the receipt, but never before the order, which this fixture dates in the site's timezone.
         ordered = str(frappe.db.get_value('Sales Order', staged['sales_order'], 'transaction_date'))
         day = max(ordered, now.date().isoformat())
         self.assertEqual((float(invoice.grand_total), float(invoice.outstanding_amount), str(invoice.posting_date),
