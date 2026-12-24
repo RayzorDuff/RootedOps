@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Use the release operator's existing sudo Docker access for n8n workflow checks and upgrades without elevating the release process; failed exports no longer appear as missing workflows (#264).
+
 - Send customers every fulfillment step for shipping, local delivery and pickup, and make a stopped notification worker visible (RootedOps #255, #264; MushroomProcess #144, #175). Local delivery gets a ready email, and the delivered and picked-up emails are part of the reviewed defaults. Outdated steps are recorded without an email. Emails about one of several packages say so in the subject. `status` and `commerce_release.py verify` report an authorized worker that does not run, and a repeated upgrade starts the timers that a failed one left stopped. The cart and checkout show readable tax names and say when tax is added (#252); stored names and evidence are unchanged.
 
 - Offer WooCommerce's categories and optional search texts when a product is created (MushroomProcess #198, migration 106). The existing catalog run copies the category list; categories of existing products are never changed.
