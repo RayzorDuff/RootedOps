@@ -246,7 +246,8 @@ if (( ! SKIP_SYSTEMD )) && [[ "$SYSTEMD_DIR" == /etc/systemd/system ]]; then
     fi
   done
   if (( ${#paused[@]} )); then
-    printf '%s\n' "${paused[@]}" | "${SUDO[@]}" install -m 0600 /dev/stdin "$PAUSED_FILE"
+    # Not install(1): newer versions cannot replace an existing file from standard input.
+    printf '%s\n' "${paused[@]}" | "${SUDO[@]}" tee "$PAUSED_FILE" >/dev/null
   fi
   for base in "${workers[@]}"; do
     if grep -Fxq "$base.timer" <<<"$active"; then
