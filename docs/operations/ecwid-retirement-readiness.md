@@ -192,7 +192,7 @@ python3 scripts/commerce_ecwid_retirement_audit.py --phase preparation "${E[@]}"
 
 1. Close the Ecwid storefront to new orders in the Ecwid control panel.
 2. Back up `.env` and record which workflows are active.
-3. In each n8n instance, unpublish every workflow that the capture lists with role `ecwid_writer`:
+3. In each n8n instance, unpublish every workflow that the capture lists with role `ecwid_writer`. A `Clover Payment Reconciliation Poller` is listed too because it updates Ecwid orders. If you still need its Clover polling, remove or disable only its Ecwid node instead and keep it published:
 
 ```bash
 python3 -c 'import json,sys; [print(w["instance"], w["id"], w["active"], w["name"]) for w in json.load(open(sys.argv[1]))["items"] if w["role"]=="ecwid_writer"]' "$CAPTURE/runtime-workflows.json" | tee "$R/writers-before.txt"
