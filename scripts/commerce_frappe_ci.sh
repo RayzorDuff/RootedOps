@@ -23,4 +23,6 @@ if [[ "${COMMERCE_HTTP_FIXTURE:-}" == 1 ]]; then
   bench --site erp-test.danks.store execute rootedops_commerce.tests.order_http_fixture.verify_zero_balance
   exec bench serve --port 8099 --noreload
 fi
+# The read-only account lookup from docs/operations/commerce.md.
+bench --site erp-test.danks.store execute frappe.get_all --kwargs "{'doctype': 'Account', 'filters': {'root_type': 'Asset', 'account_type': ['in', ['Cash', 'Bank']], 'account_currency': 'USD', 'is_group': 0, 'disabled': 0}, 'fields': ['company', 'name', 'account_type'], 'order_by': 'company, name'}"
 bench --site erp-test.danks.store run-tests --app rootedops_commerce

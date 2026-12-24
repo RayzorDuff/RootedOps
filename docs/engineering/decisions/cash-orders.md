@@ -21,7 +21,7 @@ WooCommerce sets a cash-on-delivery order to `Processing` before anybody has pai
 
 ## Consequences
 
-Receipts are posted at the start of the existing order worker cycle, with a time limit so that they cannot delay the admission of other orders. This adds a step to a direct worker instead of an n8n workflow. If order admission moves to n8n, this step moves with it.
+Receipts are posted at the start of the existing order worker cycle, with a time limit so that they cannot delay the admission of other orders. The operator approved this step in the existing worker. New workers use n8n, as the integration architecture requires. If order admission moves to n8n, this step moves with it.
 
 A policy must stay in the retained ERPNext history while cash orders that it admitted are open. Partial payments, split payments and cash refunds need a separate design.
 

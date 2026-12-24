@@ -1479,17 +1479,25 @@ What happens to the money and the documents:
 
 **Enable it.** Install MushroomProcess migration 107, this release and the MushroomProcess Appsmith export first. Every setting is off by default.
 
-1. Generate the receipt key. Copy `COMMERCE_CASH_EVIDENCE_KEY` to `commerce_cash_accounting.evidence_hmac` in the private ERPNext site configuration. Leave `commerce_cash_accounting.enabled` unchanged; it belongs to the individually approved receipts.
+1. List the ERPNext accounts that can receive the cash. This reads only. Use an account of the company in `commerce_routine_order`; to keep cash that is not yet deposited apart from the bank, choose or create one of type *Cash*.
+
+```bash
+sudo docker exec erpnext-backend bench --site "$ERP_SITE" execute frappe.get_all --kwargs "{'doctype': 'Account', 'filters': {'root_type': 'Asset', 'account_type': ['in', ['Cash', 'Bank']], 'account_currency': 'USD', 'is_group': 0, 'disabled': 0}, 'fields': ['company', 'name', 'account_type'], 'order_by': 'company, name'}"
+```
+
+2. In `.env`, set `COMMERCE_CASH_ACCOUNT` to the exact `name` and `COMMERCE_CASH_REVIEW_REFERENCE` to the approval. `COMMERCE_CASH_MAX_ORDER_TOTAL` limits a single cash order; empty uses the limit of the routine order policy. Generate the key, write a candidate of the ERPNext site configuration, compare it, and install it. `ERP_SITE_CONFIG` is the full host path of `site_config.json`. Repeat this step after changing one of these values.
 
 ```bash
 sudo python3 scripts/commerce_credentials.py generate --dotenv "$PWD/.env" --name COMMERCE_CASH_EVIDENCE_KEY
+sudo install -m 600 "$ERP_SITE_CONFIG" "$ERP_SITE_CONFIG.before-cash"
+sudo python3 scripts/commerce_cash_config.py --dotenv "$PWD/.env" \
+  --site-config "$ERP_SITE_CONFIG.before-cash" --output "$ERP_SITE_CONFIG.cash"
+sudo chown --reference="$ERP_SITE_CONFIG" "$ERP_SITE_CONFIG.cash"
+sudo chmod --reference="$ERP_SITE_CONFIG" "$ERP_SITE_CONFIG.cash"
+sudo mv "$ERP_SITE_CONFIG.cash" "$ERP_SITE_CONFIG"
 ```
 
-2. In ERPNext, add the reviewed block to `commerce_routine_order`. The account must be an enabled USD Cash or Bank account of the company.
-
-```json
-"cash": {"enabled": true, "review_reference": "REFERENCE", "cash_account": "ACCOUNT", "max_order_total": "AMOUNT"}
-```
+   The tool prints the company, account and limit, never the key. ERPNext checks the account again whenever it posts a receipt.
 
 3. In `commerce-order.json`, set `cash_orders_enabled` to `true`, check `woo_origin`, and add the block below to `routine_order_policy`. `deferred_methods` lists the exact WooCommerce methods whose orders may be prepared unpaid: `pickup_location:0` for pickup, and the `method:instance` of a local delivery. Leave parcel shipping out; an unpaid order cannot be shipped by carrier. An empty list keeps every cash order waiting for its receipt.
 
@@ -1513,7 +1521,7 @@ The order worker journal reports `cash_deferred`, `awaiting_cash_receipt` and `a
 
 **When policies are renewed.** An open cash order is posted under the policy that admitted it. Keep that policy in `commerce_routine_order_history` in ERPNext until its open cash orders are paid or cancelled.
 
-**Limits.** Split payments, partial payments and cash refunds are not supported; accounting corrects a returned payment by hand. A refused local delivery that already left the building is not returned to stock automatically. An administrator's order with a zero total, or with a payment method other than cash or the card payment link, keeps the existing review.
+**Limits.** Split payments, partial payments and cash refunds are not supported; accounting corrects a returned payment by hand. A refused local delivery that already left the building is not returned to stock automatically. An administrator's order with a zero total, or with a payment method other than cash or the card payment link, keeps the existing review. Orders created in the WooCommerce mobile app are not supported: they get no reviewed tax and no tax evidence, so they stay in review.
 
 #### Quiet shops and missed webhooks
 
