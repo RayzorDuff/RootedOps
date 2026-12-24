@@ -913,7 +913,8 @@ def main():
     acc.add_argument('--mp-repo', type=Path)
 
     rb = sub.add_parser('rollback', help='Remove volatile authorization markers to fence writers')
-    rb.add_argument('--component', default='all', choices=['all'] + sorted(COMPONENT_MARKERS))
+    rb.add_argument('--component', default='all', choices=['all', *sorted(COMPONENT_MARKERS), *standing.USPS_MARKERS],
+                    help='all leaves the independently authorized USPS workers alone')
 
     args = parser.parse_args()
     keeper = standing.Standing(state_dir=args.state_dir, run_dir=args.run_dir, etc_dir=args.etc_dir, runtime_root=args.runtime_root)
@@ -924,6 +925,9 @@ def main():
 
     def rollback(component, run_dir):
         keeper.forget(COMPONENT_MARKERS if component == 'all' else [component])
+        if component in standing.USPS_MARKERS:
+            keeper.revoke(standing.USPS_MARKERS[component])
+            return dict(rolled_back=component, systemd_stop_commands=[f'sudo systemctl stop {u}' for u in standing.UNITS[component]])
         return rollback_component(component, run_dir)
 
     if args.command in STANDING_COMMANDS:

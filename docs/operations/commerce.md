@@ -20,6 +20,75 @@ Provider setup, payment collection/refunds, financial posting, customer notices,
 
 The [commerce specification](../engineering/specifications/commerce.md) gives the maintained contracts, and the [Commerce Release B deployment runbook](commerce-release-b.md) provides the consolidated installation, migration, activation, verification and rollback procedure. Migration tools remain under `integrations/commerce/`; use their current help/source and restricted private input directories. Existing staged-host safeguards are intentional, not values to bypass for a different live host. Production cutover needs a reviewed installation-specific plan, backups, rollback and provider acceptance; no universal "enable commerce" command is supplied.
 
+## Reboots, pauses and restores
+
+An authorization belongs to the installed host, not to one boot. After you enroll a host once, an ordinary reboot, a provider's maintenance restart or a power loss brings back exactly the commerce components that were authorized and running, without another approval.
+
+### Enroll a host once
+
+Activate and start the components first, as described for each one in this guide. Then review and record what runs now:
+
+```bash
+cd /home/dankmushrooms/RootedOps
+sudo python3 scripts/deploy_commerce_release_b.py enroll
+sudo python3 scripts/deploy_commerce_release_b.py enroll --confirm-enrollment-sha256 "$REVIEWED_ENROLLMENT_SHA"
+sudo python3 scripts/deploy_commerce_release_b.py standing
+```
+
+The first command changes nothing. Check three parts of its answer:
+
+- `components` lists each unit as `running` or `held`. Only `running` units start after a reboot. Installing a policy file is never enough to be listed.
+- `not_covered` must be empty. It names an authorized component that a reboot could not rebuild, and why, for example a runtime file that differs from `.env`.
+- `forgets` names components of an earlier enrollment that are no longer authorized.
+
+Later activations with `activate` or `enable-catalog` are recorded by themselves; their answer says `survives_reboot`. Run `enroll` again after you create an authorization by hand, which applies to the order operator and the USPS workers, and after a change to the host firewall tables named `rootedops_*`.
+
+### What happens after a reboot
+
+`rootedops-commerce-resume.service` waits for Docker, the databases and WordPress, and tries again until they answer. It builds the private files in `/run/rootedops` from `.env` and the approved policies, compares them with what you approved, and then starts the components. A component stays off, while the others continue, when any of these changed since its approval:
+
+- its policy, its credentials in `.env`, or a private file that its unit or an override in `/etc/systemd/system` names;
+- its database: another server, a recreated database, or one that is older than when commerce last used it.
+
+`sudo python3 scripts/deploy_commerce_release_b.py standing` shows this before and after a reboot. `python3 scripts/commerce_release.py verify` includes it under `reboot_recovery`. Both only read. To bring a changed component back, review the change, then install and activate that component again. When a database was really replaced, follow [After a restore](#after-a-restore).
+
+```bash
+systemctl status rootedops-commerce-resume.service
+sudo journalctl -b -u rootedops-commerce-resume.service
+sudo python3 scripts/deploy_commerce_release_b.py standing
+```
+
+The order operator's firewall rule names the address of the Appsmith container. If that address changed with the reboot, the operator page cannot connect until you repeat the [admission binding](#appsmith-admission-binding).
+
+### Pause, continue and revoke
+
+```bash
+sudo python3 scripts/deploy_commerce_release_b.py hold --component stock       # off now and after every reboot
+sudo python3 scripts/deploy_commerce_release_b.py resume --component stock     # on again
+sudo python3 scripts/deploy_commerce_release_b.py rollback --component stock   # no longer authorized; stop its unit too
+```
+
+A run that had already started finishes. A plain `systemctl stop` or `start` is noticed at an orderly shutdown and kept, but not when power is lost, so use `hold` for a pause that has to last. `hold` and `resume` also accept `usps-label` and `usps-tracking`.
+
+An upgrade that failed or was interrupted keeps its timers off, also after a reboot. Repeat the upgrade; it starts them when it succeeds. A reboot during a backup starts what the backup had stopped, once the containers run again.
+
+### After a restore
+
+Data that was restored may not know about payments, stock changes, emails or labels that already happened. `backup/restore-stack.sh` and the recovery scripts therefore fence the host first. If you restore data in any other way, do it yourself before you change anything:
+
+```bash
+sudo python3 scripts/deploy_commerce_release_b.py fence --reason "restore of the MushroomProcess database"
+```
+
+This removes every authorization, stops all commerce units and waits for running work. Nothing starts and nothing can be activated, also after reboots, until you have reconciled the data and released the fence with `enroll`. The release authorizes nothing: activate each component again, and enroll once more for those that you authorize by hand.
+
+A new installation, a rebuilt host and a copy of the disk on another machine start nothing, because the record belongs to one operating system installation on one machine. One case cannot be recognized by the host itself: an older image of the whole disk restored to the same machine. Before its first boot, create the fence from the provider's rescue system, with the disk mounted at `/mnt`:
+
+```bash
+sudo install -d -m 0700 /mnt/var/lib/rootedops-commerce
+sudo touch /mnt/var/lib/rootedops-commerce/fenced
+```
+
 ## Reviewed legacy admission and accounting recovery
 
 Use the [Release B procedure](commerce-release-b.md) for new routine orders within a reviewed policy. The following commands recover orders on the earlier reviewed pilot path.
@@ -62,8 +131,9 @@ sudo systemctl daemon-reload
 The static timer has no boot installation target. A fresh or restored host has
 neither the authorization marker nor the credential projection under `/run`.
 Never persist, back up, or recreate those runtime files as part of restoration.
-For a same-host restore, stop the timer, remove its marker and let any in-flight
-service finish before replacing the database. Verify the restored carrier
+On an [enrolled host](#reboots-pauses-and-restores) an ordinary reboot restores a
+running production worker; the TEM instance always needs a new window.
+For a same-host restore, `fence` the host before replacing the database. Verify the restored carrier
 capability is disabled before opening any new worker window.
 
 For an approved acceptance window, choose the environment matching the private
@@ -714,9 +784,9 @@ sudo python3 scripts/deploy_commerce_release_b.py enable-catalog --component cat
    the projection is complete, writes the authorization, starts the socket and
    verifies `/v1/health`. On any failure it stops the socket and removes the
    authorization again, and reports the failed step. Repeat for
-   `catalog-requests`. The authorization is volatile: a reboot, restore or
-   changed projection (for example a rotated credential) leaves the endpoint
-   disabled until it is enabled again.
+   `catalog-requests`. An [enrolled host](#reboots-pauses-and-restores) keeps
+   the endpoint across a reboot. A restore or a changed projection (for example
+   a rotated credential) leaves it disabled until it is enabled again.
 8. Publish the workflows last, sub-workflow first. Publishing is the explicit
    production enablement:
 
@@ -1194,11 +1264,11 @@ together after reviewing pending orders. Retain the signed receipts.
 The immediate stop sequence is
 
 ```sh
+sudo python3 scripts/deploy_commerce_release_b.py rollback --component admission
 sudo systemctl stop rootedops-order-admission.timer
-sudo rm -f /run/rootedops/commerce-order-worker-authorized
 test "$(systemctl show -p ActiveState --value rootedops-order-admission.service)" = inactive
+sudo python3 scripts/deploy_commerce_release_b.py rollback --component checkout-tax
 sudo systemctl stop rootedops-checkout-tax.service
-sudo rm -f /run/rootedops/commerce-checkout-tax-authorized
 ```
 
 The pre-payment cohort schedules up to 32 due orders by oldest receipt
@@ -1297,7 +1367,7 @@ A failed publisher also makes the next fenced backup stop before capture, becaus
 
 The backup writer fence stops and drains this timer like the other commerce writers.
 
-**After a reboot or restore**, the role projection and marker in `/run/rootedops` are gone, and the timer's runs are skipped (`ConditionPathExists`). The same applies to the admission worker. To reauthorize either one, stop its timer and remove any leftover marker, because `install` refuses to change an active or authorized component and prints this step. Then run `install` and `activate` with the reviewed policy hash, and start the timer again. An activation with a different hash is refused.
+**After a reboot**, an [enrolled host](#reboots-pauses-and-restores) starts this timer and the admission worker again. **After a restore, or a change that keeps them off**, they need a new activation. Stop the timer and run `rollback` for the component first, because `install` refuses to change an active or authorized component and prints this step. Then run `install` and `activate` with the reviewed policy hash, and start the timer again. An activation with a different hash is refused.
 
 ### Isolated acceptance targets
 
@@ -1313,7 +1383,7 @@ A restored or rebuilt server has a new identifier; a physical copy keeps the old
 
 ### Ordinary operating policy
 
-In ordinary operation an eligible order needs no terminal step and no approval of its own. Installing the software turns nothing on. You activate each component once with a reviewed policy, and again after a reboot, a restore or any change to that policy.
+In ordinary operation an eligible order needs no terminal step and no approval of its own. Installing the software turns nothing on. You activate each component once with a reviewed policy, and again after a restore or any change to that policy. [Enroll the host](#reboots-pauses-and-restores) so that a reboot needs nothing.
 
 | Component | Policy file in `/etc/rootedops` | What it does unattended |
 | --- | --- | --- |
@@ -1396,7 +1466,7 @@ sudo python3 scripts/commerce_operating_defaults.py status
 ```
 
 `attention` names the problem and the command. An authorized component whose timer is stopped sends nothing. After a
-reboot no component is authorized, so activate it again as described above. The
+reboot, `deploy_commerce_release_b.py standing` names a component that stayed off and why. The
 [event contract](../engineering/specifications/customer-notification-events.md) has the technical details.
 
 #### Orders that need no payment
@@ -1492,8 +1562,8 @@ activation requires a separate validated release.
 set -euo pipefail
 test "$(git branch --show-current)" = main
 test "$(git rev-parse HEAD)" = "${APPROVED_ROOTEDOPS_SHA:?reviewed merge SHA required}"
+sudo python3 scripts/deploy_commerce_release_b.py rollback --component admission
 sudo systemctl stop rootedops-order-admission.timer
-sudo rm -f /run/rootedops/commerce-order-worker-authorized
 # Allow the current oneshot to drain. An inactive result is required.
 test "$(systemctl show -p ActiveState --value rootedops-order-admission.service)" = inactive
 
@@ -1751,12 +1821,13 @@ only the latest eligible exact receipt and executes no financial target inline.
 Test retry eligibility and confirmation in a synthetic environment, retaining
 the existing admission worker's approval and policy gates.
 
-For rollback, restore the prior datasource fields on the same ID, stop the
-operator unit, remove the two `/run/rootedops/commerce-order-operator*` activation
-files, then remove the specific firewall table if added for this repair. Confirm
-the inbox and stock timer are still active. Reboots clear the activation files.
-Reinspect container address, firewall and Appsmith binding before reactivation,
-including after container recreation. The restore procedure keeps the order
+For rollback, restore the prior datasource fields on the same ID, run
+`sudo python3 scripts/deploy_commerce_release_b.py rollback --component operator`,
+stop the operator unit, then remove the specific firewall table if added for this
+repair. Confirm the inbox and stock timer are still active. After the binding
+works, run [`enroll`](#enroll-a-host-once) so that a reboot restores the operator
+and this firewall table. Reinspect container address, firewall and Appsmith binding
+before reactivation, including after container recreation. The restore procedure keeps the order
 operator inactive until this scope is separately authorized again.
 
 ### Reviewed owner-distribution batch

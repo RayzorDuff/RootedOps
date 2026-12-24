@@ -387,6 +387,14 @@ sudo systemctl start rootedops-postage-reconciliation.timer
 # Customer milestone email uses the WooCommerce notification path.
 ```
 
+Then [enroll the host once](commerce.md#enroll-a-host-once), so that an ordinary reboot
+restores these components without another activation:
+
+```bash
+sudo python3 scripts/deploy_commerce_release_b.py enroll
+sudo python3 scripts/deploy_commerce_release_b.py enroll --confirm-enrollment-sha256 "$REVIEWED_ENROLLMENT_SHA"
+```
+
 The unattended defaults for shipments, stock, zero-balance completion and quiet shops are described in [Ordinary operating policy](commerce.md#ordinary-operating-policy).
 
 ## 6. Rollback, Interrupted Rollout Recovery, and Restore Fencing
@@ -408,7 +416,9 @@ sudo systemctl stop rootedops-checkout-tax.service rootedops-order-receiver.serv
 /home/dankmushrooms/mushroomprocess/scripts/shipping_carrier_policy.sh pause --reason "Rollback hold"
 ```
 
-Because all authorization markers live in volatile `/run/rootedops/` (tmpfs), no systemd unit contains `WantedBy=`, and `scripts/commerce_restore.py` sets `enabled=false, paused=true, pause_reason='Restored environment fenced'` while stripping live payment/postage/notification keys, a host reboot or backup restore cannot inadvertently charge customers, purchase postage, or send live customer emails.
+`rollback` also removes the standing authorization, so a reboot does not bring the components back. To pause one component for a while, use [`hold`](commerce.md#pause-continue-and-revoke) instead. The USPS workers have their own authorization: use `hold` or `rollback` with `usps-label` and `usps-tracking`.
+
+No commerce worker unit contains `WantedBy=`. After a boot, only `rootedops-commerce-resume.service` starts workers, and only those that this enrolled host was authorized to run. A restore fences the host first, and `scripts/commerce_restore.py` sets `enabled=false, paused=true, pause_reason='Restored environment fenced'` while stripping live payment/postage/notification keys, a backup restore cannot inadvertently charge customers, purchase postage, or send live customer emails.
 
 ### Restore an existing order inbox
 
@@ -485,6 +495,7 @@ revisions, this host profile and these steps. A blocked step says why.
 | `erpnext_app` | `erpnext/deploy.sh` for the commerce app only |
 | `wordpress_plugins` | `deploy_wordpress.sh`, which keeps the Compose override and refuses another WordPress image |
 | `host_services` | `deploy_commerce.sh` with a private inbox backup |
+| `reboot_recovery` | nothing; `manual` names what a reboot would not bring back, for example a host that was not [enrolled](commerce.md#enroll-a-host-once) |
 | `n8n_workflows` | import; only workflows that were published before are published again |
 
 `host_services` also connects an already authorized checkout service to ERPNext
@@ -552,6 +563,9 @@ Upgrades never create, recreate or rotate ERPNext integration users. After an
 ERPNext upgrade, run `verify` for each integration identity in use and create
 any new one only with its reviewed profile, as described in
 [ERPNext integration identities](identity-and-access.md#erpnext-integration-identities).
+
+On an enrolled host, a reboot in the middle of an upgrade also leaves those timers
+off until the repeated upgrade succeeds.
 
 Backup and deployment both lock `.rootedops-backup.lock` under the exported
 `LOCAL_STAGING_PARENT`, then the canonical dotenv value, defaulting to
