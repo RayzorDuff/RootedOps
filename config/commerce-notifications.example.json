@@ -19,5 +19,14 @@
     "valid_from": "REPLACE",
     "valid_through": "REPLACE"
   },
+  "paid_completion": {
+    "enabled": false,
+    "version": 1,
+    "policy_id": "REPLACE-with-reviewed-policy-id",
+    "reviewer": "REPLACE",
+    "review_reference": "REPLACE",
+    "valid_from": "REPLACE",
+    "valid_through": "REPLACE"
+  },
   "_note": "Fail-closed template. RootedOps synchronizes validated MushroomProcess fulfillment events to WooCommerce (/wp-json/rootedops/v1/orders/{id}/fulfillment-events); WooCommerce and its existing configured WordPress mailer own all customer emails, templates, branding, and sender identity. Set cutoff_iso after historical pre-activation orders so historical orders never emit retrospective emails."
 }

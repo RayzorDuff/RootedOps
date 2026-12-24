@@ -1,5 +1,7 @@
 name: Commerce integration contracts
 on:
+  push:
+    paths: ['scripts/commerce_history_*', 'scripts/commerce_frappe_ci.sh', 'scripts/commerce_ecwid_*', 'integrations/commerce/shipment_notifications.py', 'integrations/commerce/paid_completion.py']
   pull_request:
     paths: ['integrations/commerce/**', 'erpnext/apps/rootedops_commerce/**', 'tests/test_commerce*', 'tests/php/commerce-checkout-tax-native.php', 'scripts/commerce_woo_webhook_ci.sh', 'wordpress/dank-mu-plugins/rootedops-jurisdiction.php', '.github/workflows/commerce-integration.yml']
 permissions:

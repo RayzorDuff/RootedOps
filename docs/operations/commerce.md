@@ -1495,7 +1495,25 @@ python integrations/commerce/shipment_notifications.py reconcile-completions \
 
 **Turn it off.** Set `enabled` to `false` in the block and activate again, or clear both `DANK_MP_ZERO_BALANCE_*` settings and recreate WordPress. Completed orders keep their records.
 
-Orders with an amount to pay are never covered. They keep the separate Clover review described in the [integration guide](../../integrations/commerce/README.md).
+Orders with an amount to pay are never covered by this policy. They use the paid policy below, or keep the separate Clover review described in the [integration guide](../../integrations/commerce/README.md).
+
+#### Paid orders
+
+A second reviewed policy completes delivered Clover orders without a per-order command. Disputes are handled as exceptions. Before signing, the worker reads the payment from Clover and refuses a refund, void, reversal or any dispute or chargeback field on it; WooCommerce separately refuses an order marked `_rootedops_disputed` or `_rootedops_chargeback`, or with a refund. **A dispute that exists only in the acquirer's dispute tool is not visible to this check.** Watch that tool, and when a dispute arrives add the order to `exceptions` and activate again.
+
+The order must also have matching admitted payment evidence and a terminal receipt for every package. WooCommerce completes it once and sends its normal completed-order email once, or none when a delivery email already went out. An uncertain reply is read back, never repeated blindly.
+
+1. `sudo python3 scripts/commerce_credentials.py generate --dotenv "$PWD/.env" --name DANK_MP_PAID_COMPLETION_KEY`. The notifications settings then also receive the three `CLOVER_LIVE_*` values already in `.env`.
+2. Write the policy to a private file (0600). The period may be at most 366 days; earlier orders stay with the operator.
+
+```json
+{"enabled": true, "version": 1, "policy_id": "paid-2027", "reviewer": "NAME", "review_reference": "REFERENCE",
+ "valid_from": "2027-01-01T00:00:00Z", "valid_through": "2028-01-01T00:00:00Z"}
+```
+
+3. Follow the activation steps above with `plan --paid-completion-review "$REVIEW"` and set `DANK_MP_PAID_COMPLETION_POLICY` to the same `policy_id`. `DANK_MP_CLOVER_MERCHANT` and `DANK_MP_COMPLETION_KEY` must already be set.
+
+To turn it off, set `enabled` to `false` and activate again, or clear both `DANK_MP_PAID_COMPLETION_*` settings and recreate WordPress. The journal lists what each waiting order is waiting for. Completion records are the worker ledger and the WooCommerce order receipt.
 
 #### Quiet shops and missed webhooks
 
