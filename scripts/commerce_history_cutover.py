@@ -104,7 +104,11 @@ def compile_orders(source, woo, erp, *, complete=False):
             raise ValueError('Tax-inclusive source order requires explicit mapping: ' + oid)
         total, tax, subtotal = [money(raw[key], oid + ' ' + key) for key in ('total', 'tax', 'subtotal')]
         shipping = money((raw.get('shippingOption') or {}).get('shippingRate', 0))
-        discount = money(raw.get('discount', 0), oid + ' discount') + money(raw.get('couponDiscount', 0), oid + ' couponDiscount')
+        discount = money(raw.get('discount', 0), oid + ' discount')
+        coupon = money(raw.get('couponDiscount', 0), oid + ' couponDiscount')
+        # Ecwid documents `discount` as already containing the coupon. Use whichever reading balances exactly.
+        if total == subtotal + shipping + tax - discount - coupon or coupon > discount:
+            discount += coupon
         if total != subtotal + shipping + tax - discount or discount > subtotal:
             raise ValueError('Source order components do not balance: ' + oid)
         if raw.get('usdTotal') is not None and money(raw['usdTotal']) != total:

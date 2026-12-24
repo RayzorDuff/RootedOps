@@ -6,6 +6,26 @@ Policy renewals are strictly **coordinated, explicitly authorized per determinat
 
 ---
 
+## Before the year changes
+
+- **Policy days are UTC.** A window ending `2026-12-31` closes at 00:00 UTC on January 1, which is 17:00 Mountain Time on December 31. A window starting `2027-01-01` cannot be activated earlier. From that moment until [step 4](#step-4-coordinated-prospective-activation) is finished, checkout refuses tax verification and no order is admitted. Stage and audit the candidates beforehand, and have the reviewer present at activation.
+- Get every review reference in [section 2](#2-explicit-reviewed-authority-per-determination) first. The tool refuses to invent or reuse one.
+- Check which files the services really use:
+
+```bash
+# Expect 0. Any other number means checkout reads a generated catalog runtime; renew that file as well.
+sudo grep -c '^COMMERCE_CHECKOUT_CATALOG_RUNTIME=' /run/rootedops/commerce-checkout-tax.env
+# Expect no output: the running copies match the installed policies.
+sudo cmp /etc/rootedops/commerce-order.json /run/rootedops/commerce-order.json
+sudo cmp /etc/rootedops/commerce-checkout-tax.json /run/rootedops/commerce-checkout-tax.json
+# Expect 0: the operator API carries no policy of its own.
+sudo grep -c 'channel_tax_policy' /etc/rootedops/commerce-order-operator.json
+```
+
+This procedure does not renew the completion policies in `commerce-notifications.json`. Each has its own `valid_through`; see the [ordinary operating policy](commerce.md#ordinary-operating-policy).
+
+---
+
 ## 1. Participants and Policy Ownership
 
 Every active renewal spans four participants that must agree on policy identity, validity windows, and canonical SHA-256 digests:
@@ -107,7 +127,7 @@ sudo python3 scripts/commerce_policy_renewal.py audit \
 
 ### Step 2: Stage Reviewed `0600` Renewal Candidates
 
-Stage each participant config to a separate `0600` candidate file using the **exact same channel tax flags** across worker, checkout, and ERP so all three compute the identical canonical `channel_tax_policy` SHA-256 digest:
+Add `--zero-consideration-review-reference` to all three commands if the policy has a `zero_consideration` section; the tool names every scope still missing a reference. Stage each participant config to a separate `0600` candidate file using the **exact same channel tax flags** across worker, checkout, and ERP so all three compute the identical canonical `channel_tax_policy` SHA-256 digest:
 
 ```bash
 umask 077
@@ -205,26 +225,57 @@ sudo python3 scripts/commerce_policy_renewal.py audit \
 
 Perform activation strictly on or after the new `valid_from` UTC date (never deploy a future-effective-only policy to live services before `valid_from`, because `checkout_tax.py` `/health` returns `503` and `channel_tax.py` / `tax_contract.py` reject out-of-window orders):
 
-1. **Drain and pause admission**: Wait for any in-flight `rootedops-order-admission.service` run to finish and stop `rootedops-order-admission.timer`. Leave `rootedops-order-receiver.service` and `rootedops-order-operator.service` running.
-2. **Verify ERP fiscal year**: Confirm ERPNext has an active Fiscal Year covering the new `valid_from`..`valid_through` window before installing the renewed routine policy.
-3. **Install ERPNext `site_config.json`** atomically (`0600`) with `commerce_channel_tax_policy_history` and `commerce_routine_order_history` intact; reload ERPNext workers as required.
-4. **Install persistent and runtime worker & checkout configs** atomically (`0600`):
-   - Replace `/etc/rootedops/commerce-order.json` and update `/run/rootedops/commerce-order.json` (or re-project runtime credentials).
-   - Replace `/etc/rootedops/commerce-checkout-tax.json` and update `/run/rootedops/commerce-checkout-tax.json` (and regenerate `COMMERCE_CHECKOUT_CATALOG_RUNTIME` if dynamic catalog is active).
-5. **Reload/restart `rootedops-checkout-tax.service`** and verify `GET /health` reports `"policy_current": true` and `"policy_sha256": "<NEW_POLICY_SHA256>"`.
-6. **Synchronize WordPress checkout policy digest**: Update the protected WordPress `rootedops-jurisdiction.php` configuration to pin `policy_sha256` to `$NEW_POLICY_SHA256` (matching `GET /health`), and verify `/calculate` and `/verify` with a synthetic address probe.
-7. **Run live post-activation audit**:
+1. **Drain and pause admission**: Stop `rootedops-order-admission.timer` and wait for a running `rootedops-order-admission.service` to finish. The receiver keeps queuing orders.
+2. **Verify ERP fiscal year**: ERPNext must have an active Fiscal Year covering the new window.
+3. **Install ERPNext `site_config.json`**, keeping its owner and mode. `ERP_SITE_CONFIG` is its full host path:
+
+```bash
+sudo chown --reference="$ERP_SITE_CONFIG" "$ERP_SITE_CONFIG.2027"
+sudo chmod --reference="$ERP_SITE_CONFIG" "$ERP_SITE_CONFIG.2027"
+sudo mv "$ERP_SITE_CONFIG.2027" "$ERP_SITE_CONFIG"
+```
+
+4. **Install the worker and checkout policies** in both places:
+
+```bash
+for name in commerce-order commerce-checkout-tax; do
+  sudo install -m 600 "/etc/rootedops/$name.json.2027" "/etc/rootedops/$name.json"
+  sudo install -m 600 "/etc/rootedops/$name.json.2027" "/run/rootedops/$name.json"
+done
+```
+
+5. **Activate checkout tax again** and restart it, then verify `GET /health` reports `"policy_current": true` and `"policy_sha256": "<NEW_POLICY_SHA256>"`:
+
+```bash
+SHA=$(sudo sha256sum /run/rootedops/commerce-checkout-tax.json | cut -d' ' -f1)
+sudo python3 scripts/deploy_commerce_release_b.py activate --component checkout-tax \
+  --config /run/rootedops/commerce-checkout-tax.json --confirm-policy-sha256 "$SHA"
+sudo systemctl restart rootedops-checkout-tax.service rootedops-order-receiver.service
+```
+
+6. **Synchronize the WordPress digest**: set `policy_sha256` in the installation's protected checkout configuration (the `rootedops_checkout_tax_configuration` filter, or the file named by `ROOTEDOPS_CHECKOUT_CATALOG_FILE`) to `$NEW_POLICY_SHA256`, and check one checkout with a synthetic address. Do not pay.
+7. **Run the live audit**:
 
 ```bash
 sudo python3 scripts/commerce_policy_renewal.py audit \
   --config /etc/rootedops/commerce-order.json \
   --checkout-config /etc/rootedops/commerce-checkout-tax.json \
-  --erp-site-config /path/to/sites/<erp-site>/site_config.json \
-  --wp-policy-digest "$NEW_POLICY_SHA256" \
-  --erp-item-reviews /run/rootedops/erp-item-reviews.json
+  --erp-site-config "$ERP_SITE_CONFIG" \
+  --wp-policy-digest "$NEW_POLICY_SHA256"
 ```
 
-8. **Resume admission**: Once the live audit exits `0`, re-enable/start `rootedops-order-admission.timer`. Paid orders checked out immediately prior to cutover continue verifying cleanly via `channel_tax_policy_history` and `commerce_channel_tax_policy_history`.
+8. **Activate admission again.** The worker refuses every run while its activation names the old file:
+
+```bash
+SHA=$(sudo sha256sum /run/rootedops/commerce-order.json | cut -d' ' -f1)
+sudo python3 scripts/deploy_commerce_release_b.py activate --component admission \
+  --config /run/rootedops/commerce-order.json --confirm-policy-sha256 "$SHA"
+sudo systemctl start rootedops-order-admission.timer
+sudo systemctl start rootedops-order-admission.service
+sudo journalctl -u rootedops-order-admission.service -n 20
+```
+
+Use `gift-admission` instead where that is the installed worker. Orders paid before the change verify against `channel_tax_policy_history`.
 
 ---
 
@@ -234,7 +285,7 @@ If verification fails or any participant drifts during cutover:
 
 1. **Fence admission immediately**: Stop `rootedops-order-admission.timer` (leave receiver and operator running so incoming webhooks continue queuing safely).
 2. **Stop or revert the checkout verifier**: Stop `rootedops-checkout-tax.service` while restoring configs so no checkout receives a mismatched proof.
-3. **Restore previous coordinated configs** (`0600`) from the Step 1 snapshot across ERPNext `site_config.json`, `/etc/rootedops/commerce-order.json`, `/etc/rootedops/commerce-checkout-tax.json` (and `/run/rootedops/*` runtime copies), and restore WordPress `policy_sha256` to `$CURRENT_WP_POLICY_SHA256`.
+3. **Restore previous coordinated configs** (`0600`), then activate `checkout-tax` and admission again as in step 4. Restore from the Step 1 snapshot across ERPNext `site_config.json`, `/etc/rootedops/commerce-order.json`, `/etc/rootedops/commerce-checkout-tax.json` (and `/run/rootedops/*` runtime copies), and restore WordPress `policy_sha256` to `$CURRENT_WP_POLICY_SHA256`.
 4. **Preserve historical provenance**: If any paid order was already verified under `$NEW_POLICY_SHA256` before rollback, keep that policy in `channel_tax_policy_history` and `commerce_channel_tax_policy_history` (and its routine policy in `commerce_routine_order_history`) until every affected paid order and shipment receipt is reconciled. Never delete signed checkout proofs or historical policy entries prematurely.
 5. **Re-verify**: Restart `rootedops-checkout-tax.service`, confirm `GET /health` matches `$CURRENT_WP_POLICY_SHA256`, re-run `commerce_policy_renewal.py audit`, and only then resume `rootedops-order-admission.timer`.
 
