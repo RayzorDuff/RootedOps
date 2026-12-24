@@ -1,7 +1,7 @@
 name: Commerce integration contracts
 on:
   push:
-    paths: ['scripts/commerce_history_*', 'scripts/commerce_frappe_ci.sh', 'scripts/commerce_ecwid_*', 'integrations/commerce/shipment_notifications.py', 'integrations/commerce/paid_completion.py', 'integrations/commerce/cash_orders.py', 'tests/php/commerce-admin-orders-native.php', 'erpnext/apps/rootedops_commerce/rootedops_commerce/routine_cash.py']
+    paths: ['scripts/commerce_history_*', 'scripts/commerce_frappe_ci.sh', 'scripts/commerce_ecwid_*', 'integrations/commerce/shipment_notifications.py', 'integrations/commerce/paid_completion.py', 'integrations/commerce/cash_orders.py', 'tests/php/commerce-admin-orders-native.php', 'erpnext/apps/rootedops_commerce/rootedops_commerce/routine_cash.py', 'erpnext/apps/rootedops_commerce/rootedops_commerce/tests/test_routine_order.py', '.github/workflows/commerce-integration.yml']
   pull_request:
     paths: ['integrations/commerce/**', 'erpnext/apps/rootedops_commerce/**', 'tests/test_commerce*', 'tests/php/commerce-*-native.php', 'scripts/commerce_woo_webhook_ci.sh', 'wordpress/dank-mu-plugins/rootedops-jurisdiction.php', 'wordpress/dank-mu-plugins/rootedops-fulfillment.php', '.github/workflows/commerce-integration.yml']
 permissions:
