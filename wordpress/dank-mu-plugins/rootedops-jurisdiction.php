@@ -564,13 +564,10 @@ function rootedops_is_admin_order($order): bool {
     return $order->get_created_via() === 'admin' || $order->has_status('auto-draft');
 }
 
-/** The reason why tax is missing, shown in the order's totals. It never contains an address or a product. */
-function rootedops_admin_tax_notice(int $order_id, ?string $message = null): string {
-    static $notices = [];
-    if ($message !== null) {
-        $notices[$order_id] = $message;
-    }
-    return $notices[$order_id] ?? '';
+/** Keep the reason why tax is missing until the next calculation. It never contains an address or a product. */
+function rootedops_admin_tax_notice($order, string $message): void {
+    $message === '' ? $order->delete_meta_data('_rootedops_tax_notice')
+        : $order->update_meta_data('_rootedops_tax_notice', $message);
 }
 
 /**
@@ -664,11 +661,11 @@ function rootedops_admin_order_taxes(array $location, $order): void {
                 $rates[$product] = rootedops_dynamic_native_rates($quotes[$product] ?? null);
             }
         }
-        rootedops_admin_tax_notice($order->get_id(), '');
+        rootedops_admin_tax_notice($order, '');
     } catch (Throwable $error) {
         $rates = [];
         // Other errors are in the rootedops-checkout-tax log, with the correlation of the ERPNext tax service.
-        rootedops_admin_tax_notice($order->get_id(), $error instanceof DomainException ? $error->getMessage()
+        rootedops_admin_tax_notice($order, $error instanceof DomainException ? $error->getMessage()
             : 'The tax service refused this order. See the log rootedops-checkout-tax.');
     }
     foreach ($items as $item) {
@@ -682,7 +679,8 @@ function rootedops_admin_order_taxes(array $location, $order): void {
 }
 
 add_action('woocommerce_admin_order_totals_after_tax', static function ($order_id): void {
-    $message = rootedops_admin_tax_notice((int) $order_id);
+    $order = wc_get_order($order_id);
+    $message = $order ? (string) $order->get_meta('_rootedops_tax_notice') : '';
     if ($message !== '') {
         echo '<tr><td colspan="3" class="rootedops-tax-error" style="color:#b32d2e;text-align:right"><strong>'
             . esc_html('Sales tax is NOT calculated. ' . $message) . '</strong></td></tr>';
@@ -691,6 +689,13 @@ add_action('woocommerce_admin_order_totals_after_tax', static function ($order_i
 
 function rootedops_cash_orders_enabled(): bool {
     return rootedops_checkout_tax_required() && defined('ROOTEDOPS_MP_CASH_ENABLED') && ROOTEDOPS_MP_CASH_ENABLED === true;
+}
+
+/** Everything that the tax verification covers, without its nonce, the status and later timestamps. */
+function rootedops_cash_tax_facts($order): string {
+    $facts = array_diff_key(rootedops_checkout_tax_payload($order, '', true),
+        array_flip(['checkout_nonce', 'status', 'date_modified_gmt', 'date_paid_gmt', 'meta_data']));
+    return hash('sha256', json_encode($facts, JSON_THROW_ON_ERROR));
 }
 
 /**
@@ -709,7 +714,13 @@ add_action('woocommerce_before_order_object_save', static function ($order): voi
         return;
     }
     try {
+        $facts = rootedops_cash_tax_facts($order);
+        if ($order->get_meta('rootedops_checkout_tax_v1')
+            && hash_equals($facts, (string) $order->get_meta('_rootedops_cash_tax_facts'))) {
+            return; // Back from On hold without a change. ERPNext already holds this exact evidence.
+        }
         rootedops_verify_before_payment($order, 'cod', false);
+        $order->update_meta_data('_rootedops_cash_tax_facts', $facts);
         return;
     } catch (Throwable $error) {
         $created = $order->get_date_created();

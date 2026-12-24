@@ -1142,7 +1142,7 @@ With checkout tax and dynamic Colorado tax enabled, **Recalculate** on the WooCo
 
 1. Add the products and exactly one shipping line. Choose its method. For delivery, use the exact name of a shipping method in the address's zone. For pickup, choose *Pickup*; tax for pickup needs exactly one enabled pickup location, the first in the list.
 2. Enter the full shipping address and choose **Create** or **Update**. The tax service needs the saved street address.
-3. Choose **Recalculate** and compare the tax. If tax could not be calculated, the totals show *Sales tax is NOT calculated* with the reason. An empty tax without that text means that the reviewed tax is zero.
+3. Choose **Recalculate** and compare the tax. If tax could not be calculated, the totals show *Sales tax is NOT calculated* with the reason. The reason stays there until the next successful calculation. After a successful calculation, an empty tax means that the reviewed tax is zero.
 
 Fee lines have no reviewed tax treatment and are refused. A request that the tax service refused is in the WooCommerce log `rootedops-checkout-tax` with a correlation ID. The Clover notice about manual entry on this screen has nothing to do with tax.
 
@@ -1479,11 +1479,10 @@ What happens to the money and the documents:
 
 **Enable it.** Install MushroomProcess migration 107, this release and the MushroomProcess Appsmith export first. Every setting is off by default.
 
-1. Generate the keys. Copy `COMMERCE_CASH_EVIDENCE_KEY` to `commerce_cash_accounting.evidence_hmac` in the private ERPNext site configuration. Leave `commerce_cash_accounting.enabled` unchanged; it belongs to the individually approved receipts.
+1. Generate the receipt key. Copy `COMMERCE_CASH_EVIDENCE_KEY` to `commerce_cash_accounting.evidence_hmac` in the private ERPNext site configuration. Leave `commerce_cash_accounting.enabled` unchanged; it belongs to the individually approved receipts.
 
 ```bash
 sudo python3 scripts/commerce_credentials.py generate --dotenv "$PWD/.env" --name COMMERCE_CASH_EVIDENCE_KEY
-sudo python3 scripts/commerce_credentials.py generate --dotenv "$PWD/.env" --name DANK_MP_CASH_COMPLETION_KEY
 ```
 
 2. In ERPNext, add the reviewed block to `commerce_routine_order`. The account must be an enabled USD Cash or Bank account of the company.
@@ -1498,14 +1497,21 @@ sudo python3 scripts/commerce_credentials.py generate --dotenv "$PWD/.env" --nam
 "cash": {"enabled": true, "review_reference": "REFERENCE", "deferred_methods": ["pickup_location:0"]}
 ```
 
-4. Write the completion policy to a private file (0600), in the same form as for paid orders and with its own `policy_id`, for example `cash-standing`. Use `plan --cash-completion-review "$REVIEW"` in the activation steps above. Without it, orders paid in cash stay in Processing.
-5. In `.env`, set `DANK_MP_CASH_ENABLED=1` and `DANK_MP_CASH_COMPLETION_POLICY` to the same `policy_id`. Recreate only the WordPress service and run `python3 scripts/dank-wordpress-production.py`.
+4. For automatic completion, write the policy to a private file (0600), in the same form as for paid orders and with its own `policy_id`, for example `cash-standing`. Use `plan --cash-completion-review "$REVIEW"` in the activation steps above. Set `DANK_MP_CASH_COMPLETION_POLICY` in `.env` to the same `policy_id` and generate the key; set both or neither. Without them, orders paid in cash stay in Processing.
+
+```bash
+sudo python3 scripts/commerce_credentials.py generate --dotenv "$PWD/.env" --name DANK_MP_CASH_COMPLETION_KEY
+```
+
+5. In `.env`, set `DANK_MP_CASH_ENABLED=1`. Recreate only the WordPress service and run `python3 scripts/dank-wordpress-production.py`.
 6. Project the settings and activate `admission` and `notifications` again. Activation refuses when a needed setting is missing.
 7. Add `cod` to `gateways` in the private checkout tax configuration, and enable *Cash on delivery* in WooCommerce. Administrators can now use it. The shop offers cash only for the methods that you select under *Enable for shipping methods*, and hides it while that list is empty.
 
 The order worker journal reports `cash_deferred`, `awaiting_cash_receipt` and `accounted` for each order, or a short code for a step that is retried, such as `erp:http_error`.
 
 **Turn it off.** Clear *Enable for shipping methods* so that the shop stops offering cash, finish or cancel the open cash orders, remove `cod` from `gateways`, then set `enabled` to `false` in the `routine_order_policy.cash` block and activate `admission` again. Receipts that are not posted yet wait until cash is enabled again.
+
+**When policies are renewed.** An open cash order is posted under the policy that admitted it. Keep that policy in `commerce_routine_order_history` in ERPNext until its open cash orders are paid or cancelled.
 
 **Limits.** Split payments, partial payments and cash refunds are not supported; accounting corrects a returned payment by hand. A refused local delivery that already left the building is not returned to stock automatically. An administrator's order with a zero total, or with a payment method other than cash or the card payment link, keeps the existing review.
 

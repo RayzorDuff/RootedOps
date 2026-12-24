@@ -7,12 +7,14 @@ from datetime import datetime, timezone
 import hmac
 import json
 import re
+from time import monotonic
 
 from customer_signals import ERPRequestError
 from payment_reconciliation import post_and_verify
 
 METHOD = re.compile(r'[a-z][a-z0-9_]{0,63}:[0-9]{1,10}')
 DUE_LIMIT = 20
+TIME_BUDGET = 45  # Seconds. The rest of the worker's run belongs to order admission.
 
 
 def load_policy(config):
@@ -71,8 +73,10 @@ def post_receipts(mp, erp, site, policy, secret, woo):
         raise ValueError('Private cash evidence key required')
     with mp.connect() as db:
         rows = db.execute('SELECT public.mp_commerce_cash_due(%s,%s)', (site, DUE_LIMIT)).fetchone()[0]
-    outcomes = []
+    outcomes, deadline = [], monotonic() + TIME_BUDGET
     for row in rows:
+        if monotonic() >= deadline:
+            break
         receipt, step, status = row['receipt_id'], 'erp', None
         try:
             if row['erp_site'] != mp.erp_site:
@@ -97,8 +101,8 @@ def post_receipts(mp, erp, site, policy, secret, woo):
             code = f'erp:{error.classification}' if isinstance(error, ERPRequestError) else step + '_error'
             call(mp, 'mp_commerce_cash_progress', dict(receipt_id=receipt, step='retry', error=code))
             status = code
-            if getattr(error, 'retryable', False):
+            if getattr(error, 'retryable', False) or step == 'woo':
                 outcomes.append(dict(order_id=row['external_order_id'], cash=status))
-                break  # ERPNext is unavailable. The other receipts wait for the next cycle.
+                break  # The other system may be unavailable. The other receipts wait for the next cycle.
         outcomes.append(dict(order_id=row['external_order_id'], cash=status))
     return outcomes

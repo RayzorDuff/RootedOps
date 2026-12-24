@@ -37,7 +37,7 @@ jobs:
       PGPASSWORD: synthetic-only
       PGDATABASE: commerce_test
       COMMERCE_STAGING_ONLY: '1'
-      MUSHROOMPROCESS_REVISION: 6fee68b91ed4d8788464d8426006bf5a372effaf
+      MUSHROOMPROCESS_REVISION: 77f38035666fb25c1623716dc81394750f04cd45
       COMMERCE_INBOX_DSN: postgresql://commerce_test:synthetic-only@localhost:5432/commerce_test
     steps:
       - uses: actions/checkout@v4
@@ -105,11 +105,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Native Frappe/ERPNext v16 disposable site
+        shell: bash
         run: |
+          set -o pipefail
           docker run --rm --network host --entrypoint bash -e COMMERCE_NATIVE_CI=1 \
             -v "$PWD/erpnext/apps/rootedops_commerce:/opt/rootedops_commerce:ro" \
             -v "$PWD/scripts/commerce_frappe_ci.sh:/opt/commerce_frappe_ci.sh:ro" \
-            frappe/erpnext:v16.13.0 /opt/commerce_frappe_ci.sh
+            frappe/erpnext:v16.13.0 /opt/commerce_frappe_ci.sh 2>&1 | tee "$RUNNER_TEMP/frappe.log" || {
+              # Show the synthetic test failure on the check itself, not only in the log.
+              python3 -c 'import sys; print("::error title=Native ERPNext tests::" + sys.stdin.read()[-3500:].replace("%", "%25").replace("\r", "").replace("\n", "%0A"))' < "$RUNNER_TEMP/frappe.log"
+              exit 1
+            }
   appsmith-harness-contracts:
     name: SignatureGate offline harness contracts (not browser E2E)
     runs-on: ubuntu-latest

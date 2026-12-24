@@ -342,7 +342,7 @@ def routine_cycle(inbox, mp, config):
             partial(woo_request, config['woo_origin'], os.environ['WOO_MP_AUTHORIZATION'], 'POST', destination=DEST))
     proof_required = tax.get('prepayment_required') is True
     deadline = monotonic() + 60
-    for order_id in inbox.routine_order_ids(SITE, cutoff.isoformat() + '+00:00', due_only=proof_required):
+    for order_id in inbox.routine_order_ids(SITE, cutoff.isoformat() + '+00:00', due_only=proof_required, cash=cash is not None):
         if proof_required and monotonic() >= deadline:
             break
         key = ('woocommerce', SITE, order_id)

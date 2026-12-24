@@ -282,6 +282,28 @@ class CheckoutAdmissionTest(unittest.TestCase):
         self.assertIsNone(self.last_error(5601))
         self.assertEqual((len(self.cash_calls), len(self.projected), self.available(mapping)), (3, 1, 2))
 
+    def test_order_returns_from_on_hold_and_can_still_be_paid(self):
+        self.enable_cash('flat_rate:17')
+        mapping, code = self.product(264, stock=1, review=SUPPLY)
+        order = self.cash_order(5607, 264, code, status='processing', created_via='admin')
+        self.deliver(order, 'processing')
+        self.cycle()
+        self.deliver(order, 'on-hold', 'T13:00:00')
+        self.cycle()
+        with self.assertRaisesRegex(Exception, 'admitted and Processing'):
+            self.receive(5607)
+        self.deliver(order, 'processing', 'T14:00:00')
+        self.cycle()
+        self.assertIsNone(self.last_error(5607))
+        self.assertEqual((self.state(5607)['preparation_released'], self.available(mapping)), (True, 0))
+        self.receive(5607)
+        self.assertIn(dict(order_id='5607', cash='accounted'), self.cycle())
+        # Turned off, a finished or open cash order is not picked again and leaves room for other orders.
+        self.deliver(order, 'processing', 'T15:00:00')
+        self.config['cash_orders_enabled'] = False
+        self.cycle()
+        self.assertEqual(self.cycle(), [])
+
     def test_cash_already_received_and_other_methods_wait_for_the_receipt(self):
         self.enable_cash('pickup_location:0')
         mapping, code = self.product(261, stock=2, review=SUPPLY)

@@ -312,7 +312,7 @@ class TestRoutineOrder(IntegrationTestCase):
                     with patch.dict(policy, max_order_total='9.99'):
                         with self.assertRaises(CommerceAdmissionLimitError):
                             stage_order(packet)
-                if dynamic:
+                if dynamic and not cash:
                     from rootedops_commerce.order_service import CommerceTaxClassError
 
                     with patch('rootedops_commerce.item_tax_review.verify_checkout_review', side_effect=ValueError('differs')):
@@ -409,7 +409,15 @@ class TestRoutineOrder(IntegrationTestCase):
         self.assertEqual(frappe.db.get_value('Sales Order', staged['sales_order'], 'docstatus'), 0)
 
         self.assertEqual(read_receipt(json.dumps(receipt), sign(receipt), allow_missing=True), {'status': 'not_posted'})
-        first = post_receipt(json.dumps(receipt), sign(receipt))
+        # The customer pays after the policies were renewed.
+        renewed = dict(policy, policy_id='routine-renewed', tax_policy_id='tax-renewed')
+        later = dict(receipt, routine_policy_id='routine-renewed')
+        with patch.dict(frappe.conf, commerce_routine_order=renewed, commerce_routine_order_history={}):
+            with self.assertRaisesRegex(ValueError, 'Retained routine'):
+                post_receipt(json.dumps(later), sign(later))
+        with patch.dict(frappe.conf, commerce_routine_order=renewed,
+                        commerce_routine_order_history={policy['policy_id']: dict(policy)}):
+            first = post_receipt(json.dumps(later), sign(later))
         self.assertEqual(first, post_receipt(json.dumps(receipt), sign(receipt)))
         self.assertEqual(first, read_receipt(json.dumps(receipt), sign(receipt)))
         self.assertEqual((count('Sales Invoice'), count('Payment Entry')), (before[0] + 1, before[1] + 1))

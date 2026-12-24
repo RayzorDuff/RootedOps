@@ -52,7 +52,8 @@ def _scope(data, policy, state, order, received_day):
     """The staged unpaid order that this receipt pays, checked again. Returns the posting day."""
     from erpnext.accounts.utils import get_fiscal_year
 
-    evidence = checkout_for_state(state, order)
+    # Payment can follow days later. A retained earlier policy still proves the order it admitted.
+    evidence = checkout_for_state(state, order, shipment=True)
     day = max(str(order.transaction_date), received_day)
     if (state.status not in ('processing', 'completed') or state.revision != data['source_revision']
             or order.name != data['sales_order'] or order.docstatus not in (0, 1) or order.currency != data['currency']
@@ -77,8 +78,8 @@ def _account(cash, order):
 
 
 def _basis(data):
-    # A later WooCommerce revision of the same order must find the same receipt.
-    return {key: value for key, value in data.items() if key != 'source_revision'}
+    # A later WooCommerce revision or a renewed policy must find the same receipt.
+    return {key: value for key, value in data.items() if key not in ('source_revision', 'routine_policy_id')}
 
 
 def _documents(data, state, order, account, day):

@@ -95,13 +95,16 @@ add_filter('wp_mail', static function ($args) use (&$mail) {
 }, 1);
 $address = ['country' => 'US', 'state' => 'CO', 'postcode' => '80777', 'city' => 'Synthetic', 'address_1' => '12 Fixture St'];
 /** The order screen: create the draft, save the address and method, then choose Recalculate. */
-$recalculate = static function (int $id, array $typed): string {
-    $order = wc_get_order($id);
-    $order->calculate_taxes($typed);
-    $order->calculate_totals(false);
+$notice_for = static function (int $id): string {
     ob_start();
     do_action('woocommerce_admin_order_totals_after_tax', $id);
     return ob_get_clean();
+};
+$recalculate = static function (int $id, array $typed) use ($notice_for): string {
+    $order = wc_get_order($id);
+    $order->calculate_taxes($typed);
+    $order->calculate_totals(false);
+    return $notice_for($id);
 };
 $enter = static function (string $method, string $title, array $changes = []) use ($product, $address): int {
     $order = new WC_Order();
@@ -129,6 +132,8 @@ $expect(str_contains($recalculate($draft->get_id(), $address), 'Save the order f
 $typed = array_intersect_key($address, array_flip(['country', 'state', 'postcode', 'city']));
 $id = $enter('flat_rate', 'Flat rate');
 $notice = $recalculate($id, array_replace($typed, ['postcode' => '80778']));
+wc_get_order($id)->save();
+$expect($notice_for($id) === $notice, 'The missing tax was no longer reported after another save');
 $expect(str_contains($notice, 'NOT calculated') && str_contains($notice, 'address was changed')
     && (float) wc_get_order($id)->get_total_tax() === 0.0, 'Tax was calculated for an address that is not saved');
 $notice = $recalculate($id, $typed);
@@ -173,6 +178,21 @@ foreach ([$id, $pickup] as $target) {
         && end($verified)['tender'] === 'cash' && !isset(end($verified)['payment_method']), 'Verified cash order was not released');
     $expect($order->is_paid() && !$order->get_date_paid() && !$order->get_transaction_id(), 'Processing recorded a payment');
 }
+
+$evidence = wc_get_order($id)->get_meta('rootedops_checkout_tax_v1');
+wc_get_order($id)->update_status('on-hold');
+$verifier = 'down';
+wc_get_order($id)->update_status('processing');
+$expect(wc_get_order($id)->has_status('processing') && wc_get_order($id)->get_meta('rootedops_checkout_tax_v1') === $evidence,
+    'An unchanged order lost its evidence after On hold');
+wc_get_order($id)->update_status('on-hold');
+$order = wc_get_order($id);
+array_values($order->get_items())[0]->set_props(['quantity' => 2, 'subtotal' => '20', 'total' => '20']);
+$order->save();
+$recalculate($id, $typed);
+wc_get_order($id)->update_status('processing');
+$expect(wc_get_order($id)->has_status('pending'), 'A changed order kept its old evidence');
+$verifier = 'up';
 
 // 4. Storefront cash is offered only for named methods, and WooCommerce does not record a payment either.
 $cod = new WC_Gateway_COD();

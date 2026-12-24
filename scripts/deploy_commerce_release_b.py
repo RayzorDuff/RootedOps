@@ -424,6 +424,9 @@ def check_operating_requirements(component: str, cfg: dict, run_dir: Path) -> No
             raise ValueError('shipment_delivery_enabled requires these staged settings: ' + ', '.join(sorted(missing)))
     if component == 'admission':
         from cash_orders import load_policy
+        cash = (cfg.get('routine_order_policy') or {}).get('cash') or {}
+        if cash.get('enabled') is True and cfg.get('cash_orders_enabled') is not True:
+            raise ValueError('routine_order_policy.cash requires cash_orders_enabled')
         if load_policy(cfg):
             missing = {'COMMERCE_CASH_EVIDENCE_KEY', 'COMMERCE_CHECKOUT_TAX_EVIDENCE_KEY',
                        'WOO_MP_AUTHORIZATION'} - projected_names(run_dir / 'commerce-order-worker.env')
