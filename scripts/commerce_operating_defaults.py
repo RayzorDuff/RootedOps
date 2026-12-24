@@ -58,7 +58,7 @@ def defaults(config, zero_balance=None):
     if notices is None:
         notes.append('commerce-notifications.json is missing: install the reviewed notifications policy first')
     else:
-        wanted['commerce-notifications.json'] = dict(enabled=True)
+        wanted['commerce-notifications.json'] = dict(enabled=True, send_delivered_email=True, send_collected_email=True)
         if zero_balance:
             wanted['commerce-notifications.json']['zero_balance_completion'] = zero_balance
         elif not (notices.get('zero_balance_completion') or {}).get('enabled'):
@@ -128,6 +128,12 @@ def status(config, run_dir=Path('/run/rootedops'), systemd=Path('/etc/systemd/sy
                                  last_run=ran or None,
                                  last_result=_systemctl('show', '-p', 'Result', '--value', unit + '.service', run=run) if ran else None,
                                  local_overrides=overrides)
+        timer = report[component]['timer']
+        report[component]['attention'] = (
+            f'Authorized but not running. Start it with: sudo systemctl start {unit}.timer'
+            if report[component]['authorized'] and timer not in ('active', 'activating') else
+            'The last run failed. Inspect: sudo journalctl -u ' + unit + '.service -n 50'
+            if report[component]['authorized'] and report[component]['last_result'] not in (None, 'success') else None)
     order = read(config / 'commerce-order.json') or {}
     legacy = [u for u in LEGACY_STOCK if _systemctl('is-active', u, run=run) in ('active', 'activating')
               or _systemctl('is-enabled', u, run=run) == 'enabled']
