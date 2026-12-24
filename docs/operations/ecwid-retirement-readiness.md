@@ -30,6 +30,18 @@ WooCommerce, ERPNext, MushroomProcess fulfillment, Clover payment, label printin
 
 ## 2. Capture the Ecwid source
 
+The snapshot can run before this code is merged or deployed. Use a separate checkout so the running services keep their files:
+
+```bash
+cd ~/RootedOps
+git fetch origin
+git worktree add --detach ~/RootedOps-snapshot "$REVIEWED_SHA"
+cd ~/RootedOps-snapshot
+sudo -v
+```
+
+Run sections 2 and 3 there, up to and including `snapshot`, with `--env-file "$HOME/RootedOps/.env"` for the capture. These read only: GET requests to Ecwid, read-only database transactions in ERPNext and MushroomProcess, and WooCommerce queries. Loading WordPress can start its due scheduled tasks, as a page visit does, and the n8n export writes one temporary file in that container. Do not run `missing` or `accounting` from this checkout. Afterwards: `git -C ~/RootedOps worktree remove ~/RootedOps-snapshot`.
+
 Export every workflow from each running n8n instance, then capture. The capture sends only GET requests to Ecwid.
 
 ```bash
@@ -39,7 +51,7 @@ sudo docker exec n8n rm /tmp/workflows.json
 sudo chown "$(id -un)" "$R/n8n-main.json" && chmod 600 "$R/n8n-main.json"
 
 python3 scripts/commerce_ecwid_capture.py "$R/capture-$(date +%F)" \
-  --env-file "$PWD/.env" --n8n-export main="$R/n8n-main.json" --media
+  --env-file "$HOME/RootedOps/.env" --n8n-export main="$R/n8n-main.json" --media
 export CAPTURE="$R/capture-$(date +%F)"
 (cd "$CAPTURE" && sha256sum --quiet -c SHA256SUMS)
 ```
