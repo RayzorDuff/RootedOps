@@ -121,6 +121,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 - Add opt-in Omnigent v0.24.0 production Compose integration (`omnigent` profile) with Authentik OIDC, registry-verified immutable image digests, fail-closed configuration validation, NGINX WebSocket vhosts, pinned native host registration helper, platform-independent AI resource capability registry, and optional backup/TestN-isolated recovery hooks.
 
 - Prepare Ecwid retirement (RootedOps #26, #131, #155). A read-only reconciliation compares a final Ecwid capture with WooCommerce, ERPNext and MushroomProcess, lists technical, accounting and open-order exceptions, imports only missing history, and creates draft invoices, payments and credit notes one reviewed step at a time without repeats. A capture tool produces the archive the retirement audit verifies, including the n8n writer inventory and catalog images. The audit accepts the owner's recorded deferral of Google and Meta replacement without claiming feed parity, and reviewed dispositions for open orders. A coupon that Ecwid already includes in the order discount is no longer counted twice. The 2027 renewal runbook now states the UTC cutover time and includes the component re-activation it was missing, and the renewed policy is tested against the checkout and ERPNext validators.
+- Add a standalone, operator-run SSH deploy-key helper for per-repository AI worker access, with repeatable configuration, conflict checks, read/write verification and no Omnigent deployment dependency (#317).
 
 ## [1.7.0] - 2026-12-03
 
