@@ -90,6 +90,15 @@ class Machine:
             time.sleep(1)
         raise AssertionError(f'{RESUME} did not finish: {state}\n' + self.journal())
 
+    def ended(self):
+        """Exit code of the boot service on a host where it leaves no answer behind, because nothing may be created."""
+        for _ in range(120):
+            found = dict(line.split('=', 1) for line in self.ssh(f'systemctl show {RESUME} -p ActiveState -p ExecMainExitTimestampMonotonic -p ExecMainStatus', check=False).stdout.splitlines())
+            if found.get('ActiveState') in ('inactive', 'failed') and found.get('ExecMainExitTimestampMonotonic', '0') != '0':
+                return int(found['ExecMainStatus'])
+            time.sleep(1)
+        raise AssertionError(f'{RESUME} did not finish: {found}\n' + self.journal())
+
     def journal(self):
         return self.ssh(f'journalctl -b --no-pager -o cat -u {RESUME} -u rootedops-commerce-observe.service | tail -40', check=False).stdout
 
@@ -348,7 +357,8 @@ def fenced():
     expect(host.active(), set(), 'running components')
     for _ in range(2):
         host.reboot()
-        expect((host.resumed()['started'], host.active()), ([], set()), 'after a reboot')
+        expect((host.ended(), host.active()), (0, set()), 'after a reboot')
+        host.ssh('! ls /run/rootedops/*-authorized /run/rootedops/*.env 2>/dev/null')
     digest = host.ssh('sha256sum /etc/rootedops/commerce-notifications.json').stdout.split()[0]
     refused = host.deploy('activate --component notifications --config /etc/rootedops/commerce-notifications.json --confirm-policy-sha256 ' + digest, check=False)
     assert refused.returncode and 'fenced' in refused.stderr, refused.stderr[-1500:]
@@ -397,15 +407,9 @@ def clone():
     subprocess.run(['qemu-img', 'create', '-q', '-f', 'qcow2', '-b', str(original.disk), '-F', 'qcow2', str(WORK / 'clone.qcow2')], check=True)
     host = Machine(WORK / 'clone.qcow2', '51113333', '52:54:00:00:00:02')
     host.power_on()
-    for _ in range(60):
-        state = host.ssh(f'systemctl show {RESUME} -p ExecMainStatus --value', check=False).stdout.strip()
-        if state == '3':
-            break
-        time.sleep(1)
-    expect(state, '3', 'boot service of the copy')
+    expect(host.ended(), 3, 'boot service of the copy')
     host.reboot()
-    time.sleep(20)
-    expect(host.active(), set(), 'running components of the copy')
+    expect((host.ended(), host.active()), (3, set()), 'the copy after another reboot')
     host.ssh('! ls /run/rootedops/*-authorized /run/rootedops/*.env 2>/dev/null')
     assert any('another machine' in a for a in attention())
     assert not [line for line in host.effects() if line.endswith(' for-the-original')]
