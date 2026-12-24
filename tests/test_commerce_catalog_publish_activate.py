@@ -59,6 +59,14 @@ class ApprovalTests(unittest.TestCase):
         outcome, woo = self.run_one(erp, approved_content={"fields": dict(fields, full_description="Other")})
         self.assertEqual(("failed", [], []), (outcome["status"], erp.published, woo.updates))
 
+    def test_search_texts_are_part_of_the_approval(self):
+        fields = {"title": px.CONTENT["public_title"], "short_description": px.CONTENT["short_description"],
+                  "full_description": px.CONTENT["full_description"], "seo_title": "Kit", "seo_description": "Grow it"}
+        content = {"publication_status": "Draft", "seo_title": "Kit", "seo_description": "Grow it"}
+        request = px.pub_request(approved_content={"fields": fields})
+        self.assertTrue(cm._content_approved(request, dict(px.CONTENT, **content)))
+        self.assertFalse(cm._content_approved(request, dict(px.CONTENT, **{**content, "seo_title": "Other"})))
+
     def test_changed_retired_or_unapproved_content_is_never_published(self):
         for status, approved, message in (("Draft", {"editorial_hash": "other"}, "differs from the content that was approved"),
                                           ("Draft", None, "ERPNext content is Draft"),

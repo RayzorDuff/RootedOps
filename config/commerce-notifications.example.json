@@ -6,7 +6,9 @@
   "woo_origin": "https://dankmushrooms.net",
   "cutoff_iso": "2026-12-15T00:00:00Z",
   "require_pickup_scheduled": true,
-  "send_delivered_email": false,
+  "send_delivered_email": true,
+  "send_collected_email": true,
+  "max_event_age_hours": 24,
   "zero_balance_completion": {
     "enabled": false,
     "version": 1,

@@ -424,6 +424,41 @@ function rootedops_dynamic_cart_taxable($cart): void {
 
 add_action('woocommerce_before_calculate_totals', 'rootedops_dynamic_cart_taxable', PHP_INT_MAX);
 
+/**
+ * Customers read "Greeley Sales Tax". The stored rate name keeps its jurisdiction identifier, because the signed
+ * checkout evidence, the order worker and ERPNext compare it. Only the displayed totals are changed here.
+ */
+function rootedops_customer_tax_label(string $label): string {
+    $name = preg_replace('/ \(CO [0-9a-f]{24}\)$/D', '', $label, 1, $count);
+    return $count && !preg_match('/\btax$/i', $name) ? $name . ' Tax' : $name;
+}
+
+function rootedops_customer_tax_totals($totals) {
+    foreach (is_array($totals) ? $totals : [] as $key => $total) {
+        if (is_object($total) && isset($total->label)) {
+            $totals[$key] = clone $total;
+            $totals[$key]->label = rootedops_customer_tax_label((string) $total->label);
+        }
+    }
+    return $totals;
+}
+
+add_filter('woocommerce_cart_tax_totals', 'rootedops_customer_tax_totals', PHP_INT_MAX);
+add_filter('woocommerce_order_get_tax_totals', 'rootedops_customer_tax_totals', PHP_INT_MAX);
+
+/** The cart cannot know the tax before the customer chooses pickup or enters a delivery address. */
+function rootedops_tax_timing_note(): string {
+    return rootedops_dynamic_tax_enabled()
+        ? '<p class="rootedops-tax-note">' . esc_html__('Sales tax depends on where you receive your order. It is added at checkout once you choose pickup or enter your delivery address.', 'rootedops') . '</p>'
+        : '';
+}
+
+add_filter('render_block_woocommerce/cart', static fn($html) => $html . rootedops_tax_timing_note());
+add_action('woocommerce_cart_totals_after_order_total', static function (): void {
+    $note = rootedops_tax_timing_note();
+    echo $note === '' ? '' : '<tr><td colspan="2">' . $note . '</td></tr>';
+});
+
 add_filter('woocommerce_shipping_method_add_rate_args', static function ($args) {
     if (rootedops_dynamic_tax_enabled()) {
         // Positive freight is admitted only after the separate reviewed

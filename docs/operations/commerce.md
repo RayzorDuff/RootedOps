@@ -573,6 +573,12 @@ Checkout reads it from ERPNext when a customer buys, so a published product need
 *Checkout tax enforcement* line describes the optional tax reconciler (`rootedops-catalog-tax.timer`);
 checkout does not depend on it.
 
+**Categories and search texts (MushroomProcess `106`).** The run copies the product categories of WooCommerce to
+MushroomProcess every 12 hours and on **Refresh Lists**; it only reads them. A new product gets the categories the
+operator chose, and its optional search title and description become part of the approved ERPNext content. Categories
+of existing products are edited in WooCommerce and never overwritten. Install this RootedOps revision before or
+together with migration 106: an older worker refuses to publish content that has search texts.
+
 **Deploy.** Pause catalog processing and the stock publisher, then use the
 [release entry point](commerce-release-b.md#8-install-or-upgrade) for the RootedOps revision and migration 105. Deploy the
 `rootedops_commerce` app from the same revision before verifying the
@@ -1128,6 +1134,13 @@ that is down blocks payment. Look for sanitized `checkout_tax` error codes
 and correlation IDs in the service journal. Keep the authorization marker
 absent across restore until the checkout environment is re-reviewed.
 
+#### Tax shown to customers
+
+The cart and checkout name each tax in plain words, for example *Colorado State Tax*. The stored WooCommerce rate
+names keep their identifiers, and the signed evidence and accounting do not change. Tax depends on where the customer
+receives the order, so the cart says that it is added at checkout, after the customer chooses pickup or enters the
+delivery address.
+
 #### Products at checkout
 
 WooCommerce decides what is for sale. Checkout asks ERPNext which Item a cart
@@ -1346,6 +1359,43 @@ sudo systemctl start rootedops-commerce-notifications.timer
 6. Check the result with `sudo python3 scripts/commerce_operating_defaults.py status`. It lists what is authorized and running, whether there is exactly one stock writer, and local systemd overrides. An install does not remove overrides. Keep each one until the maintained unit covers it, then remove it deliberately.
 
 The notifications, admission, stock and scheduler workers compare their policy with the activation at every start. If the policy was edited afterwards, the run stops and changes nothing.
+
+#### Emails to customers
+
+WooCommerce sends every customer email with its own mailer, templates and settings. The order confirmation is
+WooCommerce's own. The other emails follow what MushroomProcess recorded: the `notifications` component looks once a
+minute and hands each new step to WooCommerce. Opening, refreshing or selecting an order sends nothing.
+
+| Step recorded in MushroomProcess | Carrier | Local delivery | Customer pickup |
+| --- | --- | --- | --- |
+| First unit assigned to the order | Preparing order | Preparing order | Preparing order |
+| Package ready | Ready for shipment, with tracking | Ready for local delivery | Ready for pickup |
+| Handed over or departed | Shipped, with tracking | Out for local delivery | No email |
+| Delivered or collected | Delivered | Delivered | Picked up |
+
+- The carrier's *Ready for shipment* email needs a confirmed label. With `require_pickup_scheduled` it also waits for
+  the scheduled carrier pickup or a planned drop-off.
+- *Preparing order* is sent once for each order, the other emails once for each package. When an order has several
+  packages, the subject, heading and text say *Part of your order*.
+- WooCommerce's *Completed order* email is not sent when the customer already received the last email in the table.
+- A step older than `max_event_age_hours` (24 by default), or already overtaken by a later one, is recorded without an
+  email. Starting a worker that was stopped therefore does not send old news.
+- WooCommerce and the worker each keep a record of every step. A repeated run, a duplicate request, a restart or a
+  restored database does not send a second email. A refused email is tried again. When it is unknown whether an email
+  left, it is not repeated.
+- Turn a single email off in **WooCommerce > Settings > Emails**. The delivered and picked-up emails also need
+  `send_delivered_email` and `send_collected_email` in `commerce-notifications.json`.
+
+**Product Fulfillment** in MushroomProcess shows which emails WooCommerce recorded for the selected order, and warns
+when nothing followed the first assignment. If customers receive only the order confirmation, run:
+
+```bash
+sudo python3 scripts/commerce_operating_defaults.py status
+```
+
+`attention` names the problem and the command. An authorized component whose timer is stopped sends nothing. After a
+reboot no component is authorized, so activate it again as described above. The
+[event contract](../engineering/specifications/customer-notification-events.md) has the technical details.
 
 #### Orders that need no payment
 

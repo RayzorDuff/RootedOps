@@ -183,6 +183,22 @@ class Defaults(Private):
         self.assertEqual(report['stock_writers'], ['stock component', 'order worker'])
         self.assertFalse(report['one_stock_writer'])
 
+    def test_an_authorized_worker_that_does_not_run_is_reported(self):
+        run_dir = self.tmp / 'run'
+        run_dir.mkdir()
+        (run_dir / 'commerce-notifications-authorized').write_text('x')
+
+        def attention(timer, result='success'):
+            def run(command, **_):
+                answer = result if 'Result' in command else '2026-01-01' if 'show' in command else timer
+                return subprocess.CompletedProcess(command, 0, answer + '\n', '')
+            found = operating.status(self.tmp, run_dir, self.tmp / 'systemd', run=run)['components']
+            self.assertIsNone(found['stock']['attention'], 'not authorized, so not expected to run')
+            return found['notifications']['attention']
+        self.assertIn('sudo systemctl start rootedops-commerce-notifications.timer', attention('inactive'))
+        self.assertIn('The last run failed', attention('active', 'exit-code'))
+        self.assertIsNone(attention('active'))
+
 
 class Examples(unittest.TestCase):
     def test_examples_activate_nothing(self):

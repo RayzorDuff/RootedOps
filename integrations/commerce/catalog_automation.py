@@ -30,7 +30,7 @@ import re
 
 from catalog_mapping import (_catalog_worker, advance_publish_authorizations, process_catalog_requests,
                              process_classifications, process_visibility_requests, refresh_item_groups,
-                             refresh_tax_options)
+                             refresh_storefront_categories, refresh_tax_options)
 
 COMPONENTS = ("catalog_requests", "catalog_metadata")
 UNSETTLED = ("failed", "uncertain", "error")
@@ -105,6 +105,12 @@ def run_catalog_requests(mp, erp, woo, *, site, limit=5, stale_minutes=15, inter
         except Exception:
             pass  # MushroomProcess itself is unavailable; n8n records the failed execution.
         return {"status": "error", "error": error, "component": "catalog_requests"}
+    # The dropdown's category list. The requests above are settled, so a failed read is only a warning.
+    categories_error = None
+    try:
+        refresh_storefront_categories(mp, woo, site=site, actor=processor)
+    except Exception as exc:
+        categories_error = "WooCommerce categories were not refreshed: " + sanitize_error(exc)
     processed = catalog["processed"] + classified + visibility["processed"]
     unsettled = [row for row in processed if row.get("status") in UNSETTLED]
     status = "idle" if not processed and not (catalog["recovered"] or visibility["recovered"]) else (
@@ -113,8 +119,9 @@ def run_catalog_requests(mp, erp, woo, *, site, limit=5, stale_minutes=15, inter
               "recovered": catalog["recovered"] + visibility["recovered"]}
     _record(mp, "catalog_requests", "finished", site=site, processor=processor, interval_seconds=interval_seconds,
             correlation_id=correlation_id, outcome="attention" if unsettled else "ok",
-            summary=dict(counts, request_ids=[row["request_id"] for row in processed][:25]))
-    return {"status": status, "component": "catalog_requests", "processed": processed,
+            summary=dict(counts, request_ids=[row["request_id"] for row in processed][:25],
+                         **({"warning": categories_error} if categories_error else {})))
+    return {**({"warning": categories_error} if categories_error else {}), "status": status, "component": "catalog_requests", "processed": processed,
             "unsettled": counts["unsettled"], "recovered": counts["recovered"]}
 
 
