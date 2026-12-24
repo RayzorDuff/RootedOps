@@ -49,6 +49,18 @@ CLOVER_REQUIRED_CONFIRMATIONS = (
     'settlements_unaffected',
 )
 
+# What the owner commits to when accepting continuity that the provider has not confirmed.
+CLOVER_ACCEPTANCE_COMMITMENTS = (
+    'unverified_continuity_risk_accepted',
+    'cancel_ecwid_subscription_only',
+    'clover_merchant_processing_retained',
+    'archive_before_cancellation',
+    'verify_woo_payments_after_cancellation',
+)
+
+# An acceptance that carries any of these would read as provider evidence.
+CLOVER_PROVIDER_CLAIMS = CLOVER_REQUIRED_CONFIRMATIONS + ('written_confirmation_reference', 'confirmed_at')
+
 CUSTOMER_REQUIRED_CHECKS = (
     'my_account_accessible',
     'https_password_reset_verified',
@@ -283,6 +295,40 @@ def verify_clover_continuity(path: Path) -> dict:
     )
 
 
+def verify_clover_disposition(confirmation: Path, acceptance: Path) -> dict:
+    """Written provider confirmation, or the owner's recorded acceptance of the risk without it.
+
+    Acceptance is never reported as provider verification.
+    """
+    provider = verify_clover_continuity(confirmation)
+    if provider['ok'] or not acceptance:
+        status = 'provider_confirmed' if provider['ok'] else 'unconfirmed'
+        return dict(provider, status=status, provider_verified=provider['ok'])
+    invalid = dict(ok=False, reason='invalid_clover_risk_acceptance', status='unconfirmed',
+                   provider_verified=False)
+    data = _load_json(acceptance)
+    if not isinstance(data, dict) or data.get('disposition') != 'owner_risk_accepted':
+        return invalid
+    claimed = [k for k in CLOVER_PROVIDER_CLAIMS if k in data]
+    if claimed:
+        return dict(invalid, reason='acceptance_claims_provider_confirmation', claimed=claimed)
+    missing = [k for k in CLOVER_ACCEPTANCE_COMMITMENTS if data.get(k) is not True]
+    missing += [k for k in ('authorized_by', 'authorized_at', 'reference')
+                if not (isinstance(data.get(k), str) and data[k].strip())]
+    if 'authorized_at' not in missing:
+        try:
+            stamp = datetime.fromisoformat(data['authorized_at'].replace('Z', '+00:00'))
+            if stamp.tzinfo is None or stamp > datetime.now(timezone.utc):
+                raise ValueError
+        except ValueError:
+            missing.append('authorized_at')
+    if missing:
+        return dict(invalid, missing_confirmations=missing)
+    return dict(ok=True, status='owner_risk_accepted', provider_verified=False, reference=data['reference'],
+                authorized_by=data['authorized_by'], authorized_at=data['authorized_at'],
+                required_after_cancellation=['woo_payment_processing_verified'])
+
+
 def verify_fulfillment_acceptance_report(path: Path) -> dict:
     data = _load_json(path)
     if not isinstance(data, dict) or data.get('_parse_error'):
@@ -334,6 +380,7 @@ def evaluate_gates(
     deployment_recovery_report: Path = None,
     channel_deferral: Path = None,
     open_order_dispositions: Path = None,
+    clover_risk_acceptance: Path = None,
 ) -> dict:
     if phase not in ('preparation', 'cutover'):
         raise ValueError(f'Unsupported phase: {phase}')
@@ -353,10 +400,11 @@ def evaluate_gates(
         ))
 
     # Preparation gates (always required before cutover; do NOT require shutting down active Ecwid writers)
+    clover = verify_clover_disposition(clover_confirmation, clover_risk_acceptance)
     add_gate(
-        'clover_continuity_confirmed', 'preparation',
-        verify_clover_continuity(clover_confirmation),
-        'Written merchant-specific Clover continuity confirmation after Ecwid-only cancellation (#26)',
+        'clover_continuity_dispositioned', 'preparation', clover,
+        'Clover continuity after Ecwid-only cancellation confirmed in writing by the provider, '
+        'or the unverified risk explicitly accepted by the owner (#26)',
     )
     channels = verify_channel_disposition(feed_parity_report, channel_deferral)
     add_gate(
@@ -420,6 +468,8 @@ def evaluate_gates(
         blockers=blockers,
         cutover_pending=cutover_pending,
         deferred=channels['channels'] if channels.get('status') == 'deferred' else [],
+        accepted_risks=(['clover_continuity_not_provider_verified']
+                        if clover['status'] == 'owner_risk_accepted' else []),
         gates=gates,
     )
 
@@ -434,6 +484,8 @@ def main():
     parser.add_argument('--history-reconcile-report', type=Path)
     parser.add_argument('--customer-acceptance-report', type=Path)
     parser.add_argument('--clover-confirmation', type=Path)
+    parser.add_argument('--clover-risk-acceptance', type=Path,
+                        help='Owner acceptance of Clover continuity risk, used without provider confirmation')
     parser.add_argument('--fulfillment-acceptance-report', type=Path)
     parser.add_argument('--deployment-recovery-report', type=Path)
     parser.add_argument('--channel-deferral', type=Path,
@@ -450,6 +502,7 @@ def main():
         history_reconcile_report=args.history_reconcile_report,
         customer_acceptance_report=args.customer_acceptance_report,
         clover_confirmation=args.clover_confirmation,
+        clover_risk_acceptance=args.clover_risk_acceptance,
         fulfillment_acceptance_report=args.fulfillment_acceptance_report,
         deployment_recovery_report=args.deployment_recovery_report,
         channel_deferral=args.channel_deferral,

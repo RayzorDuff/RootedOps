@@ -180,7 +180,20 @@ Write each file under `$R` with mode 0600.
  "authorized_at": "2026-12-23T00:00:00Z", "reference": "REFERENCE"}
 ```
 
-**Clover continuity (#26).** Get written merchant-specific confirmation that cancelling Ecwid keeps the WooCommerce Clover gateway, merchant ID and API credentials, POS, refunds, voids, historical transactions, settlement and fees. `clover-confirmation.json` needs `merchant_id`, `confirmed_at`, `written_confirmation_reference` and these set to `true`: `ecwid_only_cancellation_confirmed`, `woo_gateway_retained`, `pos_retained`, `refunds_and_voids_retained`, `settlements_unaffected`. Do not cancel or replace Clover processing.
+**Clover continuity (#26).** Cancelling Ecwid must not cancel or replace Clover merchant processing. Record one of two files.
+
+*Provider confirmation*, when you have written merchant-specific confirmation that cancelling Ecwid keeps the WooCommerce Clover gateway, merchant ID and API credentials, POS, refunds, voids, historical transactions, settlement and fees. `clover-confirmation.json` needs `merchant_id`, `confirmed_at`, `written_confirmation_reference` and these set to `true`: `ecwid_only_cancellation_confirmed`, `woo_gateway_retained`, `pos_retained`, `refunds_and_voids_retained`, `settlements_unaffected`.
+
+*Owner risk acceptance*, when you cancel without it. The risk is that the Ecwid subscription turns out to be tied to the Clover merchant account, so that card payments, POS, refunds or settlements stop, and cancellation cannot be undone. The audit reports `owner_risk_accepted` with `provider_verified: false` and lists it under `accepted_risks`. The record must not contain provider confirmation fields.
+
+`clover-risk-acceptance.json`:
+
+```json
+{"disposition": "owner_risk_accepted", "unverified_continuity_risk_accepted": true,
+ "cancel_ecwid_subscription_only": true, "clover_merchant_processing_retained": true,
+ "archive_before_cancellation": true, "verify_woo_payments_after_cancellation": true,
+ "authorized_by": "NAME", "authorized_at": "2026-12-24T00:00:00Z", "reference": "REFERENCE"}
+```
 
 **Fulfillment (#127).** `fulfillment-acceptance.json` lists `accepted_orders`, each with `order_id` and `physical_assigned`, `postage_or_delivery_completed`, `tracking_or_handover_verified` and `customer_email_verified`.
 
@@ -234,7 +247,7 @@ Ecwid writers stay on.
 
 ```bash
 E=(--env-file "$PWD/.env" --mp-repo "$HOME/mushroomprocess"
-   --clover-confirmation "$R/clover-confirmation.json"
+   --clover-risk-acceptance "$R/clover-risk-acceptance.json"
    --channel-deferral "$R/channel-deferral.json"
    --history-reconcile-report "$W/history-reconcile.json"
    --customer-acceptance-report "$R/customer-acceptance.json"
@@ -242,6 +255,8 @@ E=(--env-file "$PWD/.env" --mp-repo "$HOME/mushroomprocess"
    --deployment-recovery-report "$R/deployment-recovery.json")
 python3 scripts/commerce_ecwid_retirement_audit.py --phase preparation "${E[@]}"
 ```
+
+With written provider confirmation, pass `--clover-confirmation "$R/clover-confirmation.json"` in place of the risk acceptance.
 
 `history-reconcile.json` passes only when no order is unresolved, no duplicate exists and the signoff reference is set. Deferred bookkeeping is reported as `deferred_accounting_count`, not as reconciled.
 
@@ -283,7 +298,17 @@ Set `MP_SYNC_ECWID_ENABLED=true`, recreate n8n, publish the workflows recorded a
 
 ### Cancel
 
-Only after `READY`, a verified off-host archive and the Clover confirmation: cancel the Ecwid subscription alone, without changing Clover. Then remove the Ecwid credentials from `.env` and n8n, and keep the archive under your records retention. Cancellation cannot be rolled back.
+Only after `READY` from the cutover audit, a completed and verified off-host archive, and either the Clover confirmation or your recorded risk acceptance: cancel the Ecwid subscription alone, without changing Clover. Then remove the Ecwid credentials from `.env` and n8n, and keep the archive under your records retention. Cancellation cannot be rolled back.
+
+### Verify payments after cancellation
+
+Do this immediately, whichever Clover record you used:
+
+1. Place one ordinary paid card order on WooCommerce and confirm it is paid, appears in the Clover transaction list and reaches ERPNext and MushroomProcess.
+2. Sign in to Clover and confirm that the merchant account, earlier transactions and, if you use it, the POS device are available.
+3. Check the next settlement deposit.
+
+If any of these fails, stop taking card orders (disable the Clover gateway in WooCommerce), keep the Ecwid cancellation receipt and the archive, and open a Clover support case. Do not create a replacement merchant account or repeat a charge to test.
 
 ## 8. Reference
 
