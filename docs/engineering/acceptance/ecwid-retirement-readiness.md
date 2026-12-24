@@ -88,6 +88,8 @@ Approved historical review can continue from protected archives only after all i
 
 ## Clover continuity review
 
+**Owner decision, 2026-12-24:** written provider confirmation is not required for retirement. The owner may instead record an explicit acceptance of the unverified continuity risk; see the [retirement procedure](../../operations/ecwid-retirement-readiness.md#4-record-the-other-decisions). This is not provider verification. Retaining Clover processing, completing the archive before cancellation and verifying WooCommerce payments afterwards remain required. The review below is the path to provider confirmation.
+
 Have the merchant administrator match the Ecwid line item and billing action to the actual agreement, merchant and gateway identities. Obtain written provider confirmation that the proposed change preserves WooCommerce payment processing, current API access, Clover Flex/POS and merchant entitlements, earlier transaction lookup, refunds, funding, settlements and reporting. Record the account owner, support case and exact Ecwid-only action in protected evidence. Review the active payment and POS readbacks immediately before and after any separately approved subscription change.
 
 ## Deployment, rollback and shutdown

@@ -4,6 +4,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Ecwid retirement (#26): the audit accepts either written Clover continuity confirmation or an explicit owner acceptance of the unverified risk, reported as not provider-verified. The gate is now `clover_continuity_dispositioned`; retaining Clover, the final archive and post-cancellation payment verification are still required.
 - Resume authorized commerce components after an ordinary reboot (RootedOps #264). After one reviewed `deploy_commerce_release_b.py enroll`, a boot service rebuilds the private runtime files, checks policies, credentials, databases and the machine against the approval, and starts only what was running. `hold` and `resume` pause a component across reboots. Restores fence the host first; new, rebuilt and copied hosts start nothing. `commerce_release.py plan` and `verify` report what a reboot would not bring back.
 
 - Ecwid retirement (#131): the final capture records a refused customers endpoint instead of failing and seals n8n exports and other private evidence with the archive; `commerce_history_reconcile.py evidence` records the owner's payment worksheet without upgrading or sharing receipts and defers historical bookkeeping, which no longer blocks the retirement audit; a fully refunded order that was never to be delivered counts as closed.
