@@ -86,4 +86,21 @@ if ($product->status !== 'taxable') {
     throw new RuntimeException('Cart hides the tax that checkout charges');
 }
 
+// Customers read a plain tax name; the stored rate name with its identifier stays as it is.
+function esc_html__($text, $domain) { return $text; }
+foreach (['Synthetic City (CO 0123456789abcdef01234567)' => 'Synthetic City Tax',
+          'State Sales Tax (CO 0123456789abcdef01234567)' => 'State Sales Tax',
+          'Reviewed Tax' => 'Reviewed Tax', 'VAT (CO 12)' => 'VAT (CO 12)'] as $stored => $shown) {
+    if (rootedops_customer_tax_label($stored) !== $shown) throw new RuntimeException("Tax label: $stored");
+}
+$native = ['CO-1' => (object) ['label' => 'Synthetic City (CO 0123456789abcdef01234567)', 'amount' => 0.33, 'rate_id' => 7]];
+$display = rootedops_customer_tax_totals($native);
+if ($display['CO-1']->label !== 'Synthetic City Tax' || $display['CO-1']->amount !== 0.33 || $display['CO-1']->rate_id !== 7
+    || $native['CO-1']->label !== 'Synthetic City (CO 0123456789abcdef01234567)') {
+    throw new RuntimeException('Only the displayed tax name may change');
+}
+if (!str_contains(rootedops_tax_timing_note(), 'once you choose pickup or enter your delivery address')) {
+    throw new RuntimeException('The cart does not say when tax is known');
+}
+
 echo "Woo jurisdiction resolver contract passed\n";

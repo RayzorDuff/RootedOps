@@ -15,15 +15,22 @@ Milestones include:
 - `preparing`: triggered ONLY when the first physical inventory unit is assigned in
   MushroomProcess (`first_assigned_at`). Never triggered merely by reservation or payment.
 - `packaged`: records box preparation metadata without duplicating ready-for-shipment email.
+- `ready_for_customer_pickup`, `customer_collected`: prepared pickup package and recorded collection.
+- `ready_for_local_delivery`, `local_delivery_started`, `local_delivery_completed`: our own delivery.
 - `ready_for_pickup` (alias `ready_for_shipment`): packed box with valid production or
   manual postage, physically confirmed usable label (`print_state == 'confirmed'`), and
   (when required) scheduled carrier pickup or planned drop-off.
 - `carrier_handover` (alias `shipped`): actual confirmed carrier custody (`handoff_at`).
   Never triggered merely by label purchase, print, or scheduled pickup.
+
+A milestone that is no longer news is recorded in WooCommerce without an email: it is older than
+`max_event_age_hours`, or a later step has already overtaken it. Restarting a stopped worker
+therefore never tells customers about steps that are long past.
 - `delivered`: verified delivery evidence (`delivered_at` + evidence); email is opt-in
   (`send_delivered_email`, default false) and honors WooCommerce email settings.
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from functools import partial
 import hashlib
 import json
 import re
@@ -42,16 +49,18 @@ MILESTONES = (
     'delivered',
     'ready_for_customer_pickup',
     'customer_collected',
+    'ready_for_local_delivery',
     'local_delivery_started',
     'local_delivery_completed',
     'order_completed',
 )
+DEFAULT_MAX_EVENT_AGE_HOURS = 24
 FULFILLMENT_METHODS = ('shipping', 'local_delivery', 'pickup')
 ORDER_FULFILLMENT_METHODS = FULFILLMENT_METHODS + ('mixed',)
 ORDER_LEVEL_MILESTONES = ('order_received', 'preparing', 'order_completed')
 ADVERSE_ORDER_STATUSES = ('cancelled', 'refunded', 'failed', 'on-hold', 'pending')
 CARRIER_MILESTONES = ('ready_for_pickup', 'carrier_handover', 'delivered')
-LOCAL_DELIVERY_MILESTONES = ('local_delivery_started', 'local_delivery_completed')
+LOCAL_DELIVERY_MILESTONES = ('ready_for_local_delivery', 'local_delivery_started', 'local_delivery_completed')
 CUSTOMER_PICKUP_MILESTONES = ('ready_for_customer_pickup', 'customer_collected')
 MILESTONE_ALIASES = {
     'ready_for_shipment': 'ready_for_pickup',
@@ -551,6 +560,20 @@ def validate_milestone_evidence(shipment: dict, milestone: str, *, cutoff_iso: s
         items = shipment.get('box_contents') or []
         if not items:
             raise NotificationBlocked('Explicit package contents required for local delivery notification')
+        if canonical == 'ready_for_local_delivery':
+            if shipment.get('preparation') != 'ready':
+                raise NotificationBlocked('Prepared package required before ready-for-local-delivery notification')
+            return dict(
+                shipment_id=str(shipment['shipment_id']),
+                order_id=order_id,
+                order_created_at=order_created_at,
+                fulfillment_method='local_delivery',
+                milestone=canonical,
+                partial_shipment=bool(shipment.get('partial_shipment', False)),
+                box_contents=[dict(name=str(i['name']), quantity=int(i['quantity'])) for i in items],
+                event_at=_check_cutoff(shipment.get('packaged_at'), cutoff_iso, canonical),
+                send_email=True,
+            )
         if canonical == 'local_delivery_started':
             event_at = _check_cutoff(shipment.get('handoff_at'), cutoff_iso, canonical)
             return dict(
@@ -668,6 +691,27 @@ def validate_milestone_evidence(shipment: dict, milestone: str, *, cutoff_iso: s
         event_at=event_at,
         send_email=bool(shipment.get('send_delivered_email', False)),
     )
+
+
+def withheld_reason(shipment: dict, evidence: dict, max_age_hours) -> str:
+    """Why this email would be out of date, or an empty string."""
+    milestone = evidence['milestone']
+    if milestone == 'preparing':
+        boxes = shipment.get('boxes') or []
+        if boxes and shipment.get('all_units_boxed') and all(b.get('handoff_at') or b.get('delivered_at') for b in boxes):
+            return 'superseded'
+    elif milestone.startswith('ready_for_'):
+        if shipment.get('handoff_at') or shipment.get('delivered_at'):
+            return 'superseded'
+    elif milestone in ('carrier_handover', 'local_delivery_started') and shipment.get('delivered_at'):
+        return 'superseded'
+    if max_age_hours is not None:
+        happened = datetime.fromisoformat(evidence['event_at'].replace('Z', '+00:00'))
+        if happened.tzinfo is None:
+            happened = happened.replace(tzinfo=timezone.utc)
+        if datetime.now(timezone.utc) - happened > timedelta(hours=max_age_hours):
+            return 'late'
+    return ''
 
 
 def event_idempotency_key(evidence: dict) -> str:
@@ -853,7 +897,7 @@ def _matches_completion(db, key, checked):
 def dispatch_notification(db: sqlite3.Connection, shipment: dict, milestone: str, *,
                           cutoff_iso: str, deliver, reconcile=None, enabled: bool = False,
                           require_pickup_scheduled: bool = False,
-                          require_order_created_at: bool = False) -> dict:
+                          require_order_created_at: bool = False, max_age_hours=None) -> dict:
     """Idempotently deliver one validated fulfillment event to WooCommerce (fail-closed when disabled)."""
     if not enabled:
         raise NotificationBlocked('Customer shipment notifications are disabled')
@@ -862,7 +906,12 @@ def dispatch_notification(db: sqlite3.Connection, shipment: dict, milestone: str
         require_pickup_scheduled=require_pickup_scheduled,
         require_order_created_at=require_order_created_at,
     )
+    withheld = withheld_reason(shipment, evidence, max_age_hours) if evidence.get('send_email') else ''
+    if withheld:
+        evidence['send_email'] = False
     event = build_fulfillment_event(evidence, cutoff_iso=cutoff_iso)
+    if withheld:
+        event['email_withheld'] = withheld
     key = event['event_key']
     now = datetime.now(timezone.utc).isoformat()
     init_ledger(db)
@@ -988,6 +1037,7 @@ def dispatch_notification(db: sqlite3.Connection, shipment: dict, milestone: str
         email_id=email_id,
         email_sent=bool(response.get('email_sent')) if isinstance(response, dict) else (final_state == 'sent'),
         event=event,
+        **({'email_withheld': withheld} if withheld else {}),
     )
     if isinstance(response, dict):
         for extra in ('order_status', 'previous_order_status', 'order_completed', 'woo_completed_email_suppressed'):
@@ -1002,7 +1052,7 @@ def sync_order_notifications(db: sqlite3.Connection, order_snapshot: dict, *,
                              require_order_created_at: bool = True,
                              send_delivered_email: bool = False,
                              send_collected_email=None,
-                             complete_orders: bool = False) -> list:
+                             complete_orders: bool = False, max_age_hours=None) -> list:
     """Evaluate all eligible milestones for one order and its boxes in lifecycle order."""
     if not enabled:
         raise NotificationBlocked('Customer shipment notifications are disabled')
@@ -1019,15 +1069,16 @@ def sync_order_notifications(db: sqlite3.Connection, order_snapshot: dict, *,
         )
     order_ctx = dict(order_snapshot, fulfillment_method=effective_method)
     init_ledger(db)
+    dispatch = partial(dispatch_notification, max_age_hours=max_age_hours)
     if order_ctx.get('order_created_at') and order_ctx.get('payment_mode') in ('paid', 'zero_balance'):
         if order_ctx.get('order_items') or order_ctx.get('assigned_contents'):
-            results.append(dispatch_notification(
+            results.append(dispatch(
                 db, order_ctx, 'order_received',
                 cutoff_iso=cutoff_iso, deliver=deliver, reconcile=reconcile, enabled=True,
                 require_order_created_at=require_order_created_at,
             ))
     if order_ctx.get('first_assigned_unit_code') and order_ctx.get('first_assigned_at'):
-        results.append(dispatch_notification(
+        results.append(dispatch(
             db, order_ctx, 'preparing',
             cutoff_iso=cutoff_iso, deliver=deliver, reconcile=reconcile, enabled=True,
             require_order_created_at=require_order_created_at,
@@ -1050,13 +1101,13 @@ def sync_order_notifications(db: sqlite3.Connection, order_snapshot: dict, *,
         merged['fulfillment_method'] = box_method
         if box_method == 'pickup':
             if merged.get('preparation') == 'ready' and merged.get('packaged_at'):
-                results.append(dispatch_notification(
+                results.append(dispatch(
                     db, merged, 'ready_for_customer_pickup',
                     cutoff_iso=cutoff_iso, deliver=deliver, reconcile=reconcile, enabled=True,
                     require_order_created_at=require_order_created_at,
                 ))
             if (merged.get('delivered_at')) and merged.get('delivery_evidence'):
-                results.append(dispatch_notification(
+                results.append(dispatch(
                     db, merged, 'customer_collected',
                     cutoff_iso=cutoff_iso, deliver=deliver, reconcile=reconcile, enabled=True,
                     require_order_created_at=require_order_created_at,
@@ -1064,19 +1115,19 @@ def sync_order_notifications(db: sqlite3.Connection, order_snapshot: dict, *,
             continue
         if box_method == 'local_delivery':
             if merged.get('preparation') == 'ready' and merged.get('packaged_at'):
-                results.append(dispatch_notification(
-                    db, merged, 'packaged',
+                results.append(dispatch(
+                    db, merged, 'ready_for_local_delivery',
                     cutoff_iso=cutoff_iso, deliver=deliver, reconcile=reconcile, enabled=True,
                     require_order_created_at=require_order_created_at,
                 ))
             if merged.get('handoff_at'):
-                results.append(dispatch_notification(
+                results.append(dispatch(
                     db, merged, 'local_delivery_started',
                     cutoff_iso=cutoff_iso, deliver=deliver, reconcile=reconcile, enabled=True,
                     require_order_created_at=require_order_created_at,
                 ))
             if merged.get('delivered_at') and merged.get('delivery_evidence'):
-                results.append(dispatch_notification(
+                results.append(dispatch(
                     db, merged, 'local_delivery_completed',
                     cutoff_iso=cutoff_iso, deliver=deliver, reconcile=reconcile, enabled=True,
                     require_order_created_at=require_order_created_at,
@@ -1090,7 +1141,7 @@ def sync_order_notifications(db: sqlite3.Connection, order_snapshot: dict, *,
                AND tracking_number<>? AND state IN ('sent','recorded')""",
             (str(merged.get('shipment_id')), str(merged.get('tracking_number') or '').strip().upper())).fetchone() is not None
         if merged.get('preparation') == 'ready' and merged.get('packaged_at'):
-            results.append(dispatch_notification(
+            results.append(dispatch(
                 db, merged, 'packaged',
                 cutoff_iso=cutoff_iso, deliver=deliver, reconcile=reconcile, enabled=True,
                 require_order_created_at=require_order_created_at,
@@ -1098,20 +1149,20 @@ def sync_order_notifications(db: sqlite3.Connection, order_snapshot: dict, *,
         if (merged.get('postage_mode') in ('production', 'manual')
                 and usable_postage(merged)
                 and (not require_pickup_scheduled or merged.get('pickup_scheduled_date') or merged.get('dropoff_planned'))):
-            results.append(dispatch_notification(
+            results.append(dispatch(
                 db, merged, 'ready_for_pickup',
                 cutoff_iso=cutoff_iso, deliver=deliver, reconcile=reconcile, enabled=True,
                 require_pickup_scheduled=require_pickup_scheduled,
                 require_order_created_at=require_order_created_at,
             ))
         if merged.get('handoff_at'):
-            results.append(dispatch_notification(
+            results.append(dispatch(
                 db, merged, 'carrier_handover',
                 cutoff_iso=cutoff_iso, deliver=deliver, reconcile=reconcile, enabled=True,
                 require_order_created_at=require_order_created_at,
             ))
         if merged.get('delivered_at') and merged.get('delivery_evidence'):
-            results.append(dispatch_notification(
+            results.append(dispatch(
                 db, merged, 'delivered',
                 cutoff_iso=cutoff_iso, deliver=deliver, reconcile=reconcile, enabled=True,
                 require_order_created_at=require_order_created_at,
@@ -1122,7 +1173,7 @@ def sync_order_notifications(db: sqlite3.Connection, order_snapshot: dict, *,
         # Woo selects the email policy from durable terminal receipts.
         completion = build_order_completion_evidence(order_ctx, cutoff_iso=cutoff_iso)
         if completion is not None:
-            results.append(dispatch_notification(
+            results.append(dispatch(
                 db, completion, 'order_completed',
                 cutoff_iso=cutoff_iso, deliver=deliver, reconcile=reconcile, enabled=True,
                 require_order_created_at=require_order_created_at,
@@ -1143,7 +1194,7 @@ def named_items(line_quantities, woo_lines):
 
 
 def _load_order_snapshots(pg, cfg: dict, woo_origin: str, woo_auth: str, *, order_ids=None,
-                          allow_http_loopback: bool = False, destination=None):
+                          allow_http_loopback: bool = False, destination=None, failures=None):
     """Load post-cutoff, active order snapshots from MushroomProcess paired with WooCommerce remote state."""
     site = cfg.get('site_key', 'danks.store')
     params = [site]
@@ -1256,7 +1307,7 @@ def _load_order_snapshots(pg, cfg: dict, woo_origin: str, woo_auth: str, *, orde
                 manual_date = re.match(r'^(\d{4}-\d{2}-\d{2}) · ', pnote or '')
                 dropoff_planned = bool(pnote and re.search(r'drop[- ]?off|post office', pnote, re.IGNORECASE))
                 scheduled_date = pk_date or (manual_date.group(1) if manual_date else None)
-                partial = total_ordered_units > 0 and int(unit_count or 0) > 0 and int(unit_count) < total_ordered_units
+                is_partial = total_ordered_units > 0 and int(unit_count or 0) > 0 and int(unit_count) < total_ordered_units
                 is_carrier = (box_method or 'shipping') == 'shipping'
                 boxes.append(dict(
                     shipment_id=ref,
@@ -1277,7 +1328,7 @@ def _load_order_snapshots(pg, cfg: dict, woo_origin: str, woo_auth: str, *, orde
                     handoff_at=handover_at.isoformat() if handover_at else None,
                     delivered_at=delivered_at.isoformat() if delivered_at else None,
                     delivery_evidence=dnote,
-                    partial_shipment=partial,
+                    partial_shipment=is_partial,
                     all_order_units_delivered=all_delivered,
                     box_contents=box_items,
                     box_lines=box_lines,
@@ -1305,9 +1356,12 @@ def _load_order_snapshots(pg, cfg: dict, woo_origin: str, woo_auth: str, *, orde
                 first_assigned_at=first_assigned_at.isoformat() if first_assigned_at else None,
                 assigned_contents=order_items,
                 boxes=boxes,
+                all_units_boxed=sum(int(r[19] or 0) for r in box_rows) == total_ordered_units,
             )
             loaded.append((snap, remote))
-        except (NotificationBlocked, KeyError, TypeError, ValueError, OSError, RuntimeError):
+        except (NotificationBlocked, KeyError, TypeError, ValueError, OSError, RuntimeError) as exc:
+            if failures is not None:  # One unreadable order must not hide itself or stop the others.
+                failures.append(dict(order_id=order_id, review=type(exc).__name__))
             continue
     return loaded
 
@@ -1466,6 +1520,9 @@ def _main():
     send_collected = cfg.get('send_collected_email')
     if send_collected is not None:
         send_collected = bool(send_collected)
+    max_age = cfg.get('max_event_age_hours', DEFAULT_MAX_EVENT_AGE_HOURS)
+    if type(max_age) is not int or not 1 <= max_age <= 168:
+        parser.error('max_event_age_hours must be a whole number from 1 to 168')
     if args.authorization:
         from runtime_authorization import require as require_authorization
         require_authorization(args.authorization, args.config, ('notifications',))
@@ -1498,6 +1555,7 @@ def _main():
             'site_key': cfg.get('site_key'),
             'require_pickup_scheduled': bool(cfg.get('require_pickup_scheduled', True)),
             'send_delivered_email': send_delivered,
+            'max_event_age_hours': max_age,
             'send_collected_email': send_delivered if send_collected is None else send_collected,
             'complete_orders': complete_orders,
             'completion_start_iso': cfg.get('completion_start_iso'),
@@ -1604,7 +1662,7 @@ def _main():
                     dispatched.append(dict(completion='off', reason='mushroomprocess_migration_103_or_grants_missing'))
                 else:
                     records = Records(audit, cfg.get('site_key', 'danks.store'))
-            loaded = _load_order_snapshots(pg, cfg, woo_origin, woo_auth, destination=destination)
+            loaded = _load_order_snapshots(pg, cfg, woo_origin, woo_auth, destination=destination, failures=dispatched)
             for snap, _remote in loaded:
                 try:
                     if (complete_orders and snap['payment_mode'] == 'paid'
@@ -1623,7 +1681,7 @@ def _main():
                         require_pickup_scheduled=bool(cfg.get('require_pickup_scheduled', True)),
                         require_order_created_at=True,
                         send_delivered_email=send_delivered,
-                        send_collected_email=send_collected,
+                        send_collected_email=send_collected, max_age_hours=max_age,
                         complete_orders=complete_orders and datetime.fromisoformat(snap['order_created_at'])
                         >= activation,
                     ))
@@ -1637,7 +1695,7 @@ def _main():
                 except (KeyError, TypeError, ValueError, OSError, RuntimeError, psycopg.Error) as exc:
                     dispatched.append(dict(order_id=snap['order_id'], completion='review', reason=type(exc).__name__))
         # Keep names, payment digests and package tracking out of service journals.
-        summary = [{k: v for k, v in result.items() if k in ('order_id', 'review', 'status', 'milestone', 'email_sent', 'completion', 'reason')} for result in dispatched]
+        summary = [{k: v for k, v in result.items() if k in ('order_id', 'review', 'status', 'milestone', 'email_sent', 'email_withheld', 'completion', 'reason')} for result in dispatched]
         print(json.dumps({'ok': True, 'enabled': True, 'transport': 'woocommerce_native', 'dispatched': summary}, default=str))
     finally:
         conn.close()
