@@ -167,6 +167,21 @@ class ReleaseTests(unittest.TestCase):
         plan = self.plan(); self.assertEqual(plan['pending'], ['mushroomprocess_migrations', 'mushroomprocess_role_verification'])
         self.apply(plan['plan_sha256']); self.assertEqual(self.changes, ['backup', 'migrations', 'role_verify'])
 
+    def test_checkout_is_connected_to_erpnext_products_by_the_upgrade(self):
+        run_dir = self.args.run_dir; run_dir.mkdir()
+        checkout = 'COMMERCE_CHECKOUT_TAX_TOKEN=' + 'x' * 48 + '\nCOMMERCE_CHECKOUT_TAX_EVIDENCE_KEY=' + 'e' * 40 + '\n'
+        self.write_env(LIVE + checkout)
+        release.deploy.project_env(self.env, run_dir / 'commerce-checkout-tax.env', 'checkout-tax')
+        (run_dir / 'commerce-checkout-tax-authorized').write_text('checkout-tax:x\n')
+        step = self.plan()['steps']['host_services']
+        self.assertEqual(step['state'], 'blocked'); self.assertIn('COMMERCE_CATALOG_ERP_READ_AUTHORIZATION', step['reason'])
+        self.write_env(LIVE + checkout + 'COMMERCE_CATALOG_ERP_READ_AUTHORIZATION=token a:TOPSECRET\nCOMMERCE_CATALOG_ERP_ORIGIN=https://erp.danks.store\n')
+        plan = self.plan(); step = plan['steps']['host_services']
+        self.assertEqual(step['state'], 'pending'); self.assertIn('ERPNext', step['checkout_products'])
+        self.assertNotIn('credentials_to_renew', step); self.assertNotIn('TOPSECRET', json.dumps(plan))
+        release.deploy.scoped.refresh_checkout_catalog(self.env, run_dir, release.deploy.project_env)
+        self.assertNotIn('checkout_products', self.plan()['steps']['host_services'])
+
     def test_components_with_an_earlier_credential_are_named(self):
         run_dir = self.args.run_dir; run_dir.mkdir()
         dsn = 'COMMERCE_STOCK_MP_DSN=user=mp_stock_publisher password=TOPSECRET'

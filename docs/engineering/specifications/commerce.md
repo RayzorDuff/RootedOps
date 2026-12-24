@@ -146,6 +146,23 @@ for a different transaction date basis must be resolved before approval.
 | Interstate | For each ship-to state document physical and economic nexus, thresholds and measurement periods, registrations, marketplace responsibility, collection start or end dates, and local sourcing/rules. Colorado's inbound remote-seller rules are Colorado-specific. Keep outbound states outside routine coverage until their own official authorities and the operator review support the decision. [Colorado out-of-state business guidance](https://tax.colorado.gov/out-of-state-businesses) |
 | Jurisdiction records | Retain the full-address provider response privately, with the provider and dataset edition, match quality, stable IDs, effective day and evidence reference. Establish policy from authority material even when GIS also reports rates. Preserve revisions and prohibit ZIP-only resolution. [Colorado GIS](https://tax.colorado.gov/GIS-info), [GIS API](https://tax.colorado.gov/GIS-API) |
 
+### Product identity and classification
+
+WooCommerce owns publication, purchase eligibility and order placement. MushroomProcess owns physical stock and
+reservations. ERPNext owns the Item behind a WooCommerce product and its tax classification. No component keeps a
+second list of products that may be sold.
+
+- `integrations/commerce/checkout_catalog.py` reads both facts for the cart's products through
+  `rootedops_commerce.item_tax_review.checkout_products`. Its cache holds complete ERPNext answers only.
+- Checkout evidence and the order quote may carry `item_tax`: Item to `review_id`, `commercial_class` and
+  `gis_classification`. `determination_sha256` covers it. The order worker applies it over the installed policy.
+  ERPNext accepts it only when each entry equals the immutable `Commerce Item Tax Review` in force on the order date.
+- `policy_sha256` covers the reviewed tax rules only. Product changes do not change it. Evidence without `item_tax`
+  is validated as before.
+- `mappings` and `item_classes` in an installed policy are earlier records, used only where ERPNext holds none.
+- Order admission takes its mappings from MushroomProcess's active cohort without a minimum size. A line without
+  a MushroomProcess mapping is held for ERPNext entry; no inventory identity is created.
+
 Version 2 verifies signed, tax-exclusive USD shipments using a single reviewed
 Woo method instance. It verifies the approved rate percentage against each
 allocation using the net merchandise amount or the separately stated freight

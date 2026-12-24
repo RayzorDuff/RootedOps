@@ -83,14 +83,10 @@ def pilot_config(config, *, mp=None, order_id=None):
     if mode == 'dynamic_reviewed':
         if mp is None:
             raise ValueError('MushroomProcess connection required in dynamic_reviewed mode')
-        cohort = load_reviewed_cohort(mp, dict(config, min_active_mappings=0) if retained else config, site=config.get('site_key', SITE))
+        # A paid order is admitted whatever the catalog size; the minimum protects stock publication only.
+        cohort = load_reviewed_cohort(mp, dict(config, min_active_mappings=0), site=config.get('site_key', SITE))
         revision = cohort['cohort_revision']
         mappings, items = merge_order_admission_config(config, cohort)
-        if 'catalog_job' in config and not retained:
-            active = {key: {field: entry[field] for field in ('sku', 'erp_item_code', 'ecommerce_id')}
-                      for key, entry in mappings.items() if entry['enabled']}
-            if active != config.get('catalog_active'):
-                raise ValueError('Admission mappings differ from the published policy')
         if retained:
             # Scoped to this ledger key. Ingestion verifies the complete original line set.
             mappings = {}
@@ -105,7 +101,7 @@ def pilot_config(config, *, mp=None, order_id=None):
             validate_legacy_24_rollback(mp, config, site=config.get('site_key', SITE))
         mappings = config['mappings']
         items = config['approved_item_codes']
-    if not isinstance(items, list) or not items:
+    if not isinstance(items, list) or not (items or mode == 'dynamic_reviewed'):
         raise ValueError('Explicit approved production Items required')
     return dict(mappings=mappings, catalog_revision=revision, gateways={'clover_payments': 'clover', '': 'manual_unpaid', 'cod': 'cash'},
                 pilot_items=frozenset(items), reviewed_mapping=True, clover_capture_pilot=True, production=True, cash_receipt_pilot=config.get('cash_orders_enabled') is True)

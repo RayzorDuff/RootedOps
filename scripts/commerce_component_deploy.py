@@ -157,6 +157,40 @@ def stale_projections(dotenv, run_dir, project, components=None):
     return sorted(stale)
 
 
+CHECKOUT_CATALOG_SETTINGS = ('COMMERCE_CATALOG_ERP_READ_AUTHORIZATION', 'COMMERCE_CATALOG_ERP_ORIGIN')
+
+
+def _settings(data):
+    return dict(line.split('=', 1) for line in data.decode().splitlines() if '=' in line)
+
+
+def refresh_checkout_catalog(dotenv, run_dir, project, *, dry_run=False):
+    """Give an authorized checkout service its read-only ERPNext catalog settings during an upgrade.
+
+    The tax policy and its authorization do not change. Any other difference from .env is a credential
+    renewal and still needs its own reviewed activation.
+    """
+    staged = run_dir / ROLE_FILES['checkout-tax']
+    if not (run_dir / 'commerce-checkout-tax-authorized').is_file() or not staged.is_file() or staged.is_symlink():
+        return 'not_applicable'
+    with tempfile.TemporaryDirectory() as tmp:
+        candidate = Path(tmp) / 'candidate.env'
+        project(dotenv, candidate, 'checkout-tax')
+        wanted = _settings(candidate.read_bytes())
+    current = _settings(staged.read_bytes())
+    if not all(wanted.get(name) for name in CHECKOUT_CATALOG_SETTINGS):
+        return 'catalog_settings_missing'
+    if current == wanted:
+        return 'current'
+    if {k: v for k, v in wanted.items() if k not in CHECKOUT_CATALOG_SETTINGS} != \
+            {k: v for k, v in current.items() if k not in CHECKOUT_CATALOG_SETTINGS} \
+            or any(name in current and current[name] != wanted[name] for name in CHECKOUT_CATALOG_SETTINGS):
+        return 'renewal_required'
+    if not dry_run:
+        project(dotenv, staged, 'checkout-tax')
+    return 'pending' if dry_run else 'refreshed'
+
+
 # --- runtime state --------------------------------------------------------------------
 
 def unit_state(name, run=_run):
