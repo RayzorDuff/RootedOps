@@ -209,8 +209,14 @@ fi
 mutating=0
 paused=()
 # Timers that this script stopped and has not started again. A failed upgrade keeps the list, so the next
-# successful run restores them. Like the activation markers, it does not survive a reboot.
+# successful run restores them. On an enrolled host the list is also kept outside /run before the first change, so
+# that a reboot in the middle of an upgrade does not start these timers either.
 PAUSED_FILE="$RUN_DIR/commerce-deploy-paused-timers"
+keep_paused() {
+  if [[ "$SYSTEMD_DIR" == /etc/systemd/system ]] && (( ! SKIP_SYSTEMD )) && [[ -n "${host[*]:-}" ]]; then
+    "${host[@]}" deployment-timers --set "$@" >/dev/null
+  fi
+}
 resume_timers() {
   local timer failed=0
   for timer in ${paused[@]+"${paused[@]}"}; do
@@ -240,6 +246,9 @@ if (( ! SKIP_SYSTEMD )) && [[ "$SYSTEMD_DIR" == /etc/systemd/system ]]; then
   trap 'exit 143' TERM
   workers=(rootedops-order-admission rootedops-stock-publisher rootedops-commerce-notifications rootedops-woo-scheduler dank-usps-label@production dank-usps-tracking@production)
   waiting=$("${SUDO[@]}" cat "$PAUSED_FILE" 2>/dev/null || true)
+  if [[ -n "${host[*]:-}" ]]; then
+    waiting+=$'\n'$("${host[@]}" deployment-timers | "$PYTHON_BIN" -B -c 'import json,sys; print("\n".join(json.load(sys.stdin)["timers"]))')
+  fi
   for base in "${workers[@]}"; do
     if grep -Fxq "$base.timer" <<<"$active" || grep -Fxq "$base.timer" <<<"$waiting"; then
       paused+=("$base.timer")
@@ -304,6 +313,7 @@ if [[ -n "$BACKUP_DIR" ]]; then
 fi
 if (( ! SKIP_INBOX_SCHEMA )); then
   echo "==> [3/6] Preparing inbox"
+  keep_paused ${paused[@]+"${paused[@]}"}
   mutating=1
   "${schema_cmd[@]}"
     if ! "${DOCKER[@]}" inspect --format '{{.State.Running}}' "$INBOX_CONTAINER" 2>/dev/null | grep -qx true; then
@@ -327,12 +337,14 @@ if (( ! SKIP_INBOX_SCHEMA )); then
 fi
 if (( APPLY_POSTAGE_GRANTS )); then
   echo "==> [4/6] Applying postage grants"
+  keep_paused ${paused[@]+"${paused[@]}"}
   mutating=1
   postage_grants
   echo "POSTAGE_GRANTS_OK"
 fi
 if (( ! SKIP_SYSTEMD )); then
   echo "==> [5/6] Installing commerce units and projections"
+  keep_paused ${paused[@]+"${paused[@]}"}
   mutating=1
   "${install_cmd[@]}"
   if [[ "$SYSTEMD_DIR" == /etc/systemd/system ]]; then
@@ -347,6 +359,7 @@ if (( ! SKIP_SYSTEMD )); then
   echo "==> [6/6] Checking installation before restoring schedules"
   "${host[@]}" accept --config "$RECEIVER_CONFIG"
   resume_timers
+  keep_paused
   if [[ "$SYSTEMD_DIR" == /etc/systemd/system ]]; then
     after=$("${install_cmd[@]}" --dry-run --caller-drains-workers)
     "$PYTHON_BIN" -B -c '

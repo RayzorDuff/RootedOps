@@ -1,0 +1,24 @@
+# Brings back the commerce components that were authorized and running before an ordinary reboot. It approves nothing:
+# scripts/commerce_standing.py compares everything with what an operator enrolled and leaves a changed component off.
+# Exit code 75 means that Docker or a database is not ready (it tries again); 3 means that a person has to look.
+[Unit]
+Description=Resume authorized commerce components after a reboot
+Documentation=file:/home/dankmushrooms/RootedOps/docs/operations/commerce.md
+Wants=network-online.target
+After=network-online.target docker.service
+ConditionPathExists=/var/lib/rootedops-commerce/standing.json
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/home/dankmushrooms/RootedOps/.commerce-venv/bin/python -B /home/dankmushrooms/RootedOps/scripts/deploy_commerce_release_b.py --runtime-root /home/dankmushrooms/RootedOps boot-resume
+Restart=on-failure
+RestartPreventExitStatus=3
+RestartSec=15s
+RestartSteps=6
+RestartMaxDelaySec=5min
+TimeoutStartSec=10min
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,16 +1,19 @@
 """Exercise writer drain and cleanup with a fake systemd boundary; no host calls."""
 import pathlib
 import subprocess
+import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 class CommerceTimerFenceTests(unittest.TestCase):
-    def run_fence(self, setup, body):
+    def run_fence(self, setup, body, paused='/nonexistent/units'):
         script = f'''set -Eeuo pipefail
 source '{ROOT}/backup/commerce-timer-fence.sh'
 BACKUP_FENCE_COMMERCE_TIMERS=true
+COMMERCE_PAUSED_UNITS={paused}  # never the /run of the machine that runs these tests
+sudo() {{ "$@"; }}
 {setup}
 commerce_systemctl() {{
   local operation=$1 unit=$2 property=${{3:-}}
@@ -60,6 +63,16 @@ commerce_systemctl() {{
 {body}
 '''
         return subprocess.run(['bash', '-c', script], text=True, capture_output=True)
+
+    def test_stopped_units_are_noted_until_they_run_again(self):
+        with tempfile.TemporaryDirectory() as folder:
+            paused = pathlib.Path(folder) / 'units'
+            fenced = f'fence_commerce_timers; cat {paused}; resume_commerce_timers'
+            result = self.run_fence('notif_load=loaded', fenced + f'; test ! -e {paused}', paused)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('\ndank-customer-sync.timer\nrootedops-commerce-notifications.timer\n', result.stdout)
+            result = self.run_fence('notif_load=loaded\nrestart_failure=true', fenced + ' || true', paused)
+            self.assertIn('rootedops-commerce-notifications.timer', paused.read_text())  # a reboot would still start it
 
     def test_catalog_fence(self):
         result = self.run_fence('catalog_load=loaded\npostage_load=loaded\nnotif_load=loaded\nscheduler_load=loaded\nlabel_load=loaded\ntracking_load=loaded',

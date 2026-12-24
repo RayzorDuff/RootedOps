@@ -1,0 +1,30 @@
+name: Commerce reboot acceptance
+on:
+  push:
+    paths: ['scripts/commerce_standing.py', 'scripts/commerce_reboot_ci*.py', 'scripts/deploy_commerce_release_b.py', 'scripts/deploy_commerce.sh', 'scripts/commerce_component_deploy.py', 'backup/commerce-timer-fence.sh', 'config/systemd/**', '.github/workflows/commerce-reboot.yml']
+  pull_request:
+    paths: ['scripts/commerce_standing.py', 'scripts/commerce_reboot_ci*.py', 'scripts/deploy_commerce_release_b.py', 'scripts/deploy_commerce.sh', 'scripts/commerce_component_deploy.py', 'backup/commerce-timer-fence.sh', 'config/systemd/**', '.github/workflows/commerce-reboot.yml']
+permissions:
+  contents: read
+jobs:
+  reboot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare a disposable virtual machine
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils
+          cd "$RUNNER_TEMP"
+          base=https://cloud-images.ubuntu.com/releases/noble/release
+          image=ubuntu-24.04-server-cloudimg-amd64.img
+          curl -fsSL --retry 3 -o "$image" "$base/$image"
+          curl -fsSL --retry 3 "$base/SHA256SUMS" | grep -F "*$image" | sha256sum -c -
+          mv "$image" cloud.img
+      - name: Restart it through every reboot, pause, deployment, restore and clone case
+        run: python3 scripts/commerce_reboot_ci.py "$RUNNER_TEMP/vm" "$RUNNER_TEMP/cloud.img"

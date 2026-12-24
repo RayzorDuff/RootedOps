@@ -33,6 +33,7 @@ sys.path[:0] = [str(ROOT / 'integrations/commerce'), str(ROOT / 'scripts')]
 import catalog_mapping  # noqa: E402
 import commerce_component_deploy as scoped  # noqa: E402
 import commerce_credentials as credentials  # noqa: E402
+import commerce_standing as standing  # noqa: E402
 import commerce_stock_publish_local as publisher  # noqa: E402
 import deploy_commerce_release_b as deploy  # noqa: E402
 import isolated_target  # noqa: E402
@@ -352,7 +353,12 @@ def replace_policy(path, wanted, allowed, label):
     return True
 
 
+def keeper(args):
+    return standing.Standing(state_dir=args.standing_dir, run_dir=args.run_dir, etc_dir=args.etc_dir, runtime_root=args.runtime_root, dotenv=args.dotenv)
+
+
 def revoke(args, component):
+    keeper(args).forget([component])  # a reboot in the middle leaves it off; the same apply then continues
     for name in deploy.COMPONENT_MARKERS[component]:
         (args.run_dir / name).unlink(missing_ok=True)
 
@@ -412,7 +418,7 @@ def apply(args, host):
     facts = journal.data['facts']
     if journal.data.get('state') == 'complete':
         return dict(ok=not healthy(args, host, facts), already_complete=True, problems=healthy(args, host, facts),
-                    note='Nothing was changed. After a reboot, activate the components again as documented')
+                    note='Nothing was changed')
     if journal.data.get('state') == 'rolled_back':
         raise Stopped('This plan was rolled back. Plan again')
     order_body, stock_body = private_bytes(saved / 'commerce-order.json'), private_bytes(saved / 'commerce-stock.json')
@@ -427,6 +433,7 @@ def apply(args, host):
     shop = host.shop(stock, dest)
     if not shop['ok']:
         raise Stopped('WordPress does not match the stock policy: ' + ', '.join(shop['problems']))
+    keeper(args).refuse_fenced()
     keep_previous(args, host, journal, saved)
     journal.save(state='applying')
     site = stock.get('site_key', 'danks.store')
@@ -485,6 +492,8 @@ def apply(args, host):
                                   etc_dir=args.etc_dir, runtime_root=args.runtime_root, run=host.run)
         run_once(args, host, ADMISSION)
         host.systemctl('start', ADMISSION + '.timer')
+    for name in filter(None, ('stock', component)):
+        keeper(args).record(name)
     journal.step('order_admission_ready', component=component)
     problems = healthy(args, host, facts)
     if problems:
@@ -550,6 +559,7 @@ def rollback(args, host):
                                   etc_dir=args.etc_dir, runtime_root=args.runtime_root, run=host.run)
         if units[ADMISSION + '.timer']['active'] == 'active':
             host.systemctl('start', ADMISSION + '.timer')
+        keeper(args).record(component)
     journal.step('rolled_back')
     journal.save(state='rolled_back')
     return dict(ok=True, state='rolled_back', previous_publisher=host.show(LEGACY_TIMER, 'ActiveState'), order_admission=component)
@@ -578,6 +588,7 @@ def main():
     parser.add_argument('--confirm-plan-sha256', help='apply, rollback: the SHA-256 of the reviewed plan')
     parser.add_argument('--state-dir', type=Path, default=Path('/var/lib/rootedops-catalog-cutover'))
     parser.add_argument('--stock-state', type=Path, default=Path('/var/lib/rootedops-stock'))
+    parser.add_argument('--standing-dir', type=Path, default=standing.STATE_DIR)
     parser.add_argument('--etc-dir', type=Path, default=Path('/etc/rootedops'))
     parser.add_argument('--run-dir', type=Path, default=Path('/run/rootedops'))
     parser.add_argument('--systemd-dir', type=Path, default=Path('/etc/systemd/system'))
