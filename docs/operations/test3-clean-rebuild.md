@@ -25,7 +25,7 @@ Collect every value below **before** starting Stage 1. Never add `rootedops` to 
 
 | Operator-supplied value | How to obtain and verify before beginning |
 | --- | --- |
-| `APPROVED_ROOTEDOPS_SHA` | Exact 40-char commit SHA of merged RootedOps `main` including PR `#306` (built on merged C.6 `517ac0b9fac917907c67507ad2cd36a5d5e5b9c9`). Confirm via `git ls-remote https://github.com/RayzorDuff/RootedOps.git refs/heads/main`. |
+| `APPROVED_ROOTEDOPS_SHA` | Exact 40-char commit SHA of merged RootedOps `main` including PR `#306` (reconciled on top of merged `main` `8f263ca` incorporating C.6 PR `#310` and checkout catalog/tax PR `#311`). Confirm via `git ls-remote https://github.com/RayzorDuff/RootedOps.git refs/heads/main`. |
 | `APPROVED_MP_SHA` | `7de8ce3abf735867084c1a53d1918c8b2a4b7eac` (merged MushroomProcess PR `#197`, migrations 103–105, 157 tables). |
 | `APPROVED_SG_SHA` | `794ce97f976add7297fdc32addabafe9670c751a` (SignatureGate `main`, 40 tables). |
 | `APPROVED_SG_APPSMITH_SHA256` | `ee26d58474d845ea295d71379fd4923da45fb8ae80160fc53825d86ef7e41370` (matches `SignatureGate/appsmith/EXPORT_PROVENANCE.json` at `32053d4fbe4f96bbe80383fec35b76c78e97af57`). |

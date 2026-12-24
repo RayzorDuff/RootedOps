@@ -1082,6 +1082,202 @@ class DeploymentOrchestratorTests(unittest.TestCase):
             self.assertFalse(rec_bad.ok)
             self.assertEqual(rec_bad.status, "drifted")
 
+    def test_outer_orchestrator_interrupted_migration_retains_original_dump_and_inner_plan(self):
+        """Interrupted migration via outer DeploymentOrchestrator reuses the original stored inner plan
+        and verified pre-migration dump on resume, and refuses unreviewed new pending steps."""
+        import commerce_release as crel
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as d:
+            ws = self._setup_workspace(Path(d), mode="in-place-upgrade")
+            ro = ws["repos"]["RootedOps"]
+            mp = ws["repos"]["MushroomProcess"]
+            (ro / "config/systemd").mkdir(parents=True, exist_ok=True)
+            (ro / "erpnext/apps/rootedops_commerce").mkdir(parents=True, exist_ok=True)
+            (ro / "erpnext/apps/rootedops_commerce/hooks.py").write_text("new")
+            (mp / "appsmith").mkdir(parents=True, exist_ok=True)
+            (mp / "appsmith/MushroomProcess.json").write_text('{"app":"mp"}')
+            (mp / "schema/pgsql/ops").mkdir(parents=True, exist_ok=True)
+            (mp / "schema/pgsql/ops/commerce_completion_grants.sql").write_text("GRANTS")
+            for name in crel.deploy.SYSTEMD_UNITS:
+                (ro / "config/systemd" / name).write_text("[Unit]\n")
+            subprocess.run(["git", "-C", str(ro), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(ro), "commit", "-q", "-m", "add commerce files"], check=True)
+            subprocess.run(["git", "-C", str(mp), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(mp), "commit", "-q", "-m", "add grants"], check=True)
+
+            env_file = ws["deploy"] / ".env"
+            env_file.write_text(
+                env_file.read_text()
+                + 'COMMERCE_STOCK_MP_DSN="host=127.0.0.1 dbname=mp_test user=mp_stock_publisher password=KEEPME"\n'
+            )
+            os.chmod(env_file, 0o600)
+
+            prof_data = {
+                "mp_container": "mp-pg",
+                "mp_database": "mp_test",
+                "mp_owner": "mp_test",
+                "mp_shipping_worker_login": "nologin",
+                "erp_backend": "",
+                "erp_site": "erp-test3.dankmushrooms.net",
+                "wordpress_container": "",
+                "wordpress_url": "https://shop-test3.dankmushrooms.net/",
+                "inbox_container": "",
+                "inbox_database": "",
+                "receiver_config": "",
+                "n8n_container": "",
+                "isolated_target": "",
+                "mp_host": "127.0.0.1",
+            }
+            ws["state"].mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.chmod(ws["state"], 0o700)
+            prof_file = ws["state"] / "commerce-profile.json"
+            prof_file.write_text(json.dumps(prof_data))
+            p_sha = crel.profile_sha256(prof_data)
+            sysd_dir = ws["state"] / "systemd"
+            sysd_dir.mkdir(mode=0o700)
+            run_dir = ws["state"] / "run"
+            run_dir.mkdir(mode=0o700)
+            c6_state = ws["state"] / "commerce-release"
+            c6_state.mkdir(mode=0o700)
+
+            ro_rev = subprocess.check_output(["git", "-C", str(ro), "rev-parse", "HEAD"], text=True).strip()
+            mp_rev = subprocess.check_output(["git", "-C", str(mp), "rev-parse", "HEAD"], text=True).strip()
+
+            host = {
+                "migrations": 1,
+                "identity": False,
+                "fail_identity": True,
+                "dump_count": 0,
+                "extra_pending_wp": False,
+            }
+
+            def fake_run(argv, text=True, capture_output=True, input=None, stdout=None, **kw):
+                cmd = " ".join(str(x) for x in argv)
+                ok = lambda out="", code=0, err="": SimpleNamespace(returncode=code, stdout=out, stderr=err)
+                if argv[0] == "git":
+                    repo_path = Path(argv[3])
+                    rev = ro_rev if repo_path.resolve() == ro.resolve() else mp_rev
+                    return ok({"rev-parse": rev, "branch": "main", "status": "", "ls-files": crel.APP + "/hooks.py"}[argv[4]] + "\n")
+                if "inspect" in argv:
+                    return ok("true\n")
+                if "pg_dump" in cmd:
+                    host["dump_count"] += 1
+                    stdout.write(f"ORIGINAL-PRE-MIGRATION-DUMP-{host['dump_count']}".encode())
+                    return ok()
+                if "pg_restore" in cmd:
+                    return ok()
+                if "deploy_latest_migrations.sh" in cmd:
+                    if "--dry-run" in argv:
+                        return ok(f"DEPLOY_LATEST_MIGRATIONS_PLAN_OK: pending_first={host['migrations']} (x)\n")
+                    if "--skip-verify" in argv:
+                        host["migrations"] = 0
+                        return ok()
+                    if not host["identity"]:
+                        return ok("", 1, "ERROR: mp_stock_publisher cannot use its interface")
+                    return ok()
+                if "provision_stock_publisher.py" in cmd:
+                    if "check" in argv:
+                        return ok(json.dumps({"ready": host["identity"], "credential": {"login": "mp_stock_publisher"}, "problems": []}), 0 if host["identity"] else 1)
+                    if host["fail_identity"]:
+                        return ok("", 1, "Refused: simulated interruption after schema migration")
+                    host["identity"] = True
+                    return ok(json.dumps({"ready": True}))
+                if "deploy_wordpress.sh" in cmd:
+                    return ok("", 1, "DRY_RUN: bind-mount refresh would recreate only x") if host["extra_pending_wp"] else ok()
+                if "commerce_operating_defaults.py" in cmd:
+                    return ok(json.dumps({"stock_writers": [], "one_stock_writer": True, "shipment_delivery_enabled": False, "components": {}}))
+                if argv[:3] == ["sudo", "test", "-f"]:
+                    return ok("", 1)
+                raise AssertionError(cmd)
+
+            ns = SimpleNamespace(
+                repo=ro, mp_repo=mp, dotenv=env_file, python=Path(sys.executable),
+                profile=prof_file, state_dir=c6_state, systemd_dir=sysd_dir,
+                run_dir=run_dir, runtime_user="rootedops",
+            )
+
+            def cli_runner(argv, input=None, **kw):
+                req = json.loads(input.decode() if isinstance(input, bytes) else input)
+                op = argv[-1]
+                try:
+                    with open(os.devnull, "w") as quiet, patch.object(sys, "stderr", quiet):
+                        ans = getattr(crel.Component(crel.Release(ns, run=fake_run), req), op)()
+                    return SimpleNamespace(returncode=0, stdout=json.dumps(ans).encode(), stderr=b"")
+                except crel.Stopped as exc:
+                    return SimpleNamespace(returncode=1, stdout=b"", stderr=str(exc).encode())
+
+            adapter = CliComponentAdapter(
+                ComponentDescriptor(
+                    component_id="commerce-release",
+                    component_version="1.0.0",
+                    owner="c6-commerce",
+                    required_repos={"RootedOps": "pinned", "MushroomProcess": "pinned"},
+                    supported_modes=("fresh-install", "in-place-upgrade", "full-data-recovery"),
+                    authorization_required=True,
+                ),
+                command_prefix=["commerce_release.py", "--component-interface"],
+                runner=cli_runner,
+            )
+
+            with patch.object(crel.deploy, "check_venv_psycopg", return_value={"ok": True, "version": "3.3.6"}):
+                orch = DeploymentOrchestrator(components=[adapter], state_dir=ws["state"])
+                opts = {"profile_sha256": p_sha}
+                rb = {"commerce_profile_path": str(prof_file), "commerce_profile_sha256": p_sha}
+                plan = orch.plan(
+                    mode="in-place-upgrade",
+                    deployment_dir=ws["deploy"],
+                    environment_id="test3-outer-resume",
+                    hostname_suffix="-test3",
+                    repos=ws["repos"],
+                    backup_receipt=ws["backup_receipt"],
+                    options=opts,
+                    runtime_binding=rb,
+                )
+                initial_inner_sha = plan["stages"][0]["preflight"]["evidence"]["inner_plan_sha256"]
+
+                # Attempt 1: schema migration commits + verified dump created, then interrupts at stock_publisher_identity.
+                with self.assertRaises(OrchestratorError) as cm_int:
+                    orch.apply(plan, repos=ws["repos"], options=opts)
+                self.assertEqual(cm_int.exception.category, "stage_apply_failed")
+                self.assertEqual(host["dump_count"], 1)
+                self.assertEqual(host["migrations"], 0)
+                orig_ev_dir = c6_state / initial_inner_sha[:16]
+                orig_dump = orig_ev_dir / "mushroomprocess.dump"
+                self.assertTrue(orig_dump.is_file())
+                orig_dump_sha = hashlib.sha256(orig_dump.read_bytes()).hexdigest()
+
+                # If an unreviewed pending operation appears before resume (e.g. a newly pending step),
+                # resuming the outer plan MUST fail closed rather than implicitly authorizing it.
+                host["fail_identity"] = False
+                prof_data_wp = dict(prof_data, wordpress_container="wp-dank")
+                ns.profile.write_text(json.dumps(prof_data_wp))
+                with self.assertRaises(OrchestratorError) as cm_drift:
+                    orch.apply(plan, repos=ws["repos"], options=opts)
+                self.assertEqual(cm_drift.exception.category, "target_or_config_drift")
+                ns.profile.write_text(json.dumps(prof_data))
+
+                # Attempt 2: Resume the EXACT SAME outer plan -> reuses original stored inner plan & original dump!
+                res = orch.apply(plan, repos=ws["repos"], options=opts)
+                self.assertTrue(res["ok"])
+                self.assertEqual(host["dump_count"], 1)  # Never overwrote or recreated the pre-migration backup!
+                stage_receipt = json.loads((ws["state"] / "stages/commerce-release.json").read_text())
+                ev = stage_receipt["evidence"]
+                self.assertEqual(ev["stored_inner_plan_sha256"], initial_inner_sha)
+                self.assertEqual(ev["evidence_dir"], str(orig_ev_dir))
+                self.assertTrue(ev["resumed_from_prior_attempt"])
+                self.assertEqual(ev["pre_migration_dump"], str(orig_dump))
+                self.assertEqual(ev["pre_migration_dump_sha256"], orig_dump_sha)
+                # Verify only the single original inner plan folder exists under c6_state (no second folder minted!).
+                plan_dirs = [p for p in c6_state.iterdir() if p.is_dir() and (p / "plan.json").is_file()]
+                self.assertEqual(plan_dirs, [orig_ev_dir])
+
+                # Independent verify also references the exact preserved inner plan & dump.
+                ver = orch.verify(plan, repos=ws["repos"], options=opts)
+                self.assertTrue(ver["ok"])
+                self.assertEqual(ver["stages"][0]["evidence"]["stored_inner_plan_sha256"], initial_inner_sha)
+                self.assertEqual(ver["stages"][0]["evidence"]["pre_migration_dump_sha256"], orig_dump_sha)
+
 
 if __name__ == "__main__":
     unittest.main()

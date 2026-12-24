@@ -707,6 +707,36 @@ class Component:
         plan = self.release.plan()
         return self.report(plan, plan['ok'], 'planned' if plan['pending'] else 'unchanged', plan['pending'], enforce_internal=False)
 
+    def _stored_inner_plan(self, outer_plan_sha):
+        """Return (inner_sha, stored_plan_dict) previously bound to outer_plan_sha, or (None, None)."""
+        if not outer_plan_sha:
+            return None, None
+        outer_plans = self.release.state().get('outer_plans') or {}
+        inner_sha = outer_plans.get(outer_plan_sha)
+        if not inner_sha:
+            return None, None
+        plan_file = self.args.state_dir / inner_sha[:16] / 'plan.json'
+        if not plan_file.is_file():
+            raise Stopped(f'Stored inner plan for outer deployment plan {outer_plan_sha[:16]} is missing: {plan_file}')
+        loaded = json.loads(plan_file.read_text())
+        if loaded.get('plan_sha256') != inner_sha or loaded.get('outer_plan_sha256') != outer_plan_sha:
+            raise Stopped(f'Stored inner plan binding mismatch for outer deployment plan {outer_plan_sha[:16]}')
+        return inner_sha, loaded
+
+    def _evidence_artifact_refs(self, inner_sha, *, resumed=False):
+        if not inner_sha:
+            return {}
+        ev_dir = self.args.state_dir / inner_sha[:16]
+        dump_path = ev_dir / 'mushroomprocess.dump'
+        refs = dict(
+            stored_inner_plan_sha256=inner_sha,
+            evidence_dir=str(ev_dir),
+            resumed_from_prior_attempt=bool(resumed),
+            pre_migration_dump=str(dump_path) if dump_path.is_file() else None,
+            pre_migration_dump_sha256=hashlib.sha256(dump_path.read_bytes()).hexdigest() if dump_path.is_file() else None,
+        )
+        return refs
+
     def apply(self):
         extra = self.request.get('extra') or {}
         reviewed = extra.get('reviewed_preflight')
@@ -735,22 +765,48 @@ class Component:
                 else:
                     raise Stopped('Unreviewed pending operations appeared since plan: ' + ', '.join(new_pending))
 
-        # Bind stored inner plan to the outer orchestrator plan_sha256 before applying.
-        bound_plan = dict(now_plan, outer_plan_sha256=self.request.get('plan_sha256'))
-        self.release.store(bound_plan)
-        self.release.apply(now_plan['plan_sha256'])
+        outer_sha = self.request.get('plan_sha256')
+        stored_inner_sha, stored_inner = self._stored_inner_plan(outer_sha)
+        if stored_inner_sha is not None:
+            # Resume the exact stored inner plan & evidence directory (retaining original pre-migration dump and apply.log).
+            facts = stored_inner['facts']
+            if now_plan['facts']['sources'] != facts['sources'] or now_plan['facts']['profile'] != facts['profile']:
+                raise Stopped('Checkout or host profile drifted from prior stored inner plan; re-plan before resuming')
+            unreviewed_resume = sorted(set(now_plan['pending']) - set(facts['pending']))
+            if unreviewed_resume:
+                raise Stopped('Unreviewed pending operations appeared since prior outer plan attempt: ' + ', '.join(unreviewed_resume))
+            inner_sha = stored_inner_sha
+            resumed = True
+        else:
+            # Bind and store the initial inner plan under the outer orchestrator plan_sha256 before mutating.
+            bound_plan = dict(now_plan, outer_plan_sha256=outer_sha)
+            self.release.store(bound_plan)
+            inner_sha = now_plan['plan_sha256']
+            if outer_sha:
+                outer_plans = dict(self.release.state().get('outer_plans') or {})
+                outer_plans[outer_sha] = inner_sha
+                self.release.save_state(outer_plans=outer_plans)
+            resumed = False
+
+        self.release.apply(inner_sha)
         after_plan = self.release.plan()
         enforce_internal = bool(extra.get('require_internal_components'))
-        return self.report(after_plan, after_plan['ok'] and not after_plan['pending'],
-                           'applied' if now_plan['pending'] else 'unchanged', now_plan['pending'],
-                           enforce_internal=enforce_internal)
+        rep = self.report(after_plan, after_plan['ok'] and not after_plan['pending'],
+                          'applied' if now_plan['pending'] else 'unchanged', now_plan['pending'],
+                          enforce_internal=enforce_internal)
+        rep['evidence'].update(self._evidence_artifact_refs(inner_sha, resumed=resumed))
+        return rep
 
     def verify(self):
         extra = self.request.get('extra') or {}
         plan = self.release.plan()
         ok = plan['ok'] and not plan['pending']
         enforce_internal = bool(extra.get('require_internal_components'))
-        return self.report(plan, ok, 'verified' if ok else 'pending', enforce_internal=enforce_internal)
+        rep = self.report(plan, ok, 'verified' if ok else 'pending', enforce_internal=enforce_internal)
+        stored_inner_sha, _ = self._stored_inner_plan(self.request.get('plan_sha256'))
+        if stored_inner_sha:
+            rep['evidence'].update(self._evidence_artifact_refs(stored_inner_sha, resumed=False))
+        return rep
 
     def deploy(self, *extra):
         self.release.must(['sudo', 'python3', '-B', self.args.repo / 'scripts/deploy_commerce_release_b.py', *extra],

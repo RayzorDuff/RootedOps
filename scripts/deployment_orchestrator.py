@@ -913,6 +913,7 @@ class DeploymentOrchestrator:
                 "status": res["status"],
                 "state_digest": res["state_digest"],
                 "readback": res["readback"],
+                "evidence": res["evidence"],
                 "manual_actions": res["manual_actions"],
                 "error": res["error"],
             })
