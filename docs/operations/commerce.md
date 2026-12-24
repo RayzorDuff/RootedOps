@@ -197,6 +197,8 @@ python3 integrations/commerce/catalog_editorial_audit.py \
 The comparison reports unmapped records on both sides, missing destinations, missing ERP titles, mapping SKU mismatches and exact editorial differences including registered overrides. Variation descriptions are compared separately. Review formatting-only differences and reconcile input counts against source totals before interpreting matches. Empty ERP fields beside populated Woo fields require review before any backfill or publication. Keep the output private. Reconcile price, barcode, tax, media, inventory pools and sync eligibility separately before authorizing a live publisher.
 ## Historical orders and draft rehearsal
 
+For the current Ecwid reconciliation, missing-record import and draft accounting, follow [Ecwid retirement](ecwid-retirement-readiness.md#3-reconcile-history-131). The text below describes the earlier one-time import and its offline review tools.
+
 Keep the legacy cutover runner disconnected. Its Sales Order preview alone cannot establish accounting completeness. Use a protected directory (0700, files 0600, encrypted backup) and preserve original bytes. Before retirement export all dates and statuses from Ecwid Orders, Customers and Catalog, including variations/media. Supplement incomplete CSV using existing authorized paginated order detail. Record store, filters, timezone, page counts, distinct stable customer/order/line/product IDs, original numbers and dates, options, discounts, tax, shipping, totals by currency, fulfillment, tender captures, reversals and refund IDs/dates. Repeat the delta through cutoff, compare counts and totals and run sha256sum on each raw file. Restore and verify independently.
 
 Normalize source.json, woo.json and erp.json according to commerce_history_cutover.compile_orders. Include currency and orderNumber. Prepare review.json following tests/test_commerce_history_review.py. archive_sha256 is the canonical digest of normalized source. Preserve the raw manifest separately. Verify crosswalks including guest, merged and privileged users without changing accounts. Require confirmed variation/UOM links. Reconcile company, open dates, revenue, shipping, AR, tax, cash, clearing and previous migration identities against invoices, receipts, journals, bank and reconciliation records before declaring empty accounting_matches. Keep existing matches out for accountant review. Compare MP holds and dispatches separately. Never admit historical work automatically.
@@ -1444,6 +1446,54 @@ The order must also have matching admitted payment evidence and a terminal recei
 3. Follow the activation steps above with `plan --paid-completion-review "$REVIEW"` and set `DANK_MP_PAID_COMPLETION_POLICY` to the same `policy_id`. `DANK_MP_CLOVER_MERCHANT` and `DANK_MP_COMPLETION_KEY` must already be set.
 
 To turn it off, set `enabled` to `false` and activate again, or clear both `DANK_MP_PAID_COMPLETION_*` settings and recreate WordPress. The journal lists what each waiting order is waiting for. Completion records are the worker ledger and the WooCommerce order receipt.
+
+#### Delivered orders older than a policy
+
+A standing policy covers orders created from its `valid_from`. To finish older delivered orders, list them in a batch. Do not move `valid_from` back. The batch uses the installed paid and zero-balance policies, so their exceptions, treatments and end dates still apply, as do the evidence, package receipt and Clover checks above. Only the start date is ignored, and only for the listed orders. No payment, ledger, tax or inventory record is created.
+
+```bash
+umask 077
+M="$HOME/private-backups/historical-completion-$(date -u +%Y%m%d).json"
+cat > "$M" <<'EOF'
+{"version": 1, "orders": ["ORDER_ID", "ORDER_ID"], "suppress_email": true,
+ "reviewer": "NAME", "reference": "REFERENCE"}
+EOF
+sudo systemctl stop rootedops-commerce-notifications.timer
+systemctl is-active rootedops-commerce-notifications.service   # wait until this prints inactive
+sudo python3 scripts/commerce_historical_completion.py preview --manifest "$M" | tee "${M%.json}-preview.json"
+```
+
+`preview` changes nothing. Each order shows `complete`, `already_completed`, `repair_local_claim` or `exception` with a reason, and `completion_email` as `suppressed`, `already_sent` or `will_send`. Check `ready`, `ready_total` and the list, then confirm that exact result:
+
+```bash
+sudo python3 scripts/commerce_historical_completion.py apply --manifest "$M" --confirm DIGEST | tee "${M%.json}-apply.json"
+sudo python3 scripts/commerce_historical_completion.py verify --manifest "$M" | tee "${M%.json}-verify.json"
+sudo systemctl start rootedops-commerce-notifications.timer
+```
+
+`apply` refuses if anything changed since the preview. Exceptions are reported and skipped; the other orders continue. `apply` and `verify` exit with status 1 until every listed order is completed. Running it again sends nothing twice.
+
+| Reason | What to do |
+| --- | --- |
+| `payment_review` | Clover shows a refund, void, reversal or dispute, or the payment differs. Leave the order and investigate |
+| `payment_evidence_required` | the admitted Clover payment does not match the order. Reconcile the payment records |
+| `policy_exception`, `policy_treatment` | the policy keeps this order with you |
+| `delivery_or_package_receipts` | a package has no final receipt. Correct it in MushroomProcess |
+| `woo_plugin_cannot_suppress_email` | deploy the current WordPress plugin, then preview again |
+| `woo_policy_not_ready` | the site does not hold the same policy and key |
+| `not_eligible_or_unreadable` | refunded, disputed, cancelled, before the notification cutoff, or a record could not be read |
+
+`suppress_email` silences only the completed-order email of the listed orders. To stop, stop before `apply`. A completed order is not returned to processing.
+
+#### ERPNext shipment acknowledgment
+
+ERPNext accepts shipments only when its site configuration has `commerce_mp_fulfillment_pilot.enabled` set to `true` and a `movement_hmac` of at least 32 characters that matches the order worker. It is part of the ERPNext sites volume, so backups carry it. Check it without printing the key:
+
+```bash
+sudo docker exec -w /home/frappe/frappe-bench/sites erpnext-backend python3 -c 'import json,sys; c=json.load(open(sys.argv[1]+"/site_config.json")).get("commerce_mp_fulfillment_pilot") or {}; print({"enabled": c.get("enabled") is True, "movement_hmac_present": len(c.get("movement_hmac") or "") >= 32})' erp.danks.store
+```
+
+Both must be `True`. Pending shipments reconcile by themselves on the next worker run; ERPNext needs no restart.
 
 #### Quiet shops and missed webhooks
 

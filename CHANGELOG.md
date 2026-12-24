@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Finish the order backlog for Ecwid retirement (RootedOps #131, #26). A reviewed list of delivered orders older than the standing policies can be previewed, confirmed, completed and verified with the existing payment, evidence and receipt checks, optionally without completion emails. Imported Ecwid history gets a reviewed status correction that creates no payment, refund, stock movement or email. The WordPress check now includes the running container's Compose overrides, and the ERPNext shipment acknowledgment setting is documented.
+
 - Remove the annual commerce shutdown (RootedOps #235, #215, #222, #264). A policy or rule with an explicit `valid_through: null` stays in force until disabled or replaced, in checkout, admission, ERPNext and the completion policies; dated ends are still enforced and a missing end date is refused. `commerce_policy_renewal.py stage-standing` removes only the shared end date, keeps the old policy by digest and registers announced Colorado rates. The audit turns review dates into warnings, reports rules with fixed rates and yearly Retail Delivery Fee confirmation, and can require a WooCommerce rate ID before a rate change.
 
 - Use the release operator's existing sudo Docker access for n8n workflow checks and upgrades without elevating the release process; failed exports no longer appear as missing workflows (#264).
@@ -118,6 +120,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 - Add reviewed Clover funding and processing fee reconciliation into draft ERPNext settlement journals. Live merchant evidence remains required.
 - Add opt-in Omnigent v0.24.0 production Compose integration (`omnigent` profile) with Authentik OIDC, registry-verified immutable image digests, fail-closed configuration validation, NGINX WebSocket vhosts, pinned native host registration helper, platform-independent AI resource capability registry, and optional backup/TestN-isolated recovery hooks.
 
+- Prepare Ecwid retirement (RootedOps #26, #131, #155). A read-only reconciliation compares a final Ecwid capture with WooCommerce, ERPNext and MushroomProcess, lists technical, accounting and open-order exceptions, imports only missing history, and creates draft invoices, payments and credit notes one reviewed step at a time without repeats. A capture tool produces the archive the retirement audit verifies, including the n8n writer inventory and catalog images. The audit accepts the owner's recorded deferral of Google and Meta replacement without claiming feed parity, and reviewed dispositions for open orders. A coupon that Ecwid already includes in the order discount is no longer counted twice. The 2027 renewal runbook now states the UTC cutover time and includes the component re-activation it was missing, and the renewed policy is tested against the checkout and ERPNext validators.
 - Add a standalone, operator-run SSH deploy-key helper for per-repository AI worker access, with repeatable configuration, conflict checks, read/write verification and no Omnigent deployment dependency (#317).
 
 ## [1.7.0] - 2026-12-03
