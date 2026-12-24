@@ -300,7 +300,8 @@ class Release:
         self.save_state(host_services_revision=self.git(self.args.repo, 'rev-parse', 'HEAD'))
 
     def n8n_command(self, *extra):
-        return ['python3', '-B', self.args.repo / 'scripts/install_n8n_workflows.py', '--container', self.profile['n8n_container'], *extra]
+        return ['python3', '-B', self.args.repo / 'scripts/install_n8n_workflows.py', '--sudo-docker',
+                '--container', self.profile['n8n_container'], *extra]
 
     def n8n(self):
         if not self.running(self.profile['n8n_container']):
