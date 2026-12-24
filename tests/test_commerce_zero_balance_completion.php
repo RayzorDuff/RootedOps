@@ -81,7 +81,14 @@ foreach ([['total', 1, 0], ['method', 'clover_payments', ''], ['txn', 'invented'
     refused($p, 10 + $n);
     WC_Order::${$field} = $reset;
 }
+// A signed historical batch may silence this one completion email.
+if (getenv('SUPPRESS')) {
+    $p['clearance'] = $sign(array_merge($claims, ['suppress_email'=>true]));
+    $request = new Request(['id'=>99, 'data'=>$p]);
+}
 $first = rootedops_mp_fulfillment_event($request);
+$mail = $GLOBALS['filters']['woocommerce_email_enabled_customer_completed_order'](true, new WC_Order(99));
+if ($mail !== !getenv('SUPPRESS') || $first['woo_completed_email_suppressed'] !== (bool) getenv('SUPPRESS')) exit(21);
 $again = rootedops_mp_fulfillment_event($request);
 if ($first['order_status'] !== 'completed' || $again['status'] !== 'duplicate' || WC_Order::$updates !== 1) exit(15);
 echo "Synthetic zero-balance completion checks passed.\n";
