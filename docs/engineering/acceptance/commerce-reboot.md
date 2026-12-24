@@ -2,7 +2,13 @@
 
 Scope: the [standing authorization](../decisions/commerce-standing-authorization.md) of commerce components, on a disposable virtual machine with synthetic data. No production host, and no test installation that holds recovered data, takes part.
 
-The workflow `.github/workflows/commerce-reboot.yml` runs `scripts/commerce_reboot_ci.py` for every change to the code or units involved. It boots an Ubuntu 24.04 cloud image under KVM with its own systemd, Docker and PostgreSQL container, installs the checkout with the production commands and restarts the machine for each case. The result of the exact commit is the check named `reboot`.
+The workflow `.github/workflows/commerce-reboot.yml` runs `scripts/commerce_reboot_ci.py` on manual dispatch only. The VM suite is retained for deliberate reboot/recovery qualification, not as a prerequisite for ordinary pull requests. Run it for a reviewed revision when scheduling reboot acceptance; ordinary regression checks remain in the existing CI suites. It boots an Ubuntu 24.04 cloud image under KVM with its own systemd, Docker and PostgreSQL container, installs the checkout with the production commands and restarts the machine for each case. The result of the exact commit is the check named `reboot`. To dispatch the workflow after the manual-only change is merged:
+
+```bash
+gh workflow run commerce-reboot.yml --repo RayzorDuff/RootedOps --ref main
+```
+
+Record the tested revision with the acceptance evidence. Production reboot testing and issue closure remain separate operator acceptance decisions.
 
 | Requirement | How it is shown |
 | --- | --- |
