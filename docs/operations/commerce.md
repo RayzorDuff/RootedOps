@@ -575,6 +575,12 @@ Checkout reads it from ERPNext when a customer buys, so a published product need
 *Checkout tax enforcement* line describes the optional tax reconciler (`rootedops-catalog-tax.timer`);
 checkout does not depend on it.
 
+**Categories and search texts (MushroomProcess `106`).** The run copies the product categories of WooCommerce to
+MushroomProcess every 12 hours and on **Refresh Lists**; it only reads them. A new product gets the categories the
+operator chose, and its optional search title and description become part of the approved ERPNext content. Categories
+of existing products are edited in WooCommerce and never overwritten. Install this RootedOps revision before or
+together with migration 106: an older worker refuses to publish content that has search texts.
+
 **Deploy.** Pause catalog processing and the stock publisher, then use the
 [release entry point](commerce-release-b.md#8-install-or-upgrade) for the RootedOps revision and migration 105. Deploy the
 `rootedops_commerce` app from the same revision before verifying the
@@ -686,11 +692,13 @@ sudo python3 scripts/deploy_commerce_release_b.py install --in-place-upgrade --d
    and install the workflows. Installation imports new or changed workflows
    unpublished, keeps their fixed IDs, skips unchanged ones (so a published
    workflow stays published), and writes a private rollback export of any
-   workflow it replaces:
+   workflow it replaces. `commerce_release.py` uses `--sudo-docker` automatically;
+   omit the option only if the operator already has Docker access. Do not run the
+   entire release as root or add the operator to the Docker group:
 
 ```bash
-python3 scripts/install_n8n_workflows.py plan
-python3 scripts/install_n8n_workflows.py install
+python3 scripts/install_n8n_workflows.py --sudo-docker plan
+python3 scripts/install_n8n_workflows.py --sudo-docker --backup-dir "$HOME/private-backups/n8n-workflows" install
 ```
 
 7. Enable each endpoint for exactly the projection you reviewed (the plan's
@@ -715,10 +723,10 @@ sudo python3 scripts/deploy_commerce_release_b.py enable-catalog --component cat
    production enablement:
 
 ```bash
-python3 scripts/install_n8n_workflows.py publish \
+python3 scripts/install_n8n_workflows.py --sudo-docker publish \
   --workflow-id RoCatOutcomes001 --workflow-id RoCatMetadata001
 # Confirm the page shows a fresh Item Group list, then:
-python3 scripts/install_n8n_workflows.py publish --workflow-id RoCatRequests001
+python3 scripts/install_n8n_workflows.py --sudo-docker publish --workflow-id RoCatRequests001
 ```
 
    The tool refuses to publish a dispatcher before **RootedOps - Catalog Run
@@ -748,7 +756,7 @@ reports whether the endpoint is authorized and configured, without values.
 
 #### Disable, restore and roll back
 
-- **Pause processing**: `python3 scripts/install_n8n_workflows.py unpublish
+- **Pause processing**: `python3 scripts/install_n8n_workflows.py --sudo-docker unpublish
   --workflow-id RoCatRequests001` (or unpublish in the editor). Requests stay
   queued and the page reports that automatic processing is not running.
 - **Disable an endpoint**: unpublish its workflow, then
@@ -1130,6 +1138,13 @@ that is down blocks payment. Look for sanitized `checkout_tax` error codes
 and correlation IDs in the service journal. Keep the authorization marker
 absent across restore until the checkout environment is re-reviewed.
 
+#### Tax shown to customers
+
+The cart and checkout name each tax in plain words, for example *Colorado State Tax*. The stored WooCommerce rate
+names keep their identifiers, and the signed evidence and accounting do not change. Tax depends on where the customer
+receives the order, so the cart says that it is added at checkout, after the customer chooses pickup or enters the
+delivery address.
+
 #### Products at checkout
 
 WooCommerce decides what is for sale. Checkout asks ERPNext which Item a cart
@@ -1320,11 +1335,11 @@ sudo python3 scripts/commerce_credentials.py generate --dotenv "$PWD/.env" --nam
 
    Give the notifications worker a MushroomProcess login of its own in `COMMERCE_NOTIFICATIONS_MP_DSN`, so that the order worker cannot record completions. As the migration owner, run MushroomProcess `schema/pgsql/ops/commerce_completion_grants.sql` for that login after migration 103.
 
-2. Write the zero-balance policy to a private file (mode 0600). `treatments` lists the accounting treatments that accounting has approved for automatic completion: `owner_distribution`, `promotional_expense`, or both. The period may be at most 366 days. Orders created before `valid_from` stay with the operator.
+2. Write the zero-balance policy to a private file (mode 0600). `treatments` lists the accounting treatments that accounting has approved for automatic completion: `owner_distribution`, `promotional_expense`, or both. `valid_through` may be `null` to stay in force until disabled; `review_due` adds a reminder only. Orders created before `valid_from` stay with the operator.
 
 ```json
-{"enabled": true, "version": 1, "policy_id": "zero-balance-2027", "treatments": ["owner_distribution"],
- "reviewer": "NAME", "review_reference": "REFERENCE", "valid_from": "2027-01-01T00:00:00Z", "valid_through": "2028-01-01T00:00:00Z"}
+{"enabled": true, "version": 1, "policy_id": "zero-balance-standing", "treatments": ["owner_distribution"],
+ "reviewer": "NAME", "review_reference": "REFERENCE", "valid_from": "2026-12-24T00:00:00Z", "valid_through": null}
 ```
 
 3. Print the exact changes to the installed policies and write candidate files. Nothing is installed.
@@ -1348,6 +1363,43 @@ sudo systemctl start rootedops-commerce-notifications.timer
 6. Check the result with `sudo python3 scripts/commerce_operating_defaults.py status`. It lists what is authorized and running, whether there is exactly one stock writer, and local systemd overrides. An install does not remove overrides. Keep each one until the maintained unit covers it, then remove it deliberately.
 
 The notifications, admission, stock and scheduler workers compare their policy with the activation at every start. If the policy was edited afterwards, the run stops and changes nothing.
+
+#### Emails to customers
+
+WooCommerce sends every customer email with its own mailer, templates and settings. The order confirmation is
+WooCommerce's own. The other emails follow what MushroomProcess recorded: the `notifications` component looks once a
+minute and hands each new step to WooCommerce. Opening, refreshing or selecting an order sends nothing.
+
+| Step recorded in MushroomProcess | Carrier | Local delivery | Customer pickup |
+| --- | --- | --- | --- |
+| First unit assigned to the order | Preparing order | Preparing order | Preparing order |
+| Package ready | Ready for shipment, with tracking | Ready for local delivery | Ready for pickup |
+| Handed over or departed | Shipped, with tracking | Out for local delivery | No email |
+| Delivered or collected | Delivered | Delivered | Picked up |
+
+- The carrier's *Ready for shipment* email needs a confirmed label. With `require_pickup_scheduled` it also waits for
+  the scheduled carrier pickup or a planned drop-off.
+- *Preparing order* is sent once for each order, the other emails once for each package. When an order has several
+  packages, the subject, heading and text say *Part of your order*.
+- WooCommerce's *Completed order* email is not sent when the customer already received the last email in the table.
+- A step older than `max_event_age_hours` (24 by default), or already overtaken by a later one, is recorded without an
+  email. Starting a worker that was stopped therefore does not send old news.
+- WooCommerce and the worker each keep a record of every step. A repeated run, a duplicate request, a restart or a
+  restored database does not send a second email. A refused email is tried again. When it is unknown whether an email
+  left, it is not repeated.
+- Turn a single email off in **WooCommerce > Settings > Emails**. The delivered and picked-up emails also need
+  `send_delivered_email` and `send_collected_email` in `commerce-notifications.json`.
+
+**Product Fulfillment** in MushroomProcess shows which emails WooCommerce recorded for the selected order, and warns
+when nothing followed the first assignment. If customers receive only the order confirmation, run:
+
+```bash
+sudo python3 scripts/commerce_operating_defaults.py status
+```
+
+`attention` names the problem and the command. An authorized component whose timer is stopped sends nothing. After a
+reboot no component is authorized, so activate it again as described above. The
+[event contract](../engineering/specifications/customer-notification-events.md) has the technical details.
 
 #### Orders that need no payment
 
@@ -1375,7 +1427,73 @@ python integrations/commerce/shipment_notifications.py reconcile-completions \
 
 **Turn it off.** Set `enabled` to `false` in the block and activate again, or clear both `DANK_MP_ZERO_BALANCE_*` settings and recreate WordPress. Completed orders keep their records.
 
-Orders with an amount to pay are never covered. They keep the separate Clover review described in the [integration guide](../../integrations/commerce/README.md).
+Orders with an amount to pay are never covered by this policy. They use the paid policy below, or keep the separate Clover review described in the [integration guide](../../integrations/commerce/README.md).
+
+#### Paid orders
+
+A second reviewed policy completes delivered Clover orders without a per-order command. Disputes are handled as exceptions. Before signing, the worker reads the payment from Clover and refuses a refund, void, reversal or any dispute or chargeback field on it; WooCommerce separately refuses an order marked `_rootedops_disputed` or `_rootedops_chargeback`, or with a refund. **A dispute that exists only in the acquirer's dispute tool is not visible to this check.** Watch that tool, and when a dispute arrives add the order to `exceptions` and activate again.
+
+The order must also have matching admitted payment evidence and a terminal receipt for every package. WooCommerce completes it once and sends its normal completed-order email once, or none when a delivery email already went out. An uncertain reply is read back, never repeated blindly.
+
+1. `sudo python3 scripts/commerce_credentials.py generate --dotenv "$PWD/.env" --name DANK_MP_PAID_COMPLETION_KEY`. The notifications settings then also receive the three `CLOVER_LIVE_*` values already in `.env`.
+2. Write the policy to a private file (0600). `valid_through` may be `null` to stay in force until disabled; earlier orders than `valid_from` stay with the operator.
+
+```json
+{"enabled": true, "version": 1, "policy_id": "paid-standing", "reviewer": "NAME", "review_reference": "REFERENCE",
+ "valid_from": "2026-12-24T00:00:00Z", "valid_through": null}
+```
+
+3. Follow the activation steps above with `plan --paid-completion-review "$REVIEW"` and set `DANK_MP_PAID_COMPLETION_POLICY` to the same `policy_id`. `DANK_MP_CLOVER_MERCHANT` and `DANK_MP_COMPLETION_KEY` must already be set.
+
+To turn it off, set `enabled` to `false` and activate again, or clear both `DANK_MP_PAID_COMPLETION_*` settings and recreate WordPress. The journal lists what each waiting order is waiting for. Completion records are the worker ledger and the WooCommerce order receipt.
+
+#### Delivered orders older than a policy
+
+A standing policy covers orders created from its `valid_from`. To finish older delivered orders, list them in a batch. Do not move `valid_from` back. The batch uses the installed paid and zero-balance policies, so their exceptions, treatments and end dates still apply, as do the evidence, package receipt and Clover checks above. Only the start date is ignored, and only for the listed orders. No payment, ledger, tax or inventory record is created.
+
+```bash
+umask 077
+M="$HOME/private-backups/historical-completion-$(date -u +%Y%m%d).json"
+cat > "$M" <<'EOF'
+{"version": 1, "orders": ["ORDER_ID", "ORDER_ID"], "suppress_email": true,
+ "reviewer": "NAME", "reference": "REFERENCE"}
+EOF
+sudo systemctl stop rootedops-commerce-notifications.timer
+systemctl is-active rootedops-commerce-notifications.service   # wait until this prints inactive
+sudo python3 scripts/commerce_historical_completion.py preview --manifest "$M" | tee "${M%.json}-preview.json"
+```
+
+`preview` changes nothing. Each order shows `complete`, `already_completed`, `repair_local_claim` or `exception` with a reason, and `completion_email` as `suppressed`, `already_sent` or `will_send`. Check `ready`, `ready_total` and the list, then confirm that exact result:
+
+```bash
+sudo python3 scripts/commerce_historical_completion.py apply --manifest "$M" --confirm DIGEST | tee "${M%.json}-apply.json"
+sudo python3 scripts/commerce_historical_completion.py verify --manifest "$M" | tee "${M%.json}-verify.json"
+sudo systemctl start rootedops-commerce-notifications.timer
+```
+
+`apply` refuses if anything changed since the preview. Exceptions are reported and skipped; the other orders continue. `apply` and `verify` exit with status 1 until every listed order is completed. Running it again sends nothing twice.
+
+| Reason | What to do |
+| --- | --- |
+| `payment_review` | Clover shows a refund, void, reversal or dispute, or the payment differs. Leave the order and investigate |
+| `payment_evidence_required` | the admitted Clover payment does not match the order. Reconcile the payment records |
+| `policy_exception`, `policy_treatment` | the policy keeps this order with you |
+| `delivery_or_package_receipts` | a package has no final receipt. Correct it in MushroomProcess |
+| `woo_plugin_cannot_suppress_email` | deploy the current WordPress plugin, then preview again |
+| `woo_policy_not_ready` | the site does not hold the same policy and key |
+| `not_eligible_or_unreadable` | refunded, disputed, cancelled, before the notification cutoff, or a record could not be read |
+
+`suppress_email` silences only the completed-order email of the listed orders. To stop, stop before `apply`. A completed order is not returned to processing.
+
+#### ERPNext shipment acknowledgment
+
+ERPNext accepts shipments only when its site configuration has `commerce_mp_fulfillment_pilot.enabled` set to `true` and a `movement_hmac` of at least 32 characters that matches the order worker. It is part of the ERPNext sites volume, so backups carry it. Check it without printing the key:
+
+```bash
+sudo docker exec -w /home/frappe/frappe-bench/sites erpnext-backend python3 -c 'import json,sys; c=json.load(open(sys.argv[1]+"/site_config.json")).get("commerce_mp_fulfillment_pilot") or {}; print({"enabled": c.get("enabled") is True, "movement_hmac_present": len(c.get("movement_hmac") or "") >= 32})' erp.danks.store
+```
+
+Both must be `True`. Pending shipments reconcile by themselves on the next worker run; ERPNext needs no restart.
 
 #### Quiet shops and missed webhooks
 

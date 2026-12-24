@@ -475,7 +475,7 @@ def _match_zero_balance_guided_policy(raw_order, config, section_key, *, item_co
         return None
     try:
         day = _order_day(raw_order)
-        if not (guided['valid_from'] <= day <= guided['valid_through']):
+        if not (guided['valid_from'] <= day <= (day if guided['valid_through'] is None else guided['valid_through'])):
             return None
         total = _money(raw_order['total'])
         shipping = _money(raw_order['shipping_total'])
@@ -528,7 +528,7 @@ def _match_shipping_discrepancy_policy(raw_order, error_code, config):
         return None
     try:
         day = _order_day(raw_order)
-        if not (guided['valid_from'] <= day <= guided['valid_through']):
+        if not (guided['valid_from'] <= day <= (day if guided['valid_through'] is None else guided['valid_through'])):
             return None
         shipping = _money(raw_order['shipping_total'])
         shipping_tax = _money(raw_order['shipping_tax'])

@@ -6,14 +6,49 @@ Policy renewals are strictly **coordinated, explicitly authorized per determinat
 
 ---
 
-## Before the year changes
+## Standing policies: no annual shutdown
 
-- **Policy days are UTC.** A window ending `2026-12-31` closes at 00:00 UTC on January 1, which is 17:00 Mountain Time on December 31. A window starting `2027-01-01` cannot be activated earlier. From that moment until [step 4](#step-4-coordinated-prospective-activation) is finished, checkout refuses tax verification and no order is admitted. Stage and audit the candidates beforehand, and have the reviewer present at activation.
-- Get every review reference in [section 2](#2-explicit-reviewed-authority-per-determination) first. The tool refuses to invent or reuse one.
-- Check which files the services really use:
+A determination that has not changed does not need a new end date each year. Write `"valid_through": null` and it stays in force until you disable or replace it. The field must be present: a missing end date is refused. A dated end is still enforced, so keep one wherever a law, permit or decision really ends. `review_due` is a reminder date; the audit warns and checkout continues.
+
+Do this before the current policies end. It takes effect at once, so there is no cutover at midnight.
+
+1. **Register announced rates first.** Colorado GIS supplies the current rate for each address, but every rate value needs a reviewed WooCommerce tax row. Without it the affected taxable checkouts stop when GIS starts returning the new rate. **Larimer County changes from 1.05% to 1.35% on 1 January 2027** (food for home consumption stays exempt). Create the row with `commerce_co_woo_rates.php` as in [dynamic Colorado merchandise tax](commerce.md#dynamic-colorado-merchandise-tax), then register it with `--add-rate` below. The Front Range Passenger Rail District's 0.333% begins 1 July 2027: add its authority, rate row and, if you restrict `approved_jurisdiction_sets`, the new profiles once GIS publishes its identity. Until then only addresses inside the district are refused after that date.
+2. **Decide the Retail Delivery Fee.** The exemption depends on the previous year's Colorado retail sales being $500,000 or less across all channels. When 2026 is confirmed, pass `--rdf-prior-year 2026 --rdf-review-reference REF`. The audit warns every later year until the next confirmation. If the threshold is exceeded, change the `disposition`; do not leave `not_due`.
+3. **Stage** all three participants with identical options. Only an end date equal to the channel tax policy's own end date is removed; other dates are listed in `kept_expiry` and stay. Protect more with `--keep-expiry PATH`.
 
 ```bash
-# Expect 0. Any other number means checkout reads a generated catalog runtime; renew that file as well.
+umask 077
+OPTIONS=(--authorization-reference OWNER_REFERENCE --new-tax-policy-id standing-tax-v1
+  --new-routine-policy-id standing-routine-v1 --new-guided-policy-id standing-guided-v1
+  --review-due 2027-12-01 --add-rate county:LARIMER_ID,Sales,0.0135,WOO_ROW_ID)
+for file in /etc/rootedops/commerce-order.json /etc/rootedops/commerce-checkout-tax.json "$ERP_SITE_CONFIG"; do
+  sudo python3 scripts/commerce_policy_renewal.py stage-standing --source "$file" --output "$file.standing" "${OPTIONS[@]}"
+done
+```
+
+The checkout file has no routine or guided section; the extra identifiers are not used there. All three runs must print the same channel tax digest.
+
+4. **Audit the candidates** for today and for later dates. Expect `failures: []`. Read every warning.
+
+```bash
+for day in "$(date -u +%F)" 2027-01-01 2027-07-01 2028-01-01; do
+  sudo python3 scripts/commerce_policy_renewal.py audit --config /etc/rootedops/commerce-order.json.standing \
+    --checkout-config /etc/rootedops/commerce-checkout-tax.json.standing \
+    --erp-site-config "$ERP_SITE_CONFIG.standing" --expect-rate Larimer=0.0135 --as-of "$day"
+done
+```
+
+`static_rate_review` lists rules with fixed rates, which GIS does not update. Check each against the published rate, especially a pickup method without `co_gis: true`. Confirm your Johnstown pickup address's county from GIS; do not assume.
+
+5. **Activate** with [step 4](#step-4-coordinated-prospective-activation), using the `.standing` files instead of `.2027`. Also set `'valid_through' => null` in the installation's WordPress jurisdiction configuration if it states one.
+6. **Completion policies** in `commerce-notifications.json`: set `"valid_through": null` in `zero_balance_completion` and `paid_completion`, keep their `policy_id`, and activate notifications again.
+
+Still yearly: an ERPNext Fiscal Year must cover each posting date, and ERP item geographic reviews that carry their own `review_expires` still stop that item. **To revoke**, set `enabled` to `false` (or a past end date on one rule) and activate again. **Roll back** with [section 5](#5-rollback-procedure).
+
+Before activating, check which files the services really use:
+
+```bash
+# Expect 0. Any other number means checkout reads a generated catalog runtime; change that file as well.
 sudo grep -c '^COMMERCE_CHECKOUT_CATALOG_RUNTIME=' /run/rootedops/commerce-checkout-tax.env
 # Expect no output: the running copies match the installed policies.
 sudo cmp /etc/rootedops/commerce-order.json /run/rootedops/commerce-order.json
@@ -22,7 +57,7 @@ sudo cmp /etc/rootedops/commerce-checkout-tax.json /run/rootedops/commerce-check
 sudo grep -c 'channel_tax_policy' /etc/rootedops/commerce-order-operator.json
 ```
 
-This procedure does not renew the completion policies in `commerce-notifications.json`. Each has its own `valid_through`; see the [ordinary operating policy](commerce.md#ordinary-operating-policy).
+The sections below cover dated renewals, for a determination that really changes on a date. **Policy days are UTC**: a window ending 31 December closes at 17:00 Mountain Time, and a dated successor cannot be activated earlier.
 
 ---
 

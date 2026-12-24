@@ -82,7 +82,7 @@ It writes:
 | --- | --- |
 | `missing_woo_history`, `missing_erp_history` | step 3.1 |
 | `duplicate_*`, `*_total_differs`, `erp_identity_target_missing`, `erp_history_without_identity` | inspect both records; do not delete evidence to clear a row |
-| `source_status_changed_since_import` | the order changed in Ecwid after import. Correct the history record by hand, or note why it is acceptable and accept the remaining row in your signoff |
+| `source_status_changed_since_import` | the order changed in Ecwid after import. Correct it with step 3.2 |
 | `open_order_needs_disposition` | finish it in Ecwid, or record `abandoned_checkout`, `cancelled_outside_ecwid`, `fulfilled_outside_ecwid` or `moved_to_woo` with a reference under `open` |
 | `sale_not_posted`, `payment_not_posted`, `refund_not_credited`, `refund_not_paid_out` | decide under `accounting`: `post`, `already_booked` (give the voucher) or `none` (give the reason's reference) |
 | `possible_prior_posting`, `duplicate_posting` | a voucher already carries this transaction reference. Record `already_booked`, or correct the duplicate by reversal |
@@ -113,7 +113,21 @@ python3 scripts/commerce_history_reconcile.py verify "${H[@]}"
 
 Review `$W/missing-review.json` before applying. `--rehearse` creates the ERPNext drafts and rolls them back; it does not exercise WooCommerce. Repeating an apply, or retrying after a failure, reports `nothing_to_do` or creates only what is still absent.
 
-### 3.2 Create draft accounting
+### 3.2 Correct history statuses
+
+Imported orders never pass through MushroomProcess, so do not complete them with the fulfillment or notification tools. Correct their status from the Ecwid record:
+
+```bash
+python3 scripts/commerce_history_reconcile.py status "${H[@]}"                       # preview, prints review_sha
+python3 scripts/commerce_history_reconcile.py status "${H[@]}" --approved "$SHA"
+python3 scripts/commerce_history_reconcile.py verify "${H[@]}"
+```
+
+Review `$W/status-review.json`. The target is what Ecwid recorded; a `fulfilled_outside_ecwid` decision on a paid order gives `completed`, and `cancelled_outside_ecwid` or `abandoned_checkout` gives `cancelled`. The correction sends no email or webhook and creates no refund, payment or stock movement. Dates, amounts, lines and references stay; the earlier status is kept on the order. It needs the current WordPress plugins (`bash scripts/deploy_wordpress.sh`).
+
+For an order such as a paid, unfulfilled import that is still `processing`, record its `open` decision first. If the preview does not list an order, its status already matches the evidence.
+
+### 3.3 Create draft accounting
 
 For orders decided as `post`, fill `policy.cash_account` and `policy.clover_account` with the reviewed ERPNext accounts, and each order's `payment` (`tender` `cash` or `clover`, `date`, processor or receipt `reference`) and, for full refunds, `refund` (`date`, `reference`). Confirm that the fiscal periods are open.
 
@@ -164,7 +178,15 @@ Record `customer-acceptance.json` with `tested_at` and `my_account_accessible`, 
 
 ## 6. Routine operation into 2027
 
-Effective policies end **2026-12-31**. Renew them before then with [commerce policy renewal](commerce-policy-renewal.md), activating on or after 2027-01-01 UTC. Also renew the unattended completion policies and any policy whose `valid_through` is in 2026. Without renewal, checkout tax verification and order admission stop on January 1.
+Standing policies stay in force across years; see [standing policies](commerce-policy-renewal.md#standing-policies-no-annual-shutdown). Delivered orders older than the completion policies are finished with a [reviewed batch](commerce.md#delivered-orders-older-than-a-policy). Confirm the [ERPNext shipment acknowledgment](commerce.md#erpnext-shipment-acknowledgment) setting.
+
+Backups do not include `/etc/rootedops`, the notification ledger or private Compose overlays. Before cutover, keep a private copy off the host:
+
+```bash
+files=$(sudo docker inspect --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}' dank-store-test-dank-wordpress-1 | tr ',' ' ')
+sudo tar -czf "$R/host-commerce-$(date +%F).tgz" /etc/rootedops /var/lib/rootedops-commerce-notifications $files
+sudo chown "$(id -un)" "$R"/host-commerce-*.tgz && chmod 600 "$R"/host-commerce-*.tgz
+```
 
 Accept these with ordinary orders, each to the end:
 
@@ -179,7 +201,7 @@ Accept these with ordinary orders, each to the end:
 | Postage | actual label cost reconciled once |
 | Refund or dispute | stays with the operator |
 
-Run the policy audit for 2027-01-01 with `commerce_policy_renewal.py audit --as-of 2027-01-01` before the date, and again live after activation.
+Run `commerce_policy_renewal.py audit --as-of 2027-01-01` against the installed policies and expect no failures.
 
 ## 7. Cutover
 

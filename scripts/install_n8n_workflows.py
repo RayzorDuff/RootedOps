@@ -25,6 +25,9 @@ publishes in dependency order and refuses a caller whose sub-workflow is not
 published, then verifies the published version. Restored or new environments
 therefore never start a workflow by importing it.
 
+Use ``--sudo-docker`` when the operator requires sudo for Docker access. Only
+Docker commands are elevated; private rollback exports remain operator-owned.
+
 Prints a JSON report. Values from private configuration are never read.
 """
 import argparse
@@ -103,14 +106,15 @@ def dependency_order(workflows):
 class N8n:
     """n8n CLI through ``docker exec`` with fixed argument vectors (no shell interpolation)."""
 
-    def __init__(self, container, run=subprocess.run):
+    def __init__(self, container, run=subprocess.run, *, sudo_docker=False):
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,62}', container):
             raise ValueError('Unsafe container name')
         self.container = container
         self.run = run
+        self.sudo_docker = sudo_docker
 
     def _exec(self, args, data=None):
-        command = ['docker', 'exec'] + (['-i'] if data is not None else []) + [self.container] + args
+        command = (['sudo'] if self.sudo_docker else []) + ['docker', 'exec'] + (['-i'] if data is not None else []) + [self.container] + args
         return self.run(command, input=data, capture_output=True, check=False)
 
     @staticmethod
@@ -188,6 +192,9 @@ def _load(paths):
 def plan(paths, n8n):
     loaded = _load(paths)
     report = {'n8n_version': n8n.version(), 'workflows': [], 'ok': True}
+    if report['n8n_version'] is None:
+        report['ok'] = False
+        report['problems'] = ['Cannot read n8n version; verify container and Docker access (use --sudo-docker if required)']
     ids = {item['workflow'].get('id') for item in loaded}
     try:
         ordered_ids = [w['id'] for w in dependency_order([i['workflow'] for i in loaded if not i['problems']])]
@@ -206,10 +213,12 @@ def plan(paths, n8n):
                 current = n8n.export(workflow['id'])
             except RuntimeError as exc:
                 problems.append(str(exc))
-        entry['installed'] = current is not None
+        entry['installed'] = None if problems else current is not None
         entry['installed_sha256'] = installed_digest(current)
-        entry['published'] = published(current)
-        if not current:
+        entry['published'] = None if problems else published(current)
+        if problems:
+            entry['action'] = 'unknown'
+        elif not current:
             entry['action'] = 'create'
         elif entry['installed_sha256'] == entry['source_sha256']:
             entry['action'] = 'unchanged'
@@ -296,6 +305,7 @@ def publish(workflow_ids, n8n, *, unpublish=False):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--container', default='n8n')
+    parser.add_argument('--sudo-docker', action='store_true', help='Use sudo for Docker commands only')
     parser.add_argument('--workflow', action='append', type=Path,
                         help='Workflow export (default: the catalog workflows)')
     parser.add_argument('--dry-run', action='store_true', help='Alias of the plan subcommand')
@@ -307,7 +317,7 @@ def main(argv=None):
                         help='Workflow to publish or unpublish (repeat; order is resolved by dependency)')
     args = parser.parse_args(argv)
     paths = args.workflow or [ROOT / p for p in CATALOG_WORKFLOWS]
-    n8n = N8n(args.container)
+    n8n = N8n(args.container, sudo_docker=args.sudo_docker)
     command = 'plan' if args.dry_run and args.command == 'install' else args.command
     if command in ('plan', 'status'):
         report, _ = plan(paths, n8n)

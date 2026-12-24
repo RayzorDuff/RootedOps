@@ -300,7 +300,8 @@ class Release:
         self.save_state(host_services_revision=self.git(self.args.repo, 'rev-parse', 'HEAD'))
 
     def n8n_command(self, *extra):
-        return ['python3', '-B', self.args.repo / 'scripts/install_n8n_workflows.py', '--container', self.profile['n8n_container'], *extra]
+        return ['python3', '-B', self.args.repo / 'scripts/install_n8n_workflows.py', '--sudo-docker',
+                '--container', self.profile['n8n_container'], *extra]
 
     def n8n(self):
         if not self.running(self.profile['n8n_container']):
@@ -408,10 +409,11 @@ class Release:
             found = json.loads(self.call(['sudo', self.python, '-B', self.args.repo / 'scripts/commerce_operating_defaults.py', 'status']).stdout)
             writers = dict(stock_writers=found['stock_writers'], one_stock_writer=found['one_stock_writer'],
                            shipment_delivery_enabled=found['shipment_delivery_enabled'],
-                           components={k: {n: v[n] for n in ('authorized', 'timer', 'last_result')} for k, v in found['components'].items()})
+                           components={k: {n: v[n] for n in ('authorized', 'timer', 'last_result')} for k, v in found['components'].items()},
+                           attention={k: v['attention'] for k, v in found['components'].items() if v.get('attention')})
         except (ValueError, KeyError):
             writers = None
-        return dict(ok=not waiting and bool(writers) and writers['one_stock_writer'], not_current=waiting, steps=report, writers=writers)
+        return dict(ok=not waiting and bool(writers) and writers['one_stock_writer'] and not writers['attention'], not_current=waiting, steps=report, writers=writers)
 
 
 class Component:

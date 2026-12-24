@@ -52,6 +52,21 @@ def allocate(amount, weights):
     return [format(Decimal(value) / 100, '.2f') for value in units]
 
 
+def history_status(payment, fulfillment, oid, *, complete=False):
+    """The WooCommerce status that states what Ecwid recorded."""
+    if complete and payment == 'CANCELLED':
+        return 'cancelled'
+    if complete and payment == 'PARTIALLY_REFUNDED':
+        return 'refunded' if fulfillment == 'WILL_NOT_DELIVER' else 'on-hold'
+    if payment == 'REFUNDED':
+        return 'refunded'
+    if payment == 'PAID':
+        return 'completed' if fulfillment in ('DELIVERED', 'SHIPPED') else 'processing'
+    if payment == 'AWAITING_PAYMENT':
+        return 'on-hold'
+    raise ValueError('Unreviewed source payment status: ' + oid)
+
+
 def compile_orders(source, woo, erp, *, complete=False):
     if str(source['store_id']) != '95802503':
         raise ValueError('Unexpected Ecwid store')
@@ -148,18 +163,7 @@ def compile_orders(source, woo, erp, *, complete=False):
             line.update(net=format(amount, '.2f'), tax=tax_part,
                         rate=format(amount / Decimal(line['quantity']), 'f'))
         payment, fulfillment = raw['paymentStatus'], raw['fulfillmentStatus']
-        if complete and payment == 'CANCELLED':
-            status = 'cancelled'
-        elif complete and payment == 'PARTIALLY_REFUNDED':
-            status = 'refunded' if fulfillment == 'WILL_NOT_DELIVER' else 'on-hold'
-        elif payment == 'REFUNDED':
-            status = 'refunded'
-        elif payment == 'PAID':
-            status = 'completed' if fulfillment in ('DELIVERED', 'SHIPPED') else 'processing'
-        elif payment == 'AWAITING_PAYMENT':
-            status = 'on-hold'
-        else:
-            raise ValueError('Unreviewed source payment status: ' + oid)
+        status = history_status(payment, fulfillment, oid, complete=complete)
         created = datetime.strptime(raw['createDate'], '%Y-%m-%d %H:%M:%S %z').isoformat()
         source_key = 'ecwid:' + str(source['store_id']) + ':order:' + oid
         erp_key = hashlib.sha256(json.dumps(['ecwid', str(source['store_id']), 'order', oid], separators=(',', ':')).encode()).hexdigest()

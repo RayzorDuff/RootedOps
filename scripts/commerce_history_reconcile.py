@@ -21,7 +21,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from commerce_history_cutover import ROOT, compile_orders, digest, money, remote  # noqa: E402
+from commerce_history_cutover import ROOT, compile_orders, digest, history_status, money, remote  # noqa: E402
 
 STORE = '95802503'
 PAID = ('PAID', 'REFUNDED', 'PARTIALLY_REFUNDED')
@@ -258,6 +258,44 @@ def missing_packet(source, woo, erp, result):
     return packet
 
 
+def status_corrections(source, woo, result, dispositions=None):
+    """Imported Woo records whose status differs from the current Ecwid record or a recorded decision."""
+    entries = (dispositions or {}).get('orders', {})
+    raw = {str(r['id']): r for r in source['orders']}
+    history = {row['woo_id']: row for row in woo['history']}
+    # An order with conflicting records is inspected first, never corrected.
+    conflicted = {r['order_id'] for r in result['exceptions']
+                  if r['code'].startswith(('duplicate', 'woo_total', 'disposition_stale', 'currency'))}
+    rows = []
+    for order in result['orders']:
+        oid, woo_id = order['id'], order['woo_id']
+        if woo_id is None or oid in conflicted:
+            continue
+        current, entry = history[woo_id], entries.get(oid, {})
+        payment, fulfillment = order['payment'], order['fulfillment']
+        choice = decision(entry, 'open', OPEN_DECISIONS)
+        if choice == 'fulfilled_outside_ecwid' and payment == 'PAID':
+            target = 'completed'
+        elif choice in ('cancelled_outside_ecwid', 'abandoned_checkout'):
+            target = 'cancelled'
+        elif choice == 'moved_to_woo':
+            continue
+        else:
+            try:
+                target = history_status(payment, fulfillment, oid, complete=True)
+            except ValueError:
+                continue
+        changed = (current['payment'], current['fulfillment']) != (raw[oid].get('paymentStatus'),
+                                                                  raw[oid].get('fulfillmentStatus'))
+        if current['status'] == target and not changed:
+            continue
+        rows.append({'order_id': oid, 'woo_id': woo_id, 'source_key': source_key(source['store_id'], oid),
+                     'total': order['total'], 'from': current['status'], 'to': target, 'payment': payment,
+                     'fulfillment': fulfillment,
+                     'reference': entry['open']['reference'] if choice else 'ecwid:' + order['order_sha'][:16]})
+    return rows
+
+
 def accounting_actions(source, woo, erp, result, dispositions):
     """The next draft for each order decided as "post", and what the others wait for."""
     raw = {str(r['id']): r for r in source['orders']}
@@ -383,7 +421,7 @@ def save_report(result, directory, dispositions):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('command', choices=('snapshot', 'report', 'missing', 'accounting', 'verify'))
+    parser.add_argument('command', choices=('snapshot', 'report', 'missing', 'status', 'accounting', 'verify'))
     parser.add_argument('--source', type=Path, required=True, help='source.json from commerce_ecwid_capture.py')
     parser.add_argument('--work', type=Path, required=True, help='Private working directory (0700)')
     parser.add_argument('--dispositions', type=Path, help='Reviewed decisions, from dispositions.template.json')
@@ -417,6 +455,11 @@ def main(argv=None):
             raise ValueError('Identify the unclaimed historical drafts in ERPNext before importing; see exceptions.csv')
         packet = missing_packet(source, woo, erp, result)
         path = args.work / 'missing-review.json'
+    elif args.command == 'status':
+        if args.rehearse:
+            parser.error('status has no rehearsal; review status-review.json')
+        packet = dict(corrections=status_corrections(source, woo, result, dispositions))
+        path = args.work / 'status-review.json'
     else:
         if not dispositions:
             parser.error('accounting requires --dispositions')
@@ -440,6 +483,13 @@ def main(argv=None):
             raise ValueError('Source or destination changed after the review; preview again')
     if not any(packet.values()):
         print(json.dumps(dict(result='nothing_to_do')))
+        return 0
+    if args.command == 'status':
+        if not woo.get('history_guard_installed'):
+            raise ValueError('Install history guards before applying')
+        results = remote('woo', {'action': 'status', 'corrections': packet['corrections']}, args.work)
+        write(args.work / 'status-result.json', results)
+        print(json.dumps(dict(corrected=len(results)), indent=2))
         return 0
     if args.command == 'accounting':
         value = dict(actions=packet['actions'], policy=dispositions['policy'], dry_run=args.rehearse)

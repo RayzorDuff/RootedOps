@@ -81,6 +81,8 @@ class ReleaseTests(unittest.TestCase):
                 (self.args.systemd_dir / name).write_text('[Unit]\n')
             return self.change('services')
         if 'install_n8n_workflows.py' in text:
+            self.assertEqual(argv[:2], ['python3', '-B'])  # never elevate the release or backup writer
+            self.assertIn('--sudo-docker', argv)
             if 'plan' in argv:
                 return ok(json.dumps(dict(ok=True, workflows=[dict(id='RoCatRequests001', action=h['n8n'], published=h['published'])])))
             if 'install' in argv:

@@ -65,8 +65,11 @@ def align_invoice_dates(invoice, posting_date, *, immediate_payment=False):
 
 
 def _valid_window(policy):
+    # valid_through must be stated. An explicit null means in force until revoked or superseded.
     start = policy.get('valid_from')
-    end = policy.get('valid_through')
+    end = policy.get('valid_through', '')
+    if end is None:
+        end = start
     if not (isinstance(start, str) and isinstance(end, str)
             and ISO_DAY.match(start) and ISO_DAY.match(end)):
         return False
@@ -150,7 +153,7 @@ def verify_guided_decision(event, quote, policy, operator_decision, *, day=None,
                 or section.get('version') != int(dec.get('policy_version', 0))
                 or section.get('policy_id') != dec.get('policy_id')
                 or not str(section.get('review_reference') or '').strip()
-                or not (section['valid_from'] <= effective_day <= section['valid_through'])
+                or not (section['valid_from'] <= effective_day <= (effective_day if section['valid_through'] is None else section['valid_through']))
                 or event.get('payment_processor') != 'no_payment_required'
                 or event.get('processor_payment_id') is not None or quote.get('payment_reference') is not None
                 or event.get('refunds') != []
@@ -181,7 +184,7 @@ def verify_guided_decision(event, quote, policy, operator_decision, *, day=None,
                 or section.get('version') != int(dec.get('policy_version', 0))
                 or section.get('policy_id') != dec.get('policy_id')
                 or not str(section.get('review_reference') or '').strip()
-                or not (section['valid_from'] <= effective_day <= section['valid_through'])
+                or not (section['valid_from'] <= effective_day <= (effective_day if section['valid_through'] is None else section['valid_through']))
                 or event.get('refunds') != []
                 or quote.get('shipping_method') not in (section.get('allowed_shipping_methods') or [])
                 or shipping_total > _money(section['max_shipping_variance'])
@@ -224,7 +227,7 @@ def stage_scope(event, values, *, operator_decision=None):
             or values['company'] != policy['company'] or values['selling_price_list'] != policy['selling_price_list']
             or quote.get('policy_id') != policy['tax_policy_id']
             or policy.get('posting_date_basis') != 'same_utc_checkout_and_paid_day'
-            or not policy['valid_from'] <= day <= policy['valid_through']
+            or not policy['valid_from'] <= day <= (day if policy['valid_through'] is None else policy['valid_through'])
             or datetime.fromisoformat(event['source_created_gmt']).date().isoformat() != day):
         raise ValueError('Order is outside routine financial scope')
     if event.get('external_customer_id') is None and values.get('customer') != policy['guest_customer']:
@@ -301,7 +304,8 @@ def verify_capture(data, state, order, capture_config):
             or capture_config.get('company') != policy['company']
             or order.company != policy['company'] or order.selling_price_list != policy['selling_price_list']
             or order.docstatus not in (0, 1) or order.currency != 'USD' or order.grand_total <= 0
-            or not policy['valid_from'] <= data['posting_date'] <= policy['valid_through']):
+            or not policy['valid_from'] <= data['posting_date'] <= (data['posting_date'] if policy['valid_through'] is None
+                                                               else policy['valid_through'])):
         raise ValueError('Routine capture scope differs from the reviewed ERP state')
     evidence = checkout_for_state(state, order)
     if (evidence['payment_reference'] != data['payment_id']

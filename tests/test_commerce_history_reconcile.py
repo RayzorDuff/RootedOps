@@ -255,6 +255,29 @@ class AccountingTests(Base):
             self.assertNotIn('private@example.invalid', path.read_text())
 
 
+class StatusCorrectionTests(unittest.TestCase):
+    def test_target_follows_the_source_and_recorded_decisions(self):
+        import commerce_history_reconcile as history
+        source = {'store_id': history.STORE, 'orders': [
+            dict(id='1', paymentStatus='PAID', fulfillmentStatus='DELIVERED'),
+            dict(id='2', paymentStatus='PAID', fulfillmentStatus='AWAITING_PROCESSING'),
+            dict(id='3', paymentStatus='PAID', fulfillmentStatus='DELIVERED')]}
+        woo = {'history': [dict(woo_id=10 + i, status=status, payment='PAID', fulfillment=fulfillment)
+                           for i, status, fulfillment in ((1, 'processing', 'AWAITING_PROCESSING'),
+                                                          (2, 'processing', 'AWAITING_PROCESSING'),
+                                                          (3, 'completed', 'DELIVERED'))]}
+        result = {'exceptions': [], 'orders': [
+            dict(id=row['id'], woo_id=10 + int(row['id']), payment=row['paymentStatus'],
+                 fulfillment=row['fulfillmentStatus'], total='1.00', order_sha='a' * 64) for row in source['orders']]}
+        rows = history.status_corrections(source, woo, result)
+        self.assertEqual([(r['order_id'], r['from'], r['to']) for r in rows], [('1', 'processing', 'completed')])
+        decided = {'orders': {'2': {'open': {'decision': 'fulfilled_outside_ecwid', 'reference': 'seen'}}}}
+        rows = history.status_corrections(source, woo, result, decided)
+        self.assertEqual([(r['order_id'], r['to']) for r in rows], [('1', 'completed'), ('2', 'completed')])
+        result['exceptions'] = [dict(order_id='1', code='woo_total_differs')]
+        self.assertEqual(history.status_corrections(source, woo, result), [])
+
+
 class CaptureTests(unittest.TestCase):
     def test_archive_satisfies_the_retirement_audit(self):
         rows = [order('A'), order('B', 'AWAITING_PAYMENT', 'AWAITING_PROCESSING')]
