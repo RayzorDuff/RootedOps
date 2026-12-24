@@ -27,6 +27,8 @@ jobs:
       - run: php tests/php/dank-shipping-default.php
       - run: php -l scripts/commerce_usps_readiness.php
       - run: php tests/php/usps-readiness.php
+      - run: php tests/php/commerce-customer-emails.php
+      - run: php tests/php/commerce-jurisdiction.php
       - run: make commerce-test
       - run: python -m unittest discover -s tests -p 'test_provision_erpnext_integration_user.py' -v
       # Catalog n8n exports are generated; the committed JSON must match its generator.

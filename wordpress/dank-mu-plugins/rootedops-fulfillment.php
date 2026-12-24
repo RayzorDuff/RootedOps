@@ -409,6 +409,20 @@ function rootedops_mp_register_email_classes($emails) {
                 return $sent;
             }
 
+            // One package of several: the subject and heading say so, as the text does.
+            protected function partial_wording($text) {
+                return !empty($this->rootedops_event['partial_shipment'])
+                    ? preg_replace('/^Your (?=(?:.* )?order\b)/', 'Part of your ', (string) $text) : $text;
+            }
+
+            public function get_subject() {
+                return $this->partial_wording(parent::get_subject());
+            }
+
+            public function get_heading() {
+                return $this->partial_wording(parent::get_heading());
+            }
+
             protected function event_scope_text() {
                 return !empty($this->rootedops_event['partial_shipment'])
                     ? __('Part of your order', 'rootedops')

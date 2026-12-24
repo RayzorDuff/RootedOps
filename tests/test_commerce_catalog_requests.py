@@ -424,6 +424,72 @@ class RunTests(unittest.TestCase):
             erp.request("https://elsewhere.example.test/api/method/x", "t", "POST", {})
 
 
+class StorefrontCategoryTests(unittest.TestCase):
+    ROWS = [{"id": 15, "name": "Growing &amp; Kits", "parent": 0}, {"id": 16, "name": "Oyster", "parent": 15},
+            {"id": 17, "name": "Loop", "parent": 17}]
+
+    class MP(FakeMP):
+        """Answers the two category actions of migration 106."""
+        due, old = True, False
+
+        def connect(self):
+            conn, mp = super().connect(), self
+
+            class Categories(type(conn)):
+                def execute(self, sql, params):
+                    payload = json.loads(params[0])
+                    if payload["action"].endswith("storefront_categories"):
+                        if mp.old:
+                            raise RuntimeError(f"Unsupported mp_catalog_worker action: {payload['action']}")
+                        mp.calls.append(payload)
+                        return SimpleNamespace(fetchone=lambda: ({"ok": True, "due": mp.due},))
+                    return super().execute(sql, params)
+            return Categories()
+
+    def refresh(self, mp, rows=None):
+        woo = SimpleNamespace(list_categories=lambda: self.ROWS if rows is None else rows)
+        return cm.refresh_storefront_categories(mp, woo, site=SITE)
+
+    def test_names_are_readable_and_nested(self):
+        mp = self.MP()
+        self.assertEqual(3, self.refresh(mp))
+        self.assertEqual([{"id": 15, "name": "Growing & Kits", "path": "Growing & Kits"},
+                          {"id": 16, "name": "Oyster", "path": "Growing & Kits > Oyster"},
+                          {"id": 17, "name": "Loop", "path": "Loop"}], mp.calls[-1]["categories"])
+
+    def test_nothing_is_read_or_replaced_without_need(self):
+        mp = self.MP()
+        with self.assertRaisesRegex(ValueError, "previous list is kept"):
+            self.refresh(mp, rows=[])
+        self.assertEqual(["claim_storefront_categories"], mp.actions())
+        mp.due = False
+        self.assertIsNone(cm.refresh_storefront_categories(mp, None, site=SITE))
+        mp.old = True  # MushroomProcess without migration 106
+        self.assertIsNone(cm.refresh_storefront_categories(mp, None, site=SITE))
+
+    def test_every_page_is_read(self):
+        paths = []
+
+        def call(base, auth, path, method="GET", body=None):
+            paths.append(path)
+            return [{"id": i} for i in range(100 if "page=1&" in path else 5)]
+        woo = cli.WooCatalog({"woo_origin": "https://woo.example.test", "woo_authorization": "Basic x"}, call=call)
+        self.assertEqual(105, len(woo.list_categories()))
+        self.assertEqual(2, len(paths))
+
+    def test_a_new_product_gets_the_chosen_categories_and_search_texts(self):
+        mp, erp, woo = FakeMP(), FakeErp(), FakeWoo()
+        request = creation_request()
+        request["payload"].update(woo_categories=[{"id": 16, "name": "Oyster"}], seo_title="Kit", seo_description="Grow it")
+        self.assertEqual("completed", cm.execute_new_product_request(mp, erp, woo, request)["status"])
+        self.assertEqual([{"id": 16}], woo.created[0]["categories"])
+        sent = [json.dumps(call) for call in erp.calls]
+        self.assertTrue(any('"seo_title": "Kit"' in call and '"seo_description": "Grow it"' in call for call in sent), sent)
+        woo = FakeWoo()
+        cm.execute_new_product_request(FakeMP(), FakeErp(), woo, creation_request())
+        self.assertNotIn("categories", woo.created[0])
+
+
 class ItemGroupTests(unittest.TestCase):
     class Erp:
         def __init__(self, rows):
