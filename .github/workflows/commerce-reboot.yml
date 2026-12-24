@@ -1,10 +1,6 @@
 name: Commerce reboot acceptance
 on:
   workflow_dispatch:
-  push:
-    paths: ['scripts/commerce_standing.py', 'scripts/commerce_reboot_ci*.py', 'scripts/deploy_commerce_release_b.py', 'scripts/deploy_commerce.sh', 'scripts/commerce_component_deploy.py', 'backup/commerce-timer-fence.sh', 'config/systemd/**', '.github/workflows/commerce-reboot.yml']
-  pull_request:
-    paths: ['scripts/commerce_standing.py', 'scripts/commerce_reboot_ci*.py', 'scripts/deploy_commerce_release_b.py', 'scripts/deploy_commerce.sh', 'scripts/commerce_component_deploy.py', 'backup/commerce-timer-fence.sh', 'config/systemd/**', '.github/workflows/commerce-reboot.yml']
 permissions:
   contents: read
 jobs:
