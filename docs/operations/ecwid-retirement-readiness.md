@@ -249,7 +249,7 @@ python3 scripts/commerce_ecwid_retirement_audit.py --phase preparation "${E[@]}"
 
 1. Close the Ecwid storefront to new orders in the Ecwid control panel.
 2. Back up `.env` and record which workflows are active.
-3. In each n8n instance, unpublish every workflow that the capture lists with role `ecwid_writer`. This includes `Clover Payment Reconciliation Poller`; see the table in section 1. The Clover webhook workflow and WooCommerce payments are unaffected. For an instance with another container name, add `--container NAME`:
+3. In each n8n instance, unpublish every workflow that the capture lists with role `ecwid_writer`. This includes `Clover Payment Reconciliation Poller`; see the table in section 1. The Clover webhook workflow and WooCommerce payments are unaffected. `Commercial Inventory Sync` is also listed: it can update ERPNext availability when `MP_SYNC_ERP_ENABLED=true`. Unpublish it only when that setting is not `true`; otherwise keep it, rely on `MP_SYNC_ECWID_ENABLED=false`, and accept the audit's writer gate by name. The change takes effect when n8n is recreated in step 4. For an instance with another container name, add `--container NAME`:
 
 ```bash
 python3 -c 'import json,sys; [print(w["instance"], w["id"], w["active"], w["name"]) for w in json.load(open(sys.argv[1]))["items"] if w["role"]=="ecwid_writer"]' "$CAPTURE/runtime-workflows.json" | tee "$R/writers-before.txt"
