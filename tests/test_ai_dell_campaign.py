@@ -125,6 +125,43 @@ class CodingSuiteInACampaignWorkspace(unittest.TestCase):
             self.assertTrue(result["passed"], result["checks"])
 
 
+class MultiCellPreparation(unittest.TestCase):
+    def test_distinct_cells_use_distinct_authorized_origins(self):
+        class Client:
+            base = "http://127.0.0.1:11435"
+
+            def get_json(self, path):
+                return {"models": [
+                    {"name": name, "digest": "synthetic-" + name}
+                    for name in ("model-one", "model-two", "model-three")
+                ]}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            campaign = campaign_tool.Campaign(tmp)
+            client = Client()
+            options = dict(
+                rounds=1,
+                context=16384,
+                models=["model-one", "model-two", "model-three"],
+                tasks=["architecture-deviation"],
+            )
+            campaign_tool.prepare(campaign, client, limit=1, **options)
+            campaign_tool.prepare(campaign, client, limit=3, **options)
+
+            cells = campaign.load()["cells"]
+            self.assertEqual(len(cells), 3)
+            self.assertEqual(len({c["repository"] for c in cells}), 3)
+
+            for cell in cells:
+                self.assertEqual(
+                    campaign_tool.coding.git(
+                        Path(cell["workspace"]),
+                        "config", "--get", "remote.origin.url"
+                    ),
+                    cell["origin"],
+                )
+
+
 class Resumption(unittest.TestCase):
     def test_retrying_keeps_the_earlier_attempt_and_hides_it_from_later_sessions(self):
         with tempfile.TemporaryDirectory() as tmp:

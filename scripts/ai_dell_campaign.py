@@ -129,13 +129,14 @@ def build_cell(campaign, cell):
         base = coding.git(seed, "rev-parse", "HEAD")
         shutil.rmtree(seed)
     (cell_dir / "origin.git").symlink_to(origin)
-    policy = {"repositories": {"task": {"url": str(origin), "default_branch": "main"}},
-              "projects": {"qualification": {"repositories": ["task"]}}}
+    repository = cell["cell_id"]
+    policy = {"repositories": {repository: {"url": str(origin), "default_branch": "main"}},
+              "projects": {"qualification": {"repositories": [repository]}}}
     manager = workspaces.Manager(campaign.ws, policy)
     manager.provision(cell["cell_id"], "qualification", branch="qualification/work")
-    repo = campaign.ws / "sessions" / cell["cell_id"] / "repositories" / "task"
+    repo = campaign.ws / "sessions" / cell["cell_id"] / "repositories" / repository
     (cell_dir / "repo").symlink_to(repo)
-    cell.update(workspace=str(repo), repository="task", origin=str(origin), base_revision=base,
+    cell.update(workspace=str(repo), repository=repository, origin=str(origin), base_revision=base,
                 branch="qualification/work")
 
 
@@ -179,6 +180,8 @@ def prepare(campaign, client, *, limit, rounds, context, models=None, tasks=None
         build_cell(campaign, cell)
         doc["cells"].append(cell)
         added.append(identity)
+        doc.update(endpoint=client.base, sessions_root=str(campaign.ws / "sessions"))
+        campaign.save(doc)
     doc.update(endpoint=client.base, sessions_root=str(campaign.ws / "sessions"))
     campaign.save(doc)
     return {"added": added, "missing_models": sorted(set(models or PRIORITY) - set(installed)),
