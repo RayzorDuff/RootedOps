@@ -147,9 +147,48 @@ def report(*, catalog, policy, providers, public, evidence=None, qualified=None,
                 key = {"google": "Gemini", "groq": "Groq", "openrouter": "OpenRouter"}[provider_id]
                 if item.startswith(key) or key in item.split(" ")[0:3]:
                     blockers.append(_blocker("operator_verification_required", item, "operator"))
+        pub_entry = (public or {}).get("models", {}).get(f"{source}:{model_id}") if source else None
+        host_rows = row.get("hosts") or []
+        host_reasons = {r for h in host_rows for r in h.get("reasons", ())}
+        has_status_ev = bool(host_rows) and any("no_provider_status_evidence" not in h.get("reasons", ()) for h in host_rows)
+        installed_state = ("unknown" if not has_status_ev else
+                           False if "opencode_not_installed" in host_reasons else True)
+        if not provider_id:
+            authenticated_state = "not_required"
+        elif not has_status_ev:
+            authenticated_state = "unknown"
+        elif any(r in host_reasons for r in ("provider_not_configured", "missing_credentials")):
+            authenticated_state = False
+        else:
+            authenticated_state = True
+        if source:
+            if pub_entry is None or "error" in pub_entry:
+                available_state = "unknown"
+            elif not pub_entry.get("zero_price") or pub_entry.get("tools") is False:
+                available_state = False
+            elif not has_status_ev:
+                available_state = "unknown"
+            elif any(h.get("facts", {}).get("available_now") == "yes" for h in host_rows):
+                available_state = True
+            elif any(r in host_reasons for r in ("provider_not_enabled", "provider_not_configured",
+                                                 "opencode_not_installed", "missing_credentials")):
+                available_state = False
+            else:
+                available_state = "unknown"
+        else:
+            available_state = "unknown"
+        exec_qualified = (qualified or {}).get(f"opencode-native:{entry['model']}", {}).get("status") == "qualified"
+        billing_rec = (billing or {}).get(f"{entry['provider']}:{entry['model']}")
+        billing_qualified = (
+            bool(billing_rec)
+            and (not isinstance(billing_rec, dict) or billing_rec.get("status") == "verified_free")
+            and (not source or (isinstance(pub_entry, dict) and pub_entry.get("zero_price") is True))
+        )
         out[target] = {"agent": agent, "model": entry["model"], "registered_now": state == "register",
-                       "public_catalog": (public or {}).get("models", {}).get(f"{source}:{model_id}") if source
-                       else "requires_key",
+                       "states": {"installed": installed_state, "authenticated": authenticated_state,
+                                  "available": available_state, "execution_qualified": exec_qualified,
+                                  "billing_qualified": billing_qualified},
+                       "public_catalog": pub_entry if source else "requires_key",
                        "blockers": [b for b in blockers if not b.get("informational")],
                        "notes": [b for b in blockers if b.get("informational")]}
     return {"kind": "rootedops.free_worker_activation_report", "observed_at": now.replace(microsecond=0).isoformat(),

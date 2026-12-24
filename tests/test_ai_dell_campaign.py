@@ -79,9 +79,13 @@ class Matrix(unittest.TestCase):
     def test_priority_models_get_reasoning_work_before_the_long_tail(self):
         rows = campaign_tool.matrix(["gpt-oss:20b", "qwen4:35b-a3b"], rounds=2)
         self.assertEqual(rows[0][:2], ("qwen4:35b-a3b", "architecture-deviation"))
+        # Default task-first interleaving evaluates every model on architecture before moving to coding-suite.
+        self.assertEqual(rows[1][:2], ("gpt-oss:20b", "architecture-deviation"))
         first = rows[:2 * len(campaign_tool.FIRST_TASKS)]
         self.assertEqual({r[1] for r in first}, set(campaign_tool.FIRST_TASKS))
         self.assertEqual(len(rows), 2 * 2 * len(campaign_tool.all_tasks()))
+        grouped = campaign_tool.matrix(["gpt-oss:20b", "qwen4:35b-a3b"], rounds=1, order="model-first")
+        self.assertEqual(grouped[1][:2], ("qwen4:35b-a3b", campaign_tool.SUITE))
 
     def test_every_category_of_the_assignment_has_an_exercise(self):
         categories = {e["category"] for e in exercises.EXERCISES.values()}
@@ -177,6 +181,212 @@ class Resumption(unittest.TestCase):
             self.assertTrue(campaign_tool.pristine(cell))
             kept = campaign.dir / "cells" / (cell["cell_id"] + ".attempt-1")
             self.assertEqual((kept / "repo" / "partial.txt").read_text(), "half an answer")
+
+
+class SupervisionRemediation(unittest.TestCase):
+    """Synthetic regression tests for bounded cleanup wait, preload logging, status and report separation."""
+
+    def _make_campaign(self, tmp, cells):
+        camp = campaign_tool.Campaign(tmp)
+        (camp.dir / "stack").mkdir(parents=True, exist_ok=True)
+        (camp.ws / "sessions").mkdir(parents=True, exist_ok=True)
+        for c in cells:
+            campaign_tool.build_cell(camp, c)
+        doc = {"kind": campaign_tool.KIND, "schema_version": 1, "campaign_id": "synthetic-supervision",
+               "endpoint": "http://127.0.0.1:11435", "sessions_root": str(camp.ws / "sessions"), "cells": cells}
+        camp.save(doc)
+        (camp.dir / "stack" / "stack.json").write_text(json.dumps({
+            "url": "http://127.0.0.1:6799", "endpoint": "http://127.0.0.1:11435", "registry": str(tmp),
+            "issuer_uids": str(os.getuid()), "host_id": "h1", "host_name": "synthetic",
+            "home": str(tmp), "processes": {"server": {"pid": os.getpid(),
+                                                       "started": stack._start_time(os.getpid())}},
+        }))
+        return camp
+
+    def _cell(self, cid, model, task="architecture-deviation"):
+        return {"cell_id": cid, "model": model, "digest": "a" * 64, "size_bytes": 10 * GIB,
+                "task": task, "round": 1, "context": 16384, "state": "pending"}
+
+    def test_bounded_wait_resumes_after_failed_session_drains_and_preserves_prior_results(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            c1 = self._cell("m1-arch-r1", "qwen3.8:27b")
+            c2 = self._cell("m2-arch-r1", "gemma4:31b")
+            camp = self._make_campaign(Path(tmp), [c1, c2])
+            now_t = [0.0]
+            sleeps = []
+
+            def fake_clock():
+                return now_t[0]
+
+            def fake_sleep(dt_s):
+                sleeps.append(dt_s)
+                now_t[0] += dt_s
+
+            # First check (c1): idle. Second & third check (c2 after c1 failed): busy, then clears.
+            states = iter([
+                {"busy": False, "loaded": []},
+                {"busy": True, "loaded": [{"name": "qwen3.8:27b", "size_bytes": 10 * GIB}]},
+                {"busy": True, "loaded": [{"name": "qwen3.8:27b", "size_bytes": 10 * GIB}]},
+                {"busy": False, "loaded": [{"name": "qwen3.8:27b", "size_bytes": 10 * GIB}]},
+            ])
+            outcomes = iter([
+                {"state": "failed", "reason": "failed", "score": 1.0, "passed": True, "report_written": False,
+                 "seconds": 100.0},
+                {"state": "passed", "reason": "completed", "score": 1.0, "passed": True, "report_written": True,
+                 "seconds": 50.0},
+            ])
+            logs = []
+            from unittest import mock
+            with mock.patch.object(campaign_tool, "authorized", return_value=None), \
+                 mock.patch.object(campaign_tool.benchmark, "resource_state", side_effect=lambda _: next(states)), \
+                 mock.patch.object(campaign_tool, "run_cell", side_effect=lambda *a, **k: next(outcomes)):
+                out = campaign_tool.run(
+                    camp, object(), settings=watchdog.DEFAULTS, lock_path=Path(tmp) / "lock",
+                    log=logs.append, sleep=fake_sleep, clock=fake_clock,
+                    cleanup_wait_seconds=60, cleanup_poll_seconds=10,
+                )
+            self.assertEqual(out["campaign_status"], "completed")
+            self.assertEqual(out["completed_now"], ["m1-arch-r1", "m2-arch-r1"])
+            self.assertEqual(out["states"], {"failed": 1, "passed": 1})
+            self.assertEqual(sleeps, [10.0, 10.0])
+            self.assertTrue(any("cleared after 20.0s" in line for line in logs), logs)
+
+    def test_bounded_wait_stops_without_terminating_when_still_busy_or_other_model_loads_or_deadline(self):
+        from unittest import mock
+        # Case A: still busy past cleanup_wait_seconds -> stopped_with_pending, never unloads
+        with tempfile.TemporaryDirectory() as tmp:
+            camp = self._make_campaign(Path(tmp), [self._cell("c1", "m1"), self._cell("c2", "m2")])
+            now_t = [0.0]
+            outcomes = iter([{"state": "failed", "reason": "failed", "score": 0.0, "passed": False}])
+            calls = [0]
+
+            def res(_):
+                calls[0] += 1
+                if calls[0] == 1:
+                    return {"busy": False, "loaded": []}
+                return {"busy": True, "loaded": [{"name": "m1", "size_bytes": 10 * GIB}]}
+
+            def fake_sleep(dt_s):
+                now_t[0] += dt_s
+
+            with mock.patch.object(campaign_tool, "authorized", return_value=None), \
+                 mock.patch.object(campaign_tool.benchmark, "resource_state", side_effect=res), \
+                 mock.patch.object(campaign_tool, "run_cell", side_effect=lambda *a, **k: next(outcomes)), \
+                 mock.patch.object(campaign_tool, "unload") as mock_unload:
+                out = campaign_tool.run(
+                    camp, object(), settings=watchdog.DEFAULTS, lock_path=Path(tmp) / "lock",
+                    log=lambda _: None, sleep=fake_sleep, clock=lambda: now_t[0],
+                    cleanup_wait_seconds=25, cleanup_poll_seconds=10,
+                )
+            self.assertEqual(out["campaign_status"], "stopped_with_pending")
+            self.assertEqual(out["stop_reason"], "dell_busy_after_wait")
+            self.assertEqual(out["states"], {"failed": 1, "pending": 1})
+            mock_unload.assert_not_called()
+
+        # Case B: unrelated model appears during wait -> stops immediately without competing
+        with tempfile.TemporaryDirectory() as tmp:
+            camp = self._make_campaign(Path(tmp), [self._cell("c1", "m1"), self._cell("c2", "m2")])
+            now_t = [0.0]
+            states = iter([
+                {"busy": False, "loaded": []},
+                {"busy": True, "loaded": [{"name": "m1", "size_bytes": 10 * GIB}]},
+                {"busy": True, "loaded": [{"name": "unrelated-user-model", "size_bytes": 5 * GIB}]},
+            ])
+            outcomes = iter([{"state": "failed", "reason": "failed", "score": 0.0, "passed": False}])
+            with mock.patch.object(campaign_tool, "authorized", return_value=None), \
+                 mock.patch.object(campaign_tool.benchmark, "resource_state", side_effect=lambda _: next(states)), \
+                 mock.patch.object(campaign_tool, "run_cell", side_effect=lambda *a, **k: next(outcomes)):
+                out = campaign_tool.run(
+                    camp, object(), settings=watchdog.DEFAULTS, lock_path=Path(tmp) / "lock",
+                    log=lambda _: None, sleep=lambda s: now_t.__setitem__(0, now_t[0] + s),
+                    clock=lambda: now_t[0], cleanup_wait_seconds=300, cleanup_poll_seconds=10,
+                )
+            self.assertEqual(out["campaign_status"], "stopped_with_pending")
+            self.assertEqual(out["stop_reason"], "dell_in_use_by_other_model")
+            self.assertEqual(now_t[0], 10.0, "must stop on the very first recheck when another model appears")
+
+        # Case C: busy BEFORE any prior failed session (external workload) -> never waits
+        with tempfile.TemporaryDirectory() as tmp:
+            camp = self._make_campaign(Path(tmp), [self._cell("c1", "m1")])
+            sleeps = []
+            with mock.patch.object(campaign_tool, "authorized", return_value=None), \
+                 mock.patch.object(campaign_tool.benchmark, "resource_state",
+                                   return_value={"busy": True, "loaded": [{"name": "m1"}]}):
+                out = campaign_tool.run(
+                    camp, object(), settings=watchdog.DEFAULTS, lock_path=Path(tmp) / "lock",
+                    log=lambda _: None, sleep=sleeps.append, clock=lambda: 0.0,
+                    cleanup_wait_seconds=300, cleanup_poll_seconds=10,
+                )
+            self.assertEqual(out["campaign_status"], "stopped_with_pending")
+            self.assertEqual(out["stop_reason"], "dell_in_use")
+            self.assertEqual(sleeps, [])
+
+        # Case D: operational failure when inference server goes unreachable
+        with tempfile.TemporaryDirectory() as tmp:
+            camp = self._make_campaign(Path(tmp), [self._cell("c1", "m1"), self._cell("c2", "m2")])
+            with mock.patch.object(campaign_tool, "authorized", return_value=None), \
+                 mock.patch.object(campaign_tool.benchmark, "resource_state", return_value={"busy": False, "loaded": []}), \
+                 mock.patch.object(campaign_tool, "run_cell", side_effect=OSError("connection refused")), \
+                 mock.patch.object(campaign_tool, "client_alive", return_value=False):
+                out = campaign_tool.run(
+                    camp, object(), settings=watchdog.DEFAULTS, lock_path=Path(tmp) / "lock",
+                    log=lambda _: None, sleep=lambda _: None, clock=lambda: 0.0,
+                )
+            self.assertEqual(out["campaign_status"], "operational_failure")
+            self.assertEqual(out["stop_reason"], "inference_server_unreachable")
+            self.assertEqual(out["states"], {"error": 1, "pending": 1})
+
+    def test_preload_logs_progress_heartbeat_during_slow_load(self):
+        import time as _time
+
+        class SlowClient:
+            def get_json(self, path, payload=None):
+                if path == "/api/chat":
+                    _time.sleep(0.18)
+                    return {"done": True}
+                return {"models": [{"name": "slow:27b", "size": 10 * GIB, "size_vram": 2 * GIB,
+                                    "context_length": 32768}]}
+
+        logs = []
+        secs, loaded = campaign_tool.preload(
+            SlowClient(), "slow:27b", log=logs.append, cell_id_label="slow-arch-r1", log_interval=0.05
+        )
+        self.assertGreaterEqual(secs, 0.1)
+        self.assertEqual(loaded["context_length"], 32768)
+        self.assertTrue(any("still preloading slow:27b" in line for line in logs), logs)
+
+    def test_report_separates_answer_correctness_from_failed_session_execution_reliability(self):
+        doc = {
+            "cells": [
+                # Reproduces Qwen3.8 27B Dec 24 result: partial score 1.0, session failed, no report.md
+                {"cell_id": "q38-arch", "model": "qwen3.8:27b", "digest": "db6dd4b77689" + "0" * 52,
+                 "task": "architecture-deviation", "context": 32768, "state": "failed",
+                 "result": {"state": "failed", "reason": "failed", "score": 1.0, "passed": True,
+                            "report_written": False, "seconds": 10069.8}},
+                # Completed passing run for comparison
+                {"cell_id": "q4-arch", "model": "qwen4:35b-a3b", "digest": "005324712b4c" + "0" * 52,
+                 "task": "architecture-deviation", "context": 32768, "state": "passed",
+                 "result": {"state": "passed", "reason": "completed", "score": 1.0, "passed": True,
+                            "report_written": True, "seconds": 756.9}},
+            ]
+        }
+        rep = campaign_tool.report(doc, min_runs=3)
+        rows = {r["model"]: r for r in rep["categories"]["architectural_design"]}
+        q38 = rows["qwen3.8:27b"]
+        self.assertEqual(q38["sessions_completed"], 0)
+        self.assertEqual(q38["sessions_failed"], 1)
+        self.assertEqual(q38["reports_written"], 0)
+        self.assertEqual(q38["operational_reliability"], 0.0)
+        self.assertEqual(q38["session_execution_reliability"], 0.0)
+        self.assertIsNone(q38["correctness"])
+        self.assertEqual(q38["partial_answer_correctness"], 1.0)
+        self.assertEqual(q38["proposal"], "failed")
+        q4 = rows["qwen4:35b-a3b"]
+        self.assertEqual(q4["sessions_completed"], 1)
+        self.assertEqual(q4["operational_reliability"], 1.0)
+        self.assertEqual(q4["correctness"], 1.0)
+        self.assertEqual(q4["reports_written"], 1)
+        self.assertEqual(q4["proposal"], "pending")
 
 
 @unittest.skipUnless(BWRAP, "bubblewrap is needed to grade model-written work")

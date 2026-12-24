@@ -112,6 +112,23 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("billing_evidence_missing", codes)
         self.assertNotIn("no_provider_status_evidence", codes)
         self.assertIn("fresh_session_acceptance_missing", codes)   # still needs the supervised canary
+        states = rep["targets"]["big-pickle"]["states"]
+        self.assertEqual(states["installed"], True)
+        self.assertEqual(states["authenticated"], "not_required")
+        self.assertEqual(states["execution_qualified"], True)
+        self.assertEqual(states["billing_qualified"], True)
+        # With provider_status from ai-dank, gemini-free is installed (OpenCode CLI present) but unauthenticated
+        gem_states = rep["targets"]["gemini-free"]["states"]
+        self.assertEqual(gem_states["installed"], True)
+        self.assertEqual(gem_states["authenticated"], False)
+        self.assertEqual(gem_states["available"], "unknown")
+        self.assertEqual(gem_states["execution_qualified"], False)
+        self.assertEqual(gem_states["billing_qualified"], False)
+        # Without provider_status evidence, installed/authenticated/available all remain unknown
+        empty_rep = self.report()
+        self.assertEqual(empty_rep["targets"]["gemini-free"]["states"],
+                         {"installed": "unknown", "authenticated": "unknown", "available": "unknown",
+                          "execution_qualified": False, "billing_qualified": False})
 
 
 class CommandTests(unittest.TestCase):
