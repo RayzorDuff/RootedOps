@@ -257,6 +257,43 @@ class StandingTests(unittest.TestCase):
         self.assertEqual(self.new().load()['components']['stock']['units'], {timer('stock'): 'running'}); self.host.active.add(timer('stock'))
         self.reboot(); self.assertTrue(self.keeper.resume()['ok']); self.assertRunning('stock', 'admission', 'operator')
 
+    def test_a_hold_during_a_backup_or_upgrade_is_final(self):
+        self.activate('stock', 'admission'); self.enroll()
+        for name in standing.PAUSED:
+            self.private(self.run_dir / name, timer('stock') + '\n' + timer('admission') + '\n')
+        self.keeper.deployment([timer('stock'), timer('admission')])
+        self.keeper.change('stock', 'held')
+        self.assertEqual(self.keeper.deployment(), [timer('admission')])
+        for name in standing.PAUSED:  # both tools start only what is still listed
+            self.assertEqual((self.run_dir / name).read_text(), timer('admission') + '\n'); (self.run_dir / name).unlink()
+        self.keeper.deployment([]); self.host.active.add(timer('stock'))  # even if something started it
+        self.reboot(); self.keeper.resume(); self.assertRunning('admission')
+
+    def test_revoking_drops_a_component_from_an_interrupted_upgrade(self):
+        self.activate('stock', 'admission'); self.enroll(); self.keeper.deployment([timer('stock'), timer('admission')])
+        self.keeper.forget(['stock']); self.assertEqual(self.keeper.deployment(), [timer('admission')])
+        self.keeper.fence('restore'); self.assertEqual(self.keeper.deployment(), [])
+
+    def test_both_kinds_of_admission_are_revoked_together(self):
+        for kept, named in (('gift-admission', 'admission'), ('admission', 'gift-admission')):
+            self.activate('admission'); self.enroll(); record = self.keeper.load()
+            record['components'][kept] = record['components'].pop('admission'); self.keeper.save(record)
+            self.keeper.forget([named]); self.assertEqual(self.keeper.load()['components'], {})
+
+    def test_an_upgrade_never_drops_a_component_silently(self):
+        self.activate('stock'); self.enroll(); database, self.host.database = self.host.database, None
+        self.assertFalse(self.keeper.record('stock', keep_units=True)['survives_reboot'])
+        self.host.database = database; self.reboot(); self.keeper.resume(); self.assertRunning('stock')
+
+    def test_enrollment_waits_for_a_backup_or_upgrade(self):
+        self.activate('stock'); self.private(self.run_dir / standing.PAUSED[1], timer('stock') + '\n'); self.host.active.discard(timer('stock'))
+        with self.assertRaisesRegex(standing.Refused, 'has units paused'):
+            self.keeper.enroll()
+
+    def test_an_authorization_made_with_touch_is_accepted(self):
+        self.activate('operator'); (self.run_dir / 'commerce-order-operator-authorized').chmod(0o644)
+        self.assertEqual(self.enroll()['not_covered'], {})
+
     # --- 6. changed policies, credentials and targets
     def test_changed_policies_and_credentials_keep_only_their_component_off(self):
         self.activate('stock', 'admission', 'notifications', 'operator', 'usps-label'); self.enroll()

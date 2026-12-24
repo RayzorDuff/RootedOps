@@ -1785,7 +1785,7 @@ EOF_NFT
 nft list table inet rootedops_order_operator
 python3 "$runtime_repo/scripts/commerce_order_worker_env.py" operator   "$runtime_repo/.env" /run/rootedops/commerce-order-operator.env
 grep -Fxq "COMMERCE_OPERATOR_BIND=$appsmith_gateway" /run/rootedops/commerce-order-operator.env
-touch /run/rootedops/commerce-order-operator-authorized
+install -m 0600 /dev/null /run/rootedops/commerce-order-operator-authorized
 systemctl start rootedops-order-operator.service
 systemctl is-active rootedops-order-operator.service
 ss -ltn '( sport = :8103 )'

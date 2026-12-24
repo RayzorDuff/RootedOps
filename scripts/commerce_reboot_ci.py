@@ -376,10 +376,13 @@ def backup():
              'printf "[Service]\\nType=oneshot\\nExecStart=/bin/true\\n" > /etc/systemd/system/dank-customer-sync.service; systemctl daemon-reload; '
              'export BACKUP_FENCE_COMMERCE_TIMERS=true; source backup/commerce-timer-fence.sh && fence_commerce_timers')
     assert not host.active() & set(TIMERS)
+    host.deploy('hold --component stock')  # a pause during the backup is final
     host.reboot()
     expect(host.resumed()['ok'], True, 'boot service')
-    expect(host.active(), set(UNITS), 'running components')
+    expect(host.active(), set(UNITS) - {'stock'}, 'running components')
     host.queue('backup')
+    host.completed('backup', set(KINDS) - {'stock'})
+    host.deploy('resume --component stock')
     host.completed('backup')
 
 

@@ -1033,15 +1033,18 @@ def main():
         roles = project_roles(args.dotenv, args.run_dir, args.roles, dry_run=args.dry_run) if args.dotenv else []
         checkout = (scoped.refresh_checkout_catalog(args.dotenv, args.run_dir, project_env)
                     if args.dotenv and args.in_place_upgrade else 'not_applicable')
+        kept_standing = {}
         if args.in_place_upgrade and keeper.enrolled():
             # The reviewed upgrade wrote these runtime files again, and the caller restarts their services.
             kept = keeper.load()['components']
             for component in [c for c in kept if set(scoped.COMPONENT_ROLES.get(c, ())) & set(args.roles)
                               or c == 'checkout-tax' and checkout == 'refreshed']:
-                keeper.record(component, keep_units=True)
+                kept_standing[component] = keeper.record(component, keep_units=True)
+                if not kept_standing[component]['survives_reboot']:
+                    print(f"WARNING: a reboot would leave {component} off: {kept_standing[component]['reason']}", file=sys.stderr)
         binds = install_catalog_bind(args.systemd_dir, args.catalog_bind, dry_run=args.dry_run) if args.catalog_bind else []
         print(json.dumps(dict(installed_units=units, projected_roles=roles, catalog_endpoint_binds=binds,
-                              checkout_catalog=checkout,
+                              checkout_catalog=checkout, standing=kept_standing,
                               standalone_operator_preserved=standalone['present'],
                               inbox_schema_prepared=bool(inbox_roles and not args.in_place_upgrade), writers_activated=False), indent=2, sort_keys=True))
     elif args.command == 'migrate-config':

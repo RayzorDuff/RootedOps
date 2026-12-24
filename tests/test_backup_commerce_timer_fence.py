@@ -71,6 +71,9 @@ commerce_systemctl() {{
             result = self.run_fence('notif_load=loaded', fenced + f'; test ! -e {paused}', paused)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('\ndank-customer-sync.timer\nrootedops-commerce-notifications.timer\n', result.stdout)
+            held = f'fence_commerce_timers; sed -i /notifications/d {paused}; resume_commerce_timers'  # hold --component notifications
+            result = self.run_fence('notif_load=loaded', held, paused)
+            self.assertIn('start dank-customer-sync.timer', result.stdout); self.assertNotIn('start rootedops-commerce-notifications', result.stdout)
             result = self.run_fence('notif_load=loaded\nrestart_failure=true', fenced + ' || true', paused)
             self.assertIn('rootedops-commerce-notifications.timer', paused.read_text())  # a reboot would still start it
 

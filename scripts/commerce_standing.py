@@ -97,6 +97,14 @@ def write_private(path, data):
         Path(temporary).unlink(missing_ok=True)
 
 
+def read_marker(path):
+    """An authorization. Its folder is private, so one that an operator made with touch is good too."""
+    mode = path.lstat().st_mode
+    if not stat.S_ISREG(mode) or mode & 0o022:
+        raise Refused(f'{path} must be a regular file that only root can write')
+    return path.read_bytes()
+
+
 def read_private(path):
     mode = path.lstat().st_mode
     if not stat.S_ISREG(mode) or mode & 0o077:
@@ -198,6 +206,27 @@ class Standing:
         self.run_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         write_private(self.session, json.dumps(found).encode())
 
+    def unlist(self, units, record=None):
+        """A pause or revocation also holds for a backup or upgrade that is about to start these units again."""
+        for name in PAUSED:
+            path = self.run_dir / name
+            if path.is_file():
+                listed = path.read_text().split()
+                if set(listed) & set(units):
+                    write_private(path, ''.join(u + '\n' for u in listed if u not in units).encode())
+        if record and record.get('deployment'):
+            record['deployment']['timers'] = [t for t in record['deployment']['timers'] if t not in units]
+            if not record['deployment']['timers']:
+                del record['deployment']
+
+    def paused(self, record=None):
+        """Units that a backup or upgrade stopped and will start again."""
+        found = set(((record or {}).get('deployment') or {}).get('timers', []))
+        for name in PAUSED:
+            if (self.run_dir / name).is_file():
+                found |= set((self.run_dir / name).read_text().split())
+        return found
+
     # --- host
     def systemctl(self, *argv):
         return self.run(['systemctl', *argv], text=True, capture_output=True)
@@ -284,7 +313,7 @@ class Standing:
             path = self.run_dir / name
             if not os.path.lexists(path):
                 raise Refused('not authorized')
-            texts.append(read_private(path))
+            texts.append(read_marker(path))
         if len(set(texts)) != 1:
             raise Refused('The authorizations of this component differ. Activate it again')
         runtime, private = self.unit_files(component)
@@ -367,11 +396,14 @@ class Standing:
 
     def enroll(self, confirm=None):
         """Review, and with the digest record, the running installation. The only way to release a fence."""
-        with self.locked():
+        with self.locked(), self.backup_lock():
             try:
                 previous = self.load()
             except Refused:
                 previous = None
+            if self.paused(previous):
+                raise Refused('An upgrade or backup that was interrupted has units paused. Run the upgrade again until it succeeds, '
+                              'or hold or roll back those components, then enroll: ' + ' '.join(sorted(self.paused(previous))))
             record, bodies, refused = self.survey()
             if not record['machine'].get('machine_id') or not (record['machine'].get('serial') or record['machine'].get('macs')):
                 raise Refused('This machine reports no stable identity, so a copy of it could not be told apart')
@@ -388,8 +420,9 @@ class Standing:
             if confirm != digest:
                 raise Refused('The installation differs from what was reviewed. Review it again')
             record.update(enrolled_at=now())
-            if previous and previous.get('deployment'):
-                record['deployment'] = previous['deployment']
+            for component, found in record['components'].items():
+                if found['units'] == (before := (previous or {'components': {}})['components'].get(component, {})).get('units') and before.get('hold'):
+                    found['hold'] = True
             self.keep(bodies)
             self.save(record)
             self.fence_file.unlink(missing_ok=True)
@@ -421,12 +454,13 @@ class Standing:
         with self.locked():
             record = self.load()
             before = record['components'].get(component)
+            original = json.loads(json.dumps(record))
             for other in (ADMISSION if component in ADMISSION else (component,)):
                 record['components'].pop(other, None)
             try:
                 record['components'][component], bodies = self.capture(component)
                 if keep_units and before:
-                    record['components'][component]['units'] = before['units']
+                    record['components'][component].update(units=before['units'], hold=before.get('hold', False))
                 self.keep(bodies)
                 for name, found in self.probe([n for n, f in record['components'][component]['files'].items() if f['source'] != 'copy']).items():
                     for setting, identity in found.items():
@@ -434,6 +468,9 @@ class Standing:
                             raise Refused(f'A database of {name} cannot be read ({identity["error"]})')
                         record['databases'][f'{name}:{setting}'] = identity
             except Refused as exc:
+                if keep_units:  # the earlier approval stays: if it no longer fits, the next boot and standing say why
+                    self.save(original)
+                    return dict(survives_reboot=False, reason=str(exc))
                 record['components'].pop(component, None)
                 self.save(record)
                 return dict(survives_reboot=False, reason=str(exc))
@@ -444,17 +481,20 @@ class Standing:
 
     def forget(self, components):
         """Before an authorization is removed, so that an interruption cannot leave it to the next boot."""
+        components = set(components) | (set(ADMISSION) if set(components) & set(ADMISSION) else set())
+        units = {u for c in components for u in UNITS[c]}
         if not self.enrolled():
+            self.unlist(units)
             return
         with self.locked():
             try:
                 record = self.load()
             except Refused:
                 return
-            if record and set(record['components']) & set(components):
-                for component in components:
-                    record['components'].pop(component, None)
-                self.save(record)
+            for component in components:
+                record['components'].pop(component, None)
+            self.unlist(units, record)
+            self.save(record)
             if self.session.exists():
                 self.note_session(forget=components)
 
@@ -462,6 +502,13 @@ class Standing:
         """Before data is replaced: no commerce unit runs now or after any reboot until enroll releases it."""
         with self.locked():
             write_private(self.fence_file, (f'{now()} {reason}'[:200] + '\n').encode())
+            try:
+                record = self.load()
+            except Refused:
+                record = None
+            self.unlist({u for units in UNITS.values() for u in units}, record)
+            if record:
+                self.save(record)
         if self.run_dir.is_dir():
             for path in self.run_dir.glob('*-authorized'):
                 path.unlink()
@@ -504,14 +551,15 @@ class Standing:
             if component not in record['components']:
                 raise Refused(f'{component} has no standing authorization. Activate it first')
             if state == 'held':  # first the record: an interruption leaves the component off
-                record['components'][component]['units'] = dict.fromkeys(UNITS[component], 'held')
+                record['components'][component].update(units=dict.fromkeys(UNITS[component], 'held'), hold=True)
+                self.unlist(UNITS[component], record)
                 self.save(record)
                 for unit in UNITS[component]:
                     if self.systemctl('stop', unit).returncode:
                         raise Refused(f'{unit} did not stop')
                 return dict(component=component, held=True, note='It stays off across reboots until resume. Work that had started finishes by itself')
             units = [u for u, s in record['components'][component]['units'].items() if s == 'held'] or list(UNITS[component])
-            record['components'][component]['units'] = dict.fromkeys(UNITS[component], 'running')
+            record['components'][component].update(units=dict.fromkeys(UNITS[component], 'running'), hold=False)
             self.save(record)
             found = self.read_session()
             write_private(self.session, json.dumps(dict(found, started=sorted(set(found['started']) - set(units)))).encode())
@@ -541,10 +589,7 @@ class Standing:
             if self.fenced() or machine_problem(record['machine'], self.machine()):
                 return dict(observed=False)
             session, changes = self.read_session(), {}
-            paused = set((record.get('deployment') or {}).get('timers', []))
-            for name in PAUSED:
-                if (self.run_dir / name).is_file():
-                    paused |= set((self.run_dir / name).read_text().split())
+            paused = self.paused(record)
             for component, found in list(record['components'].items()):
                 if component not in session['staged']:
                     continue  # this boot never got to it: that says nothing about what the operator wants
@@ -554,7 +599,7 @@ class Standing:
                     continue
                 for unit, wanted in found['units'].items():
                     state = self.active(unit)
-                    if state in ('active', 'activating') and wanted != 'running':
+                    if state in ('active', 'activating') and wanted != 'running' and not found.get('hold'):
                         found['units'][unit] = changes[unit] = 'running'
                     elif state == 'inactive' and wanted == 'running' and unit in session['started'] and unit not in paused:
                         found['units'][unit] = changes[unit] = 'held'

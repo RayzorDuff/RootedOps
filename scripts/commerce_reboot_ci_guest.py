@@ -131,6 +131,7 @@ def activate():
 
 
 def database():
+    sh('docker', 'pull', '-q', 'postgres:16', stdout=subprocess.DEVNULL)
     sh('docker', 'run', '-d', '--name', 'mushroomprocess-bridge-postgres', '--restart', 'unless-stopped', '-p', '127.0.0.1:5432:5432', '-v', 'pg:/var/lib/postgresql/data',
        '-e', 'POSTGRES_PASSWORD=synthetic', '-e', 'POSTGRES_DB=mushroomprocess_bridge', 'postgres:16', stdout=subprocess.DEVNULL)
     ready()
@@ -170,6 +171,8 @@ def setup():
     ETC.chmod(0o755)
     sh('chown', '-R', 'dankmushrooms:', HOME)
     database()
+    # As in production, the operator unit was there before this installer, which therefore leaves it alone.
+    sh('install', '-m', '0644', REPO / 'config/systemd/rootedops-order-operator.service', SYSTEMD)
     deploy('install', '--in-place-upgrade', '--dotenv', REPO / '.env', '--roles', *ROLES)
     for name in ('label', 'tracking'):
         for kind in ('service', 'timer'):

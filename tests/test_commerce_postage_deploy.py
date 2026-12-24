@@ -153,6 +153,10 @@ SUDO=(env) RUN_DIR="$STATE" SKIP_SYSTEMD=0 SYSTEMD_DIR=/etc/systemd/system DRAIN
             repeated = deploy("resume_timers\nmutating=0\npaused=()")
             self.assertEqual((0, timer), (repeated.returncode, running.read_text().strip()), repeated.stderr)
             self.assertFalse(kept.exists())
+            held = deploy(': >"$PAUSED_FILE"; resume_timers; mutating=0; paused=()')  # hold --component notifications meanwhile
+            self.assertEqual((0, ""), (held.returncode, running.read_text()), held.stderr)
+        complete = script.index("Deployment changed service or authorization state")
+        self.assertLess(complete, script.index('rm -f "$PAUSED_FILE"\n  keep_paused'))  # forgotten only after the last check
 
     def test_deploy_passes_postage_role_as_psql_variable(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -217,19 +217,23 @@ keep_paused() {
     "${host[@]}" deployment-timers --set "$@" >/dev/null
   fi
 }
+held=()
 resume_timers() {
   local timer failed=0
   for timer in ${paused[@]+"${paused[@]}"}; do
+    # An operator may have held or revoked a component meanwhile: that removed it from the list.
+    if "${SUDO[@]}" test -f "$PAUSED_FILE" && ! "${SUDO[@]}" grep -Fxq "$timer" "$PAUSED_FILE"; then
+      held+=("$timer"); continue
+    fi
     "${SUDO[@]}" systemctl start "$timer" && systemctl is-active --quiet "$timer" || failed=1
   done
-  (( failed )) || "${SUDO[@]}" rm -f "$PAUSED_FILE"
   return "$failed"
 }
 cleanup() {
   local rc=$?
   trap - EXIT
   if (( ! mutating )); then
-    resume_timers || rc=1
+    { resume_timers && "${SUDO[@]}" rm -f "$PAUSED_FILE"; } || rc=1
   elif (( rc != 0 )); then
     # A late verification failure may follow a partially successful resume.
     for timer in ${paused[@]+"${paused[@]}"}; do
@@ -359,19 +363,21 @@ if (( ! SKIP_SYSTEMD )); then
   echo "==> [6/6] Checking installation before restoring schedules"
   "${host[@]}" accept --config "$RECEIVER_CONFIG"
   resume_timers
-  keep_paused
   if [[ "$SYSTEMD_DIR" == /etc/systemd/system ]]; then
     after=$("${install_cmd[@]}" --dry-run --caller-drains-workers)
     "$PYTHON_BIN" -B -c '
 import json,sys
 before, after = map(json.loads, sys.argv[1:3])
-resumed = sys.argv[3]
+resumed, held = set(sys.argv[3].split()), set(sys.argv[4].split())
 def state(plan):
     return {u for u in plan["active_services"] if u.endswith(".timer") or u in
             ("rootedops-order-operator.service", "rootedops-order-receiver.service", "rootedops-checkout-tax.service")}
-if state(before) | set(resumed.split()) != state(after) or before["authorization_markers"] != after["authorization_markers"]:
+if (state(before) | resumed) - held != state(after) or not held and before["authorization_markers"] != after["authorization_markers"]:
     sys.exit("Deployment changed service or authorization state")
-' "$plan" "$after" "${paused[*]:-}"
+' "$plan" "$after" "${paused[*]:-}" "${held[*]:-}"
   fi
+  # Only now is the upgrade complete: until here a failure or a reboot leaves these timers off, and a repeat starts them.
+  "${SUDO[@]}" rm -f "$PAUSED_FILE"
+  keep_paused
 fi
 echo "DEPLOY_COMMERCE_OK: root=$ROOT rev=${REV:0:12}"
