@@ -220,6 +220,8 @@ A key file with unsafe ownership or permissions disables the identifier instead 
 
 ### Durable task orchestration and handoff
 
+To start from a GitHub issue and carry it through acceptance and cleanup, follow [issue-bound work](omnigent-issue-lifecycle.md).
+
 `scripts/ai_worker_orchestration.py` keeps a task record that outlives any one Omnigent conversation, worker or harness. It reserves shared quota durably, provisions each attempt's workspace as the worker account, verifies the effective model before releasing the task prompt and prepares handoffs to replacement workers. Session dispatch is disabled: no command launches a session, sends a prompt, changes permissions or calls a provider. Rationale and contracts: [Omnigent task orchestration](../engineering/decisions/omnigent-task-orchestration.md).
 
 State is a private SQLite database, by default `~/.local/state/rootedops/orchestration.sqlite3` (directory 0700, file 0600; override with `--db` or `ROOTEDOPS_ORCHESTRATION_DB`). Keep it outside Git and outside worker accounts. Workers report through the operator's orchestration account and never write to it directly. Every command prints JSON. A refusal exits with status 3 and prints a machine-readable `error` code on standard error. Pass `--now` to reproduce an evaluation. Commands that need allowance (`recommend`, `reserve`, `prepare-handoff`, `authorize-handoff`) take the same `--policy`, `--hosts-file` and `--attested-observation ACCOUNT=FILE` inputs as the dry-run recommender.
