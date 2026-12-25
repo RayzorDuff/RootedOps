@@ -661,6 +661,24 @@ class LifecycleIntegrationTests(il.Case):
         self.assertEqual(orch.cancel(self.store, tid, now=il.NOW)["credentials"], "revoked")
         self.assertEqual(self.states(), ["revoked"])
 
+    def test_refused_project_change_leaves_broker_authorization_alone(self):
+        self.project()
+        before = self.broker.repositories()
+        self.refused("project_exists", self.project, operations=("comment_issue",))
+        self.assertEqual(self.broker.repositories(), before)
+
+    def test_scope_change_suspends_and_abandon_revokes(self):
+        tid, receipt = self.launched()
+        self.gh.issues[100]["body"] += "\nwider"
+        error = self.refused("scope_changed", life.release_prompt, self.store, self.gh, tid,
+                             *self.inputs(receipt), now=il.NOW)
+        self.assertEqual(self.states(), ["suspended"])
+        life.reconcile_scope(self.store, self.gh, tid, approval="x", expect=orch.digest(error.facts["current"]),
+                             now=il.NOW)
+        self.assertEqual(self.states(), ["active"])
+        life.abandon(self.store, tid, reason="cancel", now=il.NOW)
+        self.assertEqual(self.states(), ["revoked"])
+
     def test_unreachable_broker_is_recorded_and_reconciled(self):
         tid, _receipt = self.launched()
         working = life.broker_call
