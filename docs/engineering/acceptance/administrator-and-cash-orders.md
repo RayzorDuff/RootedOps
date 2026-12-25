@@ -16,11 +16,13 @@ Scope: RootedOps #320. RootedOps `ea231067bd9cc2cf7d6f751f56a0007b7a726a92` with
 
 The same suites run in CI after integration with RootedOps main `f56e8db42a498a8b07c874d36993b85d30df2dab` (reboot recovery and Ecwid closeout) and MushroomProcess `e9a5ee3ac66f1c9b022ab30ec48f4c2715265875`. That revision adds multiple-lot harvest, QR scanning and application settings, and carries the cash orders as migration 109; it was 107 before the integration.
 
+**Native Appsmith rehearsal, 2026-12-25.** The merged export (SHA-256 `502053570bd3eab3839e5417fbb6bab3b9bf543cebce8c8aada8d2c5b03d1aa2`) was imported into an empty Appsmith CE 2.4.2 on disposable GitHub runners, bound, imported again into the same application, and published. Migrations 107 to 109 were applied with the deployment helper to PostgreSQL 16. The WooCommerce list and admission answers were synthetic. All 1,135 queries and scripts equalled the export before and after publishing, and the second import kept every datasource binding. In a real browser the cash controls stayed off without the confirmation or for a partial amount, a double click recorded one receipt, and a card order showed no cash controls. The database refused collection before the receipt and accepted it afterwards.
+
 The WooCommerce, PostgreSQL and ERPNext suites ran separately and exchanged recorded or simulated responses for the cash steps.
 
 ## Not covered
 
 - One order passing through all connected systems.
-- The Product Fulfillment page in a running Appsmith; its logic was tested with simulated queries.
+- The Product Fulfillment page on the test3 host or against the real n8n list and admission services.
 - The WooCommerce order screen in a browser; its calculation and save hooks were tested in WordPress.
 - Production settings, real mail and real cash.
