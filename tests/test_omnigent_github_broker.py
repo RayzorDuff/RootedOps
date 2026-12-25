@@ -604,8 +604,9 @@ class LifecycleIntegrationTests(il.Case):
             life.broker_call = lambda op, **args: self.broker.handle(0, 0, {"op": op, "args": args})
             self.addCleanup(setattr, life, "pwd", life.pwd)
             info = type("I", (), {"pw_dir": home, "pw_name": "ai-rooted"})
+            # The test's OS user stands in for the worker, whatever it is called.
             life.pwd = type("P", (), {"getpwnam": staticmethod(lambda name: info),
-                                      "getpwuid": life.pwd.getpwuid})
+                                      "getpwuid": staticmethod(lambda uid: info)})
         kw.setdefault("git_auth", "github-app")
         return super().project(key, **kw)
 
