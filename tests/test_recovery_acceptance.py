@@ -89,5 +89,13 @@ class DataAcceptanceTests(unittest.TestCase):
             (tree/'.private').write_text('changed')
             self.assertNotEqual(tar_records(archive),path_records(tree))
 
+    def test_live_databases_allows_omnigent_postgres_and_rejects_omnigent_writer(self):
+        from recovery_acceptance import LIVE_DATABASES
+        self.assertIn('omnigent-postgres',LIVE_DATABASES)
+        self.assertNotIn('omnigent',LIVE_DATABASES)
+        self.assertIn('authentik-postgres',LIVE_DATABASES)
+        self.assertIn('mailflow-postgres',LIVE_DATABASES)
+        self.assertIn('erpnext-db',LIVE_DATABASES)
+
 
 if __name__=='__main__':unittest.main()

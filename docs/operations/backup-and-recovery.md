@@ -196,9 +196,17 @@ After a crash, inspect actual container and timer states against the pre-run rec
 
 Confirm successful capture, remote verification and service recovery on your installation. Plan independent isolated restoration at an appropriate interval; data, authenticated application and external-provider checks have different scopes. Existing project acceptance is retained in [engineering acceptance records](../engineering/acceptance/README.md), including its limitations. Do not treat another installation's acceptance as a substitute for your own operational monitoring.
 
+For a credential-free clean Test3 development rebuild (without restoring production data or credentials), follow [Test3 clean bare-metal reinstallation](test3-clean-rebuild.md). Use `scripts/recovery_artifact_cleanup.py` to inventory recovery-side disks, caches, staging directories, and evidence by allocated and apparent size before authorizing any cleanup.
+
 ## Optional Omnigent service
 
 When Omnigent is installed, the recovery inventory includes its PostgreSQL database and `/data` artifact volume as the `omnigent` optional group. Nightly capture archives its database and artifacts in both global and grouped (`chat`) modes and retains required OIDC/database secrets in the protected backup metadata. Keep those backups access restricted. Fresh TestN configuration generates new secrets, blanks the OIDC client identity, assigns the test hostname, and leaves `COMPOSE_PROFILES` empty; full TestN restore keeps the freshly generated `OMNIGENT_OIDC_COOKIE_SECRET` and blank OIDC client credentials rather than copying production session identity. Do not enable the Omnigent profile or attach production native hosts as part of data restore. See [Omnigent operations](omnigent.md) for service-specific upgrade, acceptance and rollback steps.
+
+### Optional GitHub App credential broker recovery (`#317`)
+
+When `/etc/rootedops/github-broker/config.json` is present on a host running the GitHub App credential broker (PR `#328`), `backup/backup-stack.sh` captures ONLY non-secret configuration (`app_id`, `installation_id`, `private_key` path string, worker/operator account lists), the exported repository authorization policy, and a sanitized audit watermark into `meta/github-broker-backup.json`, verified by `scripts/recovery_bundle.py validate`. The GitHub App private key (`/etc/rootedops/github-app/private-key.pem`), runtime installation tokens (`/run/rootedops-github-broker/tokens.json`), active `assignments`, personal `~/.config/gh/hosts.yml` OAuth credentials, and obsolete SSH deploy keys are strictly excluded and fail backup validation if detected.
+
+On a rebuilt host, reinstall the broker from pinned Git (`scripts/install_omnigent_github_broker.sh`), restore `config.json` (root:root `0600`) and the private key from your protected operator secret store (root:root `0600`, root-owned parents), validate post-restore hygiene with `sudo python3 scripts/github_broker_recovery.py verify --after-restore --check-live-health`, and re-import the non-secret repository policy (`rootedops-github import-policy`, which re-verifies every repository's GitHub ID). Never restore stale assignments or expired tokens; recover interrupted worker sessions locally first, then issue fresh operator-authorized assignments. See [Deployment orchestration](../engineering/specifications/deployment-orchestration.md#github-app-credential-broker-317-and-issue-lifecycle-318-recovery-contract).
 
 ## Shipping and postage recovery
 

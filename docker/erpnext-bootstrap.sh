@@ -62,6 +62,8 @@ ensure_common_site_config_value redis_cache "redis://${ERPNEXT_REDIS_CACHE_HOST}
 ensure_common_site_config_value redis_queue "redis://${ERPNEXT_REDIS_QUEUE_HOST}:${ERPNEXT_REDIS_QUEUE_PORT}"
 ensure_common_site_config_value redis_socketio "redis://${ERPNEXT_REDIS_QUEUE_HOST}:${ERPNEXT_REDIS_QUEUE_PORT}"
 ensure_common_site_config_value socketio_port "${ERPNEXT_SOCKETIO_PORT:-9000}"
+ensure_common_site_config_value webserver_host "${ERPNEXT_BACKEND_HOST:-erpnext-backend}"
+ensure_common_site_config_value webserver_port "${ERPNEXT_BACKEND_PORT:-8000}"
 
 echo "Writing canonical sites/apps.txt..."
 cat > sites/apps.txt <<'EOF'
@@ -125,12 +127,64 @@ bench --site "${ERPNEXT_SITE_NAME}" list-apps | grep -q "rootedops_payroll" && e
   || { echo "RootedOps Payroll install did not complete cleanly."; exit 1; }
 
 if [ "${ERPNEXT_INSTALL_COMMERCE:-0}" = "1" ]; then
-  bench --site "${ERPNEXT_SITE_NAME}" list-apps | grep -q '^rootedops_commerce ' || \
+  if [ ! -d "apps/rootedops_commerce" ]; then
+    echo "ERROR: apps/rootedops_commerce is missing from the built ERPNext image." >&2
+    exit 1
+  fi
+  if ! bench --site "${ERPNEXT_SITE_NAME}" list-apps | grep -Eq '^rootedops_commerce([[:space:]]|$)'; then
+    echo "Installing RootedOps Commerce on site ${ERPNEXT_SITE_NAME}..."
     bench --site "${ERPNEXT_SITE_NAME}" install-app rootedops_commerce
+  fi
+  bench --site "${ERPNEXT_SITE_NAME}" list-apps | grep -Eq '^rootedops_commerce([[:space:]]|$)' && echo "RootedOps Commerce installed." \
+    || { echo "RootedOps Commerce install did not complete cleanly." >&2; exit 1; }
 fi
 
-echo "Verifying installed apps..."
-bench --site "${ERPNEXT_SITE_NAME}" list-apps
+echo "Ensuring custom app asset links exist in sites/assets..."
+if [ -d /home/frappe/frappe-bench/assets ]; then
+  if [ ! -L sites/assets ]; then
+    rm -rf sites/assets
+    ln -s /home/frappe/frappe-bench/assets sites/assets
+  fi
+else
+  mkdir -p sites/assets
+  ln -sfn ../../apps/rootedops_payroll/rootedops_payroll/public sites/assets/rootedops_payroll
+  ln -sfn ../../apps/rootedops_commerce/rootedops_commerce/public sites/assets/rootedops_commerce
+fi
+test -d sites/assets/rootedops_payroll/js && test -d sites/assets/rootedops_commerce/js || {
+  echo "ERROR: Required custom app public asset links are missing or broken." >&2
+  exit 1
+}
+
+echo "Verifying installed apps and Python package imports..."
+installed_apps="$(bench --site "${ERPNEXT_SITE_NAME}" list-apps)"
+printf '%s\n' "$installed_apps"
+required_apps=(frappe erpnext hrms employee_self_service rootedops_payroll)
+if [ "${ERPNEXT_INSTALL_COMMERCE:-0}" = "1" ]; then
+  required_apps+=(rootedops_commerce)
+fi
+for app in "${required_apps[@]}"; do
+  printf '%s\n' "$installed_apps" | grep -Eq "^${app}([[:space:]]|$)" || {
+    echo "ERROR: Required app not installed on ${ERPNEXT_SITE_NAME}: ${app}" >&2
+    exit 1
+  }
+done
+./env/bin/python - "${required_apps[@]}" <<'PY'
+import importlib
+from pathlib import Path
+import sys
+
+apps_root = Path("/home/frappe/frappe-bench/apps")
+for app in sys.argv[1:]:
+    mod = importlib.import_module(app)
+    path = Path(mod.__file__).resolve()
+    if not path.is_relative_to(apps_root / app):
+        raise SystemExit(f"Unexpected import location for {app}: {path}")
+if "rootedops_commerce" in sys.argv[1:]:
+    importlib.import_module("rootedops_commerce.live_order")
+    importlib.import_module("rootedops_commerce.routine_order")
+importlib.import_module("rootedops_payroll.hooks")
+print("Verified ERPNext Python imports:", ", ".join(sys.argv[1:]))
+PY
 
 echo "Setting ERPNext host_name..."
 bench --site "${ERPNEXT_SITE_NAME}" set-config host_name "${ERPNEXT_PUBLIC_URL}"

@@ -41,8 +41,20 @@ services:
       - rootedpsyche_wordpress_html:/var/www/html
       # The Board plugin serves only role-gated files from these read-only
       # rclone-backed directories; never mount them into public web storage.
-      - ${ROOTEDPSYCHE_BOARD_MEETINGS_HOST_PATH:?Set ROOTEDPSYCHE_BOARD_MEETINGS_HOST_PATH in .env}:/srv/rootedpsyche-board-meetings:ro
-      - ${ROOTEDPSYCHE_BOARD_SUPPLEMENTS_HOST_PATH:?Set ROOTEDPSYCHE_BOARD_SUPPLEMENTS_HOST_PATH in .env}:/srv/rootedpsyche-board-supplements:ro
+      # Long bind syntax with create_host_path: false prevents Docker from
+      # creating local fallback directories if the FUSE mount is absent (#148).
+      - type: bind
+        source: ${ROOTEDPSYCHE_BOARD_MEETINGS_HOST_PATH:?Set ROOTEDPSYCHE_BOARD_MEETINGS_HOST_PATH in .env}
+        target: /srv/rootedpsyche-board-meetings
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ROOTEDPSYCHE_BOARD_SUPPLEMENTS_HOST_PATH:?Set ROOTEDPSYCHE_BOARD_SUPPLEMENTS_HOST_PATH in .env}
+        target: /srv/rootedpsyche-board-supplements
+        read_only: true
+        bind:
+          create_host_path: false
 
 volumes:
   rootedpsyche_wordpress_db:
