@@ -111,6 +111,15 @@ def fleet():
 class Case(lt.LifecycleCase):
     def setUp(self):
         super().setUp()
+        # The test runs as one OS user standing in for the worker account.
+        real = life.pwd.getpwuid
+
+        class Info:
+            def __init__(self, info):
+                self.pw_name, self.pw_dir, self.pw_uid = "ai-rooted", info.pw_dir, info.pw_uid
+
+        self.addCleanup(setattr, life, "pwd", life.pwd)
+        life.pwd = type("P", (), {"getpwuid": staticmethod(lambda uid: Info(real(uid)))})
         self.store.close()
         self.store = life.open_store(self.path)
         self.gh = FakeGitHub(self.src)
@@ -408,18 +417,6 @@ class CleanupTests(Case):
         when = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=days)).isoformat()
         return life.cleanup(done, account="ai-rooted", home=str(self.rooted.home), policy=self.rooted.policy,
                             registry_path=self.rooted.registry, now=when, **kw)
-
-    def setUp(self):
-        super().setUp()
-        # The test runs as one OS user standing in for the worker account.
-        real = life.pwd.getpwuid
-
-        class Info:
-            def __init__(self, info):
-                self.pw_name, self.pw_dir, self.pw_uid = "ai-rooted", info.pw_dir, info.pw_uid
-
-        self.addCleanup(setattr, life, "pwd", life.pwd)
-        life.pwd = type("P", (), {"getpwuid": staticmethod(lambda uid: Info(real(uid)))})
 
     def test_reopened_delivered_issue_is_new_work(self):
         tid, _receipt, _done = self.completed()
