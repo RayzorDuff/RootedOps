@@ -15,6 +15,7 @@ validate:
 	@python3 -m unittest discover -s tests -p 'test_ai_task_recovery.py' -v
 	@python3 -m unittest discover -s tests -p 'test_ai_dell_qualification.py' -v
 	@python3 -m unittest discover -s tests -p 'test_ai_omnigent_agents.py' -v
+	@python3 -m unittest discover -s tests -p 'test_omnigent_github_broker.py' -v
 	@python3 -m unittest discover -s tests -p 'test_authentik*.py' -v
 
 release-check: validate
