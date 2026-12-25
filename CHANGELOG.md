@@ -4,6 +4,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Issue-bound Omnigent work (RootedOps #318): approve a repository as a project, turn a short request into one task for one or two issues, verify the manually opened session and workspace before releasing the prompt, accept only merged and checked evidence, close only assigned issues, and archive with a receipt before guarded workspace cleanup. Worker and host selection stay manual.
 - Ecwid retirement (#26): the audit accepts either written Clover continuity confirmation or an explicit owner acceptance of the unverified risk, reported as not provider-verified. The gate is now `clover_continuity_dispositioned`; retaining Clover, the final archive and post-cancellation payment verification are still required.
 - Resume authorized commerce components after an ordinary reboot (RootedOps #264). After one reviewed `deploy_commerce_release_b.py enroll`, a boot service rebuilds the private runtime files, checks policies, credentials, databases and the machine against the approval, and starts only what was running. `hold` and `resume` pause a component across reboots. Restores fence the host first; new, rebuilt and copied hosts start nothing. `commerce_release.py plan` and `verify` report what a reboot would not bring back.
 

@@ -118,6 +118,7 @@ APPROVAL_HOLD_SECONDS = 900          # an unapproved reservation lapses after th
 RESERVATION_GRACE_SECONDS = 900      # added to the expected duration once approved
 DISPATCH_GRACE_SECONDS = 300         # a prepared dispatch older than this is uncertain
 MAX_BOUNDED_MANUAL_MINUTES = 60
+PREFLIGHT_FRESH_SECONDS = 900        # issue-bound prompt release after verification
 BOUNDED_KINDS = ("bounded_manual", "bounded_probe")
 
 
@@ -738,6 +739,11 @@ def reserve(store, task_id, worker_id, routing_state, *, now=None, actor="operat
                  blockers=gate["blockers"])
         _require(not _excluded_by(worker, gate["exclusions"]), "replacement_excluded",
                  "this worker is excluded after the previous attempt", exclusions=gate["exclusions"])
+        assignment = task.get("assignment")
+        if assignment:
+            account = (routing.host_index(policy).get(worker.get("host_name")) or {}).get("linux_account")
+            _require(account in assignment["allowed_accounts"], "worker_not_authorized_for_project",
+                     "the project does not authorize this worker account", account=account)
         _require(worker["cost_tier"] != "metered", "paid_resource_disallowed",
                  "metered paid execution is never reserved")
         codes = [r["code"] for r in evaluation["reasons"]] if not evaluation["eligible"] else []
@@ -1187,6 +1193,8 @@ def compose_prompt(task, worker, workspace_receipt):
                       f"{workspace_receipt.get('base_rev')} in {workspace_receipt.get('path')}.",
                   "Commit and push verified checkpoints to this branch; do not merge, deploy or change "
                   "production services."]
+    if task.get("assignment"):
+        lines += ["", *task["assignment"]["prompt_rules"]]
     lines += ["", f"Execution: {worker['host_name']} as {worker['linux_account']}, {worker['harness']} with "
                   f"{worker['model']}; effective context limit {worker.get('context_window')} tokens."]
     return "\n".join(lines)
@@ -1215,6 +1223,14 @@ def release_prompt(store, task_id, *, now=None, actor="operator"):
         accepted = bool(prepared and prepared[-1].get("first_turn_model_check_accepted"))
         _require(status == "verified" or (status == "first_turn" and accepted), "model_unverified",
                  "the session's effective model is not verified", model_status=status)
+        if task.get("assignment"):
+            seen = _attempt_events(store, task_id, aid, "assignment_preflight")
+            last = seen[-1] if seen else {}
+            _require(last.get("session_id") == attempt["session_id"]
+                     and last.get("scope") == task["assignment"]["scope"]
+                     and 0 <= (now - parse_time(last["checked_at"])).total_seconds() <= PREFLIGHT_FRESH_SECONDS,
+                     "preflight_required", "issue scope, workspace and session need a current preflight "
+                     "(ai_issue_lifecycle.py prompt)")
         worker = json.loads(attempt["worker"])
         receipt = json.loads(attempt["workspace_receipt"])
         message = compose_prompt(task, worker, receipt)
@@ -1464,11 +1480,19 @@ def complete(store, task_id, *, now=None, actor="operator"):
     now = now or utc_now()
     with store.transaction():
         task = store.task(task_id)
+        if task.get("assignment"):
+            _require(store.db.execute("SELECT 1 FROM events WHERE task_id=? AND kind='delivery_accepted'",
+                                      (task_id,)).fetchone() is not None, "delivery_not_accepted",
+                     "an issue-bound task completes through ai_issue_lifecycle.py accept")
         open_items = [c["id"] for c in task["acceptance_criteria"] if c["status"] != "satisfied"]
         _require(not open_items, "acceptance_outstanding", "acceptance criteria remain open", open=open_items)
         uncertain = _unresolved_effects(store, task_id)
         _require(not uncertain, "effects_unresolved", "external effects are unresolved", effects=uncertain)
-        if task.get("repository"):
+        # Accepted review/non-code work changed nothing, so it has no checkpoint.
+        evidence_only = bool(task.get("assignment")) and any(
+            json.loads(r["payload"]).get("evidence_only") for r in store.db.execute(
+                "SELECT payload FROM events WHERE task_id=? AND kind='delivery_accepted'", (task_id,)))
+        if task.get("repository") and not evidence_only:
             cp = _latest_verified_checkpoint(store, task_id)
             _require(cp is not None, "checkpoint_unverified", "no verified published checkpoint")
             later = store.db.execute("SELECT COUNT(*) AS n FROM checkpoints WHERE task_id=? AND seq>? AND verified=0",

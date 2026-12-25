@@ -22,6 +22,7 @@ Choose the task you want to complete. Current instructions live here; historical
 - [Websites and approved publication](operations/websites-and-publication.md)
 - [Identity and access](operations/identity-and-access.md)
 - [Omnigent shared agent workspace](operations/omnigent.md)
+- [Issue-bound Omnigent work: request to cleanup](operations/omnigent-issue-lifecycle.md)
 - [Worker GitHub repository access (SSH deploy keys)](operations/omnigent-github-access.md)
 - [Dell inference qualification](operations/dell-inference-qualification.md)
 - [Optional and separately deployed services](operations/optional-services.md)
