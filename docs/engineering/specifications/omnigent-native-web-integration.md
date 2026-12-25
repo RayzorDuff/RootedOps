@@ -1,5 +1,7 @@
 # Omnigent native web integration
 
+An [AgentWorks](agentworks.md) contract for its integration with upstream Omnigent.
+
 This specification covers how RootedOps worker infrastructure is exposed through Omnigent's native browser interface (#216, #195, #212): pinned picker agents, model selection before the first prompt, account-local provider credentials, worker readiness, the Antigravity launch guard and supervised task launch. The operator procedure is in [Omnigent operations](../../operations/omnigent.md). Routing, reservations, workspaces and recovery remain as specified in the [task orchestration decision](../decisions/omnigent-task-orchestration.md); nothing here adds a scheduler, task store or dispatcher.
 
 ## Integration provenance

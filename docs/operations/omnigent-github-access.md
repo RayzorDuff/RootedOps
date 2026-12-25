@@ -1,5 +1,7 @@
 # Interim repository-specific GitHub SSH access
 
+Part of [AgentWorks](../engineering/specifications/agentworks.md), the RootedOps AI worker subsystem.
+
 Use this standalone operator helper when a new repository is approved for one or more native Omnigent accounts. It prepares local deploy-key access only; it does not change GitHub permissions, create a project/session, start Omnigent, or authenticate the GitHub CLI. It can be used independently of an Omnigent component rollout.
 
 ## Prepare a new repository

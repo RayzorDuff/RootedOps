@@ -1,5 +1,7 @@
 # Omnigent task orchestration and worker handoff
 
+An [AgentWorks](../specifications/agentworks.md) decision.
+
 Status: proposed for review (#216 Phase 2 and Phase 3; prerequisites: worker routing PR #283, workspace lifecycle PR #284, durable orchestration PR #285; coordinating with #212, #210, #195, #281 and #286). Session dispatch is disabled in this increment.
 
 ## Context

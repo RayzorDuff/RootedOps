@@ -198,6 +198,8 @@ Confirm successful capture, remote verification and service recovery on your ins
 
 ## Optional Omnigent service
 
+This covers the control plane. Worker hosts and interrupted work are [AgentWorks](../engineering/specifications/agentworks.md#maintenance-responsibility) recovery concerns that this capture does not include.
+
 When Omnigent is installed, the recovery inventory includes its PostgreSQL database and `/data` artifact volume as the `omnigent` optional group. Nightly capture archives its database and artifacts in both global and grouped (`chat`) modes and retains required OIDC/database secrets in the protected backup metadata. Keep those backups access restricted. Fresh TestN configuration generates new secrets, blanks the OIDC client identity, assigns the test hostname, and leaves `COMPOSE_PROFILES` empty; full TestN restore keeps the freshly generated `OMNIGENT_OIDC_COOKIE_SECRET` and blank OIDC client credentials rather than copying production session identity. Do not enable the Omnigent profile or attach production native hosts as part of data restore. See [Omnigent operations](omnigent.md) for service-specific upgrade, acceptance and rollback steps.
 
 ## Shipping and postage recovery

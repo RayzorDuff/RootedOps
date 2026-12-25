@@ -1,5 +1,7 @@
 # Omnigent operations
 
+This guide covers upstream Omnigent and the RootedOps [AgentWorks](../engineering/specifications/agentworks.md) infrastructure around it. "Omnigent" alone means the upstream software.
+
 Omnigent is an optional RootedOps service in the standard Compose project under profile `omnigent`. It stays disabled by default and does not start automatically during a TestN restore. Production deployment requires operator approval, current backups, private mode-0600 configuration, Authentik OIDC setup, and verified immutable image digests.
 
 ## Components and boundaries

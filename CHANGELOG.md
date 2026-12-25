@@ -127,6 +127,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 - Prepare Ecwid retirement (RootedOps #26, #131, #155). A read-only reconciliation compares a final Ecwid capture with WooCommerce, ERPNext and MushroomProcess, lists technical, accounting and open-order exceptions, imports only missing history, and creates draft invoices, payments and credit notes one reviewed step at a time without repeats. A capture tool produces the archive the retirement audit verifies, including the n8n writer inventory and catalog images. The audit accepts the owner's recorded deferral of Google and Meta replacement without claiming feed parity, and reviewed dispositions for open orders. A coupon that Ecwid already includes in the order discount is no longer counted twice. The 2027 renewal runbook now states the UTC cutover time and includes the component re-activation it was missing, and the renewed policy is tested against the checkout and ERPNext validators.
 - Add a standalone, operator-run SSH deploy-key helper for per-repository AI worker access, with repeatable configuration, conflict checks, read/write verification and no Omnigent deployment dependency (#317).
 
+- AgentWorks: name and specify the AI worker infrastructure as a RootedOps subsystem and the successor to `mac-ai`, with its boundaries, release identity and `agentworks` label. Documentation only; no runtime, installed name or upstream version changes.
+
 ## [1.7.0] - 2026-12-03
 
 - Replace mixed product/setup/history documentation with the approved product introduction, evaluation tutorial, administrator-led installation, current operations and maintained technical/developer references.

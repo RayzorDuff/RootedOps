@@ -10,6 +10,7 @@ These maintained specifications define boundaries and invariants. Operational co
 | Payroll, settlement, bank profiles and operator utilities | [ERPNext](engineering/specifications/erpnext.md) | `erpnext/apps/rootedops_payroll/`, `erpnext/scripts/` |
 | Identity, application authorization and protected documents | [Identity](engineering/specifications/identity.md) | Authentik/WordPress integration code, private provider configuration and explicit grants |
 | Dell inference performance and coding qualification evidence | [Dell inference qualification](engineering/specifications/dell-inference-qualification.md) | `scripts/ai_dell_inference_benchmark.py`, `scripts/ai_dell_coding_qualification.py`, `scripts/windows/dell-inference-diagnostics.ps1` |
+| AI worker subsystem scope, boundaries, succession and release identity | [AgentWorks](engineering/specifications/agentworks.md) | `scripts/ai_*.py`, `scripts/omnigent_*`, `docs/ai/` |
 | Omnigent pinned agents, pre-prompt model selection, provider credential references, readiness and launch guard | [Omnigent native web integration](engineering/specifications/omnigent-native-web-integration.md) | `scripts/ai_omnigent_agents.py`, `scripts/ai_free_providers.py`, `scripts/ai_worker_inventory.py`, `scripts/ai_antigravity_config.py`, `docs/ai/omnigent-agent-catalog.json` |
 | Approved publication and WordPress delivery | [Publication](engineering/specifications/publication.md) | `wordpress/`, deployment/approval/promotion scripts; BookWorks owns content |
 

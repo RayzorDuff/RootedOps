@@ -194,4 +194,6 @@ See [Troubleshooting](docs/TROUBLESHOOTING.md) for current installation limits. 
 
 ## Optional Omnigent shared agent workspace
 
+Omnigent is the upstream software used by [AgentWorks](docs/engineering/specifications/agentworks.md).
+
 Omnigent is an optional service in the standard Compose project. Review [Omnigent operations](docs/operations/omnigent.md) before enabling its Compose profile. The service remains off by default, including in TestN recovery. Production startup requires Authentik OIDC, a private mode-0600 `.env`, and publisher-verified immutable image digests.
