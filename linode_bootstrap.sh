@@ -2,52 +2,81 @@
 set -Eeuo pipefail
 # Fresh Ubuntu 24.04 isolated host preparation. Starting/restoring is explicit.
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-DEPLOYMENT_DIR="${1:-$REPO_ROOT/.test-deployment}"
-if [[ ${EUID} -ne 0 ]]; then exec sudo bash "$0" "$@"; fi
-# Prompt before any package installation, even when invoked through sudo.
-if [[ ! -r /dev/tty ]]; then
-  echo 'Interactive terminal required to select the hostname suffix.' >&2; exit 1
+DEPLOYMENT_DIR="$REPO_ROOT/.test-deployment"
+WITH_CODEX=0
+HOSTNAME_SUFFIX_SET=0
+HOSTNAME_SUFFIX=""
+POSITIONAL_SEEN=0
+while (($#)); do
+  case "$1" in
+    --with-codex) WITH_CODEX=1; shift ;;
+    --hostname-suffix=*) HOSTNAME_SUFFIX="${1#--hostname-suffix=}"; HOSTNAME_SUFFIX_SET=1; shift ;;
+    --hostname-suffix)
+      (($# >= 2)) || { echo 'Missing value for --hostname-suffix.' >&2; exit 1; }
+      HOSTNAME_SUFFIX="$2"; HOSTNAME_SUFFIX_SET=1; shift 2 ;;
+    -h|--help)
+      echo 'Usage: sudo bash linode_bootstrap.sh [DEPLOYMENT_DIR] [--hostname-suffix=-test3] [--with-codex]'
+      exit 0 ;;
+    -*) echo "Unknown option: $1" >&2; exit 1 ;;
+    *)
+      if (( POSITIONAL_SEEN )); then
+        echo 'Only one positional deployment directory argument is supported.' >&2; exit 1
+      fi
+      DEPLOYMENT_DIR="$1"; POSITIONAL_SEEN=1; shift ;;
+  esac
+done
+if [[ ${EUID} -ne 0 ]]; then
+  args=("$DEPLOYMENT_DIR")
+  (( HOSTNAME_SUFFIX_SET )) && args+=("--hostname-suffix=$HOSTNAME_SUFFIX")
+  (( WITH_CODEX )) && args+=(--with-codex)
+  exec sudo bash "$0" "${args[@]}"
 fi
-printf 'Use default hostname suffix -test? [Y/n]: ' > /dev/tty
-IFS= read -r USE_DEFAULT_SUFFIX < /dev/tty
-case "$USE_DEFAULT_SUFFIX" in
-  ''|y|Y|yes|YES) HOSTNAME_SUFFIX='-test' ;;
-  n|N|no|NO)
-    printf 'Enter hostname suffix (e.g. -test2; blank for production names): ' > /dev/tty
-    IFS= read -r HOSTNAME_SUFFIX < /dev/tty ;;
-  *) echo 'Please answer y or n.' >&2; exit 1 ;;
-esac
+# Prompt before any package installation unless --hostname-suffix was explicitly supplied.
+if (( ! HOSTNAME_SUFFIX_SET )); then
+  if [[ ! -r /dev/tty ]]; then
+    echo 'Interactive terminal or explicit --hostname-suffix=<suffix> required.' >&2; exit 1
+  fi
+  printf 'Use default hostname suffix -test? [Y/n]: ' > /dev/tty
+  IFS= read -r USE_DEFAULT_SUFFIX < /dev/tty
+  case "$USE_DEFAULT_SUFFIX" in
+    ''|y|Y|yes|YES) HOSTNAME_SUFFIX='-test' ;;
+    n|N|no|NO)
+      printf 'Enter hostname suffix (e.g. -test3; blank for production names): ' > /dev/tty
+      IFS= read -r HOSTNAME_SUFFIX < /dev/tty ;;
+    *) echo 'Please answer y or n.' >&2; exit 1 ;;
+  esac
+fi
 if [[ -n "$HOSTNAME_SUFFIX" && ! "$HOSTNAME_SUFFIX" =~ ^-[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
-  echo 'Invalid suffix. Use -test2, or leave blank for no suffix.' >&2; exit 1
+  echo 'Invalid suffix. Use -test3, or leave blank for no suffix.' >&2; exit 1
 fi
-printf 'Selected hostname suffix: %s\n' "${HOSTNAME_SUFFIX:-<none>}" > /dev/tty
+if [[ -w /dev/tty ]]; then
+  printf 'Selected hostname suffix: %s\n' "${HOSTNAME_SUFFIX:-<none>}" > /dev/tty
+else
+  printf 'Selected hostname suffix: %s\n' "${HOSTNAME_SUFFIX:-<none>}"
+fi
 source /etc/os-release
 [[ "$ID" == ubuntu && "$VERSION_ID" == 24.04 ]] || {
   echo 'Supported bootstrap target: Ubuntu 24.04 LTS' >&2; exit 1;
 }
 # Optional host-only operator tooling; offline recovery guests keep the base bootstrap.
-# Pass --with-codex after the deployment directory.
-if [[ ${2:-} != "" && ${2:-} != --with-codex ]]; then
-  echo 'Second argument must be --with-codex or omitted.' >&2; exit 1
-fi
-if [[ ${2:-} == --with-codex && ( -z ${SUDO_UID:-} || ${SUDO_UID:-0} == 0 ) ]]; then
+if (( WITH_CODEX )) && [[ -z ${SUDO_UID:-} || ${SUDO_UID:-0} == 0 ]]; then
   echo 'Run --with-codex through sudo from a non-root operator account.' >&2; exit 1
 fi
 export DEBIAN_FRONTEND=noninteractive
-if [[ ${2:-} == --with-codex ]]; then
+if (( WITH_CODEX )); then
   source "$REPO_ROOT/scripts/install-native-codex.sh"
   native_codex_apt_update
-  native_codex_apt_install ca-certificates curl gnupg ufw fail2ban git openssl python3 python3-yaml \
+  native_codex_apt_install ca-certificates curl gnupg ufw fail2ban git openssl python3 python3-venv python3-yaml \
     python3-cryptography nginx certbot python3-certbot-nginx rclone postgresql-client
   native_codex_install_user "$SUDO_UID"
 else
   apt-get update
-  apt-get install -y ca-certificates curl gnupg ufw fail2ban git openssl python3 python3-yaml \
+  apt-get install -y ca-certificates curl gnupg ufw fail2ban git openssl python3 python3-venv python3-yaml \
     python3-cryptography nginx certbot python3-certbot-nginx rclone postgresql-client
 fi
 # Use Ubuntu's maintained packages on a fresh host. Preserve existing Docker CE.
 if ! command -v docker >/dev/null; then
-  if [[ ${2:-} == --with-codex ]]; then native_codex_apt_install docker.io docker-compose-v2;
+  if (( WITH_CODEX )); then native_codex_apt_install docker.io docker-compose-v2;
   else apt-get install -y docker.io docker-compose-v2; fi
 fi
 docker compose version >/dev/null || { echo 'Install the Compose v2 plugin for the existing Docker installation' >&2; exit 1; }
@@ -72,7 +101,7 @@ fi
 printf '%s\n' 'Host packages and private full-stack test configuration are ready.' \
   "Next: python3 $REPO_ROOT/scripts/host_recovery.py validate $DEPLOYMENT_DIR" \
   "Then: sudo python3 $REPO_ROOT/scripts/host_recovery.py start $DEPLOYMENT_DIR" \
-  'See docs/operations/backup-and-recovery.md for external keys, setup accounts, DNS and full restore.' \
+  'See docs/operations/test3-clean-rebuild.md for clean Test3 rebuild and docs/operations/backup-and-recovery.md for restore.' \
   'Optional AI worker tooling (providers stay disabled until credentials and operator approval are supplied):' \
   "  python3 $REPO_ROOT/scripts/ai_free_providers.py status" \
   "  python3 $REPO_ROOT/scripts/ai_antigravity_config.py diagnose" \

@@ -152,6 +152,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('command', choices=('plan', 'status'))
     parser.add_argument('--config-dir', type=Path, default=Path('/etc/rootedops'))
+    parser.add_argument('--run-dir', type=Path, default=Path('/run/rootedops'))
+    parser.add_argument('--systemd-dir', type=Path, default=Path('/etc/systemd/system'))
     parser.add_argument('--output', type=Path, help='New private directory for the candidate files (plan)')
     parser.add_argument('--zero-balance-review', type=Path,
                         help='Private JSON file with the reviewed zero_balance_completion block (plan)')
@@ -159,7 +161,7 @@ def main():
                         help='Private JSON file with the reviewed paid_completion block (plan)')
     args = parser.parse_args()
     if args.command == 'status':
-        report = status(args.config_dir)
+        report = status(args.config_dir, run_dir=args.run_dir, systemd=args.systemd_dir)
     else:
         if not args.output:
             parser.error('plan needs --output')

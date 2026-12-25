@@ -18,7 +18,7 @@ import tarfile
 import yaml
 from commerce_restore import read_env
 from full_restore import LOCAL_KEYS,GROUP_KEYS
-from recovery_bundle import MANIFEST
+from recovery_bundle import LIVE_DATABASES,MANIFEST
 
 
 def command(*args):
@@ -189,13 +189,11 @@ def audit(output,backup,source_site,volumes=False):
         configs[project]=yaml.safe_load(path.read_text())
         if any(n.get('internal') is not True or n.get('external') for n in configs[project]['networks'].values()):
             raise ValueError('Isolation changed')
-    databases={'signaturegate-postgres','mushroomprocess-bridge-postgres','listmonk-postgres','nocodb-meta-postgres',
-        'documenso-postgres','authentik-postgres','mailflow-postgres','erpnext-db','dank-wordpress-db','rootedpsyche-wordpress-db'}
     for config in configs.values():
         ids=command('docker','ps','-q','--filter','label=com.docker.compose.project='+config['name']).split()
         for cid in ids:
             service=command('docker','inspect','--format','{{index .Config.Labels "com.docker.compose.service"}}',cid).strip()
-            if service not in databases:raise ValueError('Stop restored application writers before data acceptance')
+            if service not in LIVE_DATABASES:raise ValueError('Stop restored application writers before data acceptance')
     env=read_env(output/'.env');source=read_env(backup/'meta/.env')
     keys={key:env.get(key)==source[key] for key in LOCAL_KEYS if source.get(key)}
     for group,required in GROUP_KEYS.items():

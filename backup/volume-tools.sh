@@ -16,9 +16,12 @@ validate_volume_archive() {
   python3 - "$1" "${2:-required}" <<'PY'
 import posixpath,re,sys,tarfile
 archive_name=posixpath.basename(sys.argv[1])
-# Frappe creates these two absolute asset links inside the sites volume.
+# Frappe creates these exact absolute asset links inside the sites volume
+# (v16 entrypoint.sh links sites/assets -> /home/frappe/frappe-bench/assets;
+# earlier releases link assets/frappe and assets/erpnext inside sites).
 # Allow them only in that archive, at these exact paths and targets.
 frappe_asset_links={
+    'assets': '/home/frappe/frappe-bench/assets',
     'assets/frappe': '/home/frappe/frappe-bench/apps/frappe/frappe/public',
     'assets/erpnext': '/home/frappe/frappe-bench/apps/erpnext/erpnext/public',
 } if archive_name=='erpnext_sites.tgz' else {}
@@ -41,6 +44,11 @@ with tarfile.open(sys.argv[1],'r:gz') as archive:
     # application-data volume. Allow only that exact link in that archive.
     # No member may live underneath it: extraction must never write through
     # the link to the container's absolute /media directory.
+    if archive_name == 'erpnext_sites.tgz' and any(
+        posixpath.normpath(m.name) == 'assets' and m.issym() and m.linkname == '/home/frappe/frappe-bench/assets'
+        for m in members
+    ) and any(posixpath.normpath(m.name).startswith('assets/') for m in members):
+        raise SystemExit('Unsafe archive member underneath ERPNext v16 assets symlink')
     if archive_name == 'authentik_data.tgz' and any(
         posixpath.normpath(m.name) == 'media' and m.issym() and m.linkname == '/media'
         for m in members

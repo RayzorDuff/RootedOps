@@ -814,6 +814,17 @@ def validate_bundle(backup):
                 raise ValueError('Invalid docker image archive manifest')
             if not json.load(archive.extractfile(entries[0])):
                 raise ValueError('Empty docker image archive')
+    broker_backup = backup / 'meta/github-broker-backup.json'
+    if broker_backup.exists():
+        import sys as _sys
+        _scripts = str(Path(__file__).resolve().parent)
+        if _scripts not in _sys.path:
+            _sys.path.insert(0, _scripts)
+        import github_broker_recovery
+        try:
+            github_broker_recovery.validate_backup_file(broker_backup)
+        except github_broker_recovery.BrokerRecoveryError as exc:
+            raise ValueError('Invalid GitHub App broker backup metadata: ' + str(exc)) from None
     return manifest
 
 

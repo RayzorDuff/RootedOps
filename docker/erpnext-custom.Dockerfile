@@ -1,8 +1,9 @@
 ARG ERPNEXT_IMAGE_TAG=version-16
+ARG ERPNEXT_BASE_IMAGE=frappe/erpnext:${ERPNEXT_IMAGE_TAG}
 ARG ERPNEXT_HRMS_BRANCH=version-16
 ARG ERPNEXT_ESS_BRANCH=version-16
 
-FROM frappe/erpnext:${ERPNEXT_IMAGE_TAG}
+FROM ${ERPNEXT_BASE_IMAGE}
 ARG ERPNEXT_HRMS_BRANCH=version-16
 ARG ERPNEXT_ESS_BRANCH=version-16
 
@@ -27,8 +28,21 @@ RUN rm -rf apps/hrms apps/employee_self_service && \
     bash /usr/local/bin/fetch-frappe-app.sh apps/employee_self_service https://github.com/nesscale-com/employee_self_service.git "${ERPNEXT_ESS_BRANCH:-version-16}" && \
     ./env/bin/pip install --no-cache-dir -e apps/hrms -e apps/employee_self_service -e apps/rootedops_payroll -e apps/rootedops_commerce
 
-# Register custom apps in image sites/apps.txt and fail reconstruction before publication
-# if either app is only present as source.
-RUN ./env/bin/python -c 'from pathlib import Path; p = Path("sites/apps.txt"); lines = [l.strip() for l in p.read_text().splitlines() if l.strip()] if p.exists() else []; [lines.append(a) for a in ("rootedops_payroll", "rootedops_commerce") if a not in lines]; p.write_text("\n".join(lines) + "\n")' && \
-    ./env/bin/python -c 'import importlib.metadata as m, pathlib; import rootedops_commerce, rootedops_payroll; m.version("rootedops_commerce"); m.version("rootedops_payroll"); apps = pathlib.Path("sites/apps.txt").read_text().splitlines(); assert "rootedops_commerce" in apps and "rootedops_payroll" in apps' && \
-    ./env/bin/python -c 'import rootedops_commerce.live_order; import rootedops_payroll.hooks'
+# Bake custom app public asset symlinks into image-owned /home/frappe/frappe-bench/assets
+# (frappe/erpnext v16 entrypoint.sh links sites/assets -> /home/frappe/frappe-bench/assets
+# on every container startup, eliminating per-container anonymous assets volumes).
+RUN if [ -d /home/frappe/frappe-bench/assets ]; then \
+      for app in hrms employee_self_service rootedops_payroll rootedops_commerce; do \
+        if [ -d "/home/frappe/frappe-bench/apps/${app}/${app}/public" ]; then \
+          ln -sfn "/home/frappe/frappe-bench/apps/${app}/${app}/public" "/home/frappe/frappe-bench/assets/${app}"; \
+        fi; \
+      done; \
+      test -d /home/frappe/frappe-bench/assets/rootedops_payroll/js && \
+      test -d /home/frappe/frappe-bench/assets/rootedops_commerce/js; \
+    fi
+
+# Register all required apps in image sites/apps.txt and fail build before publication
+# if any app is only present as source or fails zero-volume import.
+RUN ./env/bin/python -c 'from pathlib import Path; p = Path("sites/apps.txt"); lines = [l.strip() for l in p.read_text().splitlines() if l.strip()] if p.exists() else []; [lines.append(a) for a in ("frappe", "erpnext", "hrms", "employee_self_service", "rootedops_payroll", "rootedops_commerce") if a not in lines]; p.write_text("\n".join(lines) + "\n")' && \
+    ./env/bin/python -c 'import importlib, importlib.metadata as m, pathlib; apps = pathlib.Path("sites/apps.txt").read_text().splitlines(); required = ("frappe", "erpnext", "hrms", "employee_self_service", "rootedops_payroll", "rootedops_commerce"); [assert_app for a in required for assert_app in (None,) if (a not in apps and (_ for _ in ()).throw(AssertionError(f"Missing {a} in sites/apps.txt")))]; [ (mod := importlib.import_module(a), m.version(a), pathlib.Path(mod.__file__).resolve().is_relative_to(pathlib.Path("/home/frappe/frappe-bench/apps") / a) or (_ for _ in ()).throw(AssertionError(f"Unexpected import path for {a}: {mod.__file__}"))) for a in ("hrms", "employee_self_service", "rootedops_payroll", "rootedops_commerce") ]' && \
+    ./env/bin/python -c 'import rootedops_commerce.live_order, rootedops_commerce.routine_order, rootedops_payroll.hooks'
