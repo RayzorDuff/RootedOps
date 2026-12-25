@@ -13,7 +13,7 @@ import tarfile
 import time
 import yaml
 from host_recovery import ROOT,projects,command,deployment_hosts
-from commerce_restore import CARRIER_RESTORE_FENCE,LINK_ORIGIN_FENCE,read_env,copy_counts,copy_count_query
+from commerce_restore import CARRIER_RESTORE_FENCE,LINK_ORIGIN_FENCE,fence_commerce_workers,read_env,copy_counts,copy_count_query
 
 # One archive contract is shared with the nightly producer.
 from recovery_bundle import (VOLUME_SPECS as VOLUMES, PG,
@@ -331,6 +331,7 @@ class Recovery:
         print('Verified interrupted test2 checkpoint: three PostgreSQL dumps match; NocoDB empty.',flush=True)
     else:
         self.preflight(source_site)
+        fence_commerce_workers(self.backup)
         with (self.output/'RESTORE_STARTED').open('x') as f:f.write('Inspect partial state on failure; never auto-retry.\\n')
         verified={}
     if self.selected('dank-wordpress-html.tgz') and (self.backup/'volumes/dank-wordpress-html.tgz').is_file():

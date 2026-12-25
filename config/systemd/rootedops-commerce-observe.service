@@ -1,0 +1,22 @@
+# At shutdown, before the commerce units stop, notes which of them an operator had started or stopped with plain
+# systemctl commands, so that the next boot does the same. Ordered after those units, hence stopped before them.
+[Unit]
+Description=Remember which commerce components run at shutdown
+Documentation=file:/home/dankmushrooms/RootedOps/docs/operations/commerce.md
+After=docker.service rootedops-checkout-tax.service rootedops-order-operator.service rootedops-order-receiver.service
+After=rootedops-catalog-requests.socket rootedops-catalog-metadata.socket
+After=rootedops-catalog-participant@erp.service rootedops-catalog-participant@worker.service rootedops-catalog-participant@woo.service rootedops-catalog-participant@checkout.service
+After=rootedops-order-admission.timer rootedops-stock-publisher.timer rootedops-woo-scheduler.timer rootedops-catalog-tax.timer
+After=rootedops-postage-reconciliation.timer rootedops-commerce-notifications.timer dank-usps-label@production.timer dank-usps-tracking@production.timer
+ConditionPathExists=/var/lib/rootedops-commerce/standing.json
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+ExecStop=/home/dankmushrooms/RootedOps/.commerce-venv/bin/python -B /home/dankmushrooms/RootedOps/scripts/deploy_commerce_release_b.py --runtime-root /home/dankmushrooms/RootedOps boot-observe
+TimeoutStopSec=90s
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

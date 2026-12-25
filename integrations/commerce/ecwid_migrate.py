@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+from urllib.error import HTTPError
 from urllib.parse import urlencode, quote, urlsplit
 from urllib.request import Request, urlopen
 
@@ -61,14 +62,21 @@ def pages(get, resource):
     return result
 
 
-def extract(store_id, token):
+def extract(store_id, token, optional=()):
+    """optional: resources a plan may refuse (HTTP 403). The refusal is recorded, never guessed around."""
     if not re.fullmatch(r'\d+', store_id):
         raise ValueError('Store ID must be numeric')
     root = 'https://app.ecwid.com/api/v3/' + store_id + '/'
     get = lambda path: api(root + path, 'Bearer ' + token)
     data = {'schema_version': 1, 'store_id': store_id}
     for kind in ('products', 'customers', 'orders', 'categories'):
-        data[kind] = pages(get, kind)
+        try:
+            data[kind] = pages(get, kind)
+        except HTTPError as error:
+            if error.code != 403 or kind not in optional:
+                raise
+            data[kind] = []
+            data.setdefault('unavailable', {})[kind] = 403
     data['profile'] = get('profile')
     for product in data['products']:
         product['_combinations'] = pages(get, f"products/{product['id']}/combinations")

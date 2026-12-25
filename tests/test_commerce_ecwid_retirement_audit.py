@@ -198,6 +198,53 @@ class EcwidRetirementAndPersistentImageTests(unittest.TestCase):
                 (arch / 'ecwid-orders.json').write_text(raw)
                 self.assertFalse(audit.inspect_open_ecwid_orders(arch)['ok'])
 
+    def test_owner_may_accept_clover_risk_without_claiming_provider_verification(self):
+        import commerce_ecwid_retirement_audit as audit
+        record = dict(disposition='owner_risk_accepted', unverified_continuity_risk_accepted=True,
+                      cancel_ecwid_subscription_only=True, clover_merchant_processing_retained=True,
+                      archive_before_cancellation=True, verify_woo_payments_after_cancellation=True,
+                      authorized_by='owner', authorized_at='2026-01-02T00:00:00Z', reference='R-1')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'acceptance.json'
+
+            def evaluate(value, **kwargs):
+                path.write_text(json.dumps(value))
+                result = audit.evaluate_gates(clover_risk_acceptance=path, **kwargs)
+                gate = next(g for g in result['gates'] if g['gate'] == 'clover_continuity_dispositioned')
+                return result, gate
+
+            result, gate = evaluate(record)
+            self.assertTrue(gate['ok'])
+            self.assertEqual((gate['detail']['status'], gate['detail']['provider_verified']),
+                             ('owner_risk_accepted', False))
+            self.assertEqual(result['accepted_risks'], ['clover_continuity_not_provider_verified'])
+            self.assertEqual(gate['detail']['required_after_cancellation'], ['woo_payment_processing_verified'])
+            # Acceptance satisfies this gate alone; the archive and the other safeguards still block.
+            cutover, _ = evaluate(record, phase='cutover')
+            self.assertFalse(cutover['ready'])
+            self.assertIn('final_ecwid_archive_verified', cutover['blockers'])
+            self.assertIn('historical_accounting_reconciled', cutover['blockers'])
+
+            rejected = [dict(record, **{key: False}) for key in audit.CLOVER_ACCEPTANCE_COMMITMENTS]
+            rejected += [dict(record, reference=''), dict(record, authorized_by=None),
+                         dict(record, authorized_at='2026-01-02'), dict(record, authorized_at='2999-01-01T00:00:00Z'),
+                         dict(record, disposition='confirmed'), dict(record, woo_gateway_retained=True),
+                         dict(record, written_confirmation_reference='CLAIMED')]
+            for value in rejected:
+                result, gate = evaluate(value)
+                self.assertFalse(gate['ok'], value)
+                self.assertFalse(gate['detail']['provider_verified'])
+                self.assertEqual(result['accepted_risks'], [])
+
+            confirmation = Path(tmp) / 'confirmation.json'
+            confirmation.write_text(json.dumps(dict(
+                {key: True for key in audit.CLOVER_REQUIRED_CONFIRMATIONS}, merchant_id='M-1',
+                confirmed_at='2026-01-02T00:00:00Z', written_confirmation_reference='T-1')))
+            result, gate = evaluate(record, clover_confirmation=confirmation)
+            self.assertEqual((gate['detail']['status'], gate['detail']['provider_verified']),
+                             ('provider_confirmed', True))
+            self.assertEqual(result['accepted_risks'], [])
+
 
 if __name__ == '__main__':
     unittest.main()

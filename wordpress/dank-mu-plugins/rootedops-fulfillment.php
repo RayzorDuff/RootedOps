@@ -58,7 +58,7 @@ function rootedops_mp_completion_state($order, $events) {
 add_filter('woocommerce_email_enabled_customer_completed_order', function ($enabled, $order) {
     if (!$order || !is_object($order)) return $enabled;
     $proof = $order->get_meta('_rootedops_physical_completion', true);
-    return $enabled && empty($proof['terminal_email_sent']);
+    return $enabled && empty($proof['terminal_email_sent']) && empty($proof['suppress_email']);
 }, 10, 2);
 
 // Each scope has its own key. The unattended worker holds only the zero-balance key, so it cannot
@@ -217,6 +217,11 @@ function rootedops_mp_complete_physical($order, $p, $events) {
     $order->update_meta_data('_rootedops_physical_completion', array(
         'clearance_sha256'=>hash('sha256', $p['clearance']['body']),
         'evidence_sha256'=>$p['evidence_sha256'], 'lines'=>$counts, 'boxes'=>array_keys($seen), 'terminal_email_sent'=>$sent));
+    // Set only by a signed historical batch. It silences this order's completion email and nothing else.
+    $claims = json_decode($p['clearance']['body'], true);
+    $suppress = ($claims['suppress_email'] ?? null) === true;
+    if ($suppress) $order->update_meta_data('_rootedops_physical_completion',
+        array_merge($order->get_meta('_rootedops_physical_completion', true), array('suppress_email'=>true)));
     if (!rootedops_mp_completion_proof($order)) throw new InvalidArgumentException('Incomplete order');
     $events[$key] = array('status'=>'recorded', 'milestone'=>'order_completed',
         'event_at'=>$p['event_at'], 'recorded_at'=>gmdate('c'), 'evidence_sha256'=>$p['evidence_sha256']);
@@ -228,7 +233,7 @@ function rootedops_mp_complete_physical($order, $p, $events) {
     if (rootedops_mp_completion_state($saved, (array) $saved->get_meta('_rootedops_mp_fulfillment_events', true)) !== 'verified')
         throw new RuntimeException('Woo completion requires reconciliation');
     return array('status'=>'recorded', 'event_key'=>$key, 'order_status'=>'completed',
-        'order_completed'=>true, 'woo_completed_email_suppressed'=>$sent);
+        'order_completed'=>true, 'woo_completed_email_suppressed'=>$sent || $suppress);
 }
 
 function rootedops_mp_payment_digest($order) {
@@ -254,10 +259,17 @@ function rootedops_mp_cash_due_text($order) {
     return html_entity_decode(wp_strip_all_tags(wc_price($order->get_total(), array('currency' => $order->get_currency()))), ENT_QUOTES, 'UTF-8');
 }
 
+// Imported Ecwid history never passed through MushroomProcess, so it has no packages to verify.
+function rootedops_mp_imported_history($order) {
+    return $order->get_created_via() === 'rootedops-ecwid-history'
+        && (bool) $order->get_meta('_rootedops_ecwid_history_key', true);
+}
+
 function rootedops_mp_guard_completion($order) {
     if (!rootedops_mp_enabled() || !defined('ROOTEDOPS_MP_WOO_CUTOFF')
         || !$order->get_date_created() || $order->get_date_created()->getTimestamp() < ROOTEDOPS_MP_WOO_CUTOFF
-        || ($order->get_changes()['status'] ?? '') !== 'completed') return;
+        || ($order->get_changes()['status'] ?? '') !== 'completed'
+        || rootedops_mp_imported_history($order)) return;
     $before = new WC_Order($order->get_id());
     if (!$before->has_status('processing')
         || rootedops_mp_completion_state($before, (array) $before->get_meta('_rootedops_mp_fulfillment_events', true)) !== 'pending'
@@ -269,7 +281,8 @@ add_action('woocommerce_before_order_object_save', 'rootedops_mp_guard_completio
 add_action('woocommerce_order_status_completed', function ($id) {
     if (!rootedops_mp_enabled() || !defined('ROOTEDOPS_MP_WOO_CUTOFF')) return;
     $saved = new WC_Order($id);
-    if (!$saved->get_date_created() || $saved->get_date_created()->getTimestamp() < ROOTEDOPS_MP_WOO_CUTOFF) return;
+    if (!$saved->get_date_created() || $saved->get_date_created()->getTimestamp() < ROOTEDOPS_MP_WOO_CUTOFF
+        || rootedops_mp_imported_history($saved)) return;
     if (rootedops_mp_completion_state($saved, (array) $saved->get_meta('_rootedops_mp_fulfillment_events', true)) !== 'verified') {
         throw new Error('Woo completion failed. Inspect saved status and receipt.');
     }
@@ -1099,6 +1112,7 @@ function rootedops_mp_fulfillment_events_status($request) {
         'cash_completion_check' => rootedops_mp_cash_policy() && rootedops_mp_clearance_key('standing-cash-v1')
             ? hash('sha256', 'standing-cash-v1|' . rootedops_mp_cash_policy() . '|' . rootedops_mp_clearance_key('standing-cash-v1'))
             : null,
+        'completion_email_suppression' => true,
         'events' => $events,
     );
 }

@@ -116,6 +116,16 @@ def compare(desired, actual, identity, runtime,canonical_url='https://dankmushro
             failures.append('REST route ' + route)
     return failures
 
+def compose_files(actual, source):
+    """The files the running container was created from, so a preserved override is part of what is checked."""
+    label = actual.get('Config', {}).get('Labels', {}).get('com.docker.compose.project.config_files') or ''
+    files = [Path(item) for item in label.split(',') if item]
+    if not files:
+        return [source]
+    if source.resolve() not in [item.resolve() for item in files] or not all(item.is_file() for item in files):
+        raise ValueError('The running container was not created from this checkout and its override files')
+    return files
+
 def isolated_target(output):
     import yaml
     from commerce_staging_targets import targets
@@ -145,9 +155,10 @@ def main():
         output=args.test_deployment.resolve()
         canonical_url=isolated_target(output)
         env,source=output/'.env',output/'dank.yml'
-    compose = docker + ['compose','--env-file',str(env),'-f',str(source),'-p','dank-store-test']
-    desired = json.loads(run(compose + ['config','--format','json']))['services']['dank-wordpress']
     actual = json.loads(run(docker + ['inspect',args.container]))[0]
+    sources = [source] if args.test_deployment else compose_files(actual, source)
+    compose = docker + ['compose','--env-file',str(env)] + [a for f in sources for a in ('-f',str(f))] + ['-p','dank-store-test']
+    desired = json.loads(run(compose + ['config','--format','json']))['services']['dank-wordpress']
     if actual['Config']['Labels'].get('com.docker.compose.service') != 'dank-wordpress' or actual['Config']['Labels'].get('com.docker.compose.project') != 'dank-store-test':
         raise ValueError('Not the intended Dank WordPress Compose service')
     if args.test_deployment:

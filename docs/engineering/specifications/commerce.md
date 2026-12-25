@@ -212,5 +212,6 @@ python3 -B scripts/commerce_release.py --component-interface --mp-repo PATH --do
 - Host differences are data: `--profile` names containers, databases, the ERPNext site and an isolated target. A null value leaves that part unmanaged.
 - `apply` accepts only the SHA-256 of a stored plan, which covers both revisions, the profile and the pending steps. It is resumable, and exit status 0 means that every step ended `current`, `unconfigured` or `manual`.
 - It writes no authorization marker, enables no timer and does not run the stock and catalog cutover. A recovery therefore ends with writers off. Enabling them is a later reviewed step on that host, with new activations; markers and projections are never restored.
+- The check-only step `reboot_recovery` reports what an ordinary reboot would bring back ([decision](../decisions/commerce-standing-authorization.md)). On a host that a restore fenced, a reviewed `enroll` releases the fence before any activation.
 - After a restore, `provision_stock_publisher.py provision` reconciles the login with the credential in the restored `.env`.
 - It never builds or promotes an ERPNext image and never changes the WordPress image.

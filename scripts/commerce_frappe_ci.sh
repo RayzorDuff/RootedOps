@@ -25,4 +25,10 @@ if [[ "${COMMERCE_HTTP_FIXTURE:-}" == 1 ]]; then
 fi
 # The read-only account lookup from docs/operations/commerce.md.
 bench --site erp-test.danks.store execute frappe.get_all --kwargs "{'doctype': 'Account', 'filters': {'root_type': 'Asset', 'account_type': ['in', ['Cash', 'Bank']], 'account_currency': 'USD', 'is_group': 0, 'disabled': 0}, 'fields': ['company', 'name', 'account_type'], 'order_by': 'company, name'}"
-bench --site erp-test.danks.store run-tests --app rootedops_commerce
+# Job logs need a signed-in reader; an annotation with the failing tail does not. All data here is synthetic.
+if ! bench --site erp-test.danks.store run-tests --app rootedops_commerce > /tmp/native-tests.log 2>&1; then
+  cat /tmp/native-tests.log
+  printf '::error title=Native tests::%s\n' "$(tail -c 3500 /tmp/native-tests.log | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+  exit 1
+fi
+cat /tmp/native-tests.log
