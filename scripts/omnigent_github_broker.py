@@ -50,6 +50,8 @@ REPOSITORY = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 BASE = {"metadata": "read", "contents": "read", "issues": "read", "pull_requests": "read",
         "checks": "read", "actions": "read"}
 CAPABILITIES = {"read": {}, "contents": {"contents": "write"}, "pulls": {"pull_requests": "write"},
+                # Changing .github/workflows/ needs its own App permission as well as contents write.
+                "workflows": {"contents": "write", "workflows": "write"},
                 "issues": {"issues": "write"}, "checks": {"checks": "write"}, "actions": {"actions": "write"}}
 ALIASES = {"develop": ("contents", "pulls"), "review": ("pulls", "checks")}
 MAX_HOURS = 72
@@ -62,6 +64,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS repositories (name TEXT PRIMARY KEY, record TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS assignments (id TEXT PRIMARY KEY, account TEXT NOT NULL, state TEXT NOT NULL,
   record TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, event TEXT NOT NULL,
   detail TEXT NOT NULL);
 """
@@ -97,10 +100,21 @@ def iso(timestamp):
     return dt.datetime.fromtimestamp(timestamp, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+SESSION_KEYS = ("OMNIGENT_TERMINAL_LAUNCH_SESSION_ID", "OMNIGENT_RUNNER_PRIMARY_SESSION_ID",
+                "OMNIGENT_SESSION_ID", "CODEX_HOME")
+WORKSPACE_KEY = "ROOTEDOPS_GH_WORKSPACE"  # set by the host launcher to the session's own workspace
+
+
+def machine_id():
+    try:
+        return hashlib.sha256(Path("/etc/machine-id").read_bytes().strip()).hexdigest()
+    except OSError:
+        return "unknown"
+
+
 def read_process(pid):
     """Working directory and the few session variables of a connected peer."""
-    keys = ("OMNIGENT_TERMINAL_LAUNCH_SESSION_ID", "OMNIGENT_RUNNER_PRIMARY_SESSION_ID", "OMNIGENT_SESSION_ID",
-            "CODEX_HOME")
+    keys = (*SESSION_KEYS, WORKSPACE_KEY)
     cwd = os.readlink(f"/proc/{pid}/cwd")
     raw = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
     env = dict(item.decode("utf-8", "replace").split("=", 1) for item in raw if b"=" in item)
@@ -121,7 +135,7 @@ def matches_session(evidence, session_id):
 
 class Broker:
     def __init__(self, config, *, api=None, sign=None, clock=time.time, accounts=None, home_of=None,
-                 process=read_process):
+                 process=read_process, machine=None):
         self.config = config
         self.api = api or app.api
         self.clock = clock
@@ -148,6 +162,16 @@ class Broker:
         self.lock = threading.RLock()
         self.tokens = {}            # (assignment, repo) -> (token, expires)
         self.revoke_leftovers()
+        self.refuse_moved_state(machine or machine_id())
+
+    def refuse_moved_state(self, machine):
+        """Assignments never travel: state copied or restored to another machine is ended."""
+        row = self.db.execute("SELECT value FROM meta WHERE key='machine'").fetchone()
+        if row and row[0] != machine:
+            for item in self.assignments():
+                if item["state"] in ("active", "suspended"):
+                    self.end(item, "revoked", "state restored from another machine")
+        self.db.execute("INSERT OR REPLACE INTO meta VALUES ('machine', ?)", (machine,))
 
     # ------------------------------------------------------------- records
 
@@ -221,7 +245,7 @@ class Broker:
         missing = sorted(f"{k}:{v}" for k, v in permissions.items()
                          if granted.get(k) not in (("write",) if v == "write" else ("read", "write")))
         require(not missing, "The GitHub App installation lacks " + ", ".join(missing)
-                + "; the operator must change the App permissions")
+                + "; the operator must add it to the App and accept the change on the installation")
         try:
             response = self.mint_raw(signed, {"repository_ids": [repo["id"]], "permissions": permissions})
         except Refused:
@@ -435,8 +459,15 @@ class Broker:
             raise Refused("The calling process could not be identified") from None
         mine = [i for i in self.assignments() if i["account"] == account]
         live = [i for i in mine if i["state"] == "active"]
-        here = [i for i in live if within(cwd, i["workspace"])]
         bound = [i for i in live if i["session_id"] and matches_session(evidence, i["session_id"])]
+        pinned = evidence.get(WORKSPACE_KEY)
+        if pinned:
+            # A launched session only ever uses its own workspace's assignment, wherever it stands.
+            live = [i for i in live if within(pinned, i["workspace"])]
+            here = [i for i in live if within(cwd, i["workspace"])] or live
+            cwd = pinned
+        else:
+            here = [i for i in live if within(cwd, i["workspace"])]
         if not here and len(bound) == 1:
             here = bound
         if not here:
@@ -446,7 +477,7 @@ class Broker:
         require(len(here) == 1, "More than one assignment covers this directory")
         item = here[0]
         require(not bound or item in bound, "This session belongs to another assignment")
-        if item["session_id"] and evidence:
+        if item["session_id"] and any(evidence.get(k) for k in SESSION_KEYS):
             require(matches_session(evidence, item["session_id"]), "This workspace belongs to another session")
         return item
 
@@ -552,7 +583,7 @@ def build_parser():
     a.add_argument("repository")
     a.add_argument("--account", action="append", required=True)
     a.add_argument("--profile", action="append", default=[], help="read, contents, pulls, issues, checks, "
-                   "actions, develop, review")
+                   "actions, workflows, develop, review")
     d = sub.add_parser("deauthorize-repo")
     d.add_argument("repository")
     g = sub.add_parser("assign", help="open an assignment")

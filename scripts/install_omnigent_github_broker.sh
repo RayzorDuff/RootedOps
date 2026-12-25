@@ -45,19 +45,17 @@ unlink_ours() {
 
 case "${1:-install}" in
   install)
-    install -d -m 0755 "${OWNER[@]}" "$DESTDIR$LIBEXEC" "$DESTDIR$LIBEXEC/shims" "$DESTDIR$LIBEXEC/harness" \
+    install -d -m 0755 "${OWNER[@]}" "$DESTDIR$LIBEXEC" "$DESTDIR$LIBEXEC/shims" \
       "$DESTDIR$BIN" "$DESTDIR$(dirname "$UNIT")"
     install -d -m 0700 "${OWNER[@]}" "$DESTDIR$CONFIG_DIR"
-    for file in omnigent_github_broker.py omnigent_github_client.py omnigent_gh_access.py; do
+    for file in omnigent_github_broker.py omnigent_github_client.py omnigent_github_host.py omnigent_gh_access.py; do
       install -m 0755 "${OWNER[@]}" "$SOURCE/$file" "$DESTDIR$LIBEXEC/$file"
     done
     install -m 0644 "${OWNER[@]}" "$SOURCE/../config/omnigent/rootedops-github-broker.service" "$DESTDIR$UNIT"
     install -m 0600 "${OWNER[@]}" "$SOURCE/../config/omnigent/github-broker.json.example" \
       "$DESTDIR$CONFIG_DIR/config.json.example"
     link "$LIBEXEC/omnigent_github_client.py" "$LIBEXEC/git-credential-rootedops"
-    for name in shims/gh harness/claude harness/codex; do
-      link "$LIBEXEC/omnigent_github_client.py" "$LIBEXEC/$name"
-    done
+    link "$LIBEXEC/omnigent_github_client.py" "$LIBEXEC/shims/gh"
     link "$LIBEXEC/omnigent_github_client.py" "$BIN/rootedops-workspace"
     link "$LIBEXEC/omnigent_github_broker.py" "$BIN/rootedops-github"
     echo "installed; create $CONFIG_DIR/config.json, then: systemctl daemon-reload &&" \

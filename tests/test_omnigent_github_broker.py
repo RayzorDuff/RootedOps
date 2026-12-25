@@ -6,6 +6,7 @@ a local ``git http-backend`` that accepts only the broker's live tokens.
 """
 
 import base64
+import contextlib
 import datetime as dt
 import http.server
 import importlib.util
@@ -13,6 +14,8 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -33,12 +36,14 @@ def _load(name, path):
 
 br = _load("broker_under_test", SCRIPTS / "omnigent_github_broker.py")
 cl = _load("client_under_test", SCRIPTS / "omnigent_github_client.py")
+host = _load("host_under_test", SCRIPTS / "omnigent_github_host.py")
+OMNIGENT = Path.home() / ".local/opt/omnigent-v0.24.0/bin/python"
 Refused = br.Refused
 
 ONE, TWO = "RayzorDuff/One", "RayzorDuff/Two"
 UID = os.getuid()
 INSTALLED = {"metadata": "read", "contents": "write", "issues": "write", "pull_requests": "write",
-             "checks": "write", "actions": "write"}
+             "checks": "write", "actions": "write", "workflows": "write"}
 
 
 class FakeGitHub:
@@ -295,6 +300,14 @@ class LifetimeTests(Base):
         self.broker.shutdown()
         self.assertEqual(self.gh.tokens, {})
 
+    def test_state_restored_on_another_machine_revives_no_assignment(self):
+        self.broker.db.execute("UPDATE meta SET value='original' WHERE key='machine'")
+        self.broker = self.make(clock=lambda: self.now, machine="original")
+        self.worker()
+        self.broker = self.make(clock=lambda: self.now, machine="rebuilt")
+        self.denied("revoked", self.worker)
+        self.assertEqual(self.admin("list")["repositories"][ONE]["id"], 11)  # policy survives
+
     def test_nothing_persistent_or_audited_holds_a_token(self):
         token = self.worker()["token"]
         stored = b"".join(p.read_bytes() for p in (self.root / "state").iterdir())
@@ -335,6 +348,7 @@ class GitHandler(http.server.BaseHTTPRequestHandler):
         env = {"PATH": "/usr/bin:/bin", "GIT_PROJECT_ROOT": self.server.root, "GIT_HTTP_EXPORT_ALL": "1",
                "PATH_INFO": path, "QUERY_STRING": query, "REQUEST_METHOD": self.command, "REMOTE_USER": "x",
                "CONTENT_TYPE": self.headers.get("Content-Type", ""), "CONTENT_LENGTH": str(len(body))}
+        env["ROOTEDOPS_WORKFLOWS"] = held["permissions"].get("workflows", "")
         if self.headers.get("Content-Encoding"):
             env["HTTP_CONTENT_ENCODING"] = self.headers["Content-Encoding"]
         if self.headers.get("Git-Protocol"):
@@ -381,6 +395,15 @@ class NativeGitTests(Base):
                       "GIT_COMMITTER_NAME": "f", "GIT_COMMITTER_EMAIL": "f@example.invalid"}
         run(bare, "git", "init", "-q", "--bare", "-b", "main", env=self.clean)
         run(bare, "git", "config", "http.receivepack", "true", env=self.clean)
+        # Stands in for GitHub, which refuses workflow-file changes without the workflows permission.
+        hook = bare / "hooks/pre-receive"
+        hook.write_text("#!/bin/sh\nwhile read old new ref; do\n"
+                        '  case "$old" in 000000*) old=main;; esac\n'
+                        '  if git diff --name-only "$old" "$new" | grep -q "^.github/workflows/" '
+                        '&& [ "$ROOTEDOPS_WORKFLOWS" != write ]; then\n'
+                        '    echo "refusing to update workflow without workflows permission" >&2; exit 1\n'
+                        "  fi\ndone\n")
+        hook.chmod(0o755)
         seed = self.root / "seed"
         run(self.root, "git", "clone", "-q", str(bare), str(seed), env=self.clean)
         (seed / "a").write_text("a")
@@ -500,17 +523,146 @@ class NativeGitTests(Base):
         other = json.loads(run(self.root, gh, "issue", "list", env=env).stdout)
         self.assertEqual(other["env"]["GH_TOKEN"], "personal")
 
-    def test_harness_wrapper_is_transparent_unless_managed(self):
-        real = self.root / "bin"
-        real.mkdir()
-        (real / "claude").write_text("#!/bin/sh\necho \"$* managed=$ROOTEDOPS_GH_MANAGED token=$GH_TOKEN\"\n")
-        (real / "claude").chmod(0o755)
-        env = dict(self.clean, PATH=f"{real}:/usr/bin:/bin", GH_TOKEN="personal")
-        wrapper = str(self.libexec / "claude")
-        self.assertEqual(run(self.root, wrapper, "--x", env=env).stdout.strip(), "--x managed= token=personal")
-        managed = self.home / "omnigent-workspaces/managed/t3"
-        managed.mkdir(parents=True)
-        self.assertEqual(run(managed, wrapper, "--x", env=env).stdout.strip(), "--x managed=1 token=")
+    def test_workflow_files_need_the_explicit_capability(self):
+        def push(path, branch):
+            run(path, "git", "fetch", "-q", "origin", env=self.clean)
+            run(path, "git", "checkout", "-q", "-B", branch, "origin/main", env=self.clean)
+            (path / ".github/workflows").mkdir(parents=True, exist_ok=True)
+            (path / ".github/workflows/ci.yml").write_text("on: push\n")
+            run(path, "git", "add", ".github", env=self.clean)
+            run(path, "git", "commit", "-qm", "ci", env=self.clean)
+            return run(path, "git", "push", "origin", f"HEAD:{branch}", env=self.clean, check=False)
+
+        denied = push(self.workspace("dev"), "feature/dev")
+        self.assertNotEqual(denied.returncode, 0)
+        self.assertIn("without workflows permission", denied.stderr)
+        self.authorize(profiles=("develop", "workflows"))
+        self.admin("revoke", id="dev")
+        allowed = push(self.workspace("flows", profile="workflows"), "feature/flows")
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+        self.assertEqual(self.gh.mints[-1]["permissions"]["workflows"], "write")
+
+    def test_nested_directories_and_added_worktrees(self):
+        path = self.workspace()
+        run(path, "git", "fetch", "-q", "origin", env=self.clean)
+        run(path, "git", "checkout", "-q", "-B", "main", "origin/main", env=self.clean)
+        nested = path / "a-dir/b"
+        nested.mkdir(parents=True)
+        gh = str(self.libexec / "shims/gh")
+        for argv in (["issue", "list"], ["api", "repos/{owner}/{repo}"], ["run", "view", "1"]):
+            seen = json.loads(run(nested, gh, *argv, env=self.clean).stdout)
+            self.assertIn(seen["env"]["GH_TOKEN"], self.gh.tokens)
+        run(nested, "git", "fetch", "-q", "origin", env=self.clean)
+        # A worktree added elsewhere is still managed and is not covered by the assignment.
+        run(path, "git", "worktree", "add", "-q", "-b", "side", str(self.home / "side"), env=self.clean)
+        self.assertTrue(cl.is_managed(self.home / "side", {}))
+        refused = run(self.home / "side", "git", "fetch", "origin", env=self.clean, check=False)
+        self.assertIn("No assignment", refused.stderr)
+
+    def test_session_keeps_its_own_assignment_in_any_directory(self):
+        writer = self.workspace("writer")
+        reader = self.workspace("reader", profile="read")
+        session = dict(self.clean, ROOTEDOPS_GH_WORKSPACE=str(reader), ROOTEDOPS_GH_MANAGED="1")
+        gh = str(self.libexec / "shims/gh")
+        for directory in (reader, writer, self.root):
+            seen = json.loads(run(directory, gh, "api", f"repos/{ONE}", env=session).stdout)
+            self.assertEqual(self.gh.tokens[seen["env"]["GH_TOKEN"]]["permissions"]["contents"], "read", directory)
+        self.admin("revoke", id="reader")
+        self.assertEqual(run(writer, gh, "api", f"repos/{ONE}", env=session, check=False).returncode, 4)
+
+    def test_gh_argument_forms(self):
+        path = self.workspace()
+        gh = str(self.libexec / "shims/gh")
+        for argv in (["pr", "view", f"https://{self.host}/{TWO}/pull/1"], ["-R", TWO, "pr", "merge", "1"],
+                     ["pr", "-R", ONE, "merge", "1"], ["issue", "comment", "1", "--repo", TWO, "-b", "x"]):
+            self.assertEqual(run(path, gh, *argv, env=self.clean, check=False).returncode, 4, argv)
+        self.admin("revoke", id="t1")
+        local = json.loads(run(path, gh, "--version", env=dict(self.clean, GH_TOKEN="personal")).stdout)
+        self.assertNotIn("GH_TOKEN", local["env"])
+
+    @unittest.skipUnless(Path("/usr/bin/gh").exists() and shutil.which("openssl"), "needs gh and openssl")
+    def test_real_gh_sends_only_the_broker_token(self):
+        """The installed gh, with its real API host answered by a local TLS proxy."""
+        path = self.workspace()
+        with self.github_proxy() as (env, seen):
+            personal = self.home / ".config/gh"
+            personal.mkdir(parents=True)
+            (personal / "hosts.yml").write_text("github.com:\n    oauth_token: gho_synthetic_personal\n"
+                                                "    user: someone\n    git_protocol: https\n")
+            launcher = self.libexec / "real-shim"
+            launcher.write_text((self.libexec / "shims/gh").read_text().replace(str(self.root / "real-gh"),
+                                                                                 "/usr/bin/gh"))
+            launcher.chmod(0o755)
+            env = dict(self.clean, **env)
+            for argv in (["api", f"repos/{ONE}"], ["api", "-X", "POST", f"repos/{ONE}/issues/1/comments",
+                                                     "-f", "body=hello"],
+                         ["api", "-X", "PATCH", f"repos/{ONE}/pulls/1", "-f", "title=t"]):
+                out = run(path, str(launcher), *argv, env=env, check=False)
+                self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertEqual([m for m, _, _ in seen], ["GET", "POST", "PATCH"])
+            for _method, _path, auth in seen:
+                self.assertIn(auth.split()[-1], self.gh.tokens)
+            # Calling /usr/bin/gh directly inside a managed session finds no login at all.
+            managed = cl.managed_environment(path, env, self.root / "session")
+            direct = run(path, "/usr/bin/gh", "api", f"repos/{ONE}", env=managed, check=False)
+            self.assertNotEqual(direct.returncode, 0)
+            self.assertEqual(len(seen), 3)
+            # The same call without the managed environment would have used the personal login.
+            run(path, "/usr/bin/gh", "api", f"repos/{ONE}", env=env)
+            self.assertIn("gho_synthetic_personal", seen[-1][2])
+
+    @contextlib.contextmanager
+    def github_proxy(self):
+        pem = self.root / "tls.pem"
+        key = self.root / "tls.key"
+        run(self.root, "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-keyout",
+            str(key), "-out", str(pem), "-subj", "/CN=api.github.com", "-addext",
+            "subjectAltName=DNS:api.github.com")
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(pem, key)
+        seen = []
+
+        class Api(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def answer(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                seen.append((self.command, self.path, self.headers.get("Authorization", "")))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            do_GET = do_POST = do_PATCH = answer
+
+        class Proxy(Api):
+            def do_CONNECT(self):
+                if self.path != "api.github.com:443":
+                    self.send_error(403)
+                    return
+                self.send_response(200)
+                self.end_headers()
+                tls = context.wrap_socket(self.connection, server_side=True)
+                Api(tls, self.client_address, self.server)
+                tls.close()
+                self.close_connection = True
+
+        proxy = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
+        threading.Thread(target=proxy.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{proxy.server_port}"
+        previous = cl.HOST
+        cl.HOST = "github.com"
+        try:
+            # The shim launcher pins the test host; point it at github.com for this test.
+            shim = self.libexec / "shims/gh"
+            shim.write_text(shim.read_text().replace(repr(self.host), repr("github.com")))
+            yield {"HTTPS_PROXY": url, "SSL_CERT_FILE": str(pem)}, seen
+        finally:
+            cl.HOST = previous
+            proxy.shutdown()
+            proxy.server_close()
 
     def test_provisioner_clones_with_assignment_credentials_and_cleanup_can_verify(self):
         ws = _load("cleanup_under_test", SCRIPTS / "ai_workspace_cleanup.py")
@@ -551,6 +703,75 @@ class NativeGitTests(Base):
         self.assertFalse(cl.is_managed(self.home / "wt", {}))
         with self.assertRaises(cl.Denied):
             cl.setup(base, TWO)
+
+
+class HostLauncherTests(unittest.TestCase):
+    """One boundary for every harness: the runner environment the host builds."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = Path(self.tmp.name).resolve()
+        self.managed = self.home / "omnigent-workspaces/managed/att-1"
+        self.managed.mkdir(parents=True)
+        self.base = {"PATH": "/usr/bin:/bin", "HOME": str(self.home), "SSH_AUTH_SOCK": "/a", "GH_TOKEN": "p",
+                     "GIT_TOKEN": "p", "OMNIGENT_RUNNER_ENV_PASSTHROUGH": "KEEP,GH_TOKEN"}
+
+    def test_managed_runners_are_isolated_and_others_untouched(self):
+        connect = type("C", (), {})()
+        connect._build_runner_env = lambda base, *, workspace: dict(base)
+        host.install(cl, connect, "0.24.0")
+        self.assertEqual(connect._build_runner_env(self.base, workspace=str(self.home)), self.base)
+        env = connect._build_runner_env(self.base, workspace=str(self.managed))
+        self.assertEqual([env.get(k) for k in ("SSH_AUTH_SOCK", "GH_TOKEN", "GIT_TOKEN")], [None] * 3)
+        self.assertEqual(env["ROOTEDOPS_GH_WORKSPACE"], str(self.managed))
+        self.assertEqual(env["OMNIGENT_RUNNER_ENV_PASSTHROUGH"].split(",")[0], "KEEP")
+        self.assertNotIn("GH_TOKEN", env["OMNIGENT_RUNNER_ENV_PASSTHROUGH"].split(","))
+        previous = os.getcwd()
+        os.chdir(self.managed)
+        try:
+            self.assertEqual(connect._build_runner_env(self.base, workspace=""), self.base)
+        finally:
+            os.chdir(previous)
+
+    def test_unsupported_omnigent_is_refused(self):
+        connect = type("C", (), {})()
+        connect._build_runner_env = lambda base, *, workspace: dict(base)
+        for target, version in ((connect, "0.25.0"), (type("D", (), {})(), "0.24.0")):
+            with self.assertRaises(RuntimeError):
+                host.install(cl, target, version)
+
+    @unittest.skipUnless(OMNIGENT.exists(), "needs the installed Omnigent 0.24.0")
+    def test_installed_omnigent_delivers_the_environment_to_every_harness(self):
+        probe = self.home / "probe.py"
+        probe.write_text(textwrap.dedent(f"""
+            import importlib.util, json, os, sys
+            from pathlib import Path
+            spec = importlib.util.spec_from_file_location("h", {str(SCRIPTS / 'omnigent_github_host.py')!r})
+            h = importlib.util.module_from_spec(spec); spec.loader.exec_module(h)
+            from omnigent.host import connect
+            from omnigent.version import VERSION
+            h.install(h._client(), connect, VERSION)
+            env = connect._build_runner_env(dict(os.environ), server_url="http://x", runner_id="r",
+                binding_token="b", workspace={str(self.managed)!r}, parent_pid=1)
+            os.environ.clear(); os.environ.update(env)
+            from omnigent.inner.codex_executor import _clean_codex_env
+            from omnigent.harnesses.opencode_native.app_server import filtered_server_env
+            from omnigent.inner.terminal import terminal_pane_environment
+            print(json.dumps({{
+                "codex": _clean_codex_env(),
+                "opencode": filtered_server_env(bridge_dir=Path({str(self.home)!r}) / "b", auth_secret="s"),
+                "terminal": terminal_pane_environment(inherit_env=True, env={{}}, env_unset=[])}}))
+            """))
+        seen = json.loads(run(self.home, str(OMNIGENT), "-P", str(probe), env=self.base).stdout)
+        for harness, env in seen.items():
+            for key in cl.MANAGED_KEYS:
+                self.assertIn(key, env, (harness, key))
+            self.assertEqual(env["GH_CONFIG_DIR"].split("/.cache/")[0], str(self.home), harness)
+            self.assertEqual(env["GIT_SSH_COMMAND"], "/bin/false", harness)
+            self.assertTrue(env["PATH"].startswith(cl.SHIMS), harness)
+            for key in ("SSH_AUTH_SOCK", "GH_TOKEN", "GIT_TOKEN"):
+                self.assertNotIn(key, env, harness)
 
 
 class InstallTests(unittest.TestCase):
@@ -679,6 +900,77 @@ class LifecycleIntegrationTests(il.Case):
         self.assertEqual(self.states(), ["active"])
         life.abandon(self.store, tid, reason="cancel", now=il.NOW)
         self.assertEqual(self.states(), ["revoked"])
+
+    def assignments(self):
+        return {a["id"]: a for a in self.broker.handle(0, 0, {"op": "list"})["assignments"]}
+
+    def approved(self, tid):
+        orch.recommend(self.store, tid, il.fleet(), now=il.NOW)
+        orch.reserve(self.store, tid, "rooted/codex", il.fleet(), now=il.NOW)
+        orch.approve(self.store, tid, "operator#2", now=il.NOW)
+
+    def test_multi_repository_and_workflow_provisioning(self):
+        self.github_app.repos["RayzorDuff/Other"] = 77
+        self.project(profiles=("workflows",), replace=True)
+        self.broker.handle(0, 0, {"op": "authorize-repo", "args": {
+            "repository": "RayzorDuff/Other", "accounts": ["ai-rooted"], "profiles": ["contents"]}})
+        tid = self.submitted()["task_id"]
+        self.approved(tid)
+        provisioner = self.rooted.provisioner(self.url)
+        self.refused("invalid_request", life.provision, self.store, tid, provisioner,
+                     extra={il.REPO: ["workflows"]}, now=il.NOW)
+        life.provision(self.store, tid, provisioner, extra={"RayzorDuff/Other": ["contents"]}, now=il.NOW)
+        item = self.assignments()[self.store.active_attempt(tid)["attempt_id"]]
+        self.assertEqual(item["repositories"], {il.REPO: ["contents", "issues", "pulls", "read"],
+                                                "RayzorDuff/Other": ["contents", "read"]})
+
+    def test_workflow_writes_are_granted_only_with_an_approval(self):
+        self.project(profiles=("workflows",), replace=True)
+        tid = self.submitted()["task_id"]
+        self.approved(tid)
+        life.provision(self.store, tid, self.rooted.provisioner(self.url), workflows="operator#3", now=il.NOW)
+        item = self.assignments()[self.store.active_attempt(tid)["attempt_id"]]
+        self.assertIn("workflows", item["repositories"][il.REPO])
+
+    def test_workflow_writes_need_a_permitting_project(self):
+        tid = self.submitted()["task_id"]
+        self.approved(tid)
+        self.refused("workflows_not_permitted", life.provision, self.store, tid,
+                     self.rooted.provisioner(self.url), workflows="operator#3", now=il.NOW)
+
+    def test_replacement_worker_gets_fresh_access_and_the_old_one_loses_it(self):
+        tid, receipt = self.launched()
+        old = self.store.active_attempt(tid)["attempt_id"]
+        self.cwd_of_broker = receipt["path"]
+        self.broker.process = lambda pid: (self.cwd_of_broker, {})
+        uid = 1000
+        first = self.broker.handle(uid, 1, {"op": "credential", "args": {}})["token"]
+        sha, _report = self.work(tid, receipt)
+        later = il.NOW + dt.timedelta(minutes=10)
+        orch.record_failure(self.store, tid, {"code": "usage_limit_reached",
+                                              "occurred_at": later.isoformat()}, now=later)
+        self.assertEqual(self.assignments()[old]["state"], "active")  # interrupted work can still publish
+        cp = life.checkpoint_receipt(receipt["path"], il.REPO, receipt["branch"], now=later, env=il.lt.GIT_ENV)
+        orch.record_checkpoint(self.store, tid, {"receipt": cp}, now=later)
+        state = il.fleet()
+        handoff = orch.prepare_handoff(self.store, tid, "quota_exhausted", now=later, routing_state=state)
+        self.assertTrue(handoff["authorizable"], handoff["blockers"])
+        broker_module = _load("omnigent_github_broker_stub2", SCRIPTS / "omnigent_github_broker.py")
+        broker_module.call = lambda op, args=None, **kw: life.broker_call(op, **(args or {}))
+        self.addCleanup(setattr, orch, "_load", orch._load)
+        orch._load = lambda name, filename: broker_module
+        orch.authorize_handoff(self.store, tid, handoff["handoff_id"], "rooted/claude-opus", state, now=later)
+        self.assertEqual(self.assignments()[old]["state"], "revoked")
+        self.assertNotIn(first, self.github_app.tokens)
+        orch.approve(self.store, tid, "operator#4", now=later)
+        life.provision(self.store, tid, self.rooted.provisioner(self.url), now=later)
+        attempt = self.store.active_attempt(tid)
+        fresh = json.loads(attempt["workspace_receipt"])
+        self.assertNotEqual(fresh["path"], receipt["path"])
+        self.assertEqual(fresh["head_rev"], sha)
+        self.cwd_of_broker = fresh["path"]
+        second = self.broker.handle(uid, 1, {"op": "credential", "args": {}})["token"]
+        self.assertNotEqual(first, second)
 
     def test_unreachable_broker_is_recorded_and_reconciled(self):
         tid, _receipt = self.launched()

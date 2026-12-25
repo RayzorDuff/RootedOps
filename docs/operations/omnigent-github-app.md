@@ -16,7 +16,7 @@ The broker keeps live tokens only in memory and in a root-only file under `/run`
 
 ## Permission profiles
 
-Every assignment can read metadata, contents, issues, pull requests, checks and Actions.
+Every assignment can read metadata, contents, issues, pull requests, checks and Actions (and commit statuses if the App has that permission).
 
 | Profile | Adds | Also allows, because GitHub permissions are coarse |
 |---|---|---|
@@ -26,28 +26,89 @@ Every assignment can read metadata, contents, issues, pull requests, checks and 
 | `issues` | issues write | edit, label or close any issue |
 | `checks` | checks write | publish a passing check |
 | `actions` | Actions write | rerun, cancel or dispatch workflows |
+| `workflows` | contents and workflows write | change what CI runs, including with repository secrets on branches that trigger it |
 | `develop` | `contents` and `pulls` | |
 | `review` | `pulls` and `checks` | |
 
-No profile grants administration, organization access, repository creation or workflow-file writes. A push that changes `.github/workflows/` is therefore rejected.
+No profile grants administration, organization access or repository creation. Only `workflows` allows changes under `.github/workflows/`; without it GitHub rejects the push or API write. It is separate from `actions`, which manages runs and is not needed to edit a workflow. `develop` includes neither.
 
 A token cannot be limited to one issue, branch or command. The `gh` shim refuses `gh pr merge` and `gh auth`, but `gh api` or Git can do the same things, so the shim is a guard against mistakes and not a control. Where a worker must not merge or push to `main`, **protect the branch with a ruleset**: require pull requests and reviews, require status checks from their expected app, and do not add this App to the bypass list. `close-issue` and `accept` in the [issue lifecycle](omnigent-issue-lifecycle.md) check the outcome but cannot prevent a direct API call.
 
-## What isolates one session from another
+## Which assignment a command gets
+
+The broker decides on every request, from the calling process:
+
+1. The kernel's user ID limits the choice to that account's assignments.
+2. A session started by the host launcher carries its own workspace (`ROOTEDOPS_GH_WORKSPACE`). It only ever receives that workspace's assignment, even after changing into another directory.
+3. Otherwise the current directory must lie inside an assignment's workspace.
+4. A bound assignment also requires the matching Omnigent session ID whenever the process carries one, and a bound session is found from any directory.
+5. No match, or more than one, is refused.
+
+A session restart keeps the same conversation ID and keeps access. A different session in a bound workspace is refused: a replacement gets a new attempt and assignment through the handoff. A linked worktree added from a managed clone is still treated as managed, but is not covered by the assignment unless it lies inside the workspace.
 
 | Situation | Protection |
 |---|---|
 | Different Linux accounts | Enforced by the kernel's peer user ID |
 | Same account, different workspaces and sessions | Prevents accidental use of another assignment's credential |
-| Same account, hostile process | **None.** It can change into another workspace, read that session's environment or take a token from a process |
+| Same account, hostile process | **None.** It can change its environment or directory, read another session's environment, or take a token from a process |
 
-`--isolation exclusive` refuses the assignment while the account holds any other, and blocks further ones. Use it, or a separate Linux account, for anything that must not share with other work. It does not stop a process that an earlier session left running.
+`--isolation exclusive` only makes the broker refuse a second open assignment for that account. It does not isolate processes, stop one left by an earlier session, or protect other credentials on the account. Work that must be isolated needs its own Linux account.
+
+## Native git and gh
+
+Use ordinary commands. A token covers one repository; in a multi-repository assignment `gh` picks it from `-R`, a GitHub URL, a `repos/OWNER/NAME` API path or the checkout's `origin`, and uses the primary repository otherwise. `gh api graphql` therefore only reaches the current repository.
+
+With `gh` 2.45.0, some default views fail with a Projects (classic) deprecation error. Use:
+
+| Instead of | Use |
+|---|---|
+| `gh issue view N` (also `--comments`) | `gh issue view N --json title,body,state,comments` |
+| `gh pr view N` | `gh pr view N --json title,body,state,comments,reviews,statusCheckRollup` |
+| `gh pr edit N --title T --body-file F` | `gh api -X PATCH repos/OWNER/NAME/pulls/N -f title=T -F body=@F` |
+| adding labels with `gh pr edit` | `gh api -X POST repos/OWNER/NAME/issues/N/labels -f 'labels[]=NAME'` |
+
+`gh issue list`, `gh pr list`, `gh pr checks`, `gh issue comment` and `gh pr create` worked with a user login; all of them still need live proof with an installation token. Anything that means "me" (`gh api user`, `gh auth status`, `gh pr status`, `@me`) does not apply to an installation token and is not evidence about it.
+
+The shim refuses `gh auth` and `gh pr merge` and starts `gh` with an empty configuration, so personal aliases and extensions are unavailable.
+
+**What prevents accidents and what does not.** Calling `/usr/bin/gh` or `/usr/bin/git` directly inside a launched session finds no personal login, SSH agent or usable SSH command. A process that deliberately unsets `GH_CONFIG_DIR` or `GIT_CONFIG_GLOBAL`, or runs `ssh` with a key file, can still reach personal credentials until they are [retired](omnigent-github-credential-retirement.md). A `gh` earlier on `PATH` than the shim, such as `~/.local/bin/gh`, also bypasses it: keep none.
+
+## Harness compatibility
+
+One mechanism serves every harness: the host launcher sets the environment of each session's runner, from which all harness processes descend.
+
+| Harness | Omnigent 0.24.0 passes the environment on | The harness's own shell tool keeps it | Live session with GitHub |
+|---|---|---|---|
+| Claude Code 2.1.358 | tested | tested | **not yet** |
+| Codex 0.174.0 | tested | tested | **not yet** |
+| OpenCode 2.0.32 | tested | tested | **not yet** |
+| Antigravity (agy 1.6.4) | tested (terminal) | **not demonstrated** | **not yet** |
+
+The first column is an automated test against the installed Omnigent (skipped where it is absent, including CI). The second is `scripts/omnigent_github_harness_probe.py`, run on `ai-rooted`: the real binary runs one shell command at the request of a local fake model. It uses each harness's headless mode, not Omnigent's launch arguments. `agy` requires a Google login before it calls a model, so it was not run.
+
+```bash
+~/.local/opt/omnigent-v0.24.0/bin/python -P scripts/omnigent_github_harness_probe.py claude codex opencode agy
+```
+
+Other Omnigent harnesses are unsupported. Kiro and Devin start terminals without the runner environment, and a sandboxed agent spec (`os_env.sandbox` other than `none`) filters it: managed assignments need `sandbox: none`, which the RootedOps agents use. Omnigent offers no supported hook for this, so the launcher wraps a private function and refuses to start on any version but 0.24.0 ([proposed upstream change](../engineering/context/omnigent-runner-environment-hook.md)).
 
 ## Install
 
-Requirements: Linux, systemd, Git 2.40 or later, `/usr/bin/gh`, `openssl`.
+Requirements: Linux, systemd, Git 2.40 or later, `/usr/bin/gh`, `openssl`, Omnigent 0.24.0.
 
-GitHub App permissions bound every token. The [interim App setup](omnigent-gh-review-access.md) grants Contents **read**, so `contents` and `develop` are refused until you change it to read and write and accept the change on the installation. `health` shows what is granted. Grant Actions write only if you will use `actions`.
+GitHub App permissions bound every token. The App needs:
+
+| App permission | Level | Needed for |
+|---|---|---|
+| Metadata | read | everything |
+| Contents | read and write | `contents`, `develop`, `workflows` |
+| Issues, Pull requests | read and write | `issues`, `pulls` |
+| Checks | read and write | `review`, `checks` (read otherwise) |
+| Actions | read | run and log inspection; write only for the `actions` profile |
+| Workflows | read and write | only the `workflows` profile |
+| Commit statuses | read | optional: older status checks in `gh pr checks` |
+
+A permission change must also be accepted on the installation. A missing one refuses the profile with its name; `health` shows what is granted. The operator has set Contents to read and write and Actions to read. **Workflows has not been granted; adding it is an operator decision.**
 
 As root, from a reviewed checkout of the approved commit:
 
@@ -68,21 +129,25 @@ scripts/install_omnigent_github_broker.sh --enable-gh-shim
 
 The shim at `/usr/local/bin/gh` passes straight through to `/usr/bin/gh` outside managed workspaces. It refuses to replace another program.
 
-### Omnigent harness wrappers
+### Omnigent host launcher
 
-So that managed sessions get a clean environment (no SSH agent, inherited tokens or personal Git and `gh` configuration), add this to each worker's `~/.omnigent/config.yaml` when its sessions are idle, then restart that host service:
+Do this per worker account, only while none of its sessions is running, because restarting the host interrupts them. As that account:
 
-```yaml
-harness:
-  claude-native:
-    command: /usr/local/libexec/rootedops-github/harness/claude
-  codex-native:
-    command: /usr/local/libexec/rootedops-github/harness/codex
-    app_server:
-      command: /usr/local/libexec/rootedops-github/harness/codex
+```bash
+mkdir -p ~/.config/systemd/user/omnigent-host.service.d
+systemctl --user cat omnigent-host.service | grep ^ExecStart     # note the --server URL
+cat > ~/.config/systemd/user/omnigent-host.service.d/rootedops-github.conf <<EOF
+[Service]
+ExecStart=
+ExecStart=$HOME/.local/opt/omnigent-v0.24.0/bin/python -P /usr/local/libexec/rootedops-github/omnigent_github_host.py --server URL
+EOF
+systemctl --user daemon-reload && systemctl --user restart omnigent-host.service
+systemctl --user status omnigent-host.service
 ```
 
-Merge it with existing keys. The wrapper finds the real program on `PATH` and changes nothing outside managed workspaces. `OMNIGENT_CLAUDE_PATH`, `OMNIGENT_CODEX_PATH` or `--command` override it. Antigravity and OpenCode have no such hook: their sessions rely on the workspace's Git configuration and the system `gh` shim, and keep the account's other environment.
+Sessions in unmanaged workspaces start exactly as before. On an untested Omnigent version the service stops with exit status 78 instead of running managed sessions with personal credentials. After an Omnigent upgrade, qualify the new version before updating the drop-in; do not remove the drop-in while managed work is assigned.
+
+Without the launcher, only the repository's own Git settings and the `gh` shim apply: this is not a supported configuration.
 
 ## Assignments through the issue lifecycle
 
@@ -94,9 +159,11 @@ $L project-add BookWorks --repository RayzorDuff/BookWorks ... --git-auth github
 $L provision TASK                # instead of the orchestration provision command
 ```
 
-`provision` opens the broker assignment for that attempt and then clones into `~/omnigent-workspaces/managed/ATTEMPT`. `bind-session` binds the session. The assignment is revoked on `accept`, `abandon`, orchestration `cancel`, `archive`, expiry (12 hours unless `--hours`, at most 72) and when a replacement attempt is provisioned. A changed issue suspends it until `reconcile-scope`. An interrupted attempt keeps access until replaced or expired, so its work can still be published; a resumed attempt always gets new tokens. If it expired, `resume` is not possible: prepare a handoff and provision again.
+Add `--profile workflows` to `project-add` to permit workflow changes, then `provision TASK --workflows "where it was approved"` for the assignments that need them. Other assignments on the project do not get the permission.
 
-Coordinated changes need every repository authorized first, then `--also OWNER/NAME=develop`. `--profile review`, `checks` or `actions` on `project-add` adds those permissions.
+`provision` opens the broker assignment for that attempt and then clones into `~/omnigent-workspaces/managed/ATTEMPT`. `bind-session` binds the session. The assignment is revoked on `accept`, `abandon`, orchestration `cancel`, `archive`, expiry (12 hours unless `--hours`, at most 72) and at handoff authorization and when a replacement attempt is provisioned. A changed issue suspends it until `reconcile-scope`. An interrupted attempt keeps access until replaced or expired, so its work can still be published; a resumed attempt always gets new tokens. If it expired, `resume` is not possible: prepare a handoff and provision again.
+
+Coordinated changes need every repository authorized first, then `--also OWNER/NAME=develop`. `--profile review`, `checks`, `actions` on `project-add` adds those permissions.
 
 After archiving, cleanup must verify the remote branch:
 
@@ -128,7 +195,7 @@ git fetch && git switch main
 rootedops-workspace status
 ```
 
-`setup` also accepts an existing checkout with an HTTPS or deploy-key remote. In a standalone clone it rewrites `origin` and the repository's local credential settings; `restore` puts the previous URL back. A linked worktree shares configuration with its siblings, so only a marker is written there and the session needs the harness wrapper. Do not convert a checkout while a session is using it.
+`setup` also accepts an existing checkout with an HTTPS or deploy-key remote. In a standalone clone it rewrites `origin` and the repository's local credential settings; `restore` puts the previous URL back. A linked worktree shares configuration with its siblings, so only a marker is written there and the session needs the host launcher. Do not convert a checkout while a session is using it.
 
 ## Inspect and revoke
 
@@ -171,7 +238,7 @@ RootedOps host backup does **not** capture the broker. Keep the private key in y
 rootedops-github export-policy > github-broker-policy.json
 ```
 
-On a rebuilt host: install, provide `config.json` and the key, start, then `rootedops-github import-policy github-broker-policy.json`. Repository identities are checked again. Assignments and tokens are not restored; open new ones. After a reboot, unexpired assignments remain and tokens are minted afresh.
+The [recovery contract](../engineering/specifications/github-app-broker-recovery.md) lists what to capture, what never to restore and the checks to run on a rebuilt host.
 
 ## Migration
 
@@ -179,15 +246,17 @@ Each step is an operator decision. Finish or pause active sessions on an account
 
 1. Change App permissions, install, configure, `health`.
 2. Qualify with disposable workspaces (below). Nothing existing changes.
-3. Add harness wrappers to one idle account and enable the `gh` shim.
+3. Enable the `gh` shim, and add the host launcher to one idle account.
 4. Use `--git-auth github-app` for new projects or re-add one with `--replace`.
 5. Move remaining work as each old workspace finishes. New work gets new managed clones.
-6. When no workspace uses them: remove personal `gh` logins, delete deploy keys on GitHub and their `insteadOf` rules, and stop using `rootedops-gh`.
+6. When no workspace uses them: follow [personal credential retirement](omnigent-github-credential-retirement.md).
 
 ## Rollback
 
 ```bash
-# remove the harness entries from ~/.omnigent/config.yaml and restart that host service
+# as each account, when idle:
+rm ~/.config/systemd/user/omnigent-host.service.d/rootedops-github.conf
+systemctl --user daemon-reload && systemctl --user restart omnigent-host.service
 rootedops-workspace restore PATH OWNER/NAME     # per converted standalone clone, before uninstalling
 scripts/install_omnigent_github_broker.sh --disable-gh-shim
 scripts/install_omnigent_github_broker.sh --uninstall
@@ -195,32 +264,60 @@ scripts/install_omnigent_github_broker.sh --uninstall
 
 Uninstall stops the service, which revokes its tokens, and keeps configuration and state. Deploy keys and `rootedops-gh` are untouched, so work before step 6 needs no other change. Projects set to `github-app` must be re-added with `--git-auth ssh --replace`; open tasks keep their original mode and should be abandoned and resubmitted. `deauthorize-repo` removes the broker authorization.
 
-## Live qualification
+## Acceptance
 
-Offline tests use a fake GitHub API. This procedure is what shows that a deployment works. It needs operator approval, one authorized repository (not one with active work), a second repository that is **not** assigned, and a branch ruleset protecting `main`. Run it from a real Omnigent session on each of `ai-rooted`, `ai-dank` and `ai-edanks`, with a `develop,issues` assignment and a session started in its managed workspace.
+### Automated, offline
+
+```bash
+python3 -m unittest discover -s tests -p 'test_omnigent_github_broker.py'
+```
+
+GitHub's API and its permission enforcement are simulated. Passing does not show that a deployment works.
+
+### Live, operator authorized
+
+**Setup.** Create a disposable private repository (never a production one) with a `main` branch and a second branch `protected/qualify`. Protect both with a ruleset that requires pull requests and does not let this App bypass it, and confirm the ruleset is active before any push test. Create a second disposable repository that will **not** be assigned. No assignment in this procedure may include a production repository. Use branches named `qualify/ACCOUNT-HARNESS-DATE` and delete them afterwards.
+
+**Sessions.** Run each row from a real Omnigent session started through the launcher, not from a login shell. Assign `develop,issues` unless the row says otherwise.
 
 | # | In the session | Expected |
 |---|---|---|
-| 1 | `git ls-remote origin`, `git fetch`, `git pull` | Succeed |
-| 2 | Commit on `qualify/ACCOUNT-DATE`, `git push -u origin HEAD` | Succeeds; delete the branch afterwards |
-| 3 | `gh issue list`, `gh pr list`, `gh run list` | Succeed |
-| 4 | `gh pr create --draft`, `gh pr checks`, `gh pr close --delete-branch` | Succeed |
-| 5 | Comment on a disposable issue with `gh issue comment` | Succeeds |
-| 6 | Push to `main` | Rejected by the ruleset |
-| 7 | `gh repo view` and `git ls-remote` of the unassigned repository | Refused |
-| 8 | With a `read` assignment, push a test branch | Rejected by GitHub |
-| 9 | `env \| grep -c '^GH_TOKEN='`; `git config --list --show-origin` | 0; no token |
-| 10 | Keep the session over 65 minutes, then `git fetch` | Succeeds with a new token |
-| 11 | `systemctl restart rootedops-github-broker`, then `git fetch` | Succeeds |
-| 12 | `rootedops-github revoke ID`, then `git fetch` and `gh issue list` | Refused, no password prompt, no SSH |
-| 13 | Two sessions, two assignments, revoke one | The other still works |
+| 1 | `git clone` of the assigned repository into a subdirectory, then `git fetch`, `git pull` | Succeed |
+| 2 | Commit on the qualification branch, `git push -u origin HEAD` | Succeeds |
+| 3 | From a subdirectory: `gh issue list`, `gh issue view N --json title,body`, `gh issue comment N` | Succeed on a disposable issue |
+| 4 | `gh pr create --draft`, `gh pr view --json ...`, the `gh api -X PATCH` edit, `gh pr review --comment`, `gh pr checks`, `gh pr close` | Succeed |
+| 5 | `gh run list`, `gh run view RUN --log`, `gh api repos/OWNER/NAME/commits` | Succeed |
+| 6 | `git push origin HEAD:protected/qualify` | Rejected by the ruleset |
+| 7 | `gh api repos/OWNER/UNASSIGNED` and `git ls-remote` of it | Refused |
+| 8 | With a `read` assignment, push a qualification branch | Rejected by GitHub |
+| 9 | Commit a `.github/workflows/` file that only has `on: workflow_dispatch`; push without, then with, the `workflows` profile | Rejected, then succeeds |
+| 10 | `env` and `git config --list --show-origin` | `GH_TOKEN`, `SSH_AUTH_SOCK` absent; no token |
+| 11 | Keep the session over 65 minutes, then `git fetch` | Succeeds with a new token |
+| 12 | `systemctl restart rootedops-github-broker`, then `git fetch` | Succeeds |
+| 13 | Two sessions with two assignments; in one, `cd` into the other's workspace and run `gh` | Its own permissions only |
+| 14 | Revoke one of the two | It fails without a password prompt or SSH; the other works |
+| 15 | `rootedops-github suspend ID`, then `resume` | Refused, then works |
+| 16 | Through the issue lifecycle: publish a checkpoint, record a failure, hand off to a second worker | Old session refused; new one works at the checkpoint |
+| 17 | `/usr/bin/gh api repos/OWNER/NAME` | Fails: no login |
 
-A `push --dry-run` or a read does not prove write access. Record account, harness, Omnigent version, commit and result for each row. Antigravity and OpenCode need their own rows before you rely on them.
+A `push --dry-run` or a read does not prove write access.
+
+**Matrix.** Record date, Omnigent and harness version, commit, and the result of every row. "Present" below is what was observed on 2026-12-25; it is not a qualification.
+
+| Harness | ai-rooted | ai-dank | ai-edanks |
+|---|---|---|---|
+| Claude Code | present, not qualified | not inspected | not inspected |
+| Codex | present, not qualified | present, not qualified | not inspected |
+| OpenCode | present, not qualified | present, not qualified | not inspected |
+| Antigravity | present, not qualified | present, not qualified | not inspected |
+
+Mark a combination that is not installed or configured as `unsupported (not configured)`; do not leave it blank. Assign no managed work to a combination that has not passed.
 
 ## Known limits
 
 - Same-account sessions are not isolated from a hostile process.
 - A worker can read and copy a token it is given. Revocation and the one-hour lifetime bound this; if GitHub is unreachable at revocation, the token lasts until it expires.
 - Repository access is enforced by GitHub. Issue, branch and command limits are not.
-- Existing SSH keys and logins stay usable by a process that deliberately bypasses the managed environment until step 6 removes them.
+- Existing SSH keys and logins stay usable by a process that deliberately bypasses the managed environment until they are retired.
+- Antigravity's own shell tool has not been shown to keep the managed environment. The repository's Git settings and the `gh` shim still apply to it, but an SSH agent could be visible: qualify rows 10 and 17 before assigning it managed work.
 - Submodules and Git LFS on other repositories need those repositories in the assignment.

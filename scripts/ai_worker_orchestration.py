@@ -1522,11 +1522,11 @@ def cancel(store, task_id, *, now=None, actor="operator", reason="operator_reque
     return out
 
 
-def _revoke_app_credentials(store, task_id, now, actor):
-    """Cancellation revokes broker access (#317); a failure is recorded for reconciliation."""
+def _revoke_app_credentials(store, task_id, now, actor, reason="cancelled"):
+    """Cancellation and handoff revoke broker access (#317); a failure is recorded for reconciliation."""
     broker = _load("omnigent_github_broker", "omnigent_github_broker.py")
     try:
-        broker.call("revoke", {"task": task_id, "reason": "cancelled"})
+        broker.call("revoke", {"task": task_id, "reason": reason})
         outcome = "revoked"
     except (broker.Refused, OSError, ValueError):
         outcome = "revocation_pending"
@@ -1667,6 +1667,9 @@ def authorize_handoff(store, task_id, handoff_id, worker_id, routing_state, *, n
     _require(row is not None and row["state"] == "prepared", "handoff_not_prepared",
              "no prepared handoff with this ID (it may be superseded)")
     reservation = reserve(store, task_id, worker_id, routing_state, now=now, actor=actor, handoff_id=handoff_id)
+    if (store.task(task_id).get("assignment") or {}).get("git_auth") == "github-app":
+        # The worker being replaced loses access now; the replacement gets its own at provisioning.
+        _revoke_app_credentials(store, task_id, now, actor, "handoff")
     return {"handoff_id": handoff_id, "replacement": worker_id, "reservation": reservation,
             "state": "awaiting_approval"}
 

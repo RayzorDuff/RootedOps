@@ -153,9 +153,21 @@ def broker_call(op, **args):
         raise LifecycleError("broker_refused", _clean(str(exc), 300), operation=op) from None
 
 
-def capability_profiles(proj):
+def capability_profiles(proj, *, ceiling=False):
+    """An assignment's profiles; ``ceiling`` is what the project may ever grant.
+
+    Workflow-file writes are permitted by the project but granted only per provisioning.
+    """
     wanted = {"push_branch": "contents", "open_pr": "pulls", "comment_issue": "issues"}
-    return ["read"] + [wanted[o] for o in proj["operations"] if o in wanted] + list(proj.get("profiles", []))
+    return (["read"] + [wanted[o] for o in proj["operations"] if o in wanted]
+            + [p for p in proj.get("profiles", []) if ceiling or p != "workflows"])
+
+
+# gh 2.45.0 fails on several default views; installation tokens are not a user.
+GH_RULES = ("Use git and gh normally. View with --json (gh issue view N --json title,body,comments; gh pr view N "
+            "--json title,body,state,comments,reviews). Edit a pull request with gh api -X PATCH "
+            "repos/OWNER/NAME/pulls/N. Do not rely on gh auth status or gh api user, and do not look for other "
+            "credentials if access is refused; report it.")
 
 
 def _uses_app(record):
@@ -211,8 +223,8 @@ def reconcile_credentials(store, *, now=None, actor="operator"):
     return {"reconciled": done}
 
 
-def provision(store, task_id, provisioner, *, extra=None, hours=12, isolation="shared-uid", now=None,
-              actor="operator"):
+def provision(store, task_id, provisioner, *, extra=None, hours=12, isolation="shared-uid", workflows=None,
+              now=None, actor="operator"):
     """Open the broker assignment for this attempt, then provision its workspace.
 
     ``extra`` maps further repositories to capability profiles when the governing
@@ -231,13 +243,23 @@ def provision(store, task_id, provisioner, *, extra=None, hours=12, isolation="s
                 and a["state"] in ("active", "suspended") and a["id"] != attempt["attempt_id"]]
         for old in held:  # a replaced attempt loses its access
             broker_call("revoke", id=old["id"], reason="replaced_attempt")
-        repositories = {record["project"]["repository"]: capability_profiles(record["project"]), **(extra or {})}
+        primary = record["project"]["repository"]
+        _require(primary.lower() not in {n.lower() for n in extra or {}}, "invalid_request",
+                 "the project repository takes its profiles from the project")
+        profiles = capability_profiles(record["project"])
+        if workflows is not None:
+            _require("workflows" in record["project"].get("profiles", []), "workflows_not_permitted",
+                     "add the project with --profile workflows first")
+            _require(workflows.strip(), "approval_required", "say where workflow changes were approved")
+            profiles.append("workflows")
+        repositories = {primary: profiles, **(extra or {})}
         home = pwd.getpwnam(account).pw_dir
         broker_call("assign", id=attempt["attempt_id"], account=account, task=task_id, hours=hours,
                     isolation=isolation, repositories=repositories,
                     workspace=f"{home}/{ws.DEFAULT_MANAGED_ROOT}/managed/{attempt['attempt_id']}")
         _save(store, task_id, now, actor, "credentials_authorized", credentials="active",
-              payload={"attempt_id": attempt["attempt_id"], "repositories": sorted(repositories)})
+              payload={"attempt_id": attempt["attempt_id"], "repositories": sorted(repositories),
+                       "workflows_approval": workflows})
     return orch.provision(store, task_id, provisioner, now=now, actor=actor)
 
 
@@ -256,7 +278,10 @@ def add_project(store, github, *, key, repository, classification, access, accou
              "a read-only project cannot push or open pull requests")
     _require(ci in ("required", "none"), "invalid_project", "ci must be required or none")
     _require(git_auth in ("ssh", "github-app"), "invalid_project", "git_auth must be ssh or github-app")
-    _require(set(profiles) <= {"checks", "actions", "review"}, "invalid_project", "unknown extra profile")
+    _require(set(profiles) <= {"checks", "actions", "review", "workflows"}, "invalid_project",
+             "unknown extra profile")
+    _require("workflows" not in profiles or "push_branch" in operations, "invalid_project",
+             "workflow changes need push_branch")
     _require(not profiles or git_auth == "github-app", "invalid_project", "profiles need github-app")
     info = github.get(f"repos/{repository}")
     _require(info["full_name"] == repository, "repository_mismatch",
@@ -286,7 +311,7 @@ def add_project(store, github, *, key, repository, classification, access, accou
             # Only after the project is accepted: approving it authorizes exactly this repository.
             # A broker refusal rolls the project back.
             broker_call("authorize-repo", repository=repository, accounts=record["allowed_accounts"],
-                        profiles=capability_profiles(record))
+                        profiles=capability_profiles(record, ceiling=True))
         db.execute("INSERT OR REPLACE INTO lifecycle_projects VALUES (?,?)", (key, orch._dumps(record)))
     return dict(record, changed=True)
 
@@ -458,6 +483,8 @@ def _prompt_rules(proj, roles, repo, branch, task_id):
         "blockers, remaining. Post the same evidence on the pull request or, if allowed, the assigned issue. "
         "If publication fails, keep the work committed in the workspace and report that as a blocker.",
     ]
+    if proj.get("git_auth") == "github-app":
+        lines.append(GH_RULES)
     return lines
 
 
@@ -1126,12 +1153,13 @@ def build_parser():
     p.add_argument("--ci", choices=("required", "none"), default="required")
     p.add_argument("--replace", action="store_true")
     p.add_argument("--git-auth", choices=("ssh", "github-app"), default="ssh")
-    p.add_argument("--profile", action="append", default=[], choices=("checks", "actions", "review"))
+    p.add_argument("--profile", action="append", default=[], choices=("checks", "actions", "review", "workflows"))
     p = command("provision", "open credentials (github-app) and provision the workspace", True)
     p.add_argument("--transport", choices=("local", "sudo"), default="sudo")
     p.add_argument("--clone-url", help=argparse.SUPPRESS)
     p.add_argument("--also", action="append", default=[], metavar="OWNER/NAME=PROFILE[,PROFILE]")
     p.add_argument("--hours", type=float, default=12)
+    p.add_argument("--workflows", metavar="APPROVAL", help="also allow .github/workflows changes; cite approval")
     p.add_argument("--isolation", choices=("shared-uid", "exclusive"), default="shared-uid")
     command("cleanup-access", "brief read access for guarded cleanup (github-app)", True)
     command("auth-reconcile", "revoke credentials of finished or abandoned tasks")
@@ -1220,7 +1248,7 @@ def main(argv=None, github=None):
             elif c == "provision":
                 extra = {n: p.split(",") for n, _, p in (i.partition("=") for i in args.also)}
                 out = provision(store, args.task_id, orch._provisioner(args), extra=extra, hours=args.hours,
-                                isolation=args.isolation, actor=actor)
+                                isolation=args.isolation, workflows=args.workflows, actor=actor)
             elif c == "cleanup-access":
                 out = cleanup_access(store, args.task_id, actor=actor)
             elif c == "auth-reconcile":

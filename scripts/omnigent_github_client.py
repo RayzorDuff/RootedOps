@@ -1,19 +1,17 @@
 #!/usr/bin/python3 -I
 """Worker side of the GitHub App broker: Git credential helper, ``gh`` shim,
-harness launch wrapper and workspace setup (RootedOps #317).
+managed session environment and workspace setup (RootedOps #317).
 
 Installed root-owned under several names; the name selects the role. A
 directory is *managed* when it is under ``omnigent-workspaces/managed/`` or its
 Git directory carries the RootedOps marker, or the launch wrapper marked the
-session. Outside managed directories ``gh`` and the harnesses behave exactly as
-before. Inside them there is no fallback to personal logins or SSH keys: a
+session. Outside managed directories ``gh`` behaves exactly as before. Inside them there is no fallback to personal logins or SSH keys: a
 refusal stops the command.
 """
 import json
 import os
 from pathlib import Path
 import re
-import shutil
 import socket
 import subprocess
 import sys
@@ -27,6 +25,10 @@ REAL_GH = "/usr/bin/gh"
 HOST, SCHEME = "github.com", "https"
 MARKER = "rootedops-github.json"
 MANAGED_ENV = "ROOTEDOPS_GH_MANAGED"
+WORKSPACE_ENV = "ROOTEDOPS_GH_WORKSPACE"
+# Set by the host launcher; harnesses that filter their environment must keep these.
+MANAGED_KEYS = (MANAGED_ENV, WORKSPACE_ENV, "GIT_CONFIG_GLOBAL", "GH_CONFIG_DIR", "GIT_TERMINAL_PROMPT",
+                "GIT_SSH_COMMAND", "PATH")
 MANAGED_PATH = re.compile(r"/omnigent-workspaces/managed/[^/]+")
 REPOSITORY = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 STRIP = ("SSH_AUTH_SOCK", "SSH_AGENT_PID", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GH_HOST",
@@ -78,7 +80,13 @@ def is_managed(directory, env=None):
     if MANAGED_PATH.search(str(directory)):
         return True
     found = git_dir(directory)
-    return bool(found and (found / MARKER).is_file())
+    if found is None:
+        return False
+    if (found / MARKER).is_file():
+        return True
+    # A worktree added from a managed clone shares its Git configuration.
+    common = found / "commondir"
+    return common.is_file() and (found / common.read_text().strip() / MARKER).resolve().is_file()
 
 
 # ---------------------------------------------------------- git credentials
@@ -109,6 +117,7 @@ def credential(action, stdin=None, stdout=None):
 # ----------------------------------------------------------------------- gh
 
 def gh_repository(args, env):
+    """Which repository's token a command needs; None means the assignment's primary."""
     for i, arg in enumerate(args):
         value = None
         if arg in ("-R", "--repo") and i + 1 < len(args):
@@ -119,10 +128,14 @@ def gh_repository(args, env):
             value = arg[2:].lstrip("=")
         if value:
             return "/".join(value.rstrip("/").split("/")[-2:])
+    for arg in args[1:]:
+        match = re.match(rf"https://(?:{re.escape(HOST)}|api\.{re.escape(HOST)}/repos)/([\w.-]+/[\w.-]+)", arg)
+        if match:
+            return match.group(1)
     if args[:1] == ["api"]:
         for arg in args[1:]:
             match = re.match(r"/?repos/([\w.-]+/[\w.-]+)", arg)
-            if match and "{" not in match.group(1):
+            if match:
                 return match.group(1)
     if env.get("GH_REPO"):
         return "/".join(env["GH_REPO"].split("/")[-2:])
@@ -134,24 +147,41 @@ def gh_repository(args, env):
     return repository_of(url)
 
 
+def subcommand(args):
+    """The command words, skipping the repository flag that may precede them."""
+    words, skip = [], False
+    for arg in args:
+        if skip:
+            skip = False
+        elif arg in ("-R", "--repo"):
+            skip = True
+        elif not arg.startswith("-"):
+            words.append(arg)
+    return words[:2]
+
+
 def gh(args, env=None):
     env = dict(os.environ if env is None else env)
     if not is_managed(os.getcwd(), env):
         os.execve(REAL_GH, ["gh", *args], env)
+    clean = {k: v for k, v in env.items() if k not in STRIP and not k.startswith("GITHUB_")}
+    words = subcommand(args)
+    local = not words or words[0] in ("version", "help", "completion") or "--help" in args
     try:
-        if args[:1] == ["auth"]:
+        if words[:1] == ["auth"]:
             raise Denied("This session is authenticated by RootedOps; gh auth is not used here")
-        if args[:2] == ["pr", "merge"]:
+        if words == ["pr", "merge"]:
             raise Denied("Merging is the operator's step for managed assignments")
-        result = broker("credential", {"repository": gh_repository(args, env)})
+        result = None if local else broker("credential", {"repository": gh_repository(args, env)})
     except Denied as exc:
         print(f"rootedops: {exc}", file=sys.stderr)
         return 4
-    clean = {k: v for k, v in env.items() if k not in STRIP and not k.startswith("GITHUB_")}
     # An empty private config directory: no cached personal login, no aliases, no extensions.
     with tempfile.TemporaryDirectory(prefix="rootedops-gh-") as config:
-        clean.update(GH_TOKEN=result["token"], GH_HOST=HOST, GH_CONFIG_DIR=config, GH_PROMPT_DISABLED="1",
+        clean.update(GH_HOST=HOST, GH_CONFIG_DIR=config, GH_PROMPT_DISABLED="1",
                      GH_NO_UPDATE_NOTIFIER="1", GH_NO_EXTENSION_UPDATE_NOTIFIER="1")
+        if result:
+            clean["GH_TOKEN"] = result["token"]
         return subprocess.call([REAL_GH, *args], env=clean)
 
 
@@ -187,24 +217,6 @@ def managed_environment(directory, env, state):
                   "GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "/bin/false",
                   "PATH": SHIMS + os.pathsep + env.get("PATH", "/usr/bin:/bin")})
     return clean
-
-
-def harness(name, args, env=None):
-    """``harness.<name>.command`` wrapper. Transparent unless the directory is managed."""
-    env = dict(os.environ if env is None else env)
-    own = os.path.realpath(__file__)
-    search = [d for d in env.get("PATH", "").split(os.pathsep) if d and d != SHIMS]
-    real = next((p for d in search for p in [shutil.which(name, path=d)]
-                 if p and os.path.realpath(p) != own), None)
-    if real is None:
-        print(f"rootedops: {name} is not on PATH", file=sys.stderr)
-        return 127
-    directory = os.getcwd()
-    if is_managed(directory, env):
-        key = re.sub(r"[^A-Za-z0-9]+", "-", directory).strip("-")[-120:]
-        state = Path(env.get("HOME") or Path.home()) / ".cache/rootedops-github" / key
-        env = managed_environment(directory, env, state)
-    os.execve(real, [name, *args], env)
 
 
 # --------------------------------------------------------------- workspaces
@@ -262,9 +274,6 @@ def main(argv=None, program=None):
         return gh(argv)
     if program == "git-credential-rootedops":
         return credential(argv[0] if argv else "get")
-    # Installed as harness/claude and harness/codex: Omnigent requires the binary's own name.
-    if program in ("claude", "codex"):
-        return harness(program, argv)
     try:
         if argv[:1] in (["setup"], ["restore"]) and len(argv) == 3:
             print(json.dumps(setup(argv[1], argv[2], undo=argv[0] == "restore")))
