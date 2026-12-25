@@ -1583,8 +1583,44 @@ sudo mv "$ERP_SITE_CONFIG.cash" "$ERP_SITE_CONFIG"
 sudo python3 scripts/commerce_credentials.py generate --dotenv "$PWD/.env" --name DANK_MP_CASH_COMPLETION_KEY
 ```
 
-5. In `.env`, set `DANK_MP_CASH_ENABLED=1`. Recreate only the WordPress service and run `python3 scripts/dank-wordpress-production.py`.
-6. Project the settings and activate `admission` and `notifications` again. Activation refuses when a needed setting is missing.
+5. In `.env`, set `DANK_MP_CASH_ENABLED=1`. Recreate only the WordPress service, with the same image and Compose files, and compare it with this checkout. `deploy_wordpress.sh` recreates the container only when a plugin file changed, so it does not apply a changed setting.
+
+```bash
+(
+  set -euo pipefail
+  C=dank-store-test-dank-wordpress-1
+  label() { sudo docker inspect --format "{{index .Config.Labels \"com.docker.compose.$1\"}}" "$C"; }
+  ENV_FILE="$PWD/.env"; PROJECT=$(label project); FILES=()
+  IFS=, read -r -a NAMES <<< "$(label project.config_files)"
+  for f in "${NAMES[@]}"; do FILES+=(-f "$f"); done
+  cd "$(label project.working_dir)"
+  sudo docker compose --env-file "$ENV_FILE" -p "$PROJECT" "${FILES[@]}" up -d --force-recreate --no-deps --pull never dank-wordpress
+)
+python3 scripts/dank-wordpress-production.py
+```
+
+6. Install the changed settings and activate `admission` and `notifications` again. An installation is refused while one of them runs or is still authorized, so stop both and withdraw their authorization first. `CANDIDATES` holds the reviewed `commerce-order.json` and `commerce-notifications.json`. Activation refuses when a needed setting is missing. Do steps 2 to 6 in one session: on an enrolled host, a component whose settings in `.env` changed stays off after a reboot until it is activated again.
+
+```bash
+sudo systemctl stop rootedops-order-admission.timer rootedops-commerce-notifications.timer
+systemctl is-active rootedops-order-admission.service rootedops-commerce-notifications.service   # wait until both print inactive
+for c in admission notifications; do sudo python3 scripts/deploy_commerce_release_b.py rollback --component "$c"; done
+sudo install -m 600 "$CANDIDATES/commerce-order.json" /etc/rootedops/commerce-order.json
+sudo install -m 600 "$CANDIDATES/commerce-order.json" /run/rootedops/commerce-order.json
+sudo install -m 600 "$CANDIDATES/commerce-notifications.json" /etc/rootedops/commerce-notifications.json
+sudo python3 scripts/deploy_commerce_release_b.py plan --in-place-upgrade --components admission notifications --dotenv "$PWD/.env"
+sudo python3 scripts/deploy_commerce_release_b.py install --in-place-upgrade --components admission notifications --dotenv "$PWD/.env"
+SHA=$(sudo sha256sum /run/rootedops/commerce-order.json | cut -d' ' -f1)
+sudo python3 scripts/deploy_commerce_release_b.py activate --component admission \
+  --config /run/rootedops/commerce-order.json --confirm-policy-sha256 "$SHA"
+SHA=$(sudo sha256sum /etc/rootedops/commerce-notifications.json | cut -d' ' -f1)
+sudo python3 scripts/deploy_commerce_release_b.py activate --component notifications \
+  --config /etc/rootedops/commerce-notifications.json --confirm-policy-sha256 "$SHA"
+sudo systemctl start rootedops-order-admission.timer rootedops-commerce-notifications.timer
+```
+
+   On an [enrolled host](#reboots-pauses-and-restores), replace the last line with `sudo python3 scripts/deploy_commerce_release_b.py resume --component admission` and the same for `notifications`.
+
 7. Add `cod` to `gateways` in the private checkout tax configuration, and enable *Cash on delivery* in WooCommerce. Administrators can now use it. The shop offers cash only for the methods that you select under *Enable for shipping methods*, and hides it while that list is empty.
 
 The order worker journal reports `cash_deferred`, `awaiting_cash_receipt` and `accounted` for each order, or a short code for a step that is retried, such as `erp:http_error`.
