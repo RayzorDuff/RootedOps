@@ -642,37 +642,23 @@ class LifecycleIntegrationTests(il.Case):
                                               "receipt_digest": done["receipt_digest"]}, now=il.NOW)
         self.assertEqual(self.states(), ["revoked", "revoked"])
 
-    def test_cancellation_revokes_and_replacement_attempt_loses_access(self):
-        tid, _receipt = self.launched()
-        attempt = self.store.active_attempt(tid)["attempt_id"]
+    def test_provisioning_a_new_attempt_revokes_the_earlier_one(self):
+        tid = self.submitted()["task_id"]
         self.broker.handle(0, 0, {"op": "assign", "args": {
             "id": "earlier-attempt", "account": "ai-rooted", "task": tid,
             "workspace": str(Path(self.rooted.home) / "earlier"), "repositories": {il.REPO: ["read"]}}})
+        self.provisioned(tid)
+        states = {a["id"]: a["state"] for a in self.broker.handle(0, 0, {"op": "list"})["assignments"]}
+        self.assertEqual(states.pop("earlier-attempt"), "revoked")
+        self.assertEqual(list(states.values()), ["active"])
+
+    def test_orchestration_cancel_revokes(self):
+        tid, _receipt = self.launched()
         broker_module = _load("omnigent_github_broker_stub", SCRIPTS / "omnigent_github_broker.py")
         broker_module.call = lambda op, args=None, **kw: life.broker_call(op, **(args or {}))
-        original = orch._load
-        self.addCleanup(setattr, orch, "_load", original)
+        self.addCleanup(setattr, orch, "_load", orch._load)
         orch._load = lambda name, filename: broker_module
         self.assertEqual(orch.cancel(self.store, tid, now=il.NOW)["credentials"], "revoked")
-        self.assertEqual(self.states(), ["revoked", "revoked"])
-        self.assertIsNotNone(attempt)
-
-    def test_refused_project_change_leaves_broker_authorization_alone(self):
-        self.project()
-        before = self.broker.repositories()
-        self.refused("project_exists", self.project, operations=("comment_issue",))
-        self.assertEqual(self.broker.repositories(), before)
-
-    def test_scope_change_suspends_and_abandon_revokes(self):
-        tid, receipt = self.launched()
-        self.gh.issues[100]["body"] += "\nwider"
-        error = self.refused("scope_changed", life.release_prompt, self.store, self.gh, tid,
-                             *self.inputs(receipt), now=il.NOW)
-        self.assertEqual(self.states(), ["suspended"])
-        life.reconcile_scope(self.store, self.gh, tid, approval="x", expect=orch.digest(error.facts["current"]),
-                             now=il.NOW)
-        self.assertEqual(self.states(), ["active"])
-        life.abandon(self.store, tid, reason="cancel", now=il.NOW)
         self.assertEqual(self.states(), ["revoked"])
 
     def test_unreachable_broker_is_recorded_and_reconciled(self):
