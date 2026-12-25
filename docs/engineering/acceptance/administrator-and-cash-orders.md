@@ -14,7 +14,7 @@ Scope: RootedOps #320. RootedOps `ea231067bd9cc2cf7d6f751f56a0007b7a726a92` with
 | Return from On hold | An unchanged order keeps its evidence; a changed order does not | Can still be paid | Not covered |
 | Completion | Refused while unpaid; runs once after the receipt | Separate key and scope | Not applicable |
 
-The same suites run in CI after integration with RootedOps main `f56e8db42a498a8b07c874d36993b85d30df2dab` (reboot recovery and Ecwid closeout) and MushroomProcess `563c05acbf77a286067856a7dd1765de6d93f6cd`. That revision adds multiple-lot harvest, QR scanning and application settings, and carries the cash orders as migration 109; it was 107 before the integration.
+The same suites run in CI after integration with RootedOps main `f56e8db42a498a8b07c874d36993b85d30df2dab` (reboot recovery and Ecwid closeout) and MushroomProcess `e9a5ee3ac66f1c9b022ab30ec48f4c2715265875`. That revision adds multiple-lot harvest, QR scanning and application settings, and carries the cash orders as migration 109; it was 107 before the integration.
 
 The WooCommerce, PostgreSQL and ERPNext suites ran separately and exchanged recorded or simulated responses for the cash steps.
 
