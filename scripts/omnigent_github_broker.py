@@ -1,0 +1,663 @@
+#!/usr/bin/python3 -I
+"""Repository-scoped GitHub App credential broker for native workers (RootedOps #317).
+
+Runs as root and is the only holder of the App private key. It listens on a
+Unix socket, identifies each caller by the kernel's peer credentials, and mints
+a short-lived installation token for one repository of one authorized
+assignment. Operators authorize repositories and assignments; workers can only
+ask for the credential of the assignment they are standing in.
+
+Isolation: assignments are told apart by workspace directory and Omnigent
+session ID, read from the calling process. That stops one session picking up
+another's credentials by accident. It is not a boundary against a hostile
+process running under the same Linux account.
+"""
+import argparse
+import datetime as dt
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import secrets
+import signal
+import socket
+import socketserver
+import sqlite3
+import struct
+import sys
+import threading
+import time
+
+_HERE = Path(__file__).resolve().parent
+
+
+def _load(name, filename):
+    spec = importlib.util.spec_from_file_location(name, _HERE / filename)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+app = _load("omnigent_gh_access", "omnigent_gh_access.py")  # JWT, API, scope and key checks
+Refused = app.Refused
+
+CONFIG = Path("/etc/rootedops/github-broker/config.json")
+SOCKET = "/run/rootedops-github-broker/broker.sock"
+REPOSITORY = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
+BASE = {"metadata": "read", "contents": "read", "issues": "read", "pull_requests": "read",
+        "checks": "read", "actions": "read"}
+CAPABILITIES = {"read": {}, "contents": {"contents": "write"}, "pulls": {"pull_requests": "write"},
+                # Changing .github/workflows/ needs its own App permission as well as contents write.
+                "workflows": {"contents": "write", "workflows": "write"},
+                "issues": {"issues": "write"}, "checks": {"checks": "write"}, "actions": {"actions": "write"}}
+ALIASES = {"develop": ("contents", "pulls"), "review": ("pulls", "checks")}
+MAX_HOURS = 72
+RENEW_MARGIN = 600          # hand out only tokens with more than ten minutes left
+ADMIN_OPS = ("authorize-repo", "deauthorize-repo", "assign", "bind", "suspend", "resume", "revoke", "list",
+             "leases", "health", "export-policy", "import-policy", "audit")
+WORKER_OPS = ("credential", "erase", "context")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS repositories (name TEXT PRIMARY KEY, record TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS assignments (id TEXT PRIMARY KEY, account TEXT NOT NULL, state TEXT NOT NULL,
+  record TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, event TEXT NOT NULL,
+  detail TEXT NOT NULL);
+"""
+
+
+def require(condition, message):
+    if not condition:
+        raise Refused(message)
+
+
+def capabilities(names):
+    out = set()
+    for name in names or []:
+        expanded = ALIASES.get(name, (name,))
+        require(all(c in CAPABILITIES for c in expanded), f"Unknown capability profile: {name}")
+        out.update(expanded)
+    out.add("read")
+    return sorted(out)
+
+
+def permissions_for(caps):
+    permissions = dict(BASE)
+    for cap in caps:
+        permissions.update(CAPABILITIES[cap])
+    return permissions
+
+
+def within(path, root):
+    return path == root or path.startswith(root.rstrip("/") + "/")
+
+
+def iso(timestamp):
+    return dt.datetime.fromtimestamp(timestamp, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+SESSION_KEYS = ("OMNIGENT_TERMINAL_LAUNCH_SESSION_ID", "OMNIGENT_RUNNER_PRIMARY_SESSION_ID",
+                "OMNIGENT_SESSION_ID", "CODEX_HOME")
+WORKSPACE_KEY = "ROOTEDOPS_GH_WORKSPACE"  # set by the host launcher to the session's own workspace
+
+
+def machine_id():
+    try:
+        return hashlib.sha256(Path("/etc/machine-id").read_bytes().strip()).hexdigest()
+    except OSError:
+        return "unknown"
+
+
+def read_process(pid):
+    """Working directory and the few session variables of a connected peer."""
+    keys = (*SESSION_KEYS, WORKSPACE_KEY)
+    cwd = os.readlink(f"/proc/{pid}/cwd")
+    raw = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+    env = dict(item.decode("utf-8", "replace").split("=", 1) for item in raw if b"=" in item)
+    return cwd, {k: env[k] for k in keys if env.get(k)}
+
+
+def codex_home_key(session_id):
+    # Omnigent 0.24.0 keeps each Codex session under ~/.omnigent/codex-native/<sha256(session)[:32]>/.
+    return hashlib.sha256(session_id.encode()).hexdigest()[:32]
+
+
+def matches_session(evidence, session_id):
+    if session_id in (evidence.get("OMNIGENT_TERMINAL_LAUNCH_SESSION_ID"),
+                      evidence.get("OMNIGENT_RUNNER_PRIMARY_SESSION_ID"), evidence.get("OMNIGENT_SESSION_ID")):
+        return True
+    return codex_home_key(session_id) in (evidence.get("CODEX_HOME") or "").split("/")
+
+
+class Broker:
+    def __init__(self, config, *, api=None, sign=None, clock=time.time, accounts=None, home_of=None,
+                 process=read_process, machine=None):
+        self.config = config
+        self.api = api or app.api
+        self.clock = clock
+        self.process = process
+        self.sign = sign or (lambda: app.jwt(config["app_id"], app.trusted_key(Path(config["private_key"]))))
+        workers = config["worker_accounts"]
+        operators = config.get("operator_accounts", [])
+        require(workers and not set(workers) & set(operators), "A worker account cannot also be an operator")
+        uid = (lambda name: pwd.getpwnam(name).pw_uid) if accounts is None else accounts.__getitem__
+        self.workers = {uid(name): name for name in workers}
+        self.operators = {0} | {uid(name) for name in operators}
+        require(len(self.workers) == len(workers), "Workers must have distinct UIDs")
+        self.home_of = home_of or (lambda name: pwd.getpwnam(name).pw_dir)
+        state = Path(config["state_dir"])
+        state.mkdir(parents=True, exist_ok=True, mode=0o700)
+        old = os.umask(0o077)
+        try:
+            self.db = sqlite3.connect(state / "broker.sqlite3", check_same_thread=False, isolation_level=None)
+        finally:
+            os.umask(old)
+        self.db.executescript(SCHEMA)
+        self.run_dir = Path(config["run_dir"])
+        self.run_dir.mkdir(parents=True, exist_ok=True, mode=0o755)
+        self.lock = threading.RLock()
+        self.tokens = {}            # (assignment, repo) -> (token, expires)
+        self.revoke_leftovers()
+        self.refuse_moved_state(machine or machine_id())
+
+    def refuse_moved_state(self, machine):
+        """Assignments never travel: state copied or restored to another machine is ended."""
+        row = self.db.execute("SELECT value FROM meta WHERE key='machine'").fetchone()
+        if row and row[0] != machine:
+            for item in self.assignments():
+                if item["state"] in ("active", "suspended"):
+                    self.end(item, "revoked", "state restored from another machine")
+        self.db.execute("INSERT OR REPLACE INTO meta VALUES ('machine', ?)", (machine,))
+
+    # ------------------------------------------------------------- records
+
+    def audit(self, event, **detail):
+        """Metadata only; no caller passes a token or key here."""
+        line = json.dumps(detail, sort_keys=True)
+        self.db.execute("INSERT INTO audit (at, event, detail) VALUES (?,?,?)", (iso(self.clock()), event, line))
+        print(f"audit {event} {line}", file=sys.stderr, flush=True)
+
+    def repositories(self):
+        return {n: json.loads(r) for n, r in self.db.execute("SELECT name, record FROM repositories")}
+
+    def assignment(self, assignment_id):
+        row = self.db.execute("SELECT record, state FROM assignments WHERE id=?", (assignment_id,)).fetchone()
+        require(row, "No such assignment")
+        return dict(json.loads(row[0]), state=row[1])
+
+    def assignments(self, *, state=None):
+        rows = self.db.execute("SELECT record, state FROM assignments ORDER BY id")
+        return [dict(json.loads(r), state=s) for r, s in rows if state is None or s == state]
+
+    def save(self, record, state):
+        body = {k: v for k, v in record.items() if k != "state"}
+        self.db.execute("INSERT OR REPLACE INTO assignments VALUES (?,?,?,?)",
+                        (record["id"], record["account"], state, json.dumps(body, sort_keys=True)))
+
+    # ---------------------------------------------------------- GitHub side
+
+    def installation(self):
+        signed = self.sign()
+        install = self.api(f"/app/installations/{self.config['installation_id']}", signed)
+        app.verify_installation(install, int(self.config["app_id"]), False)
+        require(not install.get("suspended_at"), "The GitHub App installation is suspended")
+        return signed, install
+
+    def mint_raw(self, signed, payload):
+        return self.api(f"/app/installations/{self.config['installation_id']}/access_tokens", signed, "POST",
+                        payload)
+
+    def discover(self, name):
+        """Repository identity from GitHub itself, using a metadata-only token."""
+        signed, install = self.installation()
+        owner, repo = name.split("/")
+        require(owner.lower() == install["account"]["login"].lower(), "The repository belongs to another owner")
+        try:
+            response = self.mint_raw(signed, {"repositories": [repo], "permissions": {"metadata": "read"}})
+        except Refused:
+            raise Refused(f"{name} is not accessible to the App installation: check that it exists, was not "
+                          "renamed or transferred, and is selected in the installation") from None
+        token = response.get("token")
+        try:
+            found = response.get("repositories") or []
+            require(len(found) == 1, f"{name} could not be identified")
+            require(found[0]["full_name"] == name,
+                    f"GitHub knows this repository as {found[0]['full_name']}; use that name")
+            return found[0]["id"]
+        finally:
+            self.drop(token)
+
+    def mint(self, assignment, name):
+        repo = assignment["repositories"][name]
+        key = (assignment["id"], name)
+        held = self.tokens.get(key)
+        if held and held[1] - self.clock() > RENEW_MARGIN:
+            return held
+        signed, install = self.installation()
+        permissions = permissions_for(repo["capabilities"])
+        granted = install.get("permissions") or {}
+        if granted.get("statuses"):
+            permissions["statuses"] = "read"
+        missing = sorted(f"{k}:{v}" for k, v in permissions.items()
+                         if granted.get(k) not in (("write",) if v == "write" else ("read", "write")))
+        require(not missing, "The GitHub App installation lacks " + ", ".join(missing)
+                + "; the operator must add it to the App and accept the change on the installation")
+        try:
+            response = self.mint_raw(signed, {"repository_ids": [repo["id"]], "permissions": permissions})
+        except Refused:
+            raise Refused(f"GitHub refused a token for {name}: it may have been removed from the installation, "
+                          "renamed or transferred") from None
+        token = response["token"]
+        try:
+            expires = app.verify_scope(token, permissions, {name.lower(): repo["id"]}, response,
+                                       request=self.api)
+        except Exception:
+            self.drop(token)
+            raise
+        if held:
+            self.drop(held[0])
+        self.tokens[key] = (token, expires)
+        self.persist_tokens()
+        self.audit("token_issued", assignment=assignment["id"], account=assignment["account"], repository=name,
+                   permissions=permissions, expires=iso(expires))
+        return token, expires
+
+    def drop(self, token):
+        if not token:
+            return True
+        try:
+            self.api("/installation/token", token, "DELETE")
+            return True
+        except Exception:  # noqa: BLE001 - GitHub expires it within the hour regardless
+            return False
+
+    def persist_tokens(self):
+        """Root-only, on tmpfs, so a restarted broker can revoke. Never in state or backups."""
+        path = self.run_dir / "tokens.json"
+        temporary = self.run_dir / ".tokens.json.new"
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as file:
+            json.dump([t for t, _ in self.tokens.values()], file)
+        os.replace(temporary, path)
+
+    def revoke_leftovers(self):
+        path = self.run_dir / "tokens.json"
+        try:
+            leftovers = json.loads(path.read_text())
+        except (OSError, ValueError):
+            return
+        unconfirmed = sum(not self.drop(t) for t in leftovers)
+        path.unlink(missing_ok=True)
+        self.audit("stale_tokens_revoked", count=len(leftovers), unconfirmed=unconfirmed)
+
+    def forget(self, assignment_id, name=None):
+        unconfirmed = 0
+        for key in [k for k in self.tokens if k[0] == assignment_id and name in (None, k[1])]:
+            unconfirmed += not self.drop(self.tokens.pop(key)[0])
+        self.persist_tokens()
+        return unconfirmed
+
+    def expire(self):
+        for item in self.assignments():
+            if item["state"] in ("active", "suspended") and item["expires_at"] <= self.clock():
+                self.save(item, "expired")
+                self.forget(item["id"])
+                self.audit("assignment_expired", assignment=item["id"])
+
+    # --------------------------------------------------------- operator ops
+
+    def authorize_repo(self, repository, accounts, profiles, **_):
+        require(REPOSITORY.fullmatch(repository or ""), "Repository must be OWNER/NAME")
+        require(accounts and set(accounts) <= set(self.workers.values()), "Name configured worker accounts")
+        record = {"id": self.discover(repository), "accounts": sorted(set(accounts)),
+                  "capabilities": capabilities(profiles)}
+        self.db.execute("INSERT OR REPLACE INTO repositories VALUES (?,?)", (repository, json.dumps(record)))
+        self.audit("repository_authorized", repository=repository, **record)
+        # Narrowing takes effect at once on assignments already issued.
+        for item in self.assignments():
+            have = item["repositories"].get(repository)
+            if have and item["state"] in ("active", "suspended") and (
+                    item["account"] not in record["accounts"]
+                    or not set(have["capabilities"]) <= set(record["capabilities"])
+                    or have["id"] != record["id"]):
+                self.end(item, "revoked", "repository authorization narrowed")
+        return dict(record, repository=repository)
+
+    def deauthorize_repo(self, repository, **_):
+        require(repository in self.repositories(), "The repository is not authorized")
+        self.db.execute("DELETE FROM repositories WHERE name=?", (repository,))
+        ended = [i["id"] for i in self.assignments() if repository in i["repositories"]
+                 and i["state"] in ("active", "suspended")]
+        for assignment_id in ended:
+            self.end(self.assignment(assignment_id), "revoked", "repository deauthorized")
+        self.audit("repository_deauthorized", repository=repository)
+        return {"repository": repository, "revoked_assignments": ended}
+
+    def assign(self, id, account, workspace, repositories, hours=12, isolation="shared-uid", task=None, **_):
+        require(re.fullmatch(r"[A-Za-z0-9._:-]{1,80}", id or ""), "Invalid assignment ID")
+        require(account in self.workers.values(), "Unknown worker account")
+        require(isinstance(hours, (int, float)) and 0 < hours <= MAX_HOURS, f"Hours must be 0-{MAX_HOURS}")
+        require(isolation in ("shared-uid", "exclusive"), "Isolation must be shared-uid or exclusive")
+        home = self.home_of(account)
+        require(isinstance(workspace, str) and os.path.normpath(workspace) == workspace
+                and within(workspace, home) and workspace != home,
+                "The workspace must be a normalized directory inside the worker's home")
+        require(repositories, "Name at least one repository")
+        approved = self.repositories()
+        chosen = {}
+        for name, profiles in repositories.items():
+            entry = approved.get(name)
+            require(entry, f"{name} is not authorized; authorize-repo it first")
+            require(account in entry["accounts"], f"{account} is not authorized for {name}")
+            caps = capabilities(profiles)
+            require(set(caps) <= set(entry["capabilities"]),
+                    f"{name} does not authorize: " + ", ".join(sorted(set(caps) - set(entry["capabilities"]))))
+            chosen[name] = {"id": entry["id"], "capabilities": caps}
+        record = {"id": id, "account": account, "workspace": workspace, "repositories": chosen,
+                  "primary": next(iter(repositories)), "isolation": isolation, "task": task, "session_id": None,
+                  "created_at": self.clock(), "expires_at": self.clock() + hours * 3600}
+        row = self.db.execute("SELECT 1 FROM assignments WHERE id=?", (id,)).fetchone()
+        if row:
+            old = self.assignment(id)
+            same = all(old[k] == record[k] for k in ("account", "workspace", "repositories", "isolation"))
+            require(old["state"] == "active" and same, "The assignment ID exists with other settings or has ended")
+            return self.describe(old)
+        live = [i for i in self.assignments() if i["account"] == account and i["state"] in ("active", "suspended")]
+        for other in live:
+            require(not (within(workspace, other["workspace"]) or within(other["workspace"], workspace)),
+                    f"The workspace overlaps assignment {other['id']}")
+        require(not live or (isolation != "exclusive" and all(i["isolation"] != "exclusive" for i in live)),
+                "Exclusive isolation: the account already has another open assignment")
+        self.save(record, "active")
+        self.audit("assignment_opened", assignment=id, account=account, workspace=workspace,
+                   repositories={n: r["capabilities"] for n, r in chosen.items()}, task=task,
+                   expires=iso(record["expires_at"]))
+        return self.describe(dict(record, state="active"))
+
+    def bind(self, id, session_id, **_):
+        item = self.assignment(id)
+        require(item["state"] == "active", "The assignment is not active")
+        require(re.fullmatch(r"[A-Za-z0-9_-]{4,128}", session_id or ""), "Invalid session ID")
+        require(item["session_id"] in (None, session_id), "The assignment is bound to another session")
+        require(all(o["session_id"] != session_id or o["id"] == id for o in self.assignments(state="active")),
+                "The session is bound to another assignment")
+        item["session_id"] = session_id
+        self.save(item, "active")
+        self.audit("session_bound", assignment=id, session=session_id)
+        return self.describe(item)
+
+    def end(self, item, state, reason):
+        self.save(item, state)
+        unconfirmed = self.forget(item["id"])
+        self.audit("assignment_" + state, assignment=item["id"], reason=reason, unconfirmed_revocations=unconfirmed)
+        return {"id": item["id"], "state": state, "unconfirmed_revocations": unconfirmed}
+
+    def revoke(self, id=None, task=None, reason="operator", **_):
+        require(id or task, "Name an assignment or a task")
+        found = [i for i in self.assignments() if (id and i["id"] == id) or (task and i["task"] == task)]
+        return {"ended": [self.end(i, "revoked", reason) for i in found if i["state"] in ("active", "suspended")]}
+
+    def suspend(self, id, reason="operator", **_):
+        item = self.assignment(id)
+        require(item["state"] in ("active", "suspended"), "The assignment has ended")
+        return self.end(item, "suspended", reason)
+
+    def resume(self, id, **_):
+        item = self.assignment(id)
+        require(item["state"] == "suspended", "Only a suspended assignment resumes")
+        self.save(item, "active")
+        self.audit("assignment_resumed", assignment=id)
+        return self.describe(dict(item, state="active"))
+
+    def describe(self, item):
+        return {k: item.get(k) for k in ("id", "account", "workspace", "isolation", "task", "session_id", "state",
+                                         "primary")} | {
+            "repositories": {n: r["capabilities"] for n, r in item["repositories"].items()},
+            "expires_at": iso(item["expires_at"])}
+
+    def operator(self, op, args):
+        if op == "list":
+            return {"repositories": self.repositories(), "assignments": [self.describe(i) for i in
+                                                                           self.assignments()]}
+        if op == "leases":
+            return {"leases": [{"assignment": a, "repository": r, "expires_at": iso(e)}
+                               for (a, r), (_, e) in sorted(self.tokens.items())]}
+        if op == "audit":
+            rows = self.db.execute("SELECT at, event, detail FROM audit ORDER BY seq DESC LIMIT 100").fetchall()
+            return {"audit": [{"at": a, "event": e, "detail": json.loads(d)} for a, e, d in reversed(rows)]}
+        if op == "health":
+            _, install = self.installation()
+            return {"ok": True, "owner": install["account"]["login"], "app_id": int(install["app_id"]),
+                    "repository_selection": install.get("repository_selection"),
+                    "installation_permissions": install.get("permissions"),
+                    "active_assignments": len(self.assignments(state="active")), "live_tokens": len(self.tokens)}
+        if op == "export-policy":
+            return {"kind": "rootedops.github_broker_policy", "repositories": self.repositories()}
+        if op == "import-policy":
+            policy = args.get("policy") or {}
+            require(policy.get("kind") == "rootedops.github_broker_policy", "Not a broker policy export")
+            done = []
+            for name, entry in policy["repositories"].items():
+                # Re-discovered, so a renamed or replaced repository is not silently restored.
+                require(self.discover(name) == entry["id"], f"{name} is now a different repository")
+                done.append(self.authorize_repo(name, entry["accounts"], entry["capabilities"])["repository"])
+            return {"imported": done}
+        handler = getattr(self, op.replace("-", "_"))
+        return handler(**args)
+
+    # ----------------------------------------------------------- worker ops
+
+    def resolve(self, account, pid):
+        """The one open assignment this calling process is working in."""
+        try:
+            cwd, evidence = self.process(pid)
+        except OSError:
+            raise Refused("The calling process could not be identified") from None
+        mine = [i for i in self.assignments() if i["account"] == account]
+        live = [i for i in mine if i["state"] == "active"]
+        bound = [i for i in live if i["session_id"] and matches_session(evidence, i["session_id"])]
+        pinned = evidence.get(WORKSPACE_KEY)
+        if pinned:
+            # A launched session only ever uses its own workspace's assignment, wherever it stands.
+            live = [i for i in live if within(pinned, i["workspace"])]
+            here = [i for i in live if within(cwd, i["workspace"])] or live
+            cwd = pinned
+        else:
+            here = [i for i in live if within(cwd, i["workspace"])]
+        if not here and len(bound) == 1:
+            here = bound
+        if not here:
+            ended = [i for i in mine if within(cwd, i["workspace"])]
+            require(not ended, f"The assignment for this workspace is {ended[-1]['state'] if ended else ''}")
+            raise Refused("No assignment authorizes this directory or session")
+        require(len(here) == 1, "More than one assignment covers this directory")
+        item = here[0]
+        require(not bound or item in bound, "This session belongs to another assignment")
+        if item["session_id"] and any(evidence.get(k) for k in SESSION_KEYS):
+            require(matches_session(evidence, item["session_id"]), "This workspace belongs to another session")
+        return item
+
+    def worker(self, account, pid, op, args):
+        item = self.resolve(account, pid)
+        if op == "context":
+            return self.describe(item)
+        requested = args.get("repository")
+        if requested:
+            matched = [n for n in item["repositories"] if n.lower() == requested.lower()]
+            require(matched, f"{requested} is not part of this assignment")
+            name = matched[0]
+        else:
+            name = item["primary"]
+        if op == "erase":
+            self.forget(item["id"], name)
+            return {}
+        entry = self.repositories().get(name)
+        require(entry and account in entry["accounts"]
+                and set(item["repositories"][name]["capabilities"]) <= set(entry["capabilities"]),
+                f"Authorization for {name} has been withdrawn")
+        token, expires = self.mint(item, name)
+        return {"token": token, "expires_at": int(expires), "repository": name}
+
+    def handle(self, uid, pid, request):
+        op, args = request.get("op"), request.get("args") or {}
+        with self.lock:
+            self.expire()
+            if op in ADMIN_OPS:
+                require(uid in self.operators, "Only an operator account may run " + op)
+                return self.operator(op, args)
+            require(op in WORKER_OPS, "Unknown operation")
+            require(uid in self.workers, "Only a configured worker account may request credentials")
+            try:
+                return self.worker(self.workers[uid], pid, op, args)
+            except Refused as exc:
+                if op == "credential":
+                    self.audit("credential_denied", account=self.workers[uid], reason=str(exc),
+                               repository=args.get("repository"))
+                raise
+
+    def shutdown(self):
+        with self.lock:
+            for assignment_id in {k[0] for k in self.tokens}:
+                self.forget(assignment_id)
+
+
+class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+
+    def __init__(self, path, broker):
+        self.broker = broker
+        Path(path).unlink(missing_ok=True)
+        super().__init__(str(path), Handler)
+        os.chmod(path, 0o666)  # authorization is by peer UID, not by file mode
+
+
+class Handler(socketserver.StreamRequestHandler):
+    timeout = 30
+
+    def handle(self):
+        pid, uid, _gid = struct.unpack("3i", self.request.getsockopt(
+            socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
+        try:
+            line = self.rfile.readline(1024 * 1024)
+            reply = {"ok": True, "result": self.server.broker.handle(uid, pid, json.loads(line))}
+        except Refused as exc:
+            reply = {"ok": False, "error": str(exc)}
+        except Exception as exc:  # noqa: BLE001 - never echo internal data to a caller
+            print(f"request failed: {type(exc).__name__}", file=sys.stderr, flush=True)
+            reply = {"ok": False, "error": "Broker error: " + type(exc).__name__}
+        self.wfile.write(json.dumps(reply).encode() + b"\n")
+
+
+def load_config(path=CONFIG):
+    info = os.lstat(path)
+    require(info.st_uid == 0 and not info.st_mode & 0o022, "The configuration must be root-owned and not writable")
+    config = json.loads(Path(path).read_text())
+    for key in ("app_id", "installation_id", "private_key", "worker_accounts"):
+        require(config.get(key), f"Configuration lacks {key}")
+    config.setdefault("state_dir", "/var/lib/rootedops-github-broker")
+    config.setdefault("run_dir", "/run/rootedops-github-broker")
+    return config
+
+
+def call(op, args=None, *, path=SOCKET):
+    with socket.socket(socket.AF_UNIX) as conn:
+        conn.settimeout(90)
+        conn.connect(path)
+        conn.sendall(json.dumps({"op": op, "args": args or {}}).encode() + b"\n")
+        reply = json.loads(conn.makefile("rb").readline() or b'{"ok": false, "error": "No reply"}')
+    require(reply["ok"], reply.get("error", "Refused"))
+    return reply["result"]
+
+
+def build_parser():
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    p.add_argument("--socket", default=SOCKET)
+    sub = p.add_subparsers(dest="command", required=True)
+    s = sub.add_parser("serve", help="run the broker (root, via systemd)")
+    s.add_argument("--config", default=str(CONFIG))
+    a = sub.add_parser("authorize-repo", help="approve a repository; its ID is discovered")
+    a.add_argument("repository")
+    a.add_argument("--account", action="append", required=True)
+    a.add_argument("--profile", action="append", default=[], help="read, contents, pulls, issues, checks, "
+                   "actions, workflows, develop, review")
+    d = sub.add_parser("deauthorize-repo")
+    d.add_argument("repository")
+    g = sub.add_parser("assign", help="open an assignment")
+    g.add_argument("id")
+    g.add_argument("--account", required=True)
+    g.add_argument("--workspace", required=True)
+    g.add_argument("--repository", action="append", required=True, metavar="OWNER/NAME=PROFILE[,PROFILE]")
+    g.add_argument("--hours", type=float, default=12)
+    g.add_argument("--isolation", choices=("shared-uid", "exclusive"), default="shared-uid")
+    g.add_argument("--task")
+    b = sub.add_parser("bind", help="bind an assignment to an Omnigent session")
+    b.add_argument("id")
+    b.add_argument("session_id")
+    for name in ("suspend", "resume"):
+        sub.add_parser(name).add_argument("id")
+    r = sub.add_parser("revoke")
+    r.add_argument("id", nargs="?")
+    r.add_argument("--task")
+    r.add_argument("--reason", default="operator")
+    for name in ("list", "leases", "health", "export-policy", "audit"):
+        sub.add_parser(name)
+    sub.add_parser("import-policy").add_argument("file")
+    return p
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    try:
+        if args.command == "serve":
+            require(os.geteuid() == 0, "The broker runs as root")
+            config = load_config(Path(args.config))
+            app.trusted_key(Path(config["private_key"]))
+            broker = Broker(config)
+            server = Server(Path(config["run_dir"]) / "broker.sock", broker)
+
+            def stop(*_):
+                threading.Thread(target=server.shutdown, daemon=True).start()
+
+            signal.signal(signal.SIGTERM, stop)
+            signal.signal(signal.SIGINT, stop)
+
+            def sweep():
+                while True:
+                    time.sleep(30)
+                    with broker.lock:
+                        broker.expire()
+
+            threading.Thread(target=sweep, daemon=True).start()
+            try:
+                server.serve_forever()
+            finally:
+                broker.shutdown()
+                server.server_close()
+            return 0
+        values = {k: v for k, v in vars(args).items() if k not in ("command", "socket")}
+        if args.command == "authorize-repo":
+            values = {"repository": args.repository, "accounts": args.account, "profiles": args.profile}
+        elif args.command == "assign":
+            repositories = {}
+            for item in args.repository:
+                name, _, profiles = item.partition("=")
+                repositories[name] = [p for p in profiles.split(",") if p]
+            values["repositories"] = repositories
+            del values["repository"]
+        elif args.command == "import-policy":
+            values = {"policy": json.loads(Path(args.file).read_text())}
+        print(json.dumps(call(args.command, values, path=args.socket), indent=2, sort_keys=True))
+        return 0
+    except (Refused, OSError, ValueError, KeyError) as exc:
+        print(str(exc) if isinstance(exc, Refused) else
+              "The broker is not running or its socket is unreachable" if isinstance(exc, (FileNotFoundError, ConnectionError))
+              else f"Failed: {type(exc).__name__}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

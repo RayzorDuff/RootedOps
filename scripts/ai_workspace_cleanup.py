@@ -2452,6 +2452,8 @@ def validate_task_request(request: Any) -> dict[str, Any]:
             _validate_git_ref_name(request.get("branch") or "", "branch")
         except CleanupError:
             raise ProvisionError("workspace_request_invalid", "branch is not a safe ref name") from None
+        if request.get("git_auth") not in (None, "github-app"):
+            raise ProvisionError("workspace_request_invalid", "unknown git_auth")
         for key in ("existing_branch", "write_access"):
             if not isinstance(request.get(key), bool):
                 raise ProvisionError("workspace_request_invalid", f"{key} must be boolean")
@@ -2485,6 +2487,86 @@ def _cleanliness(path: str, branch: str, env: dict[str, str], timeout: int) -> d
     ahead = _git_text(path, ["rev-list", "--count", "HEAD", "--not", "--remotes=origin"], env, timeout=timeout)
     return {"dirty_count": len(lines) - untracked, "untracked_count": untracked,
             "stash_count": branch_stashes, "unpublished_commits": int(ahead) if ahead and ahead.isdigit() else -1}
+
+
+APP_CREDENTIAL_HELPER = "/usr/local/libexec/rootedops-github/git-credential-rootedops"
+
+
+def _provision_app_clone(request: dict[str, Any], *, account: str, home: str, expected_uid: int,
+                         policy: dict[str, Any], registry_path: Path, clone_url: str | None) -> dict[str, Any]:
+    """Standalone clone authenticated by the GitHub App broker (#317).
+
+    Not a linked worktree: its Git configuration must not be shared with
+    SSH-authenticated checkouts. The broker assignment covers this directory, so
+    every network command runs inside it.
+    """
+    base_sha, branch, resume = request["base_sha"], request["branch"], request["existing_branch"]
+    repository = request["repository"]
+    registry = load_registry(registry_path, account, home, expected_uid)
+    managed_root = os.path.normpath(registry["managed_roots"][0] if registry["managed_roots"]
+                                    else policy["managed_roots"][0])
+    path = os.path.join(managed_root, "managed", request["attempt_id"])
+    env = dict(git_env(account, home), GIT_CONFIG_GLOBAL="/dev/null")  # no SSH rewrites or stored helpers
+    timeout = int(policy["git_timeout_seconds"])
+    remote_timeout = int(policy["remote_timeout_seconds"])
+    status = "already_exists"
+    if os.path.lexists(path):
+        safe_private_dir(Path(path), expected_uid, create=False)
+    else:
+        safe_private_dir(Path(path), expected_uid, create=True)
+        status = "created"
+    if not os.path.isdir(os.path.join(path, ".git")):
+        url = clone_url or f"https://x-access-token@github.com/{repository}.git"
+        for args in (["init", "--quiet"], ["remote", "add", "origin", url],
+                     ["config", "--add", "credential.helper", ""],
+                     ["config", "--add", "credential.helper", APP_CREDENTIAL_HELPER],
+                     ["config", "credential.useHttpPath", "true"], ["config", "core.sshCommand", "/bin/false"]):
+            _git_or_fail(path, args, env, timeout, "workspace_create_failed", "git setup failed")
+        Path(path, ".git", "rootedops-github.json").write_text(json.dumps(
+            {"repository": repository, "previous_url": url, "linked_worktree": False}) + "\n")
+    _git_or_fail(path, ["fetch", "--prune", "--no-tags", "origin"], env, remote_timeout,
+                 "repository_read_unauthorized", "could not fetch with the assignment's credentials")
+    if run_git(path, ["cat-file", "-e", f"{base_sha}^{{commit}}"], env, timeout=timeout)[0] != 0:
+        raise ProvisionError("start_sha_unavailable", "the exact starting commit is not available from origin",
+                             base_sha=base_sha)
+    if not _git_text(path, ["for-each-ref", "--contains", base_sha, "--format=%(refname)", "refs/remotes/origin"],
+                     env, timeout=timeout):
+        raise ProvisionError("start_sha_unpublished", "the starting commit is not on any origin branch",
+                             base_sha=base_sha)
+    remote_branch = _git_text(path, ["rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}"], env,
+                              timeout=timeout)
+    if status == "already_exists" and _git_text(path, ["symbolic-ref", "--quiet", "--short", "HEAD"], env,
+                                                timeout=timeout) == branch:
+        head = _git_text(path, ["rev-parse", "--verify", "HEAD"], env, timeout=timeout)
+        if head != base_sha:
+            raise ProvisionError("worktree_conflict", "an existing workspace is on another commit", path=path)
+    else:
+        if resume and remote_branch != base_sha:
+            raise ProvisionError("handoff_branch_moved", "the checkpoint branch is missing or moved", branch=branch)
+        if not resume and remote_branch is not None:
+            raise ProvisionError("branch_exists_on_remote", "a new task branch already exists on origin",
+                                 branch=branch)
+        _git_or_fail(path, ["checkout", "--quiet", "--no-track", "-b", branch, base_sha], env, timeout,
+                     "workspace_create_failed", "git checkout failed")
+    real = os.path.realpath(path)
+    ws_id = stable_workspace_id(account, real)
+    repo_id, _ = _resolve_clone_source(repository, None)
+    project_id = f"proj-{hashlib.sha256(repo_id.lower().encode('utf-8')).hexdigest()[:12]}"
+    _register(registry_path, account, home, expected_uid, {
+        "workspace_id": ws_id, "path": path, "realpath": real, "role": "clone", "kind": "standalone_clone",
+        "repository": repo_id, "project_id": project_id, "task_id": request["task_id"], "branch": branch,
+        "base_rev": base_sha, "adopted_at": utc_now(), "adopted_by": account,
+        "note": "Managed broker-authenticated task clone (#317)"})
+    authorization = {"read": "verified_fetch", "write": "not_required"}
+    if request["write_access"]:
+        rc, _, _ = run_git(path, ["push", "--dry-run", "--porcelain", "origin", f"{base_sha}:refs/heads/{branch}"],
+                           env, timeout=remote_timeout)
+        if rc != 0:
+            raise ProvisionError("repository_write_unauthorized", "the assignment cannot push the task branch")
+        authorization["write"] = "verified_push_dry_run"
+    return {"workspace_id": ws_id, "path": real, "head_rev": base_sha, "project_id": project_id,
+            "worktree_status": status, "authorization": authorization,
+            **_cleanliness(path, branch, env, timeout)}
 
 
 def _provision_repository(request: dict[str, Any], *, account: str, home: str, expected_uid: int,
@@ -2633,7 +2715,10 @@ def provision_task_workspace(request: dict[str, Any], *, account: str, home: str
                              expected=request["omnigent_host_name"], observed=observed_host)
     wtype = request.get("workspace_type", "repository")
     with provision_lock(home, expected_uid, lock_timeout):
-        if wtype == "scratch":
+        if wtype == "repository" and request.get("git_auth") == "github-app":
+            result = _provision_app_clone(request, account=account, home=home, expected_uid=expected_uid,
+                                          policy=policy, registry_path=registry_path, clone_url=clone_url)
+        elif wtype == "scratch":
             result = _provision_scratch(request, account=account, home=home, expected_uid=expected_uid,
                                         policy=policy, registry_path=registry_path)
         else:

@@ -23,13 +23,16 @@ Choose the task you want to complete. Current instructions live here; historical
 - [Identity and access](operations/identity-and-access.md)
 - [AgentWorks: AI worker infrastructure](engineering/specifications/agentworks.md)
 - [Omnigent shared agent workspace](operations/omnigent.md)
+- [Issue-bound Omnigent work: request to cleanup](operations/omnigent-issue-lifecycle.md)
+- [Worker GitHub authentication (GitHub App broker)](operations/omnigent-github-app.md)
+- [Retiring personal GitHub credentials from workers](operations/omnigent-github-credential-retirement.md)
 - [Worker GitHub repository access (SSH deploy keys)](operations/omnigent-github-access.md)
 - [Dell inference qualification](operations/dell-inference-qualification.md)
 - [Optional and separately deployed services](operations/optional-services.md)
 
 ## Develop and understand
 
-[Architecture](ARCHITECTURE.md) explains ownership and system relationships. [SPEC](SPEC.md) indexes maintained contracts. [Development](DEVELOPMENT.md) covers the working/release/documentation conventions; [Contributing](../CONTRIBUTING.md) defines review expectations and [AGENTS.md](../AGENTS.md) gives agents concise instructions.
+[Architecture](ARCHITECTURE.md) explains ownership and system relationships. [SPEC](SPEC.md) indexes maintained contracts. [Development](DEVELOPMENT.md) covers the working/release/documentation conventions; [Contributing](../CONTRIBUTING.md) defines review expectations and [AGENTS.md](../AGENTS.md) gives agents concise instructions. Recovery work on worker GitHub access follows the [App broker recovery contract](engineering/specifications/github-app-broker-recovery.md).
 
 [Decisions](engineering/decisions/README.md), [acceptance records](engineering/acceptance/README.md) and the [engineering archive](engineering/archive/README.md) preserve rationale and scoped evidence. They do not replace current task guides.
 

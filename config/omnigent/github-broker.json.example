@@ -1,0 +1,7 @@
+{
+  "app_id": 0,
+  "installation_id": 0,
+  "private_key": "/etc/rootedops/github-app/private-key.pem",
+  "worker_accounts": ["ai-rooted", "ai-dank", "ai-edanks"],
+  "operator_accounts": ["REPLACE_WITH_THE_ACCOUNT_THAT_OWNS_THE_ORCHESTRATION_DATABASE"]
+}
