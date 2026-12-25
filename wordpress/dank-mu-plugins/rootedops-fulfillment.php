@@ -928,13 +928,16 @@ function rootedops_mp_stock($request) {
         $id = (int) $row['woo_id'];
         $product = wc_get_product($id);
         $owner = $product && $product->get_parent_id() ? wc_get_product($product->get_parent_id()) : $product;
-        if (!$product || !$owner || $owner->get_status() !== 'publish' || $product->get_status() !== 'publish'
+        // A disabled mapping may point at an unpublished product; confirming its zero stock is allowed.
+        $disable_zero = ($row['disable_pending'] ?? false) === true && ($row['available'] ?? null) === 0;
+        if (!$product || !$owner
+            || (!$disable_zero && ($owner->get_status() !== 'publish' || $product->get_status() !== 'publish'))
             || $product->get_sku() !== $row['sku'] || !$product->get_manage_stock()
             || $product->get_parent_id() !== (int) ($row['parent_woo_id'] ?? 0)
             || $product->get_stock_managed_by_id() !== $id || $product->get_backorders() !== 'no'
             || $owner->get_meta('_rootedops_source_key', true) !== $row['source_key']
             || isset($products[$id])) throw new InvalidArgumentException('Exact published stock ownership required');
-        $products[$id] = array('product' => $product, 'row' => $row);
+        $products[$id] = array('product' => $product, 'row' => $row, 'disable_zero' => $disable_zero);
         $reduced[$id] = array();
     }
     $page = 1;
@@ -965,7 +968,8 @@ function rootedops_mp_stock($request) {
         $fresh = wc_get_product($id);
         if (!$fresh || !is_numeric($fresh->get_stock_quantity())
             || (float)$fresh->get_stock_quantity() !== (float)$entry['quantity']
-            || $fresh->get_sku() !== $entry['row']['sku'] || $fresh->get_status() !== 'publish') {
+            || $fresh->get_sku() !== $entry['row']['sku']
+            || (!$entry['disable_zero'] && $fresh->get_status() !== 'publish')) {
             throw new RuntimeException('Woo stock readback differs');
         }
         // Read-only storefront visibility evidence (MP 094). Woo stores catalog
