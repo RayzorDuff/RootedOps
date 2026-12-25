@@ -265,6 +265,7 @@ class Completion(unittest.TestCase):
         result = subprocess.run(['php', '-n'], input=zero_harness(), text=True, check=True, capture_output=True,
                                 env={**os.environ, 'EQUAL_KEYS': '1'})
         self.assertIn('Equal keys refused', result.stdout)
+        subprocess.run(['php', '-n'], input=zero_harness(), text=True, check=True, env={**os.environ, 'SUPPRESS': '1'})
 
 
 def harness():

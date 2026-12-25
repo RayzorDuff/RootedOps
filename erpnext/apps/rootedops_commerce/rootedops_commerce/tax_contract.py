@@ -252,7 +252,7 @@ def validate_channel_evidence(quote, event, values, policy, classes, *, checkout
             or quote.get('source_order') != event['external_order_id']
             or quote.get('revision') != event['revision'] or quote.get('source_event') != event['event_id']
             or quote.get('policy_id') != policy.get('policy_id') or not quote.get('policy_id')
-            or not policy['valid_from'] <= day <= policy['valid_through']
+            or not policy['valid_from'] <= day <= (day if policy['valid_through'] is None else policy['valid_through'])
             or quote.get('currency') != values['currency'] or quote['currency'] != 'USD'
             or quote.get('payment_reference') != event.get('processor_payment_id')
             or quote.get('promotion_digest') != event.get('commercial_sha256')
@@ -368,7 +368,7 @@ def validate_channel_evidence(quote, event, values, policy, classes, *, checkout
     evidence_id = rule.get('evidence_id')
     if (not isinstance(evidence_id, str) or not evidence_id.strip()
             or quote.get('jurisdiction_evidence') != evidence_id
-            or not rule['valid_from'] <= day <= rule['valid_through']
+            or not rule['valid_from'] <= day <= (day if rule['valid_through'] is None else rule['valid_through'])
             or quote.get('responsibility') != responsibility):
         raise ValueError('Unapproved jurisdiction or tax responsibility')
     rounding = rule.get('rounding')

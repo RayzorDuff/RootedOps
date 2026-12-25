@@ -41,7 +41,8 @@ class Records:
         return self.db.execute('SELECT public.mp_commerce_record_completion(%s)', (Jsonb(packet),)).fetchone()[0]
 
 
-def complete(db, records, snap, remote, *, policy, origin, cutoff_iso, deliver, reconcile, now=None):
+def complete(db, records, snap, remote, *, policy, origin, cutoff_iso, deliver, reconcile, now=None,
+             authorize=authorize_zero_balance_policy):
     """Complete one order, or say what it is waiting for. Returns a redacted outcome."""
     order_id = snap['order_id']
     out = partial(dict, order_id=order_id)
@@ -101,7 +102,7 @@ def complete(db, records, snap, remote, *, policy, origin, cutoff_iso, deliver, 
     def send(target, payload):
         if payload != event:
             raise notifications.NotificationBlocked('Completion changed after the evidence check')
-        return deliver(target, dict(payload, clearance=authorize_zero_balance_policy(
+        return deliver(target, dict(payload, clearance=authorize(
             event, remote['order_number'], origin, sent, policy=policy)))
 
     try:

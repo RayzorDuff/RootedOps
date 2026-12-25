@@ -10,8 +10,11 @@ Separates installation, policy approval, activation and production verification:
   volatile authorization state, emitting a redacted JSON readiness report.
 - `activate` writes a single component's volatile /run authorization marker
   only when supplied with the exact reviewed policy SHA-256.
-- `rollback` removes volatile authorization markers so financial, catalog and
-  external writers cannot run (including after restore or reboot).
+- `rollback` removes the authorization so financial, catalog and external writers
+  cannot run (including after restore or reboot).
+- `enroll`, `hold`, `resume`, `fence` and `standing` manage what an ordinary reboot
+  brings back (commerce_standing.py). `boot-resume`, `boot-observe` and
+  `deployment-timers` belong to the boot services and deploy_commerce.sh.
 """
 import argparse
 from copy import deepcopy
@@ -35,6 +38,7 @@ sys.path.insert(0, str(ROOT / 'integrations/commerce'))
 sys.path.insert(0, str(ROOT / 'scripts'))
 from commerce_order_worker_env import ROLES, project as project_env  # noqa: E402
 import commerce_component_deploy as scoped  # noqa: E402
+import commerce_standing as standing  # noqa: E402
 
 SYSTEMD_UNITS = (
     'rootedops-order-receiver.service',
@@ -147,7 +151,7 @@ def install_units(repo: Path, systemd_dir: Path, *, dry_run: bool = False,
                   runtime_user: str = PRODUCTION_USER) -> list:
     installed = []
     source_dir = repo / 'config' / 'systemd'
-    for name in SYSTEMD_UNITS:
+    for name in SYSTEMD_UNITS + standing.BOOT_UNITS:
         if preserve_operator and name == 'rootedops-order-operator.service':
             installed.append(dict(unit=name, preserved=True))
             continue
@@ -155,7 +159,7 @@ def install_units(repo: Path, systemd_dir: Path, *, dry_run: bool = False,
         if not src.is_file():
             raise FileNotFoundError(f'Missing systemd unit in repository: {name}')
         text = render_unit(src, runtime_root, runtime_user)
-        if 'WantedBy=' in text:
+        if 'WantedBy=' in text and name not in standing.BOOT_UNITS:  # only enroll enables those two
             raise ValueError(f'Unit {name} must not define WantedBy= (writers must remain inactive on install)')
         dst = systemd_dir / name
         if not dry_run and (not dst.is_file() or dst.is_symlink() or dst.read_text() != text):
@@ -423,12 +427,19 @@ def check_operating_requirements(component: str, cfg: dict, run_dir: Path) -> No
         if missing:
             raise ValueError('shipment_delivery_enabled requires these staged settings: ' + ', '.join(sorted(missing)))
     if component == 'notifications':
-        from completion_policy import load, require_current
+        from completion_policy import load, load_paid, require_current
         policy = load(cfg)
         if policy:
             require_current(policy)
             if 'ROOTEDOPS_ZERO_BALANCE_KEY' not in projected_names(run_dir / 'commerce-notifications.env'):
                 raise ValueError('zero_balance_completion requires DANK_MP_ZERO_BALANCE_KEY in the staged notifications settings')
+        paid = load_paid(cfg)
+        if paid:
+            require_current(paid)
+            if cfg.get('complete_orders') is not True:
+                raise ValueError('paid_completion requires complete_orders and completion_start_iso')
+            if 'ROOTEDOPS_PAID_COMPLETION_KEY' not in projected_names(run_dir / 'commerce-notifications.env'):
+                raise ValueError('paid_completion requires DANK_MP_PAID_COMPLETION_KEY in the staged notifications settings')
     if component == 'woo-scheduler':
         from commerce_woo_scheduler import validate
         validate(cfg)
@@ -803,6 +814,18 @@ def host_install_plan(repo: Path, systemd_dir: Path, run_dir: Path, etc_dir: Pat
                                (preserve and n == 'rootedops-order-operator.service')])
 
 
+STANDING_COMMANDS = {
+    'enroll': lambda keeper, args: keeper.enroll(args.confirm_enrollment_sha256),
+    'hold': lambda keeper, args: keeper.change(args.component, 'held'),
+    'resume': lambda keeper, args: keeper.change(args.component, 'running'),
+    'fence': lambda keeper, args: keeper.fence(args.reason),
+    'standing': lambda keeper, args: keeper.status(),
+    'boot-resume': lambda keeper, args: keeper.resume(),
+    'boot-observe': lambda keeper, args: keeper.observe(),
+    'deployment-timers': lambda keeper, args: dict(timers=keeper.deployment(args.set)),
+}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--repo', type=Path, default=ROOT)
@@ -811,6 +834,7 @@ def main():
     parser.add_argument('--etc-dir', type=Path, default=Path('/etc/rootedops'))
     parser.add_argument('--runtime-root', type=Path, default=PRODUCTION_ROOT, help='Installed Git checkout')
     parser.add_argument('--runtime-user', default=PRODUCTION_USER, help='Installed execution user and group')
+    parser.add_argument('--state-dir', type=Path, default=standing.STATE_DIR, help='Private record of the standing authorizations')
     parser.add_argument('--standalone-root', type=Path, help='Optional existing historical operator runtime to preserve')
     sub = parser.add_subparsers(dest='command', required=True)
 
@@ -873,6 +897,19 @@ def main():
     ver.add_argument('--config', type=Path)
     ver.add_argument('--mp-repo', type=Path)
 
+    enr = sub.add_parser('enroll', help='Once per installation: review, then record, what a reboot brings back')
+    enr.add_argument('--confirm-enrollment-sha256', help='Record exactly the enrollment that was reviewed; without it nothing changes')
+    for name, text in (('hold', 'Stop one component and keep it off across reboots; its authorization stays'),
+                       ('resume', 'Start one held component')):
+        sub.add_parser(name, help=text).add_argument('--component', required=True, choices=sorted(standing.UNITS))
+    fen = sub.add_parser('fence', help='Before data is restored: stop all commerce units until enroll releases them')
+    fen.add_argument('--reason', required=True)
+    sub.add_parser('standing', help='Read-only: what the next reboot would do and what needs attention')
+    sub.add_parser('boot-resume', help='Used by rootedops-commerce-resume.service')
+    sub.add_parser('boot-observe', help='Used by rootedops-commerce-observe.service')
+    dep = sub.add_parser('deployment-timers', help='Used by deploy_commerce.sh')
+    dep.add_argument('--set', nargs='*', metavar='TIMER')
+
     act = sub.add_parser('activate', help='Write volatile authorization marker for one reviewed component')
     act.add_argument('--component', required=True, choices=sorted(COMPONENT_MARKERS))
     act.add_argument('--config', type=Path, required=True)
@@ -883,9 +920,32 @@ def main():
     acc.add_argument('--mp-repo', type=Path)
 
     rb = sub.add_parser('rollback', help='Remove volatile authorization markers to fence writers')
-    rb.add_argument('--component', default='all', choices=['all'] + sorted(COMPONENT_MARKERS))
+    rb.add_argument('--component', default='all', choices=['all', *sorted(COMPONENT_MARKERS), *standing.USPS_MARKERS],
+                    help='all leaves the independently authorized USPS workers alone')
 
     args = parser.parse_args()
+    keeper = standing.Standing(state_dir=args.state_dir, run_dir=args.run_dir, etc_dir=args.etc_dir, runtime_root=args.runtime_root)
+
+    def activate(component, *rest, **options):
+        keeper.refuse_fenced()
+        return activate_component(component, *rest, **options)
+
+    def rollback(component, run_dir):
+        keeper.forget(COMPONENT_MARKERS if component == 'all' else [component])
+        if component in standing.USPS_MARKERS:
+            keeper.revoke(standing.USPS_MARKERS[component])
+            return dict(rolled_back=component, systemd_stop_commands=[f'sudo systemctl stop {u}' for u in standing.UNITS[component]])
+        return rollback_component(component, run_dir)
+
+    if args.command in STANDING_COMMANDS:
+        try:
+            res = STANDING_COMMANDS[args.command](keeper, args)
+        except (standing.Refused, standing.Waiting) as exc:
+            sys.exit(f'Stopped: {exc}')
+        print(json.dumps(res, indent=2, sort_keys=True))
+        if args.command == 'boot-resume' and not res['ok']:
+            sys.exit(standing.WAITING if res['waiting'] else standing.REFUSED)
+        sys.exit(0 if res.get('ok', True) or args.command == 'standing' else 1)
     if args.command == 'preflight':
         res = preflight_checks(args.repo, args.systemd_dir, args.run_dir,
                                dotenv=args.dotenv, config_path=args.config,
@@ -916,12 +976,14 @@ def main():
         render = lambda path: render_unit(path, args.runtime_root, args.runtime_user)  # noqa: E731
         res = scoped.enable_catalog(args.component, repo=args.repo, systemd_dir=args.systemd_dir,
                                     run_dir=args.run_dir, confirm_sha256=args.confirm_projection_sha256,
-                                    render=render, activate=activate_component, rollback=rollback_component,
+                                    render=render, activate=activate, rollback=rollback,
                                     dotenv=args.dotenv or next(filter(Path.is_file, [args.repo / '.env']), None), project=project_env)
+        if res['enabled']:
+            res['standing'] = keeper.record(args.component)
         print(json.dumps(res, indent=2, sort_keys=True))
         sys.exit(0 if res['enabled'] else 1)
     elif args.command == 'disable-catalog':
-        res = scoped.disable_catalog(args.component, run_dir=args.run_dir, rollback=rollback_component)
+        res = scoped.disable_catalog(args.component, run_dir=args.run_dir, rollback=rollback)
         print(json.dumps(res, indent=2, sort_keys=True))
         sys.exit(0 if res['writers_fenced'] and res['drained'] else 1)
     elif args.command == 'catalog-status':
@@ -978,9 +1040,18 @@ def main():
         roles = project_roles(args.dotenv, args.run_dir, args.roles, dry_run=args.dry_run) if args.dotenv else []
         checkout = (scoped.refresh_checkout_catalog(args.dotenv, args.run_dir, project_env)
                     if args.dotenv and args.in_place_upgrade else 'not_applicable')
+        kept_standing = {}
+        if args.in_place_upgrade and keeper.enrolled():
+            # The reviewed upgrade wrote these runtime files again, and the caller restarts their services.
+            kept = keeper.load()['components']
+            for component in [c for c in kept if set(scoped.COMPONENT_ROLES.get(c, ())) & set(args.roles)
+                              or c == 'checkout-tax' and checkout == 'refreshed']:
+                kept_standing[component] = keeper.record(component, keep_units=True)
+                if not kept_standing[component]['survives_reboot']:
+                    print(f"WARNING: a reboot would leave {component} off: {kept_standing[component]['reason']}", file=sys.stderr)
         binds = install_catalog_bind(args.systemd_dir, args.catalog_bind, dry_run=args.dry_run) if args.catalog_bind else []
         print(json.dumps(dict(installed_units=units, projected_roles=roles, catalog_endpoint_binds=binds,
-                              checkout_catalog=checkout,
+                              checkout_catalog=checkout, standing=kept_standing,
                               standalone_operator_preserved=standalone['present'],
                               inbox_schema_prepared=bool(inbox_roles and not args.in_place_upgrade), writers_activated=False), indent=2, sort_keys=True))
     elif args.command == 'migrate-config':
@@ -992,9 +1063,12 @@ def main():
                                                 runtime_root=args.runtime_root, runtime_user=args.runtime_user),
                          indent=2, sort_keys=True))
     elif args.command == 'activate':
-        print(json.dumps(activate_component(args.component, args.run_dir, args.config,
-                                            args.confirm_policy_sha256, etc_dir=args.etc_dir,
-                                            runtime_root=args.runtime_root), indent=2, sort_keys=True))
+        res = activate(args.component, args.run_dir, args.config, args.confirm_policy_sha256,
+                       etc_dir=args.etc_dir, runtime_root=args.runtime_root)
+        res['standing'] = keeper.record(args.component)
+        if res['standing']['survives_reboot']:
+            res['next_step'] = f'Start it, now and after every reboot: resume --component {args.component}'
+        print(json.dumps(res, indent=2, sort_keys=True))
     elif args.command == 'accept':
         res = operational_acceptance(args.repo, args.systemd_dir, args.run_dir,
                                      config_path=args.config, mp_repo=args.mp_repo,
@@ -1003,7 +1077,7 @@ def main():
         print(json.dumps(res, indent=2, sort_keys=True))
         sys.exit(0 if res['ok'] else 1)
     elif args.command == 'rollback':
-        print(json.dumps(rollback_component(args.component, args.run_dir), indent=2, sort_keys=True))
+        print(json.dumps(rollback(args.component, args.run_dir), indent=2, sort_keys=True))
 
 
 if __name__ == '__main__':

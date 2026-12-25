@@ -334,8 +334,8 @@ sudo systemd-run --wait --collect -p User=dankmushrooms -p Group=dankmushrooms \
      - Explicit `owner_distribution` rules mapping personal owner-distribution orders to an **Equity / Owner Drawing** account (`root_type = Equity`, never an Expense account). Personal gifts are never automatically classified as promotional business expenses; unconfigured zero-balance shipments remain cleanly held (`accounting_review_required`) for operator/accountant review without infinite retry loops.
 5. **Customer Fulfillment Notifications (`config/commerce-notifications.example.json`)**:
    - **WooCommerce owns customer-facing emails and mail transport**: RootedOps (`integrations/commerce/shipment_notifications.py`) does **not** run an independent SMTP mailer or require separate SMTP credentials/mailboxes. It synchronizes validated MushroomProcess fulfillment events to WooCommerce via authenticated server-side REST requests (`POST /wp-json/rootedops/v1/orders/{id}/fulfillment-events` and `GET` reconciliation) using a dedicated WordPress Application Password stored in `COMMERCE_WOO_FULFILLMENT_AUTHORIZATION` (projected to `/run/rootedops/commerce-notifications.env` as `WOO_AUTHORIZATION`; distinct from WooCommerce `wc/v3` consumer-key `WOO_AUTHORIZATION`).
-   - `wordpress/dank-mu-plugins/rootedops-fulfillment.php` registers native WooCommerce `WC_Email` milestone classes (`Order preparing`, `Shipment ready & tracking`, `Carrier handover / shipped`, and opt-in `Shipment delivered`) that reuse WooCommerce's existing customer identity, templates, branding, and configured WordPress mailer while leaving normal WooCommerce order emails (`customer_processing_order`, `customer_completed_order`, etc.) intact.
-   - Provision `/etc/rootedops/commerce-notifications.json` (`0600`) with `cutoff_iso` strictly **after** historical pre-activation orders (both `order_created_at` and milestone timestamps are enforced on both RootedOps and WooCommerce sides so historical orders never email when handover is reconciled later). Keep `send_delivered_email: false` until delivery emails are separately approved.
+   - `wordpress/dank-mu-plugins/rootedops-fulfillment.php` registers native WooCommerce `WC_Email` milestone classes (`Order preparing`, `Shipment ready & tracking`, `Carrier handover / shipped`, `Shipment delivered` and the pickup and local delivery steps) that reuse WooCommerce's existing customer identity, templates, branding, and configured WordPress mailer while leaving normal WooCommerce order emails (`customer_processing_order`, `customer_completed_order`, etc.) intact.
+   - Provision `/etc/rootedops/commerce-notifications.json` (`0600`) with `cutoff_iso` strictly **after** historical pre-activation orders (both `order_created_at` and milestone timestamps are enforced on both RootedOps and WooCommerce sides so historical orders never email when handover is reconciled later). `send_delivered_email` and `send_collected_email` turn the emails after delivery and pickup on. See [Emails to customers](commerce.md#emails-to-customers).
 6. **Catalog Migration and Ecwid Retirement Gates**:
    - Do **not** retire Ecwid solely because Release B is installed.
    - Ecwid retirement remains gated on: (a) complete identity reconciliation with zero ambiguous mappings, (b) verified four-party catalog readiness commit in MP (`mp_catalog_tax_commits`), (c) verified live Woo checkout-to-fulfillment acceptance on ordinary paid and zero-balance orders, and (d) explicit operator sign-off.
@@ -387,6 +387,14 @@ sudo systemctl start rootedops-postage-reconciliation.timer
 # Customer milestone email uses the WooCommerce notification path.
 ```
 
+Then [enroll the host once](commerce.md#enroll-a-host-once), so that an ordinary reboot
+restores these components without another activation:
+
+```bash
+sudo python3 scripts/deploy_commerce_release_b.py enroll
+sudo python3 scripts/deploy_commerce_release_b.py enroll --confirm-enrollment-sha256 "$REVIEWED_ENROLLMENT_SHA"
+```
+
 The unattended defaults for shipments, stock, zero-balance completion and quiet shops are described in [Ordinary operating policy](commerce.md#ordinary-operating-policy).
 
 ## 6. Rollback, Interrupted Rollout Recovery, and Restore Fencing
@@ -408,7 +416,9 @@ sudo systemctl stop rootedops-checkout-tax.service rootedops-order-receiver.serv
 /home/dankmushrooms/mushroomprocess/scripts/shipping_carrier_policy.sh pause --reason "Rollback hold"
 ```
 
-Because all authorization markers live in volatile `/run/rootedops/` (tmpfs), no systemd unit contains `WantedBy=`, and `scripts/commerce_restore.py` sets `enabled=false, paused=true, pause_reason='Restored environment fenced'` while stripping live payment/postage/notification keys, a host reboot or backup restore cannot inadvertently charge customers, purchase postage, or send live customer emails.
+`rollback` also removes the standing authorization, so a reboot does not bring the components back. To pause one component for a while, use [`hold`](commerce.md#pause-continue-and-revoke) instead. The USPS workers have their own authorization: use `hold` or `rollback` with `usps-label` and `usps-tracking`.
+
+No commerce worker unit contains `WantedBy=`. After a boot, only `rootedops-commerce-resume.service` starts workers, and only those that this enrolled host was authorized to run. A restore fences the host first, and `scripts/commerce_restore.py` sets `enabled=false, paused=true, pause_reason='Restored environment fenced'` while stripping live payment/postage/notification keys, a backup restore cannot inadvertently charge customers, purchase postage, or send live customer emails.
 
 ### Restore an existing order inbox
 
@@ -465,6 +475,8 @@ git pull --ff-only origin main
 
 python3 scripts/commerce_release.py plan
 python3 scripts/commerce_release.py apply --confirm-plan-sha256 "$PLAN"
+# Only where you paused it above. verify reports an authorized timer that is stopped.
+sudo systemctl start rootedops-stock-publisher.timer
 python3 scripts/commerce_release.py verify
 ```
 
@@ -483,6 +495,7 @@ revisions, this host profile and these steps. A blocked step says why.
 | `erpnext_app` | `erpnext/deploy.sh` for the commerce app only |
 | `wordpress_plugins` | `deploy_wordpress.sh`, which keeps the Compose override and refuses another WordPress image |
 | `host_services` | `deploy_commerce.sh` with a private inbox backup |
+| `reboot_recovery` | nothing; `manual` names what a reboot would not bring back, for example a host that was not [enrolled](commerce.md#enroll-a-host-once) |
 | `n8n_workflows` | import; only workflows that were published before are published again |
 
 `host_services` also connects an already authorized checkout service to ERPNext
@@ -501,8 +514,11 @@ Return a single part with its own procedure; restoring the MushroomProcess dump
 discards later work and needs a separate decision.
 
 No step authorizes or enables a writer. Scheduled work that was running continues
-afterwards. Start the paused stock publisher again when `verify` is clean, with
-`sudo systemctl start rootedops-stock-publisher.timer`. Activating new components
+afterwards. Start a stock publisher that you paused after `apply` succeeds and
+before `verify`. `verify` also fails for any other component that is authorized
+but stopped, such as customer notifications, and names it under `attention`. If
+you keep that component off on purpose, this is the only acceptable failure.
+Activating new components
 and the [stock and catalog cutover](commerce.md#move-from-the-previous-publisher)
 stay separate, reviewed steps.
 
@@ -538,13 +554,18 @@ Before the first schema, grant or installation attempt, failures restore only
 the timers stopped by this run. After that boundary, a failed upgrade leaves
 those schedules fenced, including on failed acceptance. Record the printed
 timer list. Check schema, privileges, units and projections against the backup,
-repair or roll back, and repeat acceptance before manually starting only the
-listed timers. Keep notifications paused. There is no automatic rollback.
+repair or roll back, then run the upgrade again. When it succeeds, it starts the
+timers that the failed run had stopped, including customer notifications. Until
+then customers receive no fulfillment emails. There is no automatic rollback.
+`commerce_release.py verify` fails while an authorized worker is not running.
 
 Upgrades never create, recreate or rotate ERPNext integration users. After an
 ERPNext upgrade, run `verify` for each integration identity in use and create
 any new one only with its reviewed profile, as described in
 [ERPNext integration identities](identity-and-access.md#erpnext-integration-identities).
+
+On an enrolled host, a reboot in the middle of an upgrade also leaves those timers
+off until the repeated upgrade succeeds.
 
 Backup and deployment both lock `.rootedops-backup.lock` under the exported
 `LOCAL_STAGING_PARENT`, then the canonical dotenv value, defaulting to

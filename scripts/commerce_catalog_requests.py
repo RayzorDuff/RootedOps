@@ -101,6 +101,15 @@ class WooCatalog:
     def get_variation(self, product_id, variation_id):
         return self._call(f'/{_numeric(product_id)}/variations/{_numeric(variation_id)}?context=edit')
 
+    def list_categories(self):
+        rows = []
+        for page in range(1, 11):
+            batch = self._call(f'/categories?per_page=100&page={page}&orderby=id&order=asc')
+            rows += batch
+            if len(batch) < 100:
+                return rows
+        raise ValueError('WooCommerce has more than 1,000 product categories')
+
     def update_publication(self, product_id, body):
         """Write only canonical content, SEO metadata, status publish and catalog visibility."""
         allowed = {'name', 'description', 'short_description', 'status', 'catalog_visibility', 'meta_data'}

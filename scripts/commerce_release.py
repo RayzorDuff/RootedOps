@@ -51,7 +51,7 @@ REQUIRED_INTERNAL_STEPS = {
     'wordpress_plugins': 'wordpress_container',
     'n8n_workflows': 'n8n_container',
 }
-INTENTIONALLY_DISABLED_EXTERNAL_STEPS = ('internal_credentials', 'stock_publisher_identity', 'completion_grants', 'host_services')
+INTENTIONALLY_DISABLED_EXTERNAL_STEPS = ('internal_credentials', 'stock_publisher_identity', 'completion_grants', 'host_services', 'reboot_recovery')
 FRESH_BOOTSTRAP_PREREQ_STEPS = frozenset(REQUIRED_INTERNAL_STEPS)
 BROWSER_ACCEPTANCE_CHECKS = (
     'appsmith_double_import_verified',
@@ -89,8 +89,8 @@ class Release:
                       ('mushroomprocess_role_verification', self.migration_roles, self.apply_migration_roles),
                       ('completion_grants', self.completion_grants, self.apply_completion_grants),
                       ('erpnext_app', self.erpnext, self.apply_erpnext), ('wordpress_plugins', self.wordpress, self.apply_wordpress),
-                      ('host_services', self.services, self.apply_services), ('n8n_workflows', self.n8n, self.apply_n8n),
-                      ('appsmith', self.appsmith, None)]
+                      ('host_services', self.services, self.apply_services), ('reboot_recovery', self.reboot, None),
+                      ('n8n_workflows', self.n8n, self.apply_n8n), ('appsmith', self.appsmith, None)]
 
     # --- helpers
     def call(self, argv, **options):
@@ -317,11 +317,12 @@ class Release:
         if not self.args.dotenv.is_file():
             return done('unconfigured', reason='No private .env')
         root = self.args.systemd_dir
-        installed = [n for n in deploy.SYSTEMD_UNITS if (root / n).is_file()]
+        names = deploy.SYSTEMD_UNITS + deploy.standing.BOOT_UNITS
+        installed = [n for n in names if (root / n).is_file()]
         if not installed and self.call(['sudo', 'test', '-f', self.profile['receiver_config'] or '/nonexistent']).returncode:
             return done('unconfigured', reason='No order policy is installed; service files are not needed yet')
         source = lambda n: deploy.render_unit(self.args.repo / 'config/systemd' / n, self.args.repo, self.args.runtime_user)  # noqa: E731
-        differ = [n for n in deploy.SYSTEMD_UNITS if n not in installed or (root / n).read_text() != source(n)]
+        differ = [n for n in names if n not in installed or (root / n).read_text() != source(n)]
         if (root / 'rootedops-order-operator.service.d/standalone.conf').is_file():
             differ = [n for n in differ if n != 'rootedops-order-operator.service']  # preserved by the installer
         revision = self.git(self.args.repo, 'rev-parse', 'HEAD')
@@ -357,8 +358,33 @@ class Release:
         self.must(self.service_command('--backup-dir', attempt), 'The host service upgrade failed. Its log names the timers that stay stopped')
         self.save_state(host_services_revision=self.git(self.args.repo, 'rev-parse', 'HEAD'))
 
+    def standing_command(self, *extra):
+        return ['sudo', 'python3', '-B', self.args.repo / 'scripts/deploy_commerce_release_b.py', '--runtime-root', self.args.repo,
+                '--systemd-dir', self.args.systemd_dir, '--run-dir', self.args.run_dir, *extra]
+
+    def reboot(self):
+        """What an ordinary reboot would bring back. Enrolling is an operator decision, so apply never does it."""
+        if not (self.args.systemd_dir / deploy.standing.RESUME).is_file():
+            return done('unconfigured', reason='The boot services are not installed yet; host_services installs them')
+        try:
+            found = json.loads(self.call(self.standing_command('standing')).stdout)
+        except ValueError:
+            return done('blocked', reason='The standing authorizations could not be read')
+        attention = list(found['attention'])
+        if found['authorized'] or found['enrolled']:
+            for name in ('mp_container', 'inbox_container', 'wordpress_container', 'erp_backend', 'n8n_container'):
+                container = self.profile[name]
+                if self.running(container) and self.call(['sudo', 'docker', 'inspect', '--format', '{{.HostConfig.RestartPolicy.Name}}',
+                                                          container]).stdout.strip() not in ('always', 'unless-stopped'):
+                    attention.append(f'The container {container} has no restart policy, so it stays off after a reboot')
+        detail = dict(enrolled=found['enrolled'], fenced=found['fenced'], components={k: v['units'] for k, v in found['components'].items()}, attention=attention)
+        if attention:
+            return done('manual', action='A reboot would not bring everything back as it is now: ' + '; '.join(attention), **detail)
+        return done('current' if found['enrolled'] else 'unconfigured', **detail)
+
     def n8n_command(self, *extra):
-        return ['sudo', 'python3', '-B', self.args.repo / 'scripts/install_n8n_workflows.py', '--container', self.profile['n8n_container'], *extra]
+        return ['python3', '-B', self.args.repo / 'scripts/install_n8n_workflows.py', '--sudo-docker',
+                '--container', self.profile['n8n_container'], *extra]
 
     def n8n(self):
         if not self.running(self.profile['n8n_container']):
@@ -470,10 +496,13 @@ class Release:
             found = json.loads(self.call(['sudo', self.python, '-B', self.args.repo / 'scripts/commerce_operating_defaults.py', 'status']).stdout)
             writers = dict(stock_writers=found['stock_writers'], one_stock_writer=found['one_stock_writer'],
                            shipment_delivery_enabled=found['shipment_delivery_enabled'],
-                           components={k: {n: v[n] for n in ('authorized', 'timer', 'last_result')} for k, v in found['components'].items()})
+                           components={k: {n: v[n] for n in ('authorized', 'timer', 'last_result')} for k, v in found['components'].items()},
+                           attention={k: v['attention'] for k, v in found['components'].items() if v.get('attention')})
+            if report['reboot_recovery'].get('attention'):
+                writers['attention']['reboot_recovery'] = report['reboot_recovery']['attention']
         except (ValueError, KeyError):
             writers = None
-        return dict(ok=not waiting and bool(writers) and writers['one_stock_writer'], not_current=waiting, steps=report, writers=writers)
+        return dict(ok=not waiting and bool(writers) and writers['one_stock_writer'] and not writers['attention'], not_current=waiting, steps=report, writers=writers)
 
 
 class Component:
@@ -670,7 +699,7 @@ class Component:
         digest = hashlib.sha256(json.dumps([
             plan['facts']['sources'],
             p_sha,
-            states,
+            {k: v for k, v in states.items() if k != 'reboot_recovery'},
             live['active_timers'],
             live['active_markers'],
             live['published_workflows'],

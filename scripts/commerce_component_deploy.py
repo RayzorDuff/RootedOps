@@ -507,8 +507,8 @@ def _next_steps(components, blockers, changes, projections=(), firewall=None):
             else:
                 units = ' '.join(u for u in COMPONENT_UNIT_FILES[component] if u.endswith(('.timer', '.service'))
                                  and not (u.endswith('.service') and u[:-8] + '.timer' in COMPONENT_UNIT_FILES[component]))
-                markers = ' '.join('/run/rootedops/' + m for m in _component_markers(component))
-                steps.append(f'Stop {component} first: sudo systemctl stop {units}; sudo rm -f {markers} '
+                steps.append(f'Stop {component} first: sudo python3 scripts/deploy_commerce_release_b.py rollback --component {component}; '
+                             f'sudo systemctl stop {units} '
                              f'(then install, then activate --component {component} with the reviewed policy hash '
                              'and start it again)')
         elif blocker == 'firewall_rule_missing':

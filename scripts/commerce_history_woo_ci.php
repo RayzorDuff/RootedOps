@@ -49,6 +49,31 @@ history_ci_require($open->get_status() === 'on-hold' && !$open->is_paid(), 'Unpa
 history_ci_require($open->get_customer_id() === 0 && $open->get_billing_email() === 'synthetic@example.invalid', 'Named guest identity changed');
 history_ci_require(wc_format_decimal($open->get_discount_total(), 2) === '0.90', 'Discount changed');
 history_ci_require((int)wc_get_product($product->get_id())->get_stock_quantity() === 7, 'Import changed stock');
+// Status correction: no refund, stock change, payment date or email.
+$fix = array('woo_id' => $open->get_id(), 'source_key' => $unpaid['source_key'], 'total' => '30.91', 'from' => 'on-hold',
+    'to' => 'refunded', 'payment' => 'REFUNDED', 'fulfillment' => 'RETURNED', 'reference' => 'synthetic');
+$correct = static function ($rows) {
+    $input = array('action' => 'status', 'corrections' => $rows);
+    ob_start();
+    include __DIR__ . '/commerce_history_woo.php';
+    return json_decode(ob_get_clean(), true, 512, JSON_THROW_ON_ERROR);
+};
+history_ci_require($correct(array($fix))[0]['result'] === 'corrected', 'Status not corrected');
+history_ci_require($correct(array($fix))[0]['result'] === 'recorded', 'Repeated correction changed the order');
+$fixed = wc_get_order($open->get_id());
+history_ci_require($fixed->get_status() === 'refunded' && !$fixed->get_refunds() && !$fixed->get_date_paid()
+    && wc_format_decimal($fixed->get_total(), 2) === '30.91', 'Correction changed financial evidence');
+$fix['from'] = 'refunded';
+$fix['to'] = 'completed';
+$fix['payment'] = 'PAID';
+history_ci_require($correct(array($fix))[0]['result'] === 'corrected', 'History could not be completed');
+history_ci_require(!wc_get_order($open->get_id())->get_date_completed(), 'Invented completion date');
+history_ci_require((int)wc_get_product($product->get_id())->get_stock_quantity() === 7, 'Correction changed stock');
+$fix['from'] = 'completed';
+$fix['to'] = 'on-hold';
+$fix['payment'] = 'AWAITING_PAYMENT';
+$correct(array($fix));
+$open = wc_get_order($open->get_id());
 // Send only the synthetic readback to the disposable ERP rehearsal.
 echo 'HISTORY_PAIR=' . base64_encode(wp_json_encode(array(
     'woo_id' => $open->get_id(), 'source_key' => $open->get_meta('_rootedops_ecwid_history_key', true),

@@ -261,7 +261,7 @@ class ScopedPlanTests(unittest.TestCase):
         steps = scoped._next_steps(['stock'], ['selected_component_active:stock'], {})
         self.assertEqual(1, len(steps))
         self.assertIn('systemctl stop rootedops-stock-publisher.timer', steps[0])
-        self.assertIn('/run/rootedops/commerce-stock-authorized', steps[0])
+        self.assertIn('rollback --component stock', steps[0])
         self.assertIn('activate --component stock', steps[0])
         self.assertNotIn('disable-catalog', steps[0])
         self.assertNotIn('rootedops-stock-publisher.service', steps[0])

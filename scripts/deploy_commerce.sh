@@ -208,9 +208,23 @@ fi
 
 mutating=0
 paused=()
+# Timers that this script stopped and has not started again. A failed upgrade keeps the list, so the next
+# successful run restores them. On an enrolled host the list is also kept outside /run before the first change, so
+# that a reboot in the middle of an upgrade does not start these timers either.
+PAUSED_FILE="$RUN_DIR/commerce-deploy-paused-timers"
+keep_paused() {
+  if [[ "$SYSTEMD_DIR" == /etc/systemd/system ]] && (( ! SKIP_SYSTEMD )) && [[ -n "${host[*]:-}" ]]; then
+    "${host[@]}" deployment-timers --set "$@" >/dev/null
+  fi
+}
+held=()
 resume_timers() {
   local timer failed=0
   for timer in ${paused[@]+"${paused[@]}"}; do
+    # An operator may have held or revoked a component meanwhile: that removed it from the list.
+    if "${SUDO[@]}" test -f "$PAUSED_FILE" && ! "${SUDO[@]}" grep -Fxq "$timer" "$PAUSED_FILE"; then
+      held+=("$timer"); continue
+    fi
     "${SUDO[@]}" systemctl start "$timer" && systemctl is-active --quiet "$timer" || failed=1
   done
   return "$failed"
@@ -219,14 +233,14 @@ cleanup() {
   local rc=$?
   trap - EXIT
   if (( ! mutating )); then
-    resume_timers || rc=1
+    { resume_timers && "${SUDO[@]}" rm -f "$PAUSED_FILE"; } || rc=1
   elif (( rc != 0 )); then
     # A late verification failure may follow a partially successful resume.
     for timer in ${paused[@]+"${paused[@]}"}; do
       "${SUDO[@]}" systemctl stop "$timer" || echo "URGENT: verify timer stopped: $timer" >&2
     done
     echo "PARTIAL INSTALL: keep workers fenced. Previously active timers: ${paused[*]:-none}" >&2
-    echo "Inspect schema, grants, units and projections against the verified backup. Repair or roll back, rerun acceptance, then manually start only the listed timers. Leave notifications paused." >&2
+    echo "Inspect schema, grants, units and projections against the verified backup. Repair or roll back, then run the upgrade again: it starts the listed timers when it succeeds. Customer emails stay paused until then." >&2
   fi
   exit "$rc"
 }
@@ -235,9 +249,21 @@ if (( ! SKIP_SYSTEMD )) && [[ "$SYSTEMD_DIR" == /etc/systemd/system ]]; then
   trap 'exit 130' INT
   trap 'exit 143' TERM
   workers=(rootedops-order-admission rootedops-stock-publisher rootedops-commerce-notifications rootedops-woo-scheduler dank-usps-label@production dank-usps-tracking@production)
+  waiting=$("${SUDO[@]}" cat "$PAUSED_FILE" 2>/dev/null || true)
+  if [[ -n "${host[*]:-}" ]]; then
+    waiting+=$'\n'$("${host[@]}" deployment-timers | "$PYTHON_BIN" -B -c 'import json,sys; print("\n".join(json.load(sys.stdin)["timers"]))')
+  fi
+  for base in "${workers[@]}"; do
+    if grep -Fxq "$base.timer" <<<"$active" || grep -Fxq "$base.timer" <<<"$waiting"; then
+      paused+=("$base.timer")
+    fi
+  done
+  if (( ${#paused[@]} )); then
+    # Not install(1): newer versions cannot replace an existing file from standard input.
+    printf '%s\n' "${paused[@]}" | "${SUDO[@]}" tee "$PAUSED_FILE" >/dev/null
+  fi
   for base in "${workers[@]}"; do
     if grep -Fxq "$base.timer" <<<"$active"; then
-      paused+=("$base.timer")
       "${SUDO[@]}" systemctl stop "$base.timer"
     fi
   done
@@ -291,6 +317,7 @@ if [[ -n "$BACKUP_DIR" ]]; then
 fi
 if (( ! SKIP_INBOX_SCHEMA )); then
   echo "==> [3/6] Preparing inbox"
+  keep_paused ${paused[@]+"${paused[@]}"}
   mutating=1
   "${schema_cmd[@]}"
     if ! "${DOCKER[@]}" inspect --format '{{.State.Running}}' "$INBOX_CONTAINER" 2>/dev/null | grep -qx true; then
@@ -314,12 +341,14 @@ if (( ! SKIP_INBOX_SCHEMA )); then
 fi
 if (( APPLY_POSTAGE_GRANTS )); then
   echo "==> [4/6] Applying postage grants"
+  keep_paused ${paused[@]+"${paused[@]}"}
   mutating=1
   postage_grants
   echo "POSTAGE_GRANTS_OK"
 fi
 if (( ! SKIP_SYSTEMD )); then
   echo "==> [5/6] Installing commerce units and projections"
+  keep_paused ${paused[@]+"${paused[@]}"}
   mutating=1
   "${install_cmd[@]}"
   if [[ "$SYSTEMD_DIR" == /etc/systemd/system ]]; then
@@ -338,13 +367,17 @@ if (( ! SKIP_SYSTEMD )); then
     after=$("${install_cmd[@]}" --dry-run --caller-drains-workers)
     "$PYTHON_BIN" -B -c '
 import json,sys
-before, after = map(json.loads, sys.argv[1:])
+before, after = map(json.loads, sys.argv[1:3])
+resumed, held = set(sys.argv[3].split()), set(sys.argv[4].split())
 def state(plan):
     return {u for u in plan["active_services"] if u.endswith(".timer") or u in
             ("rootedops-order-operator.service", "rootedops-order-receiver.service", "rootedops-checkout-tax.service")}
-if state(before) != state(after) or before["authorization_markers"] != after["authorization_markers"]:
+if (state(before) | resumed) - held != state(after) or not held and before["authorization_markers"] != after["authorization_markers"]:
     sys.exit("Deployment changed service or authorization state")
-' "$plan" "$after"
+' "$plan" "$after" "${paused[*]:-}" "${held[*]:-}"
   fi
+  # Only now is the upgrade complete: until here a failure or a reboot leaves these timers off, and a repeat starts them.
+  "${SUDO[@]}" rm -f "$PAUSED_FILE"
+  keep_paused
 fi
 echo "DEPLOY_COMMERCE_OK: root=$ROOT rev=${REV:0:12}"

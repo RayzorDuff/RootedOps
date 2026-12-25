@@ -42,7 +42,7 @@ def read(path):
     return value
 
 
-def defaults(config, zero_balance=None):
+def defaults(config, zero_balance=None, paid=None):
     """(candidates by file name, changes, notes)."""
     order, notices = read(config / 'commerce-order.json'), read(config / 'commerce-notifications.json')
     wanted, notes = {}, []
@@ -58,14 +58,18 @@ def defaults(config, zero_balance=None):
     if notices is None:
         notes.append('commerce-notifications.json is missing: install the reviewed notifications policy first')
     else:
-        wanted['commerce-notifications.json'] = dict(enabled=True)
+        wanted['commerce-notifications.json'] = dict(enabled=True, send_delivered_email=True, send_collected_email=True)
         if zero_balance:
             wanted['commerce-notifications.json']['zero_balance_completion'] = zero_balance
         elif not (notices.get('zero_balance_completion') or {}).get('enabled'):
             notes.append('Zero-balance completion stays off: no reviewed policy was given')
         if 'zero_balance_completion_policy' in notices:
             wanted['commerce-notifications.json']['zero_balance_completion_policy'] = None
-        if notices.get('complete_orders') is not True:
+        if paid:
+            start = notices.get('completion_start_iso') or paid.get('valid_from')
+            wanted['commerce-notifications.json'].update(paid_completion=paid, complete_orders=True,
+                                                         completion_start_iso=start)
+        elif not (notices.get('paid_completion') or {}).get('enabled'):
             notes.append('Paid orders stay in processing until the operator completes them after the Clover review')
     if order and order.get('inbox_database') and order.get('site_key', (notices or {}).get('site_key')):
         wanted['commerce-woo-scheduler.json'] = dict(
@@ -91,11 +95,12 @@ def defaults(config, zero_balance=None):
         notes.append('commerce-stock.json is missing: the scoped stock publisher is not configured')
     if 'commerce-notifications.json' in candidates:
         completion_policy.load(candidates['commerce-notifications.json'])
+        completion_policy.load_paid(candidates['commerce-notifications.json'])
     return candidates, changes, notes
 
 
-def plan(config, output, zero_balance=None):
-    candidates, changes, notes = defaults(config, zero_balance)
+def plan(config, output, zero_balance=None, paid=None):
+    candidates, changes, notes = defaults(config, zero_balance, paid)
     changed = sorted({c['file'] for c in changes})
     output.mkdir(mode=0o700)
     files = {}
@@ -128,6 +133,12 @@ def status(config, run_dir=Path('/run/rootedops'), systemd=Path('/etc/systemd/sy
                                  last_run=ran or None,
                                  last_result=_systemctl('show', '-p', 'Result', '--value', unit + '.service', run=run) if ran else None,
                                  local_overrides=overrides)
+        timer = report[component]['timer']
+        report[component]['attention'] = (
+            f'Authorized but not running. Start it with: sudo systemctl start {unit}.timer'
+            if report[component]['authorized'] and timer not in ('active', 'activating') else
+            'The last run failed. Inspect: sudo journalctl -u ' + unit + '.service -n 50'
+            if report[component]['authorized'] and report[component]['last_result'] not in (None, 'success') else None)
     order = read(config / 'commerce-order.json') or {}
     legacy = [u for u in LEGACY_STOCK if _systemctl('is-active', u, run=run) in ('active', 'activating')
               or _systemctl('is-enabled', u, run=run) == 'enabled']
@@ -146,13 +157,17 @@ def main():
     parser.add_argument('--output', type=Path, help='New private directory for the candidate files (plan)')
     parser.add_argument('--zero-balance-review', type=Path,
                         help='Private JSON file with the reviewed zero_balance_completion block (plan)')
+    parser.add_argument('--paid-completion-review', type=Path,
+                        help='Private JSON file with the reviewed paid_completion block (plan)')
     args = parser.parse_args()
     if args.command == 'status':
         report = status(args.config_dir, run_dir=args.run_dir, systemd=args.systemd_dir)
     else:
         if not args.output:
             parser.error('plan needs --output')
-        report = plan(args.config_dir, args.output, read(args.zero_balance_review) if args.zero_balance_review else None)
+        report = plan(args.config_dir, args.output,
+                      read(args.zero_balance_review) if args.zero_balance_review else None,
+                      read(args.paid_completion_review) if args.paid_completion_review else None)
     print(json.dumps(report, indent=2))
 
 

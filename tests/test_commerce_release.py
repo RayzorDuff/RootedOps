@@ -27,7 +27,7 @@ class ReleaseTests(unittest.TestCase):
         (self.repo / release.APP / 'hooks.py').write_text('new')
         (self.mp / 'appsmith/MushroomProcess.json').write_text('{}')
         (self.mp / 'schema/pgsql/ops/commerce_completion_grants.sql').write_text('GRANTS')
-        for name in release.deploy.SYSTEMD_UNITS:
+        for name in release.deploy.SYSTEMD_UNITS + release.deploy.standing.BOOT_UNITS:
             (self.repo / 'config/systemd' / name).write_text('[Unit]\n')
         self.env = self.base / '.env'; self.write_env(LIVE)
         self.args = SimpleNamespace(repo=self.repo, mp_repo=self.mp, dotenv=self.env, python=None, profile=None, state_dir=self.base / 'state',
@@ -54,6 +54,10 @@ class ReleaseTests(unittest.TestCase):
         if argv[0] == 'git':
             self.assertEqual(argv[1], '--no-optional-locks')
             return ok({'rev-parse': h['revision'], 'branch': h['branch'], 'status': h['dirty'], 'ls-files': release.APP + '/hooks.py'}[argv[4]] + '\n')
+        if 'RestartPolicy' in text:
+            return ok(h.get('restart', 'unless-stopped') + '\n')
+        if argv[-1] == 'standing':
+            return ok(json.dumps(dict(dict(enrolled=False, fenced=None, components={}, authorized=[], attention=[]), **h.get('standing', {}))))
         if 'inspect' in argv:
             return ok('true\n' if h['running'] and 'State' in text else 'sha256:img\n' if h['running'] else '', 0 if h['running'] else 1)
         if 'pg_dump' in text:
@@ -85,10 +89,12 @@ class ReleaseTests(unittest.TestCase):
                 return ok() if h['plugins'] else SimpleNamespace(returncode=1, stdout='', stderr='DRY_RUN: bind-mount refresh would recreate only x')
             return self.change('wordpress', plugins=True)
         if 'deploy_commerce.sh' in text:
-            for name in release.deploy.SYSTEMD_UNITS:
+            for name in release.deploy.SYSTEMD_UNITS + release.deploy.standing.BOOT_UNITS:
                 (self.args.systemd_dir / name).write_text('[Unit]\n')
             return self.change('services')
         if 'install_n8n_workflows.py' in text:
+            self.assertEqual(argv[:2], ['python3', '-B'])  # never elevate the release or backup writer
+            self.assertIn('--sudo-docker', argv)
             if 'plan' in argv:
                 return ok(json.dumps(dict(ok=True, workflows=[dict(id='RoCatRequests001', action=h['n8n'], published=h['published'])])))
             if 'install' in argv:
@@ -192,6 +198,20 @@ class ReleaseTests(unittest.TestCase):
         plan = self.plan()
         self.assertEqual(plan['steps']['host_services']['credentials_to_renew'], ['stock'])
         self.assertNotIn('TOPSECRET', json.dumps(plan))
+
+    def test_plan_and_verify_name_what_a_reboot_would_not_bring_back(self):
+        self.apply(self.plan()['plan_sha256'])
+        step = lambda: self.plan()['steps']['reboot_recovery']  # noqa: E731
+        self.assertEqual(step()['state'], 'unconfigured')  # nothing is authorized, so nothing is lost
+        self.host['standing'] = dict(authorized=['stock'], attention=['A reboot would stop commerce: this host is not enrolled. Run enroll'])
+        self.assertEqual(step()['state'], 'manual'); self.assertIn('Run enroll', step()['action'])
+        report = release.Release(self.args, run=self.run_host).verify()
+        self.assertFalse(report['ok']); self.assertIn('reboot_recovery', report['writers']['attention'])
+        self.host['standing'] = dict(enrolled=True, authorized=['stock'], components=dict(stock=dict(units={'x.timer': 'running'})))
+        self.assertEqual(step()['state'], 'current'); self.assertTrue(release.Release(self.args, run=self.run_host).verify()['ok'])
+        self.host['restart'] = 'no'
+        self.assertIn('no restart policy', step()['action'])
+        self.assertEqual(self.plan()['pending'], [])  # an operator decision, never an upgrade step
 
     def test_a_failed_role_check_is_repeated_although_the_schema_is_current(self):
         self.host['stock_role_exists'] = True

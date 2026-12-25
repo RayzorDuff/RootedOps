@@ -20,6 +20,75 @@ Provider setup, payment collection/refunds, financial posting, customer notices,
 
 The [commerce specification](../engineering/specifications/commerce.md) gives the maintained contracts, and the [Commerce Release B deployment runbook](commerce-release-b.md) provides the consolidated installation, migration, activation, verification and rollback procedure. Migration tools remain under `integrations/commerce/`; use their current help/source and restricted private input directories. Existing staged-host safeguards are intentional, not values to bypass for a different live host. Production cutover needs a reviewed installation-specific plan, backups, rollback and provider acceptance; no universal "enable commerce" command is supplied.
 
+## Reboots, pauses and restores
+
+An authorization belongs to the installed host, not to one boot. After you enroll a host once, an ordinary reboot, a provider's maintenance restart or a power loss brings back exactly the commerce components that were authorized and running, without another approval.
+
+### Enroll a host once
+
+Activate and start the components first, as described for each one in this guide. Then review and record what runs now:
+
+```bash
+cd /home/dankmushrooms/RootedOps
+sudo python3 scripts/deploy_commerce_release_b.py enroll
+sudo python3 scripts/deploy_commerce_release_b.py enroll --confirm-enrollment-sha256 "$REVIEWED_ENROLLMENT_SHA"
+sudo python3 scripts/deploy_commerce_release_b.py standing
+```
+
+The first command changes nothing. Do not run this during a backup. Check three parts of its answer:
+
+- `components` lists each unit as `running` or `held`. Only `running` units start after a reboot. Installing a policy file is never enough to be listed.
+- `not_covered` must be empty. It names an authorized component that a reboot could not rebuild, and why, for example a runtime file that differs from `.env`.
+- `forgets` names components of an earlier enrollment that are no longer authorized.
+
+Later activations with `activate` or `enable-catalog` are recorded by themselves; their answer says `survives_reboot`. `enroll` is refused while a backup runs or an upgrade is unfinished, because their paused timers would be recorded as held. Run it again after you create an authorization by hand, which applies to the order operator and the USPS workers, and after a change to the host firewall tables named `rootedops_*`.
+
+### What happens after a reboot
+
+`rootedops-commerce-resume.service` waits for Docker, the databases and WordPress, and tries again until they answer. It builds the private files in `/run/rootedops` from `.env` and the approved policies, compares them with what you approved, and then starts the components. A component stays off, while the others continue, when any of these changed since its approval:
+
+- its policy, its credentials in `.env`, or a private file that its unit or an override in `/etc/systemd/system` names;
+- its database: another server, a recreated database, or one that is older than when commerce last used it.
+
+`sudo python3 scripts/deploy_commerce_release_b.py standing` shows this before and after a reboot. `python3 scripts/commerce_release.py verify` includes it under `reboot_recovery`. Both only read. To bring a changed component back, review the change, then install and activate that component again. When a database was really replaced, follow [After a restore](#after-a-restore).
+
+```bash
+systemctl status rootedops-commerce-resume.service
+sudo journalctl -b -u rootedops-commerce-resume.service
+sudo python3 scripts/deploy_commerce_release_b.py standing
+```
+
+The order operator's firewall rule names the address of the Appsmith container. If that address changed with the reboot, the operator page cannot connect until you repeat the [admission binding](#appsmith-admission-binding).
+
+### Pause, continue and revoke
+
+```bash
+sudo python3 scripts/deploy_commerce_release_b.py hold --component stock       # off now and after every reboot
+sudo python3 scripts/deploy_commerce_release_b.py resume --component stock     # on again
+sudo python3 scripts/deploy_commerce_release_b.py rollback --component stock   # no longer authorized; stop its unit too
+```
+
+A run that had already started finishes. A `hold` or `rollback` during a backup or upgrade is kept: neither starts that component again. A plain `systemctl stop` or `start` is noticed at an orderly shutdown and kept, but not when power is lost, so use `hold` for a pause that has to last. `hold` and `resume` also accept `usps-label` and `usps-tracking`.
+
+An upgrade that failed or was interrupted keeps its timers off, also after a reboot. Repeat the upgrade; it starts them when it succeeds. A reboot during a backup starts what the backup had stopped, once the containers run again.
+
+### After a restore
+
+Data that was restored may not know about payments, stock changes, emails or labels that already happened. `backup/restore-stack.sh` and the recovery scripts therefore fence the host first. If you restore data in any other way, do it yourself before you change anything:
+
+```bash
+sudo python3 scripts/deploy_commerce_release_b.py fence --reason "restore of the MushroomProcess database"
+```
+
+This removes every authorization, stops all commerce units and waits for running work. Nothing starts and nothing can be activated, also after reboots, until you have reconciled the data and released the fence with `enroll`. The release authorizes nothing: activate each component again, and enroll once more for those that you authorize by hand.
+
+A new installation, a rebuilt host and a copy of the disk on another machine start nothing, because the record belongs to one operating system installation on one machine. This relies on the hardware serial that the provider assigns (`/sys/class/dmi/id/product_serial`). Before the first boot of a copy whose serial you have not compared, and before the first boot of an older image of the whole disk on the same machine, fence it, because such a host cannot recognize itself. Create the fence from the provider's rescue system, with the disk mounted at `/mnt`:
+
+```bash
+sudo install -d -m 0700 /mnt/var/lib/rootedops-commerce
+sudo touch /mnt/var/lib/rootedops-commerce/fenced
+```
+
 ## Reviewed legacy admission and accounting recovery
 
 Use the [Release B procedure](commerce-release-b.md) for new routine orders within a reviewed policy. The following commands recover orders on the earlier reviewed pilot path.
@@ -62,8 +131,9 @@ sudo systemctl daemon-reload
 The static timer has no boot installation target. A fresh or restored host has
 neither the authorization marker nor the credential projection under `/run`.
 Never persist, back up, or recreate those runtime files as part of restoration.
-For a same-host restore, stop the timer, remove its marker and let any in-flight
-service finish before replacing the database. Verify the restored carrier
+On an [enrolled host](#reboots-pauses-and-restores) an ordinary reboot restores a
+running production worker; the TEM instance always needs a new window.
+For a same-host restore, `fence` the host before replacing the database. Verify the restored carrier
 capability is disabled before opening any new worker window.
 
 For an approved acceptance window, choose the environment matching the private
@@ -196,6 +266,8 @@ python3 integrations/commerce/catalog_editorial_audit.py \
 
 The comparison reports unmapped records on both sides, missing destinations, missing ERP titles, mapping SKU mismatches and exact editorial differences including registered overrides. Variation descriptions are compared separately. Review formatting-only differences and reconcile input counts against source totals before interpreting matches. Empty ERP fields beside populated Woo fields require review before any backfill or publication. Keep the output private. Reconcile price, barcode, tax, media, inventory pools and sync eligibility separately before authorizing a live publisher.
 ## Historical orders and draft rehearsal
+
+For the current Ecwid reconciliation, missing-record import and draft accounting, follow [Ecwid retirement](ecwid-retirement-readiness.md#3-reconcile-history-131). The text below describes the earlier one-time import and its offline review tools.
 
 Keep the legacy cutover runner disconnected. Its Sales Order preview alone cannot establish accounting completeness. Use a protected directory (0700, files 0600, encrypted backup) and preserve original bytes. Before retirement export all dates and statuses from Ecwid Orders, Customers and Catalog, including variations/media. Supplement incomplete CSV using existing authorized paginated order detail. Record store, filters, timezone, page counts, distinct stable customer/order/line/product IDs, original numbers and dates, options, discounts, tax, shipping, totals by currency, fulfillment, tender captures, reversals and refund IDs/dates. Repeat the delta through cutoff, compare counts and totals and run sha256sum on each raw file. Restore and verify independently.
 
@@ -573,6 +645,12 @@ Checkout reads it from ERPNext when a customer buys, so a published product need
 *Checkout tax enforcement* line describes the optional tax reconciler (`rootedops-catalog-tax.timer`);
 checkout does not depend on it.
 
+**Categories and search texts (MushroomProcess `106`).** The run copies the product categories of WooCommerce to
+MushroomProcess every 12 hours and on **Refresh Lists**; it only reads them. A new product gets the categories the
+operator chose, and its optional search title and description become part of the approved ERPNext content. Categories
+of existing products are edited in WooCommerce and never overwritten. Install this RootedOps revision before or
+together with migration 106: an older worker refuses to publish content that has search texts.
+
 **Deploy.** Pause catalog processing and the stock publisher, then use the
 [release entry point](commerce-release-b.md#8-install-or-upgrade) for the RootedOps revision and migration 105. Deploy the
 `rootedops_commerce` app from the same revision before verifying the
@@ -684,11 +762,13 @@ sudo python3 scripts/deploy_commerce_release_b.py install --in-place-upgrade --d
    and install the workflows. Installation imports new or changed workflows
    unpublished, keeps their fixed IDs, skips unchanged ones (so a published
    workflow stays published), and writes a private rollback export of any
-   workflow it replaces:
+   workflow it replaces. `commerce_release.py` uses `--sudo-docker` automatically;
+   omit the option only if the operator already has Docker access. Do not run the
+   entire release as root or add the operator to the Docker group:
 
 ```bash
-python3 scripts/install_n8n_workflows.py plan
-python3 scripts/install_n8n_workflows.py install
+python3 scripts/install_n8n_workflows.py --sudo-docker plan
+python3 scripts/install_n8n_workflows.py --sudo-docker --backup-dir "$HOME/private-backups/n8n-workflows" install
 ```
 
 7. Enable each endpoint for exactly the projection you reviewed (the plan's
@@ -706,17 +786,17 @@ sudo python3 scripts/deploy_commerce_release_b.py enable-catalog --component cat
    the projection is complete, writes the authorization, starts the socket and
    verifies `/v1/health`. On any failure it stops the socket and removes the
    authorization again, and reports the failed step. Repeat for
-   `catalog-requests`. The authorization is volatile: a reboot, restore or
-   changed projection (for example a rotated credential) leaves the endpoint
-   disabled until it is enabled again.
+   `catalog-requests`. An [enrolled host](#reboots-pauses-and-restores) keeps
+   the endpoint across a reboot. A restore or a changed projection (for example
+   a rotated credential) leaves it disabled until it is enabled again.
 8. Publish the workflows last, sub-workflow first. Publishing is the explicit
    production enablement:
 
 ```bash
-python3 scripts/install_n8n_workflows.py publish \
+python3 scripts/install_n8n_workflows.py --sudo-docker publish \
   --workflow-id RoCatOutcomes001 --workflow-id RoCatMetadata001
 # Confirm the page shows a fresh Item Group list, then:
-python3 scripts/install_n8n_workflows.py publish --workflow-id RoCatRequests001
+python3 scripts/install_n8n_workflows.py --sudo-docker publish --workflow-id RoCatRequests001
 ```
 
    The tool refuses to publish a dispatcher before **RootedOps - Catalog Run
@@ -746,7 +826,7 @@ reports whether the endpoint is authorized and configured, without values.
 
 #### Disable, restore and roll back
 
-- **Pause processing**: `python3 scripts/install_n8n_workflows.py unpublish
+- **Pause processing**: `python3 scripts/install_n8n_workflows.py --sudo-docker unpublish
   --workflow-id RoCatRequests001` (or unpublish in the editor). Requests stay
   queued and the page reports that automatic processing is not running.
 - **Disable an endpoint**: unpublish its workflow, then
@@ -1128,6 +1208,13 @@ that is down blocks payment. Look for sanitized `checkout_tax` error codes
 and correlation IDs in the service journal. Keep the authorization marker
 absent across restore until the checkout environment is re-reviewed.
 
+#### Tax shown to customers
+
+The cart and checkout name each tax in plain words, for example *Colorado State Tax*. The stored WooCommerce rate
+names keep their identifiers, and the signed evidence and accounting do not change. Tax depends on where the customer
+receives the order, so the cart says that it is added at checkout, after the customer chooses pickup or enters the
+delivery address.
+
 #### Products at checkout
 
 WooCommerce decides what is for sale. Checkout asks ERPNext which Item a cart
@@ -1179,11 +1266,11 @@ together after reviewing pending orders. Retain the signed receipts.
 The immediate stop sequence is
 
 ```sh
+sudo python3 scripts/deploy_commerce_release_b.py rollback --component admission
 sudo systemctl stop rootedops-order-admission.timer
-sudo rm -f /run/rootedops/commerce-order-worker-authorized
 test "$(systemctl show -p ActiveState --value rootedops-order-admission.service)" = inactive
+sudo python3 scripts/deploy_commerce_release_b.py rollback --component checkout-tax
 sudo systemctl stop rootedops-checkout-tax.service
-sudo rm -f /run/rootedops/commerce-checkout-tax-authorized
 ```
 
 The pre-payment cohort schedules up to 32 due orders by oldest receipt
@@ -1282,7 +1369,7 @@ A failed publisher also makes the next fenced backup stop before capture, becaus
 
 The backup writer fence stops and drains this timer like the other commerce writers.
 
-**After a reboot or restore**, the role projection and marker in `/run/rootedops` are gone, and the timer's runs are skipped (`ConditionPathExists`). The same applies to the admission worker. To reauthorize either one, stop its timer and remove any leftover marker, because `install` refuses to change an active or authorized component and prints this step. Then run `install` and `activate` with the reviewed policy hash, and start the timer again. An activation with a different hash is refused.
+**After a reboot**, an [enrolled host](#reboots-pauses-and-restores) starts this timer and the admission worker again. **After a restore, or a change that keeps them off**, they need a new activation. Stop the timer and run `rollback` for the component first, because `install` refuses to change an active or authorized component and prints this step. Then run `install` and `activate` with the reviewed policy hash, and start the timer again. An activation with a different hash is refused.
 
 ### Isolated acceptance targets
 
@@ -1298,7 +1385,7 @@ A restored or rebuilt server has a new identifier; a physical copy keeps the old
 
 ### Ordinary operating policy
 
-In ordinary operation an eligible order needs no terminal step and no approval of its own. Installing the software turns nothing on. You activate each component once with a reviewed policy, and again after a reboot, a restore or any change to that policy.
+In ordinary operation an eligible order needs no terminal step and no approval of its own. Installing the software turns nothing on. You activate each component once with a reviewed policy, and again after a restore or any change to that policy. [Enroll the host](#reboots-pauses-and-restores) so that a reboot needs nothing.
 
 | Component | Policy file in `/etc/rootedops` | What it does unattended |
 | --- | --- | --- |
@@ -1318,11 +1405,11 @@ sudo python3 scripts/commerce_credentials.py generate --dotenv "$PWD/.env" --nam
 
    Give the notifications worker a MushroomProcess login of its own in `COMMERCE_NOTIFICATIONS_MP_DSN`, so that the order worker cannot record completions. As the migration owner, run MushroomProcess `schema/pgsql/ops/commerce_completion_grants.sql` for that login after migration 103.
 
-2. Write the zero-balance policy to a private file (mode 0600). `treatments` lists the accounting treatments that accounting has approved for automatic completion: `owner_distribution`, `promotional_expense`, or both. The period may be at most 366 days. Orders created before `valid_from` stay with the operator.
+2. Write the zero-balance policy to a private file (mode 0600). `treatments` lists the accounting treatments that accounting has approved for automatic completion: `owner_distribution`, `promotional_expense`, or both. `valid_through` may be `null` to stay in force until disabled; `review_due` adds a reminder only. Orders created before `valid_from` stay with the operator.
 
 ```json
-{"enabled": true, "version": 1, "policy_id": "zero-balance-2027", "treatments": ["owner_distribution"],
- "reviewer": "NAME", "review_reference": "REFERENCE", "valid_from": "2027-01-01T00:00:00Z", "valid_through": "2028-01-01T00:00:00Z"}
+{"enabled": true, "version": 1, "policy_id": "zero-balance-standing", "treatments": ["owner_distribution"],
+ "reviewer": "NAME", "review_reference": "REFERENCE", "valid_from": "2026-12-24T00:00:00Z", "valid_through": null}
 ```
 
 3. Print the exact changes to the installed policies and write candidate files. Nothing is installed.
@@ -1346,6 +1433,43 @@ sudo systemctl start rootedops-commerce-notifications.timer
 6. Check the result with `sudo python3 scripts/commerce_operating_defaults.py status`. It lists what is authorized and running, whether there is exactly one stock writer, and local systemd overrides. An install does not remove overrides. Keep each one until the maintained unit covers it, then remove it deliberately.
 
 The notifications, admission, stock and scheduler workers compare their policy with the activation at every start. If the policy was edited afterwards, the run stops and changes nothing.
+
+#### Emails to customers
+
+WooCommerce sends every customer email with its own mailer, templates and settings. The order confirmation is
+WooCommerce's own. The other emails follow what MushroomProcess recorded: the `notifications` component looks once a
+minute and hands each new step to WooCommerce. Opening, refreshing or selecting an order sends nothing.
+
+| Step recorded in MushroomProcess | Carrier | Local delivery | Customer pickup |
+| --- | --- | --- | --- |
+| First unit assigned to the order | Preparing order | Preparing order | Preparing order |
+| Package ready | Ready for shipment, with tracking | Ready for local delivery | Ready for pickup |
+| Handed over or departed | Shipped, with tracking | Out for local delivery | No email |
+| Delivered or collected | Delivered | Delivered | Picked up |
+
+- The carrier's *Ready for shipment* email needs a confirmed label. With `require_pickup_scheduled` it also waits for
+  the scheduled carrier pickup or a planned drop-off.
+- *Preparing order* is sent once for each order, the other emails once for each package. When an order has several
+  packages, the subject, heading and text say *Part of your order*.
+- WooCommerce's *Completed order* email is not sent when the customer already received the last email in the table.
+- A step older than `max_event_age_hours` (24 by default), or already overtaken by a later one, is recorded without an
+  email. Starting a worker that was stopped therefore does not send old news.
+- WooCommerce and the worker each keep a record of every step. A repeated run, a duplicate request, a restart or a
+  restored database does not send a second email. A refused email is tried again. When it is unknown whether an email
+  left, it is not repeated.
+- Turn a single email off in **WooCommerce > Settings > Emails**. The delivered and picked-up emails also need
+  `send_delivered_email` and `send_collected_email` in `commerce-notifications.json`.
+
+**Product Fulfillment** in MushroomProcess shows which emails WooCommerce recorded for the selected order, and warns
+when nothing followed the first assignment. If customers receive only the order confirmation, run:
+
+```bash
+sudo python3 scripts/commerce_operating_defaults.py status
+```
+
+`attention` names the problem and the command. An authorized component whose timer is stopped sends nothing. After a
+reboot, `deploy_commerce_release_b.py standing` names a component that stayed off and why. The
+[event contract](../engineering/specifications/customer-notification-events.md) has the technical details.
 
 #### Orders that need no payment
 
@@ -1373,7 +1497,73 @@ python integrations/commerce/shipment_notifications.py reconcile-completions \
 
 **Turn it off.** Set `enabled` to `false` in the block and activate again, or clear both `DANK_MP_ZERO_BALANCE_*` settings and recreate WordPress. Completed orders keep their records.
 
-Orders with an amount to pay are never covered. They keep the separate Clover review described in the [integration guide](../../integrations/commerce/README.md).
+Orders with an amount to pay are never covered by this policy. They use the paid policy below, or keep the separate Clover review described in the [integration guide](../../integrations/commerce/README.md).
+
+#### Paid orders
+
+A second reviewed policy completes delivered Clover orders without a per-order command. Disputes are handled as exceptions. Before signing, the worker reads the payment from Clover and refuses a refund, void, reversal or any dispute or chargeback field on it; WooCommerce separately refuses an order marked `_rootedops_disputed` or `_rootedops_chargeback`, or with a refund. **A dispute that exists only in the acquirer's dispute tool is not visible to this check.** Watch that tool, and when a dispute arrives add the order to `exceptions` and activate again.
+
+The order must also have matching admitted payment evidence and a terminal receipt for every package. WooCommerce completes it once and sends its normal completed-order email once, or none when a delivery email already went out. An uncertain reply is read back, never repeated blindly.
+
+1. `sudo python3 scripts/commerce_credentials.py generate --dotenv "$PWD/.env" --name DANK_MP_PAID_COMPLETION_KEY`. The notifications settings then also receive the three `CLOVER_LIVE_*` values already in `.env`.
+2. Write the policy to a private file (0600). `valid_through` may be `null` to stay in force until disabled; earlier orders than `valid_from` stay with the operator.
+
+```json
+{"enabled": true, "version": 1, "policy_id": "paid-standing", "reviewer": "NAME", "review_reference": "REFERENCE",
+ "valid_from": "2026-12-24T00:00:00Z", "valid_through": null}
+```
+
+3. Follow the activation steps above with `plan --paid-completion-review "$REVIEW"` and set `DANK_MP_PAID_COMPLETION_POLICY` to the same `policy_id`. `DANK_MP_CLOVER_MERCHANT` and `DANK_MP_COMPLETION_KEY` must already be set.
+
+To turn it off, set `enabled` to `false` and activate again, or clear both `DANK_MP_PAID_COMPLETION_*` settings and recreate WordPress. The journal lists what each waiting order is waiting for. Completion records are the worker ledger and the WooCommerce order receipt.
+
+#### Delivered orders older than a policy
+
+A standing policy covers orders created from its `valid_from`. To finish older delivered orders, list them in a batch. Do not move `valid_from` back. The batch uses the installed paid and zero-balance policies, so their exceptions, treatments and end dates still apply, as do the evidence, package receipt and Clover checks above. Only the start date is ignored, and only for the listed orders. No payment, ledger, tax or inventory record is created.
+
+```bash
+umask 077
+M="$HOME/private-backups/historical-completion-$(date -u +%Y%m%d).json"
+cat > "$M" <<'EOF'
+{"version": 1, "orders": ["ORDER_ID", "ORDER_ID"], "suppress_email": true,
+ "reviewer": "NAME", "reference": "REFERENCE"}
+EOF
+sudo systemctl stop rootedops-commerce-notifications.timer
+systemctl is-active rootedops-commerce-notifications.service   # wait until this prints inactive
+sudo python3 scripts/commerce_historical_completion.py preview --manifest "$M" | tee "${M%.json}-preview.json"
+```
+
+`preview` changes nothing. Each order shows `complete`, `already_completed`, `repair_local_claim` or `exception` with a reason, and `completion_email` as `suppressed`, `already_sent` or `will_send`. Check `ready`, `ready_total` and the list, then confirm that exact result:
+
+```bash
+sudo python3 scripts/commerce_historical_completion.py apply --manifest "$M" --confirm DIGEST | tee "${M%.json}-apply.json"
+sudo python3 scripts/commerce_historical_completion.py verify --manifest "$M" | tee "${M%.json}-verify.json"
+sudo systemctl start rootedops-commerce-notifications.timer
+```
+
+`apply` refuses if anything changed since the preview. Exceptions are reported and skipped; the other orders continue. `apply` and `verify` exit with status 1 until every listed order is completed. Running it again sends nothing twice.
+
+| Reason | What to do |
+| --- | --- |
+| `payment_review` | Clover shows a refund, void, reversal or dispute, or the payment differs. Leave the order and investigate |
+| `payment_evidence_required` | the admitted Clover payment does not match the order. Reconcile the payment records |
+| `policy_exception`, `policy_treatment` | the policy keeps this order with you |
+| `delivery_or_package_receipts` | a package has no final receipt. Correct it in MushroomProcess |
+| `woo_plugin_cannot_suppress_email` | deploy the current WordPress plugin, then preview again |
+| `woo_policy_not_ready` | the site does not hold the same policy and key |
+| `not_eligible_or_unreadable` | refunded, disputed, cancelled, before the notification cutoff, or a record could not be read |
+
+`suppress_email` silences only the completed-order email of the listed orders. To stop, stop before `apply`. A completed order is not returned to processing.
+
+#### ERPNext shipment acknowledgment
+
+ERPNext accepts shipments only when its site configuration has `commerce_mp_fulfillment_pilot.enabled` set to `true` and a `movement_hmac` of at least 32 characters that matches the order worker. It is part of the ERPNext sites volume, so backups carry it. Check it without printing the key:
+
+```bash
+sudo docker exec -w /home/frappe/frappe-bench/sites erpnext-backend python3 -c 'import json,sys; c=json.load(open(sys.argv[1]+"/site_config.json")).get("commerce_mp_fulfillment_pilot") or {}; print({"enabled": c.get("enabled") is True, "movement_hmac_present": len(c.get("movement_hmac") or "") >= 32})' erp.danks.store
+```
+
+Both must be `True`. Pending shipments reconcile by themselves on the next worker run; ERPNext needs no restart.
 
 #### Quiet shops and missed webhooks
 
@@ -1440,8 +1630,8 @@ activation requires a separate validated release.
 set -euo pipefail
 test "$(git branch --show-current)" = main
 test "$(git rev-parse HEAD)" = "${APPROVED_ROOTEDOPS_SHA:?reviewed merge SHA required}"
+sudo python3 scripts/deploy_commerce_release_b.py rollback --component admission
 sudo systemctl stop rootedops-order-admission.timer
-sudo rm -f /run/rootedops/commerce-order-worker-authorized
 # Allow the current oneshot to drain. An inactive result is required.
 test "$(systemctl show -p ActiveState --value rootedops-order-admission.service)" = inactive
 
@@ -1663,7 +1853,7 @@ EOF_NFT
 nft list table inet rootedops_order_operator
 python3 "$runtime_repo/scripts/commerce_order_worker_env.py" operator   "$runtime_repo/.env" /run/rootedops/commerce-order-operator.env
 grep -Fxq "COMMERCE_OPERATOR_BIND=$appsmith_gateway" /run/rootedops/commerce-order-operator.env
-touch /run/rootedops/commerce-order-operator-authorized
+install -m 0600 /dev/null /run/rootedops/commerce-order-operator-authorized
 systemctl start rootedops-order-operator.service
 systemctl is-active rootedops-order-operator.service
 ss -ltn '( sport = :8103 )'
@@ -1699,12 +1889,13 @@ only the latest eligible exact receipt and executes no financial target inline.
 Test retry eligibility and confirmation in a synthetic environment, retaining
 the existing admission worker's approval and policy gates.
 
-For rollback, restore the prior datasource fields on the same ID, stop the
-operator unit, remove the two `/run/rootedops/commerce-order-operator*` activation
-files, then remove the specific firewall table if added for this repair. Confirm
-the inbox and stock timer are still active. Reboots clear the activation files.
-Reinspect container address, firewall and Appsmith binding before reactivation,
-including after container recreation. The restore procedure keeps the order
+For rollback, restore the prior datasource fields on the same ID, run
+`sudo python3 scripts/deploy_commerce_release_b.py rollback --component operator`,
+stop the operator unit, then remove the specific firewall table if added for this
+repair. Confirm the inbox and stock timer are still active. After the binding
+works, run [`enroll`](#enroll-a-host-once) so that a reboot restores the operator
+and this firewall table. Reinspect container address, firewall and Appsmith binding
+before reactivation, including after container recreation. The restore procedure keeps the order
 operator inactive until this scope is separately authorized again.
 
 ### Reviewed owner-distribution batch

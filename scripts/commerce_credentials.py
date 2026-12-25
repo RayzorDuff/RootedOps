@@ -22,6 +22,8 @@ from commerce_order_worker_env import FORBIDDEN_VALUES, ROLES  # noqa: E402
 GENERATED = {
     'DANK_MP_ZERO_BALANCE_KEY': (lambda: secrets.token_hex(32),
                                  'WordPress reads it from this .env when its container is recreated; project notifications again'),
+    'DANK_MP_PAID_COMPLETION_KEY': (lambda: secrets.token_hex(32),
+                                    'WordPress reads it from this .env when its container is recreated; project notifications again'),
     'COMMERCE_CATALOG_REQUESTS_TOKEN': (lambda: secrets.token_urlsafe(48),
                                         'n8n reads it from this .env when its container is recreated; project catalog-requests again'),
     'COMMERCE_CATALOG_METADATA_TOKEN': (lambda: secrets.token_urlsafe(48),

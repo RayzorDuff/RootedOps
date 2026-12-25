@@ -49,7 +49,7 @@ Both modes retain inventory drift checks, archive validation, checksums, remote 
 
 With fencing enabled, the backup stops future triggers from `dank-customer-sync.timer`, `dank-woo-stock.timer` and, where installed, the scoped `rootedops-stock-publisher.timer`, the WooCommerce scheduler `rootedops-woo-scheduler.timer`, the USPS label timer `dank-usps-label@production.timer` and the other commerce writer timers, then waits for their corresponding service work to finish successfully. It does not terminate in-flight writers. A failed service or drain timeout aborts before SQL/file capture.
 
-Only timers active before backup are restarted. Timers remain fenced through remote publication and retention; container/timer cleanup also runs on failure, interrupt or termination. A hard kill or host power loss cannot run shell cleanup and requires manual state reconciliation.
+Only timers active before backup are restarted. Timers remain fenced through remote publication and retention; container/timer cleanup also runs on failure, interrupt or termination. A hard kill or host power loss cannot run shell cleanup. After a reboot, an [enrolled host](commerce.md#reboots-pauses-and-restores) starts the commerce timers that the backup had stopped; containers that the backup had stopped, and other timers, require manual state reconciliation.
 
 A host without `dank-woo-stock.timer` is accepted only when `rootedops-stock-publisher.timer` is installed.
 
@@ -94,6 +94,8 @@ Local staging is temporary and is removed during cleanup, including on failure. 
 ## Recover existing data
 
 Recovery restores data into a **fresh, isolated target**, not over an operating installation. Keep the original snapshot read-only after transfer, preserve failed targets for diagnosis and record the selected source revision and image identities. Do not combine payloads from different timestamps.
+
+A host that already ran commerce keeps a standing authorization in `/var/lib/rootedops-commerce`, which backups never contain. `backup/restore-stack.sh`, `scripts/full_restore.py` and `scripts/commerce_restore.py` fence such a host before they change data. For any other restore on an operating host, including a single database, [fence it yourself first](commerce.md#after-a-restore). That section also covers a provider image of the whole disk.
 
 ### 1. Prepare without starting applications
 
@@ -144,7 +146,7 @@ The report path must be new. Check database counts, required keys, exact images 
 
 Before application startup, inspect saved datasource destinations and disable recovered workflows, workers, scheduled tasks and outbound integrations. Preserve internal networking and test-only signing. Environment variables alone do not rewrite URLs stored inside Appsmith, n8n or application databases.
 
-Restored n8n workflows keep their published state. Before n8n starts against recovered data, plan to unpublish integration dispatchers (`python3 scripts/install_n8n_workflows.py unpublish --workflow-id ...`); the catalog endpoints stay disabled regardless, because their authorizations live in volatile `/run/rootedops` and are never captured, so a published catalog dispatcher only records failed *disabled* executions. Reauthorize each endpoint with `deploy_commerce_release_b.py enable-catalog` and publish its workflow only after the checks below ([commerce catalog enablement](commerce.md#install-and-enable-administrator-once-per-host)). Re-running the deployment on the restored host is safe: identities, workflows, units and projections that already match are reused, never duplicated. MushroomProcess's catalog link origins (`mp_catalog_channel_config`: `public_origin`, `admin_origin`, `erp_origin`) are restored with the production values, so the ERPNext, WooCommerce admin and product links in **Inventory & Commerce Mapping** would open production. Both restore paths fence any production origin to `https://restored-link-origin.invalid` right after the carrier fence, and the restore receipt records this. Before anyone opens the page, check the restored database and point the links at the isolated hosts declared for this target (`/etc/rootedops/isolated-commerce-targets/<id>.json`, root-owned):
+Restored n8n workflows keep their published state. Before n8n starts against recovered data, plan to unpublish integration dispatchers (`python3 scripts/install_n8n_workflows.py unpublish --workflow-id ...`); the catalog endpoints stay disabled regardless, because their authorizations are never captured, so a published catalog dispatcher only records failed *disabled* executions. Reauthorize each endpoint with `deploy_commerce_release_b.py enable-catalog` and publish its workflow only after the checks below ([commerce catalog enablement](commerce.md#install-and-enable-administrator-once-per-host)). Re-running the deployment on the restored host is safe: identities, workflows, units and projections that already match are reused, never duplicated. MushroomProcess's catalog link origins (`mp_catalog_channel_config`: `public_origin`, `admin_origin`, `erp_origin`) are restored with the production values, so the ERPNext, WooCommerce admin and product links in **Inventory & Commerce Mapping** would open production. Both restore paths fence any production origin to `https://restored-link-origin.invalid` right after the carrier fence, and the restore receipt records this. Before anyone opens the page, check the restored database and point the links at the isolated hosts declared for this target (`/etc/rootedops/isolated-commerce-targets/<id>.json`, root-owned):
 
 ```bash
 sudo python3 scripts/commerce_link_origins.py check \
@@ -211,5 +213,6 @@ SHA-256 values; preserve purchase UUIDs, ERP external receipt keys and print tok
 Keep USPS, n8n shipping print, all physical printers and dispatch/accounting workers
 disabled during restore. Reconcile purchasing/uncertain/Printing/refund_pending
 states before enabling anything. A restored database must never replay purchases
-or automatically print queued labels. Restored installations require fresh boot-local
-carrier authorization before enabling any worker timer.
+or automatically print queued labels. Restored installations require a fresh
+carrier authorization before enabling any worker timer; an ordinary reboot of an
+[enrolled host](commerce.md#reboots-pauses-and-restores) does not.
