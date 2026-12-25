@@ -304,7 +304,9 @@ class InventoryTests(unittest.TestCase):
             recovery = full_restore.Recovery(output, backup)
             recovery.bundle = inventory
             recovery.preflight = Mock(); recovery.volume = Mock()
-            recovery.run(None)
+            with patch.object(full_restore, 'fence_commerce_workers') as fence:
+                recovery.run(None)
+            fence.assert_called_once_with(backup)
             self.assertEqual([call.args for call in recovery.volume.call_args_list],
                              [('core', 'erpnext-backend', bundle.ERP_ASSETS_TARGET, 'erpnext_assets_00.tgz')])
 

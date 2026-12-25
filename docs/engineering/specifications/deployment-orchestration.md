@@ -108,3 +108,45 @@ Full-data disaster recovery acceptance is executed as a **separate, explicitly a
 3. **Fencing and link-origin reconciliation**: confirm carrier/payment/mail/stock timers remain fenced (`backup/commerce-timer-fence.sh`), verify `scripts/commerce_link_origins.py` reconciles catalog link origins to the isolated target, and confirm `deploy-activate` refuses activation on the isolated recovery target unless explicitly authorized with a reviewed isolated policy.
 4. **Independent data and application acceptance**: run `scripts/recovery_acceptance.py` (data counts, encryption keys, image identities, scoped archives) followed by separate application-level authenticated probes and reboot persistence verification.
 5. **Cleanup governance**: register all temporary recovery images/bundles in `scripts/recovery_artifact_cleanup.py` with explicit run ownership and remove disposable resources only after compact acceptance evidence is published and operator cleanup approval is recorded.
+
+## GitHub App credential broker (`#317`) and issue lifecycle (`#318`) recovery contract
+
+This contract reconciles RootedOps host backup/restore and coordinated orchestration with the GitHub App credential broker (RootedOps `#317`, PR `#328`, `bb4bb0fa`) and issue-driven worker lifecycle (`#318`, PR `#327`, `facf83fd`), implemented in `scripts/github_broker_recovery.py` and exposed as the optional `GitHubBrokerComponent` (`--include-github-broker`) in `scripts/deployment_component.py`.
+
+### Upstream dependency boundary
+
+PR `#327` and PR `#328` are independently reviewed and **not** merged into the recovery branch (`#306`). `scripts/github_broker_recovery.py` checks `broker_source_status()` at runtime:
+
+- Clean-host installations without external GitHub App credentials report `status="unconfigured"` (`requires_external_credentials: true`) and never block unrelated baseline services.
+- Live broker installation/activation fails closed with `dependency_pending_pr328` until PR `#328` is merged into the target checkout; synthetic clean-host and backup/restore tests work immediately using `github_broker_recovery.py prepare-synthetic`.
+
+### Broker recovery inventory (15 items, 5 classifications)
+
+| Item | Paths / Location | Classification | Recovery mechanism |
+| --- | --- | --- | --- |
+| Broker installation & executables | `/usr/local/libexec/rootedops-github/{omnigent_github_broker.py,omnigent_github_client.py,omnigent_gh_access.py}`, `/usr/local/bin/{rootedops-github,rootedops-workspace}` | Reconstructed from Git | `scripts/install_omnigent_github_broker.sh install` from pinned checkout |
+| Systemd service definition | `/etc/systemd/system/rootedops-github-broker.service` | Reconstructed from Git | Installed from `config/omnigent/rootedops-github-broker.service` |
+| Broker configuration | `/etc/rootedops/github-broker/config.json` | Restored from non-secret config | Non-secret JSON (`app_id`, `installation_id`, `private_key` path string only, `worker_accounts`, `operator_accounts`) captured in `meta/github-broker-backup.json`; root:root `0600` |
+| GitHub App & installation IDs | `config.json` (`app_id`, `installation_id`) | Restored from non-secret config | Restored with `config.json` and revalidated live via `rootedops-github health` |
+| Authorized operator & worker accounts | `config.json` (`operator_accounts`, `worker_accounts`) + Linux accounts | Restored from non-secret config | Provisioned with distinct UIDs (strictly disjoint operator vs worker sets) |
+| Repository authorization policy | `/var/lib/rootedops-github-broker/broker.db` (`repositories` table) | Restored from non-secret config | Captured in `meta/github-broker-backup.json`; re-imported via `rootedops-github import-policy`, which re-discovers and verifies exact GitHub numeric repository IDs |
+| Permission profiles | `scripts/omnigent_github_broker.py` (`BASE`, `CAPABILITIES`, `ALIASES`) | Reconstructed from Git | Code constants (`read`, `contents`, `pulls`, `issues`, `checks`, `actions`, `develop`, `review`) |
+| Worker harness configuration | `~/.omnigent/config.yaml` wrapper entries (`/usr/local/libexec/rootedops-github/harness/{claude,codex}`) | Restored from non-secret config | Re-applied per worker account after installing broker |
+| Git credential helper configuration | `/usr/local/libexec/rootedops-github/git-credential-rootedops` | Reconstructed from Git | Reconstructed by installer; repo-local `credential.helper`, `credential.useHttpPath=true`, `core.sshCommand=/bin/false` recreated per workspace |
+| Native `gh` shim | `/usr/local/libexec/rootedops-github/shims/gh` → `/usr/local/bin/gh` | Reconstructed from Git | Explicitly enabled via `scripts/install_omnigent_github_broker.sh --enable-gh-shim` |
+| Workspace authentication configuration | `<workspace>/.git/rootedops-github.json` + local git config | Recreated dynamically | Recreated by `ai_workspace_cleanup.py` / `rootedops-workspace setup` |
+| Audit metadata summary | `broker.db` (`audit` count / latest seq & timestamp) | Restored from non-secret config | Sanitized watermark captured in `meta/github-broker-backup.json`; full audit archives retained off-host |
+| GitHub App private key | `/etc/rootedops/github-app/private-key.pem` | Restored from approved secret source | Restored ONLY from operator's protected secret store (root:root `0600`, root-owned parents); validated via `openssl pkey -check -noout`; never in Git, logs, or ordinary backup tarballs |
+| Assignment & lease state | `broker.db` (`assignments` table), `/run/rootedops-github-broker/tokens.json` | Intentionally excluded | Never restored on rebuilt hosts; prevents stale assignment reactivation or expired token reuse |
+| Runtime sockets & temporary files | `/run/rootedops-github-broker/broker.sock`, `~/.cache/rootedops-github/` | Recreated dynamically | Recreated by systemd `RuntimeDirectory` and managed harness launches |
+
+### Issue lifecycle (`#318`) durable vs excluded state
+
+- **Durable (restored non-secret)**: `lifecycle_projects` registry entries (repository, ID, `git_auth` mode, allowed profiles, branch rules) and completed `delivery_accepted` / `rootedops.completion_receipt` references (captured optionally by `github_broker_recovery.py capture-backup --orchestration-db ...`).
+- **Excluded (never restored)**: active `lifecycle_assignments`, shared quota reservations, personal `~/.config/gh/hosts.yml` OAuth credentials, and obsolete SSH deploy keys (`~/.ssh/id_*` / `git@github-*` `insteadOf` rules) as a fallback for managed assignments.
+
+### Credential protection, backup integration, and interrupted-assignment recovery
+
+- `backup/backup-stack.sh` optionally invokes `scripts/github_broker_recovery.py capture-backup` + `validate-backup` when `/etc/rootedops/github-broker/config.json` exists, writing `meta/github-broker-backup.json` (`0600`). `scripts/recovery_bundle.py validate` runs `validate_backup_file()` whenever `meta/github-broker-backup.json` is present and fails closed if any PEM key, GitHub token (`ghs_`/`gho_`/`ghp_`/`github_pat_`), JWT, or forbidden `assignments`/`tokens` key appears.
+- `scripts/github_broker_recovery.py verify --after-restore` verifies private key ownership/mode (`0600`, root-owned parents) and PEM structure without printing key bytes, and fails closed if stale `tokens.json`, active restored `assignments`, personal `~/.config/gh/hosts.yml`, legacy deploy-key `insteadOf` rules, or managed workspaces without `core.sshCommand=/bin/false` exist.
+- **Interrupted worker assignment recovery** (`scripts/github_broker_recovery.py recover-interrupted-plan`) strictly preserves the `#216` boundary between **local recovery** (read-only inspection and local checkpointing via `ai_manual_task_recovery.py`, requiring zero GitHub credentials) and **authorized publication/resume** (fresh `rootedops-github assign` + `bind` + newly minted one-hour installation token under operator approval).

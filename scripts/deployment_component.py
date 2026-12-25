@@ -1118,3 +1118,134 @@ class N8nWorkflowsComponent(DeploymentComponent):
             state_digest=canonical_digest(data),
             readback={"reason": reason, "unpublish": data},
         )
+
+
+class GitHubBrokerComponent(DeploymentComponent):
+    """Optional GitHub App credential broker (#317 / PR #328) recovery & verification component.
+
+    Missing external GitHub App credentials never block unrelated clean-host installations:
+    absent broker configuration reports ``status='unconfigured'`` cleanly. When configured
+    (live or synthetic fixture), verifies permissions, private key integrity, and strict
+    post-restore exclusion of stale tokens, active assignments, personal gh OAuth, and SSH fallback.
+    """
+
+    descriptor = ComponentDescriptor(
+        component_id="github-app-broker",
+        component_version="1.0.0",
+        owner="recovery",
+        required_repos={"RootedOps": "pinned"},
+        supported_modes=("fresh-install", "in-place-upgrade", "full-data-recovery"),
+        prerequisites=("core-compose",),
+        quiescence_required=("github-app-broker",),
+        external_credentials=("GITHUB_APP_PRIVATE_KEY",),
+        authorization_required=True,
+        manual_interventions=(
+            {
+                "step": "github-app-broker-secret",
+                "action": "Provision the GitHub App private key from the operator secret store (root:root 0600), verify rootedops-github health, and import non-secret repository policy if enabling broker authentication.",
+            },
+        ),
+    )
+
+    def __init__(self, *, runner=subprocess.run):
+        self.runner = runner
+
+    def _paths(self, ctx: ExecutionContext) -> tuple[Path, Path, Path, Path, bool]:
+        import github_broker_recovery as gbr
+
+        repo = ctx.repos.get("RootedOps") or Path(__file__).resolve().parents[1]
+        cfg = Path(ctx.options.get("github_broker_config") or gbr.DEFAULT_CONFIG_PATH)
+        state = Path(ctx.options.get("github_broker_state_dir") or gbr.DEFAULT_STATE_DIR)
+        run = Path(ctx.options.get("github_broker_run_dir") or gbr.DEFAULT_RUN_DIR)
+        synthetic = bool(ctx.options.get("github_broker_synthetic", False))
+        return repo, cfg, state, run, synthetic
+
+    def preflight(self, ctx: ExecutionContext) -> ComponentResult:
+        import github_broker_recovery as gbr
+
+        repo, cfg, state, run, synthetic = self._paths(ctx)
+        rep = gbr.verify_broker(
+            repo_root=repo,
+            config_path=cfg,
+            state_dir=state,
+            run_dir=run,
+            after_restore=(ctx.mode == "full-data-recovery"),
+            synthetic=synthetic,
+            worker_homes=[Path(p) for p in (ctx.options.get("github_broker_worker_homes") or ())],
+            managed_workspaces=[Path(p) for p in (ctx.options.get("github_broker_workspaces") or ())],
+            runner=self.runner,
+        )
+        return ComponentResult(
+            ok=bool(rep["ok"]),
+            status=rep["status"],
+            state_digest=rep.get("state_digest") or canonical_digest(rep),
+            readback=rep,
+            manual_actions=list(self.descriptor.manual_interventions) if rep["status"] == "unconfigured" else [],
+            error=None if rep["ok"] else rep.get("error") or "; ".join(rep.get("problems") or []),
+        )
+
+    def apply(self, ctx: ExecutionContext) -> ComponentResult:
+        # Never creates or copies private keys, never auto-starts or restores stale assignments.
+        res = self.preflight(ctx)
+        if res.status == "unconfigured":
+            return ComponentResult(
+                ok=True,
+                status="unconfigured",
+                state_digest=res.state_digest,
+                changes=[],
+                readback=res.readback,
+                manual_actions=res.manual_actions,
+            )
+        return res
+
+    def verify(self, ctx: ExecutionContext) -> ComponentResult:
+        return self.preflight(ctx)
+
+    def activate(self, ctx: ExecutionContext, authorization: dict[str, Any]) -> ComponentResult:
+        import github_broker_recovery as gbr
+
+        repo, cfg, state, run, synthetic = self._paths(ctx)
+        if not authorization.get("authorized"):
+            return ComponentResult(ok=False, status="denied", error="Explicit operator authorization required")
+        src = gbr.broker_source_status(repo)
+        if not synthetic and not src["broker_source_present"]:
+            return ComponentResult(
+                ok=False,
+                status="dependency_pending_pr328",
+                readback={"source_status": src},
+                error="GitHub App broker source files require PR #328 to be merged before live activation",
+            )
+        rep = gbr.verify_broker(
+            repo_root=repo,
+            config_path=cfg,
+            state_dir=state,
+            run_dir=run,
+            after_restore=(ctx.mode == "full-data-recovery"),
+            synthetic=synthetic,
+            check_live_health=not synthetic,
+            runner=self.runner,
+        )
+        return ComponentResult(
+            ok=bool(rep["ok"]),
+            status="activated" if rep["ok"] else "activation_blocked",
+            state_digest=rep.get("state_digest") or canonical_digest(rep),
+            readback=rep,
+            error=None if rep["ok"] else "; ".join(rep.get("problems") or []),
+        )
+
+    def rollback_or_fence(self, ctx: ExecutionContext, reason: str) -> ComponentResult:
+        _, _, _, run, synthetic = self._paths(ctx)
+        stopped = False
+        if not synthetic:
+            res = self.runner(
+                ["sudo", "systemctl", "stop", "rootedops-github-broker.service"],
+                capture_output=True, text=True, check=False,
+            )
+            stopped = res.returncode == 0
+        tokens_file = run / "tokens.json"
+        tokens_removed = False
+        if tokens_file.exists():
+            tokens_file.unlink(missing_ok=True)
+            tokens_removed = True
+        readback = {"reason": reason, "service_stopped": stopped, "tokens_removed": tokens_removed, "synthetic": synthetic}
+        return ComponentResult(ok=True, status="fenced", state_digest=canonical_digest(readback), readback=readback)

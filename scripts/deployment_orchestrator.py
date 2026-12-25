@@ -1112,6 +1112,7 @@ def build_default_components(
     from deployment_component import (
         AppsmithArtifactsComponent,
         CoreComposeComponent,
+        GitHubBrokerComponent,
         MushroomProcessDbComponent,
         SignatureGateDbComponent,
         WordPressWooComponent,
@@ -1132,7 +1133,7 @@ def build_default_components(
         run_dir=Path(runtime_binding["run_dir"]),
         runner=runner,
     )
-    return [
+    components: list[DeploymentComponent] = [
         CoreComposeComponent(runner=runner),
         MushroomProcessDbComponent(runner=runner),
         SignatureGateDbComponent(runner=runner),
@@ -1140,6 +1141,9 @@ def build_default_components(
         commerce,
         AppsmithArtifactsComponent(),
     ]
+    if runtime_binding.get("include_github_broker"):
+        components.append(GitHubBrokerComponent(runner=runner))
+    return components
 
 
 def _prepare_runtime_binding(
@@ -1160,6 +1164,11 @@ def _prepare_runtime_binding(
     sg_admin_email: str | None = None,
     sg_admin_first_name: str | None = None,
     sg_admin_last_name: str | None = None,
+    include_github_broker: bool = False,
+    github_broker_config: Path | None = None,
+    github_broker_state_dir: Path | None = None,
+    github_broker_run_dir: Path | None = None,
+    github_broker_synthetic: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build and seal target-specific runtime_binding and component options without production defaults."""
     from deployment_component import build_commerce_profile
@@ -1199,6 +1208,11 @@ def _prepare_runtime_binding(
         "sg_admin_email": sg_admin_email,
         "sg_admin_first_name": sg_admin_first_name,
         "sg_admin_last_name": sg_admin_last_name,
+        "include_github_broker": bool(include_github_broker),
+        "github_broker_config": str(github_broker_config.resolve()) if github_broker_config else None,
+        "github_broker_state_dir": str(github_broker_state_dir.resolve()) if github_broker_state_dir else None,
+        "github_broker_run_dir": str(github_broker_run_dir.resolve()) if github_broker_run_dir else None,
+        "github_broker_synthetic": bool(github_broker_synthetic),
     }
     opts = _options_from_binding(binding)
     return binding, opts
@@ -1214,9 +1228,12 @@ def _options_from_binding(binding: dict[str, Any]) -> dict[str, Any]:
         opts["woo_sha256"] = binding["woo_sha256"]
     if binding.get("skip_woo"):
         opts["skip_woo"] = True
-    for k in ("sg_admin_email", "sg_admin_first_name", "sg_admin_last_name"):
+    for k in ("sg_admin_email", "sg_admin_first_name", "sg_admin_last_name",
+              "github_broker_config", "github_broker_state_dir", "github_broker_run_dir"):
         if binding.get(k):
             opts[k] = binding[k]
+    if binding.get("github_broker_synthetic"):
+        opts["github_broker_synthetic"] = True
     return opts
 
 
@@ -1248,6 +1265,12 @@ def main(argv: list[str] | None = None) -> int:
     p_plan.add_argument("--sg-admin-last-name", default="Admin")
     p_plan.add_argument("--exclusive-stock-owner", default="scoped:rootedops-stock-publisher")
     p_plan.add_argument("--allow-dirty-repos", action="store_true")
+    p_plan.add_argument("--include-github-broker", action="store_true",
+                        help="Include optional GitHub App credential broker (#317) verification component")
+    p_plan.add_argument("--github-broker-config", type=Path, default=None)
+    p_plan.add_argument("--github-broker-state-dir", type=Path, default=None)
+    p_plan.add_argument("--github-broker-run-dir", type=Path, default=None)
+    p_plan.add_argument("--github-broker-synthetic", action="store_true")
 
     p_apply = sub.add_parser("apply", help="Apply or safely resume a sealed deployment plan")
     p_apply.add_argument("plan_path", type=Path)
@@ -1296,6 +1319,11 @@ def main(argv: list[str] | None = None) -> int:
                 sg_admin_email=args.sg_admin_email,
                 sg_admin_first_name=args.sg_admin_first_name if args.sg_admin_email else None,
                 sg_admin_last_name=args.sg_admin_last_name if args.sg_admin_email else None,
+                include_github_broker=args.include_github_broker,
+                github_broker_config=args.github_broker_config,
+                github_broker_state_dir=args.github_broker_state_dir,
+                github_broker_run_dir=args.github_broker_run_dir,
+                github_broker_synthetic=args.github_broker_synthetic,
             )
             components = build_default_components(
                 repos=repos,

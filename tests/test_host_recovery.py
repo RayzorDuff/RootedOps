@@ -497,10 +497,13 @@ class FullRestoreGuards(unittest.TestCase):
         for name in ('erpnext-all-databases.sql.gz','rootedpsyche-wordpress-all-databases.sql.gz'):(backup/'db'/name).touch()
         for name in ('n8n_data.tgz','appsmith_stacks.tgz','rallly-selfhosted_db-data.tgz'):(backup/'volumes'/name).touch()
         keys=env/'decryption.keys';keys.write_text('N8N_ENCRYPTION_KEY=synthetic-preserved-key\nAPPSMITH_ENCRYPTION_PASSWORD=synthetic-password\nAPPSMITH_ENCRYPTION_SALT=synthetic-salt\n');keys.chmod(0o600)
+        from unittest.mock import patch
         selected=full_restore.Recovery(env,backup,['mushroomprocess','n8n','appsmith'],key_file=keys)
         selected.preflight=Mock();selected.dc=Mock(return_value=SimpleNamespace(stdout=''))
         selected.ready=Mock();selected.sql=Mock();selected.volume=Mock()
-        selected.run(None)
+        with patch.object(full_restore,'fence_commerce_workers') as fence:
+            selected.run(None)
+        fence.assert_called_once_with(backup)
         self.assertEqual({c.args[3] for c in selected.volume.call_args_list},{'n8n_data.tgz','appsmith_stacks.tgz'})
         self.assertEqual([c.args[1] for c in selected.sql.call_args_list],['mushroomprocess-bridge-postgres.sql.gz'])
         self.assertEqual([c.args for c in selected.dc.call_args_list], [

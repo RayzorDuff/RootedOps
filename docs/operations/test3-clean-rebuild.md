@@ -25,8 +25,8 @@ Collect every value below **before** starting Stage 1. Never add `rootedops` to 
 
 | Operator-supplied value | How to obtain and verify before beginning |
 | --- | --- |
-| `APPROVED_ROOTEDOPS_SHA` | Exact 40-char commit SHA of merged RootedOps `main` including PR `#306` (reconciled on top of merged `main` `8f263ca` incorporating C.6 PR `#310` and checkout catalog/tax PR `#311`). Confirm via `git ls-remote https://github.com/RayzorDuff/RootedOps.git refs/heads/main`. |
-| `APPROVED_MP_SHA` | `7de8ce3abf735867084c1a53d1918c8b2a4b7eac` (merged MushroomProcess PR `#197`, migrations 103–105, 157 tables). |
+| `APPROVED_ROOTEDOPS_SHA` | Exact 40-char commit SHA of merged RootedOps `main` including PR `#306` (reconciled on top of merged `main` `f56e8db42a498a8b07c874d36993b85d30df2dab`, incorporating C.6 PR `#310`, checkout PR `#311`, commerce refinement `#312`, Ecwid retirement `#313`/`#323`, paid standing completion `#314`/`#319`, n8n `--sudo-docker` `#316`, bounded gh access `#321`, and commerce standing/reboot recovery `#322`/`#325`). Confirm via `git ls-remote https://github.com/RayzorDuff/RootedOps.git refs/heads/main`. |
+| `APPROVED_MP_SHA` | `7c854cd50177ccda9c37c2dcfcdd634282297893` (merged MushroomProcess `main`: C.6 PR `#197` migrations 103–105 + PR `#199` migration 106 catalog storefront details + PR `#206` migration 107 multi-lot harvest batches & QR scanning). |
 | `APPROVED_SG_SHA` | `794ce97f976add7297fdc32addabafe9670c751a` (SignatureGate `main`, 40 tables). |
 | `APPROVED_SG_APPSMITH_SHA256` | `ee26d58474d845ea295d71379fd4923da45fb8ae80160fc53825d86ef7e41370` (matches `SignatureGate/appsmith/EXPORT_PROVENANCE.json` at `32053d4fbe4f96bbe80383fec35b76c78e97af57`). |
 | `WOO_VERSION` & `APPROVED_WOO_ZIP_SHA256` | Download `https://downloads.wordpress.org/plugin/woocommerce.${WOO_VERSION}.zip` (`9.8.5` or your reviewed pinned release) on your operator workstation before Stage 3, inspect the archive version header (`unzip -p woocommerce.${WOO_VERSION}.zip woocommerce/woocommerce.php \| head -n 30`), and record its exact 64-hex SHA-256 (`python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' woocommerce.${WOO_VERSION}.zip`). |
@@ -39,10 +39,20 @@ Collect every value below **before** starting Stage 1. Never add `rootedops` to 
 | Layer | Components | Clean Test3 status |
 | --- | --- | --- |
 | Required baseline infrastructure | Ubuntu 24.04 LTS, Docker Engine & Compose v2, Nginx, UFW, fail2ban, `python3-venv`, Appsmith (`v2.4.2`), PostgreSQL, NocoDB, n8n (`3.6.8`), ERPNext/HRMS/ESS + `rootedops_payroll` + `rootedops_commerce` (pinned `frappe/erpnext:version-16` digest, image-baked `/home/frappe/frappe-bench/assets` symlink, `webserver_host`/`webserver_port` configured for v16 Socket.IO), Documenso (`v2.20.0` + test P12), Listmonk, Tymeslot, Rallly (pinned `26927f47`), Mailpit SMTP sink | Locally functional with generated secrets |
-| Required application schemas & C.6 commerce artifacts | MushroomProcess schema (`migration_manifest.py`, merged C.6 migrations 103–105, 157 tables), restricted roles (`066`/`074`, `mp_shipping_worker` kept `NOLOGIN`), synthetic recipe fixture & Appsmith export; SignatureGate schema (`db/schema.sql`, 40 tables), seeds, initial Directory Manager & provenance-checked Appsmith export; Dank & Rooted Psyche WordPress + pre-approved SHA-256 offline WooCommerce ZIP; C.6 `commerce-release` (ordered schema → stock identity → mandatory `066`/`074`/`104` role verification, grants, ERPNext/WP checks, Git-managed n8n catalog workflows imported inactive) | Installed and verified by a single `deploy-apply` run |
-| Optional profiles (disabled by default) | Authentik (`identity`), MailFlow (`mail`), LibreChat / LibreChat Kids (AI keys blank), Omnigent (`omnigent`) | `COMPOSE_PROFILES=""`; opt-in separately |
-| Intentionally unavailable external integrations | Google OAuth, Clover/payments, USPS shipping/postage, Google Drive/rclone board mounts (read-only local fixtures), external SMTP, AI provider keys, Dell inference tunnel, remote backups, production commerce timers | Absent and disabled; never copy production credentials |
-| Concurrent / deferred workstreams | OrgWorks, custom MailFlow images, repeatable Omnigent rollout (`#300`/`#309`), worker GitHub access (`#295`) | Separately managed; do not merge unfinished branches |
+| Required application schemas & C.6 commerce artifacts | MushroomProcess schema (`migration_manifest.py`, merged migrations 103–107), restricted roles (`066`/`074`, `mp_shipping_worker` kept `NOLOGIN`), synthetic recipe fixture & Appsmith export; SignatureGate schema (`db/schema.sql`, 40 tables), seeds, initial Directory Manager & provenance-checked Appsmith export; Dank & Rooted Psyche WordPress + pre-approved SHA-256 offline WooCommerce ZIP; C.6 `commerce-release` (ordered schema → stock identity → mandatory `066`/`074`/`104` role verification, grants, ERPNext/WP checks, `#322` `reboot_recovery` readback, Git-managed n8n catalog workflows imported inactive via `--sudo-docker`) | Installed and verified by a single `deploy-apply` run |
+| Optional profiles & host services (disabled by default) | Authentik (`identity`), MailFlow (`mail`), LibreChat / LibreChat Kids (AI keys blank), Omnigent (`omnigent`), GitHub App credential broker (`#317`, synthetic fixture supported via `github_broker_recovery.py`; live install awaits PR `#328`) | `COMPOSE_PROFILES=""`; opt-in separately without blocking baseline |
+| Intentionally unavailable external integrations | Google OAuth, Clover/payments, USPS shipping/postage, Google Drive/rclone board mounts (read-only local fixtures), external SMTP, AI provider keys, Dell inference tunnel, remote backups, production commerce timers, live GitHub App private key | Absent and disabled; never copy production credentials |
+| Concurrent / deferred workstreams | GitHub App broker (PR `#328`), `#318` issue lifecycle (PR `#327`), MushroomProcess migration registry PR `#201` & admin settings PR `#205`, OrgWorks (`#181`), custom MailFlow images (`#180`), repeatable Omnigent rollout (`#300`/`#309`), dynamic catalog four-participant PR `#273` / `#326` | Separately managed; do not merge unfinished branches |
+
+## Five-tier Test3 acceptance model
+
+Distinguish clearly which acceptance tier each check belongs to:
+
+1. **Tier 1 — Installer-only clean-host acceptance (no external credentials)**: Ubuntu 24.04 bootstrap (`linode_bootstrap.sh`), sealed `deploy-plan` / `deploy-apply` / `deploy-verify`, ERPNext v16 6-app build & `--force-recreate`, MushroomProcess (`7c854cd501`, migrations 103–107) & SignatureGate (`794ce97f`) schema + roles, WordPress/offline WooCommerce, inactive n8n workflows, Stage 5 local browser walkthrough, and `audit-credentials`.
+2. **Tier 2 — Synthetic backup & restore acceptance (no external credentials)**: Local-only `backup-stack.sh` snapshot (`:local:$HOME/test3-backups`), `SHA256SUMS` + `recovery_bundle.py validate`, and synthetic GitHub App broker fixture (`github_broker_recovery.py prepare-synthetic`, `validate-backup`, `verify --after-restore --synthetic`, plus negative hygiene/secret-leak checks).
+3. **Tier 3 — In-place upgrade acceptance**: Prior C.6 isolated upgrade evidence (`86a9f8b5` → `7de8ce3a`, migrations 103–105, existing C.5.2 `mp_stock_publisher` grant narrowing without credential rotation) remains valid for the C.6 core contract; advancing an existing database across newly merged migrations `106`–`107` (`7c854cd501`) and exercising `#322` commerce standing/reboot enrollment (`deploy_commerce_release_b.py enroll` / `standing` / `fence`) should be validated on the rebuilt Test3 target or dedicated synthetic upgrade fixture.
+4. **Tier 4 — Interrupted installation & recovery acceptance**: Proven in deterministic + live Scenarios D/E (outer orchestrator stored-inner-plan & original dump retention across interruption, n8n import→republish resume, and two-phase `github_broker_recovery.py recover-interrupted-plan` separating local checkpoint recovery from fresh operator-authorized publication).
+5. **Tier 5 — Separately authorized live-service qualification**: Live GitHub App broker 13-row qualification (once PR `#328` merges and a test App key is provisioned), live Clover/USPS/Google OAuth/external SMTP/remote Drive integrations — strictly outside the credential-free clean Test3 exercise.
 
 **Capacity and duration estimates:**
 
@@ -199,7 +209,7 @@ Set these session variables once on the **new Test3 host as non-root `rootedops`
 
 ```bash
 export APPROVED_ROOTEDOPS_SHA="REPLACE_WITH_APPROVED_40_CHAR_ROOTEDOPS_SHA"
-export APPROVED_MP_SHA="7de8ce3abf735867084c1a53d1918c8b2a4b7eac"
+export APPROVED_MP_SHA="7c854cd50177ccda9c37c2dcfcdd634282297893"
 export APPROVED_SG_SHA="794ce97f976add7297fdc32addabafe9670c751a"
 export APPROVED_SG_APPSMITH_SHA256="ee26d58474d845ea295d71379fd4923da45fb8ae80160fc53825d86ef7e41370"
 export WOO_VERSION="9.8.5"
@@ -645,6 +655,30 @@ sudo python3 "$HOME/RootedOps/scripts/recovery_bundle.py" validate "$LATEST_SNAP
 
 - **Expected result**: `audit-credentials` returns `"ok": true` with zero external secrets and zero `/mnt/GoogleDrive-*` directories; local synthetic `backup-stack.sh` snapshot passes `SHA256SUMS` and `recovery_bundle.py validate` with zero remote Google Drive traffic.
 - **Stop condition**: Any non-blank external credential, enabled external flag, or backup validation failure.
+
+### 6.1b Synthetic GitHub App broker recovery & negative hygiene validation (Tier 2, credential-free)
+
+Validate the GitHub App credential broker (`#317`) and `#318` lifecycle recovery contract without any live GitHub App credentials or private keys:
+
+- **Where / As whom / Cwd**: New Test3 host as non-root `rootedops` (`$HOME/RootedOps`).
+- **Command**:
+
+```bash
+python3 scripts/github_broker_recovery.py inventory
+python3 scripts/github_broker_recovery.py prepare-synthetic --output-dir "$HOME/test3-broker-synthetic"
+python3 scripts/github_broker_recovery.py validate-backup "$HOME/test3-broker-synthetic/github-broker-backup.json"
+python3 scripts/github_broker_recovery.py verify \
+  --config "$HOME/test3-broker-synthetic/etc/github-broker/config.json" \
+  --state-dir "$HOME/test3-broker-synthetic/state" \
+  --run-dir "$HOME/test3-broker-synthetic/run" \
+  --after-restore --synthetic
+python3 scripts/github_broker_recovery.py recover-interrupted-plan \
+  --task-id test3-synthetic-1 --workspace "$HOME/workspaces/rootedops-test" \
+  --repository RayzorDuff/RootedOps --account ai-dank
+rm -rf "$HOME/test3-broker-synthetic"
+```
+
+- **Expected result**: All commands return `"ok": true`; `prepare-synthetic` verifies an ephemeral RSA test key (`0600`), non-secret `github-broker-backup.json` with zero secret leaks and zero active assignments, and `--after-restore --synthetic` returns `"status": "verified"`. (Live GitHub App broker activation remains separately gated until PR `#328` merges and an approved test App key is provisioned.)
 
 ### 6.2 Reboot persistence, artifact registration, and worker pool return
 
