@@ -136,12 +136,18 @@ function rootedops_checkout_pickup_origin(string $method): ?array {
 /**
  * Send native Woo monetary fields and the current configured pickup origin.
  */
-function rootedops_checkout_tax_payload($order, string $nonce): array {
+function rootedops_checkout_tax_payload($order, string $nonce, bool $cash = false): array {
     rest_get_server();
     $request = new WP_REST_Request('GET', '/wc/v3/orders/' . $order->get_id());
     $request->set_param('context', 'view');
     $controller = new WC_REST_Orders_Controller();
-    $native = $controller->prepare_object_for_response($order, $request)->get_data();
+    $source = $order;
+    if ($order->get_changes()) {
+        // The REST response omits unsaved changes, such as an address saved together with the status.
+        $source = clone $order;
+        $source->apply_changes();
+    }
+    $native = $controller->prepare_object_for_response($source, $request)->get_data();
     $pick = static function (array $row, array $keys): array {
         return array_intersect_key($row, array_fill_keys($keys, true));
     };
@@ -149,6 +155,9 @@ function rootedops_checkout_tax_payload($order, string $nonce): array {
         'date_created_gmt', 'date_modified_gmt', 'prices_include_tax', 'total', 'total_tax', 'cart_tax',
         'shipping_tax', 'shipping_total', 'discount_total', 'discount_tax']);
     $data['checkout_nonce'] = $nonce;
+    if ($cash) {
+        $data['tender'] = 'cash';
+    }
     $data['shipping'] = $pick($native['shipping'], ['country', 'state', 'postcode', 'city', 'address_1', 'address_2']);
     $data['billing'] = $pick($native['billing'], ['country', 'state', 'postcode', 'city']);
     $data['meta_data'] = [];
@@ -241,7 +250,9 @@ function rootedops_checkout_tax_failure($response, string $operation): string {
     return 'Checkout tax ' . $operation . ' refused: ' . $error;
 }
 
-function rootedops_verify_before_payment($order, ?string $pay_method = null): void {
+function rootedops_verify_before_payment($order, ?string $pay_method = null, bool $persist = true): void {
+    // Cash is paid later, so its evidence is not tied to a card payment within the next minutes.
+    $cash = ($pay_method ?? $order->get_payment_method()) === 'cod' && $order->get_total() > 0;
     $config = apply_filters('rootedops_checkout_tax_configuration', null);
     $url = is_array($config) ? parse_url($config['url'] ?? '') : false;
     if (!$url || ($url['scheme'] ?? '') !== 'https' || empty($url['host'])
@@ -258,7 +269,7 @@ function rootedops_verify_before_payment($order, ?string $pay_method = null): vo
     rootedops_checkout_jurisdiction($order);
     $nonce = bin2hex(random_bytes(16));
     $response = rootedops_checkout_tax_post($config['url'], $config,
-        json_encode(rootedops_checkout_tax_payload($order, $nonce), JSON_THROW_ON_ERROR));
+        json_encode(rootedops_checkout_tax_payload($order, $nonce, $cash), JSON_THROW_ON_ERROR));
     if (is_wp_error($response) || wp_remote_retrieve_response_code($response) !== 200) {
         throw new RuntimeException(rootedops_checkout_tax_failure($response, 'verification'));
     }
@@ -268,7 +279,8 @@ function rootedops_verify_before_payment($order, ?string $pay_method = null): vo
     if ($proof['order_id'] !== $order->get_id() || $proof['nonce'] !== $nonce
         || $proof['policy_sha256'] !== $config['policy_sha256'] || $proof['site_key'] !== $config['site_key']
         || empty($config['merchant_id']) || $proof['merchant_id'] !== $config['merchant_id']
-        || $proof['version'] !== 1 || !is_int($proof['expires_at']) || time() >= $proof['expires_at']
+        || $proof['version'] !== ($cash ? 2 : 1) || ($proof['tender'] ?? '') !== ($cash ? 'cash' : '')
+        || !is_int($proof['expires_at']) || time() >= $proof['expires_at']
         || !preg_match('/^[a-f0-9]{64}$/D', $envelope['signature'])) {
         throw new RuntimeException('Checkout tax verification unavailable');
     }
@@ -280,7 +292,9 @@ function rootedops_verify_before_payment($order, ?string $pay_method = null): vo
         unset($envelope['jurisdiction']);
     }
     $order->update_meta_data('rootedops_checkout_tax_v1', json_encode($envelope, JSON_THROW_ON_ERROR));
-    $order->save_meta_data();
+    if ($persist) {
+        $order->save_meta_data();
+    }
 }
 
 function rootedops_checkout_tax_gate($order, string $route): void {
@@ -485,6 +499,10 @@ function rootedops_order_tax_context(): WeakMap {
 }
 
 add_action('woocommerce_order_before_calculate_taxes', static function ($location, $order) {
+    if (rootedops_dynamic_tax_enabled() && rootedops_is_admin_order($order)) {
+        rootedops_admin_order_taxes((array) $location, $order);
+        return;
+    }
     if (!rootedops_dynamic_tax_enabled() || $order->get_created_via() !== 'store-api'
         || !$order->has_status(['checkout-draft', 'pending', 'failed'])) {
         return;
@@ -540,6 +558,196 @@ function rootedops_restore_order_item_tax($item): void {
 
 add_action('woocommerce_order_item_after_calculate_taxes', 'rootedops_restore_order_item_tax', PHP_INT_MAX);
 add_action('woocommerce_order_item_shipping_after_calculate_taxes', 'rootedops_restore_order_item_tax', PHP_INT_MAX);
+
+/** Orders that a store administrator enters by hand. A new one is an auto-draft until it is first saved. */
+function rootedops_is_admin_order($order): bool {
+    return $order->get_created_via() === 'admin' || $order->has_status('auto-draft');
+}
+
+/** Keep the reason why tax is missing until the next calculation. It never contains an address or a product. */
+function rootedops_admin_tax_notice($order, string $message): void {
+    $message === '' ? $order->delete_meta_data('_rootedops_tax_notice')
+        : $order->update_meta_data('_rootedops_tax_notice', $message);
+}
+
+/**
+ * The WooCommerce order screen saves only the method, not the shipping zone instance or pickup location that the
+ * reviewed tax policy names. Find the one it can mean, or refuse.
+ */
+function rootedops_admin_order_method($order): string {
+    $lines = array_values($order->get_shipping_methods());
+    if (count($lines) !== 1 || in_array($lines[0]->get_method_id(), ['', 'other'], true)) {
+        throw new DomainException('Add exactly one shipping line and choose its shipping or pickup method.');
+    }
+    $line = $lines[0];
+    $id = $line->get_method_id();
+    if ($id === 'pickup_location') {
+        $locations = array_filter((array) get_option('pickup_location_pickup_locations', []), static function ($location) {
+            return !empty($location['enabled']) && wc_string_to_bool($location['enabled']);
+        });
+        // WooCommerce orders keep no location number, so more than one location cannot be told apart.
+        if (array_keys($locations) !== [0]) {
+            throw new DomainException('Tax for pickup needs exactly one enabled pickup location, the first in the list.');
+        }
+        $line->set_instance_id(0);
+        $line->update_meta_data('pickup_location', wp_kses_post($locations[0]['name']));
+        $line->update_meta_data('_pickup_location_address', $locations[0]['address']);
+        return 'pickup_location:0';
+    }
+    $zone = WC_Shipping_Zones::get_zone_matching_package(['destination' => [
+        'country' => $order->get_shipping_country(), 'state' => $order->get_shipping_state(),
+        'postcode' => $order->get_shipping_postcode(), 'city' => $order->get_shipping_city(),
+    ]]);
+    $methods = array_filter($zone->get_shipping_methods(true), static fn($method) => $method->id === $id);
+    if (count($methods) > 1) {
+        $current = (int) $line->get_instance_id();
+        $title = strtolower(trim($line->get_method_title()));
+        $methods = array_filter($methods, static fn($method) => $current
+            ? (int) $method->get_instance_id() === $current : strtolower(trim($method->get_title())) === $title);
+    }
+    if (count($methods) !== 1) {
+        throw new DomainException('This shipping method is not offered for the address, or its name does not match one method. '
+            . 'Use the exact name of a shipping method in the address\'s zone.');
+    }
+    $line->set_instance_id(reset($methods)->get_instance_id());
+    return $id . ':' . $line->get_instance_id();
+}
+
+/** Calculate tax for an administrator's order with the same ERPNext-reviewed service as the checkout. */
+function rootedops_admin_order_taxes(array $location, $order): void {
+    $context = rootedops_order_tax_context();
+    $items = $order->get_items();
+    $lines = $order->get_shipping_methods();
+    if (!is_admin() || !current_user_can('edit_shop_orders') || !$order->is_editable()) {
+        // For example when the customer pays the order: keep the tax that the administrator confirmed.
+        foreach ($items + $lines as $item) {
+            $context[$item] = $item->get_taxes();
+        }
+        return;
+    }
+    $rates = [];
+    try {
+        if ($order->has_status('auto-draft')) {
+            throw new DomainException('Save the order first, then choose Recalculate.');
+        }
+        if ($order->get_fees()) {
+            throw new DomainException('Remove the fee line. Fees have no reviewed tax treatment.');
+        }
+        $method = rootedops_admin_order_method($order);
+        $address = array_intersect_key($order->get_address('shipping'), array_fill_keys(
+            ['country', 'state', 'postcode', 'city', 'address_1', 'address_2'], true
+        ));
+        if (!in_array(strtok($method, ':'), ['pickup_location', 'local_pickup'], true)) {
+            try {
+                [$saved] = rootedops_jurisdiction_address($address);
+            } catch (RuntimeException $error) {
+                throw new DomainException('Enter the full shipping address, save the order, then choose Recalculate.');
+            }
+            // The screen sends the address that is typed in, without the street. Only the saved one is complete.
+            foreach (['country', 'state', 'postcode', 'city'] as $field) {
+                if (isset($location[$field]) && strcasecmp(trim((string) $location[$field]), $saved[$field]) !== 0) {
+                    throw new DomainException('The address was changed. Save the order, then choose Recalculate.');
+                }
+            }
+        }
+        $products = array_values(array_unique(array_map(static function ($item) {
+            return (int) ($item->get_variation_id() ?: $item->get_product_id());
+        }, $items)));
+        sort($products);
+        if ($products) {
+            $quotes = rootedops_dynamic_tax_request(apply_filters('rootedops_checkout_tax_configuration', null),
+                ['address' => $address, 'method' => $method, 'products' => $products]);
+            foreach ($products as $product) {
+                $rates[$product] = rootedops_dynamic_native_rates($quotes[$product] ?? null);
+            }
+        }
+        rootedops_admin_tax_notice($order, '');
+    } catch (Throwable $error) {
+        $rates = [];
+        // Other errors are in the rootedops-checkout-tax log, with the correlation of the ERPNext tax service.
+        rootedops_admin_tax_notice($order, $error instanceof DomainException ? $error->getMessage()
+            : 'The tax service refused this order. See the log rootedops-checkout-tax.');
+    }
+    foreach ($items as $item) {
+        $rate = $rates[$item->get_variation_id() ?: $item->get_product_id()] ?? [];
+        $context[$item] = ['total' => WC_Tax::calc_tax($item->get_total(), $rate, false),
+            'subtotal' => WC_Tax::calc_tax($item->get_subtotal(), $rate, false)];
+    }
+    foreach ($lines as $item) {
+        $context[$item] = ['total' => []];
+    }
+}
+
+add_action('woocommerce_admin_order_totals_after_tax', static function ($order_id): void {
+    $order = wc_get_order($order_id);
+    $message = $order ? (string) $order->get_meta('_rootedops_tax_notice') : '';
+    if ($message !== '') {
+        echo '<tr><td colspan="3" class="rootedops-tax-error" style="color:#b32d2e;text-align:right"><strong>'
+            . esc_html('Sales tax is NOT calculated. ' . $message) . '</strong></td></tr>';
+    }
+});
+
+function rootedops_cash_orders_enabled(): bool {
+    return rootedops_checkout_tax_required() && defined('ROOTEDOPS_MP_CASH_ENABLED') && ROOTEDOPS_MP_CASH_ENABLED === true;
+}
+
+/** Everything that the tax verification covers, without its nonce, the status and later timestamps. */
+function rootedops_cash_tax_facts($order): string {
+    $facts = array_diff_key(rootedops_checkout_tax_payload($order, '', true),
+        array_flip(['checkout_nonce', 'status', 'date_modified_gmt', 'date_paid_gmt', 'meta_data']));
+    return hash('sha256', json_encode($facts, JSON_THROW_ON_ERROR));
+}
+
+/**
+ * An administrator's cash order is released when it is set to Processing. Verify its tax at that moment, as the
+ * checkout does before payment. Without a verified tax the order stays Pending and nothing is sent or reserved.
+ */
+add_action('woocommerce_before_order_object_save', static function ($order): void {
+    if (!rootedops_cash_orders_enabled() || !$order instanceof WC_Order || $order instanceof WC_Order_Refund
+        || $order->get_created_via() !== 'admin' || $order->get_payment_method() !== 'cod' || $order->get_total() <= 0
+        || ($order->get_changes()['status'] ?? '') !== 'processing' || !$order->get_id()) {
+        return;
+    }
+    $before = new WC_Order($order->get_id());
+    if (!$before->has_status(['auto-draft', 'pending', 'on-hold', 'failed'])
+        || $before->get_meta('_rootedops_mp_cash_receipt', true)) {
+        return;
+    }
+    try {
+        $facts = rootedops_cash_tax_facts($order);
+        if ($order->get_meta('rootedops_checkout_tax_v1')
+            && hash_equals($facts, (string) $order->get_meta('_rootedops_cash_tax_facts'))) {
+            return; // Back from On hold without a change. ERPNext already holds this exact evidence.
+        }
+        rootedops_verify_before_payment($order, 'cod', false);
+        $order->update_meta_data('_rootedops_cash_tax_facts', $facts);
+        return;
+    } catch (Throwable $error) {
+        $created = $order->get_date_created();
+        $message = $created && gmdate('Y-m-d', $created->getTimestamp()) !== gmdate('Y-m-d')
+            ? 'Set the order date to now, choose Recalculate, then set the order to Processing again.'
+            : 'Choose Recalculate and correct what it reports, then set the order to Processing again.';
+    }
+    $message = 'This cash order stays Pending payment because its sales tax could not be verified. ' . $message;
+    $order->set_status('pending', false);
+    $order->set_date_paid(null);
+    $order->add_order_note($message);
+    if (is_admin() && class_exists('WC_Admin_Meta_Boxes')) {
+        WC_Admin_Meta_Boxes::add_error($message);
+    }
+}, -950);
+
+/** Offer cash only when it is approved for this store and limited to named delivery or pickup methods. */
+add_filter('woocommerce_available_payment_gateways', static function ($gateways) {
+    if (isset($gateways['cod']) && rootedops_checkout_tax_required()) {
+        $config = apply_filters('rootedops_checkout_tax_configuration', null);
+        if (!rootedops_cash_orders_enabled() || !in_array('cod', (array) ($config['gateways'] ?? []), true)
+            || empty($gateways['cod']->enable_for_methods)) {
+            unset($gateways['cod']);
+        }
+    }
+    return $gateways;
+}, PHP_INT_MAX);
 
 // A private directory mount permits atomic replacement without a PHP restart.
 if (defined('ROOTEDOPS_CHECKOUT_CATALOG_FILE')) {

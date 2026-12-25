@@ -8,6 +8,7 @@ from pathlib import Path
 from time import monotonic
 from wsgiref.simple_server import make_server
 
+import cash_orders
 from catalog_mapping import SUPPORTED_CATALOG_MODES, load_reviewed_cohort, merge_order_admission_config, validate_legacy_24_rollback
 from clover_sandbox import CloverSandboxEvidence, CloverUnavailable
 from customer_signals import ERPRequestError, request_erp_customer
@@ -332,10 +333,16 @@ def routine_cycle(inbox, mp, config):
         if clover.merchant != finance.get('merchant_id'):
             raise ValueError('Clover merchant differs from routine financial policy')
         secret = os.environ['COMMERCE_CAPTURE_EVIDENCE_KEY']
+    cash = cash_orders.load_policy(config)
     outcomes = []
+    if cash:
+        # A recorded receipt does not wait for the admission of other orders.
+        outcomes += cash_orders.post_receipts(
+            mp, erp, SITE, cash, os.environ.get('COMMERCE_CASH_EVIDENCE_KEY'),
+            partial(woo_request, config['woo_origin'], os.environ['WOO_MP_AUTHORIZATION'], 'POST', destination=DEST))
     proof_required = tax.get('prepayment_required') is True
     deadline = monotonic() + 60
-    for order_id in inbox.routine_order_ids(SITE, cutoff.isoformat() + '+00:00', due_only=proof_required):
+    for order_id in inbox.routine_order_ids(SITE, cutoff.isoformat() + '+00:00', due_only=proof_required, cash=cash is not None):
         if proof_required and monotonic() >= deadline:
             break
         key = ('woocommerce', SITE, order_id)
@@ -358,6 +365,8 @@ def routine_cycle(inbox, mp, config):
         # Ingest later lifecycle receipts even when the reservation already exists.
         config_for_order = pilot_config(config, mp=mp, order_id=order_id)
         config_for_order['channel_tax_policy'] = tax
+        # An admitted cash order still needs its later changes, such as a cancellation, after cash is turned off.
+        config_for_order['cash_receipt_pilot'] = cash is not None or ledger.get('mp_status') != 'missing'
         if config.get('guided_decisions'):
             config_for_order['guided_config'] = config
         if operator_decision is not None:
@@ -375,7 +384,8 @@ def routine_cycle(inbox, mp, config):
             event, _ = inbox.completed_woo_payment_source(key)
         except ValueError:
             continue
-        if (event.get('payment_processor') not in ('clover', 'no_payment_required') or event.get('refunds')
+        if (event.get('payment_processor') not in ('clover', 'no_payment_required', *(('cash',) if cash else ()))
+                or event.get('refunds')
                 or event['status'] not in ('processing', 'completed')
                 or 'channel_tax_evidence' not in event
                 or gift_only and event['payment_processor'] != 'no_payment_required'):
@@ -398,7 +408,10 @@ def routine_cycle(inbox, mp, config):
         if claim is None:
             continue
         try:
-            if event['payment_processor'] == 'no_payment_required':
+            if event['payment_processor'] == 'cash':
+                # No payment is claimed here. The ledger is read again: this cycle may have staged the order.
+                outcome['capture'] = cash_orders.admit(mp, key, event, order_ledger(mp, key), cash)
+            elif event['payment_processor'] == 'no_payment_required':
                 finance_result = reconcile_zero_balance(
                     inbox, mp, erp, key, production=True,
                     routine_policy_id=finance['policy_id'],
@@ -433,7 +446,7 @@ def routine_cycle(inbox, mp, config):
                 )
         else:
             inbox.note_routine_financial_result(key, event['event_id'], claim)
-            if approved and hasattr(inbox, 'note_decision_outcome'):
+            if approved and event['payment_processor'] != 'cash' and hasattr(inbox, 'note_decision_outcome'):
                 inbox.note_decision_outcome(
                     approved['decision_id'], outcome='completed',
                     detail={

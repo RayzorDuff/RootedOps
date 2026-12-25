@@ -2,6 +2,7 @@
 
 Durable decisions describe context, alternatives, the choice and consequences. They do not duplicate operator instructions or become a chronological task log.
 
+- [Administrator orders and cash](cash-orders.md) keeps tax with ERPNext and accepts only an operator's receipt as evidence of a cash payment.
 - [Catalog request execution](catalog-request-execution.md) runs operator-authorized catalog requests from n8n through socket-activated, token- and marker-gated host endpoints instead of terminal commands, daemons or shell access.
 - [Commerce standing authorization](commerce-standing-authorization.md) lets an ordinary reboot resume what an operator authorized on one installation, and keeps rebuilt, restored and copied hosts off.
 - [Commerce tax determination](commerce-tax-determination.md) compares provider options and identifies checkout verification and rollout gates.

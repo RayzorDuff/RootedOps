@@ -878,10 +878,23 @@ def _redacted_decision(row):
     }
 
 
+def _cash_due(report, raw_order, ledger):
+    """Restate the report of an admitted cash order whose payment is not posted yet. True while cash is due."""
+    if (not isinstance(raw_order, dict) or raw_order.get('payment_method') != 'cod' or ledger.get('payment_entry')
+            or report.get('next_step') not in ('verify_financial_evidence_and_reservation', 'verify_invoice_link')):
+        return False
+    released = report['next_step'] == 'verify_invoice_link'
+    report.update(payment_evidence='cash_due', fulfillment_prerequisites_verified=released,
+                  next_step='review_fulfillment_workspace' if released else 'await_cash_receipt',
+                  admission_stage='fulfillment' if released else 'payment')
+    return True
+
+
 def evaluate_admission(base_report, *, receipts, ledger, raw_order=None, payload=None, config=None,
                        decisions=None, actor=None, site=None, order_id=None):
     """Augment an admission_status() report with typed blockers, amounts, and operational states."""
     report = dict(base_report)
+    cash_due = _cash_due(report, raw_order, ledger)
     actor_norm = normalize_actor(actor)
     actor_roles = actor_roles_for(actor_norm, config)
     amounts = extract_order_amounts(raw_order)
@@ -928,6 +941,12 @@ def evaluate_admission(base_report, *, receipts, ledger, raw_order=None, payload
     if report.get('fulfillment_prerequisites_verified'):
         op_state = 'ready_for_fulfillment'
         summary = 'Order admission is complete and inventory reservation is confirmed. Ready for product assignment.'
+        if cash_due:
+            summary += ' The customer still has to pay in cash.'
+    elif cash_due:
+        op_state = 'processing'
+        summary = ('The order is admitted and its stock is held. '
+                   'Record the cash payment on the Fulfillment page to release it for preparation.')
     elif not current:
         op_state = 'processing'
         summary = 'Waiting for the authenticated WooCommerce order receipt to arrive in the intake inbox.'
@@ -1080,7 +1099,8 @@ def evaluate_admission(base_report, *, receipts, ledger, raw_order=None, payload
 
     report.update(
         operational_state=op_state,
-        operational_label=OPERATIONAL_LABELS[op_state],
+        operational_label=('Awaiting cash payment' if cash_due and op_state == 'processing'
+                           else OPERATIONAL_LABELS[op_state]),
         summary=summary,
         order_identity=order_identity,
         amounts=amounts,

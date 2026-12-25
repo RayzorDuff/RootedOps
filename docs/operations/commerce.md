@@ -1208,6 +1208,18 @@ that is down blocks payment. Look for sanitized `checkout_tax` error codes
 and correlation IDs in the service journal. Keep the authorization marker
 absent across restore until the checkout environment is re-reviewed.
 
+#### Orders entered by an administrator
+
+With checkout tax and dynamic Colorado tax enabled, **Recalculate** on the WooCommerce order screen uses the same ERPNext-reviewed tax service as the checkout.
+
+1. Add the products and exactly one shipping line. Choose its method. For delivery, use the exact name of a shipping method in the address's zone. For pickup, choose *Pickup*; tax for pickup needs exactly one enabled pickup location, the first in the list.
+2. Enter the full shipping address and choose **Create** or **Update**. The tax service needs the saved street address.
+3. Choose **Recalculate** and compare the tax. If tax could not be calculated, the totals show *Sales tax is NOT calculated* with the reason. The reason stays there until the next successful calculation. After a successful calculation, an empty tax means that the reviewed tax is zero.
+
+Fee lines have no reviewed tax treatment and are refused. A request that the tax service refused is in the WooCommerce log `rootedops-checkout-tax` with a correlation ID. The Clover notice about manual entry on this screen has nothing to do with tax.
+
+An order that the customer pays by card through the payment link keeps the calculated tax and is verified again when it is paid. Create it on the UTC day on which it is paid.
+
 #### Tax shown to customers
 
 The cart and checkout name each tax in plain words, for example *Colorado State Tax*. The stored WooCommerce rate
@@ -1516,6 +1528,108 @@ The order must also have matching admitted payment evidence and a terminal recei
 3. Follow the activation steps above with `plan --paid-completion-review "$REVIEW"` and set `DANK_MP_PAID_COMPLETION_POLICY` to the same `policy_id`. `DANK_MP_CLOVER_MERCHANT` and `DANK_MP_COMPLETION_KEY` must already be set.
 
 To turn it off, set `enabled` to `false` and activate again, or clear both `DANK_MP_PAID_COMPLETION_*` settings and recreate WordPress. The journal lists what each waiting order is waiting for. Completion records are the worker ledger and the WooCommerce order receipt.
+
+#### Orders paid in cash
+
+A cash order uses the WooCommerce method *Cash on delivery* (`cod`). WooCommerce sets such an order to *Processing* before anybody has paid, so RootedOps never reads that status as payment. The payment date stays empty until a cash receipt is recorded in MushroomProcess.
+
+| Order | What the operator does | When it can be prepared |
+| --- | --- | --- |
+| Cash already received | Enter the order as described [above](#orders-entered-by-an-administrator) with *Cash on delivery*, set it to Processing, then record the cash on Product Fulfillment | At once for an approved method, otherwise after the cash is recorded |
+| Pay at pickup or on local delivery | Nothing. Record the cash when the customer pays | As soon as the order is admitted, if its exact method is approved |
+| Paid by card, or nothing to pay | Unchanged | Unchanged |
+
+Setting an administrator's cash order to Processing verifies its tax first. If that fails, the order stays *Pending payment*, an order note gives the reason, and nothing is reserved. The order date and the change to Processing must be on the same UTC day.
+
+What happens to the money and the documents:
+
+- ERPNext holds a draft Sales Order and no invoice or payment while the cash is due.
+- The recorded receipt lets the order worker submit the Sales Order and post one Sales Invoice and one Payment Entry to the approved cash account, dated on the UTC day the cash was recorded. WooCommerce then gets the payment date.
+- A repeated receipt finds the same documents. A partial amount or a second receipt is refused.
+- A cancelled unpaid order releases its stock. Its draft Sales Order stays for accounting to remove.
+- Emails that an order is ready for pickup, ready for local delivery or on its way state the amount due in cash.
+
+**Enable it.** Install MushroomProcess migration 109, this release and the MushroomProcess Appsmith export first. Every setting is off by default.
+
+1. List the ERPNext accounts that can receive the cash. This reads only. Use an account of the company in `commerce_routine_order`; to keep cash that is not yet deposited apart from the bank, choose or create one of type *Cash*.
+
+```bash
+sudo docker exec erpnext-backend bench --site "$ERP_SITE" execute frappe.get_all --kwargs "{'doctype': 'Account', 'filters': {'root_type': 'Asset', 'account_type': ['in', ['Cash', 'Bank']], 'account_currency': 'USD', 'is_group': 0, 'disabled': 0}, 'fields': ['company', 'name', 'account_type'], 'order_by': 'company, name'}"
+```
+
+2. In `.env`, set `COMMERCE_CASH_ACCOUNT` to the exact `name` and `COMMERCE_CASH_REVIEW_REFERENCE` to the approval. `COMMERCE_CASH_MAX_ORDER_TOTAL` limits a single cash order; empty uses the limit of the routine order policy. Generate the key, write a candidate of the ERPNext site configuration, compare it, and install it. `ERP_SITE_CONFIG` is the full host path of `site_config.json`. Repeat this step after changing one of these values.
+
+```bash
+sudo python3 scripts/commerce_credentials.py generate --dotenv "$PWD/.env" --name COMMERCE_CASH_EVIDENCE_KEY
+sudo install -m 600 "$ERP_SITE_CONFIG" "$ERP_SITE_CONFIG.before-cash"
+sudo python3 scripts/commerce_cash_config.py --dotenv "$PWD/.env" \
+  --site-config "$ERP_SITE_CONFIG.before-cash" --output "$ERP_SITE_CONFIG.cash"
+sudo chown --reference="$ERP_SITE_CONFIG" "$ERP_SITE_CONFIG.cash"
+sudo chmod --reference="$ERP_SITE_CONFIG" "$ERP_SITE_CONFIG.cash"
+sudo mv "$ERP_SITE_CONFIG.cash" "$ERP_SITE_CONFIG"
+```
+
+   The tool prints the company, account and limit, never the key. ERPNext checks the account again whenever it posts a receipt.
+
+3. In `commerce-order.json`, set `cash_orders_enabled` to `true`, check `woo_origin`, and add the block below to `routine_order_policy`. `deferred_methods` lists the exact WooCommerce methods whose orders may be prepared unpaid: `pickup_location:0` for pickup, and the `method:instance` of a local delivery. Leave parcel shipping out; an unpaid order cannot be shipped by carrier. An empty list keeps every cash order waiting for its receipt.
+
+```json
+"cash": {"enabled": true, "review_reference": "REFERENCE", "deferred_methods": ["pickup_location:0"]}
+```
+
+4. For automatic completion, write the policy to a private file (0600), in the same form as for paid orders and with its own `policy_id`, for example `cash-standing`. Use `plan --cash-completion-review "$REVIEW"` in the activation steps above. Set `DANK_MP_CASH_COMPLETION_POLICY` in `.env` to the same `policy_id` and generate the key; set both or neither. Without them, orders paid in cash stay in Processing.
+
+```bash
+sudo python3 scripts/commerce_credentials.py generate --dotenv "$PWD/.env" --name DANK_MP_CASH_COMPLETION_KEY
+```
+
+5. In `.env`, set `DANK_MP_CASH_ENABLED=1`. Recreate only the WordPress service, with the same image and Compose files, and compare it with this checkout. `deploy_wordpress.sh` recreates the container only when a plugin file changed, so it does not apply a changed setting.
+
+```bash
+(
+  set -euo pipefail
+  C=dank-store-test-dank-wordpress-1
+  label() { sudo docker inspect --format "{{index .Config.Labels \"com.docker.compose.$1\"}}" "$C"; }
+  ENV_FILE="$PWD/.env"; PROJECT=$(label project); FILES=()
+  IFS=, read -r -a NAMES <<< "$(label project.config_files)"
+  for f in "${NAMES[@]}"; do FILES+=(-f "$f"); done
+  cd "$(label project.working_dir)"
+  sudo docker compose --env-file "$ENV_FILE" -p "$PROJECT" "${FILES[@]}" up -d --force-recreate --no-deps --pull never dank-wordpress
+)
+python3 scripts/dank-wordpress-production.py
+```
+
+6. Install the changed settings and activate `admission` and `notifications` again. An installation is refused while one of them runs or is still authorized, so stop both and withdraw their authorization first. `CANDIDATES` holds the reviewed `commerce-order.json` and `commerce-notifications.json`. Activation refuses when a needed setting is missing. Do steps 2 to 6 in one session: on an enrolled host, a component whose settings in `.env` changed stays off after a reboot until it is activated again.
+
+```bash
+sudo systemctl stop rootedops-order-admission.timer rootedops-commerce-notifications.timer
+systemctl is-active rootedops-order-admission.service rootedops-commerce-notifications.service   # wait until both print inactive
+for c in admission notifications; do sudo python3 scripts/deploy_commerce_release_b.py rollback --component "$c"; done
+sudo install -m 600 "$CANDIDATES/commerce-order.json" /etc/rootedops/commerce-order.json
+sudo install -m 600 "$CANDIDATES/commerce-order.json" /run/rootedops/commerce-order.json
+sudo install -m 600 "$CANDIDATES/commerce-notifications.json" /etc/rootedops/commerce-notifications.json
+sudo python3 scripts/deploy_commerce_release_b.py plan --in-place-upgrade --components admission notifications --dotenv "$PWD/.env"
+sudo python3 scripts/deploy_commerce_release_b.py install --in-place-upgrade --components admission notifications --dotenv "$PWD/.env"
+SHA=$(sudo sha256sum /run/rootedops/commerce-order.json | cut -d' ' -f1)
+sudo python3 scripts/deploy_commerce_release_b.py activate --component admission \
+  --config /run/rootedops/commerce-order.json --confirm-policy-sha256 "$SHA"
+SHA=$(sudo sha256sum /etc/rootedops/commerce-notifications.json | cut -d' ' -f1)
+sudo python3 scripts/deploy_commerce_release_b.py activate --component notifications \
+  --config /etc/rootedops/commerce-notifications.json --confirm-policy-sha256 "$SHA"
+sudo systemctl start rootedops-order-admission.timer rootedops-commerce-notifications.timer
+```
+
+   On an [enrolled host](#reboots-pauses-and-restores), replace the last line with `sudo python3 scripts/deploy_commerce_release_b.py resume --component admission` and the same for `notifications`.
+
+7. Add `cod` to `gateways` in the private checkout tax configuration, and enable *Cash on delivery* in WooCommerce. Administrators can now use it. The shop offers cash only for the methods that you select under *Enable for shipping methods*, and hides it while that list is empty.
+
+The order worker journal reports `cash_deferred`, `awaiting_cash_receipt` and `accounted` for each order, or a short code for a step that is retried, such as `erp:http_error`.
+
+**Turn it off.** Clear *Enable for shipping methods* so that the shop stops offering cash, finish or cancel the open cash orders, remove `cod` from `gateways`, then set `enabled` to `false` in the `routine_order_policy.cash` block and activate `admission` again. Receipts that are not posted yet wait until cash is enabled again.
+
+**When policies are renewed.** An open cash order is posted under the policy that admitted it. Keep that policy in `commerce_routine_order_history` in ERPNext until its open cash orders are paid or cancelled.
+
+**Limits.** Split payments, partial payments and cash refunds are not supported; accounting corrects a returned payment by hand. A refused local delivery that already left the building is not returned to stock automatically. An administrator's order with a zero total, or with a payment method other than cash or the card payment link, keeps the existing review. Orders created in the WooCommerce mobile app are not supported: they get no reviewed tax and no tax evidence, so they stay in review.
 
 #### Delivered orders older than a policy
 

@@ -354,7 +354,8 @@ def _woo_evidence(order, event, policy, *, issuing, dynamic, item_tax=None, ship
                   responsibility=NO_COLLECTION if no_collection else MERCHANT_TAX,
                   lines=lines, components=components, tax_total=str(cents(order['total_tax'])),
                   calculated_total=event['total'], payment_reference=event['processor_payment_id'],
-                  paid_at_gmt=order.get('date_paid_gmt'),
+                  # A cash receipt is separate evidence. It must not change the reviewed tax basis.
+                  paid_at_gmt=None if event.get('payment_processor') == 'cash' else order.get('date_paid_gmt'),
                   promotion_codes=sorted(row['code'] for row in order['coupon_lines']),
                   promotion_digest=event.get('commercial_sha256'))
     if policy['version'] == 2:

@@ -205,5 +205,73 @@ echo rootedops_mp_reviewed_clearance(false, $order, $event, false) ? 'allowed' :
             self.assertEqual(verdict(**change), 'refused', change)
 
 
+RECEIPT = '4f0c27a1-6d1c-4a53-9a57-0f6f6f2c9a11'
+
+
+class CashCompletionTests(unittest.TestCase):
+    def setUp(self):
+        env = patch.dict(os.environ, {'ROOTEDOPS_CASH_COMPLETION_KEY': KEY})
+        env.start()
+        self.addCleanup(env.stop)
+        self.policy = completion_policy.load_cash(dict(cash_completion=dict(POLICY, policy_id='cash-orders-2027')))
+        self.db = sqlite3.connect(':memory:')
+        self.delivered = []
+        self.digest = completion_clearance.cash_digest(RECEIPT, '10.00')
+        self.snap = dict(snapshot(), payment_mode='cash', payment_digest=self.digest, processor_payment_id=None,
+                         cash_receipt_id=RECEIPT)
+
+    def run_one(self, **change):
+        def record(order_id, payload):
+            self.delivered.append(payload)
+            return dict(status='recorded', event_key=payload['event_key'], order_status='completed')
+        remote = woo(self.policy)
+        remote.pop('paid_completion_check')
+        remote['cash_completion_check'] = completion_policy.site_check('cash-orders-2027', KEY, 'standing-cash-v1')
+        return paid_completion.complete_cash(self.db, dict(self.snap, **change), remote, policy=self.policy,
+                                             origin='https://dankmushrooms.net', cutoff_iso=CUTOFF, deliver=record,
+                                             reconcile=None, now=NOW)
+
+    def test_recorded_cash_completes_and_names_no_processor(self):
+        self.assertEqual(self.run_one()['completion'], 'completed')
+        claims = json.loads(self.delivered[0]['clearance']['body'])
+        self.assertEqual((claims['scope'], claims['receipt_id']), ('standing-cash-v1', RECEIPT))
+        self.assertNotIn('merchant', claims)
+
+    def test_unpaid_or_mismatched_cash_is_never_completed(self):
+        for change in (dict(payment_mode='cash_due', payment_digest=None, cash_receipt_id=None),
+                       dict(payment_digest=None), dict(payment_digest=hashlib.sha256(b'|USD|10.00').hexdigest())):
+            self.assertNotEqual(self.run_one(**change)['completion'], 'completed')
+        due = dict(self.snap, payment_mode='cash_due')
+        self.assertIsNone(notifications.build_order_completion_evidence(due, cutoff_iso=CUTOFF))
+        self.assertEqual(self.delivered, [])
+
+    def test_mode_comes_from_the_posted_receipt_and_not_from_the_woo_status(self):
+        order = dict(total='10.00', currency='USD', payment_processor='cash')
+
+        def mode(rows, digest):
+            pg = MagicMock()
+            pg.execute.return_value.fetchall.return_value = rows
+            return notifications.cash_payment(pg, 'danks.store', '99', order, dict(payment_digest=digest))
+        self.assertEqual(mode([], self.digest), ('cash_due', None, None))
+        self.assertEqual(mode([(RECEIPT, True)], self.digest), ('cash', self.digest, RECEIPT))
+        self.assertEqual(mode([(RECEIPT, True)], DIGEST)[1], None)
+        self.assertEqual(mode([(RECEIPT, False)], self.digest)[1], None)
+
+    def test_key_is_separate_from_every_other_scope(self):
+        base = 'COMMERCE_LIVE_MP_DSN=postgresql://u@h/d\nCOMMERCE_WOO_FULFILLMENT_AUTHORIZATION=Basic x\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            source, target = Path(tmp) / '.env', Path(tmp) / 'out'
+            source.write_text(base + f'DANK_MP_CASH_COMPLETION_KEY={KEY}\n')
+            source.chmod(0o600)
+            commerce_order_worker_env.project(source, target, 'notifications')
+            self.assertIn('ROOTEDOPS_CASH_COMPLETION_KEY=', target.read_text())
+            source.write_text(base + f'DANK_MP_CASH_COMPLETION_KEY={KEY}\nDANK_MP_ZERO_BALANCE_KEY={KEY}\n')
+            with self.assertRaisesRegex(ValueError, 'its own'):
+                commerce_order_worker_env.project(source, target, 'notifications')
+        for other in ('ROOTEDOPS_COMPLETION_KEY', 'ROOTEDOPS_PAID_COMPLETION_KEY', 'ROOTEDOPS_ZERO_BALANCE_KEY'):
+            with patch.dict(os.environ, {other: KEY}), self.assertRaisesRegex(ValueError, 'separate'):
+                completion_clearance.cash_key()
+
+
 if __name__ == '__main__':
     unittest.main()

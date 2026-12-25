@@ -12,6 +12,7 @@ import test_commerce_checkout_tax as base
 from test_commerce_checkout_catalog import FOOD, SUPPLY, Erp
 from checkout_catalog import ErpProducts
 from checkout_tax import KEY_ENV, META, issue
+from customer_signals import ERPRequestError
 from inbox import Inbox, PostgresInventory
 from runtime import connect_test
 import production_order
@@ -19,6 +20,7 @@ import production_order
 SITE = production_order.SITE
 WEBHOOK = 'synthetic-admission-webhook-secret'
 QUOTE_KEY = 'synthetic-quote-signature-key-independent'
+CASH_KEY = 'synthetic-cash-receipt-key-independent'
 WARNINGS = ['tax_unverified', 'tax_not_enforced', 'visibility_undeclared', 'woo_not_published', 'erp_content_draft']
 
 
@@ -54,7 +56,7 @@ class CheckoutAdmissionTest(unittest.TestCase):
         for number in range(1, 24):
             self.checkout['mappings'][str(100 + number)] = dict(
                 erp_item_code=f'OLD-{number}', sku=f'OLD-{number}', ecommerce_id=100 + number)
-        self.erp_products, self.staged = Erp(), {}
+        self.erp_products, self.staged, self.posted = Erp(), {}, {}
         self.catalog = ErpProducts('https://erp.example.test', 'token synthetic', SITE,
                                    call=self.erp_products, clock=lambda: 0)
         environment = {KEY_ENV: base.SECRET, 'COMMERCE_CHANNEL_TAX_EVIDENCE_KEY': QUOTE_KEY,
@@ -81,6 +83,8 @@ class CheckoutAdmissionTest(unittest.TestCase):
     def stage(self, url, authorization, method, body):
         """ERPNext's order boundary: the real evidence check with the reviews ERPNext holds."""
         payload = json.loads(body['payload'])
+        if '.routine_cash.' in url:
+            return {'message': self.post_cash(url.rpartition('.')[2], payload, body)}
         event, draft, quote = payload['event'], payload['reviewed_draft'], payload['event']['tax_quote']
         signed = json.dumps(quote, sort_keys=True, separators=(',', ':')).encode()
         self.assertEqual(payload['channel_tax_signature'], hmac.digest(QUOTE_KEY.encode(), signed, 'sha256').hex())
@@ -92,7 +96,66 @@ class CheckoutAdmissionTest(unittest.TestCase):
         if payload.get('preflight'):
             return {'message': {'status': 'validated'}}
         name = self.staged.setdefault(event['external_order_id'], f"SYNTHETIC-SO-{event['external_order_id']}")
-        return {'message': {'sales_order': name}}
+        paid = next((row for row in self.posted.values() if row['sales_order'] == name), {})
+        return {'message': {'sales_invoice': None, 'payment_entry': None, **paid, 'sales_order': name}}
+
+    def post_cash(self, method, receipt, body):
+        """ERPNext's cash boundary. The native documents are covered by the ERPNext suite."""
+        signed = json.dumps(receipt, sort_keys=True, separators=(',', ':')).encode()
+        self.assertEqual(body['signature'], hmac.digest(CASH_KEY.encode(), signed, 'sha256').hex())
+        self.cash_calls.append(method)
+        if self.erp_failures:
+            raise self.erp_failures.pop()
+        if method == 'post_receipt':
+            order = receipt['external_order_id']
+            self.assertEqual(receipt['sales_order'], self.staged[order])
+            self.posted[receipt['receipt_id']] = dict(
+                sales_order=receipt['sales_order'], sales_invoice='SYNTHETIC-SI-' + order, payment_entry='SYNTHETIC-PE-' + order)
+        return self.posted.get(receipt['receipt_id'], {'status': 'not_posted'})
+
+    def project(self, origin, authorization, method, path, payload=None, destination=None):
+        self.assertEqual((origin, authorization, method), ('https://dankmushrooms.net', 'synthetic-woo', 'POST'))
+        if self.woo_failures:
+            raise self.woo_failures.pop()
+        self.projected.append((path, payload))
+        return {'status': 'recorded'}
+
+    def enable_cash(self, *methods):
+        self.cash_calls, self.posted, self.projected, self.erp_failures, self.woo_failures = [], {}, [], [], []
+        self.config.update(cash_orders_enabled=True, woo_origin='https://dankmushrooms.net')
+        self.config['routine_order_policy']['cash'] = dict(
+            enabled=True, deferred_methods=list(methods), review_reference='SYNTHETIC-CASH-REVIEW')
+        for patcher in (patch.dict(os.environ, COMMERCE_CASH_EVIDENCE_KEY=CASH_KEY, WOO_MP_AUTHORIZATION='synthetic-woo'),
+                        patch.object(production_order, 'woo_request', self.project)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def cash_order(self, order_id, woo_id, code, **changes):
+        """An order whose tax is verified while nothing is paid. Processing carries no payment date."""
+        order = copy.deepcopy(self.order)
+        order.update(id=order_id, number=str(order_id), tender='cash', **changes)
+        order['line_items'][0].update(product_id=woo_id, sku=code)
+        proof = issue(json.dumps(order).encode(), self.checkout, base.SECRET, base.NOW, catalog=self.catalog)
+        order.pop('tender')
+        order.update(payment_method='cod', transaction_id='', meta_data=[dict(key=META, value=json.dumps(proof))])
+        return order
+
+    def cycle(self):
+        return production_order.cycle(self.inbox, self.mp, self.config)
+
+    def state(self, order_id):
+        with self.connect() as db:
+            return db.execute('SELECT public.mp_commerce_cash_state(%s,%s)', (SITE, str(order_id))).fetchone()[0]
+
+    def receive(self, order_id, amount='10.50'):
+        with self.connect() as db:
+            return db.execute('SELECT public.mp_commerce_receive_cash(%s::jsonb)', (json.dumps(dict(
+                provider='woocommerce', site_key=SITE, external_order_id=str(order_id), amount=amount, currency='USD',
+                cash_received=True, operator='synthetic-operator')),)).fetchone()[0]
+
+    def due_now(self):
+        with self.connect() as db:
+            db.execute('UPDATE mp_commerce_cash_receipts SET next_attempt_at=now()')
 
     def product(self, woo_id, *, stock, review):
         """What the publishing page leaves behind: stock, one active mapping, one ERPNext classification."""
@@ -185,6 +248,118 @@ class CheckoutAdmissionTest(unittest.TestCase):
         self.assertEqual(self.last_error(5501), 'item_unmapped')
         with self.connect() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM ecommerce WHERE external_sku='MUG'").fetchone()[0], 0)
+
+    def test_deferred_cash_order_is_prepared_unpaid_then_paid_once(self):
+        self.enable_cash('flat_rate:17')
+        mapping, code = self.product(260, stock=3, review=SUPPLY)
+        order = self.cash_order(5601, 260, code)
+        self.deliver(order, 'processing')
+        self.assertEqual(self.cycle(), [dict(order_id='5601', worked=True, capture='cash_deferred')])
+        state = self.state(5601)
+        self.assertEqual((state['preparation_released'], state['amount_due'], state['deferred']['shipping_method']),
+                         (True, '10.50', 'flat_rate:17'))
+        self.assertEqual(self.available(mapping), 2)
+        # Duplicate and later unpaid revisions neither pay nor release anything twice.
+        self.assertTrue(self.deliver(order, 'processing')['duplicate'])
+        self.deliver(order, 'processing', 'T12:05:00')
+        self.cycle()
+        self.assertEqual((self.cash_calls, self.projected, self.available(mapping)), ([], [], 2))
+        ledger = production_order.order_ledger(self.mp, ('woocommerce', SITE, '5601'))
+        self.assertEqual((ledger['reservation_confirmed'], ledger['sales_invoice'], ledger['payment_entry']), (True, None, None))
+
+        self.receive(5601)
+        self.assertIn(dict(order_id='5601', cash='accounted'), self.cycle())
+        receipt = self.state(5601)['receipt']
+        self.assertEqual(self.projected, [('/orders/5601/cash-receipt', dict(
+            receipt_id=receipt['receipt_id'], amount='10.50', currency='USD'))])
+        self.assertEqual(self.cash_calls, ['read_receipt', 'post_receipt', 'read_receipt'])
+        self.assertIsNotNone(receipt['woo_acknowledged_at'])
+        self.assertEqual(production_order.order_ledger(self.mp, ('woocommerce', SITE, '5601'))['payment_entry'],
+                         'SYNTHETIC-PE-5601')
+        # WooCommerce now reports the payment date. That is not a second payment.
+        self.deliver(dict(order, date_paid_gmt=base.DAY + 'T18:00:00'), 'processing', 'T18:00:01')
+        self.cycle()
+        self.assertIsNone(self.last_error(5601))
+        self.assertEqual((len(self.cash_calls), len(self.projected), self.available(mapping)), (3, 1, 2))
+
+    def test_order_returns_from_on_hold_and_can_still_be_paid(self):
+        self.enable_cash('flat_rate:17')
+        mapping, code = self.product(264, stock=1, review=SUPPLY)
+        order = self.cash_order(5607, 264, code, status='processing', created_via='admin')
+        self.deliver(order, 'processing')
+        self.cycle()
+        self.deliver(order, 'on-hold', 'T13:00:00')
+        self.cycle()
+        with self.assertRaisesRegex(Exception, 'admitted and Processing'):
+            self.receive(5607)
+        self.deliver(order, 'processing', 'T14:00:00')
+        self.cycle()
+        self.assertIsNone(self.last_error(5607))
+        self.assertEqual((self.state(5607)['preparation_released'], self.available(mapping)), (True, 0))
+        self.receive(5607)
+        self.assertIn(dict(order_id='5607', cash='accounted'), self.cycle())
+        # Turned off, a finished or open cash order is not picked again and leaves room for other orders.
+        self.deliver(order, 'processing', 'T15:00:00')
+        self.config['cash_orders_enabled'] = False
+        self.cycle()
+        self.assertEqual(self.cycle(), [])
+
+    def test_cash_already_received_and_other_methods_wait_for_the_receipt(self):
+        self.enable_cash('pickup_location:0')
+        mapping, code = self.product(261, stock=2, review=SUPPLY)
+        # An administrator's order may already be Processing when its tax is verified.
+        self.deliver(self.cash_order(5602, 261, code, status='processing', created_via='admin'), 'processing')
+        self.assertEqual(self.cycle(), [dict(order_id='5602', worked=True, capture='awaiting_cash_receipt')])
+        self.assertEqual((self.state(5602)['preparation_released'], self.available(mapping)), (False, 1))
+        with self.assertRaisesRegex(Exception, 'Exact positive order amount'):
+            self.receive(5602, '5.00')
+        self.receive(5602)
+        self.woo_failures = [RuntimeError('unavailable')]
+        self.erp_failures = [ERPRequestError(endpoint='x', operation='x', status=503, classification='http_error',
+                                             correlation='c', retryable=True)]
+        self.assertIn(dict(order_id='5602', cash='erp:http_error'), self.cycle())
+        self.assertEqual((self.state(5602)['preparation_released'], self.cycle()), (False, []))
+        self.due_now()
+        self.assertIn(dict(order_id='5602', cash='woo_error'), self.cycle())
+        self.assertTrue(self.state(5602)['preparation_released'])  # ERPNext holds the payment already.
+        self.due_now()
+        posts = self.cash_calls.count('post_receipt')
+        self.assertIn(dict(order_id='5602', cash='accounted'), self.cycle())
+        self.assertEqual((self.cash_calls.count('post_receipt'), len(self.projected)), (posts, 1))
+
+    def test_cancelled_cash_order_releases_stock_and_posts_nothing(self):
+        self.enable_cash('flat_rate:17')
+        mapping, code = self.product(262, stock=1, review=SUPPLY)
+        order = self.cash_order(5603, 262, code)
+        self.deliver(order, 'processing')
+        self.cycle()
+        self.assertEqual(self.available(mapping), 0)
+        # The cancellation still arrives after cash orders are turned off.
+        self.config['cash_orders_enabled'] = False
+        self.deliver(order, 'cancelled', 'T13:00:00')
+        self.cycle()
+        self.assertEqual((self.available(mapping), self.last_error(5603)), (1, 'routine_exception_review'))
+        with self.assertRaisesRegex(Exception, 'admitted and Processing'):
+            self.receive(5603)
+        # An older Processing notification that arrives late does not take the stock again.
+        self.config['cash_orders_enabled'] = True
+        self.deliver(order, 'processing', 'T12:30:00')
+        self.cycle()
+        self.assertEqual((self.available(mapping), self.cash_calls), (1, []))
+
+    def test_cash_is_refused_while_off_and_without_its_own_tax_evidence(self):
+        mapping, code = self.product(263, stock=2, review=SUPPLY)
+        self.deliver(self.cash_order(5604, 263, code), 'processing')
+        self.cycle()  # One refused order must not stop the cycle.
+        self.assertEqual(self.last_error(5604), 'cash_tender_review')
+        self.enable_cash('flat_rate:17')
+        card = self.checkout_order(5605, 263, code)
+        self.deliver(dict(card, payment_method='cod', transaction_id=''), 'processing')
+        self.deliver(dict(self.cash_order(5606, 263, code), payment_method='clover_payments', transaction_id='synthetic-x',
+                          date_paid_gmt=base.DAY + 'T12:00:01'), 'processing')
+        self.cycle()
+        self.assertEqual({self.last_error(5605), self.last_error(5606)}, {'tax_evidence_unavailable'})
+        self.assertEqual(self.available(mapping), 2)
 
 
 if __name__ == '__main__':

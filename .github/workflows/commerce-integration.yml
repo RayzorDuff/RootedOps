@@ -1,9 +1,9 @@
 name: Commerce integration contracts
 on:
   push:
-    paths: ['scripts/commerce_history_*', 'scripts/commerce_frappe_ci.sh', 'scripts/commerce_ecwid_*', 'integrations/commerce/shipment_notifications.py', 'integrations/commerce/paid_completion.py']
+    paths: ['scripts/commerce_history_*', 'scripts/commerce_frappe_ci.sh', 'scripts/commerce_ecwid_*', 'integrations/commerce/shipment_notifications.py', 'integrations/commerce/paid_completion.py', 'integrations/commerce/cash_orders.py', 'tests/php/commerce-admin-orders-native.php', 'erpnext/apps/rootedops_commerce/rootedops_commerce/routine_cash.py', 'erpnext/apps/rootedops_commerce/rootedops_commerce/tests/test_routine_order.py', '.github/workflows/commerce-integration.yml']
   pull_request:
-    paths: ['integrations/commerce/**', 'erpnext/apps/rootedops_commerce/**', 'tests/test_commerce*', 'tests/php/commerce-checkout-tax-native.php', 'scripts/commerce_woo_webhook_ci.sh', 'scripts/commerce_history_*', 'wordpress/dank-mu-plugins/rootedops-jurisdiction.php', '.github/workflows/commerce-integration.yml']
+    paths: ['integrations/commerce/**', 'erpnext/apps/rootedops_commerce/**', 'tests/test_commerce*', 'tests/php/commerce-*-native.php', 'scripts/commerce_woo_webhook_ci.sh', 'scripts/commerce_history_*', 'wordpress/dank-mu-plugins/rootedops-jurisdiction.php', 'wordpress/dank-mu-plugins/rootedops-fulfillment.php', '.github/workflows/commerce-integration.yml']
 permissions:
   contents: read
 jobs:
@@ -37,7 +37,7 @@ jobs:
       PGPASSWORD: synthetic-only
       PGDATABASE: commerce_test
       COMMERCE_STAGING_ONLY: '1'
-      MUSHROOMPROCESS_REVISION: 525f6376f4ab7aecf89b316d32c94a8f2e061ee0
+      MUSHROOMPROCESS_REVISION: e9a5ee3ac66f1c9b022ab30ec48f4c2715265875
       COMMERCE_INBOX_DSN: postgresql://commerce_test:synthetic-only@localhost:5432/commerce_test
     steps:
       - uses: actions/checkout@v4
@@ -60,7 +60,7 @@ jobs:
       - run: pip install 'psycopg[binary]==3.3.6'
       - run: |
           set -euo pipefail
-          for file in .ci/mushroomprocess/schema/pgsql/0*.sql; do psql -v ON_ERROR_STOP=1 -f "$file"; done
+          for file in .ci/mushroomprocess/schema/pgsql/{0*,10[1-9]*}.sql; do psql -v ON_ERROR_STOP=1 -f "$file"; done
           psql -X -v ON_ERROR_STOP=1 -c 'SELECT public.mp_commerce_prepare_cash_packing()'
       - name: Verify dispatch acknowledgments against PostgreSQL
         run: python -m unittest discover -s tests -p test_commerce_dispatch_postgres.py -v
@@ -105,7 +105,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Native Frappe/ERPNext v16 disposable site
+        shell: bash
         run: |
+          set -o pipefail
           docker run --rm --network host --entrypoint bash -e COMMERCE_NATIVE_CI=1 \
             -v "$PWD/erpnext/apps/rootedops_commerce:/opt/rootedops_commerce:ro" \
             -v "$PWD/scripts/commerce_frappe_ci.sh:/opt/commerce_frappe_ci.sh:ro" \

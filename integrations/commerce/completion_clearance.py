@@ -54,15 +54,25 @@ def _current_payment(event, number, payment_id, total):
 
 
 PAID_SCOPE = 'standing-clover-v1'
+CASH_SCOPE = 'standing-cash-v1'
+KEY_NAMES = ('ROOTEDOPS_COMPLETION_KEY', 'ROOTEDOPS_ZERO_BALANCE_KEY', 'ROOTEDOPS_PAID_COMPLETION_KEY',
+             'ROOTEDOPS_CASH_COMPLETION_KEY')
+
+
+def _separate_key(name, label):
+    """Each scope has its own key, so each scope can be withdrawn alone."""
+    key = os.environ.get(name, '')
+    if not re.fullmatch('[0-9a-f]{64}', key) or key in [os.environ.get(other) for other in KEY_NAMES if other != name]:
+        raise ValueError(f'A separate {label} completion key is required')
+    return key
 
 
 def paid_key():
-    """Separate from the reviewed and zero-balance keys, so each scope can be withdrawn alone."""
-    key = os.environ.get('ROOTEDOPS_PAID_COMPLETION_KEY', '')
-    if (not re.fullmatch('[0-9a-f]{64}', key)
-            or key in (os.environ.get('ROOTEDOPS_COMPLETION_KEY'), os.environ.get('ROOTEDOPS_ZERO_BALANCE_KEY'))):
-        raise ValueError('A separate paid completion key is required')
-    return key
+    return _separate_key('ROOTEDOPS_PAID_COMPLETION_KEY', 'paid')
+
+
+def cash_key():
+    return _separate_key('ROOTEDOPS_CASH_COMPLETION_KEY', 'cash')
 
 
 def authorize_paid_policy(event, number, payment_id, total, origin, terminal_sent, *, policy, suppress_email=False):
@@ -80,6 +90,27 @@ def authorize_paid_policy(event, number, payment_id, total, origin, terminal_sen
                         merchant=os.environ['CLOVER_LIVE_MERCHANT_ID'], origin=origin, number=number,
                         checked_at=int(time.time()), terminal_email_sent=terminal_sent, event=event,
                         **(dict(suppress_email=True) if suppress_email else {})), key)
+
+
+def cash_digest(receipt_id, total):
+    """Names the cash receipt, so it can never match a card transaction or an unpaid order."""
+    return hashlib.sha256(f'cash:{receipt_id}|USD|{total}'.encode()).hexdigest()
+
+
+def authorize_cash_policy(event, number, receipt_id, total, origin, terminal_sent, *, policy):
+    """Clear one order paid in cash under the reviewed standing policy.
+
+    The caller has just matched the receipt to the cash payment that MushroomProcess linked to ERPNext.
+    No processor evidence exists, and none is claimed.
+    """
+    key = cash_key()
+    if (origin != 'https://dankmushrooms.net' or not re.fullmatch(r'(0|[1-9][0-9]*)\.\d{2}', str(total))
+            or total == '0.00' or not re.fullmatch('[0-9a-f-]{36}', str(receipt_id)) or not str(number).strip()
+            or event['payment_digest'] != cash_digest(receipt_id, total)):
+        raise ValueError('Current single-order cash evidence required')
+    return _signed(dict(scope=CASH_SCOPE, policy=policy['policy_id'], policy_sha256=policy['sha256'],
+                        receipt_id=receipt_id, origin=origin, number=number, checked_at=int(time.time()),
+                        terminal_email_sent=terminal_sent, event=event), key)
 
 
 def authorize(event, review, origin, terminal_sent):

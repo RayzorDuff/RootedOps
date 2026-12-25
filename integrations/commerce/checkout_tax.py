@@ -119,8 +119,14 @@ def issue(raw, config, secret, now, *, resolver=None, calculator=None, catalog=N
 
     policy = config['channel_tax_policy']
     order, identity = woo_source(raw, policy['site_key'], 'prepayment')
-    if order.get('status') not in ('pending', 'failed', 'checkout-draft') or order.get('date_paid_gmt'):
+    # Cash is paid later. The verification then covers the order itself and never a payment.
+    cash = order.get('tender') == 'cash'
+    eligible = ('pending', 'failed', 'checkout-draft') + (
+        ('processing',) if cash and order.get('created_via') == 'admin' else ())
+    if order.get('tender') not in (None, 'cash') or order.get('status') not in eligible or order.get('date_paid_gmt'):
         raise ValueError('Checkout is not eligible for verification')
+    if cash and cents(order['total']) <= 0:
+        raise ValueError('A cash order needs an amount to pay')
     nonce = order['checkout_nonce']
     if not re.fullmatch(r'[0-9a-f]{32}', nonce):
         raise ValueError('Checkout nonce required')
@@ -160,10 +166,12 @@ def issue(raw, config, secret, now, *, resolver=None, calculator=None, catalog=N
         order = dict(order, meta_data=[*order.get('meta_data', []), dict(key=METADATA_KEY, value=resolved)])
     tax = woo_evidence(order, event, policy, issuing=True, dynamic=dynamic, item_tax=item_tax)
     expires_at = min(now + MAX_VALIDITY, (now // 86400 + 1) * 86400 - 1)
-    proof = dict(version=1, site_key=policy['site_key'], merchant_id=policy['merchant_id'],
+    proof = dict(version=2 if cash else 1, site_key=policy['site_key'], merchant_id=policy['merchant_id'],
                  order_id=order['id'],
                  policy_sha256=policy_digest(policy), nonce=nonce, issued_at=now, expires_at=expires_at,
                  snapshot_sha256=digest(facts), determination_sha256=digest(tax_basis(tax)))
+    if cash:
+        proof['tender'] = 'cash'
     result = {'proof': proof, 'signature': signature(proof, secret)}
     if resolved:
         result['jurisdiction'] = resolved
@@ -183,20 +191,28 @@ def recorded_item_tax(order):
         return None
 
 
+def proof_time_matches(order, proof):
+    """Card orders must be paid while the proof is valid. Cash orders carry their own proof and no payment."""
+    created = timestamp(order['date_created_gmt'])
+    if order.get('payment_method') == 'cod':
+        return (proof['version'] == 2 and proof.get('tender') == 'cash' and not order.get('transaction_id')
+                and created <= proof['issued_at'] and proof['issued_at'] // 86400 == created // 86400)
+    paid = timestamp(order['date_paid_gmt'])
+    return (proof['version'] == 1 and 'tender' not in proof
+            and created <= proof['issued_at'] <= paid <= proof['expires_at'] and paid // 86400 == created // 86400)
+
+
 def verify_order_proof(order, quote):
     try:
         raw, = [row['value'] for row in order.get('meta_data', []) if row['key'] == META]
         envelope = json.loads(raw)
         proof = envelope['proof']
-        paid = timestamp(order['date_paid_gmt'])
-        created = timestamp(order['date_created_gmt'])
         if (not hmac.compare_digest(envelope['signature'], signature(proof, os.environ.get(KEY_ENV)))
-                or proof['version'] != 1 or proof['site_key'] != quote['site_key']
+                or proof['site_key'] != quote['site_key']
                 or proof['merchant_id'] != quote['merchant_id']
                 or proof['order_id'] != order['id'] or proof['policy_sha256'] != quote['policy_sha256']
-                or not created <= proof['issued_at'] <= paid <= proof['expires_at']
+                or not proof_time_matches(order, proof)
                 or not 0 <= proof['expires_at'] - proof['issued_at'] <= MAX_VALIDITY
-                or paid // 86400 != created // 86400
                 or proof['snapshot_sha256'] != digest(snapshot(order))
                 or proof['determination_sha256'] != digest(tax_basis(quote))):
             raise ValueError('Checkout verification differs from the paid snapshot')
