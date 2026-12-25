@@ -1,5 +1,7 @@
 # Omnigent worker routing (dry-run recommendation)
 
+An [AgentWorks](../specifications/agentworks.md) decision.
+
 Status: proposed for review (#216, coordinating with #188, #195, #212 and #281). Dry-run only; no dispatch authorization. Sponsorship routing policy is deferred until issue closure.
 
 ## Context

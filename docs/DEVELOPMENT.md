@@ -46,6 +46,8 @@ VERSION identifies a prepared/accepted milestone. Routine commits and CI use Git
 | Accepted correction | Patch version |
 | Incompatible public contract | Major version when warranted |
 
+[AgentWorks releases](engineering/specifications/agentworks.md#release-identity) are identified by name and commit, separately from upstream Omnigent and harness versions.
+
 Prepare from a clean reviewed branch with `make prepare-release VERSION=x.y.z RELEASE_DATE=YYYY-MM-DD`. Complete the dated changelog entry and `releases/vX.Y.Z/RELEASE_NOTES.md`, run `make release-check` and applicable focused checks, then open a PR for owner review. These commands do not deploy or publish.
 
 Release notes are the human-readable GitHub Release body: overview, meaningful highlights, upgrade/compatibility guidance and material limitations. Put detailed engineering closeout/evidence elsewhere. Never publish placeholder notes, preparation-stage narration or commit-by-commit history as the user announcement.

@@ -1,5 +1,7 @@
 # Temporary GitHub CLI access for worker issue review
 
+Part of [AgentWorks](../engineering/specifications/agentworks.md), the RootedOps AI worker subsystem.
+
 This is an operator-run, bounded interim mechanism for #317. It does not replace
 the existing SSH deploy-key helper or implement the full task-bound broker.
 No live credentials or app installation are supplied by this repository.

@@ -8,6 +8,10 @@ Follow the [RootedOps integration architecture specification](https://github.com
 
 RootedOps owns shared infrastructure, deployment/recovery tooling, ERPNext extensions and cross-system integration services. MushroomProcess owns cultivation/inventory application schemas and exports. SignatureGate owns its application schema/workflows; SignatureGate-Appsmith owns its split UI source. BookWorks owns document builds and approved publication content. Do not import unrelated feature branches or relocate another repository's source here.
 
+## AgentWorks
+
+AI worker infrastructure is the [AgentWorks](docs/engineering/specifications/agentworks.md) subsystem. Say "Omnigent" or "Symphony" only for those components. Do not rename existing scripts, services, settings or paths without an approved compatibility plan. Label its issues and PRs `agentworks`, and prefix its changelog entries "AgentWorks:".
+
 ## Find the source of truth
 
 - Start at `docs/README.md`. It distinguishes operating guides, references and historical context.

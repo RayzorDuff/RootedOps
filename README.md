@@ -24,6 +24,10 @@ Optional Compose profiles provide **authentik** for shared identity and **MailFl
 
 WordPress websites and Tymeslot appointments use separate Compose configurations. Rallly meeting polls use a separate, pinned upstream deployment. These services are supported by the recovery tooling, but they are not all started by the main Compose file. The evaluation bootstrap prepares the supported projects together; optional profiles remain opt-in.
 
+## AI workers (AgentWorks)
+
+[AgentWorks](docs/engineering/specifications/agentworks.md) is the RootedOps subsystem that deploys, secures and manages AI workers. It runs on the upstream Omnigent software and is optional and off by default.
+
 ## Get started
 
 Start with [Getting started](GETTING_STARTED.md) to evaluate RootedOps on a fresh **Ubuntu 24.04 LTS** host. The existing bootstrap installs host dependencies and generates private, isolated deployment configuration. You then validate the configuration and explicitly start an empty installation.

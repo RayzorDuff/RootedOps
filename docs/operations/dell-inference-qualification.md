@@ -1,5 +1,7 @@
 # Dell inference qualification
 
+Part of [AgentWorks](../engineering/specifications/agentworks.md), the RootedOps AI worker subsystem.
+
 This guide measures and qualifies the shared Dell Ollama inference resource before any worker routes work to it. Three properties are checked separately, and none of them implies another:
 
 | Property | Question | Tool |
