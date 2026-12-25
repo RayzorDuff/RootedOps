@@ -142,10 +142,131 @@ class GitHub:
                          "-f", "state=closed", "-f", "state_reason=completed")
 
 
+# ------------------------------------------------- GitHub App broker (#317)
+
+def broker_call(op, **args):
+    """Operator request to the credential broker over its peer-authenticated socket."""
+    module = _load("omnigent_github_broker", "omnigent_github_broker.py")
+    try:
+        return module.call(op, args)
+    except (module.Refused, OSError, ValueError) as exc:
+        raise LifecycleError("broker_refused", _clean(str(exc), 300), operation=op) from None
+
+
+def capability_profiles(proj, *, ceiling=False):
+    """An assignment's profiles; ``ceiling`` is what the project may ever grant.
+
+    Workflow-file writes are permitted by the project but granted only per provisioning.
+    """
+    wanted = {"push_branch": "contents", "open_pr": "pulls", "comment_issue": "issues"}
+    return (["read"] + [wanted[o] for o in proj["operations"] if o in wanted]
+            + [p for p in proj.get("profiles", []) if ceiling or p != "workflows"])
+
+
+# gh 2.45.0 fails on several default views; installation tokens are not a user.
+GH_RULES = ("Use git and gh normally. View with --json (gh issue view N --json title,body,comments; gh pr view N "
+            "--json title,body,state,comments,reviews). Edit a pull request with gh api -X PATCH "
+            "repos/OWNER/NAME/pulls/N. Do not rely on gh auth status or gh api user, and do not look for other "
+            "credentials if access is refused; report it.")
+
+
+def _uses_app(record):
+    return record["project"].get("git_auth") == "github-app"
+
+
+def withdraw_credentials(store, task_id, reason, *, now=None, actor="operator"):
+    """Revoke every broker assignment of a task. A failure is recorded and retried, never ignored."""
+    now = now or orch.utc_now()
+    record = assignment(store, task_id)
+    if not _uses_app(record):
+        return None
+    try:
+        out = broker_call("revoke", task=task_id, reason=reason)
+    except LifecycleError as exc:
+        _save(store, task_id, now, actor, "credential_revocation_failed", credentials="revocation_pending",
+              payload={"reason": reason, "error": exc.detail})
+        return {"state": "revocation_pending", "detail": exc.detail}
+    _save(store, task_id, now, actor, "credentials_revoked", credentials="revoked",
+          payload={"reason": reason, "ended": len(out["ended"])})
+    return {"state": "revoked"}
+
+
+def cleanup_access(store, task_id, *, now=None, actor="operator"):
+    """One hour of read access so guarded cleanup can verify the remote. ``record_cleanup`` ends it."""
+    now = now or orch.utc_now()
+    record = assignment(store, task_id)
+    _require(_uses_app(record) and record["phase"] in ("archived", "abandoned"), "invalid_phase",
+             "only an archived or abandoned broker assignment needs this", phase=record["phase"])
+    row = store.db.execute("SELECT attempt_id, worker, workspace_receipt FROM attempts WHERE task_id=? "
+                           "AND workspace_receipt IS NOT NULL ORDER BY number DESC LIMIT 1", (task_id,)).fetchone()
+    _require(row, "workspace_receipt_missing", "no workspace was provisioned")
+    grant = f"{row['attempt_id']}.cleanup.{int(now.timestamp())}"
+    broker_call("assign", id=grant, account=json.loads(row["worker"])["linux_account"], task=task_id, hours=1,
+                workspace=json.loads(row["workspace_receipt"])["path"],
+                repositories={record["project"]["repository"]: ["read"]})
+    _save(store, task_id, now, actor, "cleanup_access_opened", credentials="active", payload={"assignment": grant})
+    return {"task_id": task_id, "assignment": grant, "hours": 1}
+
+
+def reconcile_credentials(store, *, now=None, actor="operator"):
+    """Revoke credentials of finished, cancelled or abandoned tasks (after restarts or missed steps)."""
+    now = now or orch.utc_now()
+    done = {}
+    for row in store.db.execute("SELECT task_id, phase FROM lifecycle_assignments").fetchall():
+        state = store.db.execute("SELECT state FROM tasks WHERE task_id=?", (row["task_id"],)).fetchone()
+        if row["phase"] not in ("assigned", "awaiting_review", "blocked") or (
+                state and state["state"] in orch.TERMINAL):
+            record = assignment(store, row["task_id"])
+            if _uses_app(record) and record.get("credentials") != "revoked":
+                done[row["task_id"]] = withdraw_credentials(store, row["task_id"], "reconcile", now=now,
+                                                            actor=actor)["state"]
+    return {"reconciled": done}
+
+
+def provision(store, task_id, provisioner, *, extra=None, hours=12, isolation="shared-uid", workflows=None,
+              now=None, actor="operator"):
+    """Open the broker assignment for this attempt, then provision its workspace.
+
+    ``extra`` maps further repositories to capability profiles when the governing
+    assignment needs coordinated changes; each must already be authorized.
+    """
+    now = now or orch.utc_now()
+    record = assignment(store, task_id)
+    _require(record["phase"] == "assigned", "invalid_phase", "the assignment is not open", phase=record["phase"])
+    attempt = store.active_attempt(task_id)
+    _require(attempt is not None and store.task(task_id)["state"] == "provisioning", "invalid_transition",
+             "approve a worker first")
+    if _uses_app(record):
+        worker = json.loads(attempt["worker"])
+        account = worker["linux_account"]
+        held = [a for a in broker_call("list")["assignments"] if a["task"] == task_id
+                and a["state"] in ("active", "suspended") and a["id"] != attempt["attempt_id"]]
+        for old in held:  # a replaced attempt loses its access
+            broker_call("revoke", id=old["id"], reason="replaced_attempt")
+        primary = record["project"]["repository"]
+        _require(primary.lower() not in {n.lower() for n in extra or {}}, "invalid_request",
+                 "the project repository takes its profiles from the project")
+        profiles = capability_profiles(record["project"])
+        if workflows is not None:
+            _require("workflows" in record["project"].get("profiles", []), "workflows_not_permitted",
+                     "add the project with --profile workflows first")
+            _require(workflows.strip(), "approval_required", "say where workflow changes were approved")
+            profiles.append("workflows")
+        repositories = {primary: profiles, **(extra or {})}
+        home = pwd.getpwnam(account).pw_dir
+        broker_call("assign", id=attempt["attempt_id"], account=account, task=task_id, hours=hours,
+                    isolation=isolation, repositories=repositories,
+                    workspace=f"{home}/{ws.DEFAULT_MANAGED_ROOT}/managed/{attempt['attempt_id']}")
+        _save(store, task_id, now, actor, "credentials_authorized", credentials="active",
+              payload={"attempt_id": attempt["attempt_id"], "repositories": sorted(repositories),
+                       "workflows_approval": workflows})
+    return orch.provision(store, task_id, provisioner, now=now, actor=actor)
+
+
 # ----------------------------------------------------------------- projects
 
 def add_project(store, github, *, key, repository, classification, access, accounts, operations, beneficiary,
-                omnigent_project=None, ci="required", replace=False):
+                omnigent_project=None, ci="required", replace=False, git_auth="ssh", profiles=()):
     """Approve one repository as a project. Verified against GitHub; holds no secrets."""
     _require(re.fullmatch(r"[A-Za-z][A-Za-z0-9._-]{1,63}", key or ""), "invalid_project", "invalid project key")
     _require(orch.REPOSITORY.fullmatch(repository or ""), "invalid_project", "repository must be OWNER/NAME")
@@ -156,6 +277,12 @@ def add_project(store, github, *, key, repository, classification, access, accou
     _require(access == "write" or not set(operations) & {"push_branch", "open_pr"}, "invalid_project",
              "a read-only project cannot push or open pull requests")
     _require(ci in ("required", "none"), "invalid_project", "ci must be required or none")
+    _require(git_auth in ("ssh", "github-app"), "invalid_project", "git_auth must be ssh or github-app")
+    _require(set(profiles) <= {"checks", "actions", "review", "workflows"}, "invalid_project",
+             "unknown extra profile")
+    _require("workflows" not in profiles or "push_branch" in operations, "invalid_project",
+             "workflow changes need push_branch")
+    _require(not profiles or git_auth == "github-app", "invalid_project", "profiles need github-app")
     info = github.get(f"repos/{repository}")
     _require(info["full_name"] == repository, "repository_mismatch",
              "use GitHub's exact owner/name", found=info["full_name"])
@@ -167,7 +294,8 @@ def add_project(store, github, *, key, repository, classification, access, accou
               "clone_url": f"https://github.com/{repository}.git", "default_branch": info["default_branch"],
               "classification": classification, "access": access, "allowed_accounts": sorted(set(accounts)),
               "operations": sorted(set(operations)), "beneficiary": beneficiary, "ci": ci,
-              "omnigent_project": omnigent_project or key}
+              "omnigent_project": omnigent_project or key, "git_auth": git_auth,
+              "profiles": sorted(set(profiles))}
     with store.transaction() as db:
         for row in db.execute("SELECT project_key, record FROM lifecycle_projects"):
             other = json.loads(row["record"])
@@ -179,6 +307,11 @@ def add_project(store, github, *, key, repository, classification, access, accou
             else:
                 _require(other["repository_id"] != record["repository_id"], "repository_already_registered",
                          "one repository maps to one project", project=row["project_key"])
+        if git_auth == "github-app":
+            # Only after the project is accepted: approving it authorizes exactly this repository.
+            # A broker refusal rolls the project back.
+            broker_call("authorize-repo", repository=repository, accounts=record["allowed_accounts"],
+                        profiles=capability_profiles(record, ceiling=True))
         db.execute("INSERT OR REPLACE INTO lifecycle_projects VALUES (?,?)", (key, orch._dumps(record)))
     return dict(record, changed=True)
 
@@ -350,6 +483,8 @@ def _prompt_rules(proj, roles, repo, branch, task_id):
         "blockers, remaining. Post the same evidence on the pull request or, if allowed, the assigned issue. "
         "If publication fails, keep the work committed in the workspace and report that as a blocker.",
     ]
+    if proj.get("git_auth") == "github-app":
+        lines.append(GH_RULES)
     return lines
 
 
@@ -459,7 +594,7 @@ def _bind(store, task_id, record, now):
     with store.transaction():
         task = store.task(task_id)
         task["assignment"] = {"project": record["project"]["key"], "scope": _scope(record["issues"]),
-                              "roles": record["roles"],
+                              "roles": record["roles"], "git_auth": record["project"].get("git_auth"),
                               "allowed_accounts": record["project"]["allowed_accounts"],
                               "prompt_rules": _prompt_rules(record["project"], record["roles"],
                                                             record["project"]["repository"], record["branch"],
@@ -478,9 +613,23 @@ def _current_issues(store, github, task_id, now, actor):
             if store.task(task_id)["state"] == "running":
                 store.transition(task_id, "paused", now, actor=actor, payload={"scope_changed": changed})
         _save(store, task_id, now, actor, "scope_changed", phase="blocked", payload={"issues": changed})
+        _set_access(store, task_id, "suspend")
         raise LifecycleError("scope_changed", "issue text changed; review it, then reconcile-scope",
                              issues=changed, current={r: i["scope_digest"] for r, i in current.items()})
     return record, current
+
+
+def _set_access(store, task_id, op):
+    """Suspend or resume a task's broker assignment; failures are recorded."""
+    record, attempt = assignment(store, task_id), store.active_attempt(task_id)
+    if not _uses_app(record) or attempt is None or record.get("credentials") != "active":
+        return
+    try:
+        broker_call(op, id=attempt["attempt_id"])
+    except LifecycleError as exc:
+        with store.transaction():
+            store.note(task_id, f"credential_{op}_failed", orch.utc_now(), actor="lifecycle",
+                       payload={"error": exc.detail})
 
 
 def reconcile_scope(store, github, task_id, *, approval, expect, now=None, actor="operator"):
@@ -507,6 +656,7 @@ def reconcile_scope(store, github, task_id, *, approval, expect, now=None, actor
     _save(store, task_id, now, actor, "scope_reconciled", phase="assigned", issues=record["issues"],
           payload={"approval": approval, "scope": _scope(current)})
     _bind(store, task_id, record, now)
+    _set_access(store, task_id, "resume")
     return {"task_id": task_id, "scope": _scope(current), "criteria_replaced": bool(criteria)}
 
 
@@ -545,6 +695,8 @@ def bind_session(store, task_id, snapshot, discovery, manifest, policy, *, now=N
                              task_id=row["task_id"])
     labelled = dict(snapshot, labels=dict(snapshot.get("labels") or {},
                                           **{adapter.LABEL_DISPATCH: attempt["dispatch_key"]}))
+    if _uses_app(assignment(store, task_id)):
+        broker_call("bind", id=attempt["attempt_id"], session_id=snapshot.get("id"))
     orch.record_session(store, task_id, labelled, now=now, actor=actor)
     model = orch.verify_model(store, task_id, snapshot, now=now, actor=actor)
     return {"task_id": task_id, "session_id": snapshot.get("id"), "model": model["status"],
@@ -578,6 +730,10 @@ def preflight(store, github, task_id, *, now=None, actor="operator"):
     _require(worker["linux_account"] in record["project"]["allowed_accounts"],
              "worker_not_authorized_for_project", "the worker account is not authorized")
     _require(attempt["workspace_receipt"], "workspace_receipt_missing", "provision the workspace first")
+    if _uses_app(record):
+        held = [a for a in broker_call("list")["assignments"] if a["id"] == attempt["attempt_id"]]
+        _require(held and held[0]["state"] == "active" and held[0]["account"] == worker["linux_account"],
+                 "credentials_not_active", "the broker assignment is missing, expired or revoked")
     receipt = json.loads(attempt["workspace_receipt"])
     return {"task_id": task_id, "attempt_id": attempt["attempt_id"], "session_id": attempt["session_id"],
             "worker": {k: worker[k] for k in ("worker_id", "host_name", "linux_account", "harness", "model")},
@@ -766,7 +922,9 @@ def accept(store, github, task_id, *, approval, criteria, reviewed_comments=None
                        payload={"approval": approval.strip(), "evidence_only": receipt is None})
         orch.complete(store, task_id, now=now, actor=actor)
     _save(store, task_id, now, actor, "acceptance_recorded", phase="accepted", acceptance=acceptance)
-    return {"task_id": task_id, "already_accepted": False, "acceptance": acceptance}
+    credentials = withdraw_credentials(store, task_id, "completed", now=now, actor=actor)
+    return {"task_id": task_id, "already_accepted": False, "acceptance": acceptance,
+            "credentials": credentials}
 
 
 def close_issue(store, github, task_id, number, *, apply=False, now=None, actor="operator"):
@@ -848,7 +1006,7 @@ def bundle(repo_path, branch, base, head, out, *, env=None):
 
 # ---------------------------------------------------------- archive, cleanup
 
-def archive(store, task_id, snapshot, *, credentials_withdrawn, now=None, actor="operator"):
+def archive(store, task_id, snapshot, *, credentials_withdrawn=None, now=None, actor="operator"):
     """After native archive: durable completion receipt. The workspace is retained."""
     now = now or orch.utc_now()
     record = assignment(store, task_id)
@@ -859,6 +1017,11 @@ def archive(store, task_id, snapshot, *, credentials_withdrawn, now=None, actor=
     attempt = store.latest_attempt(task_id)
     _require(snapshot.get("id") == attempt["session_id"] and snapshot.get("archived") is True,
              "session_not_archived", "archive the bound session in Omnigent, then pass its snapshot")
+    if _uses_app(record):
+        outcome = withdraw_credentials(store, task_id, "archived", now=now, actor=actor)
+        _require(outcome["state"] == "revoked", "credentials_not_withdrawn",
+                 "the broker did not confirm revocation; restore it and retry")
+        credentials_withdrawn = credentials_withdrawn or "broker assignments revoked"
     _require(isinstance(credentials_withdrawn, str) and credentials_withdrawn.strip(),
              "credentials_not_withdrawn", "record how session credentials were revoked or that none were issued")
     receipt = json.loads(attempt["workspace_receipt"])
@@ -938,6 +1101,7 @@ def record_cleanup(store, task_id, result, *, now=None, actor="operator"):
     _require(result.get("status") == "removed" and result.get("workspace_id") == completion["workspace_id"]
              and result.get("receipt_digest") == completion["receipt_digest"], "cleanup_unverified",
              "only a removal receipt for this workspace records it cleaned")
+    withdraw_credentials(store, task_id, "cleaned", now=now, actor=actor)
     if record["phase"] != "cleaned":
         _save(store, task_id, now, actor, "workspace_cleaned", phase="cleaned",
               payload={"workspace_id": completion["workspace_id"]})
@@ -953,7 +1117,8 @@ def abandon(store, task_id, *, reason, now=None, actor="operator"):
     if store.task(task_id)["state"] not in orch.TERMINAL:
         orch.cancel(store, task_id, now=now, actor=actor, reason=reason)
     _save(store, task_id, now, actor, "assignment_abandoned", phase="abandoned", payload={"reason": reason})
-    return {"task_id": task_id, "phase": "abandoned"}
+    return {"task_id": task_id, "phase": "abandoned",
+            "credentials": withdraw_credentials(store, task_id, "cancelled", now=now, actor=actor)}
 
 
 def show(store, task_id):
@@ -987,6 +1152,17 @@ def build_parser():
     p.add_argument("--omnigent-project")
     p.add_argument("--ci", choices=("required", "none"), default="required")
     p.add_argument("--replace", action="store_true")
+    p.add_argument("--git-auth", choices=("ssh", "github-app"), default="ssh")
+    p.add_argument("--profile", action="append", default=[], choices=("checks", "actions", "review", "workflows"))
+    p = command("provision", "open credentials (github-app) and provision the workspace", True)
+    p.add_argument("--transport", choices=("local", "sudo"), default="sudo")
+    p.add_argument("--clone-url", help=argparse.SUPPRESS)
+    p.add_argument("--also", action="append", default=[], metavar="OWNER/NAME=PROFILE[,PROFILE]")
+    p.add_argument("--hours", type=float, default=12)
+    p.add_argument("--workflows", metavar="APPROVAL", help="also allow .github/workflows changes; cite approval")
+    p.add_argument("--isolation", choices=("shared-uid", "exclusive"), default="shared-uid")
+    command("cleanup-access", "brief read access for guarded cleanup (github-app)", True)
+    command("auth-reconcile", "revoke credentials of finished or abandoned tasks")
     command("project-list", "list approved projects")
     p = command("intake", "resolve a request and fetch its issues into a draft")
     p.add_argument("--request")
@@ -1033,7 +1209,7 @@ def build_parser():
     p.add_argument("--apply", action="store_true")
     p = command("archive", "record the archived session and completion receipt", True)
     p.add_argument("--session", required=True)
-    p.add_argument("--credentials-withdrawn", required=True)
+    p.add_argument("--credentials-withdrawn", help="required for SSH projects")
     p = command("cleanup", "worker: guarded removal of the finished workspace")
     p.add_argument("--receipt", required=True)
     p.add_argument("--execute", action="store_true")
@@ -1068,7 +1244,15 @@ def main(argv=None, github=None):
                                   classification=args.classification, access=args.access,
                                   accounts=args.worker_account, operations=args.allow,
                                   beneficiary=args.beneficiary, omnigent_project=args.omnigent_project,
-                                  ci=args.ci, replace=args.replace)
+                                  ci=args.ci, replace=args.replace, git_auth=args.git_auth, profiles=args.profile)
+            elif c == "provision":
+                extra = {n: p.split(",") for n, _, p in (i.partition("=") for i in args.also)}
+                out = provision(store, args.task_id, orch._provisioner(args), extra=extra, hours=args.hours,
+                                isolation=args.isolation, workflows=args.workflows, actor=actor)
+            elif c == "cleanup-access":
+                out = cleanup_access(store, args.task_id, actor=actor)
+            elif c == "auth-reconcile":
+                out = reconcile_credentials(store, actor=actor)
             elif c == "project-list":
                 out = projects(store)
             elif c == "intake":

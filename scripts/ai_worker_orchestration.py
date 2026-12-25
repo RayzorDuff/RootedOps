@@ -924,6 +924,8 @@ def workspace_request(store, task_id):
             "base_sha": base["commit_sha"] if base else task["source_revision"], "branch": task["task_branch"],
             "existing_branch": base is not None,
             "write_access": routing.requires_write(routing.validate_request(dict(task["routing_request"])))})
+        if (task.get("assignment") or {}).get("git_auth") == "github-app":
+            request["git_auth"] = "github-app"
     else:
         request["workspace_type"] = "scratch"
     request["request_digest"] = digest(request)
@@ -1514,7 +1516,23 @@ def cancel(store, task_id, *, now=None, actor="operator", reason="operator_reque
             _end_attempt(store, task_id, attempt["attempt_id"], now, {"cancelled": reason}, actor)
         _close_active_reservation(store, task_id, now, "released", "cancelled", actor)
         store.transition(task_id, "cancelled", now, actor=actor, kind="cancelled", payload={"reason": reason})
-    return {"task_id": task_id, "state": "cancelled"}
+    out = {"task_id": task_id, "state": "cancelled"}
+    if (store.task(task_id).get("assignment") or {}).get("git_auth") == "github-app":
+        out["credentials"] = _revoke_app_credentials(store, task_id, now, actor)
+    return out
+
+
+def _revoke_app_credentials(store, task_id, now, actor, reason="cancelled"):
+    """Cancellation and handoff revoke broker access (#317); a failure is recorded for reconciliation."""
+    broker = _load("omnigent_github_broker", "omnigent_github_broker.py")
+    try:
+        broker.call("revoke", {"task": task_id, "reason": reason})
+        outcome = "revoked"
+    except (broker.Refused, OSError, ValueError):
+        outcome = "revocation_pending"
+    with store.transaction():
+        store.note(task_id, "credentials_" + outcome, now, actor=actor)
+    return outcome
 
 
 def set_state(store, task_id, to_state, *, now=None, actor="operator", note=None):
@@ -1649,6 +1667,9 @@ def authorize_handoff(store, task_id, handoff_id, worker_id, routing_state, *, n
     _require(row is not None and row["state"] == "prepared", "handoff_not_prepared",
              "no prepared handoff with this ID (it may be superseded)")
     reservation = reserve(store, task_id, worker_id, routing_state, now=now, actor=actor, handoff_id=handoff_id)
+    if (store.task(task_id).get("assignment") or {}).get("git_auth") == "github-app":
+        # The worker being replaced loses access now; the replacement gets its own at provisioning.
+        _revoke_app_credentials(store, task_id, now, actor, "handoff")
     return {"handoff_id": handoff_id, "replacement": worker_id, "reservation": reservation,
             "state": "awaiting_approval"}
 

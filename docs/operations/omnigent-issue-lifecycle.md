@@ -7,7 +7,7 @@ It builds on [durable task orchestration and workspaces](omnigent.md#durable-tas
 ## Before you start
 
 - Run the operator commands from the operator account, with `gh` authenticated for the repository. Set `ROOTEDOPS_GH=rootedops-gh` to use a [worker lease](omnigent-gh-review-access.md) instead. Closing an issue needs `issues` write.
-- The chosen worker account needs [repository access](omnigent-github-access.md) and its own reviewed RootedOps checkout (for `receipt`, `bundle` and `cleanup`).
+- The chosen worker account needs [repository access](omnigent-github-access.md), or use the [GitHub App broker](omnigent-github-app.md) (`--git-auth github-app`), and its own reviewed RootedOps checkout (for `receipt`, `bundle` and `cleanup`).
 - The routing policy (`docs/ai/worker-routing-policy.json`) must list the repository under that host's `authorized_repositories`. A new project does not add it. As of this writing only `RayzorDuff/RootedOps` on `ai-rooted` is listed, so BookWorks or any other repository needs a reviewed policy change first.
 - Give worker leases no more GitHub write access than the task needs. These checks constrain what this tool does, not what a token a worker holds can do.
 

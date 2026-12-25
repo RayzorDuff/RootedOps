@@ -1,7 +1,8 @@
 # Temporary GitHub CLI access for worker issue review
 
 This is an operator-run, bounded interim mechanism for #317. It does not replace
-the existing SSH deploy-key helper or implement the full task-bound broker.
+the existing SSH deploy-key helper. The task-bound
+[GitHub App broker](omnigent-github-app.md) is its replacement once deployed and qualified.
 No live credentials or app installation are supplied by this repository.
 
 ## One-time setup
