@@ -80,12 +80,12 @@ def api(path, token, method="GET", payload=None):
         raise Refused(f"GitHub API {method} failed: HTTP {e.code}") from None
 
 
-def verify_scope(token, permissions, repos, response):
+def verify_scope(token, permissions, repos, response, request=None):
     require(response.get("permissions") == permissions, "Unexpected token permissions")
     actual = {}
     total = None
     for page in range(1, 1001):
-        listing = api(f"/installation/repositories?per_page=100&page={page}", token)
+        listing = (request or api)(f"/installation/repositories?per_page=100&page={page}", token)
         if total is None:
             total = listing["total_count"]
             require(0 < total <= 100000, "Invalid token repository count")

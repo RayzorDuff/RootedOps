@@ -51,6 +51,8 @@ def _load(name, filename):
 
 routing = _load("ai_worker_routing", "ai_worker_routing.py")
 adapter = _load("ai_worker_omnigent_adapter", "ai_worker_omnigent_adapter.py")
+guard = _load("ai_billing_guard", "ai_billing_guard.py")
+authz = _load("rootedops_authz", "../docker/omnigent/enforcement/rootedops_authz.py")
 
 SCHEMA_VERSION = 1
 TASK_KIND = "rootedops.task"
@@ -118,6 +120,7 @@ APPROVAL_HOLD_SECONDS = 900          # an unapproved reservation lapses after th
 RESERVATION_GRACE_SECONDS = 900      # added to the expected duration once approved
 DISPATCH_GRACE_SECONDS = 300         # a prepared dispatch older than this is uncertain
 MAX_BOUNDED_MANUAL_MINUTES = 60
+PREFLIGHT_FRESH_SECONDS = 900        # issue-bound prompt release after verification
 BOUNDED_KINDS = ("bounded_manual", "bounded_probe")
 
 
@@ -738,6 +741,11 @@ def reserve(store, task_id, worker_id, routing_state, *, now=None, actor="operat
                  blockers=gate["blockers"])
         _require(not _excluded_by(worker, gate["exclusions"]), "replacement_excluded",
                  "this worker is excluded after the previous attempt", exclusions=gate["exclusions"])
+        assignment = task.get("assignment")
+        if assignment:
+            account = (routing.host_index(policy).get(worker.get("host_name")) or {}).get("linux_account")
+            _require(account in assignment["allowed_accounts"], "worker_not_authorized_for_project",
+                     "the project does not authorize this worker account", account=account)
         _require(worker["cost_tier"] != "metered", "paid_resource_disallowed",
                  "metered paid execution is never reserved")
         codes = [r["code"] for r in evaluation["reasons"]] if not evaluation["eligible"] else []
@@ -779,6 +787,11 @@ def reserve(store, task_id, worker_id, routing_state, *, now=None, actor="operat
                         "model": worker.get("model"), "host_name": worker.get("host_name"),
                         "linux_account": host.get("linux_account"), "cost_tier": worker["cost_tier"],
                         "omnigent_host_id": host.get("omnigent_host_id"),
+                        # Billing policy comes from the routing policy, never from the launch caller.
+                        "paid_models_present": bool(worker.get("paid_models_present")),
+                        "zero_cost_enforced": bool(worker.get("zero_cost_enforced")),
+                        "free_model_allowlist": worker.get("free_model_allowlist"),
+                        "free_only_router_qualified": worker.get("free_only_router_qualified") is True,
                         # Effective limit from RootedOps inventory, known before any inference.
                         "context_window": worker.get("context_window"),
                         "model_assurance": adapter.MODEL_ASSURANCE.get(worker["harness"])}
@@ -918,6 +931,8 @@ def workspace_request(store, task_id):
             "base_sha": base["commit_sha"] if base else task["source_revision"], "branch": task["task_branch"],
             "existing_branch": base is not None,
             "write_access": routing.requires_write(routing.validate_request(dict(task["routing_request"])))})
+        if (task.get("assignment") or {}).get("git_auth") == "github-app":
+            request["git_auth"] = "github-app"
     else:
         request["workspace_type"] = "scratch"
     request["request_digest"] = digest(request)
@@ -963,6 +978,10 @@ def validate_workspace_receipt(receipt, request):
         if request["write_access"] and auth.get("write") != "verified_push_dry_run":
             problems.append(routing.reason("repository_authorization_unverified",
                                            "write access to the task branch was not verified"))
+    if request.get("git_auth") and receipt.get("git_auth") != request["git_auth"]:
+        problems.append(routing.reason("workspace_git_auth_mismatch",
+                                       "this task uses the GitHub App broker; its workspace must be provisioned "
+                                       "for it (never with the account's SSH keys)"))
     provisioner = receipt.get("provisioner")
     if not (isinstance(provisioner, dict) and isinstance(provisioner.get("name"), str)
             and isinstance(provisioner.get("revision"), str)):
@@ -1024,14 +1043,120 @@ def record_workspace(store, task_id, receipt, *, now=None, actor="operator"):
     return {"task_id": task_id, "attempt_id": attempt["attempt_id"], "workspace_id": receipt["workspace_id"]}
 
 
+BILLING_KEYS = ("authorization_id",)
+
+
+def _trusted_authorization(attempt, worker, billing, now):
+    """Resolve ``billing`` to a record in the issuer-owned registry that covers exactly this attempt."""
+    record = None
+    records = authz.load_registry(os.environ.get("ROOTEDOPS_AUTHZ_REGISTRY") or authz.DEFAULT_REGISTRY,
+                                  authz.trusted_uids())
+    record = next((r for r in records if r["authorization_id"] == billing.get("authorization_id")), None)
+    if record is None:
+        raise authz.Refused("workspace_not_provisioned", "no such authorization")
+    if record.get("state") != "active":
+        raise authz.Refused("authorization_revoked")
+    if record.get("purpose") == authz.QUALIFICATION:
+        raise authz.Refused("model_not_qualified", "a qualification grant never authorizes ordinary dispatch")
+    if record.get("linux_account") != worker.get("linux_account"):
+        raise authz.Refused("host_not_eligible", "authorization is for another Linux account")
+    host = record.get("host") or {}
+    if host.get("host_name") != worker.get("host_name") or \
+            (worker.get("omnigent_host_id") and host.get("host_id") != worker["omnigent_host_id"]):
+        raise authz.Refused("host_not_eligible", "authorization is for another host")
+    receipt = json.loads(attempt["workspace_receipt"]) if attempt["workspace_receipt"] else {}
+    if record.get("session_id") and attempt["session_id"] and record["session_id"] != attempt["session_id"]:
+        raise authz.Refused("workspace_not_provisioned", "authorization is bound to another session")
+    if receipt.get("path") != record.get("workspace"):
+        raise authz.Refused("workspace_not_provisioned", "authorization is for another directory")
+    when = authz.parse_time(now) if isinstance(now, str) else now
+    authz.check_current(record, now=when)
+    route = authz.check_route(record, harness=worker.get("harness"), model=worker.get("model"), now=when)
+    if guard.canonical_provider(route.get("provider")) != \
+            guard.canonical_provider(worker.get("provider")):
+        raise authz.Refused("billing_stale", "evidence is for another provider")
+    return record, route
+
+
+def authorize_billing(store, task_id, billing, *, now, actor, stage):
+    """Fail-closed billing authorization for the active attempt; returns the decision.
+
+    ``billing`` only *names* an authorization (``{"authorization_id": ...}``). The evidence itself - environment,
+    billing status, qualification and allowance - is read from the issuer-owned registry written by
+    ``ai_session_authorize.py``; nothing the caller asserts is evidence. This orchestrator runs as its caller and is
+    not itself a security boundary: the server and host gates are.
+    """
+    attempt = store.active_attempt(task_id)
+    _require(attempt is not None, "attempt_missing", "the task has no planned attempt")
+    worker = json.loads(attempt["worker"])
+    record = route = None
+    if not isinstance(billing, dict):
+        reasons = [{"code": "billing_authorization_missing",
+                    "detail": "no authorization was named; unknown billing is never free"}]
+    else:
+        unknown = sorted(set(billing) - set(BILLING_KEYS))
+        _require(not unknown, "billing_input_invalid", "caller-supplied billing evidence is not accepted",
+                 fields=unknown)
+        try:
+            record, route = _trusted_authorization(attempt, worker, billing, now)
+            reasons = []
+        except authz.Refused as exc:
+            reasons = [{"code": exc.code, "detail": exc.message}]
+    decision = {"allowed": not reasons, "reasons": reasons,
+                "authorization_id": record and record["authorization_id"],
+                "billing_status": route and route["billing_status"]}
+    event = {"attempt_id": attempt["attempt_id"], "stage": stage, "allowed": decision["allowed"],
+             "authorization_id": decision["authorization_id"], "reasons": [r["code"] for r in reasons],
+             "decision_digest": digest(decision)}
+    with store.transaction():
+        store.note(task_id, "billing_authorized" if decision["allowed"] else "billing_refused", now, actor=actor,
+                   payload=event)
+    _billing_credentials(store, task_id, attempt["attempt_id"], decision["allowed"], now, actor)
+    if not decision["allowed"]:
+        raise OrchestrationError("billing_refused", "billing eligibility is not verified; nothing was launched",
+                                 stage=stage, reasons=reasons)
+    return decision
+
+
+def _billing_credentials(store, task_id, attempt_id, allowed, now, actor):
+    """Hold the attempt's broker access while billing is refused and restore it once billing passes (#317).
+
+    The broker assignment exists before billing can be checked, because the authorization is issued for the
+    provisioned directory. A session whose prompt was already released is never interrupted here.
+    """
+    task = store.task(task_id)
+    if (task.get("assignment") or {}).get("git_auth") != "github-app" \
+            or _attempt_events(store, task_id, attempt_id, "prompt_released"):
+        return
+    seen = _attempt_events(store, task_id, attempt_id, "billing_credentials")
+    held = bool(seen) and seen[-1]["state"] == "suspended"
+    if allowed and (not held or task["state"] == "paused"):
+        return
+    op = "resume" if allowed else "suspend"
+    broker = _load("omnigent_github_broker", "omnigent_github_broker.py")
+    try:
+        broker.call(op, {"id": attempt_id} if allowed else {"id": attempt_id, "reason": "billing_refused"})
+        state = "resumed" if allowed else "suspended"
+    except (broker.Refused, OSError, ValueError):
+        state = op + "_failed"
+    with store.transaction():
+        store.note(task_id, "billing_credentials", now, actor=actor,
+                   payload={"attempt_id": attempt_id, "state": state})
+
+
 def prepare_dispatch(store, task_id, capabilities, *, now=None, actor="operator", permission_mode=None,
-                     features=(), accept_first_turn_model_check=False):
+                     features=(), accept_first_turn_model_check=False, billing=None,
+                     require_session_workspace=True):
     """Build and validate the Omnigent launch request; record it once per attempt.
 
     Idempotent for the same request. A second, different request for the same
     attempt, or any request after a session exists, is refused. Nothing is sent.
+    Billing eligibility (``billing``) is required and checked first. A repository task must carry an independent
+    session-workspace receipt (``require_session_workspace``); a shared or linked worktree is refused, never used as a
+    silent fallback. Only deliberately legacy callers (tests) pass ``False``.
     """
     now = now or utc_now()
+    authorize_billing(store, task_id, billing, now=now, actor=actor, stage="prepare_dispatch")
     with store.transaction() as db:
         task = store.task(task_id)
         _require(task["state"] == "provisioning", "invalid_transition",
@@ -1051,6 +1176,7 @@ def prepare_dispatch(store, task_id, capabilities, *, now=None, actor="operator"
                                 "number": attempt["number"]},
             worker=worker, workspace_receipt=receipt, capabilities=capabilities, permission_mode=permission_mode,
             features=tuple(features), now=now, accept_first_turn_model_check=accept_first_turn_model_check,
+            require_session_workspace=require_session_workspace,
             bounded_minutes=(json.loads(res["observation"]).get("bounded_manual") or {}).get("max_minutes")
             if res["observation"] else None)
         request_digest = digest(request)
@@ -1065,7 +1191,8 @@ def prepare_dispatch(store, task_id, capabilities, *, now=None, actor="operator"
                    payload={"attempt_id": attempt["attempt_id"], "launch_request_digest": request_digest,
                             "model": worker["model"], "model_assurance": request["labels"][adapter.LABEL_ASSURANCE],
                             "context_limit": worker.get("context_window"),
-                            "first_turn_model_check_accepted": bool(accept_first_turn_model_check)})
+                            "first_turn_model_check_accepted": bool(accept_first_turn_model_check),
+                            "billing_authorized": True})
     return {"task_id": task_id, "attempt_id": attempt["attempt_id"], "launch_request": request,
             "already_prepared": False, "dispatch": adapter.DISPATCH_DISABLED}
 
@@ -1187,20 +1314,25 @@ def compose_prompt(task, worker, workspace_receipt):
                       f"{workspace_receipt.get('base_rev')} in {workspace_receipt.get('path')}.",
                   "Commit and push verified checkpoints to this branch; do not merge, deploy or change "
                   "production services."]
+    if task.get("assignment"):
+        lines += ["", *task["assignment"]["prompt_rules"]]
     lines += ["", f"Execution: {worker['host_name']} as {worker['linux_account']}, {worker['harness']} with "
                   f"{worker['model']}; effective context limit {worker.get('context_window')} tokens."]
     return "\n".join(lines)
 
 
-def release_prompt(store, task_id, *, now=None, actor="operator"):
+def release_prompt(store, task_id, *, now=None, actor="operator", billing=None):
     """Release the task prompt for the active session exactly once.
 
     Requires a verified effective model, or for launch-flag harnesses an
     operator-accepted first-turn check (verify_model must run again after that
     turn). Sending stays disabled in this increment; the result is the exact
-    message an operator or a supervised dispatcher would send.
+    message an operator or a supervised dispatcher would send. Billing
+    eligibility is re-verified now (credentials, allowance and evidence can
+    change after launch); a refusal releases nothing.
     """
     now = now or utc_now()
+    authorize_billing(store, task_id, billing, now=now, actor=actor, stage="release_prompt")
     with store.transaction():
         task = store.task(task_id)
         attempt = store.active_attempt(task_id)
@@ -1212,9 +1344,19 @@ def release_prompt(store, task_id, *, now=None, actor="operator"):
         checks = _attempt_events(store, task_id, aid, "model_check")
         status = checks[-1]["status"] if checks else None
         prepared = _attempt_events(store, task_id, aid, "dispatch_prepared")
+        _require(bool(prepared and prepared[-1].get("billing_authorized")), "billing_not_authorized",
+                 "the dispatch was prepared without a billing authorization; prepare it again")
         accepted = bool(prepared and prepared[-1].get("first_turn_model_check_accepted"))
         _require(status == "verified" or (status == "first_turn" and accepted), "model_unverified",
                  "the session's effective model is not verified", model_status=status)
+        if task.get("assignment"):
+            seen = _attempt_events(store, task_id, aid, "assignment_preflight")
+            last = seen[-1] if seen else {}
+            _require(last.get("session_id") == attempt["session_id"]
+                     and last.get("scope") == task["assignment"]["scope"]
+                     and 0 <= (now - parse_time(last["checked_at"])).total_seconds() <= PREFLIGHT_FRESH_SECONDS,
+                     "preflight_required", "issue scope, workspace and session need a current preflight "
+                     "(ai_issue_lifecycle.py prompt)")
         worker = json.loads(attempt["worker"])
         receipt = json.loads(attempt["workspace_receipt"])
         message = compose_prompt(task, worker, receipt)
@@ -1464,11 +1606,19 @@ def complete(store, task_id, *, now=None, actor="operator"):
     now = now or utc_now()
     with store.transaction():
         task = store.task(task_id)
+        if task.get("assignment"):
+            _require(store.db.execute("SELECT 1 FROM events WHERE task_id=? AND kind='delivery_accepted'",
+                                      (task_id,)).fetchone() is not None, "delivery_not_accepted",
+                     "an issue-bound task completes through ai_issue_lifecycle.py accept")
         open_items = [c["id"] for c in task["acceptance_criteria"] if c["status"] != "satisfied"]
         _require(not open_items, "acceptance_outstanding", "acceptance criteria remain open", open=open_items)
         uncertain = _unresolved_effects(store, task_id)
         _require(not uncertain, "effects_unresolved", "external effects are unresolved", effects=uncertain)
-        if task.get("repository"):
+        # Accepted review/non-code work changed nothing, so it has no checkpoint.
+        evidence_only = bool(task.get("assignment")) and any(
+            json.loads(r["payload"]).get("evidence_only") for r in store.db.execute(
+                "SELECT payload FROM events WHERE task_id=? AND kind='delivery_accepted'", (task_id,)))
+        if task.get("repository") and not evidence_only:
             cp = _latest_verified_checkpoint(store, task_id)
             _require(cp is not None, "checkpoint_unverified", "no verified published checkpoint")
             later = store.db.execute("SELECT COUNT(*) AS n FROM checkpoints WHERE task_id=? AND seq>? AND verified=0",
@@ -1490,7 +1640,23 @@ def cancel(store, task_id, *, now=None, actor="operator", reason="operator_reque
             _end_attempt(store, task_id, attempt["attempt_id"], now, {"cancelled": reason}, actor)
         _close_active_reservation(store, task_id, now, "released", "cancelled", actor)
         store.transition(task_id, "cancelled", now, actor=actor, kind="cancelled", payload={"reason": reason})
-    return {"task_id": task_id, "state": "cancelled"}
+    out = {"task_id": task_id, "state": "cancelled"}
+    if (store.task(task_id).get("assignment") or {}).get("git_auth") == "github-app":
+        out["credentials"] = _revoke_app_credentials(store, task_id, now, actor)
+    return out
+
+
+def _revoke_app_credentials(store, task_id, now, actor, reason="cancelled"):
+    """Cancellation and handoff revoke broker access (#317); a failure is recorded for reconciliation."""
+    broker = _load("omnigent_github_broker", "omnigent_github_broker.py")
+    try:
+        broker.call("revoke", {"task": task_id, "reason": reason})
+        outcome = "revoked"
+    except (broker.Refused, OSError, ValueError):
+        outcome = "revocation_pending"
+    with store.transaction():
+        store.note(task_id, "credentials_" + outcome, now, actor=actor)
+    return outcome
 
 
 def set_state(store, task_id, to_state, *, now=None, actor="operator", note=None):
@@ -1625,6 +1791,9 @@ def authorize_handoff(store, task_id, handoff_id, worker_id, routing_state, *, n
     _require(row is not None and row["state"] == "prepared", "handoff_not_prepared",
              "no prepared handoff with this ID (it may be superseded)")
     reservation = reserve(store, task_id, worker_id, routing_state, now=now, actor=actor, handoff_id=handoff_id)
+    if (store.task(task_id).get("assignment") or {}).get("git_auth") == "github-app":
+        # The worker being replaced loses access now; the replacement gets its own at provisioning.
+        _revoke_app_credentials(store, task_id, now, actor, "handoff")
     return {"handoff_id": handoff_id, "replacement": worker_id, "reservation": reservation,
             "state": "awaiting_approval"}
 
@@ -1910,6 +2079,8 @@ def build_parser():
     p.add_argument("--accept-first-turn-model-check", action="store_true",
                    help="operator accepts that this harness's model is verified on the first task turn")
     p.add_argument("--permission-mode")
+    p.add_argument("--billing", required=True, metavar="FILE",
+                   help='JSON {"authorization_id": "auth-..."} naming an issuer-written authorization')
     p.add_argument("--feature", action="append", default=[], help="harness feature, for example auto-mode")
     p = sub.add_parser("record-session", help="record an observed Omnigent session")
     p.add_argument("task_id")
@@ -1967,6 +2138,8 @@ def build_parser():
         _add_discovery_args(p)
     p = sub.add_parser("release-prompt", help="release the task prompt once the model is verified (not sent)")
     p.add_argument("task_id")
+    p.add_argument("--billing", required=True, metavar="FILE",
+                   help='JSON {"authorization_id": "auth-..."} naming an issuer-written authorization')
     p = sub.add_parser("resolve-dispatch", help="operator resolution of an uncertain dispatch")
     p.add_argument("task_id")
     p.add_argument("--outcome", required=True, choices=("not_dispatched", "dispatched"))
@@ -2025,13 +2198,14 @@ def main(argv=None):
                 caps = _read_json(args.capabilities)
             out = prepare_dispatch(store, args.task_id, caps, now=now, actor=a,
                                    permission_mode=args.permission_mode, features=args.feature,
-                                   accept_first_turn_model_check=args.accept_first_turn_model_check)
+                                   accept_first_turn_model_check=args.accept_first_turn_model_check,
+                                   billing=_read_json(args.billing))
         elif c in ("verify-model", "observe"):
             snap = _discovered_session(args, store, args.task_id) if args.discover else _read_json(args.session)
             out = (verify_model if c == "verify-model" else record_session)(store, args.task_id, snap, now=now,
                                                                             actor=a)
         elif c == "release-prompt":
-            out = release_prompt(store, args.task_id, now=now, actor=a)
+            out = release_prompt(store, args.task_id, now=now, actor=a, billing=_read_json(args.billing))
         elif c == "record-session":
             out = record_session(store, args.task_id, _read_json(args.session), now=now, actor=a)
         elif c == "record-checkpoint":
