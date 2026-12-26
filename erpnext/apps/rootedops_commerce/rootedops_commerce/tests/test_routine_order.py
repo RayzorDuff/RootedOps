@@ -1,8 +1,9 @@
 """Synthetic native ERP acceptance for signed channel evidence and routine posting."""
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import hmac
 import json
+import uuid
 from unittest.mock import patch
 
 import frappe
@@ -14,6 +15,7 @@ from rootedops_commerce.co_gis_policy import dynamic_evidence_id
 from rootedops_commerce.diagnostics import commerce_rpc
 from rootedops_commerce.external_receipt import canonical
 from rootedops_commerce.order_service import stage_order
+from rootedops_commerce.routine_cash import post_receipt, read_receipt
 from rootedops_commerce.zero_balance import attach, read_routine_zero_balance
 
 
@@ -119,6 +121,8 @@ class TestRoutineOrder(IntegrationTestCase):
         freight = make('Item', item_code='SYN-ROUTINE-FREIGHT-' + run_id, item_name='Synthetic Routine Freight',
                        item_group='All Item Groups', stock_uom='Nos', is_stock_item=0)
         parent = frappe.db.get_value('Account', {'company': company.name, 'root_type': 'Asset', 'is_group': 1})
+        cash_box = make('Account', account_name='Synthetic Cash Box', parent_account=parent,
+                        company=company.name, account_type='Cash', account_currency='USD')
         clearing = make('Account', account_name='Synthetic Routine Clearing', parent_account=parent,
                         company=company.name, account_type='Bank', account_currency='USD')
         liabilities = frappe.db.get_value('Account', {'company': company.name, 'root_type': 'Liability', 'is_group': 1})
@@ -154,6 +158,7 @@ class TestRoutineOrder(IntegrationTestCase):
                    commerce_order_shipping_item=freight.name,
                    commerce_channel_tax_policy=tax, commerce_tax_item_class_map={item.name: 'grocery_food', freight.name: 'shipping'},
                    commerce_channel_tax_evidence_key=secret, commerce_checkout_tax_evidence_key=checkout_secret,
+                   commerce_cash_accounting=dict(enabled=False, evidence_hmac=secret),
                    commerce_clover_capture_pilot=dict(enabled=True, evidence_hmac=secret,
                        merchant_id=policy['merchant_id'], company=company.name, clearing_account=clearing.name))
 
@@ -171,12 +176,14 @@ class TestRoutineOrder(IntegrationTestCase):
                 ('9807', '0.00', '0.00', 'approved-gift'),
                 ('9808', '10.00', '2.00', None),
                 ('9809', '10.00', '0.00', None),
+                ('9810', '10.00', '0.00', None),  # The same taxed order, to be paid in cash
             ):
                 gift = number in ('9806', '9807')
                 zero = number == '9804' or gift
                 total = {'9801': '10.00', '9802': '7.35', '9803': '2.00', '9804': '0.00', '9805': '2.10',
-                         '9806': '0.00', '9807': '0.00', '9808': '12.00', '9809': '10.35'}[number]
-                dynamic = number == '9809'
+                         '9806': '0.00', '9807': '0.00', '9808': '12.00', '9809': '10.35', '9810': '10.35'}[number]
+                cash = number == '9810'
+                dynamic = number == '9809' or cash
                 taxed = number == '9802' or dynamic
                 freight_taxed = number == '9805'
                 merchandise_tax = '0.35' if taxed else '0.00'
@@ -184,10 +191,10 @@ class TestRoutineOrder(IntegrationTestCase):
                 tax_amount = '0.10' if freight_taxed else merchandise_tax
                 address = ('synthetic-taxed-freight' if freight_taxed else
                            'synthetic-taxed-address' if taxed else 'synthetic-address')
-                payment = None if zero else 'synthetic-charge-' + run_id + '-' + number
+                payment = None if zero or cash else 'synthetic-charge-' + run_id + '-' + number
                 event = dict(provider='woocommerce', site_key=site_key, external_order_id=number, revision=1,
                              event_id=hashlib.sha256(number.encode()).hexdigest(),
-                             order_intake_mode='reviewed_mapping', payment_processor='no_payment_required' if zero else 'clover',
+                             order_intake_mode='reviewed_mapping', payment_processor='no_payment_required' if zero else 'cash' if cash else 'clover',
                              currency='USD', total=total, external_customer_id=None, refunds=[], status='processing',
                              processor_payment_id=payment, source_created_gmt=day + 'T10:00:00',
                              commercial=dict(line_totals={'1': net}, line_subtotals={'1': '10.00'}, shipping=shipping,
@@ -205,7 +212,7 @@ class TestRoutineOrder(IntegrationTestCase):
                              responsibility=dict(calculator='channel', collector='merchant', holder='merchant',
                                                  remitter='merchant', settlement_recipient='merchant', tax_in_settlement=True),
                              tax_total=tax_amount, calculated_total=total, payment_reference=payment,
-                             paid_at_gmt=day + 'T11:00:00', promotion_digest=event.get('commercial_sha256'),
+                             paid_at_gmt=None if cash else day + 'T11:00:00', promotion_digest=event.get('commercial_sha256'),
                              promotion_codes=[coupon] if coupon else [], components=[], lines=[
                                 dict(kind='merchandise', line_id='1', item_code=item.name, tax_class='grocery_food',
                                      quantity=1, subtotal='10.00', line_total=net, tax=merchandise_tax,
@@ -242,7 +249,8 @@ class TestRoutineOrder(IntegrationTestCase):
                                                           answer='taxable', tax_type='Grocery', rate='0.0346')])}))
                     # The policy does not list this Item; the signed ERP review supplies its classification.
                     from rootedops_commerce.item_tax_review import approve_item_tax
-                    review = approve_item_tax(item.name, 'culinary_food', day, 'Synthetic checkout review')
+                    if not cash:  # The review of the previous order still applies.
+                        review = approve_item_tax(item.name, 'culinary_food', day, 'Synthetic checkout review')
                     tax['item_classes'].pop(item.name)
                     tax['co_gis']['item_classifications'].clear()
                     quote.update(policy_sha256=hashlib.sha256(canonical(tax)).hexdigest(), item_tax={item.name: dict(
@@ -267,8 +275,8 @@ class TestRoutineOrder(IntegrationTestCase):
                 if number == '9808' or dynamic:
                     excluded = {'revision', 'source_event', 'payment_reference', 'paid_at_gmt', 'promotion_digest'}
                     basis = {key: value for key, value in quote.items() if key not in excluded}
-                    paid = int(datetime.fromisoformat(quote['paid_at_gmt']).replace(tzinfo=timezone.utc).timestamp())
-                    prepayment = dict(version=1, site_key=site_key, merchant_id='synthetic-seller',
+                    paid = int(datetime.fromisoformat(day + 'T11:00:00').replace(tzinfo=timezone.utc).timestamp())
+                    prepayment = dict(version=2 if cash else 1, **({'tender': 'cash'} if cash else {}), site_key=site_key, merchant_id='synthetic-seller',
                                       order_id=int(number), policy_sha256=quote['policy_sha256'],
                                       snapshot_sha256='b' * 64, issued_at=paid - 1, expires_at=paid + 30,
                                       determination_sha256=hashlib.sha256(canonical(basis)).hexdigest())
@@ -304,13 +312,27 @@ class TestRoutineOrder(IntegrationTestCase):
                     with patch.dict(policy, max_order_total='9.99'):
                         with self.assertRaises(CommerceAdmissionLimitError):
                             stage_order(packet)
-                if dynamic:
+                if dynamic and not cash:
                     from rootedops_commerce.order_service import CommerceTaxClassError
 
                     with patch('rootedops_commerce.item_tax_review.verify_checkout_review', side_effect=ValueError('differs')):
                         with self.assertRaises(CommerceTaxClassError):
                             stage_order(packet)
+                if cash:
+                    with self.assertRaisesRegex(ValueError, 'routine cash policy'):
+                        stage_order(packet)
+                    policy['cash'] = dict(enabled=True, review_reference='SYNTHETIC-CASH-REVIEW',
+                                          cash_account=cash_box.name, max_order_total='20.00')
+                    from rootedops_commerce.routine_order import CommerceAdmissionLimitError
+
+                    with patch.dict(policy['cash'], max_order_total='10.34'):
+                        with self.assertRaises(CommerceAdmissionLimitError):
+                            stage_order(packet)
                 result = stage_order(packet)
+                if cash:
+                    self.assertEqual(stage_order(packet)['sales_order'], result['sales_order'])
+                    self.check_cash(packet, result, policy, company, cash_box, tax_account, sign)
+                    continue
                 self.assertEqual(frappe.db.get_value('Sales Order', result['sales_order'], 'docstatus'), 0)
                 if zero:
                     proof = dict(event, routine_policy_id=policy['policy_id'], channel_tax_evidence=quote)
@@ -361,6 +383,58 @@ class TestRoutineOrder(IntegrationTestCase):
                             is_cancelled=0), fields=['debit', 'credit'])
                         self.assertEqual(sum(float(row.credit) - float(row.debit) for row in entries),
                                          float(tax_amount))
+
+    def check_cash(self, packet, staged, policy, company, cash_box, tax_account, sign):
+        """The staged order stays an unpaid draft until exactly one signed operator receipt posts it."""
+        event, count = packet['event'], lambda doctype: frappe.db.count(doctype, {'company': company.name})
+        self.assertEqual(frappe.db.get_value('Sales Order', staged['sales_order'], 'docstatus'), 0)
+        self.assertFalse(staged.get('sales_invoice') or staged.get('payment_entry'))
+        now = datetime.now(timezone.utc)
+        receipt = dict(provider='woocommerce', site_key=event['site_key'], external_order_id=event['external_order_id'],
+                       processor='cash', state='received', verification='mp_operator_receipt',
+                       receipt_id=str(uuid.uuid4()), amount=event['total'], currency='USD', received_at=now.isoformat(),
+                       operator='synthetic-operator', sales_order=staged['sales_order'], source_revision=1,
+                       routine_policy_id=policy['policy_id'])
+        before = count('Sales Invoice'), count('Payment Entry')
+        with self.assertRaisesRegex(ValueError, 'not authenticated'):
+            post_receipt(json.dumps(receipt), sign(dict(receipt, amount='1.00')))
+        for change in (dict(amount='10.00'), dict(source_revision=2), dict(sales_order='SYNTHETIC-OTHER'),
+                       dict(verification='woocommerce_status'), dict(state='processing'), dict(operator='system'),
+                       dict(received_at=(now + timedelta(hours=1)).isoformat()), dict(routine_policy_id='other-policy')):
+            with self.subTest(change), self.assertRaises(ValueError):
+                post_receipt(json.dumps(dict(receipt, **change)), sign(dict(receipt, **change)))
+        with patch.dict(policy['cash'], cash_account=tax_account.name), self.assertRaisesRegex(ValueError, 'cash account'):
+            post_receipt(json.dumps(receipt), sign(receipt))
+        self.assertEqual((count('Sales Invoice'), count('Payment Entry')), before)
+        self.assertEqual(frappe.db.get_value('Sales Order', staged['sales_order'], 'docstatus'), 0)
+
+        self.assertEqual(read_receipt(json.dumps(receipt), sign(receipt), allow_missing=True), {'status': 'not_posted'})
+        # The customer pays after the policies were renewed.
+        renewed = dict(policy, policy_id='routine-renewed', tax_policy_id='tax-renewed')
+        later = dict(receipt, routine_policy_id='routine-renewed')
+        with patch.dict(frappe.conf, commerce_routine_order=renewed, commerce_routine_order_history={}):
+            with self.assertRaisesRegex(ValueError, 'Retained routine'):
+                post_receipt(json.dumps(later), sign(later))
+        with patch.dict(frappe.conf, commerce_routine_order=renewed,
+                        commerce_routine_order_history={policy['policy_id']: dict(policy)}):
+            first = post_receipt(json.dumps(later), sign(later))
+        self.assertEqual(first, post_receipt(json.dumps(receipt), sign(receipt)))
+        self.assertEqual(first, read_receipt(json.dumps(receipt), sign(receipt)))
+        self.assertEqual((count('Sales Invoice'), count('Payment Entry')), (before[0] + 1, before[1] + 1))
+        invoice, payment = (frappe.get_doc('Sales Invoice', first['sales_invoice']),
+                            frappe.get_doc('Payment Entry', first['payment_entry']))
+        # The UTC day of the receipt, but never before the order, which this fixture dates in the site's timezone.
+        ordered = str(frappe.db.get_value('Sales Order', staged['sales_order'], 'transaction_date'))
+        day = max(ordered, now.date().isoformat())
+        self.assertEqual((float(invoice.grand_total), float(invoice.outstanding_amount), str(invoice.posting_date),
+                          str(payment.posting_date)), (10.35, 0.0, day, day))
+        self.assertEqual([(row.account_head, float(row.tax_amount)) for row in invoice.taxes], [(tax_account.name, 0.35)])
+        self.assertEqual((payment.paid_to, float(payment.received_amount), payment.reference_no),
+                         (cash_box.name, 10.35, 'mp-cash:' + receipt['receipt_id']))
+        other = dict(receipt, receipt_id=str(uuid.uuid4()))
+        with self.assertRaisesRegex(ValueError, 'financial effects'):
+            post_receipt(json.dumps(other), sign(other))
+        self.assertEqual(count('Payment Entry'), before[1] + 1)
 
     def test_dynamic_co_gis_pickup_and_local_delivery_without_rule_evidence_id(self):
         """Production co_gis.rule omits evidence_id; pickup & local delivery must stage and post GL cleanly."""

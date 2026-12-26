@@ -24,7 +24,12 @@
     "policy_id": "REQUIRED_ROUTINE_POLICY_ID",
     "tax_policy_id": "REQUIRED_MATCHES_channel_tax_policy.policy_id",
     "merchant_id": "REQUIRED_MATCHES_CLOVER_LIVE_MERCHANT_ID",
-    "posting_date_basis": "same_utc_checkout_and_paid_day"
+    "posting_date_basis": "same_utc_checkout_and_paid_day",
+    "cash": {
+      "enabled": false,
+      "review_reference": "REQUIRED_REVIEWED_CASH_REFERENCE",
+      "deferred_methods": []
+    }
   },
   "channel_tax_policy": {
     "enabled": false,

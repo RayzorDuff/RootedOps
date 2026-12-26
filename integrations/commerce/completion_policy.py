@@ -3,7 +3,8 @@
 The operator reviews and activates the policy once. Each order must still match all recorded evidence:
 MushroomProcess checks it (migration 103), WooCommerce checks its own order and package receipts again, and
 the signature is bound to one event. The zero-balance policy never applies to an order with an amount to pay;
-paid orders need their own policy (paid_completion) and current Clover evidence for each order.
+paid orders need their own policy (paid_completion) and current Clover evidence for each order. Orders paid in
+cash also need their own policy (cash_completion) and the recorded receipt.
 """
 from datetime import datetime, timezone
 import hashlib
@@ -74,6 +75,11 @@ def load(cfg):
 def load_paid(cfg):
     """Standing policy for paid Clover orders. It never covers an order without a payment."""
     return _load(cfg, 'paid_completion', PAID_FIELDS)
+
+
+def load_cash(cfg):
+    """Standing policy for orders paid in cash. It covers only a receipt that ERPNext has posted."""
+    return _load(cfg, 'cash_completion', PAID_FIELDS)
 
 
 def require_current(policy, now=None):

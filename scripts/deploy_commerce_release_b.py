@@ -426,8 +426,18 @@ def check_operating_requirements(component: str, cfg: dict, run_dir: Path) -> No
         missing = {'COMMERCE_SHIPMENT_EVIDENCE_KEY', 'WOO_MP_AUTHORIZATION'} - projected_names(run_dir / 'commerce-order-worker.env')
         if missing:
             raise ValueError('shipment_delivery_enabled requires these staged settings: ' + ', '.join(sorted(missing)))
+    if component == 'admission':
+        from cash_orders import load_policy
+        cash = (cfg.get('routine_order_policy') or {}).get('cash') or {}
+        if cash.get('enabled') is True and cfg.get('cash_orders_enabled') is not True:
+            raise ValueError('routine_order_policy.cash requires cash_orders_enabled')
+        if load_policy(cfg):
+            missing = {'COMMERCE_CASH_EVIDENCE_KEY', 'COMMERCE_CHECKOUT_TAX_EVIDENCE_KEY',
+                       'WOO_MP_AUTHORIZATION'} - projected_names(run_dir / 'commerce-order-worker.env')
+            if missing:
+                raise ValueError('routine_order_policy.cash requires these staged settings: ' + ', '.join(sorted(missing)))
     if component == 'notifications':
-        from completion_policy import load, load_paid, require_current
+        from completion_policy import load, load_cash, load_paid, require_current
         policy = load(cfg)
         if policy:
             require_current(policy)
@@ -440,6 +450,11 @@ def check_operating_requirements(component: str, cfg: dict, run_dir: Path) -> No
                 raise ValueError('paid_completion requires complete_orders and completion_start_iso')
             if 'ROOTEDOPS_PAID_COMPLETION_KEY' not in projected_names(run_dir / 'commerce-notifications.env'):
                 raise ValueError('paid_completion requires DANK_MP_PAID_COMPLETION_KEY in the staged notifications settings')
+        cash = load_cash(cfg)
+        if cash:
+            require_current(cash)
+            if 'ROOTEDOPS_CASH_COMPLETION_KEY' not in projected_names(run_dir / 'commerce-notifications.env'):
+                raise ValueError('cash_completion requires DANK_MP_CASH_COMPLETION_KEY in the staged notifications settings')
     if component == 'woo-scheduler':
         from commerce_woo_scheduler import validate
         validate(cfg)

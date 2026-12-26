@@ -276,15 +276,21 @@ def validate_channel_evidence(quote, event, values, policy, classes, *, checkout
         excluded = {'quote_id', 'prepayment', 'revision', 'source_event',
                     'payment_reference', 'paid_at_gmt', 'promotion_digest'}
         basis = {key: value for key, value in quote.items() if key not in excluded}
-        paid = int(datetime.fromisoformat(quote['paid_at_gmt']).replace(tzinfo=timezone.utc).timestamp())
+        if event.get('payment_processor') == 'cash':
+            # The proof covers a sale that is still unpaid. Payment needs its own recorded cash receipt.
+            timely = (proof['version'] == 2 and proof.get('tender') == 'cash'
+                      and quote['paid_at_gmt'] is None and quote.get('payment_reference') is None)
+        else:
+            paid = int(datetime.fromisoformat(quote['paid_at_gmt']).replace(tzinfo=timezone.utc).timestamp())
+            timely = (proof['version'] == 1 and 'tender' not in proof
+                      and proof['issued_at'] <= paid <= proof['expires_at'])
         if (not hmac.compare_digest(envelope['signature'], hmac.digest(checkout_key.encode(), encoded, 'sha256').hex())
-                or proof['version'] != 1 or proof['site_key'] != event['site_key']
+                or not timely or proof['site_key'] != event['site_key']
                 or not policy.get('merchant_id') or proof['merchant_id'] != policy['merchant_id']
                 or quote.get('merchant_id') != policy['merchant_id']
                 or str(proof['order_id']) != event['external_order_id']
                 or proof['policy_sha256'] != policy_digest or proof['determination_sha256'] != digest(basis)
                 or not re.fullmatch(r'[a-f0-9]{64}', proof['snapshot_sha256'])
-                or not proof['issued_at'] <= paid <= proof['expires_at']
                 or not 0 <= proof['expires_at'] - proof['issued_at'] <= 300
                 or datetime.fromtimestamp(proof['issued_at'], timezone.utc).date().isoformat() != day
                 or (not _validate_native_coupons(quote.get('promotion_codes'), policy)

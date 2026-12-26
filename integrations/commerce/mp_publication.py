@@ -41,7 +41,13 @@ def deliver_dispatches(mp, erp, config, request=woo_request):
                         d.target,k.tracking
                 FROM public.mp_commerce_shipment_delivery d JOIN public.mp_commerce_packages k
                 ON (d.provider,d.site_key,d.movement_reference)=(k.provider,k.site_key,k.reference)
-                WHERE d.delivered_at IS NULL ORDER BY d.attempts,k.created_at,d.target LIMIT 100""").fetchall()
+                WHERE d.delivered_at IS NULL
+                  -- ERPNext accepts the shipment of a cash order only after its payment is posted.
+                  AND NOT (d.target='erp' AND EXISTS (SELECT 1 FROM public.mp_commerce_orders o
+                    LEFT JOIN public.mp_commerce_erp_links l USING(provider,site_key,external_order_id)
+                    WHERE (o.provider,o.site_key,o.external_order_id)=(k.provider,k.site_key,k.external_order_id)
+                      AND o.snapshot->>'payment_processor'='cash' AND l.payment_entry IS NULL))
+                ORDER BY d.attempts,k.created_at,d.target LIMIT 100""").fetchall()
             outcomes = []
             for provider, site, order_id, reference, target, tracking in rows:
                 key = (provider, site, order_id)

@@ -38,6 +38,7 @@ import sqlite3
 import subprocess
 from urllib.parse import quote
 
+from completion_clearance import cash_digest
 from isolated_target import resolve as resolve_destination
 
 MILESTONES = (
@@ -58,6 +59,8 @@ DEFAULT_MAX_EVENT_AGE_HOURS = 24
 FULFILLMENT_METHODS = ('shipping', 'local_delivery', 'pickup')
 ORDER_FULFILLMENT_METHODS = FULFILLMENT_METHODS + ('mixed',)
 ORDER_LEVEL_MILESTONES = ('order_received', 'preparing', 'order_completed')
+# 'cash' has a posted receipt. 'cash_due' is an accepted order that nobody has paid yet: it is never completed.
+SETTLED_PAYMENTS = ('paid', 'zero_balance', 'cash')
 ADVERSE_ORDER_STATUSES = ('cancelled', 'refunded', 'failed', 'on-hold', 'pending')
 CARRIER_MILESTONES = ('ready_for_pickup', 'carrier_handover', 'delivered')
 LOCAL_DELIVERY_MILESTONES = ('ready_for_local_delivery', 'local_delivery_started', 'local_delivery_completed')
@@ -243,7 +246,7 @@ def build_order_completion_evidence(order_snapshot: dict, *, cutoff_iso: str):
     if not order_snapshot.get('payment_digest'):
         return None
     payment_mode = order_snapshot.get('payment_mode')
-    if payment_mode not in ('paid', 'zero_balance'):
+    if payment_mode not in SETTLED_PAYMENTS:
         return None
     raw_order_lines = order_snapshot.get('order_lines')
     boxes = order_snapshot.get('boxes') or []
@@ -379,7 +382,7 @@ def validate_milestone_evidence(shipment: dict, milestone: str, *, cutoff_iso: s
         _check_cutoff(order_created_at, cutoff_iso, 'order_completed_order_created')
         event_at = _check_cutoff(shipment.get('completed_at') or shipment.get('event_at'), cutoff_iso, canonical)
         payment_mode = shipment.get('payment_mode')
-        if payment_mode not in ('paid', 'zero_balance'):
+        if payment_mode not in SETTLED_PAYMENTS:
             raise NotificationBlocked('Verified payment or zero-balance confirmation required for order completion')
         if not shipment.get('all_order_units_delivered'):
             raise NotificationBlocked('All order units must be physically completed before order completion')
@@ -451,7 +454,7 @@ def validate_milestone_evidence(shipment: dict, milestone: str, *, cutoff_iso: s
     if canonical == 'order_received':
         event_at = _check_cutoff(order_created_at, cutoff_iso, canonical)
         payment_mode = shipment.get('payment_mode')
-        if payment_mode not in ('paid', 'zero_balance'):
+        if payment_mode not in SETTLED_PAYMENTS + ('cash_due',):
             raise NotificationBlocked('Verified payment or zero-balance confirmation required')
         items = shipment.get('order_items') or shipment.get('box_contents') or []
         if not items:
@@ -1070,7 +1073,7 @@ def sync_order_notifications(db: sqlite3.Connection, order_snapshot: dict, *,
     order_ctx = dict(order_snapshot, fulfillment_method=effective_method)
     init_ledger(db)
     dispatch = partial(dispatch_notification, max_age_hours=max_age_hours)
-    if order_ctx.get('order_created_at') and order_ctx.get('payment_mode') in ('paid', 'zero_balance'):
+    if order_ctx.get('order_created_at') and order_ctx.get('payment_mode') in SETTLED_PAYMENTS + ('cash_due',):
         if order_ctx.get('order_items') or order_ctx.get('assigned_contents'):
             results.append(dispatch(
                 db, order_ctx, 'order_received',
@@ -1338,7 +1341,11 @@ def _load_order_snapshots(pg, cfg: dict, woo_origin: str, woo_auth: str, *, orde
                 assignment_methods=assignment_methods,
                 snapshot=snapshot,
             )
-            mode, digest = completion_payment(pg, site, order_id, snapshot, remote)
+            receipt_id = None
+            if snapshot.get('payment_processor') == 'cash':
+                mode, digest, receipt_id = cash_payment(pg, site, order_id, snapshot, remote)
+            else:
+                mode, digest = completion_payment(pg, site, order_id, snapshot, remote)
             snap = dict(
                 payment_digest=digest,
                 order_id=order_id,
@@ -1349,6 +1356,7 @@ def _load_order_snapshots(pg, cfg: dict, woo_origin: str, woo_auth: str, *, orde
                 payment_mode=mode,
                 total=snapshot.get('total'),
                 processor_payment_id=snapshot.get('processor_payment_id'),
+                cash_receipt_id=receipt_id,
                 order_items=order_items,
                 order_lines=order_lines,
                 cancelled=status == 'cancelled',
@@ -1397,6 +1405,23 @@ def completion_payment(pg, site, order_id, snapshot, remote):
             WHERE provider='woocommerce' AND site_key=%s AND external_order_id=%s""",
             (txn, total, site, order_id)).fetchall()
     return mode, digest if rows == [(True,)] else None
+
+
+def cash_payment(pg, site, order_id, snapshot, remote):
+    """Match the posted cash receipt to the one WooCommerce shows. Returns (mode, digest, receipt)."""
+    total = str(snapshot.get('total'))
+    rows = pg.execute("""SELECT payment_id, evidence->>'state'='received' AND evidence->>'currency'='USD'
+        AND (evidence->>'amount')::numeric=%s::numeric AND (evidence->>'refunded_amount')::numeric=0
+        FROM public.mp_commerce_payment_matches
+        WHERE processor='cash' AND provider='woocommerce' AND site_key=%s AND external_order_id=%s""",
+        (total, site, order_id)).fetchall() if re.fullmatch(r'[0-9]+[.][0-9]{2}', total) else []
+    if not rows:
+        return 'cash_due', None, None
+    if len(rows) != 1 or rows[0][1] is not True or snapshot.get('currency') != 'USD':
+        return 'cash', None, None
+    receipt_id = rows[0][0]
+    digest = cash_digest(receipt_id, total)
+    return 'cash', digest if digest == remote.get('payment_digest') else None, receipt_id
 
 
 def saved_completion(db, order_id, remote, apply):
@@ -1528,10 +1553,11 @@ def _main():
     if args.authorization:
         from runtime_authorization import require as require_authorization
         require_authorization(args.authorization, args.config, ('notifications',))
-    from completion_policy import load as load_completion_policy, load_paid, require_current
+    from completion_policy import load as load_completion_policy, load_cash, load_paid, require_current
     try:
         zero_balance = load_completion_policy(cfg)
         paid_policy = load_paid(cfg)
+        cash_policy = load_cash(cfg)
         if paid_policy and cfg.get('complete_orders') is not True:
             raise ValueError('paid_completion requires complete_orders and completion_start_iso')
     except ValueError as exc:
@@ -1568,6 +1594,8 @@ def _main():
                 k: zero_balance[k] for k in ('policy_id', 'sha256', 'treatments', 'valid_from', 'valid_through')},
             'paid_completion': paid_policy and {
                 k: paid_policy[k] for k in ('policy_id', 'sha256', 'valid_from', 'valid_through')},
+            'cash_completion': cash_policy and {
+                k: cash_policy[k] for k in ('policy_id', 'sha256', 'valid_from', 'valid_through')},
         }))
         return
     if args.command == 'reconcile-completions':
@@ -1656,7 +1684,9 @@ def _main():
     from zero_balance_completion import Records, complete
     import paid_completion
     # Like zero-balance: without a verified activation, notifications run and standing completion stays off.
-    standing_paid = paid_policy if args.authorization and isolated is None and cfg.get('site_key') == 'danks.store' else None
+    standing = bool(args.authorization) and isolated is None and cfg.get('site_key') == 'danks.store'
+    standing_paid = paid_policy if standing else None
+    standing_cash = cash_policy if standing else None
     conn = sqlite3.connect(str(args.ledger))
     try:
         init_ledger(conn)
@@ -1685,6 +1715,11 @@ def _main():
                         if _remote.get('completion_state') != 'pending':
                             dispatched.append(dict(order_id=snap['order_id'], review='verify_woo_status_and_receipts'))
                             continue
+                    if (standing_cash and snap['payment_mode'] == 'cash' and _remote.get('order_status') == 'completed'):
+                        review = saved_completion(conn, snap['order_id'], _remote, True)
+                        if review != 'already_completed':
+                            dispatched.append(dict(order_id=snap['order_id'], review=review))
+                        continue
                     dispatched.extend(sync_order_notifications(
                         conn, snap, cutoff_iso=cfg['cutoff_iso'], deliver=deliver, reconcile=reconcile,
                         enabled=True,
@@ -1699,6 +1734,10 @@ def _main():
                             and datetime.fromisoformat(snap['order_created_at']) >= activation):
                         dispatched.append(paid_completion.complete(
                             conn, snap, _remote, policy=standing_paid, origin=woo_origin, cutoff_iso=cfg['cutoff_iso'],
+                            deliver=deliver, reconcile=reconcile))
+                    if standing_cash and snap['payment_mode'] == 'cash' and _remote.get('order_status') == 'processing':
+                        dispatched.append(paid_completion.complete_cash(
+                            conn, snap, _remote, policy=standing_cash, origin=woo_origin, cutoff_iso=cfg['cutoff_iso'],
                             deliver=deliver, reconcile=reconcile))
                 except (NotificationBlocked, KeyError, TypeError, ValueError, OSError, RuntimeError) as exc:
                     dispatched.append(dict(order_id=snap['order_id'], review=type(exc).__name__))

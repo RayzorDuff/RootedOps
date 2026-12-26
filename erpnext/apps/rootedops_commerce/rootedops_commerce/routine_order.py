@@ -202,6 +202,26 @@ def verify_guided_decision(event, quote, policy, operator_decision, *, day=None,
     raise ValueError('Unsupported guided operator decision treatment')
 
 
+def cash_policy(policy):
+    """The reviewed cash block of the routine policy. Without it no cash order is staged or posted."""
+    cash = policy.get('cash') or {}
+    if (cash.get('enabled') is not True or policy.get('gift_only') is True or not cash.get('review_reference')
+            or not cash.get('cash_account') or _money(cash.get('max_order_total')) <= 0):
+        raise ValueError('Reviewed routine cash policy is required')
+    return cash
+
+
+def cash_scope(event, quote, policy):
+    """A cash order is staged unpaid. Any sign of another payment refuses it."""
+    cash = cash_policy(policy)
+    if (event.get('processor_payment_id') is not None or quote.get('payment_reference') is not None
+            or quote.get('paid_at_gmt') is not None or _money(event['total']) <= 0
+            or ((quote.get('prepayment') or {}).get('proof') or {}).get('tender') != 'cash'):
+        raise ValueError('Order lacks routine cash checkout evidence')
+    if _money(event['total']) > _money(cash['max_order_total']):
+        raise CommerceAdmissionLimitError('Cash order exceeds the approved automatic admission limit')
+
+
 def stage_scope(event, values, *, operator_decision=None):
     policy = policy_for(event['site_key'])
     quote = event['tax_quote']
@@ -214,6 +234,10 @@ def stage_scope(event, values, *, operator_decision=None):
                 raise ValueError('Zero-balance guided decision requires owner or promotional treatment')
         else:
             zero_checkout_review(event, quote, policy)
+    elif event.get('payment_processor') == 'cash':
+        if operator_decision is not None:
+            raise ValueError('Cash orders have no guided operator decision')
+        cash_scope(event, quote, policy)
     elif (policy.get('gift_only') is True or event.get('payment_processor') != 'clover' or not event.get('processor_payment_id')
           or _money(event['total']) <= 0
           or datetime.fromisoformat(quote['paid_at_gmt']).date().isoformat() != day):
@@ -233,7 +257,7 @@ def stage_scope(event, values, *, operator_decision=None):
     if event.get('external_customer_id') is None and values.get('customer') != policy['guest_customer']:
         raise ValueError('Routine guest Customer differs from approved policy')
     if not zero and _money(event['total']) > _money(policy['max_order_total']):
-        raise CommerceAdmissionLimitError('Clover checkout exceeds the approved automatic admission limit')
+        raise CommerceAdmissionLimitError('Checkout exceeds the approved automatic admission limit')
     return policy
 
 

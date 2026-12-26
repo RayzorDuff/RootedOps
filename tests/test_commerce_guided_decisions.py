@@ -411,7 +411,7 @@ class InMemoryInbox:
                     d['outcome'] = outcome
                     d['outcome_detail'] = detail
 
-    def routine_order_ids(self, site, cutoff, *, due_only=False):
+    def routine_order_ids(self, site, cutoff, *, due_only=False, cash=False):
         return sorted({key[2] for key in self.receipts if key[1] == site})
 
     def claim(self, lease_seconds=60, *, provider='woocommerce', site=None, order_id=None, event_id=None):

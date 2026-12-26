@@ -144,7 +144,7 @@ def _pilot_customer(event, values, *, live=None, routine=False):
               and event.get('payment_processor') == 'clover' and capture_enabled)
     cash = (event.get('order_intake_mode') == 'reviewed_mapping'
             and event.get('payment_processor') == 'cash'
-            and (frappe.conf.get('commerce_cash_accounting') or {}).get('enabled') is True
+            and (routine or (frappe.conf.get('commerce_cash_accounting') or {}).get('enabled') is True)
             and event['status'] in ('pending', 'on-hold', 'processing', 'completed', 'cancelled')
             and not event.get('processor_payment_id') and not event.get('refunds'))
     zero_balance = event.get('payment_processor') == 'no_payment_required'

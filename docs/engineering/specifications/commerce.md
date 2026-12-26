@@ -29,6 +29,22 @@ Order intake, reservation confirmation/release, physical product assignment, par
 
 Authority: `integrations/commerce/`, `erpnext/apps/rootedops_commerce/`, relevant `scripts/commerce_*` adapters and application-owned migrations/workflows. Generic runtime examples and validation fixtures remain in place. Historical catalog/order/provider acceptance and earlier API details are retained in the [source record index](../archive/README.md); they do not establish untested live scenarios.
 
+## Cash orders
+
+`Processing` is an operating status and never evidence of payment. The evidence for each tender is separate:
+
+| Tender | Tax proof | Payment evidence | Completion scope |
+| --- | --- | --- | --- |
+| Clover | version 1, paid while the proof is valid | read-only Clover capture | `standing-clover-v1` or an individual review |
+| Nothing to pay | version 1 | none; ERPNext zero-balance receipt | `zero-balance-v1` |
+| Cash (`cod`) | version 2 with `tender: cash`, for the order only | operator receipt in MushroomProcess, posted by ERPNext | `standing-cash-v1` |
+
+- **Tax.** The WordPress adapter asks the existing `/calculate` and `/verify` endpoints for administrator orders. No rate, class or policy is kept in WooCommerce. An administrator's cash order is verified when it changes to Processing, before the change is saved. A proof of one version is refused for the other tender by the worker and by ERPNext.
+- **Admission.** The order worker stages a cash order like any routine order. `mp_commerce_defer_cash` releases preparation only for an exact `method:instance` that the policy names. MushroomProcess refuses to confirm collection or delivery, and any carrier shipment, of an unpaid cash order, whatever the caller.
+- **Receipt.** `mp_commerce_receive_cash` records one full-amount receipt with its operator. The order worker reads due receipts, signs each one with a separate key, calls `routine_cash.post_receipt`, reads the native documents back and only then acknowledges them. WooCommerce gets its receipt last. Each step is idempotent by receipt ID and is retried with a delay.
+- **Placement.** Receipt posting is a step of the existing order worker, because that worker already owns the financial ERPNext identity, evidence keys and the exact order link. There is no new service, timer, n8n workflow or request ledger.
+- **Completion.** WooCommerce checks its own stored receipt, amount, package receipts and a clearance signed with a key that no other scope shares.
+
 ## Shipping and actual-postage contracts
 
 The 066 MP schema queues existing Woo/ERP shipment acknowledgements only at actual
