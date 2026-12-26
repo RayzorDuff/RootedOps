@@ -1549,7 +1549,7 @@ What happens to the money and the documents:
 - A cancelled unpaid order releases its stock. Its draft Sales Order stays for accounting to remove.
 - Emails that an order is ready for pickup, ready for local delivery or on its way state the amount due in cash.
 
-**Enable it.** Install MushroomProcess migration 109, this release and the MushroomProcess Appsmith export first. Every setting is off by default.
+**Enable it.** Apply the coordinated MushroomProcess PostgreSQL upgrades (`107`–`110`, including migration `109` for cash orders and `110` for lifecycle state reconciliation) via `bash scripts/deploy_latest_migrations.sh --dry-run` and `bash scripts/deploy_latest_migrations.sh`, apply least-privilege non-owner role grants where Appsmith connects as a non-owner role (`schema/pgsql/ops/settings_role_grants.sql`, `schema/pgsql/ops/lifecycle_state_reconciliation_role_grants.sql`, and migration `107` batch-harvest grants), deploy this RootedOps release, and import and publish the canonical MushroomProcess Appsmith export (`appsmith/MushroomProcess.json`) through the Appsmith deployment gate (`scripts/check_appsmith_deployment.py`). Every cash setting is off by default.
 
 1. List the ERPNext accounts that can receive the cash. This reads only. Use an account of the company in `commerce_routine_order`; to keep cash that is not yet deposited apart from the bank, choose or create one of type *Cash*.
 
