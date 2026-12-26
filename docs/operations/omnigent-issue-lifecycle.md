@@ -54,12 +54,46 @@ A repeated request returns the same task. An issue already held by an open task 
 $O recommend TASK --hosts-file "$HOSTS" --attested-observation ai-rooted=obs.json
 $O reserve TASK --worker WORKER_ID --hosts-file "$HOSTS" --attested-observation ai-rooted=obs.json
 $O approve TASK --approval "your reference"
-$O provision TASK
-$O prepare-dispatch TASK --discover --token-file "$OMNIGENT_TOKEN"
+```
+
+A worker account outside the project entry is refused. Then create the workspace. Every task gets an independent clone under `~/omnigent-workspaces/sessions/ID/repositories/NAME`; the route depends on how the project authenticates.
+
+**GitHub App projects** (`--git-auth github-app`) use the lifecycle command, which opens the broker assignment and then clones:
+
+```bash
+$L provision TASK
+```
+
+**Deploy-key (SSH) projects** use the session workspace manager, run by the worker account:
+
+```bash
+$O workspace-request TASK > request.json                                  # operator
+python3 scripts/ai_session_workspace.py provision-task --request-json "$(cat request.json)" > ws.json   # worker
+$O record-workspace TASK ws.json                                          # operator
+```
+
+The older `$O provision TASK` creates a linked worktree, which cannot be authorized for launch. The two routes are never interchangeable: a GitHub App request is refused by the SSH provisioner.
+
+### Authorize billing
+
+On the worker host, as root, check the provider's billing and usage pages, write the attestation and issue a record for that exact directory, as described in [launch authorization](omnigent.md#authorize-a-session). Use the branch and base commit from the task, and the clone's `origin` URL:
+
+```bash
+sudo python3 scripts/ai_session_authorize.py issue --account ai-rooted --host-id HOST_ID --host-name NAME \
+  --workspace WORKSPACE_PATH --repository NAME --origin "$(git -C WORKSPACE_PATH remote get-url origin)" \
+  --base-revision BASE_SHA --branch BRANCH --attestation /root/att.json \
+  --daemon-pid "$(pgrep -u ai-rooted -f 'omnigent_github_host.py|omnigent host' | head -1)"
+printf '{"authorization_id": "AUTH_ID"}\n' > billing.json
+```
+
+The file only names the record. Billing status, allowance and qualification are read from the registry the issuer wrote; anything else in the file is refused.
+
+```bash
+$O prepare-dispatch TASK --discover --token-file "$OMNIGENT_TOKEN" --billing billing.json
 $L preflight TASK
 ```
 
-A worker account outside the project entry is refused. `preflight` prints the workspace path, branch, base commit, model and the session title to use.
+`preflight` prints the workspace path, branch, base commit, model and the session title to use. A missing, expired, mismatched or revoked record stops with `billing_refused` and suspends the attempt's GitHub assignment; a later successful check resumes it. A replacement attempt has a new directory and needs a new record.
 
 ## 4. Open the session, verify it, send the prompt
 
@@ -70,10 +104,11 @@ C="python3 scripts/ai_worker_omnigent_client.py --token-file $OMNIGENT_TOKEN"
 $C discover > discovery.json
 $C session --session-id SESSION > session.json
 $L bind-session TASK --session session.json --discovery discovery.json --agent-dir "$A" --hosts-file "$HOSTS"
-$L prompt TASK --session session.json --discovery discovery.json --agent-dir "$A" --hosts-file "$HOSTS"
+$L prompt TASK --session session.json --discovery discovery.json --agent-dir "$A" --hosts-file "$HOSTS" \
+  --billing billing.json
 ```
 
-Any difference in host, account, harness, model, workspace or an earlier turn is refused. `prompt` re-reads the issues and releases the bounded prompt once; paste its `message` into the session. If the issue was edited, the task pauses with `scope_changed`: review the text, then `reconcile-scope TASK --scope DIGEST --approval ...` with the digest of what you reviewed (the error lists the current issue digests).
+Any difference in host, account, harness, model, workspace or an earlier turn is refused. `prompt` checks billing again, re-reads the issues and releases the bounded prompt once; paste its `message` into the session. If billing is refused, nothing is released. If the issue was edited, the task pauses with `scope_changed`: review the text, then `reconcile-scope TASK --scope DIGEST --approval ...` with the digest of what you reviewed (the error lists the current issue digests).
 
 ## 5. Record the result and accept it
 

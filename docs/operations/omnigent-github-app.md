@@ -131,19 +131,18 @@ The shim at `/usr/local/bin/gh` passes straight through to `/usr/bin/gh` outside
 
 ### Omnigent host launcher
 
-Do this per worker account, only while none of its sessions is running, because restarting the host interrupts them. As that account:
+Do this per worker account, only while none of its sessions is running, because restarting the host interrupts them. As that account, from a checkout of the approved commit:
 
 ```bash
 mkdir -p ~/.config/systemd/user/omnigent-host.service.d
-systemctl --user cat omnigent-host.service | grep ^ExecStart     # note the --server URL
-cat > ~/.config/systemd/user/omnigent-host.service.d/rootedops-github.conf <<EOF
-[Service]
-ExecStart=
-ExecStart=$HOME/.local/opt/omnigent-v0.24.0/bin/python -P /usr/local/libexec/rootedops-github/omnigent_github_host.py --server URL
-EOF
+python3 scripts/github_broker_recovery.py render-host-dropin --home "$HOME" \
+  > ~/.config/systemd/user/omnigent-host.service.d/rootedops-github.conf
 systemctl --user daemon-reload && systemctl --user restart omnigent-host.service
 systemctl --user status omnigent-host.service
+python3 scripts/github_broker_recovery.py verify-worker-host --home "$HOME"
 ```
+
+`render-host-dropin` takes the server URL from the account's `~/.omnigent/config.yaml` (override with `--server`). The host ID and name in that file are not changed. Other drop-ins, such as the launch-authorization gate's, stay in place.
 
 Sessions in unmanaged workspaces start exactly as before. On an untested Omnigent version the service stops with exit status 78 instead of running managed sessions with personal credentials. After an Omnigent upgrade, qualify the new version before updating the drop-in; do not remove the drop-in while managed work is assigned.
 
@@ -161,7 +160,7 @@ $L provision TASK                # instead of the orchestration provision comman
 
 Add `--profile workflows` to `project-add` to permit workflow changes, then `provision TASK --workflows "where it was approved"` for the assignments that need them. Other assignments on the project do not get the permission.
 
-`provision` opens the broker assignment for that attempt and then clones into `~/omnigent-workspaces/managed/ATTEMPT`. `bind-session` binds the session. The assignment is revoked on `accept`, `abandon`, orchestration `cancel`, `archive`, expiry (12 hours unless `--hours`, at most 72) and at handoff authorization and when a replacement attempt is provisioned. A changed issue suspends it until `reconcile-scope`. An interrupted attempt keeps access until replaced or expired, so its work can still be published; a resumed attempt always gets new tokens. If it expired, `resume` is not possible: prepare a handoff and provision again.
+`provision` opens the broker assignment for that attempt and then clones into `~/omnigent-workspaces/sessions/ID/repositories/NAME`. A failed clone leaves the assignment suspended, and a refused [billing check](omnigent-issue-lifecycle.md#authorize-billing) suspends it until a later check passes. `bind-session` binds the session. The assignment is revoked on `accept`, `abandon`, orchestration `cancel`, `archive`, expiry (12 hours unless `--hours`, at most 72) and at handoff authorization and when a replacement attempt is provisioned. A changed issue suspends it until `reconcile-scope`. An interrupted attempt keeps access until replaced or expired, so its work can still be published; a resumed attempt always gets new tokens. If it expired, `resume` is not possible: prepare a handoff and provision again.
 
 Coordinated changes need every repository authorized first, then `--also OWNER/NAME=develop`. `--profile review`, `checks`, `actions` on `project-add` adds those permissions.
 
@@ -230,15 +229,11 @@ journalctl -u rootedops-github-broker
 
 ## Upgrade, backup and restore
 
-Upgrade by running the installer again from the new commit, then `systemctl restart rootedops-github-broker`; assignments survive and tokens are reissued.
+Upgrade by running the installer again from the new commit, then `systemctl restart rootedops-github-broker`; assignments survive and tokens are reissued. `python3 scripts/github_broker_recovery.py verify-installed` compares what is installed with the checkout.
 
-RootedOps host backup does **not** capture the broker. Keep the private key in your own secret store, and after changing authorizations save the non-secret policy:
+The host backup stores the broker's non-secret configuration and repository policy as `meta/github-broker-backup.json` when the backup account can read `/etc/rootedops/github-broker`; it warns when it cannot. It never stores the private key, tokens or assignments. Keep the key in your own secret store. After a restore, follow the [recovery contract](../engineering/specifications/github-app-broker-recovery.md).
 
-```bash
-rootedops-github export-policy > github-broker-policy.json
-```
-
-The [recovery contract](../engineering/specifications/github-app-broker-recovery.md) lists what to capture, what never to restore and the checks to run on a rebuilt host.
+A stopped or restarted broker keeps any token whose revocation GitHub did not confirm in `/run/rootedops-github-broker/tokens.json` and revokes it at the next start. Do not delete that file. A reboot clears it, and such a token then lasts until it expires (at most one hour).
 
 ## Migration
 
@@ -262,7 +257,7 @@ scripts/install_omnigent_github_broker.sh --disable-gh-shim
 scripts/install_omnigent_github_broker.sh --uninstall
 ```
 
-Uninstall stops the service, which revokes its tokens, and keeps configuration and state. Deploy keys and `rootedops-gh` are untouched, so work before step 6 needs no other change. Projects set to `github-app` must be re-added with `--git-auth ssh --replace`; open tasks keep their original mode and should be abandoned and resubmitted. `deauthorize-repo` removes the broker authorization.
+Uninstall stops the service, which revokes its tokens, and keeps configuration and state. It refuses while any account still has the host drop-in. Deploy keys and `rootedops-gh` are untouched, so work before step 6 needs no other change. Projects set to `github-app` must be re-added with `--git-auth ssh --replace`; open tasks keep their original mode and should be abandoned and resubmitted. `deauthorize-repo` removes the broker authorization.
 
 ## Acceptance
 

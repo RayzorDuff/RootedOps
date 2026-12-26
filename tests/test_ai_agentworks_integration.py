@@ -284,10 +284,36 @@ class SshPathTests(Issued, il.Case):
         self.assertIn("--billing", err.getvalue())
 
 
+class HostWrapperCompositionTests(unittest.TestCase):
+    """The launch gate (#309) and the GitHub host launcher (#317) wrap the same Omnigent 0.24.0 function."""
+
+    def test_launcher_accepts_the_gated_runner_environment_builder(self):
+        gate = _load("agentworks_host_gate", ROOT / "docker/omnigent/enforcement/rootedops_host_gate.py")
+        launcher = _load("agentworks_host_launcher", ROOT / "scripts" / "omnigent_github_host.py")
+
+        class Daemon:
+            async def _handle_launch_impl(self, frame):
+                return frame
+
+            def _launch_failed(self, frame, message):
+                return message
+
+        def _build_runner_env(base_env, *, workspace):
+            return dict(base_env)
+
+        for mode in ("audit", "enforce"):
+            with self.subTest(mode=mode):
+                connect = SimpleNamespace(_build_runner_env=_build_runner_env, Daemon=Daemon)
+                gate._apply(connect, {"ROOTEDOPS_HOST_ENFORCEMENT": mode})
+                gated = connect._build_runner_env
+                launcher.install(SimpleNamespace(), connect, "0.24.0")
+                self.assertIsNot(connect._build_runner_env, gated)
+
+
 def load_tests(loader, tests, pattern):
     """Only this file's cases: the imported fixture classes run from their own modules."""
     suite = unittest.TestSuite()
-    for case in (GitHubAppPathTests, SshPathTests):
+    for case in (GitHubAppPathTests, SshPathTests, HostWrapperCompositionTests):
         for name in sorted(n for n in vars(case) if n.startswith("test_")):
             suite.addTest(case(name))
     return suite

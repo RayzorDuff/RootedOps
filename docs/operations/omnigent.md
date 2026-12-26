@@ -663,7 +663,7 @@ It confirms the Linux account and the runner's Omnigent host name (read from the
 
 ### Launch authorization (browser and programmatic sessions)
 
-Choosing a directory, agent and model in the web interface does not by itself permit execution. A session runs only while an **authorization record** covers its host, exact canonical directory, harness, model and agent, with verified billing and allowance. The code is in `docker/omnigent/enforcement/` and is verified for Omnigent **0.24.0 only**; the installed package is not modified, and another version stops the server at start-up.
+Issue-driven tasks use these same records at both `prepare-dispatch` and prompt release; see [issue-bound work](omnigent-issue-lifecycle.md#authorize-billing). Choosing a directory, agent and model in the web interface does not by itself permit execution. A session runs only while an **authorization record** covers its host, exact canonical directory, harness, model and agent, with verified billing and allowance. The code is in `docker/omnigent/enforcement/` and is verified for Omnigent **0.24.0 only**; the installed package is not modified, and another version stops the server at start-up.
 
 #### Trust model
 

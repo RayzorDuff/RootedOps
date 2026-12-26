@@ -6,6 +6,7 @@ configuration - at the moment of spawning. This is defence in depth against acci
 worker account, which could restart it without this shim. The server gate does not depend on it.
 """
 
+import functools
 import importlib.abc
 import importlib.util
 import json
@@ -88,6 +89,7 @@ def _apply(module, env=None):
     uids = authz.trusted_uids(settings)
     allow_qual = authz.allow_qualification(settings)
 
+    @functools.wraps(build)  # the GitHub host launcher (#317) checks this signature before wrapping
     def checked_build(*args, **kwargs):
         runner_env = build(*args, **kwargs)
         runner_env.pop(LOCKDOWN_ENV, None)
