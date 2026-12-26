@@ -3,6 +3,9 @@
 version:
 	@cat VERSION
 
+recovery-test:
+	@bash scripts/run_recovery_tests.sh
+
 validate:
 	@bash -n linode_bootstrap.sh backup/*.sh docker/*.sh scripts/commerce_pg_roundtrip.sh scripts/install_omnigent_host.sh
 	@python3 -m compileall -q erpnext/apps/rootedops_payroll/rootedops_payroll erpnext/apps/rootedops_commerce/rootedops_commerce erpnext/scripts integrations/commerce scripts/commerce_staging.py scripts/commerce_restore.py
@@ -20,6 +23,8 @@ validate:
 	@python3 -m unittest discover -s tests -p 'test_ai_dell_qualification.py' -v
 	@python3 -m unittest discover -s tests -p 'test_ai_omnigent_agents.py' -v
 	@python3 -m unittest discover -s tests -p 'test_omnigent_github_broker.py' -v
+	@python3 -m unittest discover -s tests -p 'test_ai_issue_lifecycle.py' -v
+	@python3 -m unittest discover -s tests -p 'test_ai_agentworks_integration.py' -v
 	@python3 -m unittest discover -s tests -p 'test_authentik*.py' -v
 
 release-check: validate

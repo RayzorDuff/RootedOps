@@ -236,7 +236,11 @@ def provision(store, task_id, provisioner, *, extra=None, hours=12, isolation="s
     attempt = store.active_attempt(task_id)
     _require(attempt is not None and store.task(task_id)["state"] == "provisioning", "invalid_transition",
              "approve a worker first")
-    if _uses_app(record):
+    # An SSH project's linked worktree is refused at prepare-dispatch and its receipt cannot be replaced.
+    _require(_uses_app(record), "session_workspace_required",
+             "for an SSH project run workspace-request, then ai_session_workspace.py provision-task as the worker, "
+             "then record-workspace")
+    if not attempt["workspace_receipt"]:
         worker = json.loads(attempt["worker"])
         account = worker["linux_account"]
         held = [a for a in broker_call("list")["assignments"] if a["task"] == task_id
@@ -254,12 +258,20 @@ def provision(store, task_id, provisioner, *, extra=None, hours=12, isolation="s
             profiles.append("workflows")
         repositories = {primary: profiles, **(extra or {})}
         home = pwd.getpwnam(account).pw_dir
-        broker_call("assign", id=attempt["attempt_id"], account=account, task=task_id, hours=hours,
-                    isolation=isolation, repositories=repositories,
-                    workspace=f"{home}/{ws.DEFAULT_MANAGED_ROOT}/managed/{attempt['attempt_id']}")
+        path = ws.app_workspace_path(f"{home}/{ws.DEFAULT_MANAGED_ROOT}", attempt["attempt_id"], primary)
+        aid = attempt["attempt_id"]
+        # A failed provisioning leaves the assignment suspended (a revoked id can never be reopened).
+        if any(a["id"] == aid and a["state"] == "suspended" for a in broker_call("list")["assignments"]):
+            broker_call("resume", id=aid)
+        broker_call("assign", id=aid, account=account, task=task_id, hours=hours,
+                    isolation=isolation, repositories=repositories, workspace=path)
         _save(store, task_id, now, actor, "credentials_authorized", credentials="active",
-              payload={"attempt_id": attempt["attempt_id"], "repositories": sorted(repositories),
-                       "workflows_approval": workflows})
+              payload={"attempt_id": aid, "repositories": sorted(repositories), "workflows_approval": workflows})
+        try:
+            return orch.provision(store, task_id, provisioner, now=now, actor=actor)
+        except Exception:
+            _set_access(store, task_id, "suspend")
+            raise
     return orch.provision(store, task_id, provisioner, now=now, actor=actor)
 
 
@@ -742,9 +754,15 @@ def preflight(store, github, task_id, *, now=None, actor="operator"):
             "omnigent_project": record["project"]["omnigent_project"], "ready": attempt["session_id"] is not None}
 
 
-def release_prompt(store, github, task_id, snapshot, discovery, manifest, policy, *, now=None, actor="operator"):
-    """Re-verify everything, then release the bounded prompt once. Nothing is sent."""
+def release_prompt(store, github, task_id, snapshot, discovery, manifest, policy, *, billing=None, now=None,
+                   actor="operator"):
+    """Re-verify everything, then release the bounded prompt once. Nothing is sent.
+
+    ``billing`` names an issuer-written authorization. It is checked first, so a refusal releases nothing and
+    holds the broker access, and checked again by the orchestrator at release.
+    """
     now = now or orch.utc_now()
+    orch.authorize_billing(store, task_id, billing, now=now, actor=actor, stage="release_preflight")
     facts = preflight(store, github, task_id, now=now, actor=actor)
     _require(facts["session_id"] and snapshot.get("id") == facts["session_id"], "session_mismatch",
              "pass a fresh snapshot of the bound session")
@@ -753,7 +771,7 @@ def release_prompt(store, github, task_id, snapshot, discovery, manifest, policy
         store.note(task_id, "assignment_preflight", now, actor=actor,
                    payload={"attempt_id": facts["attempt_id"], "session_id": facts["session_id"],
                             "scope": facts["scope"], "checked_at": orch.iso(now)})
-    return orch.release_prompt(store, task_id, now=now, actor=actor)
+    return orch.release_prompt(store, task_id, now=now, actor=actor, billing=billing)
 
 
 # --------------------------------------------------------------- completion
@@ -1188,6 +1206,9 @@ def build_parser():
         p.add_argument("--agent-dir", required=True)
         p.add_argument("--hosts-file", required=True)
         p.add_argument("--policy", default=str(routing.DEFAULT_POLICY))
+        if name == "prompt":
+            p.add_argument("--billing", required=True, metavar="FILE",
+                           help='JSON {"authorization_id": "auth-..."} naming an issuer-written authorization')
     p = command("receipt", "worker: checkpoint receipt for the workspace")
     p.add_argument("--workspace", required=True)
     p.add_argument("--repository", required=True)
@@ -1276,7 +1297,8 @@ def main(argv=None, github=None):
                 if c == "bind-session":
                     out = bind_session(store, args.task_id, *inputs, actor=actor)
                 else:
-                    out = release_prompt(store, github, args.task_id, *inputs, actor=actor)
+                    out = release_prompt(store, github, args.task_id, *inputs, billing=read(args.billing),
+                                         actor=actor)
             elif c == "report":
                 out = record_report(store, args.task_id, read(args.report), actor=actor)
             elif c == "check-pr":

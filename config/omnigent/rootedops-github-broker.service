@@ -13,8 +13,8 @@ StateDirectory=rootedops-github-broker
 StateDirectoryMode=0700
 RuntimeDirectory=rootedops-github-broker
 RuntimeDirectoryMode=0755
-# Keeps the root-only token list across restarts so they can be revoked; /run is cleared on reboot.
-RuntimeDirectoryPreserve=restart
+# Keeps the root-only token list across stops and restarts until revocation is confirmed; /run is cleared on reboot.
+RuntimeDirectoryPreserve=yes
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only

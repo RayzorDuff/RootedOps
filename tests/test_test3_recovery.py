@@ -121,10 +121,13 @@ class OptionalRestoreTests(unittest.TestCase):
         recovery=restore.Recovery(output,backup)
         recovery.preflight=Mock();recovery.ready=Mock();recovery.dc=Mock(return_value=SimpleNamespace(stdout=''))
         recovery.sql=Mock(side_effect=RuntimeError('synthetic SQL failure') if fail else None)
-        if fail:
-            with self.assertRaisesRegex(RuntimeError,'synthetic SQL failure'):recovery.run(None)
-        else:
-            with patch.object(restore,'copy_counts',return_value={}):recovery.run(None)
+        # The real fence runs `sudo ... fence` on a commerce host and stops its workers. A test must never reach it.
+        with patch.object(restore,'fence_commerce_workers') as fence:
+            if fail:
+                with self.assertRaisesRegex(RuntimeError,'synthetic SQL failure'):recovery.run(None)
+            else:
+                with patch.object(restore,'copy_counts',return_value={}):recovery.run(None)
+        fence.assert_called_once_with(recovery.backup)
         return recovery,output
 
     def test_optional_sql_uses_fixed_database_identities_and_starts_only_databases(self):

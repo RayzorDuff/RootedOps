@@ -45,6 +45,14 @@ unlink_ours() {
 
 case "${1:-install}" in
   install)
+    # Refuse before writing anything, so a conflict never leaves a partial install.
+    for name in "$BIN/rootedops-workspace" "$BIN/rootedops-github"; do
+      if [[ -e "$DESTDIR$name" || -L "$DESTDIR$name" ]] &&
+         [[ ! -L "$DESTDIR$name" || "$(readlink "$DESTDIR$name")" != *rootedops-github* ]]; then
+        echo "refusing to replace $name: it is not a RootedOps link" >&2
+        exit 1
+      fi
+    done
     install -d -m 0755 "${OWNER[@]}" "$DESTDIR$LIBEXEC" "$DESTDIR$LIBEXEC/shims" \
       "$DESTDIR$BIN" "$DESTDIR$(dirname "$UNIT")"
     install -d -m 0700 "${OWNER[@]}" "$DESTDIR$CONFIG_DIR"
@@ -71,6 +79,12 @@ case "${1:-install}" in
     echo "gh shim disabled"
     ;;
   --uninstall)
+    # A worker host service pointing at the removed launcher would not start again.
+    dropins=("$DESTDIR"/home/*/.config/systemd/user/omnigent-host.service.d/rootedops-github.conf)
+    if [[ -e "${dropins[0]}" ]]; then
+      printf 'refusing to uninstall: remove the host launcher drop-in first: %s\n' "${dropins[@]}" >&2
+      exit 1
+    fi
     if [[ -z "$DESTDIR" ]]; then
       systemctl disable --now rootedops-github-broker 2>/dev/null || true
     fi

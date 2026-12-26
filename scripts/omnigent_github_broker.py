@@ -46,6 +46,8 @@ Refused = app.Refused
 
 CONFIG = Path("/etc/rootedops/github-broker/config.json")
 SOCKET = "/run/rootedops-github-broker/broker.sock"
+STATE_DB = "broker.sqlite3"
+TOKEN_LIFETIME = 3600       # GitHub's upper bound for an installation token
 REPOSITORY = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 BASE = {"metadata": "read", "contents": "read", "issues": "read", "pull_requests": "read",
         "checks": "read", "actions": "read"}
@@ -153,7 +155,7 @@ class Broker:
         state.mkdir(parents=True, exist_ok=True, mode=0o700)
         old = os.umask(0o077)
         try:
-            self.db = sqlite3.connect(state / "broker.sqlite3", check_same_thread=False, isolation_level=None)
+            self.db = sqlite3.connect(state / STATE_DB, check_same_thread=False, isolation_level=None)
         finally:
             os.umask(old)
         self.db.executescript(SCHEMA)
@@ -161,6 +163,7 @@ class Broker:
         self.run_dir.mkdir(parents=True, exist_ok=True, mode=0o755)
         self.lock = threading.RLock()
         self.tokens = {}            # (assignment, repo) -> (token, expires)
+        self.unrevoked = []         # (token, expires) whose revocation GitHub has not confirmed
         self.revoke_leftovers()
         self.refuse_moved_state(machine or machine_id())
 
@@ -281,7 +284,8 @@ class Broker:
         temporary = self.run_dir / ".tokens.json.new"
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "w") as file:
-            json.dump([t for t, _ in self.tokens.values()], file)
+            self.unrevoked = [(t, e) for t, e in self.unrevoked if e > self.clock()]
+            json.dump([t for t, _ in [*self.tokens.values(), *self.unrevoked]], file)
         os.replace(temporary, path)
 
     def revoke_leftovers(self):
@@ -290,14 +294,18 @@ class Broker:
             leftovers = json.loads(path.read_text())
         except (OSError, ValueError):
             return
-        unconfirmed = sum(not self.drop(t) for t in leftovers)
-        path.unlink(missing_ok=True)
+        self.unrevoked = [(t, self.clock() + TOKEN_LIFETIME) for t in leftovers if not self.drop(t)]
+        unconfirmed = len(self.unrevoked)
+        self.persist_tokens()
         self.audit("stale_tokens_revoked", count=len(leftovers), unconfirmed=unconfirmed)
 
     def forget(self, assignment_id, name=None):
         unconfirmed = 0
         for key in [k for k in self.tokens if k[0] == assignment_id and name in (None, k[1])]:
-            unconfirmed += not self.drop(self.tokens.pop(key)[0])
+            token, expires = self.tokens.pop(key)
+            if not self.drop(token):
+                unconfirmed += 1
+                self.unrevoked.append((token, expires))
         self.persist_tokens()
         return unconfirmed
 
@@ -432,6 +440,7 @@ class Broker:
         if op == "health":
             _, install = self.installation()
             return {"ok": True, "owner": install["account"]["login"], "app_id": int(install["app_id"]),
+                    "installation_id": int(self.config["installation_id"]),
                     "repository_selection": install.get("repository_selection"),
                     "installation_permissions": install.get("permissions"),
                     "active_assignments": len(self.assignments(state="active")), "live_tokens": len(self.tokens)}
@@ -523,6 +532,9 @@ class Broker:
         with self.lock:
             for assignment_id in {k[0] for k in self.tokens}:
                 self.forget(assignment_id)
+            # One more attempt; whatever stays is left in tokens.json for the next start.
+            self.unrevoked = [(t, e) for t, e in self.unrevoked if not self.drop(t)]
+            self.persist_tokens()
 
 
 class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):

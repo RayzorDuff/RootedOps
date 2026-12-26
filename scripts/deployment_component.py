@@ -1184,22 +1184,41 @@ class GitHubBrokerComponent(DeploymentComponent):
             error=None if rep["ok"] else rep.get("error") or "; ".join(rep.get("problems") or []),
         )
 
+    def _installed(self, ctx: ExecutionContext) -> dict[str, Any]:
+        import github_broker_recovery as gbr
+
+        repo = self._paths(ctx)[0]
+        return gbr.verify_installed(repo, Path(ctx.options.get("github_broker_install_root") or "/"))
+
     def apply(self, ctx: ExecutionContext) -> ComponentResult:
-        # Never creates or copies private keys, never auto-starts or restores stale assignments.
+        # Installs files through the existing installer. Never creates or copies private keys, never starts or
+        # enables the service and never restores assignments.
+        repo, _, _, _, synthetic = self._paths(ctx)
         res = self.preflight(ctx)
-        if res.status == "unconfigured":
-            return ComponentResult(
-                ok=True,
-                status="unconfigured",
-                state_digest=res.state_digest,
-                changes=[],
-                readback=res.readback,
-                manual_actions=res.manual_actions,
-            )
-        return res
+        if synthetic or not res.ok:
+            return res
+        changes: list[str] = []
+        if not self._installed(ctx)["ok"]:
+            root = str(ctx.options.get("github_broker_install_root") or "")
+            script = str(repo / "scripts/install_omnigent_github_broker.sh")
+            command = ["env", f"DESTDIR={root}", "bash", script] if root else ["sudo", "bash", script]
+            done = self.runner(command, capture_output=True, text=True, check=False)
+            if done.returncode != 0 or not self._installed(ctx)["ok"]:
+                return ComponentResult(ok=False, status="install_failed", readback=self._installed(ctx),
+                                       error="the broker installer did not produce the pinned installation")
+            changes.append("installed broker files from the pinned checkout (service not started)")
+        return ComponentResult(ok=True, status=res.status, state_digest=res.state_digest, changes=changes,
+                               readback=res.readback, manual_actions=res.manual_actions)
 
     def verify(self, ctx: ExecutionContext) -> ComponentResult:
-        return self.preflight(ctx)
+        res = self.preflight(ctx)
+        if self._paths(ctx)[4] or not res.ok:
+            return res
+        installed = self._installed(ctx)
+        if not installed["ok"]:
+            return ComponentResult(ok=False, status="install_required", readback=installed,
+                                   error="; ".join(installed["problems"]))
+        return res
 
     def activate(self, ctx: ExecutionContext, authorization: dict[str, Any]) -> ComponentResult:
         import github_broker_recovery as gbr
@@ -1209,12 +1228,8 @@ class GitHubBrokerComponent(DeploymentComponent):
             return ComponentResult(ok=False, status="denied", error="Explicit operator authorization required")
         src = gbr.broker_source_status(repo)
         if not synthetic and not src["broker_source_present"]:
-            return ComponentResult(
-                ok=False,
-                status="dependency_pending_pr328",
-                readback={"source_status": src},
-                error="GitHub App broker source files require PR #328 to be merged before live activation",
-            )
+            return ComponentResult(ok=False, status="broker_source_missing", readback={"source_status": src},
+                                   error="the pinned checkout lacks the GitHub App broker source files")
         rep = gbr.verify_broker(
             repo_root=repo,
             config_path=cfg,
@@ -1225,27 +1240,56 @@ class GitHubBrokerComponent(DeploymentComponent):
             check_live_health=not synthetic,
             runner=self.runner,
         )
+        if rep["status"] == "unconfigured":
+            return ComponentResult(ok=False, status="unconfigured", readback=rep,
+                                   manual_actions=list(self.descriptor.manual_interventions),
+                                   error="the broker is not configured; there is nothing to activate")
+        problems = list(rep.get("problems") or [])
+        if not synthetic:
+            problems += self._installed(ctx)["problems"]
+            for home in ctx.options.get("github_broker_worker_homes") or ():
+                problems += gbr.verify_worker_host(Path(home))["problems"]
+        ok = bool(rep["ok"]) and not problems
         return ComponentResult(
-            ok=bool(rep["ok"]),
-            status="activated" if rep["ok"] else "activation_blocked",
+            ok=ok,
+            status="activated" if ok else "activation_blocked",
             state_digest=rep.get("state_digest") or canonical_digest(rep),
             readback=rep,
-            error=None if rep["ok"] else "; ".join(rep.get("problems") or []),
+            error=None if ok else "; ".join(problems) or rep.get("error"),
         )
 
     def rollback_or_fence(self, ctx: ExecutionContext, reason: str) -> ComponentResult:
+        """Stop the broker, which revokes its tokens. Report failure unless both are established."""
         _, _, _, run, synthetic = self._paths(ctx)
+        unit = "rootedops-github-broker.service"
         stopped = False
         if not synthetic:
-            res = self.runner(
-                ["sudo", "systemctl", "stop", "rootedops-github-broker.service"],
-                capture_output=True, text=True, check=False,
-            )
+            res = self.runner(["sudo", "systemctl", "disable", "--now", unit],
+                              capture_output=True, text=True, check=False)
             stopped = res.returncode == 0
+            if not stopped:
+                probe = self.runner(["systemctl", "show", "-p", "LoadState", "--value", unit],
+                                    capture_output=True, text=True, check=False)
+                stopped = probe.returncode == 0 and probe.stdout.strip() == "not-found"
         tokens_file = run / "tokens.json"
+        outstanding: str | None = None
         tokens_removed = False
-        if tokens_file.exists():
-            tokens_file.unlink(missing_ok=True)
-            tokens_removed = True
-        readback = {"reason": reason, "service_stopped": stopped, "tokens_removed": tokens_removed, "synthetic": synthetic}
-        return ComponentResult(ok=True, status="fenced", state_digest=canonical_digest(readback), readback=readback)
+        if synthetic or stopped:
+            try:
+                if tokens_file.exists():
+                    if json.loads(tokens_file.read_text(encoding="utf-8") or "null"):
+                        outstanding = "tokens_not_confirmed_revoked"
+                    else:
+                        tokens_file.unlink()
+                        tokens_removed = True
+            except (OSError, ValueError):
+                outstanding = "token_list_unreadable"
+        else:
+            outstanding = "service_not_stopped"
+        readback = {"reason": reason, "service_stopped": stopped, "tokens_removed": tokens_removed,
+                    "synthetic": synthetic, "outstanding": outstanding}
+        return ComponentResult(
+            ok=outstanding is None, status="fenced" if outstanding is None else "fence_incomplete",
+            state_digest=canonical_digest(readback), readback=readback,
+            error=outstanding and f"{outstanding}: the token list is retained; start the broker to retry "
+                                  "revocation, or wait one hour for GitHub to expire the tokens")
