@@ -153,15 +153,31 @@
     },
     {
       "worker_id": "unassigned/openrouter-free", "host_name": null, "provider": "openrouter-free", "max_data_classification": "public",
-      "harness": "opencode-native", "model": null, "cost_tier": "free", "allowance": "undeclared",
+      "harness": "opencode-native", "model": "openrouter/openrouter/free", "cost_tier": "free", "allowance": "undeclared",
       "organization_restricted": false, "status": "planned", "strength": 2, "speed": 2, "context_window": 200000,
-      "paid_models_present": true, "zero_cost_enforced": true, "quota_scope": "per_account_global_free_pool",
+      "free_only_router_qualified": true, "paid_models_present": true, "zero_cost_enforced": true, "quota_scope": "per_account_global_free_pool",
       "registry_id": "openrouter-zero-price-models", "capabilities": {},
       "notes": "Mixed provider (operator holds purchased credits): require :free suffix or verified zero price; openrouter/free is a dynamic router, not an exact pinned model. See docs/ai/free-inference-providers.json."
     },
     {
+      "worker_id": "unassigned/openrouter-gemma-4-31b", "host_name": null, "provider": "openrouter-free", "max_data_classification": "public",
+      "harness": "opencode-native", "model": "openrouter/google/gemma-4-31b-it:free", "cost_tier": "free", "allowance": "undeclared",
+      "organization_restricted": false, "status": "planned", "strength": 2, "speed": 2, "context_window": 262144,
+      "paid_models_present": true, "zero_cost_enforced": true, "quota_scope": "per_account_global_free_pool",
+      "registry_id": "openrouter-zero-price-models", "capabilities": {},
+      "notes": "Exact pinned Gemma 4 31B IT free model (public catalog: zero price, tools). Shares the account-wide OpenRouter free pool with the router worker. Assign a host and record qualification before activation."
+    },
+    {
+      "worker_id": "unassigned/openrouter-gemma-4-26b", "host_name": null, "provider": "openrouter-free", "max_data_classification": "public",
+      "harness": "opencode-native", "model": "openrouter/google/gemma-4-26b-a4b-it:free", "cost_tier": "free", "allowance": "undeclared",
+      "organization_restricted": false, "status": "planned", "strength": 2, "speed": 2, "context_window": 262144,
+      "paid_models_present": true, "zero_cost_enforced": true, "quota_scope": "per_account_global_free_pool",
+      "registry_id": "openrouter-zero-price-models", "capabilities": {},
+      "notes": "Exact pinned Gemma 4 26B A4B IT free model (public catalog: zero price, tools). Shares the account-wide OpenRouter free pool with the router worker. Assign a host and record qualification before activation."
+    },
+    {
       "worker_id": "unassigned/groq-free", "host_name": null, "provider": "groq-free", "max_data_classification": "public",
-      "harness": "opencode-native", "model": null, "cost_tier": "free", "allowance": "undeclared",
+      "harness": "opencode-native", "model": "groq/openai/gpt-oss-120b", "cost_tier": "free", "allowance": "undeclared",
       "organization_restricted": false, "status": "planned", "strength": 2, "speed": 3, "context_window": 131072,
       "paid_models_present": true, "zero_cost_enforced": true, "free_model_allowlist": ["groq/openai/gpt-oss-120b", "groq/openai/gpt-oss-20b", "groq/qwen/qwen3.8-27b"], "quota_scope": "per_org_per_model",
       "registry_id": "groq-gpt-oss-120b", "capabilities": {},
@@ -175,7 +191,7 @@
     },
     {
       "worker_id": "unassigned/gemini-developer-api", "host_name": null, "provider": "gemini-api", "max_data_classification": "public",
-      "harness": "opencode-native", "model": null, "cost_tier": "free", "allowance": "undeclared",
+      "harness": "opencode-native", "model": "google/gemini-3.8-flash", "cost_tier": "free", "allowance": "undeclared",
       "paid_models_present": true, "zero_cost_enforced": true, "free_model_allowlist": ["google/gemini-4-hydrogen", "google/gemini-3.8-flash"], "quota_scope": "per_project",
       "status": "planned", "strength": 3, "speed": 2, "context_window": 128000,
       "registry_id": "gemini-developer-api", "capabilities": {},

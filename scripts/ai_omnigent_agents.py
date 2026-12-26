@@ -118,6 +118,7 @@ def _load_module(name, filename):
 fp = _load_module("ai_free_providers", "ai_free_providers.py")
 adapter = _load_module("ai_worker_omnigent_adapter", "ai_worker_omnigent_adapter.py")
 routing = _load_module("ai_worker_routing", "ai_worker_routing.py")
+guard = _load_module("ai_billing_guard", "ai_billing_guard.py")
 
 
 def read_json(path):
@@ -359,6 +360,10 @@ def plan(catalog, policy, providers, evidence, *, now=None, max_age=MAX_EVIDENCE
             blockers.append("not_in_initial_rollout")
         if entry.get("model") is None:
             blockers.append("model_not_pinned")
+        elif entry.get("billing") == "free" and guard.route_kind(entry["model"]) == "unrestricted_router":
+            # A picker agent is a launch path the server runs without RootedOps: only exact models and the
+            # verified free-only router may be offered; a router that can choose a paid model is never registered.
+            blockers.append("unrestricted_router")
         if entry["harness"] not in SPEC_MODEL_HONOURED:
             blockers.append("harness_ignores_spec_model")
         if not any(h["ready"] for h in hosts):

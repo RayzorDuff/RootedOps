@@ -23,6 +23,8 @@ def _load(name, path):
 
 
 orch = _load("orchestration", ROOT / "scripts" / "ai_worker_orchestration.py")
+billing_fixtures = _load("billing_fixtures", ROOT / "tests" / "billing_fixtures.py")
+billing_fixtures.install(orch)  # legacy lifecycle tests supply a satisfying billing authorization implicitly
 fx = _load("routing_fixtures", ROOT / "tests" / "test_ai_worker_routing.py")
 routing = orch.routing
 adapter = orch.adapter

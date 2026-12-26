@@ -231,6 +231,12 @@ class FreeProviderConfigTests(unittest.TestCase):
         res_dyn = routing.evaluate_worker(dyn_worker, task, policy, {"resources": {}},
                                           routing.utc_now(), {}, {}, None)
         self.assertIn("dynamic_router_unverified", {r["code"] for r in res_dyn["reasons"]})
+        qualified = routing.evaluate_worker(dict(dyn_worker, free_only_router_qualified=True), task, policy,
+                                            {"resources": {}}, routing.utc_now(), {}, {}, None)
+        self.assertNotIn("dynamic_router_unverified", {r["code"] for r in qualified["reasons"]})
+        auto = routing.evaluate_worker(dict(test_worker, model="openrouter/auto", free_only_router_qualified=True),
+                                       task, policy, {"resources": {}}, routing.utc_now(), {}, {}, None)
+        self.assertTrue({"unrestricted_router_refused", "paid_model_rejected"} & {r["code"] for r in auto["reasons"]})
 
     def test_adapter_rejects_paid_and_dynamic_router_and_builds_agent_spec(self):
         now = adapter.dt.datetime(2026, 12, 19, 2, 0, tzinfo=adapter.dt.timezone.utc)
@@ -259,6 +265,17 @@ class FreeProviderConfigTests(unittest.TestCase):
         probs_dyn = adapter.validate_launch_inputs(task=task, attempt=attempt, worker=worker_dyn,
                                                    workspace_receipt=receipt, capabilities=caps, now=now)
         self.assertIn("dynamic_router_not_pinned", {p["code"] for p in probs_dyn})
+
+        # An operator-qualified free-only router is routable; it is the existing OpenRouter Free route.
+        qualified = dict(worker_dyn, free_only_router_qualified=True)
+        probs_ok = adapter.validate_launch_inputs(task=task, attempt=attempt, worker=qualified,
+                                                  workspace_receipt=receipt, capabilities=caps, now=now)
+        self.assertNotIn("dynamic_router_not_pinned", {p["code"] for p in probs_ok})
+        self.assertNotIn("paid_model_rejected", {p["code"] for p in probs_ok})
+        # openrouter/auto and friends can choose paid models, so qualification never admits them.
+        auto = dict(worker_paid, model="openrouter/openrouter/auto", free_only_router_qualified=True)
+        self.assertIn("paid_model_rejected", {p["code"] for p in adapter.validate_launch_inputs(
+            task=task, attempt=attempt, worker=auto, workspace_receipt=receipt, capabilities=caps, now=now)})
 
         spec = adapter.build_pinned_agent_spec(
             name="OpenRouter Gemma 4 Free", harness="opencode-native",
