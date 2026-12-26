@@ -1,0 +1,21 @@
+# AgentWorks deployment and upgrade
+
+Operator record and interim runbook, 2026-12-26. See #333 and #337. This is a manual procedure, not a fully qualified installer. Keep Omnigent v0.24.0 pinned.
+
+## Sequence
+1. Preserve interrupted work, private transcripts and verified Git bundles; drain workers before changing their hosts. Do not clean or merge into the dirty production checkout.
+2. Check memory, swap and storage. Use an isolated clean release checkout at the approved merged SHA (PR #336: 254d1751734cf54c1c44bf4081344a9f2e6726ad).
+3. Configure private mode-0600 ~/.config/rootedops/omnigent-rollout.json with compose project docker, sudo -n docker, production env path and private rollout state directory. Initially omit enforcement overlay and agent publication. Run bash scripts/omnigent_rollout.sh plan --approved-sha "$SHA", apply --approved-sha "$SHA", then verify. Preserve PostgreSQL and conversation identities.
+4. Install GitHub broker with sudo bash scripts/install_omnigent_github_broker.sh; verify health after startup. Preserve App key and existing credentials. Grant repository/account profiles explicitly. Render host drop-ins as the target worker with explicit server URL, validate successful output before atomic installation, reload user systemd and restart only idle intended hosts. Preserve host identities.
+5. Initialize orchestration using project-add (project-list does not initialize a missing store). Register exact repository, classification, access, account, beneficiary, GitHub App auth and CI policy; verify project and routing separately.
+6. Back up rollout config and production env. Add docker/docker-compose.omnigent-enforcement.yml to compose_override_files with ROOTEDOPS_ENFORCEMENT=off. Plan/apply/verify. Then change to audit and repeat. Worker drop-in adds PYTHONPATH=/usr/local/lib/rootedops/enforcement and ROOTEDOPS_HOST_ENFORCEMENT=audit without replacing broker ExecStart. Verify live environment, not merely file contents.
+7. Authenticate operator discovery. If public device grant returns 403, use local listener http://127.0.0.1:18080 with correct Host, X-Forwarded-Proto and privately obtained client secret; approve via public browser URL. Poll /oauth/token with form-encoded device grant, not JSON. Validate token with client discover before atomically replacing private token file. Observed lifetime 3600 seconds. Discover container by compose labels rather than assumed name. Never log secrets or device codes.
+8. Verify native execution, broker health, commerce standing authorization, no fence, containers, worker state and timers. Capture baseline before controlled reboot and compare after. Do not run privileged recovery tests on production. Never enable mandatory enforcement before isolated positive and negative qualification.
+
+## Installer follow-up
+#337 should coordinate these existing component tools with plan/apply/verify/status/resume/rollback, exact SHA, validated atomic config, backup capacity, idempotence, interruption recovery, login renewal, worker identity and service-state preservation. Distinguish missing endpoint, expired token and rejected grant. Handle startup races, CLI compatibility and failed renderer output without overwriting live config. No upstream upgrade or unrelated commerce changes.
+
+## Qualification disposition
+Operator directed streamlined acceptance and continuation of BookWorks on 2026-12-26. Retain audit mode; operational use is not evidence of mandatory enforcement. Native Claude Sonnet 5.6 execution and manual allow/deny passed on ai-rooted; original fixture unchanged. UI Manual selection before launch resulted in server permission_mode auto; Shift-Tab in native terminal enabled manual and approval/denial worked. Investigate propagation, do not mark it passed. Defer other harnesses, full assignment lifecycle, routing and isolated enforcement/revocation tests. Keep existing credentials until live broker qualification.
+
+See docs/operations/omnigent.md, docs/operations/omnigent-github-app.md and docs/operations/omnigent-issue-lifecycle.md for detailed supported interfaces.

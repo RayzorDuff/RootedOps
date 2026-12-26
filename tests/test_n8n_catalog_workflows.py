@@ -273,6 +273,32 @@ class InstallerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             inst.publish(["bad id; rm"], FakeN8n())
 
+    def test_backup_owner_and_running_executions_inspection(self):
+        import tempfile
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "n8n"
+            chowned = []
+            with patch("os.geteuid", return_value=0), \
+                 patch("pwd.getpwnam", return_value=type("PW", (), {"pw_uid": 1001, "pw_gid": 1001})()), \
+                 patch("os.chown", side_effect=lambda p, u, g: chowned.append((Path(p), u, g))):
+                target = Path(inst.backup({"id": "RoCatOutcomes001"}, base / "20261223T000000Z", "RoCatOutcomes001", backup_owner="rootedops"))
+                self.assertEqual(0o600, target.stat().st_mode & 0o777)
+            self.assertEqual([(target, 1001, 1001), (base / "20261223T000000Z", 1001, 1001), (base, 1001, 1001)], chowned)
+
+        # In-flight execution check succeeds on empty or active rows and fails closed on non-zero exit.
+        n8n_ok = inst.N8n("n8n", run=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, b'[{"id":42,"workflowId":"RoCatRequests001","status":"running"}]', b""))
+        rep_ok = inst.executions(["RoCatRequests001"], n8n_ok)
+        self.assertTrue(rep_ok["ok"])
+        self.assertEqual(1, rep_ok["running_count"])
+
+        n8n_err = inst.N8n("n8n", run=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 2, b"", b"UNSUPPORTED_DB_TYPE:postgresdb"))
+        rep_err = inst.executions(["RoCatRequests001"], n8n_err)
+        self.assertFalse(rep_err["ok"])
+        self.assertIsNone(rep_err["running"])
+        self.assertIn("UNSUPPORTED_DB_TYPE", rep_err["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

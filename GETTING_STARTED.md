@@ -22,10 +22,10 @@ sudo apt-get install -y git
 cd "$HOME"
 git clone https://github.com/RayzorDuff/RootedOps.git
 cd RootedOps
-git checkout --detach v1.6.0
+git checkout --detach APPROVED_RELEASE_OR_COMMIT
 ```
 
-This selects the published baseline. Use a separate development checkout for modifications.
+Replace `APPROVED_RELEASE_OR_COMMIT` with the reviewed published tag or approved commit (for example the latest tag in `releases/README.md` or reviewed `main` SHA). Use a separate development checkout for modifications.
 
 ## 2. Prepare the environment
 
@@ -33,9 +33,9 @@ This selects the published baseline. Use a separate development checkout for mod
 sudo bash linode_bootstrap.sh "$PWD/.test-deployment"
 ```
 
-Accept the `-test` hostname suffix, or select another nonempty test suffix if you need distinct names. This changes generated hostnames; it does not provision DNS. The generated hostnames currently follow the project's domain templates and are recorded in the private deployment receipt.
+Accept the `-test` hostname suffix, or pass `--hostname-suffix=-test3` (or select another nonempty test suffix interactively) if you need distinct names. This changes generated hostnames; it does not provision DNS. The generated hostnames currently follow the project's domain templates and are recorded in the private deployment receipt.
 
-Preparation creates `.test-deployment/` with project Compose files, private credentials, internal networks, a local test SMTP sink and a test-only signing certificate. The repository `.env` becomes a symlink to the generated environment. No applications start during this step.
+Preparation creates `.test-deployment/` with project Compose files, private credentials, internal networks, isolated read-only Board fixture directories (preventing missing remote mount fallback creation), a local test SMTP sink and a test-only signing certificate. The repository `.env` becomes a symlink to the generated environment. No applications start during this step.
 
 Keep generated files private. Do not replace them with `.env.example` or copy production credentials into the evaluation environment. The signing certificate is for testing, not real agreements. Optional native developer tools are not required for evaluation.
 
@@ -78,7 +78,7 @@ For n8n or NocoDB, use the same container lookup with service `n8n` or `nocodb` 
 
 Run `status` again after setup. Confirm that you can sign in to the application you evaluated and that the expected services remain healthy. Before treating a host as recoverable, configure backups and plan an isolated recovery exercise.
 
-The [documentation index](docs/README.md) points to service references. Application imports, business data, production domains, external mail and payment services are not part of this empty evaluation installation.
+The [documentation index](docs/README.md) points to service references. Application imports, business data, production domains, external mail and payment services are not part of this empty evaluation installation. For a complete credential-free Test3 development rebuild including MushroomProcess, SignatureGate, WordPress/WooCommerce, and inactive-by-default n8n workflow imports, follow [Test3 clean bare-metal reinstallation](docs/operations/test3-clean-rebuild.md).
 
 ## Current usability limits
 

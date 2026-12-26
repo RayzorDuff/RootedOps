@@ -79,6 +79,8 @@ After merging the routing fix, validate the private configuration and Compose, t
 
 ## Staged deployment sequence
 
+The supported way to run this sequence is [Repeatable rollout](#repeatable-rollout); the commands below show what it does.
+
 Run only after the approved integration is merged into main, current backups, private `.env` completion, and digest confirmation. Confirm a clean tracked working tree and the exact approved main revision; do not deploy from an unmerged feature branch. Use the same reviewed `DC` array throughout:
 
 ```bash
@@ -221,6 +223,8 @@ The quota-domain identifier links observations of the same allowance across host
 A key file with unsafe ownership or permissions disables the identifier instead of falling back to the unkeyed form. Keep the key with the operator's private worker configuration backups.
 
 ### Durable task orchestration and handoff
+
+To start from a GitHub issue and carry it through acceptance and cleanup, follow [issue-bound work](omnigent-issue-lifecycle.md).
 
 `scripts/ai_worker_orchestration.py` keeps a task record that outlives any one Omnigent conversation, worker or harness. It reserves shared quota durably, provisions each attempt's workspace as the worker account, verifies the effective model before releasing the task prompt and prepares handoffs to replacement workers. Session dispatch is disabled: no command launches a session, sends a prompt, changes permissions or calls a provider. Rationale and contracts: [Omnigent task orchestration](../engineering/decisions/omnigent-task-orchestration.md).
 
@@ -447,6 +451,8 @@ Interrupted tasks use the same session. `ai_task_recovery.py inspect` and `plan`
 
 #### Shared Dell resource
 
+The native benchmark and the qualification campaign also share one host-wide lock, `/var/tmp/rootedops-dell-ollama.lock`. The pinned `ro-opencode-dell-local` agent still names `gpt-oss-mac-ai:32k`, which was not installed on 2026-12-23; it cannot run until its pin is changed to a qualified installed model.
+
 The Dell is one inference resource shared by every account that reaches it (`shared_resources` in the routing policy). Reservations from all accounts count against one pool of `max_concurrent_sessions`. Its capability qualifications are reviewed policy, not inferred from health: the initial coding qualification failed, so it is never eligible for coding work automatically. `scripts/ai_dell_availability_probe.py --url "$ROOTEDOPS_DELL_OLLAMA_URL" --routing-state` lists available and loaded models over the private network (it calls no inference endpoint) and produces the `local_health` input for `--local-health`. Performance benchmarking and the coding qualification suite are in [Dell inference qualification](dell-inference-qualification.md).
 
 ### Antigravity Auto mode prerequisite
@@ -557,6 +563,278 @@ python3 scripts/ai_workspace_cleanup.py apply \
 
 Before removing each candidate, `apply --execute` revalidates account ownership, symlink/traversal safety, device and inode identity, active processes, session state, Git cleanliness, unique ignored artifacts, stashes, remote branch verification, and the full snapshot digest. Linked worktrees are removed with native `git worktree remove` without `--force`; standalone clones use symlink-safe, device-bounded removal. Receipts are written atomically with mode `0600` before and after each entry so interrupted runs resume idempotently and already-removed workspaces report `already_absent`.
 
+## Session workspaces
+
+`scripts/ai_session_workspace.py` gives every development session its own workspace before the worker starts. Design, upstream findings and limits are in the [decision record](../engineering/decisions/omnigent-session-workspaces.md). Run it as the worker's own unprivileged account; it is stdlib-only (it reuses `ai_task_recovery.py` from the same directory for inventory and sensitive-path rules). It never pushes, resets, cleans, reads another account's files, or touches the Omnigent installation or credentials.
+
+Layout under `~/omnigent-workspaces/` (the existing `repos/` and `worktrees/` of the older tooling are untouched): `repositories/<Name>.git` pristine bare caches maintained only by this tool, `sessions/<session-id>/` with `workspace.json`, `assignment.md`, `repositories/<Name>/` (independent clones), `evidence/` and `artifacts/`, and `archive/`.
+
+Workspace isolation is not operating-system isolation: sessions on one Linux account can still read and modify each other's directories. Use separate accounts for a security boundary.
+
+### Policy
+
+A private, mode-0600 `~/.config/rootedops/session-workspaces.json` (override with `--policy`) defines authorized repositories and projects. Keep real production host identifiers out of it and out of Git.
+
+```json
+{"kind": "rootedops.session_workspace_policy", "schema_version": 1, "branch_prefix": "omnigent/",
+ "forbidden_paths": ["/home/ACCOUNT/RootedOps-project"],
+ "repositories": {"RootedOps": {"url": "git@github.com:RayzorDuff/RootedOps.git", "default_branch": "main"}},
+ "projects": {"rootedops": {"repositories": ["RootedOps"], "default_repository": "RootedOps"}}}
+```
+
+URLs with embedded credentials are refused. `forbidden_paths` lists shared checkouts that must never be a worker's directory.
+
+### Provision, verify, resume
+
+```bash
+S=scripts/ai_session_workspace.py
+python3 $S provision --session-id SESSION --project rootedops --harness codex --model MODEL \
+  --assignment assignment.md [--revision RootedOps=FULL_SHA_OR_TAG_OR_BRANCH] [--repository Name ...]
+python3 $S verify --session-id SESSION --session-json omnigent-session.json   # or --pid RUNNER_PID or --cwd PATH
+python3 $S resume --session-id SESSION
+python3 $S fork --session-id SESSION --new-session-id NEW --checkpoint RootedOps=FULL_SHA
+python3 $S add-repo --repository MushroomProcess --cwd "$PWD"                  # worker-requested pristine checkout
+```
+
+Provisioning refreshes the cache from the authorized remote and fails closed if that fails, an abbreviated or unreachable revision is given, the branch already exists on the remote, or the clone is not independent. The default revision is the current head of the default branch; historical commits must be given in full and be reachable from a remote branch or tag. Repeating the same request returns the existing workspace; a different request for the same id is refused. `launch_permitted` is true only if verification of the launch directory passed. Open the Omnigent session bound directly to `launch_directory`, then run `verify` against the session record or the runner process before releasing the first prompt. If Omnigent reports a different workspace, do not proceed. A fork requires an explicit full-commit checkpoint per repository and never modifies the source.
+
+### Lifecycle, inventory and evidence
+
+```bash
+python3 $S inventory [--verify-remote]      # state, worker, revisions, dirty, publication, recovery, archives, disk, last activity
+python3 $S state --session-id SESSION --to completed
+python3 $S evidence --session-id SESSION     # git-derived completion evidence, independent of the worker's report
+python3 $S run-check --session-id SESSION --repository Name -- python3 -m unittest
+```
+
+States are `provisioned`, `active`, `interrupted`, `recovering`, `completed`, `in_review`, `archived`; invalid transitions are refused. Evidence records the actual path, branch, starting and current revisions, commits, changed files, untracked files, status counts and collected check output. Publication remains a separate, separately authorized step; a worker that cannot push leaves its commits and `evidence/` in place for a publication worker.
+
+### Recovery without the worker
+
+```bash
+python3 $S recover-export --session-id SESSION --output ~/handoff/SESSION \
+  [--include-untracked Name:path/to/reviewed-file] [--include-artifact file] [--attest-quiescent "reason"]
+# Operator copies the directory into the destination account's home (never a shared or world-writable path).
+python3 $S recover-import --export ~/handoff/SESSION --new-session-id NEW
+python3 $S recover-confirm --session-id SESSION      # on the source, after the destination is verified
+```
+
+Export reads the workspace without changing it. It refuses an `active` session or any process still referencing the workspace unless `--attest-quiescent` is given, and then needs two identical inventories. Unfinished Git operations are refused. Credential-like files (by name or content) are never exported; unselected untracked files and stashes stay in the source and are listed. Import provisions the destination independently from its own cache and authorized remote, applies the bundle and patches, and verifies the head and the diff digest. Nothing is published, and the source workspace stays until you archive or delete it. If the host is unreachable only previously exported packages exist.
+
+### Archive, restore, deletion
+
+```bash
+python3 $S archive --session-id SESSION
+python3 $S verify-archive --session-id SESSION --archive SESSION-STAMP.tar
+python3 $S restore --session-id SESSION --archive SESSION-STAMP.tar      # never overwrites; restores as interrupted
+python3 $S review-artifacts --session-id SESSION --note "reviewed"
+python3 $S delete --session-id SESSION                                    # dry run; prints blockers and token
+python3 $S delete --session-id SESSION --apply [--authorize-data-loss TOKEN]
+```
+
+Archives are tar files (private, mode 0600, same account) with a sealed per-file SHA-256 manifest; verification and restore reject corruption and path traversal. Deletion is blocked while the session is active or recovering or any process references it. Unpublished commits, uncommitted or untracked files, stashes and unreviewed artifacts require either a verified archive of exactly the current state or `--authorize-data-loss` with the token from the dry run, which changes if the state changes. Shared caches are never deleted, and removing an Omnigent conversation never deletes a workspace.
+
+### Migration, deployment and rollback
+
+Existing sessions keep their directories; nothing is moved. For each live session: inspect with `ai_workspace_cleanup.py`, finish or recover it, and start follow-up work in a newly provisioned session. Do not adopt an old worktree as a session workspace. Deploy by copying `ai_session_workspace.py` and `ai_task_recovery.py` (with their loaded siblings) from the reviewed revision to a private directory per worker account and creating the policy; roll back by deleting that directory. No server change, restart or credential change is involved.
+
+### Acceptance (operator, bounded, no provider inference)
+
+1. Provision a synthetic session; confirm `launch_permitted`, independent `.git`, expected revision and branch.
+2. Create an Omnigent session on a pinned agent bound to `launch_directory` without sending a prompt; run `verify --session-json` and confirm success, then repeat with the shared checkout and confirm refusal.
+3. Create an uncommitted change, run `recover-export`, import it in a second account, and confirm the diff digest matches and no credential file was transferred.
+4. Archive, delete, restore, and confirm the delete token changes when the workspace changes.
+
+The unit tests (`tests/test_ai_session_workspace.py`) use synthetic local repositories. A contract check of the pinned v0.24.0 package confirmed the integration points above, but a full Omnigent server and runner acceptance has not been run.
+
+### Orchestrated launch path
+
+The orchestrator no longer has to trust a shared or linked checkout. `ai_session_workspace.py provision-task` takes the request from `ai_worker_orchestration.workspace_request` and prints the `rootedops.workspace_receipt` that `validate_workspace_receipt` checks, so it is a drop-in provisioner for `provision(store, task_id, provisioner)`:
+
+```bash
+python3 scripts/ai_session_workspace.py provision-task --request-json "$REQUEST_JSON"   # as the worker account
+```
+
+It confirms the Linux account and the runner's Omnigent host name (read from the runner configuration; an unreadable name is a refusal), resolves the repository through the workspace policy (policy name or `slug`), verifies write access to the task branch with a push dry-run only when the task needs it, and creates an independent clone at the exact `base_sha` on the new task branch. It refuses scratch tasks and the resume of an existing remote task branch (use the recovery import path), and it reports a reused directory's dirty, untracked, stash and unpublished-commit counts so a launch never silently reuses unsaved work.
+
+`build_launch_request(..., require_session_workspace=True)` accepts only such a receipt for a repository task. It binds the absolute directory with no `git` option, so Omnigent neither creates a worktree from it nor adopts it, and labels the session `rootedops.workspace_manager`. A legacy worktree receipt, a path outside the session workspace, or a receipt that does not attest an independent clone is refused. After the session exists and before any prompt, `verify_session_workspace(snapshot, request, receipt)` must report `verified` (`pending` waits; `mismatch` stops the launch); `ai_session_workspace.py verify --session-json` performs the same check against the live process. Session dispatch itself is still disabled in `ai_worker_omnigent_adapter.py`; this wiring makes every dispatchable request carry the verified workspace and is exercised by `tests/test_ai_session_launch_integration.py`.
+
+`prepare_dispatch` (and `prepare-dispatch` on the command line) now defaults to `require_session_workspace=True`: a repository task whose receipt is not an independent session-workspace receipt is refused with `launch_request_invalid` and the attempt stays `planned`. There is no fallback to a shared or linked checkout; only a caller that deliberately passes `False` reaches the legacy worktree path.
+
+### Launch authorization (browser and programmatic sessions)
+
+Issue-driven tasks use these same records at both `prepare-dispatch` and prompt release; see [issue-bound work](omnigent-issue-lifecycle.md#authorize-billing). Choosing a directory, agent and model in the web interface does not by itself permit execution. A session runs only while an **authorization record** covers its host, exact canonical directory, harness, model and agent, with verified billing and allowance. The code is in `docker/omnigent/enforcement/` and is verified for Omnigent **0.24.0 only**; the installed package is not modified, and another version stops the server at start-up.
+
+#### Trust model
+
+| Party | Can do | Cannot do |
+| --- | --- | --- |
+| Issuer (root on the worker host, `scripts/ai_session_authorize.py`) | write records in `/etc/rootedops-authz` (root-owned, not group or world writable) | observe billing entitlement or allowance; those are operator attestations, recorded as such |
+| Omnigent server | read the registry (mounted read-only); remember which session used each record under `/data/rootedops-authz` | create or change a record |
+| Development worker accounts | create workspaces and markers | create, edit or forge an authorization; a `workspace.json` or digest is not one |
+
+The issuer observes, rather than accepts: the directory is canonical, inside the account's session root, managed by the workspace manager and not archived; its `.git` is a real directory with no `commondir` or alternates; origin, branch and starting revision match what the operator names (a resumed clone may be ahead, with uncommitted work); the running host daemon belongs to that account and its environment variable **names** contain no metered credential (an environment that cannot be read is refused, never treated as empty); Claude and Codex settings do not select another provider or login; and the harness executable's path and digest. Values, tokens and credential files are not read.
+
+#### Enforcement points
+
+| Path | Boundary |
+| --- | --- |
+| Create, relaunch, `POST /v1/hosts/{id}/runners`, scheduled tasks | server, every `host.launch_runner` frame |
+| Prompts (web, API, agent-sent, scheduled), compaction, shell, new terminals, background titles | server, every state-changing server-to-runner request for a session (only interrupt and stop are always allowed) |
+| Typing into a native harness in the browser | server, terminal attach WebSocket; loopback direct attach is disabled |
+| Environment the runner actually receives; executable path/digest and PATH shadowing; Linux account UID; settings files added after issue (including parsed `.codex/config.toml` and OpenCode project configs); the authorized clone replaced or made to share objects | worker host daemon, at spawn |
+
+Records are read on every decision, so `revoke` and `quota --state exhausted` apply at the next launch, prompt or attach. Qualification grants (`purpose: qualification`) are refused by ordinary servers and host daemons unless `ROOTEDOPS_ALLOW_QUALIFICATION=1` is explicitly set on an isolated qualification stack. There is no fallback: a refusal never substitutes another harness, model or billing route. The message starts `RootedOps [code]:` and names the reason (workspace not provisioned, host not eligible, billing evidence stale, model not qualified, allowance exhausted or unknown, unexpected metered credential, executable changed, fallback prohibited, another session's authorization).
+
+**Not covered.** Enforcement is not universal. It does not reach: a terminal already attached when a record is revoked, or work the running harness starts by itself; `tmux attach` or any CLI run directly on the worker host, including `omnigent claude` typed there (its web prompts are refused, its local terminal is not); what a user does in a shell inside an authorized session; a worker who restarts the host daemon without the host gate (it runs as that account; the server gate still applies); server-side model calls such as smart routing or LLM-judged policies (keep them unconfigured); and account settings no process can see, such as Claude "extra usage", which must be disabled at the provider and attested. The host daemon also runs the harness outside sessions to list models; in acceptance those probes sent only the local `/model` command.
+
+**Withheld harnesses.** Only a harness and exact model with an attested, qualified route can be authorized. Unpinned models, routers that can choose a paid model, agent bundles carrying their own credentials, and launch arguments other than permission or sandbox flags are refused.
+
+#### Enable, in order
+
+```bash
+# 1. worker host: a root-owned copy of the gate code and an empty registry
+# The registry is deliberately outside /etc/rootedops, which holds root-only secrets and cannot be traversed by
+# worker accounts.
+sudo install -d -m 0755 /etc/rootedops-authz /usr/local/lib/rootedops/enforcement
+sudo install -m 0644 docker/omnigent/enforcement/*.py /usr/local/lib/rootedops/enforcement/
+# 2. each worker account: host daemon drop-in (audit first), then restart only when no run is active
+systemctl --user edit omnigent-host.service
+#    [Service]
+#    Environment=PYTHONPATH=/usr/local/lib/rootedops/enforcement
+#    Environment=ROOTEDOPS_HOST_ENFORCEMENT=audit
+systemctl --user restart omnigent-host.service
+# 3. server: add docker/docker-compose.omnigent-enforcement.yml to compose_override_files in the rollout
+#    configuration (ROOTEDOPS_ENFORCEMENT defaults to audit), then plan and apply as in "Repeatable rollout"
+```
+
+Run in `audit` while issuing records and read `audit (would refuse)` lines; then set `ROOTEDOPS_ENFORCEMENT=enforce` in `.env` and `ROOTEDOPS_HOST_ENFORCEMENT=enforce` in the drop-ins. In `audit` nothing is blocked, so it is not protection. A mistyped mode or unsupported version stops start-up.
+
+#### Authorize a session
+
+```bash
+# worker account
+python3 scripts/ai_session_workspace.py provision --session-id SESSION ...        # as above
+# operator, as root: write the attestation after checking the provider's billing and usage pages
+sudo install -m 0600 /dev/null /root/att.json && sudoedit /root/att.json
+sudo python3 scripts/ai_session_authorize.py issue --account ai-rooted --host-id HOST_ID --host-name NAME \
+  --workspace /home/ai-rooted/omnigent-workspaces/sessions/SESSION/repositories/RootedOps \
+  --repository RootedOps --origin ORIGIN_URL --base-revision FULL_SHA --branch BRANCH \
+  --attestation /root/att.json --daemon-pid "$(pgrep -u ai-rooted -f 'omnigent host' | head -1)"
+```
+
+The attestation is `{"kind": "rootedops.billing_attestation", "harness": "claude-native", "model": "EXACT_MODEL", "provider": "anthropic", "billing_status": "subscription_included", "billing_observed_at": "…Z", "qualified": true, "attested_by": "NAME", "quota": {"state": "available", "observed_at": "…Z", "max_age_seconds": 28800}}`. Add `"subscription_token_env": "CLAUDE_CODE_OAUTH_TOKEN"` only if the daemon authenticates that way. A verified free route may carry only its own provider key. Then create the web session with that exact directory, agent and model.
+
+Records last 8 hours (at most 24); billing evidence 24. **Renew** by running `issue` again: the directory stays bound to the session that used it. Use `--session-id` to bind an existing session explicitly, and `--new-session` only to let a different session use the directory. **Fork:** a fork needs its own directory and record. **Recover or transfer:** move the work with `recover-export`/`recover-import`, then `issue` for the destination with `--supersedes OLD_ID`. **Finish:** `revoke ID --state archived --reason done`. **Drift:** `sudo python3 scripts/ai_session_authorize.py refresh` revokes records whose daemon environment, settings, clone identity, harness executable or local endpoint changed; schedule it if wanted.
+
+#### Local Dell models and OpenCode providers
+
+A local model is authorized as `billing_class: local_inference`. No person attests billing for it: the issuer observes a private Ollama endpoint that reports cloud features disabled, the exact installed model and its digest, and a daemon home without stored OpenCode credentials or project configuration. It covers only the `opencode-native` harness. An unqualified model can run only under a `purpose: qualification` record from `issue-campaign`, which orchestrated dispatch refuses; see [overnight qualification](dell-inference-qualification.md#overnight-qualification-through-omnigent).
+
+Upstream Omnigent 0.24.0 copies the account's OpenCode providers into each session but not its `policies`, so a session can select hosted OpenCode models that need no key. This affects OpenCode sessions already running without the gate. With the host gate in `enforce`, every authorized OpenCode session is limited to its authorized provider and model, with all other providers denied.
+
+#### Deploying this release
+
+Deploy with enforcement off first, so existing conversations and managed workers keep working, then turn it on in two steps. Nothing here changes Omnigent's version or database schema.
+
+1. Meet the review and merge rules, then take the merged revision's full SHA as `APPROVED_SHA`.
+2. Root, on the worker host: create `/etc/rootedops-authz` and copy the gate code (step 1 of "Enable, in order").
+3. Add `docker/docker-compose.omnigent-enforcement.yml` to `compose_override_files` in the private rollout configuration and set `ROOTEDOPS_ENFORCEMENT=off` in `.env`.
+4. `plan`, `backup`, `apply`, `verify` as in [Repeatable rollout](#repeatable-rollout). Note the receipt id. Confirm that an existing conversation opens and that each managed worker accepts a prompt.
+5. Set `ROOTEDOPS_ENFORCEMENT=audit` and add the host drop-ins in `audit`; restart each host daemon only while it has no active run. Work normally, issue records and read the `audit (would refuse)` lines.
+6. After the [real-account acceptance](#real-account-authorization-acceptance) passes, set both to `enforce`. Sessions without a current record are refused from then on.
+
+Back out with `ROOTEDOPS_ENFORCEMENT=off` and `apply`, or `rollback --receipt RECEIPT_ID`; remove the drop-ins and restart idle host daemons. Both keep the database.
+
+#### Real-account authorization acceptance
+
+Run by the operator on an isolated or idle host with two worker accounts (A and B) and synthetic repositories. It performs no inference unless step 4 is allowed to reach a subscribed model.
+
+1. As A and as B: `test ! -w /etc/rootedops-authz` and confirm `cat /etc/rootedops-authz/*.json` works (records hold no secret).
+2. Issue a record for A's synthetic workspace. As B, confirm `provision`, edit and read attempts on that directory fail.
+3. In the web UI select B's host with A's directory, then A's host with another directory, then another model. Each must be refused with a `RootedOps [code]` message and start no runner.
+4. Start the authorized combination; then `revoke` it and confirm the next prompt is refused.
+5. Run the [cross-account recovery acceptance](#cross-account-recovery-acceptance-operator-assisted-synthetic-repositories).
+
+The automated equivalents use one account; only this run shows that the operating system separates the accounts.
+
+#### Existing sessions
+
+Conversations and their history are untouched and stay readable. In `enforce`, a legacy session in a shared or linked checkout is refused on its next prompt. Commit or export its work, provision a session workspace, import, authorize, and start a new session there; do not authorize the shared checkout (the issuer refuses it).
+
+#### Troubleshooting and rollback
+
+`sudo python3 scripts/ai_session_authorize.py list` shows records, states and expiry. `registry_untrusted` means an owner or mode is wrong, or a record was edited: the whole registry is refused until fixed. `host_not_eligible` usually means the wrong `--host-id` (see `GET /v1/hosts`). To roll back, set `ROOTEDOPS_ENFORCEMENT=off` in `.env` or remove the override and re-run the rollout, and remove the drop-ins. After upgrading Omnigent, run `ROOTEDOPS_ACCEPTANCE=1 python3 -m unittest tests.test_omnigent_enforcement_acceptance` against the new version before raising the version check; it uses an isolated server and a stand-in harness and performs no inference.
+
+### Cross-account recovery acceptance (operator-assisted, synthetic repositories)
+
+Run on the worker host with two real worker accounts (SOURCE and DEST), after neither has any production task. No provider is contacted and nothing is published.
+
+1. As SOURCE create a throwaway bare repository `~/recovery-acceptance/Alpha.git` with a few commits, point the workspace policy at it as a local-transport repository, and `provision` a session `rec-1`.
+2. In `rec-1` commit one change, leave one tracked edit uncommitted, one reviewed untracked file, and one file named like a credential (`.env`).
+3. `python3 $S recover-export --session-id rec-1 --output ~/handoff/rec-1 --include-untracked Alpha:notes.txt`; confirm the export manifest lists the commit, the tracked diff and `notes.txt`, and that `.env` is reported as withheld.
+4. The operator copies `~/handoff/rec-1` to DEST's private home (not through a shared directory) and as DEST runs `recover-import --export ~/handoff/rec-1 --new-session-id rec-2`; confirm the reported head and diff digest equal the export's, `git status` matches, and `.env` and the SOURCE login or provider credentials are absent in DEST's tree and home.
+5. As SOURCE `recover-confirm --session-id rec-1`; confirm `rec-1` is `interrupted`, still intact, and that a second `recover-confirm` is rejected or idempotent.
+6. Repeat with the workspace deliberately active to confirm the export is refused, then with `--attest-quiescent` to confirm the double inventory.
+7. Archive `rec-2`, verify the archive, delete the session, restore it, and confirm the delete token changed when the tree changed.
+
+Record the exact commands, the two digests and the withheld-file report in a private acceptance record; commit only a sanitized summary (no account names beyond the roles used here). The unit and integration tests run the same sequence between two local directories (`tests/test_ai_session_workspace.py`, `tests/test_ai_task_recovery.py`); the cross-account run additionally proves filesystem and account separation, which a single-account test cannot.
+
+### Billing protection and free workers
+
+Execution is authorized by the records and gates described under "Launch authorization"; caller-written JSON is not evidence. `ai_worker_orchestration.py prepare-dispatch` and `release-prompt` require `--billing FILE` holding only `{"authorization_id": "auth-…"}` and check that record against the attempt's account, host, directory, harness, model and provider, recording `billing_authorized` or `billing_refused`. The orchestrator runs as its caller and is not itself a security boundary.
+
+`scripts/ai_billing_guard.py` remains the policy library for routing and planning (exact models, router classes, pool coexistence, usage collection). An environment that was not inspected is `environment_unobserved`, not empty.
+
+Routers are classified, not blanket-refused. OpenRouter's Free Models Router (`openrouter/openrouter/free`, also spelled `openrouter/free`) selects only zero-price models, so it is a verified free-only route: it stays usable when it is qualified and billing is `verified_free`, and the existing `ro-opencode-openrouter-free` managed agent is unaffected. Routing and the launch adapter admit it only for a worker with `free_only_router_qualified: true` in the routing policy. Any router that can choose a paid model (`openrouter/auto`, `:nitro`, `:floor`, `:online`, `:exacto`, unknown routers) is refused outright: free-only behaviour cannot be established, so an exact qualified model is required. Registration of managed picker agents applies the same classification, so a browser-created session can only reach an exact free model or the free-only router.
+
+```bash
+python3 scripts/ai_billing_guard.py coexistence google groq openrouter     # can these be enabled together?
+python3 scripts/ai_billing_guard.py decide < launch-request.json            # exit 5 = refused; no network
+python3 scripts/ai_billing_guard.py openrouter-usage --live                 # operator only: two read-only GETs
+```
+
+Free providers coexist because a worker is bound to one provider and exact model: there is no cross-provider fallback, and exhaustion stops the worker until the operator reassigns it. Quota pools are reported (OpenRouter's free pool is account-wide, so extra keys add no capacity; Gemini limits are per Google Cloud project, and a project with an active billing account is billed). The bounded acceptance commands for a provider come from `ai_billing_guard.acceptance_plan` and use only `ai_free_providers.py status`, `validate`, `apply --dry-run` and, for OpenRouter, the catalog probe, which spend no inference; the single live canary stays a manual, operator-present step.
+
+Claude usage is collected, not typed in. Claude Code has no supported JSON command for subscription allowance (`claude auth status` gives identity and plan only), and its own usage call needs the login token, which RootedOps never reads. `scripts/ai_claude_usage.py collect` runs as the worker account and drives the real CLI's `/usage` screen in a bounded pseudo-terminal: the only keystrokes are `/usage`, Enter, Escape and `/exit`, so no prompt reaches the model and no allowance is spent. It refuses to start if `ANTHROPIC_API_KEY`, Bedrock/Vertex or similar credentials are in the environment, and its output carries percentages, reset times and the plan label, never the email or a token. `merge --inventory FILE --observation FILE --account ai-X` writes the five-hour and weekly windows into that account's claude inventory row (`quota_state` available, exhausted, or unknown when a window is missing), which is what managed-agent registration and routing read. An API-equivalent cost estimate is never presented as a subscription charge or as spend.
+
+```bash
+sudo -u ai-rooted python3 scripts/ai_claude_usage.py collect > claude-usage.json      # per worker account
+python3 scripts/ai_claude_usage.py merge --inventory inv.json --observation claude-usage.json --account ai-rooted
+```
+
+OpenRouter collection (`ai_billing_guard.py openrouter-usage --live [--key-file ~/.config/opencode-secrets/NAME]`, run as the account that holds the key) makes read-only GETs to `/api/v1/credits`, `/api/v1/key` and `/api/v1/activity` and reports each endpoint's status. It returns purchased credits, usage, remaining balance (a negative balance blocks free models), the daily free cap (50, or 1,000 once at least 10 credits were purchased), per-key usage and, with `OPENROUTER_MANAGEMENT_KEY` set, daily activity: spend by model, free-model request counts and any account usage that activity does not explain. Without a management key the activity step reports `requires_management_key` and those fields stay unresolved. The collector never purchases credits and never runs inference; the free-model pool and credit balance are account-wide, so a second key adds no capacity.
+
+### Activating free workers
+
+```bash
+python3 scripts/ai_free_worker_activation.py evidence --live > public-evidence.json      # public catalogs only
+python3 scripts/ai_free_worker_activation.py report --public public-evidence.json \
+  --provider-status status-ai-dank.json --acceptance acceptance.json                      # exact blockers per provider
+python3 scripts/ai_free_worker_activation.py commands --target big-pickle --account ai-dank
+```
+
+Targets: `gemini-free`, `big-pickle`, `openrouter-router`, `openrouter-gemma-4-31b`, `openrouter-gemma-4-26b`, `groq-free`. For each target the report records five separate states (`installed`, `authenticated`, `available`, `execution_qualified`, `billing_qualified`) alongside each blocker (worker unassigned or not active, missing provider status or acceptance on a host, missing qualification or billing evidence, a model that is priced or tool-less in the public catalog, a catalog that needs a key) and who can resolve it. A worker is activated only by the operator: assign it a host, supply the evidence, record the single supervised canary in `acceptance.json`, and re-run `ai_omnigent_agents.py` registration. Exact OpenRouter free models are separate pinned agents, withheld until their own acceptance exists; they share the router's account-wide free pool. [Observations and blockers](../engineering/acceptance/omnigent-free-worker-activation.md) are recorded separately.
+
+### Retaining worker observations
+
+`scripts/ai_worker_observations.py` keeps every individual observation the moment it is made, whether or not enough exist to classify a worker:
+
+```bash
+O=scripts/ai_worker_observations.py; STORE=~/.local/state/rootedops/worker-observations   # private, outside Git
+python3 $O --store $STORE observe RECORD.json                 # one performance record, kept immediately
+python3 $O --store $STORE ingest HISTORY.json                 # intake documents (ChatGPT, Mac-AI, GitHub, operator)
+python3 $O --store $STORE ingest --omnigent-attempts ATTEMPTS.json   # orchestrator attempt summaries
+python3 $O --store $STORE verify                              # re-walk the hash chains
+python3 $O --store $STORE summary                             # counts per ledger and per exact cell
+```
+
+Records go to separate append-only, hash-chained ledgers: `positive` (success), `negative` (failure, abandoned), `other` (partial, unknown) and `incomplete` (fails the contract: unknown model, missing metric, no evidence reference). Incomplete records are retained with their problems and never classified. Re-ingesting an identical record changes nothing; a different record reusing an identifier is refused and logged in `conflicts`. Anything that looks like a credential is refused and not stored. Intake documents (`rootedops.worker_observation_intake`) state only what is known; unmeasured metrics stay `"unknown"`, a missing model stays `"unknown"` (and is quarantined), and a result is `verified` only when a named verifier other than the worker and a verification method are supplied. A completion report from the worker or the orchestrator state is `worker_reported`. Classification remains `ai_worker_performance_evidence.classify`: five independently verified results in one exact task-type, model and harness cell, descriptive only.
+
+### Historical worker performance evidence
+
+`scripts/ai_worker_performance_evidence.py` defines the record contract for results gathered in GitHub issues: exact worker, harness, model and provider; task type; whether the result was `verified` (by someone other than the worker) or `worker_reported`; the outcome; every metric present or `"unknown"`; recovery events; and an issue/PR URL or private-file digest. A worker is never classified from one result: `classify` needs at least five verified records in the same task type, model and harness, never mixes cells, and its output is descriptive, not a qualification.
+
 ## Backup, TestN restore, and validation boundary
 
 When the `omnigent` group is installed, `scripts/recovery_bundle.py` and `backup/backup-stack.sh` capture `db/omnigent-postgres.sql.gz` and `volumes/omnigent_data.tgz` in both global and grouped (`chat` snapshot group) nightly backups.
@@ -567,6 +845,81 @@ During TestN preparation and restore (`scripts/host_recovery.py`, `scripts/full_
 - `OMNIGENT_DOMAIN` and `OMNIGENT_PUBLIC_HOST` are remapped to the TestN hostname, `OMNIGENT_OIDC_CLIENT_ID` and `OMNIGENT_OIDC_CLIENT_SECRET` stay blank, and TestN retains its freshly generated `OMNIGENT_OIDC_COOKIE_SECRET` instead of copying the production cookie signing secret.
 - Restoring production data into TestN does not resume production tasks, reconnect production runners, or activate schedules.
 - TestN remains a parent-controlled validation target without independent AI credentials. Do not grant native worker accounts general Test3 or production SSH keys; keep any automated parent-to-TestN validation bridge as a separate reviewed follow-on component.
+
+## Repeatable rollout
+
+`scripts/omnigent_rollout.sh` (logic in `scripts/omnigent_rollout.py`) is the supported way to install, change, verify and roll back the Omnigent server. It replaces reconstructing the manual command sequences in this guide, which remain as reference for what it does. Run it as the repository operator (never root) from a clean checkout at the exact approved revision. It recreates only `omnigent` (and creates `omnigent-postgres` only on a first install, or recreates it only with `--allow-postgres-recreate`). It names no other Compose service, removes no orphans and never runs `down` or prunes anything.
+
+### Private configuration
+
+A mode-0600 JSON file outside Git, read from `ROOTEDOPS_OMNIGENT_ROLLOUT_CONFIG` (default `~/.config/rootedops/omnigent-rollout.json`):
+
+```json
+{"kind": "rootedops.omnigent_rollout_config", "schema_version": 1,
+ "compose_project": "THE-EXISTING-COMPOSE-PROJECT",
+ "docker": ["sudo", "-n", "docker"],
+ "env_file": "/home/OPERATOR/RootedOps/.env",
+ "state_dir": "/home/OPERATOR/.local/state/rootedops/omnigent-rollout",
+ "compose_override_files": [],
+ "agents": {"staged": "/srv/rootedops/omnigent-agents.staged", "active": "/srv/rootedops/omnigent-agents",
+            "required_agents": ["ro-claude-code"], "max_age_seconds": 3600,
+            "evidence": {"inventory": ["/home/OPERATOR/evidence/inv-ai-rooted.json"],
+                         "provider_status": [], "acceptance": "/home/OPERATOR/evidence/acceptance.json"}}}
+```
+
+`compose_project` must equal the project label of the running containers (a mismatch is refused, never adopted). Omit `agents` to manage the server alone. Add `roster` (output of `ai_omnigent_agents.py roster`) to pin the packaged-agent roster; otherwise the previous active directory's roster is reused, and on the first activation the server's current non-`ro-` agents are read from its database. `operator_token_file` with `require_discovery: true` additionally requires authenticated discovery to succeed; an expired token is reported as `operator_token_expired` rather than ignored.
+
+### Operations
+
+```bash
+export ROOTEDOPS_OMNIGENT_ROLLOUT_CONFIG=~/.config/rootedops/omnigent-rollout.json
+APPROVED_SHA="${APPROVED_SHA:?set to the full 40-character operator-approved merged revision}"
+cd ~/RootedOps && git fetch origin main && git switch main && git merge --ff-only origin/main
+bash scripts/omnigent_rollout.sh plan   --approved-sha "$APPROVED_SHA"          # read-only; creates nothing
+bash scripts/omnigent_rollout.sh apply  --approved-sha "$APPROVED_SHA"
+bash scripts/omnigent_rollout.sh verify                                          # read-only
+bash scripts/omnigent_rollout.sh rollback --receipt RECEIPT_ID                   # configuration only
+bash scripts/omnigent_rollout.sh recover                                         # after an interrupted apply
+bash scripts/omnigent_rollout.sh restore-check --backup BACKUP_DIR               # isolated database restore
+```
+
+Add `--allow-first-install` for a new install and `--allow-postgres-recreate` only after reviewing a plan that shows it. Exit codes: 0 success, 1 failed, 2 usage, 3 another rollout holds the lock, 4 an earlier rollout was interrupted, 5 refused by the plan.
+
+`plan` validates the checkout (full revision equals `--approved-sha`, tracked files clean), runs `check_omnigent_config.py` and Compose's own interpolation, reads the running containers, and reports for each service `create`, `recreate`, `start` (unchanged but stopped) or `unchanged`, the managed-agent state, the backup estimate against free space, and the conversation fingerprint. It fails closed on: missing or stale worker evidence for a required agent, an unknown or insufficient backup size, an invalid configuration, a project mismatch, a dirty tree, or a revision mismatch.
+
+`apply`, when something must change:
+
+1. Pulls missing pinned images, starts a stopped database, and records the conversation identities.
+2. Stops **only** `omnigent`, the sole writer, so the PostgreSQL dump and the `/data` copy are one consistent recovery point (`consistency: app-quiesced` in the backup manifest). A backup taken with the application running is labelled `online-not-atomic` and never authorizes a rollout. The backup is checksummed, `pg_restore --list` and the archive listing are verified, and everything stays private (mode 0700/0600) under `state_dir/backups`.
+3. Renders, verifies and activates the managed agents with `ai_omnigent_agents.py`, sets `OMNIGENT_AGENT_SPEC_DIR` (the only key it writes), re-validates, and recreates only `omnigent`.
+4. Within a bounded time requires health, rejection of an unauthenticated request, every service running on its pinned image, every previously recorded conversation still present, and every required managed agent registered. Any failure triggers an automatic **configuration** rollback.
+5. Writes a sealed, secret-free receipt and the applied-state record.
+
+When nothing differs, `apply` reports `no_change` and touches no container. A container built with `up --no-deps` carries a different Compose hash label than `config --hash` reports for a service with dependencies, so currency is judged by the exact container and hash recorded at the last successful apply (or a matching label for containers created by plain Compose). The first apply after adopting an existing install therefore recreates `omnigent` once, with a backup.
+
+### Storage inventory, backup forecast and retention plan
+
+```bash
+bash scripts/omnigent_rollout.sh storage [--keep 3] [--min-age-days 14] [--protect-receipts 5] [--verify-hashes]
+```
+
+`storage` is read-only: it takes no lock, creates nothing, changes nothing and deletes nothing. It reports the filesystem holding the backup root, every directory under `state_dir/backups` (size, manifest seal, consistency, conversation count; `--verify-hashes` also re-hashes every file, which reads all data), the receipts, and Docker's own `system df` and container counts per Compose project as **information only**. The forecast gives the size of the next backup (the larger of the newest intact backup and the live database plus `/data`), how many fit above the configured margin, whether the next `apply` has its required free space (estimate times `backup_headroom_factor` plus `min_free_margin_bytes`), and a growth rate only when two or more intact backups at least an hour apart exist; otherwise growth is reported as unknown, not zero.
+
+The retention plan lists what is protected and why, and the older backups that no rule protects, with their sizes. Protected: the newest `--keep` intact backups; any backup named by the unfinished rollout journal or by the newest `--protect-receipts` sealed receipts (rollback and recovery still need them); anything newer than `--min-age-days`. A directory with an unreadable or altered manifest, a missing file or a foreign layout goes under `needs_operator_attention` and is never offered. Defaults may be set under `retention` in the private configuration (`keep_intact_backups`, `min_age_days`, `protect_receipts`). The tool never deletes: after reviewing a candidate, confirming a newer backup passed `restore-check`, and copying anything you want off-host, remove it yourself. It never touches Docker images, volumes, containers or build cache, other Compose projects or test environments, the applied-state snapshot, rollback data or the journal, and it owns no development work. Docker's reclaimable figures are shown so an operator can decide separately, with the owners of those environments.
+
+### Rollback is configuration, not database restoration
+
+`rollback --receipt ID` and the automatic rollback on a failed apply revert the managed agent directory, the `.env` keys the apply changed and the `OMNIGENT_*` settings the operator edited before the apply (to the last applied snapshot), then recreate only `omnigent` and re-check health. A key is reverted only if `.env` still holds the value the apply started with; a newer edit is left in place and reported as a conflict. Unrelated settings are never rewritten. Database contents and `/data` are never changed.
+
+Restoring a database is a separate, deliberate act. `restore-check --backup DIR` restores into a throwaway PostgreSQL container with no network, compares the restored conversation identities with the backup record, and removes the container. It refuses any backup whose checksums do not verify, and it reports when live conversations are newer than the backup, in which case an in-place restore would destroy them and is not offered. An in-place restore remains a manual, separately authorized procedure that begins with a fresh backup of the current state.
+
+### Interrupted, concurrent and failed runs
+
+An apply holds an exclusive lock; a second run exits 3 without changing anything. A journal in `state_dir` records the phase, so a killed or crashed apply is detected: `plan`-mutating commands exit 4 until you run `recover`, which restores the recorded configuration and brings the services back. Every outcome is a receipt in `state_dir/receipts` (`applied`, `no_change`, `failed_rolled_back`, `failed_rollback_unverified`, `rolled_back`, `recovered`). Keep `failed_rollback_unverified` receipts and the preserved backup, and do not proceed until `verify` passes.
+
+### Test installation without a real identity provider
+
+The pinned server fetches the OIDC discovery document over verified HTTPS at startup, and `check_omnigent_config.py` requires an HTTPS issuer. A test host with no issuer can run the discovery-only stub `tests/fixtures/omnigent_oidc_stub.py` inside the already-pulled server image on the Docker bridge gateway, with a private CA mounted through a `compose_override_files` entry (`SSL_CERT_FILE`). The stub cannot authenticate anyone, so no session, provider or inference can be started. Use synthetic secrets generated on that host, and make `OMNIGENT_OIDC_COOKIE_SECRET` 64 hexadecimal characters: the validator now rejects shorter or non-hex values, which the server would refuse at startup.
 
 ## Upgrade and rollback
 
@@ -792,6 +1145,8 @@ Until `status` reports `active`, treat detached Antigravity launches as a releas
 Phase 3 provides the read-only availability probe (`scripts/ai_dell_availability_probe.py`). Keep the Dell ineligible for automatic coding assignments until the measured qualification suite passes. Benchmarking and qualification use the dedicated Dell inference qualification tooling and its operating guide (`docs/operations/dell-inference-qualification.md`, delivered separately); do not add a second benchmark framework. Do not alter the active Dell installation, tunnel, service or installed model inventory during diagnostics.
 
 ## Production rollout of pinned picker agents
+
+The supported way to run this procedure is [Repeatable rollout](#repeatable-rollout), which performs the same backup, render, verify, activate, recreate and verification steps with a consistent backup, receipts and a tested rollback. The manual steps below remain as reference.
 
 This increment goes to production directly, without a separate test3 deployment. Start only after these steps are complete: review of the corrections, a passing CI run for the merged revision, and an authorized merge to `main`. Use an idle window: no native worker may be running a task, because the server restart interrupts live streams. The rollout changes only the `omnigent` service, its private `.env` line and the agent directories. Postgres, other services, runner installations, provider configuration and worker accounts are not modified. Run every step as the deployment operator on the primary Linode, in the existing checkout. Record each step's output in the evidence directory.
 

@@ -901,10 +901,17 @@ def evaluate_worker(worker, task, policy, state, now, ledger, failures, sponsor,
         provider_id = str(worker.get("provider") or "")
         if "openrouter" in provider_id:
             if model_id in ("openrouter/free", "openrouter/openrouter/free"):
-                problems.append(reason("dynamic_router_unverified",
-                                       "openrouter/free is a dynamic router, not an exact pinned model; "
-                                       "verify the underlying resolved model before treating it as pinned",
-                                       model=model_id))
+                # The Free Models Router only selects zero-price models. It is routable once the operator has
+                # qualified it for this worker (``free_only_router_qualified``); otherwise it stays unverified.
+                if worker.get("free_only_router_qualified") is not True:
+                    problems.append(reason("dynamic_router_unverified",
+                                           "openrouter/free is a dynamic router, not an exact pinned model; "
+                                           "qualify it as a free-only router (free_only_router_qualified) or pin "
+                                           "an exact :free model", model=model_id))
+            elif model_id.endswith((":nitro", ":floor", ":online", ":exacto")) or model_id.split("/")[-1] == "auto":
+                problems.append(reason("unrestricted_router_refused",
+                                       "this router can select a paid model; free-only behaviour cannot be "
+                                       "established", model=model_id))
             elif not model_id.endswith(":free"):
                 problems.append(reason("paid_model_rejected",
                                        "free worker on mixed provider cannot use a non-:free paid model",

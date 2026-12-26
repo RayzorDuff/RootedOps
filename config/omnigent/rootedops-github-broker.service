@@ -1,0 +1,29 @@
+[Unit]
+Description=RootedOps repository-scoped GitHub App credential broker
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/rootedops/github-broker/config.json
+
+[Service]
+ExecStart=/usr/local/libexec/rootedops-github/omnigent_github_broker.py serve
+Restart=on-failure
+RestartSec=5
+UMask=0077
+StateDirectory=rootedops-github-broker
+StateDirectoryMode=0700
+RuntimeDirectory=rootedops-github-broker
+RuntimeDirectoryMode=0755
+# Keeps the root-only token list across stops and restarts until revocation is confirmed; /run is cleared on reboot.
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

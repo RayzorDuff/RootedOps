@@ -6,6 +6,7 @@ These maintained specifications define boundaries and invariants. Operational co
 | --- | --- | --- |
 | Cross-application orchestration, execution placement and portability | [Integration architecture](engineering/specifications/integration-architecture.md) | n8n workflows, owning domain services and approved worker exceptions |
 | Recovery bundle, image identity and isolated orchestration | [Recovery](engineering/specifications/recovery.md) | `backup/`, `scripts/recovery_bundle.py`, `scripts/full_restore.py`, recovery/orchestration helpers |
+| Coordinated multi-mode deployment plan, component interface and C.6 handoff | [Deployment orchestration](engineering/specifications/deployment-orchestration.md) | `scripts/deployment_component.py`, `scripts/deployment_orchestrator.py`, `scripts/host_recovery.py`, `scripts/clean_install_apps.py` |
 | Provider-neutral commerce and accounting synchronization | [Commerce](engineering/specifications/commerce.md) | `integrations/commerce/`, `erpnext/apps/rootedops_commerce/`, owning application schemas |
 | Payroll, settlement, bank profiles and operator utilities | [ERPNext](engineering/specifications/erpnext.md) | `erpnext/apps/rootedops_payroll/`, `erpnext/scripts/` |
 | Identity, application authorization and protected documents | [Identity](engineering/specifications/identity.md) | Authentik/WordPress integration code, private provider configuration and explicit grants |

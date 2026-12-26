@@ -108,6 +108,27 @@ Five identities are independent. Changing one does not change another.
 
 The first release is **AgentWorks — Infrastructure Integration and Production Release** ([#333](https://github.com/RayzorDuff/RootedOps/issues/333)). It keeps upstream Omnigent 0.24.0; deploying updated AgentWorks infrastructure on it is an AgentWorks release, not an Omnigent upgrade.
 
+## Release qualification and production sequence
+
+Development acceptance is `make validate`, `make recovery-test` and the suites in `.github/workflows/agentworks.yml`. All of it simulates GitHub, Omnigent hosts, systemd and providers. None of it qualifies a deployment.
+
+Production work below is operator run, one step at a time, with no session active on the account being changed. Record the approved RootedOps commit first and use it everywhere.
+
+| # | Action | How | Stop or roll back when |
+| --- | --- | --- | --- |
+| 1 | Consistent backup | Nightly backup procedure in [backup and recovery](../../operations/backup-and-recovery.md), plus `sqlite3 ORCHESTRATION_DB ".backup COPY"`. Note server receipt, installed revision and each host's Omnigent identity | The bundle does not verify |
+| 2 | Server and enforcement | [Repeatable rollout](../../operations/omnigent.md#repeatable-rollout) and [enforcement order](../../operations/omnigent.md#deploying-this-release): off, then audit, then enforce after acceptance | `rollback --receipt ID`; set enforcement `off` |
+| 3 | Broker and protected configuration | [Install](../../operations/omnigent-github-app.md#install); then `verify-installed` and `rootedops-github health` | `install_omnigent_github_broker.sh --uninstall`; nothing else has changed |
+| 4 | Worker host launcher and restart | [Host launcher](../../operations/omnigent-github-app.md#omnigent-host-launcher), one idle account first; confirm the host keeps its ID and name | Remove the drop-in, `daemon-reload`, restart |
+| 5 | Native `git` and `gh` qualification | [Live matrix](../../operations/omnigent-github-app.md#live-operator-authorized) on disposable repositories, plus one issue-driven task through billing, `provision`, `prompt`, `accept` and `cleanup` | Any row fails: assign no managed work to that account and harness |
+| 6 | Renewal and revocation | Matrix rows 11, 12, 14 and 15; stop the broker and check `tokens.json` is empty | A token works after revocation |
+| 7 | Retire personal worker credentials | [Retirement runbook](../../operations/omnigent-github-credential-retirement.md), per account, only after 5 and 6 pass | Irreversible: confirm no unfinished workspace depends on them |
+| 8 | Resume retained workstreams | Resume from each checkpoint under a new attempt, authorization and billing record | A checkpoint does not match its recorded commit: keep it and investigate |
+
+Rolling the RootedOps code back means checking out the previous commit and repeating 2 to 4 with it. Never restore broker state, tokens or assignments.
+
+Also not qualified by development acceptance: the launch gate and host launcher drop-ins together on one live host, a real clean or bare-metal rebuild, and the Antigravity shell environment.
+
 ## Future repository independence
 
 AgentWorks stays in RootedOps. Extraction would have to resolve this coupling; nothing moves or is repackaged for it now.

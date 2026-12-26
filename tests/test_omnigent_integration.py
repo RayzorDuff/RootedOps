@@ -46,6 +46,18 @@ class OmnigentConfigTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "immutable @sha256"):
                 validate(values)
 
+    def test_cookie_secret_must_satisfy_the_pinned_server(self):
+        # Omnigent v0.24.0 hex-decodes the cookie secret and refuses to start below 32 bytes. A 48-character
+        # hex value and a 64-character non-hex value both passed the earlier length-only check.
+        for bad in ("a" * 48, "g" * 64, "a" * 63, "a" * 31):
+            values = complete()
+            values["OMNIGENT_OIDC_COOKIE_SECRET"] = bad
+            with self.assertRaisesRegex(ValueError, "COOKIE_SECRET must (be hexadecimal|contain at least 32)"):
+                validate(values)
+        values = complete()
+        values["OMNIGENT_OIDC_COOKIE_SECRET"] = "0123456789abcdef" * 4
+        validate(values)
+
     def test_rejects_unrestricted_or_insecure_identity(self):
         for key, value in (
             ("OMNIGENT_OIDC_ISSUER", "http://auth.example.org"),

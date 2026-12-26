@@ -1,0 +1,293 @@
+#!/usr/bin/python3 -I
+"""Worker side of the GitHub App broker: Git credential helper, ``gh`` shim,
+managed session environment and workspace setup (RootedOps #317).
+
+Installed root-owned under several names; the name selects the role. A
+directory is *managed* when it is under ``omnigent-workspaces/managed/`` or its
+Git directory carries the RootedOps marker, or the launch wrapper marked the
+session. Outside managed directories ``gh`` behaves exactly as before. Inside them there is no fallback to personal logins or SSH keys: a
+refusal stops the command.
+"""
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+
+SOCKET = "/run/rootedops-github-broker/broker.sock"
+LIBEXEC = "/usr/local/libexec/rootedops-github"
+HELPER = LIBEXEC + "/git-credential-rootedops"
+SHIMS = LIBEXEC + "/shims"
+REAL_GH = "/usr/bin/gh"
+HOST, SCHEME = "github.com", "https"
+MARKER = "rootedops-github.json"
+MANAGED_ENV = "ROOTEDOPS_GH_MANAGED"
+WORKSPACE_ENV = "ROOTEDOPS_GH_WORKSPACE"
+# Set by the host launcher; harnesses that filter their environment must keep these.
+MANAGED_KEYS = (MANAGED_ENV, WORKSPACE_ENV, "GIT_CONFIG_GLOBAL", "GH_CONFIG_DIR", "GIT_TERMINAL_PROMPT",
+                "GIT_SSH_COMMAND", "PATH")
+MANAGED_PATH = re.compile(r"/omnigent-workspaces/managed/[^/]+")
+REPOSITORY = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
+STRIP = ("SSH_AUTH_SOCK", "SSH_AGENT_PID", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GH_HOST",
+         "GIT_ASKPASS", "SSH_ASKPASS", "GIT_TOKEN", "GIT_USERNAME", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS")
+
+
+class Denied(Exception):
+    pass
+
+
+def broker(op, args=None):
+    try:
+        with socket.socket(socket.AF_UNIX) as conn:
+            conn.settimeout(90)
+            conn.connect(SOCKET)
+            conn.sendall(json.dumps({"op": op, "args": args or {}}).encode() + b"\n")
+            reply = json.loads(conn.makefile("rb").readline())
+    except (OSError, ValueError):
+        raise Denied("The RootedOps GitHub broker is unavailable; ask the operator to check it") from None
+    if not reply.get("ok"):
+        raise Denied(reply.get("error") or "Refused")
+    return reply["result"]
+
+
+def repository_of(url):
+    """OWNER/NAME for a GitHub remote URL in HTTPS or SSH form."""
+    match = re.match(rf"^(?:(?:https?|ssh)://(?:[^/@]+@)?{re.escape(HOST)}/|[\w.-]+@{re.escape(HOST)}:)"
+                     r"([\w.-]+/[\w.-]+?)(?:\.git)?/?$", url or "")
+    return match.group(1) if match else None
+
+
+def git_dir(directory):
+    for current in (directory, *directory.parents):
+        dot = current / ".git"
+        if dot.is_dir():
+            return dot
+        if dot.is_file():
+            text = dot.read_text(errors="replace").strip()
+            if text.startswith("gitdir:"):
+                return (current / text[7:].strip()).resolve()
+            return None
+    return None
+
+
+def is_managed(directory, env=None):
+    if (os.environ if env is None else env).get(MANAGED_ENV) == "1":
+        return True
+    directory = Path(directory).resolve()
+    if MANAGED_PATH.search(str(directory)):
+        return True
+    found = git_dir(directory)
+    if found is None:
+        return False
+    if (found / MARKER).is_file():
+        return True
+    # A worktree added from a managed clone shares its Git configuration.
+    common = found / "commondir"
+    return common.is_file() and (found / common.read_text().strip() / MARKER).resolve().is_file()
+
+
+# ---------------------------------------------------------- git credentials
+
+def credential(action, stdin=None, stdout=None):
+    stdin, stdout = stdin or sys.stdin, stdout or sys.stdout
+    fields = dict(line.rstrip("\n").split("=", 1) for line in stdin if "=" in line)
+    if action == "store" or fields.get("protocol") != SCHEME or fields.get("host") != HOST:
+        return 0
+    name = fields.get("path", "").strip("/")
+    name = name[:-4] if name.endswith(".git") else name
+    try:
+        if not REPOSITORY.fullmatch(name):
+            raise Denied("No repository path was given; credential.useHttpPath must be true")
+        if action == "erase":
+            broker("erase", {"repository": name})
+            return 0
+        result = broker("credential", {"repository": name})
+    except Denied as exc:
+        print(f"rootedops: {exc}", file=sys.stderr)
+        if action == "get":
+            stdout.write("quit=1\n")  # stop Git trying other helpers or prompting
+        return 0
+    stdout.write(f"username=x-access-token\npassword={result['token']}\n")
+    return 0
+
+
+# ----------------------------------------------------------------------- gh
+
+def gh_repository(args, env):
+    """Which repository's token a command needs; None means the assignment's primary."""
+    for i, arg in enumerate(args):
+        value = None
+        if arg in ("-R", "--repo") and i + 1 < len(args):
+            value = args[i + 1]
+        elif arg.startswith("--repo="):
+            value = arg[7:]
+        elif arg.startswith("-R") and len(arg) > 2:
+            value = arg[2:].lstrip("=")
+        if value:
+            return "/".join(value.rstrip("/").split("/")[-2:])
+    for arg in args[1:]:
+        match = re.match(rf"https://(?:{re.escape(HOST)}|api\.{re.escape(HOST)}/repos)/([\w.-]+/[\w.-]+)", arg)
+        if match:
+            return match.group(1)
+    if args[:1] == ["api"]:
+        for arg in args[1:]:
+            match = re.match(r"/?repos/([\w.-]+/[\w.-]+)", arg)
+            if match:
+                return match.group(1)
+    if env.get("GH_REPO"):
+        return "/".join(env["GH_REPO"].split("/")[-2:])
+    try:
+        url = subprocess.run(["git", "config", "--get", "remote.origin.url"], capture_output=True, text=True,
+                             timeout=20, check=False).stdout.strip()
+    except OSError:
+        return None
+    return repository_of(url)
+
+
+def subcommand(args):
+    """The command words, skipping the repository flag that may precede them."""
+    words, skip = [], False
+    for arg in args:
+        if skip:
+            skip = False
+        elif arg in ("-R", "--repo"):
+            skip = True
+        elif not arg.startswith("-"):
+            words.append(arg)
+    return words[:2]
+
+
+def gh(args, env=None):
+    env = dict(os.environ if env is None else env)
+    if not is_managed(os.getcwd(), env):
+        os.execve(REAL_GH, ["gh", *args], env)
+    clean = {k: v for k, v in env.items() if k not in STRIP and not k.startswith("GITHUB_")}
+    words = subcommand(args)
+    local = not words or words[0] in ("version", "help", "completion") or "--help" in args
+    try:
+        if words[:1] == ["auth"]:
+            raise Denied("This session is authenticated by RootedOps; gh auth is not used here")
+        if words == ["pr", "merge"]:
+            raise Denied("Merging is the operator's step for managed assignments")
+        result = None if local else broker("credential", {"repository": gh_repository(args, env)})
+    except Denied as exc:
+        print(f"rootedops: {exc}", file=sys.stderr)
+        return 4
+    # An empty private config directory: no cached personal login, no aliases, no extensions.
+    with tempfile.TemporaryDirectory(prefix="rootedops-gh-") as config:
+        clean.update(GH_HOST=HOST, GH_CONFIG_DIR=config, GH_PROMPT_DISABLED="1",
+                     GH_NO_UPDATE_NOTIFIER="1", GH_NO_EXTENSION_UPDATE_NOTIFIER="1")
+        if result:
+            clean["GH_TOKEN"] = result["token"]
+        return subprocess.call([REAL_GH, *args], env=clean)
+
+
+# ------------------------------------------------------- launch environment
+
+def session_gitconfig(identity):
+    def quote(value):
+        return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+    lines = ["# Generated by RootedOps for one managed session. No credentials are stored here."]
+    if identity:
+        lines += ["[user]"] + [f"\t{k} = {quote(v)}" for k, v in sorted(identity.items())]
+    lines += ["[credential]", "\thelper =", f"\thelper = {quote(HELPER)}", "\tuseHttpPath = true",
+              f'[url "{SCHEME}://{HOST}/"]', f"\tinsteadOf = git@{HOST}:", f"\tinsteadOf = ssh://git@{HOST}/"]
+    return "\n".join(lines) + "\n"
+
+
+def managed_environment(directory, env, state):
+    """Environment for a harness launched into a managed directory."""
+    state = Path(state)
+    (state / "gh").mkdir(parents=True, exist_ok=True, mode=0o700)
+    identity = {}
+    for key in ("name", "email"):
+        found = subprocess.run(["git", "config", "--get", f"user.{key}"], cwd=directory, env=env,
+                               capture_output=True, text=True, check=False).stdout.strip()
+        if found:
+            identity[key] = found
+    config = state / "gitconfig"
+    config.write_text(session_gitconfig(identity))
+    config.chmod(0o600)
+    clean = {k: v for k, v in env.items() if k not in STRIP and not k.startswith("GITHUB_")}
+    clean.update({MANAGED_ENV: "1", "GIT_CONFIG_GLOBAL": str(config), "GH_CONFIG_DIR": str(state / "gh"),
+                  "GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "/bin/false",
+                  "PATH": SHIMS + os.pathsep + env.get("PATH", "/usr/bin:/bin")})
+    return clean
+
+
+# --------------------------------------------------------------- workspaces
+
+def setup(path, repository, *, undo=False):
+    """Point one standalone clone at the broker, or remove that configuration."""
+    path = Path(path).resolve()
+    if not REPOSITORY.fullmatch(repository or ""):
+        raise Denied("Repository must be OWNER/NAME")
+    found = git_dir(path)
+    if found is None:
+        raise Denied("Not a Git checkout")
+
+    def git(*args, check=True):
+        return subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True, check=check).stdout
+
+    marker = found / MARKER
+    linked = found != path / ".git"
+    if undo:
+        if not marker.is_file():
+            raise Denied("This checkout was not set up for the broker")
+        previous = json.loads(marker.read_text())
+        if not previous.get("linked_worktree"):
+            git("remote", "set-url", "origin", previous["previous_url"])
+            for key in ("credential.helper", "credential.useHttpPath", "core.sshCommand"):
+                git("config", "--local", "--unset-all", key, check=False)
+        marker.unlink()
+        return {"path": str(path), "restored": True}
+    url = git("config", "--get", "remote.origin.url").strip()
+    if (repository_of(url) or "").lower() != repository.lower():
+        # A deploy-key alias remote (git@github-...:OWNER/NAME) names the same repository.
+        alias = re.match(r"^git@github-[\w.-]+:([\w.-]+/[\w.-]+?)(?:\.git)?$", url)
+        if not alias or alias.group(1).lower() != repository.lower():
+            raise Denied("origin is not that repository")
+    if not marker.is_file():
+        marker.write_text(json.dumps({"repository": repository, "previous_url": url,
+                                      "linked_worktree": linked}) + "\n")
+    # A linked worktree shares its config with the base clone and sibling worktrees,
+    # so only the marker is written there; its session gets the launch environment.
+    if not linked:
+        # The user name in the URL keeps a user-level insteadOf rule from rerouting to an SSH key.
+        git("remote", "set-url", "origin", f"{SCHEME}://x-access-token@{HOST}/{repository}.git")
+        git("config", "--local", "--unset-all", "credential.helper", check=False)
+        git("config", "--local", "--add", "credential.helper", "")
+        git("config", "--local", "--add", "credential.helper", HELPER)
+        git("config", "--local", "credential.useHttpPath", "true")
+        git("config", "--local", "core.sshCommand", "/bin/false")
+    return {"path": str(path), "repository": repository, "linked_worktree": linked}
+
+
+def main(argv=None, program=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    program = program or Path(sys.argv[0]).name
+    if program == "gh":
+        return gh(argv)
+    if program == "git-credential-rootedops":
+        return credential(argv[0] if argv else "get")
+    try:
+        if argv[:1] in (["setup"], ["restore"]) and len(argv) == 3:
+            print(json.dumps(setup(argv[1], argv[2], undo=argv[0] == "restore")))
+            return 0
+        if argv == ["status"]:
+            managed = is_managed(os.getcwd())
+            print(json.dumps({"managed": managed, "assignment": broker("context") if managed else None}, indent=2))
+            return 0
+    except (Denied, subprocess.CalledProcessError) as exc:
+        print(f"rootedops: {exc if isinstance(exc, Denied) else 'git failed'}", file=sys.stderr)
+        return 4
+    print("usage: setup|restore PATH OWNER/NAME, or status", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

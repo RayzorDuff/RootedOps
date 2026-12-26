@@ -60,6 +60,21 @@ class HostRecoveryTests(unittest.TestCase):
         self.assertTrue(script.startswith('set -e\n'))
         self.assertIn('rootedops_commerce',script)
         subprocess.run(['bash','-n','-c',script],check=True)
+    # Production Compose preserves existing multi-volume ERP topology without silently
+    # introducing a new erpnext_assets volume over live anonymous mounts (#239).
+    self.assertNotIn('erpnext_assets',config['volumes'])
+    apps_init_script=config['services']['erpnext-apps-init']['command'][0]
+    self.assertIn('/out-apps/$$app',apps_init_script)
+    self.assertNotIn('/out-apps/$app',apps_init_script)
+    cfg_script=config['services']['erpnext-configurator']['command'][0]
+    self.assertIn('sites/assets/rootedops_payroll',cfg_script)
+    self.assertIn('sites/assets/rootedops_commerce',cfg_script)
+    self.assertIn('webserver_host',cfg_script)
+    self.assertIn('webserver_port',cfg_script)
+    bootstrap_text=(ROOT/'docker/erpnext-bootstrap.sh').read_text()
+    self.assertIn('webserver_host',bootstrap_text)
+    self.assertIn('webserver_port',bootstrap_text)
+    subprocess.run(['bash','-n',str(ROOT/'docker/erpnext-bootstrap.sh')],check=True)
 
  def test_app_fetch_supports_exact_commit_and_tag_without_overwriting(self):
     import subprocess
@@ -91,8 +106,190 @@ class HostRecoveryTests(unittest.TestCase):
     self.assertNotEqual(a['N8N_ENCRYPTION_KEY'],b['N8N_ENCRYPTION_KEY'])
     self.assertEqual(len(bytes.fromhex(a['LIBRECHAT_CREDS_IV'])),16)
     self.assertEqual(len(base64.b64decode(a['TYMESLOT_DATA_ENCRYPTION_KEY'])),32)
-    for key in ('ECWID_SECRET_TOKEN','CLOVER_ACCESS_TOKEN','OPENROUTER_KEY','ERPNEXT_API_SECRET'):
-        self.assertEqual(a[key],'')
+    for key in ('ECWID_SECRET_TOKEN','CLOVER_ACCESS_TOKEN','OPENROUTER_KEY','ERPNEXT_API_SECRET',
+                'MP_SHIPPING_USPS_CLIENT_SECRET','WOO_CATALOG_CONSUMER_SECRET',
+                'COMMERCE_CATALOG_REQUESTS_TOKEN','COMMERCE_CATALOG_METADATA_TOKEN',
+                'COMMERCE_ORDER_OPERATOR_TOKEN','COMMERCE_ORDER_DECISION_TOKEN',
+                'OMNIGENT_DEVICE_CLIENT_SECRET','MAILFLOW_GOOGLE_CLIENT_SECRET',
+                'RCLONE_REMOTE','REMOTE_BACKUP_ROOT','RCLONE_CONFIG_FILE'):
+        self.assertEqual(a[key],'',key)
+    for key,expected in {
+        'MP_SYNC_ECWID_ENABLED':'false','MP_SYNC_SNAPSHOT_ENABLED':'false',
+        'MP_SYNC_ERP_ENABLED':'false','MP_SYNC_WOO_ENABLED':'false',
+        'MP_WOO_RECURRING_CLI_ENABLED':'false','MP_SHIPPING_USPS_ENABLED':'false',
+        'MP_SHIPPING_USPS_PRODUCTION_AUTHORIZED':'false','COMMERCE_POSTAGE_ENABLED':'false',
+        'DANK_WP_CUSTOMER_WEBHOOK_ENABLED':'0','DANK_MP_WOO_ENABLED':'0',
+        'DANK_MP_CASH_ENABLED':'0','OMNIGENT_DEVICE_GRANT_ENABLED':'false',
+    }.items():
+        self.assertEqual(a[key],expected,key)
+
+ def test_board_mounts_forbid_fallback_dir_creation_and_prepare_uses_isolated_fixtures(self):
+    import json,yaml
+    from unittest.mock import patch
+    wp=yaml.safe_load((ROOT/'docker/docker-compose.wordpress.yml').read_text())
+    binds=[m for m in wp['services']['rootedpsyche-wordpress']['volumes'] if isinstance(m,dict) and m.get('type')=='bind']
+    self.assertEqual(len(binds),2)
+    for mount in binds:
+        self.assertTrue(mount['read_only'])
+        self.assertFalse(mount['bind']['create_host_path'])
+    with tempfile.TemporaryDirectory() as d:
+        root=Path(d);output=root/'test-deploy';rallly=root/'rallly'
+        rallly.mkdir()
+        (rallly/'docker-compose.yml').write_text(yaml.safe_dump({
+            'services':{'web':{'image':'lukevella/rallly:fixture','ports':['3000:3000']}},
+            'volumes':{'acme-data':None},
+        }))
+        with patch.object(recovery,'upstream'), \
+             patch.object(recovery.subprocess,'check_output',return_value='0'*40+'\n'):
+            recovery.prepare(output,rallly_path=rallly,hostname_suffix='-test3',link_env=False)
+        env=dict(line.split('=',1) for line in (output/'.env').read_text().splitlines() if '=' in line)
+        self.assertEqual(env['ROOTEDPSYCHE_BOARD_MEETINGS_HOST_PATH'],str(output/'board-fixtures/meetings'))
+        self.assertEqual(env['ROOTEDPSYCHE_BOARD_SUPPLEMENTS_HOST_PATH'],str(output/'board-fixtures/supplements'))
+        self.assertTrue((output/'board-fixtures/meetings/README.txt').is_file())
+        self.assertTrue((output/'listmonk-uploads').is_dir())
+        self.assertEqual(env['MP_SYNC_WOO_BASE_URL'],'https://shop-test3.dankmushrooms.net')
+        self.assertEqual(env['MP_REGULATED_BUSINESS_URL'],'https://www-test3.rootedpsyche.org')
+        receipt=json.loads((output/'receipt.json').read_text())
+        self.assertEqual(receipt['credential_isolation']['rclone_and_gdrive'],'absent-disabled')
+        self.assertEqual(receipt['credential_isolation']['payments_and_usps'],'absent-disabled')
+        self.assertIn('@sha256:',env['ERPNEXT_BASE_IMAGE'])
+        self.assertEqual(receipt['erpnext_pins']['assets_layout'],'image-baked-symlink')
+        core_cfg=yaml.safe_load((output/'core.yml').read_text())
+        self.assertNotIn('erpnext_assets',core_cfg.get('volumes') or {})
+
+ def test_select_hosts_and_resume_port_validation(self):
+    import json,socket,yaml
+    from unittest.mock import patch
+    hosts=recovery.hosts_for_suffix('-test3')
+    selected=recovery.select_hosts(hosts,['erpnext','appsmith'])
+    self.assertEqual(selected,{'erpnext':'erp-test3.dankmushrooms.net','appsmith':'appsmith-test3.dankmushrooms.net'})
+    with self.assertRaisesRegex(ValueError,'Unknown service'):
+        recovery.select_hosts(hosts,['not-a-service'])
+
+    # Bind a live ephemeral loopback port and verify validate() rejects it normally,
+    # rejects it when unowned under allow_running_owned=True, and accepts it only when
+    # owned_published_ports() confirms it belongs to this deployment's running container.
+    listener=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+    listener.bind(('127.0.0.1',0))
+    listener.listen(1)
+    busy_port=listener.getsockname()[1]
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            output=Path(d)/'deploy';output.mkdir()
+            (output/'TEST_ENVIRONMENT').write_text('rootedops-full-test\n')
+            (output/'.env').write_text('')
+            compose_path=output/'core.yml'
+            compose_path.write_text(yaml.safe_dump({
+                'name':'rootedops-full-test',
+                'networks':{'default':{'internal':True}},
+                'services':{'app':{'image':'alpine:3.20','ports':[f'127.0.0.1:{busy_port}:80']}},
+            }))
+            resolved=json.dumps({'services':{'app':{'ports':[{'protocol':'tcp','published':str(busy_port)}],'volumes':[]}}})
+            with patch.object(recovery,'projects',return_value=[(output/'.env',compose_path,[])]), \
+                 patch.object(recovery.subprocess,'run'), \
+                 patch.object(recovery.subprocess,'check_output',return_value=resolved):
+                with self.assertRaises(OSError):
+                    recovery.validate(output,allow_running_owned=False)
+                with patch.object(recovery,'owned_published_ports',return_value=set()):
+                    with self.assertRaises(OSError):
+                        recovery.validate(output,allow_running_owned=True)
+                with patch.object(recovery,'owned_published_ports',return_value={('tcp',str(busy_port))}):
+                    recovery.validate(output,allow_running_owned=True)
+    finally:
+        listener.close()
+
+ def test_start_refuses_restored_target_and_records_failure_diagnostics(self):
+    import json,subprocess
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as d:
+        output=Path(d)/'deploy';output.mkdir()
+        (output/'TEST_ENVIRONMENT').write_text('rootedops-full-test\n')
+        (output/'DOCUMENSO_CERT_READY').write_text('ready\n')
+        (output/'RESTORE_STARTED').write_text('started\n')
+        with self.assertRaisesRegex(ValueError,'Refusing empty-install start'):
+            recovery.start(output)
+        (output/'RESTORE_STARTED').unlink()
+        with patch.object(recovery,'validate'), \
+             patch.object(recovery.subprocess,'run',side_effect=subprocess.CalledProcessError(2,['docker','compose'])):
+            with self.assertRaisesRegex(RuntimeError,'startup-failure.json'):
+                recovery.start(output)
+        diag=json.loads((output/'startup-failure.json').read_text())
+        self.assertEqual(diag['status'],'failed')
+        self.assertEqual(diag['step'],'dank-wordpress-mu-preflight')
+        self.assertEqual((output/'startup-failure.json').stat().st_mode&0o777,0o600)
+
+ def test_owned_published_ports_requires_exact_compose_config_provenance(self):
+    import json,yaml
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as d:
+        output=Path(d)/'deploy';output.mkdir()
+        for fname,pname in (('core.yml','rootedops-full-test'),('rootedpsyche.yml','rootedpsyche-test'),
+                            ('dank.yml','dank-store-test'),('tymeslot.yml','tymeslot-test')):
+            (output/fname).write_text(yaml.safe_dump({'name':pname,'services':{}}))
+        (output/'rallly').mkdir()
+        (output/'rallly/compose.yml').write_text(yaml.safe_dump({'name':'rallly-test','services':{}}))
+        foreign_container={
+            'Config':{'Labels':{'com.docker.compose.project':'rootedops-full-test',
+                                'com.docker.compose.project.config_files':'/other/deployment/core.yml'}},
+            'NetworkSettings':{'Ports':{'80/tcp':[{'HostIp':'127.0.0.1','HostPort':'18081'}]}},
+        }
+        owned_container={
+            'Config':{'Labels':{'com.docker.compose.project':'rootedops-full-test',
+                                'com.docker.compose.project.config_files':str((output/'core.yml').resolve())}},
+            'NetworkSettings':{'Ports':{'80/tcp':[{'HostIp':'127.0.0.1','HostPort':'18082'}]}},
+        }
+        def fake_out(cmd,text=True):
+            if cmd[:2]==['docker','ps']:
+                return 'cid1 cid2\n' if 'rootedops-full-test' in cmd[-1] else ''
+            return json.dumps([foreign_container,owned_container])
+        with patch.object(recovery.subprocess,'check_output',side_effect=fake_out):
+            ports=recovery.owned_published_ports(output)
+        self.assertIn(('tcp','18082'),ports)
+        self.assertNotIn(('tcp','18081'),ports)
+
+ def test_start_resume_skips_only_stages_with_verified_live_readback(self):
+    import hashlib,json,yaml
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as d:
+        output=Path(d)/'deploy';output.mkdir()
+        (output/'TEST_ENVIRONMENT').write_text('rootedops-full-test\n')
+        (output/'DOCUMENSO_CERT_READY').write_text('ready\n')
+        (output/'receipt.json').write_text(json.dumps({'mode':'isolated-full-test','hostname_suffix':'-test3'})+'\n')
+        (output/'.env').write_text('ERPNEXT_SITE_NAME=erp-test3.dankmushrooms.net\n')
+        for fname,pname in (('core.yml','rootedops-full-test'),('rootedpsyche.yml','rootedpsyche-test'),
+                            ('dank.yml','dank-store-test'),('tymeslot.yml','tymeslot-test')):
+            (output/fname).write_text(yaml.safe_dump({'name':pname,'services':{'app':{'restart':'unless-stopped'}}}))
+        (output/'rallly').mkdir()
+        (output/'rallly/compose.yml').write_text(yaml.safe_dump({'name':'rallly-test','services':{'web':{'restart':'unless-stopped'}}}))
+        rsha=hashlib.sha256((output/'receipt.json').read_bytes()).hexdigest()
+        # Mark core-build and erpnext-bootstrap completed, but simulate live readback passing ONLY for core-build.
+        recovery._write_stage_receipt(output,'core-build',rsha,'completed')
+        recovery._write_stage_receipt(output,'erpnext-bootstrap',rsha,'completed')
+        executed=[]
+        def fake_run(cmd,check=False):
+            executed.append(cmd)
+        def fake_out(cmd,text=True,stderr=None):
+            joined=' '.join(cmd)
+            if 'images -q erpnext-backend' in joined:return 'sha256:img\n'
+            if 'ps -q erpnext-db' in joined:return 'dbcid\n'
+            if 'Health.Status' in joined:return 'healthy\n'
+            if 'list-apps' in joined:return 'frappe\nerpnext\n'  # Missing 4 required apps -> readback MUST fail!
+            return ''
+        with patch.object(recovery,'validate'), \
+             patch.object(recovery,'status'), \
+             patch.object(recovery.subprocess,'run',side_effect=fake_run), \
+             patch.object(recovery.subprocess,'check_output',side_effect=fake_out):
+            recovery.start(output,resume=True)
+        # core-build had completed receipt + valid image readback -> skipped!
+        self.assertFalse(any(c[-1]=='build' for c in executed))
+        # erpnext-bootstrap had completed receipt but incomplete 6-app readback -> re-executed!
+        self.assertTrue(any('erpnext-bootstrap' in c for c in executed))
+
+ def test_linode_bootstrap_syntax_and_help(self):
+    import subprocess
+    subprocess.run(['bash','-n',str(ROOT/'linode_bootstrap.sh')],check=True)
+    help_out=subprocess.check_output(['bash',str(ROOT/'linode_bootstrap.sh'),'--help'],text=True)
+    self.assertIn('--hostname-suffix=-test3',help_out)
  def test_hostname_suffix_generation(self):
     default=recovery.hosts_for_suffix('-test')
     second=recovery.hosts_for_suffix('-test2')
@@ -300,10 +497,13 @@ class FullRestoreGuards(unittest.TestCase):
         for name in ('erpnext-all-databases.sql.gz','rootedpsyche-wordpress-all-databases.sql.gz'):(backup/'db'/name).touch()
         for name in ('n8n_data.tgz','appsmith_stacks.tgz','rallly-selfhosted_db-data.tgz'):(backup/'volumes'/name).touch()
         keys=env/'decryption.keys';keys.write_text('N8N_ENCRYPTION_KEY=synthetic-preserved-key\nAPPSMITH_ENCRYPTION_PASSWORD=synthetic-password\nAPPSMITH_ENCRYPTION_SALT=synthetic-salt\n');keys.chmod(0o600)
+        from unittest.mock import patch
         selected=full_restore.Recovery(env,backup,['mushroomprocess','n8n','appsmith'],key_file=keys)
         selected.preflight=Mock();selected.dc=Mock(return_value=SimpleNamespace(stdout=''))
         selected.ready=Mock();selected.sql=Mock();selected.volume=Mock()
-        selected.run(None)
+        with patch.object(full_restore,'fence_commerce_workers') as fence:
+            selected.run(None)
+        fence.assert_called_once_with(backup)
         self.assertEqual({c.args[3] for c in selected.volume.call_args_list},{'n8n_data.tgz','appsmith_stacks.tgz'})
         self.assertEqual([c.args[1] for c in selected.sql.call_args_list],['mushroomprocess-bridge-postgres.sql.gz'])
         self.assertEqual([c.args for c in selected.dc.call_args_list], [

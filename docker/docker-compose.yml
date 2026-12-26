@@ -6,6 +6,7 @@ x-erpnext-image: &erpnext_image
     dockerfile: docker/erpnext-custom.Dockerfile
     args:
       ERPNEXT_IMAGE_TAG: ${ERPNEXT_IMAGE_TAG}
+      ERPNEXT_BASE_IMAGE: ${ERPNEXT_BASE_IMAGE:-frappe/erpnext:${ERPNEXT_IMAGE_TAG}}
       ERPNEXT_HRMS_BRANCH: ${ERPNEXT_HRMS_BRANCH}
       ERPNEXT_ESS_BRANCH: ${ERPNEXT_ESS_BRANCH}
 
@@ -609,15 +610,17 @@ services:
     command:
       - |
         set -e
-        if [ ! -d /out-apps/frappe ] || [ ! -d /out-apps/erpnext ] || [ ! -d /out-apps/rootedops_payroll ]; then
+        if [ ! -d /out-apps/frappe ] || [ ! -d /out-apps/erpnext ] || [ ! -d /out-apps/hrms ] || [ ! -d /out-apps/employee_self_service ] || [ ! -d /out-apps/rootedops_payroll ]; then
           echo 'Initializing ERPNext apps volume from container image...'
           cp -a /home/frappe/frappe-bench/apps/. /out-apps/
         else
           echo 'ERPNext apps volume already initialized.'
         fi
-        if [ ! -d /out-apps/rootedops_commerce ]; then
-          cp -a /home/frappe/frappe-bench/apps/rootedops_commerce /out-apps/
-        fi
+        for app in hrms employee_self_service rootedops_payroll rootedops_commerce; do
+          if [ ! -d "/out-apps/$$app" ]; then
+            cp -a "/home/frappe/frappe-bench/apps/$$app" /out-apps/
+          fi
+        done
     volumes:
       - erpnext_apps:/out-apps
     restart: "no"
@@ -636,7 +639,15 @@ services:
     command:
       - |
         set -e
-        mkdir -p sites sites/assets
+        mkdir -p sites
+        if [ -d /home/frappe/frappe-bench/assets ]; then
+          rm -rf sites/assets
+          ln -s /home/frappe/frappe-bench/assets sites/assets
+        else
+          mkdir -p sites/assets
+          ln -sfn ../../apps/rootedops_payroll/rootedops_payroll/public sites/assets/rootedops_payroll
+          ln -sfn ../../apps/rootedops_commerce/rootedops_commerce/public sites/assets/rootedops_commerce
+        fi
         cat > sites/apps.txt <<'EOF'
         frappe
         erpnext
@@ -651,7 +662,8 @@ services:
         bench set-config -g redis_queue redis://${ERPNEXT_REDIS_QUEUE_HOST}:${ERPNEXT_REDIS_QUEUE_PORT}
         bench set-config -g redis_socketio redis://${ERPNEXT_REDIS_QUEUE_HOST}:${ERPNEXT_REDIS_QUEUE_PORT}
         bench set-config -gp socketio_port ${ERPNEXT_SOCKETIO_PORT:-9000}
-        ln -sfn ../../apps/rootedops_payroll/rootedops_payroll/public sites/assets/rootedops_payroll
+        bench set-config -g webserver_host ${ERPNEXT_BACKEND_HOST:-erpnext-backend}
+        bench set-config -gp webserver_port ${ERPNEXT_BACKEND_PORT:-8000}
     volumes:
       - erpnext_apps:/home/frappe/frappe-bench/apps
       - erpnext_sites:/home/frappe/frappe-bench/sites

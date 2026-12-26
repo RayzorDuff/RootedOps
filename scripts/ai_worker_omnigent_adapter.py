@@ -43,6 +43,7 @@ LABEL_ATTEMPT = "rootedops.attempt_id"
 LABEL_DISPATCH = "rootedops.dispatch_key"
 LABEL_WORKER = "rootedops.worker_id"
 LABEL_WORKSPACE = "rootedops.workspace_id"
+LABEL_WORKSPACE_MANAGER = "rootedops.workspace_manager"
 LABEL_BOUNDED = "rootedops.bounded_minutes"
 LABEL_KEY_MAX, LABEL_VALUE_MAX = 128, 256
 SERVER_OWNED_LABEL_PREFIXES = ("cost_control.", "omnigent.", "sandbox_profile.")
@@ -223,8 +224,12 @@ def _label(value):
     return str(value)[:LABEL_VALUE_MAX]
 
 
+SESSION_WORKSPACE_MANAGER = "session-workspace"
+
+
 def build_launch_request(*, task, attempt, worker, workspace_receipt, capabilities, permission_mode=None,
-                         features=(), bounded_minutes=None, now=None, accept_first_turn_model_check=False):
+                         features=(), bounded_minutes=None, now=None, accept_first_turn_model_check=False,
+                         require_session_workspace=False):
     """Return a validated ``POST /v1/sessions`` body for one attempt. Never sent.
 
     The body carries no ``initial_items``: the session launches with its model
@@ -235,7 +240,8 @@ def build_launch_request(*, task, attempt, worker, workspace_receipt, capabiliti
     problems = validate_launch_inputs(task=task, attempt=attempt, worker=worker,
                                       workspace_receipt=workspace_receipt, capabilities=capabilities,
                                       permission_mode=permission_mode, features=features, now=now,
-                                      accept_first_turn_model_check=accept_first_turn_model_check)
+                                      accept_first_turn_model_check=accept_first_turn_model_check,
+                                      require_session_workspace=require_session_workspace)
     if problems:
         raise AdapterError("launch_request_invalid", "the launch request cannot be built", reasons=problems)
     caps = _harness_caps(capabilities, worker["harness"])
@@ -257,7 +263,11 @@ def build_launch_request(*, task, attempt, worker, workspace_receipt, capabiliti
     if workspace_receipt is not None:
         labels[LABEL_WORKSPACE] = workspace_receipt["workspace_id"]
         body["workspace"] = workspace_receipt["path"]
-        if workspace_receipt.get("workspace_type", "repository") == "repository":
+        if workspace_receipt.get("workspace_manager") == SESSION_WORKSPACE_MANAGER:
+            # An independent clone: bind its absolute path and send no git option, so Omnigent neither creates a
+            # worktree from it nor adopts it into a shared checkout. Its cwd is verified before the first prompt.
+            labels[LABEL_WORKSPACE_MANAGER] = SESSION_WORKSPACE_MANAGER
+        elif workspace_receipt.get("workspace_type", "repository") == "repository":
             # #212 provisioned the worktree at the exact base; Omnigent reuses it.
             body["git"] = {"branch_name": workspace_receipt["branch"], "existing_worktree": True,
                            "existing_branch": False}
@@ -274,7 +284,8 @@ def _parse_time(value):
 
 
 def validate_launch_inputs(*, task, attempt, worker, workspace_receipt, capabilities, permission_mode=None,
-                           features=(), now=None, accept_first_turn_model_check=False):
+                           features=(), now=None, accept_first_turn_model_check=False,
+                           require_session_workspace=False):
     problems = []
     now = now or dt.datetime.now(dt.timezone.utc)
     discovered = _parse_time((capabilities or {}).get("discovered_at")) if isinstance(capabilities, dict) else None
@@ -333,7 +344,7 @@ def validate_launch_inputs(*, task, attempt, worker, workspace_receipt, capabili
             problems.append(_problem("paid_model_rejected",
                                      "free worker on a mixed provider cannot launch a non-free model",
                                      model=model, provider=worker.get("provider")))
-        elif is_dynamic_model_router(model):
+        elif is_dynamic_model_router(model) and worker.get("free_only_router_qualified") is not True:
             problems.append(_problem("dynamic_router_not_pinned",
                                      "openrouter/free is a dynamic router, not an exact pinned model; "
                                      "pin a verified :free model ID before unattended launch", model=model))
@@ -381,6 +392,21 @@ def validate_launch_inputs(*, task, attempt, worker, workspace_receipt, capabili
         path = workspace_receipt.get("path")
         if not (isinstance(path, str) and path.startswith("/") and "~" not in path):
             problems.append(_problem("workspace_path_invalid", "workspace must be an absolute host path"))
+        managed = workspace_receipt.get("workspace_manager") == SESSION_WORKSPACE_MANAGER
+        if (require_session_workspace or managed) and wtype == "repository":
+            if not managed:
+                problems.append(_problem("session_workspace_required",
+                                         "every development session needs an independent per-session workspace; "
+                                         "a linked worktree or shared checkout is not accepted"))
+            else:
+                if workspace_receipt.get("independent_clone") is not True:
+                    problems.append(_problem("workspace_not_independent",
+                                             "the receipt does not attest an independent clone"))
+                root = workspace_receipt.get("session_workspace")
+                if not (isinstance(root, str) and isinstance(path, str)
+                        and path.startswith(root.rstrip("/") + "/repositories/")):
+                    problems.append(_problem("workspace_path_invalid",
+                                             "the launch directory is not inside the session workspace"))
     for key in ("attempt_id", "dispatch_key"):
         if not isinstance(attempt.get(key), str) or not attempt[key]:
             problems.append(_problem("attempt_identity_missing", f"attempt {key} is required"))
@@ -421,6 +447,26 @@ def validate_launch_request(body, capabilities, harness):
         raise AdapterError("launch_request_invalid", "the launch request violates the Omnigent contract",
                            reasons=problems)
     return True
+
+
+def verify_session_workspace(snapshot, launch_request, receipt):
+    """Check the live session's working directory before any prompt is released.
+
+    Returns ``status``: ``verified``, ``pending`` (the snapshot does not report it yet) or ``mismatch``. The
+    directory must be exactly the provisioned one: a session whose runner started elsewhere (or in a shared
+    project checkout) must never receive the task.
+    """
+    expected = receipt.get("path")
+    out = {"expected": expected, "requested": launch_request.get("workspace")}
+    if launch_request.get("workspace") != expected:
+        return dict(out, status="mismatch", reason="the launch request does not bind the provisioned directory")
+    reported = [snapshot.get(k) for k in ("workspace", "cwd", "working_directory") if snapshot.get(k)]
+    if not reported:
+        return dict(out, status="pending", reason="the session does not report its working directory yet")
+    if any(r != expected for r in reported):
+        return dict(out, status="mismatch", observed=reported[0],
+                    reason="the session runs in a different directory than the provisioned workspace")
+    return dict(out, status="verified", observed=reported[0])
 
 
 def dispatch(body):
