@@ -978,6 +978,10 @@ def validate_workspace_receipt(receipt, request):
         if request["write_access"] and auth.get("write") != "verified_push_dry_run":
             problems.append(routing.reason("repository_authorization_unverified",
                                            "write access to the task branch was not verified"))
+    if request.get("git_auth") and receipt.get("git_auth") != request["git_auth"]:
+        problems.append(routing.reason("workspace_git_auth_mismatch",
+                                       "this task uses the GitHub App broker; its workspace must be provisioned "
+                                       "for it (never with the account's SSH keys)"))
     provisioner = receipt.get("provisioner")
     if not (isinstance(provisioner, dict) and isinstance(provisioner.get("name"), str)
             and isinstance(provisioner.get("revision"), str)):
@@ -1061,6 +1065,8 @@ def _trusted_authorization(attempt, worker, billing, now):
             (worker.get("omnigent_host_id") and host.get("host_id") != worker["omnigent_host_id"]):
         raise authz.Refused("host_not_eligible", "authorization is for another host")
     receipt = json.loads(attempt["workspace_receipt"]) if attempt["workspace_receipt"] else {}
+    if record.get("session_id") and attempt["session_id"] and record["session_id"] != attempt["session_id"]:
+        raise authz.Refused("workspace_not_provisioned", "authorization is bound to another session")
     if receipt.get("path") != record.get("workspace"):
         raise authz.Refused("workspace_not_provisioned", "authorization is for another directory")
     when = authz.parse_time(now) if isinstance(now, str) else now
@@ -1105,10 +1111,37 @@ def authorize_billing(store, task_id, billing, *, now, actor, stage):
     with store.transaction():
         store.note(task_id, "billing_authorized" if decision["allowed"] else "billing_refused", now, actor=actor,
                    payload=event)
+    _billing_credentials(store, task_id, attempt["attempt_id"], decision["allowed"], now, actor)
     if not decision["allowed"]:
         raise OrchestrationError("billing_refused", "billing eligibility is not verified; nothing was launched",
                                  stage=stage, reasons=reasons)
     return decision
+
+
+def _billing_credentials(store, task_id, attempt_id, allowed, now, actor):
+    """Hold the attempt's broker access while billing is refused and restore it once billing passes (#317).
+
+    The broker assignment exists before billing can be checked, because the authorization is issued for the
+    provisioned directory. A session whose prompt was already released is never interrupted here.
+    """
+    task = store.task(task_id)
+    if (task.get("assignment") or {}).get("git_auth") != "github-app" \
+            or _attempt_events(store, task_id, attempt_id, "prompt_released"):
+        return
+    seen = _attempt_events(store, task_id, attempt_id, "billing_credentials")
+    held = bool(seen) and seen[-1]["state"] == "suspended"
+    if allowed and (not held or task["state"] == "paused"):
+        return
+    op = "resume" if allowed else "suspend"
+    broker = _load("omnigent_github_broker", "omnigent_github_broker.py")
+    try:
+        broker.call(op, {"id": attempt_id} if allowed else {"id": attempt_id, "reason": "billing_refused"})
+        state = "resumed" if allowed else "suspended"
+    except (broker.Refused, OSError, ValueError):
+        state = op + "_failed"
+    with store.transaction():
+        store.note(task_id, "billing_credentials", now, actor=actor,
+                   payload={"attempt_id": attempt_id, "state": state})
 
 
 def prepare_dispatch(store, task_id, capabilities, *, now=None, actor="operator", permission_mode=None,

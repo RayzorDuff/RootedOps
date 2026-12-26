@@ -667,13 +667,14 @@ class NativeGitTests(Base):
     def test_provisioner_clones_with_assignment_credentials_and_cleanup_can_verify(self):
         ws = _load("cleanup_under_test", SCRIPTS / "ai_workspace_cleanup.py")
         ws.APP_CREDENTIAL_HELPER = str(self.libexec / "git-credential-rootedops")
-        path = self.home / "omnigent-workspaces/managed/att-1"
+        path = Path(ws.app_workspace_path(str(self.home / "omnigent-workspaces"), "att-1", ONE))
         self.admin("assign", id="att-1", account="ai-rooted", workspace=str(path), repositories={ONE: ["develop"]})
         sha = run(self.root / "seed", "git", "rev-parse", "HEAD", env=self.clean).stdout.strip()
         policy = ws.load_policy(None, "ai-rooted", str(self.home))
         registry = self.home / "registry.json"
         request = {"attempt_id": "att-1", "task_id": "t", "repository": ONE, "base_sha": sha, "branch": "feature/p",
-                   "existing_branch": False, "write_access": True}
+                   "existing_branch": False, "write_access": True, "omnigent_host_name": "ai-rooted",
+                   "request_digest": "0" * 64}
         kw = {"account": "ai-rooted", "home": str(self.home), "expected_uid": UID, "policy": policy,
               "registry_path": registry, "clone_url": f"http://x-access-token@{self.host}/{ONE}.git"}
         first = ws._provision_app_clone(request, **kw)
@@ -806,6 +807,8 @@ life, orch = il.life, il.orch
 
 
 class LifecycleIntegrationTests(il.Case):
+    session_workspace_required = True  # the production default: the App clone must satisfy it
+
     def setUp(self):
         self.github_app = None
         super().setUp()
@@ -824,11 +827,25 @@ class LifecycleIntegrationTests(il.Case):
             self.addCleanup(setattr, life, "broker_call", life.broker_call)
             life.broker_call = lambda op, **args: self.broker.handle(0, 0, {"op": op, "args": args})
             self.addCleanup(setattr, life, "pwd", life.pwd)
-            info = type("I", (), {"pw_dir": home, "pw_name": "ai-rooted"})
+            info = type("I", (), {"pw_dir": home, "pw_name": "ai-rooted", "pw_uid": os.getuid()})
             # The test's OS user stands in for the worker, whatever it is called.
             life.pwd = type("P", (), {"getpwnam": staticmethod(lambda name: info),
                                       "getpwuid": staticmethod(lambda uid: info)})
         kw.setdefault("git_auth", "github-app")
+        if not getattr(self, "orch_stubbed", False):
+            self.orch_stubbed = True
+            stub = _load("omnigent_github_broker_stub", SCRIPTS / "omnigent_github_broker.py")
+            stub.call = lambda op, args=None, **kw: life.broker_call(op, **(args or {}))
+            real = orch._load
+            self.addCleanup(setattr, orch, "_load", real)
+            orch._load = lambda name, filename: stub if name == "omnigent_github_broker" else real(name, filename)
+
+            def stub_call(op, args=None, **kw):
+                try:
+                    return life.broker_call(op, **(args or {}))
+                except life.LifecycleError as exc:
+                    raise stub.Refused(exc.detail) from None
+            stub.call = stub_call
         return super().project(key, **kw)
 
     def provisioned(self, tid):
@@ -846,7 +863,8 @@ class LifecycleIntegrationTests(il.Case):
         item = self.broker.handle(0, 0, {"op": "list"})["assignments"][0]
         self.assertEqual((item["workspace"], item["session_id"], item["repositories"]),
                          (receipt["path"], "conv_1", {il.REPO: ["contents", "issues", "pulls", "read"]}))
-        self.assertIn("/omnigent-workspaces/managed/", receipt["path"])
+        self.assertTrue(receipt["path"].startswith(receipt["session_workspace"] + "/repositories/"))
+        self.assertIn("/omnigent-workspaces/sessions/", receipt["path"])
         self.assertTrue((Path(receipt["path"]) / ".git").is_dir())  # standalone, no shared config
         self.assertEqual(receipt["head_rev"], self.src)
         sha, report = self.work(tid, receipt)
@@ -876,10 +894,6 @@ class LifecycleIntegrationTests(il.Case):
 
     def test_orchestration_cancel_revokes(self):
         tid, _receipt = self.launched()
-        broker_module = _load("omnigent_github_broker_stub", SCRIPTS / "omnigent_github_broker.py")
-        broker_module.call = lambda op, args=None, **kw: life.broker_call(op, **(args or {}))
-        self.addCleanup(setattr, orch, "_load", orch._load)
-        orch._load = lambda name, filename: broker_module
         self.assertEqual(orch.cancel(self.store, tid, now=il.NOW)["credentials"], "revoked")
         self.assertEqual(self.states(), ["revoked"])
 
@@ -892,8 +906,7 @@ class LifecycleIntegrationTests(il.Case):
     def test_scope_change_suspends_and_abandon_revokes(self):
         tid, receipt = self.launched()
         self.gh.issues[100]["body"] += "\nwider"
-        error = self.refused("scope_changed", life.release_prompt, self.store, self.gh, tid,
-                             *self.inputs(receipt), now=il.NOW)
+        error = self.refused("scope_changed", self.release, tid, receipt)
         self.assertEqual(self.states(), ["suspended"])
         life.reconcile_scope(self.store, self.gh, tid, approval="x", expect=orch.digest(error.facts["current"]),
                              now=il.NOW)
@@ -955,10 +968,6 @@ class LifecycleIntegrationTests(il.Case):
         state = il.fleet()
         handoff = orch.prepare_handoff(self.store, tid, "quota_exhausted", now=later, routing_state=state)
         self.assertTrue(handoff["authorizable"], handoff["blockers"])
-        broker_module = _load("omnigent_github_broker_stub2", SCRIPTS / "omnigent_github_broker.py")
-        broker_module.call = lambda op, args=None, **kw: life.broker_call(op, **(args or {}))
-        self.addCleanup(setattr, orch, "_load", orch._load)
-        orch._load = lambda name, filename: broker_module
         orch.authorize_handoff(self.store, tid, handoff["handoff_id"], "rooted/claude-opus", state, now=later)
         self.assertEqual(self.assignments()[old]["state"], "revoked")
         self.assertNotIn(first, self.github_app.tokens)

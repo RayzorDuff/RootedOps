@@ -26,6 +26,7 @@ def _load(name, path):
     return module
 
 
+billing_fixtures = _load("billing_fixtures", ROOT / "tests" / "billing_fixtures.py")
 lt = _load("lifecycle_fixtures", ROOT / "tests" / "test_ai_worker_lifecycle.py")
 life = _load("ai_issue_lifecycle_under_test", ROOT / "scripts" / "ai_issue_lifecycle.py")
 ot, git, commit, later, NOW = lt.ot, lt.git, lt.commit, lt.later, lt.NOW
@@ -109,6 +110,24 @@ def fleet():
 
 
 class Case(lt.LifecycleCase):
+    # These cases provision SSH linked worktrees to exercise lifecycle rules. Production refuses such a receipt;
+    # both production provisioning routes are covered by test_ai_agentworks_integration and the broker tests.
+    session_workspace_required = False
+
+    def billing(self, tid, **kw):
+        return billing_fixtures.billing_for(self.store, tid, now=NOW, **kw)
+
+    def prepare(self, tid, **kw):
+        """The unwrapped production function, with explicit synthetic issuer evidence."""
+        fn = getattr(orch, "production_prepare_dispatch", orch.prepare_dispatch)
+        kw.setdefault("billing", self.billing(tid))
+        return fn(self.store, tid, ot.capabilities(), now=NOW,
+                  require_session_workspace=self.session_workspace_required, **kw)
+
+    def release(self, tid, receipt, **kw):
+        kw.setdefault("billing", self.billing(tid))
+        return life.release_prompt(self.store, self.gh, tid, *self.inputs(receipt), now=NOW, **kw)
+
     def setUp(self):
         super().setUp()
         # The test runs as one OS user standing in for the worker account.
@@ -168,7 +187,7 @@ class Case(lt.LifecycleCase):
         out = self.submitted()
         tid = out["task_id"]
         receipt = self.provisioned(tid)
-        orch.prepare_dispatch(self.store, tid, ot.capabilities(), now=NOW)
+        self.prepare(tid)
         life.bind_session(self.store, tid, *self.inputs(receipt), now=NOW)
         return tid, receipt
 
@@ -265,13 +284,12 @@ class IntakeTests(Case):
         self.refused("draft_stale", life.submit, self.store, self.gh, draft["draft"], approval="x", now=NOW)
         tid, receipt = self.launched()
         self.gh.issues[100]["body"] += "\neven more"
-        error = self.refused("scope_changed", life.release_prompt, self.store, self.gh, tid,
-                             *self.inputs(receipt), now=NOW)
+        error = self.refused("scope_changed", self.release, tid, receipt)
         self.assertEqual((self.store.task(tid)["state"], life.assignment(self.store, tid)["phase"]),
                          ("paused", "blocked"))
         scope = orch.digest(error.facts["current"])
         life.reconcile_scope(self.store, self.gh, tid, approval="operator#3", expect=scope, now=NOW)
-        self.assertIn("message", life.release_prompt(self.store, self.gh, tid, *self.inputs(receipt), now=NOW))
+        self.assertIn("message", self.release(tid, receipt))
 
 
 class LaunchTests(Case):
@@ -285,7 +303,7 @@ class LaunchTests(Case):
     def test_wrong_session_is_never_bound(self):
         tid = self.submitted()["task_id"]
         receipt = self.provisioned(tid)
-        orch.prepare_dispatch(self.store, tid, ot.capabilities(), now=NOW)
+        self.prepare(tid)
         for change, reason in (({"workspace": "/tmp/elsewhere"}, "session_workspace_differs"),
                                ({"host_id": "d" * 32}, "session_on_another_host"),
                                ({"model_override": "other"}, "session_model_override_differs"),
@@ -298,13 +316,13 @@ class LaunchTests(Case):
     def test_prompt_needs_preflight_and_is_released_once(self):
         tid, receipt = self.launched()
         self.assertEqual(receipt["head_rev"], self.src)
-        self.refused("preflight_required", orch.release_prompt, self.store, tid, now=NOW)
-        out = life.release_prompt(self.store, self.gh, tid, *self.inputs(receipt), now=NOW)
+        self.refused("preflight_required", orch.release_prompt, self.store, tid, now=NOW,
+                     billing=self.billing(tid))
+        out = self.release(tid, receipt)
         self.assertIn("Governing context only", out["message"])
         self.assertIn(self.src, out["message"])
         self.assertEqual(out["send"], adapter.DISPATCH_DISABLED)
-        self.refused("prompt_already_released", life.release_prompt, self.store, self.gh, tid,
-                     *self.inputs(receipt), now=NOW)
+        self.refused("prompt_already_released", self.release, tid, receipt)
 
 
 class CompletionTests(Case):

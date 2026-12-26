@@ -2492,6 +2492,54 @@ def _cleanliness(path: str, branch: str, env: dict[str, str], timeout: int) -> d
 APP_CREDENTIAL_HELPER = "/usr/local/libexec/rootedops-github/git-credential-rootedops"
 
 
+def app_session_id(attempt_id: str) -> str:
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,51}", attempt_id or ""):
+        return attempt_id
+    return "attempt-" + hashlib.sha256(str(attempt_id).encode()).hexdigest()[:10]
+
+
+def app_workspace_path(root: str, attempt_id: str, repository: str) -> str:
+    """Where a broker-authenticated attempt is cloned; the broker assignment must cover exactly this directory.
+
+    It is the session-workspace layout (#212), which the launch adapter and the authorization issuer require.
+    """
+    name = str(repository).rstrip("/").rsplit("/", 1)[-1]
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name):
+        raise ProvisionError("workspace_request_invalid", "unusable repository name", repository=repository)
+    return os.path.join(root, "sessions", app_session_id(attempt_id), "repositories", name)
+
+
+def _write_app_session_record(path: str, request: dict[str, Any], *, account: str, url: str,
+                              expected_uid: int) -> str:
+    """The sealed ``workspace.json`` of ai_session_workspace.py. Inlined: this script reaches workers on stdin."""
+    session_dir = Path(path).parents[1]
+    record_path = session_dir / "workspace.json"
+    if os.path.lexists(record_path):
+        found = _safe_load_json(record_path)
+        repos = found.get("repositories") if isinstance(found, dict) else None
+        if not repos or repos[0].get("path") != path or repos[0].get("start_revision") != request["base_sha"]:
+            raise ProvisionError("worktree_conflict", "the session directory records another workspace", path=path)
+        return str(session_dir)
+    for sub in ("evidence", "artifacts"):
+        safe_private_dir(session_dir / sub, expected_uid, create=True)
+    name, now = Path(path).name, utc_now()
+    record = {
+        "kind": "rootedops.session_workspace", "schema_version": SCHEMA_VERSION, "session_id": session_dir.name,
+        "project": name, "state": "provisioned", "request": {}, "request_digest": request["request_digest"],
+        "worker": {"account": account, "host": request["omnigent_host_name"]},
+        "repositories": [{"name": name, "url": url, "path": path, "cache": None,
+                          "requested_revision": request["base_sha"], "revision_kind": "commit",
+                          "start_revision": request["base_sha"], "branch": request["branch"]}],
+        "launch_repository": name, "created_at": now, "updated_at": now,
+        "state_history": [{"at": now, "from": None, "to": "provisioned", "note": "broker-authenticated clone"}],
+        "fork_of": None, "artifact_review": None, "recovery": None, "archives": [],
+        "isolation": "workspace-only: not operating-system isolation between sessions on one account",
+    }
+    record["digest"] = canonical_digest(record)
+    atomic_private_write(record_path, record, expected_uid)
+    return str(session_dir)
+
+
 def _provision_app_clone(request: dict[str, Any], *, account: str, home: str, expected_uid: int,
                          policy: dict[str, Any], registry_path: Path, clone_url: str | None) -> dict[str, Any]:
     """Standalone clone authenticated by the GitHub App broker (#317).
@@ -2505,7 +2553,7 @@ def _provision_app_clone(request: dict[str, Any], *, account: str, home: str, ex
     registry = load_registry(registry_path, account, home, expected_uid)
     managed_root = os.path.normpath(registry["managed_roots"][0] if registry["managed_roots"]
                                     else policy["managed_roots"][0])
-    path = os.path.join(managed_root, "managed", request["attempt_id"])
+    path = app_workspace_path(managed_root, request["attempt_id"], repository)
     env = dict(git_env(account, home), GIT_CONFIG_GLOBAL="/dev/null")  # no SSH rewrites or stored helpers
     timeout = int(policy["git_timeout_seconds"])
     remote_timeout = int(policy["remote_timeout_seconds"])
@@ -2515,8 +2563,8 @@ def _provision_app_clone(request: dict[str, Any], *, account: str, home: str, ex
     else:
         safe_private_dir(Path(path), expected_uid, create=True)
         status = "created"
+    url = clone_url or f"https://x-access-token@github.com/{repository}.git"
     if not os.path.isdir(os.path.join(path, ".git")):
-        url = clone_url or f"https://x-access-token@github.com/{repository}.git"
         for args in (["init", "--quiet"], ["remote", "add", "origin", url],
                      ["config", "--add", "credential.helper", ""],
                      ["config", "--add", "credential.helper", APP_CREDENTIAL_HELPER],
@@ -2564,7 +2612,10 @@ def _provision_app_clone(request: dict[str, Any], *, account: str, home: str, ex
         if rc != 0:
             raise ProvisionError("repository_write_unauthorized", "the assignment cannot push the task branch")
         authorization["write"] = "verified_push_dry_run"
+    session = _write_app_session_record(path, request, account=account, url=url, expected_uid=expected_uid)
     return {"workspace_id": ws_id, "path": real, "head_rev": base_sha, "project_id": project_id,
+            "workspace_manager": "session-workspace", "independent_clone": True, "git_auth": "github-app",
+            "session_workspace": os.path.realpath(session), "session_id": os.path.basename(session),
             "worktree_status": status, "authorization": authorization,
             **_cleanliness(path, branch, env, timeout)}
 
@@ -2732,7 +2783,7 @@ def provision_task_workspace(request: dict[str, Any], *, account: str, home: str
                "base_rev": request.get("base_sha"), "head_rev": result.pop("head_rev", None),
                "start_verified": wtype == "repository", "provisioned_at": utc_now(),
                "provisioner": provisioner_identity(source_digest), **result}
-    receipt["session_workspace"] = receipt["path"]
+    receipt.setdefault("session_workspace", receipt["path"])
     receipt["permission_contract"] = {"mode": "supervised_approval", "unattended_execution_authorized": False}
     return receipt
 

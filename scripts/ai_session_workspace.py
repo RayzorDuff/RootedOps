@@ -455,6 +455,9 @@ class Manager:
                     "request_digest"):
             _require(isinstance(request.get(key), str) and request[key], "request_invalid",
                      f"the workspace request lacks {key}")
+        _require(not request.get("git_auth"), "git_auth_unsupported",
+                 "this task uses the GitHub App broker; provision it with ai_issue_lifecycle.py provision. This "
+                 "manager would clone with the account's own Git credentials")
         _require(request["owner_linux_account"] == self.account, "execution_identity_mismatch",
                  "the request targets another Linux account", expected=request["owner_linux_account"],
                  observed=self.account)
