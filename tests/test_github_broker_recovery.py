@@ -1,6 +1,7 @@
 """Deterministic and synthetic tests for GitHub App broker (#317) & issue lifecycle (#318) recovery."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -14,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import github_broker_recovery as gbr  # noqa: E402
-from deployment_component import ExecutionContext, GitHubBrokerComponent  # noqa: E402
+from deployment_component import ComponentResult, ExecutionContext, GitHubBrokerComponent  # noqa: E402
 from deployment_orchestrator import DeploymentOrchestrator, build_default_components  # noqa: E402
 
 
@@ -48,7 +49,7 @@ class GitHubBrokerRecoveryTests(unittest.TestCase):
 
             # Seed an active assignment into broker.db AND a #318 orchestration DB with
             # both durable projects/receipts and an active lifecycle_assignment -> capture MUST exclude active assignments!
-            db_path = Path(fix["state_dir"]) / "broker.db"
+            db_path = Path(fix["state_dir"]) / gbr.STATE_DB
             conn = sqlite3.connect(str(db_path))
             conn.execute(
                 "INSERT INTO assignments (id, account, state, record) VALUES (?, ?, ?, ?)",
@@ -68,7 +69,7 @@ class GitHubBrokerRecoveryTests(unittest.TestCase):
             )
             oconn.execute(
                 "INSERT INTO lifecycle_projects VALUES (?, ?)",
-                ("rootedops", json.dumps({"repository": "RayzorDuff/RootedOps", "repository_id": 123, "git_auth": "github-app", "allowed_profiles": ["develop", "issues"], "default_branch": "main"})),
+                ("rootedops", json.dumps({"repository": "RayzorDuff/RootedOps", "repository_id": 123, "git_auth": "github-app", "profiles": ["develop", "issues"], "default_branch": "main"})),
             )
             oconn.execute(
                 "INSERT INTO lifecycle_assignments VALUES (?, ?, ?)",
@@ -308,6 +309,176 @@ class GitHubBrokerRecoveryTests(unittest.TestCase):
                 runtime_binding={**binding_base, "include_github_broker": True},
             )]
             self.assertIn("github-app-broker", ids_on)
+
+
+def _load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+broker_tests = _load("broker_fixtures_for_recovery", ROOT / "tests" / "test_omnigent_github_broker.py")
+br = broker_tests.br
+ONE = broker_tests.ONE
+
+
+class RealBrokerRecoveryTests(unittest.TestCase):
+    """Recovery against the broker, installer and lifecycle store themselves, with a fake GitHub API."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.github = broker_tests.FakeGitHub()
+        self.home = self.root / "home"
+        self.home.mkdir()
+
+    def broker(self, name="state"):
+        made = br.Broker({"app_id": 7, "installation_id": 5, "private_key": "/x", "worker_accounts": ["ai-rooted"],
+                          "state_dir": str(self.root / name), "run_dir": str(self.root / (name + "-run"))},
+                         api=self.github, sign=lambda: "jwt", accounts={"ai-rooted": 1000},
+                         home_of=lambda account: str(self.home), process=lambda pid: (str(self.home / "w"), {}))
+        self.addCleanup(made.db.close)
+        return made
+
+    def call(self, broker, op, **args):
+        return broker.handle(0, 0, {"op": op, "args": args})
+
+    def authorized(self):
+        broker = self.broker()
+        self.call(broker, "authorize-repo", repository=ONE, accounts=["ai-rooted"],
+                  profiles=["develop", "workflows"])
+        self.call(broker, "assign", id="a1", account="ai-rooted", workspace=str(self.home / "w"),
+                  repositories={ONE: ["develop"]})
+        return broker
+
+    def config(self):
+        path = self.root / "config.json"
+        path.write_text(json.dumps({"app_id": 7, "installation_id": 5, "private_key": str(self.root / "key.pem"),
+                                    "worker_accounts": ["ai-rooted"]}))
+        path.chmod(0o600)
+        return path
+
+    def test_backup_of_real_state_restores_policy_and_never_assignments(self):
+        self.authorized()
+        out = self.root / "backup.json"
+        gbr.capture_backup(config_path=self.config(), state_dir=self.root / "state", output_path=out,
+                           require_root=False)
+        policy = self.root / "policy.json"
+        self.assertEqual(gbr.main(["extract-policy", str(out), "--output", str(policy)]), 0)
+        fresh = self.broker("rebuilt")
+        self.call(fresh, "import-policy", policy=json.loads(policy.read_text()))
+        listed = self.call(fresh, "list")
+        self.assertIn("workflows", listed["repositories"][ONE]["capabilities"])
+        self.assertEqual(listed["assignments"], [])
+        stale = gbr.scan_worker_hygiene(state_dir=self.root / "state", run_dir=self.root / "none",
+                                        after_restore=True)
+        self.assertIn("stale_assignments_restored:count=1", stale["findings"])
+
+    def test_lifecycle_projects_are_captured_from_the_real_store(self):
+        life = _load("lifecycle_for_recovery", ROOT / "scripts" / "ai_issue_lifecycle.py")
+        db = self.root / "orch.sqlite3"
+        store = life.open_store(db)
+        record = {"repository": ONE, "repository_id": 11, "git_auth": "github-app", "profiles": ["workflows"],
+                  "default_branch": "main"}
+        with store.transaction() as conn:
+            conn.execute("INSERT INTO lifecycle_projects VALUES (?,?)", ("p", json.dumps(record)))
+        store.close()
+        self.assertEqual(gbr._read_lifecycle_durable_state(db)["projects"]["p"], record)
+
+    def test_unconfirmed_revocation_survives_stop_and_is_retried(self):
+        broker = self.authorized()
+        broker.process = lambda pid: (str(self.home / "w"), {})
+        token = broker.handle(1000, 1, {"op": "credential", "args": {}})["token"]
+        tokens = self.root / "state-run" / "tokens.json"
+        self.github.fail = True
+        broker.shutdown()
+        self.assertEqual(json.loads(tokens.read_text()), [token])  # never forgotten while GitHub is unreachable
+        self.github.fail = False
+        self.broker()
+        self.assertNotIn(token, self.github.tokens)
+        self.assertEqual(json.loads(tokens.read_text()), [])
+
+    def context(self, **options):
+        return ExecutionContext(mode="fresh-install", plan_sha256="a" * 64, target={}, revisions={},
+                                deployment_dir=self.root, state_dir=self.root, repos={"RootedOps": ROOT},
+                                options={"github_broker_config": str(self.root / "config.json"),
+                                         "github_broker_state_dir": str(self.root / "state"),
+                                         "github_broker_run_dir": str(self.root / "run"), **options})
+
+    def test_activation_needs_configuration_key_and_installed_components(self):
+        component = GitHubBrokerComponent()
+        unconfigured = component.activate(self.context(github_broker_synthetic=True), {"authorized": True})
+        self.assertEqual((unconfigured.ok, unconfigured.status), (False, "unconfigured"))
+        self.config()
+        missing = component.activate(self.context(github_broker_synthetic=True), {"authorized": True})
+        self.assertFalse(missing.ok)
+        self.assertIn("missing:", missing.error)
+
+    def test_fence_succeeds_only_when_stopped_and_revocation_is_confirmed(self):
+        run_dir = self.root / "run"
+        run_dir.mkdir()
+        tokens = run_dir / "tokens.json"
+
+        def systemctl(stop, state):
+            def runner(command, **kw):
+                if command[:2] == ["sudo", "systemctl"]:
+                    return subprocess.CompletedProcess(command, stop, "", "")
+                return subprocess.CompletedProcess(command, 0, state + "\n", "")
+            return GitHubBrokerComponent(runner=runner)
+
+        for stop, state, content, ok in ((1, "loaded", "[]", False), (0, "loaded", '["t"]', False),
+                                         (0, "loaded", "[]", True), (5, "not-found", None, True)):
+            with self.subTest(stop=stop, content=content):
+                tokens.unlink(missing_ok=True)
+                if content:
+                    tokens.write_text(content)
+                out = systemctl(stop, state).rollback_or_fence(self.context(), "test")
+                self.assertEqual(out.ok, ok, out.readback)
+                self.assertEqual(tokens.exists(), not ok)  # the list survives every incomplete fence
+
+    def test_apply_installs_through_the_installer_and_verifies_identities(self):
+        dest = self.root / "dest"
+        dest.mkdir()
+        os.environ.pop("DESTDIR", None)
+        key = self.root / "key.pem"
+        subprocess.run(["openssl", "genrsa", "-out", str(key), "2048"], check=True, capture_output=True)
+        key.chmod(0o600)
+        self.config()
+        ctx = self.context(github_broker_install_root=str(dest))
+        component = GitHubBrokerComponent()
+        # The protected-configuration check needs a root-owned file; it is covered above. Installation is real.
+        component.preflight = lambda ctx: ComponentResult(ok=True, status="verified")
+        self.assertEqual(component.verify(ctx).status, "install_required")
+        self.assertEqual(len(component.apply(ctx).changes), 1)
+        self.assertEqual(component.apply(ctx).changes, [])
+        self.assertTrue(component.verify(ctx).ok)
+        (dest / "usr/local/libexec/rootedops-github/omnigent_github_host.py").write_text("tampered")
+        self.assertFalse(gbr.verify_installed(ROOT, dest)["ok"])
+        dropin = dest / "home/ai-rooted/.config/systemd/user/omnigent-host.service.d"
+        dropin.mkdir(parents=True)
+        (dropin / "rootedops-github.conf").write_text("[Service]\n")
+        script = ["bash", str(ROOT / "scripts/install_omnigent_github_broker.sh"), "--uninstall"]
+        env = {"PATH": "/usr/bin:/bin", "DESTDIR": str(dest)}
+        self.assertNotEqual(subprocess.run(script, env=env, capture_output=True).returncode, 0)
+        (dropin / "rootedops-github.conf").unlink()
+        self.assertEqual(subprocess.run(script, env=env, capture_output=True).returncode, 0)
+
+    def test_worker_host_dropin_is_rendered_and_checked_against_the_host_identity(self):
+        (self.home / ".omnigent").mkdir()
+        (self.home / ".omnigent/config.yaml").write_text(
+            "host:\n  host_id: " + "e" * 32 + "\n  name: worker\nserver: https://omnigent.invalid\n")
+        before = (self.home / ".omnigent/config.yaml").read_text()
+        self.assertFalse(gbr.verify_worker_host(self.home)["ok"])
+        path = self.home / gbr.DROPIN
+        path.parent.mkdir(parents=True)
+        path.write_text(gbr.render_host_dropin(self.home))
+        self.assertEqual(gbr.verify_worker_host(self.home),
+                         {"ok": True, "problems": [], "host": {"host_id": "e" * 32, "name": "worker"}})
+        path.write_text(path.read_text().replace("v0.24.0", "v0.25.0"))
+        self.assertFalse(gbr.verify_worker_host(self.home)["ok"])
+        self.assertEqual((self.home / ".omnigent/config.yaml").read_text(), before)
 
 
 if __name__ == "__main__":

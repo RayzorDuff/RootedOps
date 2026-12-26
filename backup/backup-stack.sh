@@ -505,10 +505,14 @@ backup_bind_path "$BACKUP_SOURCE_ROOT/LINODE_SETUP.md" linode-setup-md.tgz
 # strictly excluded and rejected by validate-backup.
 BROKER_CFG="${GITHUB_BROKER_CONFIG_OVERRIDE:-/etc/rootedops/github-broker/config.json}"
 BROKER_STATE="${GITHUB_BROKER_STATE_DIR_OVERRIDE:-/var/lib/rootedops-github-broker}"
+if [[ -d "$(dirname "$BROKER_CFG")" && ! -x "$(dirname "$BROKER_CFG")" ]]; then
+  log "WARNING: GitHub App broker configuration exists but is unreadable; its policy is NOT in this backup (run as root)"
+fi
 if [[ -f "$BROKER_CFG" && ( -z "$TEST_DEPLOYMENT" || -n "${GITHUB_BROKER_CONFIG_OVERRIDE:-}" ) ]]; then
   log "Capturing non-secret GitHub App broker config and repository policy (key/tokens/assignments excluded)"
   broker_cap_args=(--config "$BROKER_CFG" --state-dir "$BROKER_STATE" --output "$BACKUP_DIR/meta/github-broker-backup.json")
   [[ -n "${GITHUB_BROKER_CONFIG_OVERRIDE:-}" ]] && broker_cap_args+=(--allow-non-root)
+  [[ -f "${ROOTEDOPS_ORCHESTRATION_DB:-}" ]] && broker_cap_args+=(--orchestration-db "$ROOTEDOPS_ORCHESTRATION_DB")
   python3 "$REPO_ROOT/scripts/github_broker_recovery.py" capture-backup "${broker_cap_args[@]}" >/dev/null
   python3 "$REPO_ROOT/scripts/github_broker_recovery.py" validate-backup "$BACKUP_DIR/meta/github-broker-backup.json" >/dev/null
 fi

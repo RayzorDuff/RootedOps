@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -39,13 +40,38 @@ DEFAULT_GH_SHIM = Path("/usr/local/bin/gh")
 
 BACKUP_SCHEMA_VERSION = 1
 
+
+def _broker():
+    """The broker itself, so the database name, schema and policy format are never restated here."""
+    spec = importlib.util.spec_from_file_location("omnigent_github_broker_for_recovery",
+                                                  Path(__file__).resolve().parent / "omnigent_github_broker.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+BROKER = _broker()
+STATE_DB = BROKER.STATE_DB
+POLICY_KIND = "rootedops.github_broker_policy"
+LAUNCHER = "/usr/local/libexec/rootedops-github/omnigent_github_host.py"
+DROPIN = ".config/systemd/user/omnigent-host.service.d/rootedops-github.conf"
+OMNIGENT_VENV = ".local/opt/omnigent-v0.24.0/bin/python"
+INSTALLED_PROGRAMS = ("omnigent_github_broker.py", "omnigent_github_client.py", "omnigent_github_host.py",
+                      "omnigent_gh_access.py")
+INSTALLED_LINKS = {
+    "usr/local/libexec/rootedops-github/git-credential-rootedops": "omnigent_github_client.py",
+    "usr/local/libexec/rootedops-github/shims/gh": "omnigent_github_client.py",
+    "usr/local/bin/rootedops-workspace": "omnigent_github_client.py",
+    "usr/local/bin/rootedops-github": "omnigent_github_broker.py",
+}
+
 # Exact 5-bucket classification for all 15 broker recovery items (RootedOps #317 / PR #328).
 BROKER_RECOVERY_INVENTORY: tuple[dict[str, str], ...] = (
     {
         "item": "broker_executables",
-        "paths": "/usr/local/libexec/rootedops-github/{omnigent_github_broker.py,omnigent_github_client.py,omnigent_gh_access.py}, /usr/local/bin/{rootedops-github,rootedops-workspace}",
+        "paths": "/usr/local/libexec/rootedops-github/{omnigent_github_broker.py,omnigent_github_client.py,omnigent_github_host.py,omnigent_gh_access.py}, /usr/local/bin/{rootedops-github,rootedops-workspace}",
         "classification": "reconstructed_from_git",
-        "mechanism": "scripts/install_omnigent_github_broker.sh install from pinned RootedOps checkout (requires PR #328)",
+        "mechanism": "scripts/install_omnigent_github_broker.sh install from the pinned RootedOps checkout; verify-installed compares each file",
     },
     {
         "item": "systemd_service_definition",
@@ -73,7 +99,7 @@ BROKER_RECOVERY_INVENTORY: tuple[dict[str, str], ...] = (
     },
     {
         "item": "repository_authorization_policy",
-        "paths": "/var/lib/rootedops-github-broker/broker.db (repositories table)",
+        "paths": "/var/lib/rootedops-github-broker/broker.sqlite3 (repositories table)",
         "classification": "restored_non_secret_config",
         "mechanism": "Exported via rootedops-github export-policy into meta/github-broker-backup.json; re-imported via import-policy which re-discovers and verifies exact GitHub repository IDs",
     },
@@ -81,13 +107,13 @@ BROKER_RECOVERY_INVENTORY: tuple[dict[str, str], ...] = (
         "item": "permission_profiles",
         "paths": "scripts/omnigent_github_broker.py (BASE, CAPABILITIES, ALIASES)",
         "classification": "reconstructed_from_git",
-        "mechanism": "Code-defined profiles (read, contents, pulls, issues, checks, actions, develop, review) reconstructed from pinned Git checkout",
+        "mechanism": "Code-defined profiles (read, contents, pulls, issues, checks, actions, workflows, develop, review) reconstructed from pinned Git checkout; workflows is authorized per repository and granted per assignment",
     },
     {
-        "item": "worker_harness_configuration",
-        "paths": "~/.omnigent/config.yaml harness wrapper entries (/usr/local/libexec/rootedops-github/harness/{claude,codex})",
+        "item": "worker_host_launcher_configuration",
+        "paths": "~/.config/systemd/user/omnigent-host.service.d/rootedops-github.conf (one launcher for Claude Code, Codex, OpenCode and Antigravity); ~/.omnigent/config.yaml host identity",
         "classification": "restored_non_secret_config",
-        "mechanism": "Non-secret harness wrapper paths re-applied per worker account after install_omnigent_github_broker.sh",
+        "mechanism": "Drop-in rendered by render-host-dropin and checked by verify-worker-host; the host id and name in config.yaml are restored with the account and never regenerated",
     },
     {
         "item": "git_credential_helper_configuration",
@@ -109,7 +135,7 @@ BROKER_RECOVERY_INVENTORY: tuple[dict[str, str], ...] = (
     },
     {
         "item": "audit_metadata",
-        "paths": "/var/lib/rootedops-github-broker/broker.db (audit table summary)",
+        "paths": "/var/lib/rootedops-github-broker/broker.sqlite3 (audit table summary)",
         "classification": "restored_non_secret_config",
         "mechanism": "Sanitized audit summary (event count, latest seq/timestamp) recorded in backup metadata; historical audit archives stay off-host and are not required to boot broker",
     },
@@ -121,7 +147,7 @@ BROKER_RECOVERY_INVENTORY: tuple[dict[str, str], ...] = (
     },
     {
         "item": "assignment_and_lease_state",
-        "paths": "/var/lib/rootedops-github-broker/broker.db (assignments table), /run/rootedops-github-broker/tokens.json",
+        "paths": "/var/lib/rootedops-github-broker/broker.sqlite3 (assignments table), /run/rootedops-github-broker/tokens.json",
         "classification": "intentionally_excluded",
         "mechanism": "Never restored on a rebuilt host; prevents reactivating stale assignments or expired tokens. Open fresh assignments via rootedops-github assign / ai_issue_lifecycle.py",
     },
@@ -234,11 +260,13 @@ def assert_no_secrets(obj: Any, *, path: str = "$") -> None:
 
 
 def broker_source_status(repo_root: Path = ROOT) -> dict[str, Any]:
-    """Check whether PR #328 (broker) and PR #327 (lifecycle) files exist in the target checkout."""
+    """Check whether the broker and lifecycle files exist in the target checkout."""
     repo = Path(repo_root).resolve()
     broker_files = (
         "scripts/omnigent_github_broker.py",
         "scripts/omnigent_github_client.py",
+        "scripts/omnigent_github_host.py",
+        "scripts/omnigent_gh_access.py",
         "scripts/install_omnigent_github_broker.sh",
         "config/omnigent/rootedops-github-broker.service",
         "config/omnigent/github-broker.json.example",
@@ -252,11 +280,71 @@ def broker_source_status(repo_root: Path = ROOT) -> dict[str, Any]:
         "missing_broker_files": missing_broker,
         "lifecycle_source_present": not missing_lifecycle,
         "missing_lifecycle_files": missing_lifecycle,
-        "upstream_dependencies": (
-            (["PR #328 (feature/317-github-app-broker)"] if missing_broker else [])
-            + (["PR #327 (feature/318-issue-lifecycle)"] if missing_lifecycle else [])
-        ),
     }
+
+
+def verify_installed(repo_root: Path = ROOT, install_root: Path = Path("/")) -> dict[str, Any]:
+    """Compare the installed programs, unit and links with the pinned checkout."""
+    repo, root = Path(repo_root), Path(install_root)
+    libexec = root / "usr/local/libexec/rootedops-github"
+    expected = [(repo / "scripts" / name, libexec / name) for name in INSTALLED_PROGRAMS]
+    expected.append((repo / "config/omnigent/rootedops-github-broker.service",
+                     root / "etc/systemd/system/rootedops-github-broker.service"))
+    problems = []
+    for source, target in expected:
+        try:
+            if target.is_symlink() or target.read_bytes() != source.read_bytes():
+                problems.append(f"installed_file_differs:{target}")
+        except OSError:
+            problems.append(f"installed_file_missing:{target}")
+    for link, target in INSTALLED_LINKS.items():
+        path = root / link
+        if not (path.is_symlink() and os.readlink(path).endswith(("rootedops-github/" + target,
+                                                                 "rootedops-github/shims/gh"))):
+            problems.append(f"installed_link_missing:{path}")
+    return {"ok": not problems, "problems": problems}
+
+
+def _host_settings(home: Path) -> dict[str, str]:
+    """server, host_id and name from the worker's Omnigent configuration (no credentials are read)."""
+    try:
+        text = (home / ".omnigent/config.yaml").read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    found = {}
+    for key, pattern in (("server", r"^server:\s*(\S+)"), ("host_id", r"^\s+host_id:\s*(\S+)"),
+                         ("name", r"^\s+name:\s*(\S+)")):
+        match = re.search(pattern, text, re.MULTILINE)
+        if match:
+            found[key] = match.group(1).strip("'\"")
+    return found
+
+
+def render_host_dropin(home: Path, server: str | None = None) -> str:
+    server = server or _host_settings(Path(home)).get("server")
+    if not server or not re.fullmatch(r"https?://[A-Za-z0-9.\-:/_\[\]]+", server):
+        raise BrokerRecoveryError("server_unknown", "Name the Omnigent server URL with --server")
+    return f"[Service]\nExecStart=\nExecStart={home}/{OMNIGENT_VENV} -P {LAUNCHER} --server {server}\n"
+
+
+def verify_worker_host(home: Path) -> dict[str, Any]:
+    """The worker's host service runs the managed launcher under Omnigent 0.24.0 with its own identity."""
+    home = Path(home)
+    settings = _host_settings(home)
+    problems = [f"host_identity_missing:{home}:{key}" for key in ("host_id", "name") if key not in settings]
+    try:
+        actual = (home / DROPIN).read_text(encoding="utf-8")
+    except OSError:
+        problems.append(f"host_dropin_missing:{home / DROPIN}")
+    else:
+        starts = [line[len("ExecStart="):].split() for line in actual.splitlines()
+                  if line.startswith("ExecStart=") and line != "ExecStart="]
+        command = starts[-1] if starts else []
+        if command[:3] != [f"{home}/{OMNIGENT_VENV}", "-P", LAUNCHER]:
+            problems.append(f"host_dropin_not_managed_launcher:{home / DROPIN}")
+        elif settings.get("server") and command[3:] != ["--server", settings["server"]]:
+            problems.append(f"host_dropin_server_differs:{home / DROPIN}")
+    return {"ok": not problems, "problems": problems, "host": {k: settings.get(k) for k in ("host_id", "name")}}
 
 
 def _check_private_file(path: Path, *, require_root: bool = True, check_parents: bool = False) -> list[str]:
@@ -313,10 +401,11 @@ def _read_config(config_path: Path, *, require_root: bool = True) -> dict[str, A
 
 
 def _read_broker_db_policy(state_dir: Path) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Read ONLY non-secret repositories policy and sanitized audit summary from broker.db."""
-    db_path = state_dir / "broker.db"
+    """Read ONLY non-secret repositories policy and sanitized audit summary from the broker database."""
+    db_path = state_dir / STATE_DB
     if not db_path.is_file():
-        return {"repositories": {}}, {"available": False, "event_count": 0, "latest_seq": None, "latest_at": None}
+        return ({"kind": POLICY_KIND, "repositories": {}},
+                {"available": False, "event_count": 0, "latest_seq": None, "latest_at": None})
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
         repos: dict[str, Any] = {}
@@ -339,7 +428,7 @@ def _read_broker_db_policy(state_dir: Path) -> tuple[dict[str, Any], dict[str, A
                 "latest_seq": row[1],
                 "latest_at": row[2],
             }
-        return {"version": 1, "repositories": repos}, audit_summary
+        return {"kind": POLICY_KIND, "repositories": repos}, audit_summary
     finally:
         conn.close()
 
@@ -359,7 +448,7 @@ def _read_lifecycle_durable_state(orchestration_db: Path | None) -> dict[str, An
                     "repository": rec.get("repository"),
                     "repository_id": rec.get("repository_id"),
                     "git_auth": rec.get("git_auth"),
-                    "allowed_profiles": sorted(rec.get("allowed_profiles") or []),
+                    "profiles": sorted(rec.get("profiles") or []),
                     "default_branch": rec.get("default_branch"),
                 }
         receipt_count = 0
@@ -433,7 +522,7 @@ def validate_backup_file(path: Path) -> dict[str, Any]:
         if not cfg.get(k):
             raise BrokerRecoveryError("incomplete_backup_config", f"Broker backup missing config.{k}")
     policy = data.get("policy") or {}
-    if not isinstance(policy.get("repositories"), dict):
+    if policy.get("kind") != POLICY_KIND or not isinstance(policy.get("repositories"), dict):
         raise BrokerRecoveryError("invalid_backup_policy", "Broker backup missing policy.repositories mapping")
     return {
         "ok": True,
@@ -475,7 +564,7 @@ def scan_worker_hygiene(
     if after_restore and tokens_file.exists():
         findings.append(f"stale_runtime_tokens_present:{tokens_file}")
 
-    db_path = state_dir / "broker.db"
+    db_path = state_dir / STATE_DB
     if after_restore and db_path.is_file():
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
         try:
@@ -544,7 +633,12 @@ def verify_broker(
 ) -> dict[str, Any]:
     """Read-only verification of broker installation, config, private key, hygiene, and optional live health."""
     src = broker_source_status(repo_root)
-    if not config_path.exists():
+    try:
+        configured = config_path.exists()
+    except PermissionError:
+        return {"ok": False, "status": "config_unreadable", "source_status": src,
+                "error": "the broker configuration directory cannot be read; run as root"}
+    if not configured:
         return {
             "ok": True,
             "status": "unconfigured",
@@ -580,7 +674,10 @@ def verify_broker(
         if not src["broker_source_present"]:
             problems.append("dependency_pending_pr328:broker_source_absent")
         else:
-            res = runner(["rootedops-github", "health"], capture_output=True, text=True, check=False)
+            try:
+                res = runner(["rootedops-github", "health"], capture_output=True, text=True, check=False)
+            except OSError:
+                res = subprocess.CompletedProcess([], 127, "", "")
             if res.returncode != 0:
                 problems.append(f"live_health_failed:exit={res.returncode}")
             else:
@@ -646,17 +743,11 @@ def prepare_synthetic_fixture(output_dir: Path, *, runner=subprocess.run) -> dic
     }
     atomic_write_private(config_path, json.dumps(cfg, indent=2, sort_keys=True) + "\n")
 
-    # Initialize PR #328 broker.db schema with one synthetic authorized repository and ZERO active assignments.
-    db_path = state_dir / "broker.db"
+    # The broker's own schema, with one synthetic authorized repository and no assignments.
+    db_path = state_dir / STATE_DB
     conn = sqlite3.connect(str(db_path))
     try:
-        conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS repositories (name TEXT PRIMARY KEY, record TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS assignments (id TEXT PRIMARY KEY, account TEXT NOT NULL, state TEXT NOT NULL, record TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, event TEXT NOT NULL, detail TEXT NOT NULL);
-            """
-        )
+        conn.executescript(BROKER.SCHEMA)
         repo_rec = {"id": 9990001, "accounts": ["ai-dank", "ai-rooted"], "capabilities": ["read", "contents", "pulls", "issues"]}
         conn.execute(
             "INSERT OR REPLACE INTO repositories (name, record) VALUES (?, ?)",
@@ -699,7 +790,8 @@ def recover_interrupted_plan(*, task_id: str, workspace: str, repository: str, a
         "policy": "Recover interrupted work locally first (no GitHub credentials required); publish/resume only under fresh operator authorization and newly minted broker tokens.",
         "phase_1_local_recovery_no_credentials": [
             f"python3 scripts/ai_manual_task_recovery.py inspect --workspace {workspace}",
-            f"python3 scripts/ai_manual_task_recovery.py checkpoint --workspace {workspace} --task-id {task_id}",
+            f"python3 scripts/ai_manual_task_recovery.py checkpoint --workspace {workspace} --task-id {task_id} "
+            "--harness HARNESS --session-id SESSION --recovery-branch recovery/NAME  (dry run; add --apply)",
             "Confirm no stale broker tokens or personal ~/.config/gh/hosts.yml credentials exist in the worker account.",
         ],
         "phase_2_fresh_authorization_for_publication_or_resume": [
@@ -742,6 +834,21 @@ def main(argv: list[str] | None = None) -> int:
     p_syn = sub.add_parser("prepare-synthetic", help="Generate credential-free synthetic broker fixture for Test3")
     p_syn.add_argument("--output-dir", type=Path, required=True)
 
+    p_ins = sub.add_parser("verify-installed", help="Compare installed broker files with the pinned checkout")
+    p_ins.add_argument("--repo", type=Path, default=ROOT)
+    p_ins.add_argument("--install-root", type=Path, default=Path("/"))
+
+    p_host = sub.add_parser("verify-worker-host", help="Check a worker's Omnigent host launcher drop-in")
+    p_host.add_argument("--home", type=Path, required=True)
+
+    p_drop = sub.add_parser("render-host-dropin", help="Print a worker's host launcher drop-in")
+    p_drop.add_argument("--home", type=Path, required=True)
+    p_drop.add_argument("--server")
+
+    p_pol = sub.add_parser("extract-policy", help="Write a validated backup's policy for import-policy")
+    p_pol.add_argument("backup_file", type=Path)
+    p_pol.add_argument("--output", type=Path, required=True)
+
     p_rec = sub.add_parser("recover-interrupted-plan", help="Emit two-phase interrupted worker assignment recovery plan")
     p_rec.add_argument("--task-id", required=True)
     p_rec.add_argument("--workspace", required=True)
@@ -768,6 +875,18 @@ def main(argv: list[str] | None = None) -> int:
             )
         elif args.command == "validate-backup":
             out = validate_backup_file(args.backup_file)
+        elif args.command == "verify-installed":
+            out = verify_installed(args.repo, args.install_root)
+        elif args.command == "verify-worker-host":
+            out = verify_worker_host(args.home)
+        elif args.command == "render-host-dropin":
+            print(render_host_dropin(args.home, args.server), end="")
+            return 0
+        elif args.command == "extract-policy":
+            validate_backup_file(args.backup_file)
+            policy = json.loads(args.backup_file.read_text(encoding="utf-8"))["policy"]
+            atomic_write_private(args.output, json.dumps(policy, indent=2, sort_keys=True) + "\n")
+            out = {"ok": True, "output": str(args.output), "repository_count": len(policy["repositories"])}
         elif args.command == "verify":
             out = verify_broker(
                 repo_root=args.repo,
