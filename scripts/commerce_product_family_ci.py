@@ -18,6 +18,7 @@ from pathlib import Path
 import subprocess
 import sys
 from urllib.error import HTTPError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -282,6 +283,14 @@ def main(argv=None):
             {'product_id': int(r['woo_product']), 'variation_id': int(r['woo_variation']), 'quantity': q}
             for r, q in wanted if q]})
 
+    # The read-only lookup checkout tax uses: each variation resolves to its own Item, never the parent's.
+    query = urlencode({'site_key': SITE, 'products': json.dumps([r['woo_variation'] for r in rows.values()])})
+    found = erp_call(None, 'token synthetic-native-woo-key:synthetic-native-woo-secret',
+                     '/api/method/rootedops_commerce.item_tax_review.checkout_products?' + query)['message']['products']
+    for row in rows.values():
+        mapping = found[str(row['woo_variation'])] or {}
+        expect((mapping.get('item'), mapping.get('sku'), mapping.get('product_id'))
+               == (row['erp_item'], row['sku'], int(row['woo_product'])), f'checkout identity of {row["name"]}: {mapping}')
     package_to_order(fixture, rows, {'publish': publish, 'create': create})
     parents = {name: bridge('GET', f'/wp-json/wc/v3/products/{rows[name]["woo_product"]}')
                for name in ('Reishi bag 2.5', 'Oyster culture', 'Lions Mane culture')}
