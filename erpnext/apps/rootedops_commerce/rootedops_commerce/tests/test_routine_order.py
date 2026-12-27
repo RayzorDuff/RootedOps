@@ -507,7 +507,8 @@ class TestRoutineOrder(IntegrationTestCase):
         self.assertEqual(read_receipt(json.dumps(receipt), sign(receipt), allow_missing=True), {'status': 'not_posted'})
         # A missing permission refuses the receipt without any financial effect, is named, and is repaired in place.
         for doctype, flag in (('Account', 'read'), ('Commerce External Receipt', 'create'), ('Sales Order', 'submit'),
-                              ('Sales Invoice', 'submit'), ('Payment Entry', 'submit')):
+                              ('Sales Order', 'write'), ('Sales Invoice', 'write'), ('Sales Invoice', 'submit'),
+                              ('Payment Entry', 'write'), ('Payment Entry', 'submit'), ('Company', 'select')):
             with self.subTest(doctype=doctype, flag=flag):
                 with lacking(doctype, flag):
                     self.assertEqual(worker_access()['missing'], [f'{doctype}:{flag}'])
