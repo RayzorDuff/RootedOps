@@ -92,8 +92,25 @@ class WooCatalog:
             raise ValueError('Only draft products are created')
         return self._call('', 'POST', body)
 
+    def create_variable_draft(self, body):
+        if body.get('status') != 'draft' or body.get('type') != 'variable':
+            raise ValueError('Only draft variable parents are created')
+        return self._call('', 'POST', body)
+
     def create_variation_draft(self, parent_woo_id, body):
-        raise ValueError('Variation creation is not supported; use link verification')
+        if body.get('status') != 'private' or body.get('backorders') != 'no' or body.get('stock_quantity') != 0:
+            raise ValueError('A new variation is private, has zero stock and allows no backorders')
+        return self._call(f'/{_numeric(parent_woo_id)}/variations', 'POST', body)
+
+    def set_parent_attributes(self, product_id, attributes):
+        """Add options and variation attributes of a family parent; callers pass the merged list."""
+        return self._call(f'/{_numeric(product_id)}', 'PUT', {'attributes': attributes})
+
+    def update_variation_publication(self, product_id, variation_id, body):
+        """Write only the canonical variation description and status publish."""
+        if not body or set(body) - {'description', 'status'} or body.get('status', 'publish') != 'publish':
+            raise ValueError('Variation publication writes only the description and status publish')
+        return self._call(f'/{_numeric(product_id)}/variations/{_numeric(variation_id)}', 'PUT', body)
 
     def get_product(self, product_id):
         return self._call(f'/{_numeric(product_id)}?context=edit')
@@ -126,8 +143,9 @@ class WooCatalog:
             raise ValueError('Unsupported catalog visibility')
         return self._call(f'/{_numeric(product_id)}', 'PUT', {'catalog_visibility': visibility})
 
-    def set_source_key(self, product_id, source_key):
-        return self._call(f'/{_numeric(product_id)}', 'PUT',
+    def set_source_key(self, product_id, source_key, variation_id=None):
+        path = f'/{_numeric(product_id)}' + (f'/variations/{_numeric(variation_id)}' if variation_id else '')
+        return self._call(path, 'PUT',
                           {'meta_data': [{'key': SOURCE_META, 'value': source_key}]})
 
 

@@ -426,6 +426,20 @@ def woo_meta_value_or_none(woo_product, key):
     return None
 
 
+FAMILY_SOURCE_PREFIX = "mp-family:"
+SOURCE_META = "_rootedops_source_key"
+
+
+def sellable_source_key(product, variation=None):
+    """The source key of the thing sold: a variation's own, else (linked before families) its parent's."""
+    own = woo_meta_value_or_none(variation, SOURCE_META) if variation is not None else None
+    return own or woo_meta_value_or_none(product, SOURCE_META)
+
+
+def family_parent(product):
+    return str(woo_meta_value_or_none(product, SOURCE_META) or "").startswith(FAMILY_SOURCE_PREFIX)
+
+
 def visibility_readback(ecommerce_id, product, variation=None, *, error=None):
     """Build an MP 094 visibility readback from WooCommerce REST documents.
 
@@ -507,7 +521,7 @@ def apply_visibility_request(mp, woo, req, *, actor="catalog-worker", read_failu
                                     and str(variation.get("parent_id") or product_id) == str(product_id)))
         and (variation is not None or product.get("type") != "variable")
         and (not req.get("sku") or owner.get("sku") == req["sku"])
-        and (not req.get("source_key") or woo_meta_value_or_none(product, "_rootedops_source_key") == req["source_key"])
+        and (not req.get("source_key") or sellable_source_key(product, variation) == req["source_key"])
     )
     if not identity_ok:
         return _visibility_worker(mp, dict(base, action="fail",
@@ -597,6 +611,7 @@ def record_stock_visibility(mp, site, active, receipt, actor):
 
 ERP_CREATE = "/api/method/rootedops_commerce.catalog_mapping.create_or_link_product"
 ERP_SYNC_MAPPING = "/api/method/rootedops_commerce.catalog_mapping.sync_channel_mapping"
+ERP_FAMILY_CONTENT = "/api/method/rootedops_commerce.catalog_mapping.create_family_content"
 REQUEST_KINDS = ("create_new_product", "link_existing")
 
 
@@ -669,6 +684,99 @@ def _owned_by(doc, source_key):
     return woo_meta_value_or_none(doc, "_rootedops_source_key") == source_key
 
 
+def _family_complete(family):
+    if not isinstance(family, dict):
+        return False
+    attributes, values = family.get("attributes"), family.get("values")
+    return bool(family.get("title") and str(family.get("parent_source_key", "")).startswith(FAMILY_SOURCE_PREFIX)
+                and family.get("parent_sku") and isinstance(attributes, list) and attributes
+                and isinstance(values, dict)
+                and all(a.get("key") and a.get("label") and values.get(a["key"]) for a in attributes))
+
+
+def _find_family_parent(woo, family):
+    doc = woo.find_by_source_or_sku(source_key=family["parent_source_key"], sku=family["parent_sku"])
+    if doc is None:
+        return None
+    if doc.get("type") != "variable" or not _owned_by(doc, family["parent_source_key"]):
+        raise CatalogRequestRejected(f"WooCommerce SKU {family['parent_sku']} belongs to another product; it is not "
+                                     "the parent of this product family")
+    return woo.get_product(str(doc["id"]))
+
+
+def _merged_attributes(existing, family):
+    """Parent attributes with this variation's options added. Nothing already offered is removed."""
+    merged = [dict(a) for a in existing or []]
+    changed = False
+    for attribute in family["attributes"]:
+        option = family["values"][attribute["key"]]
+        row = next((a for a in merged if a.get("name") == attribute["label"]), None)
+        if row is None:
+            merged.append({"name": attribute["label"], "visible": True, "variation": True, "options": [option]})
+            changed = True
+            continue
+        options = list(row.get("options") or [])
+        if option not in options or not row.get("variation"):
+            row.update(options=options if option in options else options + [option], variation=True)
+            changed = True
+    return merged, changed
+
+
+def _ensure_family_parent(erp, woo, family, payload):
+    """Find or create the draft variable parent of a family and offer this variation's options on it."""
+    content = _erp_call(erp, ERP_FAMILY_CONTENT, {
+        "item_code": family["parent_sku"], "public_title": family["title"], "item_group": payload["category"],
+        "stock_uom": payload["uom"], "source_key": family["parent_source_key"],
+        "short_description": family.get("short_description") or "",
+        "full_description": family.get("full_description") or "",
+    })
+    parent = _find_family_parent(woo, family)
+    if parent is None:
+        body = {
+            "type": "variable", "name": content["public_title"], "sku": family["parent_sku"], "status": "draft",
+            "catalog_visibility": family.get("catalog_visibility") or "hidden",
+            "short_description": content.get("short_description") or "",
+            "description": content.get("full_description") or "",
+            "attributes": _merged_attributes([], family)[0], "tax_status": "none",
+            "meta_data": [{"key": SOURCE_META, "value": family["parent_source_key"]}],
+        }
+        if payload.get("woo_categories"):
+            body["categories"] = [{"id": int(c["id"])} for c in payload["woo_categories"]]
+        parent = woo.create_variable_draft(body)
+        return woo.get_product(str(parent["id"]))
+    attributes, changed = _merged_attributes(parent.get("attributes"), family)
+    if changed:
+        woo.set_parent_attributes(str(parent["id"]), attributes)
+        parent = woo.get_product(str(parent["id"]))
+    return parent
+
+
+def variation_drift(content, parent_content, product, variation):
+    """Editorial comparison of a family variation: the parent against its own content, the variation
+    description against the child Item's content. Child content is never compared with the parent."""
+    drift = detect_editorial_drift(parent_content, product)
+    child = (content.get("full_description") or "").strip()
+    stored = (variation.get("description") or "").strip()
+    how, why = ("same", "") if child == stored else compare_html(child, stored)
+    changed = [f"parent {name}" for name in drift["changed_fields"]]
+    if how == "content":
+        changed.append("variation description")
+    status = "in_sync"
+    if changed:
+        unpublished = variation.get("status") != "publish" and not stored
+        status = "pending_projection" if unpublished else "drift_detected"
+    detail = "" if not changed else "Channel differs from canonical ERPNext content on: " + ", ".join(
+        changed) + (f" ({why})" if why else "")
+    return {
+        "erp_editorial_hash": editorial_hash(content.get("public_title"), content.get("short_description"),
+                                             content.get("full_description"), content.get("seo_title"),
+                                             content.get("seo_description")),
+        "woo_editorial_hash": editorial_hash(full_description=stored),
+        "editorial_drift_status": status, "editorial_drift_detail": detail, "changed_fields": changed,
+        "normalized_fields": drift["normalized_fields"] + (["variation description"] if how == "serialization" else []),
+    }
+
+
 def execute_new_product_request(mp, erp, woo, req, *, actor="catalog-worker", price_list="Standard Selling"):
     """Execute one claimed MP create_new_product request (MP 096).
 
@@ -708,12 +816,16 @@ def execute_new_product_request(mp, erp, woo, req, *, actor="catalog-worker", pr
                                      "UOM, category and currency are required)")
     if visibility not in CATALOG_VISIBILITIES:
         return _fail(mp, req, actor, "Reviewed catalog_visibility must be visible, catalog, search or hidden")
-    if product_type != "simple":
-        return _fail(mp, req, actor, "The request worker creates simple products only. Create a variation in "
-                                     "ERPNext and WooCommerce under its reviewed parent, then use link verification")
+    family = p.get("family") if product_type == "variation" else None
+    if product_type != "simple" and not (product_type == "variation" and _family_complete(family)):
+        return _fail(mp, req, actor, "The request worker creates simple products and variations of an approved "
+                                     "product family only. For any other variation, create it in WooCommerce "
+                                     "and use link verification")
+
+    parent_id = None
 
     def find():
-        doc = woo.find_by_source_or_sku(source_key=source_key, sku=sku, parent_woo_id=None)
+        doc = woo.find_by_source_or_sku(source_key=source_key, sku=sku, parent_woo_id=parent_id)
         if doc is not None and not _owned_by(doc, source_key):
             raise CatalogRequestRejected(f"WooCommerce SKU {sku} already belongs to product {doc.get('id')} with a "
                                          "different source key; use link verification or choose another SKU")
@@ -731,6 +843,17 @@ def execute_new_product_request(mp, erp, woo, req, *, actor="catalog-worker", pr
 
     # 1. Reconcile first when the earlier outcome is unknown: never create.
     woo_doc = None
+    if reconcile and family:
+        try:
+            parent = _find_family_parent(woo, family)
+        except CatalogRequestRejected as exc:
+            return _fail(mp, req, actor, _describe(exc))
+        except Exception as exc:
+            return _uncertain(mp, req, actor, f"WooCommerce lookup failed ({_describe(exc)}); reconcile again")
+        if parent is None:
+            return _fail(mp, req, actor, f"Reconciliation found no WooCommerce parent {family['parent_sku']}; no "
+                                         "variation was created. Review, then Retry Request")
+        parent_id = str(parent["id"])
     if reconcile:
         try:
             woo_doc = find()
@@ -762,6 +885,40 @@ def execute_new_product_request(mp, erp, woo, req, *, actor="catalog-worker", pr
         except Exception as exc:
             return _fail(mp, req, actor, f"WooCommerce lookup failed before creation ({_describe(exc)}); "
                                          "nothing was created. Retry Request is safe")
+    parent = None
+    if family:
+        # The parent is presentation only. Creating or extending it sells nothing: it has no price or stock.
+        try:
+            parent = _ensure_family_parent(erp, woo, family, p)
+            parent_id = str(parent["id"])
+            if woo_doc is None:
+                woo_doc = find()
+        except CatalogRequestRejected as exc:
+            return _fail(mp, req, actor, _describe(exc))
+        except Exception as exc:
+            return _fail(mp, req, actor, f"Product family parent not ready ({_describe(exc)}); no variation was "
+                                         "created. Retry Request is safe")
+    if woo_doc is None and family:
+        body = {
+            "sku": sku, "status": "private", "regular_price": format(price, ".2f"), "manage_stock": True,
+            "stock_quantity": 0, "backorders": "no",
+            "attributes": [{"name": a["label"], "option": family["values"][a["key"]]} for a in family["attributes"]],
+            "meta_data": [{"key": SOURCE_META, "value": source_key}],
+        }
+        if tax_hint != "pending_erp_review":
+            body["meta_data"].append({"key": "_rootedops_tax_class_review", "value": tax_hint})
+        if p.get("weight_oz"):
+            body["weight"] = str(p["weight_oz"])
+        if p.get("dimensions"):
+            body["dimensions"] = p["dimensions"]
+        try:
+            woo_doc = woo.create_variation_draft(parent_id, body)
+            created = True
+        except Exception as exc:
+            if _definite_rejection(exc) and not isinstance(exc, ValueError):
+                return _fail(mp, req, actor, f"WooCommerce rejected the variation ({_describe(exc)}); it was not created")
+            return _uncertain(mp, req, actor, f"WooCommerce variation creation outcome unknown ({_describe(exc)}); "
+                                              "the worker will reconcile by SKU and source key")
     if woo_doc is None:
         body = {
             "type": "simple", "name": title, "sku": sku, "status": "draft", "catalog_visibility": visibility,
@@ -789,27 +946,33 @@ def execute_new_product_request(mp, erp, woo, req, *, actor="catalog-worker", pr
 
     # 4. Read back, verify, link ERPNext channel mapping (sync disabled) and complete.
     try:
-        product_id = str(woo_doc["id"])
+        variation_id = str(woo_doc["id"]) if family else ""
+        product_id = parent_id if family else str(woo_doc["id"])
         doc = woo.get_product(product_id)
-        if str(doc.get("id")) != product_id or doc.get("sku") != sku or not _owned_by(doc, source_key):
+        variation = woo.get_variation(product_id, variation_id) if family else None
+        owner = variation if family else doc
+        if (str(doc.get("id")) != product_id or owner.get("sku") != sku or not _owned_by(owner, source_key)
+                or (family and str(variation.get("id")) != variation_id)):
             raise ValueError("WooCommerce readback does not match the requested SKU and source key")
-        if created and doc.get("status") != "draft":
-            raise ValueError("A newly created WooCommerce product must remain a draft")
+        if created and owner.get("status") != ("private" if family else "draft"):
+            raise ValueError("A newly created WooCommerce product or variation must remain unpublished")
         ccm = _erp_call(erp, ERP_SYNC_MAPPING, {
             "item_code": erp_res["erp_item_code"], "provider": provider, "site_key": site,
-            "external_product_id": product_id, "external_variation_id": "", "external_sku": sku,
+            "external_product_id": product_id, "external_variation_id": variation_id, "external_sku": sku,
             "ecommerce_id": req.get("ecommerce_id"), "sync_enabled": False, "sync_status": "Pending",
         })
-        drift = detect_editorial_drift({"public_title": erp_res["erp_public_title"], "short_description": "",
-                                        "full_description": "", "seo_title": "", "seo_description": ""}, doc)
+        blank = {"public_title": erp_res["erp_public_title"], "short_description": "",
+                 "full_description": "", "seo_title": "", "seo_description": ""}
+        drift = (variation_drift(blank, erp.get_content(family["parent_sku"]), doc, variation) if family
+                 else detect_editorial_drift(blank, doc))
         completion = {
             "verified": True,
             "erp_item_code": erp_res["erp_item_code"], "erp_content_name": erp_res["erp_content_name"],
             "erp_channel_mapping_name": ccm["name"], "erp_public_title": erp_res["erp_public_title"],
             "erp_publication_status": erp_res["erp_publication_status"],
             "erp_editorial_hash": erp_res.get("erp_editorial_hash"),
-            "sku": sku, "external_product_id": product_id, "external_variation_id": None,
-            "woo_title": doc.get("name") or title, "woo_status": doc.get("status"),
+            "sku": sku, "external_product_id": product_id, "external_variation_id": variation_id or None,
+            "woo_title": doc.get("name") or title, "woo_status": owner.get("status"),
             "woo_catalog_visibility": doc.get("catalog_visibility"),
             "woo_editorial_hash": drift["woo_editorial_hash"],
             "editorial_drift_status": drift["editorial_drift_status"],
@@ -823,7 +986,7 @@ def execute_new_product_request(mp, erp, woo, req, *, actor="catalog-worker", pr
     _settle(mp, req, "complete_request", actor, result=completion,
             reason="Created or reconciled ERPNext canonical records and a WooCommerce draft")
     outcome = {"request_id": str(req["request_id"]), "status": "completed", "result": completion}
-    warning = _record_creation_visibility(mp, req, doc, None, actor)
+    warning = _record_creation_visibility(mp, req, doc, variation, actor)
     if warning:
         outcome["warning"] = warning
     return outcome
@@ -879,7 +1042,13 @@ def execute_link_request(mp, erp, woo, req, *, actor="catalog-worker"):
         problems.append(f"ERPNext Item {erp_item_code} was not found")
     elif int(item.get("disabled") or 0):
         problems.append(f"ERPNext Item {erp_item_code} is disabled")
-    observed_key = woo_meta_value_or_none(product, "_rootedops_source_key")
+    # A variation is identified by its own key. A parent key from before families still identifies a
+    # linked variation, unless a new key is being written for this one.
+    parent_key = woo_meta_value_or_none(product, SOURCE_META)
+    observed_key = woo_meta_value_or_none(variation, SOURCE_META) if variation is not None else parent_key
+    if variation is not None and not observed_key and not family_parent(product):
+        writable = bool(p.get("allow_source_key_write") and expected_key and expected_key != parent_key)
+        observed_key = None if writable else parent_key
     if expected_key and observed_key and observed_key != expected_key:
         problems.append(f"WooCommerce source key is {observed_key!r}, not the mapping's {expected_key!r}")
     if problems:
@@ -892,7 +1061,10 @@ def execute_link_request(mp, erp, woo, req, *, actor="catalog-worker"):
                                          "write in Link Existing, then request verification again")
         source_key = expected_key or proposed_key
         try:
-            woo.set_source_key(product_id, source_key)
+            if variation is None:
+                woo.set_source_key(product_id, source_key)
+            else:
+                woo.set_source_key(product_id, source_key, variation_id=variation_id)
         except Exception as exc:
             if _definite_rejection(exc):
                 return _fail(mp, req, actor, f"WooCommerce refused the source-key write ({_describe(exc)})")
@@ -901,7 +1073,7 @@ def execute_link_request(mp, erp, woo, req, *, actor="catalog-worker"):
             product, variation = read()
         except Exception as exc:
             return _uncertain(mp, req, actor, f"Readback after the source-key write failed ({_describe(exc)})")
-        if woo_meta_value_or_none(product, "_rootedops_source_key") != source_key:
+        if woo_meta_value_or_none(variation if variation is not None else product, SOURCE_META) != source_key:
             return _uncertain(mp, req, actor, "The source-key write did not read back; verify again")
 
     try:
@@ -931,6 +1103,11 @@ def execute_link_request(mp, erp, woo, req, *, actor="catalog-worker"):
                                         "full_description": content.get("full_description") or "",
                                         "seo_title": content.get("seo_title") or "",
                                         "seo_description": content.get("seo_description") or ""}, owner)
+        if variation is not None and family_parent(product):
+            try:
+                drift = variation_drift(content, erp.get_content(product.get("sku")) or {}, product, variation)
+            except Exception as exc:
+                return _uncertain(mp, req, actor, f"Family parent content not readable ({_describe(exc)}); verify again")
         completion.update(woo_editorial_hash=drift["woo_editorial_hash"],
                           editorial_drift_status=drift["editorial_drift_status"])
     try:
@@ -989,17 +1166,26 @@ def _editorial_target(content):
     }
 
 
-def publication_observation(req, content, product, variation, erp_price):
-    """Read-only comparison of ERPNext content and price with the Woo product."""
+def publication_observation(req, content, product, variation, erp_price, parent_content=None):
+    """Read-only comparison of ERPNext content and price with the Woo product.
+
+    ``parent_content`` is the anchor content of a family parent; the variation then counts as published
+    only when its parent is published too.
+    """
     owner = variation if variation is not None else product
     woo_price = _money(owner.get("regular_price"))
-    drift = detect_editorial_drift(content, product)
+    status = product.get("status") or ""
+    if parent_content is not None:
+        drift = variation_drift(content, parent_content, product, variation)
+        status = (variation.get("status") or "") if status == "publish" else status
+    else:
+        drift = detect_editorial_drift(content, product)
     return {
         "external_product_id": str(product.get("id")), "sku": owner.get("sku") or "",
         "erp_publication_status": content.get("publication_status") or "Draft",
         "erp_public_title": content.get("public_title") or "",
         "erp_editorial_hash": drift["erp_editorial_hash"],
-        "woo_title": product.get("name") or "", "woo_status": product.get("status") or "",
+        "woo_title": product.get("name") or "", "woo_status": status,
         "woo_editorial_hash": drift["woo_editorial_hash"],
         "editorial_drift_status": drift["editorial_drift_status"],
         "editorial_drift_detail": drift["editorial_drift_detail"],
@@ -1026,6 +1212,87 @@ def _content_approved(req, content):
     return (bool(fields) and (fields.get("title") or "").strip() == (content.get("public_title") or "").strip()
             and all((fields.get(k) or "").strip() == (content.get(k) or "").strip() for k in ("seo_title", "seo_description"))
             and all(compare_html(fields.get(k), content.get(k))[0] != "content" for k in RICH_TEXT_FIELDS))
+
+
+def _family_content_unchanged(parent_content):
+    """Is the draft anchor content still the family text the operator approved in MushroomProcess?"""
+    try:
+        approved = json.loads(parent_content.get("source_payload") or "{}").get("family_editorial_hash")
+    except (ValueError, AttributeError):
+        return False
+    return bool(approved) and approved == editorial_hash(
+        parent_content.get("public_title"), parent_content.get("short_description"),
+        parent_content.get("full_description"), parent_content.get("seo_title"),
+        parent_content.get("seo_description"))
+
+
+# A variable parent's price and stock status are derived by WooCommerce from its variations.
+PARENT_DERIVED = ("price", "stock_status")
+
+
+def _publish_variation(mp, woo, req, actor, content, parent_content, product, variation, target, erp_price, intended):
+    """Publish one family variation with its own content, and its parent with the family content.
+
+    The variation is written first, so a parent never becomes public with nothing on sale.
+    """
+    product_id, variation_id = str(product["id"]), str(variation["id"])
+    parent_target = _editorial_target(parent_content)
+
+    def differs(stored, wanted):
+        how = compare_html(wanted, stored or "")[0]
+        return how == "content" or (how == "serialization" and not req.get("reconcile_only")
+                                    and presentation_differs(wanted, stored or ""))
+
+    child_body = {}
+    if differs(variation.get("description"), target["description"]):
+        child_body["description"] = target["description"]
+    if variation.get("status") != "publish":
+        child_body["status"] = "publish"
+    body = {k: parent_target[k] for k in ("description", "short_description") if differs(product.get(k), parent_target[k])}
+    if (product.get("name") or "") != parent_target["name"]:
+        body["name"] = parent_target["name"]
+    meta = [{"key": k, "value": parent_target[k]} for k in SEO_KEYS if (woo_meta_value(product, k) or "") != parent_target[k]]
+    if meta:
+        body["meta_data"] = meta
+    if product.get("status") != "publish":
+        body["status"] = "publish"
+    if product.get("catalog_visibility") != intended:
+        body["catalog_visibility"] = intended
+
+    def unchanged(doc, parent):
+        return {k: doc.get(k) for k in PUBLICATION_UNCHANGED
+                if k != "description" and not (parent and k in PARENT_DERIVED)}
+
+    before = (unchanged(variation, False), unchanged(product, True))
+    try:
+        if child_body:
+            woo.update_variation_publication(product_id, variation_id, child_body)
+        if body:
+            woo.update_publication(product_id, body)
+        variation = woo.get_variation(product_id, variation_id)
+        product = woo.get_product(product_id)
+    except Exception as exc:
+        # One of the two writes may have applied; the request is reconciled by readback and repeated.
+        return _publication_uncertain(mp, req, actor, f"WooCommerce variation publication outcome unknown "
+                                                      f"({_describe(exc)}); the worker will read back and repeat")
+    observed = publication_observation(req, content, product, variation, erp_price, parent_content)
+    observed.update(woo_written=bool(body or child_body),
+                    written_fields=sorted(f"variation {k}" for k in child_body) + sorted(set(body) - {"meta_data"}))
+    after = (unchanged(variation, False), unchanged(product, True))
+    if after != before:
+        changed = sorted(k for b, a in zip(before, after) for k in b if b[k] != a[k])
+        return _publication_fail(mp, req, actor, "WooCommerce changed fields this worker does not own during "
+                                                 f"publication ({', '.join(changed)}); review the product in "
+                                                 "WooCommerce before retrying", observed)
+    if (observed["woo_status"] != "publish" or observed["catalog_visibility"] != intended
+            or observed["editorial_drift_status"] != "in_sync" or not observed["price_matches"]):
+        return _publication_uncertain(mp, req, actor, "Publication readback does not yet match (status "
+                                                      f"{observed['woo_status']}, visibility "
+                                                      f"{observed['catalog_visibility']}, content "
+                                                      f"{observed['editorial_drift_status']} "
+                                                      f"{', '.join(observed['changed_fields'])}); reconcile", observed)
+    _publication_settle(mp, req, "complete_publication", actor, result=observed)
+    return {"request_id": str(req["request_id"]), "status": "completed", "result": observed}
 
 
 def execute_publication_request(mp, erp, woo, req, *, actor="catalog-worker", price_list="Standard Selling"):
@@ -1058,6 +1325,8 @@ def execute_publication_request(mp, erp, woo, req, *, actor="catalog-worker", pr
         prices = erp.get_item_prices(item_code, price_list)
         product = woo.get_product(product_id)
         variation = woo.get_variation(product_id, variation_id) if variation_id else None
+        family = variation is not None and family_parent(product)
+        parent_content = erp.get_content(product.get("sku")) if family else None
     except Exception as exc:
         if _definite_rejection(exc):
             return _publication_fail(mp, req, actor, f"Read refused ({_describe(exc)}); nothing was changed")
@@ -1068,21 +1337,25 @@ def execute_publication_request(mp, erp, woo, req, *, actor="catalog-worker", pr
                                                  "has a different source key; nothing was changed")
     owner = variation if variation is not None else product
     if (str(product.get("id")) != product_id or owner.get("sku") != sku
-            or not _owned_by(product, source_key)
+            or sellable_source_key(product, variation) != source_key
             or (variation is None and product.get("type") != "simple")
             or (variation is not None and str(variation.get("id")) != str(variation_id))):
         return _publication_fail(mp, req, actor, "WooCommerce identity differs from the verified mapping "
                                                  "(ID, SKU, source key or product type); nothing was changed")
     rates = {_money(row.get("price_list_rate")) for row in prices or []}
     erp_price = rates.pop() if len(rates) == 1 else None
-    observed = publication_observation(req, content, product, variation, erp_price)
+    if family and (not parent_content or product.get("type") != "variable"
+                   or parent_content.get("source_key") != woo_meta_value_or_none(product, SOURCE_META)):
+        return _publication_fail(mp, req, actor, "The product family parent or its ERPNext content differs from the "
+                                                 "reviewed family; nothing was changed")
+    observed = publication_observation(req, content, product, variation, erp_price, parent_content)
 
     if kind == "editorial_check":
         observed["woo_written"] = False
         _publication_settle(mp, req, "complete_publication", actor, result=observed)
         return {"request_id": str(req["request_id"]), "status": "completed", "result": observed}
 
-    if variation is not None:
+    if variation is not None and not family:
         return _publication_fail(mp, req, actor, "Publish variations from their parent product in WooCommerce")
     approve = content.get("publication_status") == "Draft" and bool(req.get("approved_content"))
     if approve and not _content_approved(req, content):
@@ -1108,6 +1381,29 @@ def execute_publication_request(mp, erp, woo, req, *, actor="catalog-worker", pr
                                                  "Nothing was changed", observed)
     if intended not in CATALOG_VISIBILITIES:
         return _publication_fail(mp, req, actor, "Declare the intended storefront visibility first")
+    if family:
+        parent_target = _editorial_target(parent_content)
+        approve_parent = parent_content.get("publication_status") == "Draft" and _family_content_unchanged(parent_content)
+        if parent_content.get("publication_status") != "Published" and not approve_parent:
+            return _publication_fail(mp, req, actor, f"Set the family parent content {product.get('sku')} to Published "
+                                                     "in ERPNext after review; it differs from the approved family "
+                                                     "text. Nothing was changed", observed)
+        if not parent_target["name"]:
+            return _publication_fail(mp, req, actor, "The family parent title is empty; nothing was changed", observed)
+        if approve_parent:
+            try:
+                erp.publish_content(product.get("sku"), parent_content.get("modified"))
+                parent_content = erp.get_content(product.get("sku"))
+            except Exception as exc:
+                if _definite_rejection(exc):
+                    return _publication_fail(mp, req, actor, f"ERPNext refused to publish the family content "
+                                                             f"({_describe(exc)}); WooCommerce is unchanged")
+                return _publication_uncertain(mp, req, actor, f"Family content outcome unknown ({_describe(exc)}); "
+                                                              "the worker will read back and repeat")
+            if not parent_content or parent_content.get("publication_status") != "Published" \
+                    or _editorial_target(parent_content) != parent_target:
+                return _publication_fail(mp, req, actor, "The family content changed while it was being published; "
+                                                         "review it. WooCommerce is unchanged")
     if approve:
         try:
             erp.publish_content(item_code, content.get("modified"))
@@ -1129,6 +1425,9 @@ def execute_publication_request(mp, erp, woo, req, *, actor="catalog-worker", pr
         how = compare_html(target[field], stored)[0]
         return how == "content" or (how == "serialization" and not req.get("reconcile_only")
                                     and presentation_differs(target[field], stored))
+    if family:
+        return _publish_variation(mp, woo, req, actor, content, parent_content, product, variation, target,
+                                  erp_price, intended)
     body = {k: target[k] for k in ("description", "short_description") if outdated(k)}
     if (product.get("name") or "") != target["name"]:
         body["name"] = target["name"]
