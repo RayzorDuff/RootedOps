@@ -18,7 +18,21 @@ define('ROOTEDOPS_CO_DYNAMIC_TAX', true);
 function add_action($hook, $cb, $prio = 10, $args = 1) {}
 function add_filter($hook, $cb, $prio = 10, $args = 1) {}
 function remove_action($hook, $cb, $prio = 10) {}
-function apply_filters($hook, $val) { return $val; }
+function apply_filters($hook, $val) {
+    return $hook === 'rootedops_checkout_tax_configuration' ? ($GLOBALS['fixture_checkout_config'] ?? $val) : $val;
+}
+function WC() { return $GLOBALS['fixture_wc']; }
+function wp_remote_post($url, $request) {
+    $body = json_decode($request['body'], true, 32, JSON_THROW_ON_ERROR);
+    $GLOBALS['fixture_checkout_calls'][] = $body;
+    // Simulate the exact reviewed method check in checkout_co_gis.cart_rates.
+    if ($body['method'] !== 'flexible_shipping_usps:3') {
+        return ['code' => 422, 'body' => json_encode(['error' => 'checkout_review'])];
+    }
+    return ['code' => 200, 'body' => json_encode([
+        'policy_sha256' => str_repeat('a', 64), 'rates' => [42 => $GLOBALS['fixture_quote']],
+    ])];
+}
 function is_wp_error($thing) { return $thing instanceof WP_Error; }
 function esc_html__($text, $domain = '') { return $text; }
 function esc_html($text) { return htmlspecialchars($text, ENT_QUOTES, 'UTF-8'); }
@@ -208,7 +222,56 @@ $must_fail(static fn() => rootedops_dynamic_native_rates([
 ]), 'lock acquisition timeout');
 $wpdb->fail_lock = false;
 
-// 7. Distinct sanitized admin failure notices separating remittance readiness, collection scope, freight, and GIS failure.
+// 7. Exercise the actual cart hook with service-specific USPS rate IDs.
+$GLOBALS['fixture_checkout_config'] = [
+    'url' => 'https://tax-fixture.invalid/verify', 'token' => str_repeat('t', 45),
+    'policy_sha256' => str_repeat('a', 64),
+];
+$GLOBALS['fixture_quote'] = $quoted;
+$GLOBALS['fixture_checkout_calls'] = [];
+$GLOBALS['fixture_wc'] = (object) ['session' => new class {
+    public array $choices = [];
+    public function get($key, $default = []) { return $this->choices; }
+}];
+$fixture_product = new class {
+    public function get_id() { return 42; }
+};
+$fixture_item = (object) ['product' => $fixture_product];
+$fixture_cart = new class {
+    public function get_customer() {
+        return new class {
+            public function __call($name, $args) {
+                return [
+                    'get_shipping_country' => 'US', 'get_shipping_state' => 'CO',
+                    'get_shipping_postcode' => '80543', 'get_shipping_city' => 'Milliken',
+                    'get_shipping_address_1' => '123 Fixture St', 'get_shipping_address_2' => '',
+                ][$name];
+            }
+        };
+    }
+    public function get_cart() { return [['product_id' => 42, 'variation_id' => 0]]; }
+};
+foreach (['DUXP0XXXUR02010', 'DPXX0XXXXR02010', 'DEXX0XXXXR02005'] as $service) {
+    $GLOBALS['fixture_wc']->session->choices = ['flexible_shipping_usps:3:' . $service];
+    $result = rootedops_dynamic_tax_rates([], $fixture_item, $fixture_cart);
+    $assert((int) array_key_first($result) === $id1, 'USPS cart retains native tax for ' . $service);
+}
+$assert(count($GLOBALS['fixture_checkout_calls']) === 1 &&
+    $GLOBALS['fixture_checkout_calls'][0]['method'] === 'flexible_shipping_usps:3',
+    'all carrier services use the same reviewed method and cached quote');
+foreach (['flexible_shipping_usps:4:DUXP0XXXUR02010',
+          'flexible_shipping_usps:3:bad:extra', 'unknown:3:DUXP0XXXUR02010'] as $unapproved) {
+    $GLOBALS['fixture_wc']->session->choices = [$unapproved];
+    $assert(rootedops_dynamic_tax_rates([], $fixture_item, $fixture_cart) === [],
+        'unapproved identity must not gain a tax quote');
+}
+$assert(rootedops_checkout_cart_method(['pickup_location']) === 'pickup_location:0', 'pickup unchanged');
+$assert(rootedops_checkout_cart_method(['pickup_location:0']) === 'pickup_location:0', 'pickup rate unchanged');
+$assert(rootedops_checkout_cart_method(['szbd-shipping-method:5']) === 'szbd-shipping-method:5', 'local delivery unchanged');
+$assert(rootedops_checkout_cart_method(['free_shipping:1']) === 'free_shipping:1', 'free shipping unchanged');
+$assert(rootedops_checkout_cart_method(['a', 'b']) === '', 'ambiguous choice unchanged');
+
+// 8. Distinct sanitized admin failure notices separating remittance readiness, collection scope, freight, and GIS failure.
 $remit_msg = rootedops_checkout_tax_failure([
     'code' => 422,
     'body' => json_encode(['error' => 'tax_remittance_readiness_review', 'reason' => 'remittance_route_disabled:home_rule_suts', 'correlation' => 'abc123']),
