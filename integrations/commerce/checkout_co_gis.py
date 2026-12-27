@@ -7,7 +7,16 @@ from orders import OrderReview
 
 # The same pure contract ships in the root-owned source and persistent ERP app.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'erpnext/apps/rootedops_commerce'))
-from rootedops_commerce.co_gis_policy import DATASET, PROVIDER, classification, effective_rule, with_item_reviews
+from rootedops_commerce.co_gis_policy import (
+    DATASET,
+    ENRICHED_COMPONENT_FIELDS,
+    PROVIDER,
+    classification,
+    dynamic_enabled,
+    effective_rule,
+    extract_rate_bindings,
+    with_item_reviews,
+)
 
 
 def scope(policy, destination, method, pickup_origin=None):
@@ -116,5 +125,13 @@ def cart_rates(data, config, day, provider, catalog=None):
     if (not rule['valid_from'] <= day <= (day if rule['valid_through'] is None else rule['valid_through']) or method and method not in rule['shipping_methods']
             or rule['retail_delivery_fee']['disposition'] != 'not_due'):
         raise ValueError('Cart is outside the approved tax scope')
-    return {product: {key: {field: row[field] for field in ('rate_percent', 'native_label') if field in row}
-                      for key, row in rates.items()} for product, rates in by_product.items()}
+    return {
+        product: {
+            key: {
+                **{field: row[field] for field in ('rate_percent', 'native_label') if field in row},
+                **({'dynamic': True} if row.get('dynamic') is True else {}),
+            }
+            for key, row in rates.items()
+        }
+        for product, rates in by_product.items()
+    }

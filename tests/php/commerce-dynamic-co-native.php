@@ -129,4 +129,69 @@ try {
         throw $exception;
     }
 }
-WP_CLI::success('Dynamic native mixed cart, Store API tax display and free Blocks pickup origin verified');
+
+// Dynamic first-use registration of previously unseen jurisdiction/rate, repeat idempotency, rate change and refund preservation (#342).
+$dyn_fp_v1 = substr(hash('sha256', 'municipal:' . substr(hash('sha256', 'SYNTHETIC FIRST USE TOWN'), 0, 32) . '|Sales|0.025'), 0, 24);
+$dyn_label_v1 = "Synthetic First Use Town Sales (CO $dyn_fp_v1)";
+$dyn_fp_v2 = substr(hash('sha256', 'municipal:' . substr(hash('sha256', 'SYNTHETIC FIRST USE TOWN'), 0, 32) . '|Sales|0.0275'), 0, 24);
+$dyn_label_v2 = "Synthetic First Use Town Sales (CO $dyn_fp_v2)";
+
+$first_use = rootedops_dynamic_native_rates([
+    "co:$dyn_fp_v1" => ['rate_percent' => '2.5', 'native_label' => $dyn_label_v1, 'dynamic' => true],
+]);
+$first_id = (int) array_key_first($first_use);
+$repeat_use = rootedops_dynamic_native_rates([
+    "co:$dyn_fp_v1" => ['rate_percent' => '2.5', 'native_label' => $dyn_label_v1, 'dynamic' => true],
+]);
+if ($first_id <= 0 || (int) array_key_first($repeat_use) !== $first_id) {
+    WP_CLI::error('Dynamic first-use Woo tax rate was not created idempotently');
+}
+$row_v1 = WC_Tax::_get_tax_rate($first_id);
+if (!$row_v1 || $row_v1['tax_rate_class'] !== 'rootedops-co-evidence' || $row_v1['tax_rate'] !== '2.5000'
+    || $row_v1['tax_rate_name'] !== $dyn_label_v1) {
+    WP_CLI::error('Dynamic first-use Woo tax rate row metadata differs');
+}
+
+// Historical order at v1 rate, followed by rate change to v2, then native Woo refund against historical v1 order.
+$hist_order = wc_create_order();
+$hist_order->set_currency('USD');
+$hist_item = new WC_Order_Item_Product();
+$hist_item->set_product($product_obj = wc_get_product($products['kit']));
+$hist_item->set_quantity(1);
+$hist_item->set_subtotal('20.00');
+$hist_item->set_total('20.00');
+$hist_item->set_taxes(['total' => [$first_id => '0.50'], 'subtotal' => [$first_id => '0.50']]);
+$hist_order->add_item($hist_item);
+$hist_order->update_taxes();
+$hist_order->calculate_totals(false);
+$hist_order->save();
+if ((float) $hist_order->get_total_tax() !== 0.50) {
+    WP_CLI::error('Historical dynamic order did not retain first-use rate total');
+}
+
+$second_use = rootedops_dynamic_native_rates([
+    "co:$dyn_fp_v2" => ['rate_percent' => '2.75', 'native_label' => $dyn_label_v2, 'dynamic' => true],
+]);
+$second_id = (int) array_key_first($second_use);
+if ($second_id <= 0 || $second_id === $first_id) {
+    WP_CLI::error('Changed rate did not allocate a distinct append-only Woo tax rate ID');
+}
+$row_v1_after = WC_Tax::_get_tax_rate($first_id);
+if (!$row_v1_after || $row_v1_after['tax_rate'] !== '2.5000') {
+    WP_CLI::error('Rate change altered or deleted the historical Woo tax rate row');
+}
+$refund = wc_create_refund([
+    'order_id' => $hist_order->get_id(),
+    'amount' => '20.50',
+    'line_items' => [
+        $hist_item->get_id() => [
+            'qty' => 1,
+            'refund_total' => '20.00',
+            'refund_tax' => [$first_id => '0.50'],
+        ],
+    ],
+]);
+if (is_wp_error($refund) || abs((float) $refund->get_total_tax()) !== 0.50) {
+    WP_CLI::error('Native Woo refund failed to preserve historical dynamic rate tax after rate change');
+}
+WP_CLI::success('Dynamic native mixed cart, Store API tax display, free Blocks pickup origin and first-use dynamic rate registration/refund verified');

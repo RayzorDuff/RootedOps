@@ -310,8 +310,11 @@ def validate_channel_evidence(quote, event, values, policy, classes, *, checkout
             raise ValueError('Checkout classification evidence differs from the order Items')
         policy = with_item_reviews(policy, item_tax)
     dynamic = quote.get('co_gis')
+    co_gis_rate_ids = quote.get('co_gis_rate_ids')
+    if co_gis_rate_ids is not None and (dynamic is None or not isinstance(co_gis_rate_ids, dict) or not co_gis_rate_ids):
+        raise ValueError('Dynamic rate bindings require non-empty Colorado GIS evidence')
     if dynamic is not None:
-        from .co_gis_policy import effective_rule
+        from .co_gis_policy import ENRICHED_COMPONENT_FIELDS, dynamic_enabled, effective_rule
 
         if not scoped or no_collection or zero_scope or resolution or not policy.get('co_gis'):
             raise ValueError('Invalid dynamic Colorado evidence scope')
@@ -326,8 +329,13 @@ def validate_channel_evidence(quote, event, values, policy, classes, *, checkout
                 raise ValueError('Dynamic pickup differs from approved origin')
         required = {row['erp_item_code'] for row in event['lines']
                     if _money(event['commercial']['line_totals'][row['line_id']])}
+        effective_bindings = (
+            co_gis_rate_ids if co_gis_rate_ids is not None
+            else ({} if dynamic_enabled(policy) else None)
+        )
         rule = effective_rule(policy, dynamic, quote['address_ref'], day, quote['shipping_method'],
-                              required, bool(_money(event['commercial']['shipping'])))
+                              required, bool(_money(event['commercial']['shipping'])),
+                              rate_bindings=effective_bindings)
     elif pickup:
         if not scoped or no_collection or zero_scope or resolution or _money(event['commercial']['shipping']):
             raise ValueError('Pickup requires separately approved source policy')
@@ -481,6 +489,10 @@ def validate_channel_evidence(quote, event, values, policy, classes, *, checkout
         if rate in seen_rates or any(component[k] != approved[k] for k in
                 ('level', 'authority', 'jurisdiction_id', 'account_head')):
             raise ValueError('Unapproved channel tax jurisdiction or liability')
+        if rule.get('dynamic_jurisdictions_active') is True:
+            from .co_gis_policy import ENRICHED_COMPONENT_FIELDS
+            if any(component.get(k) != approved.get(k) for k in ENRICHED_COMPONENT_FIELDS):
+                raise ValueError('Dynamic Colorado tax component metadata differs from approved determination')
         seen_rates.add(rate)
         merchandise, shipping = (_money(component[key]) for key in ('merchandise_tax', 'shipping_tax'))
         if (merchandise != totals['merchandise'][rate].quantize(CENT, rounding=ROUND_HALF_UP)

@@ -364,16 +364,147 @@ function rootedops_dynamic_tax_rates($rates, $item, $cart): array {
     }
 }
 
+function rootedops_format_woo_tax_rate($percent): string {
+    if (is_int($percent) || is_float($percent)) {
+        $percent = rtrim(rtrim(sprintf('%.4F', $percent), '0'), '.');
+    }
+    if (!is_string($percent) || !preg_match('/^(100(?:\.0{1,4})?|[0-9]{1,2}(?:\.[0-9]{1,4})?)$/D', $percent)) {
+        throw new RuntimeException('Invalid tax rate percentage');
+    }
+    [$whole, $frac] = array_pad(explode('.', $percent, 2), 2, '');
+    $whole = ltrim($whole, '0');
+    $whole = $whole === '' ? '0' : $whole;
+    return $whole . '.' . str_pad($frac, 4, '0', STR_PAD_RIGHT);
+}
+
+function rootedops_woo_tax_row_matches(array $row, array $desired): bool {
+    try {
+        $observed_rate = rootedops_format_woo_tax_rate((string) ($row['tax_rate'] ?? ''));
+    } catch (RuntimeException $error) {
+        return false;
+    }
+    return ($row['tax_rate_country'] ?? '') === $desired['tax_rate_country']
+        && ($row['tax_rate_state'] ?? '') === $desired['tax_rate_state']
+        && $observed_rate === $desired['tax_rate']
+        && ($row['tax_rate_name'] ?? '') === $desired['tax_rate_name']
+        && (int) ($row['tax_rate_priority'] ?? -1) === (int) $desired['tax_rate_priority']
+        && (int) ($row['tax_rate_compound'] ?? -1) === (int) $desired['tax_rate_compound']
+        && (int) ($row['tax_rate_shipping'] ?? -1) === (int) $desired['tax_rate_shipping']
+        && ($row['tax_rate_class'] ?? '') === $desired['tax_rate_class'];
+}
+
+/**
+ * Resolve or atomically register an append-only native WooCommerce tax rate row under the reserved
+ * rootedops-co-evidence class for a newly observed Colorado GIS jurisdiction/type/rate identity.
+ * Concurrent first-use requests serialize via MySQL GET_LOCK using the same lock identity as CLI provisioning.
+ */
+function rootedops_ensure_dynamic_co_tax_rate(string $key, array $expected): int {
+    static $resolved = [];
+    if (!preg_match('/^co:([0-9a-f]{24})$/D', $key, $key_match)) {
+        throw new RuntimeException('Invalid dynamic Colorado rate key');
+    }
+    $label = $expected['native_label'] ?? null;
+    if (!is_string($label)
+        || !preg_match('/^[^\x00-\x1f<>]{1,128} (?:Sales|Grocery) \(CO ([0-9a-f]{24})\)$/uD', $label, $label_match)
+        || $label_match[1] !== $key_match[1]) {
+        throw new RuntimeException('Invalid dynamic Colorado native tax label');
+    }
+    $formatted = rootedops_format_woo_tax_rate($expected['rate_percent'] ?? '');
+    if ($formatted === '0.0000') {
+        throw new RuntimeException('Dynamic Colorado tax rate must be positive');
+    }
+    $class = 'rootedops-co-evidence';
+    $desired = [
+        'tax_rate_country' => 'US',
+        'tax_rate_state' => 'CO',
+        'tax_rate' => $formatted,
+        'tax_rate_name' => $label,
+        'tax_rate_priority' => 1,
+        'tax_rate_compound' => 0,
+        'tax_rate_shipping' => 0,
+        'tax_rate_order' => 0,
+        'tax_rate_class' => $class,
+    ];
+    $cache_key = $label . '|' . $formatted;
+    if (isset($resolved[$cache_key])) {
+        $cached = WC_Tax::_get_tax_rate($resolved[$cache_key]);
+        if ($cached && rootedops_woo_tax_row_matches($cached, $desired)) {
+            return $resolved[$cache_key];
+        }
+        unset($resolved[$cache_key]);
+    }
+    global $wpdb;
+    $table = $wpdb->prefix . 'woocommerce_tax_rates';
+    $lookup = static function () use ($wpdb, $table, $label, $desired): ?int {
+        $existing = $wpdb->get_results($wpdb->prepare(
+            "SELECT * FROM `$table` WHERE tax_rate_name = %s", $label
+        ), ARRAY_A);
+        if (count($existing) > 1) {
+            throw new RuntimeException('Duplicate native Colorado tax rate rows detected');
+        }
+        if (count($existing) === 1) {
+            if (!rootedops_woo_tax_row_matches($existing[0], $desired)) {
+                throw new RuntimeException('Existing native Colorado tax rate conflicts with verified identity');
+            }
+            return (int) $existing[0]['tax_rate_id'];
+        }
+        return null;
+    };
+    $found = $lookup();
+    if ($found !== null) {
+        $resolved[$cache_key] = $found;
+        return $found;
+    }
+    $lock = 'rootedops-co-rates-' . substr(hash('sha256', DB_NAME . ':' . $table), 0, 32);
+    if ('1' !== (string) $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 10)', $lock))) {
+        throw new RuntimeException('Could not acquire dynamic Colorado tax rate lock');
+    }
+    try {
+        $found = $lookup();
+        if ($found !== null) {
+            $resolved[$cache_key] = $found;
+            return $found;
+        }
+        if (!in_array($class, WC_Tax::get_tax_class_slugs(), true)) {
+            $created = WC_Tax::create_tax_class('RootedOps CO evidence', $class);
+            if (is_wp_error($created)) {
+                throw new RuntimeException('Could not create reserved Colorado tax class');
+            }
+        }
+        $rate_id = (int) WC_Tax::_insert_tax_rate($desired);
+        $verified = $rate_id > 0 ? WC_Tax::_get_tax_rate($rate_id) : null;
+        if (!$verified || !rootedops_woo_tax_row_matches($verified, $desired)) {
+            throw new RuntimeException('Dynamic Colorado tax rate insertion could not be verified');
+        }
+        $resolved[$cache_key] = $rate_id;
+        return $rate_id;
+    } finally {
+        $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $lock));
+    }
+}
+
 function rootedops_dynamic_native_rates($row): array {
     if (!is_array($row)) {
         throw new RuntimeException('Missing native tax rates');
     }
     $rates = [];
-    foreach ($row as $id => $expected) {
-        $native = WC_Tax::_get_tax_rate((int) $id);
+    foreach ($row as $key => $expected) {
+        if (!is_array($expected)) {
+            throw new RuntimeException('Invalid native tax rate specification');
+        }
+        if (($expected['dynamic'] ?? false) === true) {
+            $id = rootedops_ensure_dynamic_co_tax_rate((string) $key, $expected);
+        } else {
+            if (!preg_match('/^[1-9][0-9]{0,9}$/D', (string) $key)) {
+                throw new RuntimeException('Invalid native tax rate identity');
+            }
+            $id = (int) $key;
+        }
+        $native = WC_Tax::_get_tax_rate($id);
+        $expected_rate = rootedops_format_woo_tax_rate($expected['rate_percent'] ?? '');
         if (!$native || $native['tax_rate_country'] !== 'US' || $native['tax_rate_state'] !== 'CO'
             || (int) $native['tax_rate_compound'] !== 0 || (int) $native['tax_rate_shipping'] !== 0
-            || (float) $native['tax_rate'] !== (float) $expected['rate_percent']
+            || rootedops_format_woo_tax_rate((string) $native['tax_rate']) !== $expected_rate
             || (isset($expected['native_label']) && (
                 $native['tax_rate_class'] !== 'rootedops-co-evidence'
                 || $native['tax_rate_name'] !== $expected['native_label']))) {

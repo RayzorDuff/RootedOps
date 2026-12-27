@@ -2110,9 +2110,89 @@ requires the following reviewed values.
   The method's `origin` provides the reviewed exact Colorado address.
 - `optional_freight` lists only reviewed `methods` and a
   `pickup_offer_reference`. Add an `optional_freight_reference` to each
-  separately reviewed authority in the exemption group. An uncovered
-  authority blocks paid freight. Leave Greeley uncovered pending the
-  operative rule review.
+  separately reviewed authority in the exemption group, or configure
+  `dynamic_jurisdictions.optional_freight` (`allowed_routes`,
+  `review_reference`, optional `excluded_jurisdictions` and
+  `authority_references`). An uncovered authority (such as an unreviewed
+  self-collecting home-rule city) blocks paid freight. Leave Greeley and
+  Boulder uncovered pending their operative rule reviews.
+- `dynamic_jurisdictions` (version 1, optional) separates standing
+  collection, administration/remittance and accounting rules from
+  dynamically discovered Colorado jurisdictions and rates so previously
+  unseen supported jurisdictions and rate changes work on first use
+  without editing `co_gis.authorities`, changing `policy_sha256`,
+  restarting services or retrying orders:
+  - `collection_scope`: `state: "CO"`, `allowed_levels`, `allowed_tax_types`,
+    `require_state_row`.
+  - `administration_registry`: `source_reference`, `valid_from`,
+    `valid_through` (audited by `scripts/commerce_policy_renewal.py`),
+    `default_by_level` (e.g., `state_administered`), `overrides` (dated
+    DR 1002 / SUTS self-collecting home-rule classifications such as
+    `home_rule_suts` and `home_rule_direct`), and `blocked_jurisdictions`.
+  - `liability_routing`: `by_route` (each authorized route declares its
+    `remittance_channel` and reviewed ERP `account_head` or per-tax-type
+    `Sales`/`Grocery` accounts; omitting `home_rule_direct` causes non-SUTS
+    direct-remittance cities to fail closed with `gis_remittance_unreviewed`),
+    optional `by_level` (applies only inside an authorized route) and
+    optional `by_jurisdiction` overrides. Existing `co_gis.authorities`
+    entries remain supported as explicit overrides and pinned rate IDs.
+  - When enabled, `rootedops-jurisdiction.php` resolves existing matching
+    `rootedops-co-evidence` rows on the read-only fast path and atomically
+    registers newly observed `(jurisdiction, tax_type, rate)` rows under
+    MySQL `GET_LOCK` on first use. Historical rows are never overwritten or
+    deleted, preserving order display, ERP readback and WooCommerce refunds
+    across rate changes.
+
+#### Coordinated rollout and rollback for dynamic jurisdiction resolution
+
+1. **Accounting and policy review (operator decisions required before activation):**
+   - Confirm the target ERPNext Liability account(s) for `state_administered`
+     and (if enabled) `home_rule_suts`, ensuring each exists as an enabled
+     non-group `Liability` account (`Tax` or `Current Liability`) for the
+     company.
+   - Decide whether `home_rule_suts` is enabled in `liability_routing.by_route`
+     immediately or staged after confirming SUTS home-rule filing readiness;
+     leave `home_rule_direct` omitted unless direct non-SUTS municipal filing
+     and registration are established.
+   - Populate `administration_registry.overrides` from the effective CDOR
+     DR 1002 and SUTS Participating Jurisdictions list so self-collecting
+     home-rule cities are distinguished from statutory state-administered
+     municipalities, and confirm `optional_freight.allowed_routes` (e.g.,
+     `["state_administered"]` only, excluding unreviewed home-rule cities).
+2. **Code and image deployment (no new database migration required):**
+   - Build and promote the updated persistent ERPNext image containing
+     `rootedops_commerce` with dynamic `co_gis_policy.py` and `tax_contract.py`
+     using the normal ERPNext image release procedure; retain the previous
+     image tag for rollback.
+   - Refresh `wordpress/dank-mu-plugins/rootedops-jurisdiction.php` and verify
+     with `bash scripts/dank-wordpress-mu-preflight.sh --check "$REVIEWED_WP_CONTAINER"`.
+   - Update the root-owned RootedOps checkout used by `rootedops-checkout-tax.service`
+     and `rootedops-order-admission.service`.
+3. **Coordinated policy update and readback:**
+   - Retain the previous `channel_tax_policy` under its exact canonical SHA-256
+     key in `channel_tax_policy_history` (order worker) and
+     `commerce_channel_tax_policy_history` (ERPNext `site_config.json`) so
+     any in-flight orders signed under the prior policy still admit cleanly.
+   - Run `python3 scripts/commerce_policy_renewal.py audit` and
+     `python3 scripts/commerce_co_catalog_readiness.py` against the candidate
+     policy and verified ERP liability account list.
+   - Install the matching updated policy across checkout, WooCommerce
+     (`policy_sha256`), order worker and ERPNext, restart
+     `rootedops-checkout-tax.service`, and verify `GET /health` reports
+     `colorado_dynamic_jurisdictions: true` and the expected `policy_sha256`.
+   - Verify readback on an isolated synthetic target first (unseen statutory
+     town, unseen home-rule/district combination, admin Recalculate, card &
+     COD verification, and fail-closed non-SUTS/outage checks).
+4. **Rollback:**
+   - Fence routine admission (`deploy_commerce_release_b.py hold` / `fence`)
+     and stop `rootedops-checkout-tax.service`.
+   - Restore the previous coordinated `channel_tax_policy` (moving the new
+     digest into `*_history` while any orders signed under it finish
+     reconciliation), restore the previous `rootedops-jurisdiction.php` and
+     retained ERPNext image tag, and restart `rootedops-checkout-tax.service`.
+   - Never delete append-only `rootedops-co-evidence` rows in
+     `wp_woocommerce_tax_rates` or `Commerce External Receipt` records; keep
+     them intact for historical order display, ERP reconciliation and refunds.
 
 Create a mode-0600 reviewed JSON manifest with up to 256 entries.
 Each entry includes `jurisdiction` (`level:id`), `authority` (the

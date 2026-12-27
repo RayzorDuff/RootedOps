@@ -39,7 +39,7 @@ def report(config, woo_classes, liabilities):
             findings.append('woo_tax_configuration_conflict')
         items.append(dict(erp_item=item, woo_id=woo_id, erp_class=erp_class, candidate=proposed, findings=findings))
     issues, seen = [], set()
-    for jurisdiction, authority in sorted(gis['authorities'].items()):
+    for jurisdiction, authority in sorted((gis.get('authorities') or {}).items()):
         for tax_type, row in authority['tax_types'].items():
             account = row.get('account_head')
             if not account or account not in liabilities:
@@ -48,6 +48,18 @@ def report(config, woo_classes, liabilities):
                 if not isinstance(native_id, str) or not re.fullmatch(r'[1-9][0-9]{0,9}', native_id) or native_id in seen:
                     issues.append(dict(jurisdiction=jurisdiction, tax_type=tax_type, issue='invalid_native_id'))
                 seen.add(native_id)
+    dyn = gis.get('dynamic_jurisdictions')
+    if isinstance(dyn, dict) and dyn.get('enabled') is True:
+        routing = dyn.get('liability_routing') or {}
+        for section in ('by_route', 'by_level', 'by_jurisdiction'):
+            for scope_key, entry in sorted((routing.get(section) or {}).items()):
+                if not isinstance(entry, dict):
+                    issues.append(dict(jurisdiction=f'{section}:{scope_key}', tax_type='all', issue='invalid_liability_routing'))
+                    continue
+                for field in ('account_head', 'Sales', 'Grocery'):
+                    account = entry.get(field)
+                    if account is not None and (not isinstance(account, str) or account not in liabilities):
+                        issues.append(dict(jurisdiction=f'{section}:{scope_key}', tax_type=field, issue='unverified_erp_liability'))
     unmapped = sorted(set(woo_classes) - set(config['mappings']))
     ready = bool(items) and not any(row['findings'] for row in items) and not issues and not unmapped
     return dict(items=items, unmapped_woo_ids=unmapped, liability_issues=issues, ready=ready)

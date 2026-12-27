@@ -86,18 +86,66 @@ identities. If distinct authorities share the same level and normalized
 name, pause coverage for that identity until the crosswalk has authoritative
 disambiguation.
 
-Provision native rate rows under a reserved Woo tax class in bounded,
-reviewed WP-CLI batches. Never assign the reserved class to products or
-shipping. Rows are append-only and concurrent provisioning is serialized.
-A changed provider rate uses a previously enrolled matching native identity
-or stops the dependent checkout until the new rate is reviewed. Historic
-rows and the policy used to verify paid orders must be retained. This avoids
-writing the global tax table during a shopper request.
+Provision native rate rows under the reserved `rootedops-co-evidence` Woo
+tax class. Never assign the reserved class to products or shipping. Rows
+are append-only and concurrent provisioning is serialized with MySQL
+`GET_LOCK` using the same lock identity across CLI batches and first-use
+dynamic checkout registration. Historic rows and the policy used to verify
+paid orders are always retained so historical displays, ERP readbacks and
+WooCommerce refunds remain valid across rate changes.
+
+## Dynamic Colorado jurisdiction and rate resolution
+
+Standing business tax policy is separated from dynamically observed
+jurisdiction and rate identities through `co_gis.dynamic_jurisdictions`
+(version 1). Enabling it allows checkout, WooCommerce, the order worker
+and ERPNext to calculate, verify and account for any valid Colorado
+destination within the reviewed collection and fulfillment scope—including
+previously unseen municipalities, counties, special districts, jurisdiction
+combinations and new rates in existing authorities—without modifying
+`policy_sha256`, republishing configs, restarting services or retrying
+orders.
+
+- **Deterministic under standing policy:** exact-address TTR GIS
+  determinations matching reviewed ERP Item classifications (`1`, `623`,
+  `235`), valid authority names and ID hashes, levels and tax types in
+  `collection_scope`, administration route resolution through dated
+  `administration_registry` (`default_by_level` + DR 1002/SUTS home-rule
+  `overrides`), ERP liability and remittance-channel assignment through
+  `liability_routing` (`authorities` -> `by_jurisdiction` -> `by_level`
+  within an authorized route -> `by_route`), append-only WooCommerce
+  `rootedops-co-evidence` rate registration (`rootedops_ensure_dynamic_co_tax_rate`),
+  and signed `co_gis_rate_ids` binding carried in `rootedops_checkout_tax_v1`.
+- **Fail-closed operator review boundaries:** provider outages, ambiguous
+  or mismatched address echoes, malformed tax rows, expired
+  `administration_registry` windows (`gis_registry_expired`), explicitly
+  blocked jurisdictions (`gis_jurisdiction_blocked`), unapproved levels or
+  tax types, unreviewed remittance routes such as non-SUTS direct
+  home-rule municipalities (`gis_remittance_unreviewed`), fee-bearing
+  carts, and paid freight in any jurisdiction not covered by an explicit
+  authority reference or an authorized `dynamic_jurisdictions.optional_freight`
+  route (`gis_freight_unreviewed`).
+- **Execution placement (`integration-architecture.md`):** WooCommerce
+  registers its own native `wp_woocommerce_tax_rates` rows atomically
+  inside its owning application boundary (`rootedops-jurisdiction.php`),
+  using MySQL advisory locking (`GET_LOCK`) and double-checked reads.
+  The checkout tax verifier remains stateless with no WooCommerce DB
+  credentials, and no background prepopulation daemon or timer is added.
+- **Reporting and reconciliation:** each signed order quote and immutable
+  ERPNext `Commerce External Receipt` preserves per-jurisdiction `level`,
+  `jurisdiction_id`, `authority`, `location_code`, `tax_type`,
+  `rate_percent`, `effective_date`, `administration_route`,
+  `remittance_channel` and `account_head`, allowing shared reviewed ERP
+  clearing liabilities (e.g., Colorado DOR / SUTS payable) without losing
+  jurisdiction-level filing detail or inventing per-city ledger accounts.
 
 Classification 166 yielded geography without a classification answer in
 the authenticated civic checks. Positive freight requires all resolved
-jurisdictions to be in a reviewed optional freight exemption and the
-selected method to be explicitly covered. Free shipping, free pickup and
-approved no-collection sales retain their separate dependency tests.
-The initial calculation release has no route for taxable freight or
-fee-bearing Colorado transactions.
+jurisdictions to be covered by an explicit per-authority
+`optional_freight_reference` or a standing reviewed route rule (such as
+`state_administered` under CDOR Special Rule 18) with the selected method
+and free pickup alternative explicitly reviewed. Self-collecting home-rule
+cities remain excluded from automatic paid-freight exemption unless
+individually reviewed. Free shipping, free pickup and approved
+no-collection sales retain their separate dependency tests. There is no
+route for taxable freight or fee-bearing Colorado transactions.

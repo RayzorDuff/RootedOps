@@ -13,7 +13,7 @@ from uuid import uuid4
 from wsgiref.simple_server import WSGIRequestHandler, make_server
 
 import checkout_catalog
-from checkout_co_gis import cart_rates, determine, scope, with_item_reviews
+from checkout_co_gis import cart_rates, determine, dynamic_enabled, extract_rate_bindings, scope, with_item_reviews
 from co_ttr import DATASET as CO_TTR_DATASET, PROVIDER as CO_TTR_PROVIDER, TOKEN_ENV as CO_TTR_TOKEN, ColoradoGIS
 from destination_jurisdiction import FIELDS, METADATA_KEY, address_identity, attest, broker_lookup, policy_digest
 from draft_mapping import cents
@@ -145,7 +145,7 @@ def issue(raw, config, secret, now, *, resolver=None, calculator=None, catalog=N
     event = normalize_order(candidate, identity, mappings, {'': 'manual_unpaid'},
                             reviewed_mapping=True, inventory_required=False,
                             pilot_items={m['erp_item_code'] for m in mappings.values()})
-    dynamic = resolved = None
+    dynamic = resolved = co_gis_rate_ids = None
     if len(order['shipping_lines']) == 1:
         shipping = order['shipping_lines'][0]
         method = f"{shipping['method_id']}:{shipping['instance_id']}"
@@ -157,14 +157,25 @@ def issue(raw, config, secret, now, *, resolver=None, calculator=None, catalog=N
                     not (zero_consideration(order) and 'CO' in policy.get('zero_consideration', {}))):
                 items = {row['line_id']: row['erp_item_code'] for row in event['lines']}
                 required = {items[str(row['id'])] for row in order['line_items'] if cents(row['total'])}
-                dynamic, _ = determine(with_item_reviews(policy, item_tax), address, reference,
-                                       order['date_created_gmt'][:10], method,
-                                       required, bool(cents(shipping['total'])), calculator)
+                classified = with_item_reviews(policy, item_tax)
+                day = order['date_created_gmt'][:10]
+                paid_freight = bool(cents(shipping['total']))
+                dynamic, _ = determine(classified, address, reference, day, method,
+                                       required, paid_freight, calculator)
+                if dynamic_enabled(classified):
+                    try:
+                        co_gis_rate_ids = extract_rate_bindings(
+                            classified, dynamic, reference, day, method,
+                            required, paid_freight, order['tax_lines'],
+                        )
+                    except (ArithmeticError, KeyError, TypeError, ValueError) as error:
+                        raise OrderReview('tax_rate_review', reason=getattr(error, 'reason', None) or 'gis_rate_id_unreviewed') from error
         if dynamic is None:
             resolved = optional_resolution(order, policy, resolver)
     if resolved:
         order = dict(order, meta_data=[*order.get('meta_data', []), dict(key=METADATA_KEY, value=resolved)])
-    tax = woo_evidence(order, event, policy, issuing=True, dynamic=dynamic, item_tax=item_tax)
+    tax = woo_evidence(order, event, policy, issuing=True, dynamic=dynamic, item_tax=item_tax,
+                       co_gis_rate_ids=co_gis_rate_ids)
     expires_at = min(now + MAX_VALIDITY, (now // 86400 + 1) * 86400 - 1)
     proof = dict(version=2 if cash else 1, site_key=policy['site_key'], merchant_id=policy['merchant_id'],
                  order_id=order['id'],
@@ -177,9 +188,20 @@ def issue(raw, config, secret, now, *, resolver=None, calculator=None, catalog=N
         result['jurisdiction'] = resolved
     if dynamic is not None:
         result['co_gis'] = dynamic
+    if co_gis_rate_ids:
+        result['co_gis_rate_ids'] = co_gis_rate_ids
     if item_tax:
         result['item_tax'] = item_tax
     return result
+
+
+def recorded_co_gis_rate_ids(order):
+    """Dynamic Woo rate bindings stored with the checkout proof. ``verify_order_proof`` authenticates them."""
+    try:
+        raw, = [row['value'] for row in order.get('meta_data', []) if row['key'] == META]
+        return json.loads(raw).get('co_gis_rate_ids')
+    except (AttributeError, TypeError, ValueError):
+        return None
 
 
 def recorded_item_tax(order):
@@ -268,6 +290,7 @@ def application(config, token, secret, *, resolver=None, calculator=None, catalo
                             catalog_source='erpnext' if catalog else 'installed_list',
                             mapped_products=len(config.get('mappings') or {}),
                             colorado_dynamic=calculator is not None,
+                            colorado_dynamic_jurisdictions=dynamic_enabled(policy),
                             colorado_reviewed_item_classes=len(policy.get('co_gis', {}).get('item_classifications', {})),
                             colorado_reviewed_authorities=len(policy.get('co_gis', {}).get('authorities', {})),
                             resolver_path=(policy.get('address_resolution', {}).get('provider', 'configured')

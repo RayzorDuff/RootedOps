@@ -858,19 +858,47 @@ def audit_configs(
         erp_item_reviews, as_of=ref_date, warn_days=warn_days, failures=failures, warnings=warnings
     )
 
-    # 6. A published rate change needs its reviewed WooCommerce rate ID before GIS starts returning it.
-    for expected in expected_rates:
-        name, _, rate = expected.partition('=')
-        authorities = (((config.get('channel_tax_policy') or {}).get('co_gis') or {}).get('authorities') or {})
-        matched = {key: row for key, row in authorities.items() if name.lower() in str(row.get('name', '')).lower()}
-        missing = [key for key, row in matched.items()
-                   if rate not in ((row.get('tax_types') or {}).get('Sales') or {}).get('rate_ids', {})]
-        if not name or not rate or not matched or missing:
+    # 6. Validate dynamic Colorado jurisdiction policy (if enabled) or static upcoming rate registration.
+    co_gis_cfg = ((config.get('channel_tax_policy') or {}).get('co_gis') or {})
+    dyn_cfg = co_gis_cfg.get('dynamic_jurisdictions') if isinstance(co_gis_cfg, dict) else None
+    dyn_active = isinstance(dyn_cfg, dict) and dyn_cfg.get('enabled') is True
+    if dyn_active:
+        erp_app_root = str(Path(__file__).resolve().parents[1] / 'erpnext' / 'apps' / 'rootedops_commerce')
+        if erp_app_root not in sys.path:
+            sys.path.insert(0, erp_app_root)
+        from rootedops_commerce.co_gis_policy import ColoradoGISPolicyError, validate_dynamic_config
+        try:
+            validate_dynamic_config(dyn_cfg, ref_date.isoformat())
+        except ColoradoGISPolicyError as err:
             failures.append({
-                'code': 'upcoming_rate_unregistered', 'path': 'channel_tax_policy.co_gis.authorities',
-                'message': (f"No reviewed Woo rate ID for {name!r} at {rate}: "
-                            f"{', '.join(missing) or 'no matching authority'}."),
+                'code': err.reason,
+                'path': 'channel_tax_policy.co_gis.dynamic_jurisdictions',
+                'message': str(err),
             })
+        reg = dyn_cfg.get('administration_registry') or {}
+        reg_stop = _try_parse_iso_date(reg.get('valid_through')) if isinstance(reg, dict) else None
+        if reg_stop is not None and 0 <= (reg_stop - ref_date).days <= warn_days:
+            warnings.append({
+                'code': 'co_gis_registry_expiring_soon',
+                'path': 'channel_tax_policy.co_gis.dynamic_jurisdictions.administration_registry',
+                'message': (
+                    f"Colorado administration metadata expires on {reg_stop.isoformat()} "
+                    f"({(reg_stop - ref_date).days} days remaining as of {ref_date.isoformat()})."
+                ),
+            })
+    else:
+        for expected in expected_rates:
+            name, _, rate = expected.partition('=')
+            authorities = (co_gis_cfg.get('authorities') or {}) if isinstance(co_gis_cfg, dict) else {}
+            matched = {key: row for key, row in authorities.items() if name.lower() in str(row.get('name', '')).lower()}
+            missing = [key for key, row in matched.items()
+                       if rate not in ((row.get('tax_types') or {}).get('Sales') or {}).get('rate_ids', {})]
+            if not name or not rate or not matched or missing:
+                failures.append({
+                    'code': 'upcoming_rate_unregistered', 'path': 'channel_tax_policy.co_gis.authorities',
+                    'message': (f"No reviewed Woo rate ID for {name!r} at {rate}: "
+                                f"{', '.join(missing) or 'no matching authority'}."),
+                })
 
     active_policies = [p for p in policies if p['active']]
     active_rdfs = [r for r in rdf_entries if r['active']]

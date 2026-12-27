@@ -179,6 +179,16 @@ second list of products that may be sold.
 - Order admission takes its mappings from MushroomProcess's active cohort without a minimum size. A line without
   a MushroomProcess mapping is held for ERPNext entry; no inventory identity is created.
 
+### Dynamic Colorado jurisdiction and rate resolution
+
+When `co_gis.dynamic_jurisdictions.enabled` is `true`, standing business tax rules remain covered by `policy_sha256` while newly observed Colorado jurisdictions and rate fractions are treated as transaction data rather than policy changes:
+
+- `co_gis.dynamic_jurisdictions` defines `collection_scope` (`state: "CO"`, `allowed_levels`, `allowed_tax_types`, `require_state_row`), dated `administration_registry` (`source_reference`, `valid_from`, `valid_through`, `default_by_level`, home-rule/SUTS `overrides`, `blocked_jurisdictions`), `liability_routing` (`by_route`, optional `by_level` within an authorized route, optional `by_jurisdiction`), and optional `optional_freight` (`allowed_routes`, `review_reference`, `authority_references`, `excluded_jurisdictions`).
+- `/calculate` returns deterministic dynamic rate specifications keyed by `co:<24-hex>` with `dynamic: true`, `rate_percent`, and canonical `native_label`. `rootedops-jurisdiction.php` resolves or atomically inserts an append-only row in `wp_woocommerce_tax_rates` under reserved class `rootedops-co-evidence` using MySQL `GET_LOCK` and double-checked reads, never modifying or deleting historic rate rows.
+- `/verify` independently obtains the Colorado GIS determination, extracts a bijective `co_gis_rate_ids` map (`co:<24-hex>` -> numeric Woo `rate_id`) from the order's `tax_lines`, verifies line and total arithmetic, and signs `co_gis` plus `co_gis_rate_ids` inside `rootedops_checkout_tax_v1` (`determination_sha256`).
+- The order worker and ERPNext (`rootedops_commerce.co_gis_policy.effective_rule` and `tax_contract.validate_channel_evidence`) replay the exact same standing policy (`policy_sha256` unchanged), verify `co_gis_rate_ids` and every enriched component field (`rate_percent`, `tax_type`, `location_code`, `effective_date`, `administration_route`, `remittance_channel`, `account_head`), verify the target ERP Liability account, and persist the complete breakdown in the immutable `Commerce External Receipt`.
+- Legacy static `co_gis.authorities` policies (without `dynamic_jurisdictions.enabled: true`) and previously signed proofs remain backward compatible. Unreviewed remittance routes, blocked jurisdictions, expired administration metadata, unreviewed home-rule paid freight, provider outages and address mismatches fail closed before payment with bounded diagnostic reasons.
+
 Version 2 verifies signed, tax-exclusive USD shipments using a single reviewed
 Woo method instance. It verifies the approved rate percentage against each
 allocation using the net merchandise amount or the separately stated freight
