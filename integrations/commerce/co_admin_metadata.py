@@ -17,7 +17,8 @@ Responsibility boundary:
 """
 import argparse
 import csv
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+import fcntl
 import hashlib
 from html.parser import HTMLParser
 import json
@@ -47,7 +48,13 @@ from rootedops_commerce.co_gis_policy import (  # noqa: E402
 )
 
 CACHE_ENV = 'COMMERCE_CO_ADMIN_METADATA_CACHE'
+DEFAULT_CACHE_PATH = Path('/var/lib/rootedops-tax-metadata/co-admin-metadata.json')
+DEFAULT_STATE_NAME = 'co-admin-metadata-state.json'
+DEFAULT_LOCK_NAME = 'tax-metadata.lock'
 DEFAULT_MAX_AGE_DAYS = 14
+DEFAULT_WARN_EXPIRY_DAYS = 14
+BASE_RETRY_BACKOFF_SECONDS = 1800
+MAX_RETRY_BACKOFF_SECONDS = 21600
 ALLOWED_CDOR_HOST = 'tax.colorado.gov'
 MAX_FETCH_BYTES = 16 * 1024 * 1024
 LOOKUP_INDEX_URL = 'https://tax.colorado.gov/how-to-look-up-sales-use-tax-rates'
@@ -904,11 +911,65 @@ def resolve_admin_evidence(evidence: dict, day: str, *, cache: dict | None = Non
     }
 
 
+def state_path_for_cache(cache_path: Path | str) -> Path:
+    p = Path(cache_path)
+    return p.parent / DEFAULT_STATE_NAME
+
+
+def _load_lifecycle_state(state_path: Path) -> dict:
+    try:
+        raw = state_path.read_text(encoding='utf-8')
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def compute_alert_status(cache_status: str, *, days_until_expiry: int | None,
+                         warn_expiry_days: int, consecutive_failures: int,
+                         last_error: str | None) -> dict:
+    codes = []
+    level = 'ok'
+    if cache_status in ('missing', 'invalid', 'expired', 'stale'):
+        codes.append(f'cache_{cache_status}')
+        level = 'error'
+    if days_until_expiry is not None and 0 <= days_until_expiry <= warn_expiry_days:
+        codes.append('cache_expiring_soon')
+        if level == 'ok':
+            level = 'warning'
+    if consecutive_failures >= 3:
+        codes.append('refresh_failing_repeatedly')
+        level = 'error'
+    elif consecutive_failures > 0:
+        codes.append('refresh_retry_pending')
+        if level == 'ok':
+            level = 'warning'
+    if level == 'error':
+        action = (
+            'Inspect n8n workflow RoTaxMeta0000001 and rootedops-tax-metadata.socket health; '
+            'verify tax.colorado.gov reachability and cache permissions.'
+        )
+    elif level == 'warning':
+        action = (
+            'Monitor automatic retry or upcoming CDOR DR 1002 publication; '
+            'last-known-good metadata remains active within its approved bounds.'
+        )
+    else:
+        action = None
+    return {
+        'level': level,
+        'codes': codes,
+        'action': action,
+        'last_error': last_error if consecutive_failures > 0 else None,
+    }
+
+
 class AdminMetadataCache:
     """Atomic, mtime/inode-checked file loader for `checkout_tax.py` (reloads with zero restart)."""
 
-    def __init__(self, path: Path | str, *, enforce_minimums: bool = True):
+    def __init__(self, path: Path | str, *, enforce_minimums: bool = True, state_path: Path | str | None = None):
         self.path = Path(path)
+        self.state_path = Path(state_path) if state_path is not None else state_path_for_cache(self.path)
         self._enforce_minimums = enforce_minimums
         self._stat_key = None
         self._cached = None
@@ -922,9 +983,14 @@ class AdminMetadataCache:
             return None
         key = (st.st_ino, st.st_mtime_ns, st.st_size)
         if key != self._stat_key or self._cached is None:
-            raw = self.path.read_text(encoding='utf-8')
-            self._cached = json.loads(raw)
-            self._stat_key = key
+            try:
+                raw = self.path.read_text(encoding='utf-8')
+                self._cached = json.loads(raw)
+                self._stat_key = key
+            except (OSError, ValueError):
+                self._stat_key = None
+                self._cached = None
+                return None
         return self._cached
 
     def resolve(self, evidence: dict, day: str, *, max_age_days: int | None = DEFAULT_MAX_AGE_DAYS) -> dict:
@@ -934,32 +1000,67 @@ class AdminMetadataCache:
             enforce_minimums=self._enforce_minimums,
         )
 
-    def health_status(self, day: str, *, max_age_days: int = DEFAULT_MAX_AGE_DAYS) -> dict:
+    def health_status(self, day: str, *, max_age_days: int = DEFAULT_MAX_AGE_DAYS,
+                      warn_expiry_days: int = DEFAULT_WARN_EXPIRY_DAYS) -> dict:
+        state = _load_lifecycle_state(self.state_path)
+        failures = int(state.get('consecutive_failures') or 0)
+        last_error = state.get('last_error')
+        lifecycle = {
+            'last_attempt_at': state.get('last_attempt_at'),
+            'last_success_at': state.get('last_success_at'),
+            'last_outcome': state.get('last_outcome'),
+            'last_error': last_error,
+            'consecutive_failures': failures,
+            'next_retry_after': state.get('next_retry_after'),
+            'next_scheduled_run_at': state.get('next_scheduled_run_at'),
+            'last_correlation_id': state.get('last_correlation_id'),
+        }
         cache = self.load()
         if cache is None:
-            return {'status': 'missing', 'path_configured': True}
+            alert = compute_alert_status('missing', days_until_expiry=None,
+                                         warn_expiry_days=warn_expiry_days,
+                                         consecutive_failures=failures, last_error=last_error)
+            return {'status': 'missing', 'path_configured': True, 'max_age_days': max_age_days,
+                    **lifecycle, 'alert': alert}
         try:
             validate_metadata_cache(cache, day=None, max_age_days=None, enforce_minimums=self._enforce_minimums)
         except ValueError:
-            return {'status': 'invalid', 'path_configured': True}
+            alert = compute_alert_status('invalid', days_until_expiry=None,
+                                         warn_expiry_days=warn_expiry_days,
+                                         consecutive_failures=failures, last_error=last_error)
+            return {'status': 'invalid', 'path_configured': True, 'max_age_days': max_age_days,
+                    **lifecycle, 'alert': alert}
         gen_dt = datetime.fromisoformat(cache['generated_at'].replace('Z', '+00:00'))
-        age_days = (date.fromisoformat(day) - gen_dt.date()).days
+        ref_date = date.fromisoformat(day)
+        age_days = (ref_date - gen_dt.date()).days
+        valid_through_date = date.fromisoformat(cache['valid_through'])
+        days_until_expiry = (valid_through_date - ref_date).days
         if not (cache['valid_from'] <= day <= cache['valid_through']):
             status = 'expired'
         elif age_days > max_age_days or age_days < -1:
             status = 'stale'
         else:
             status = 'fresh'
+        alert = compute_alert_status(status, days_until_expiry=days_until_expiry,
+                                     warn_expiry_days=warn_expiry_days,
+                                     consecutive_failures=failures, last_error=last_error)
         return {
             'status': status,
             'source': 'cdor_metadata_cache',
             'generated_at': cache['generated_at'],
             'valid_from': cache['valid_from'],
             'valid_through': cache['valid_through'],
+            'days_until_expiry': days_until_expiry,
             'age_days': age_days,
             'max_age_days': max_age_days,
             'cache_sha256': cache['cache_sha256'],
+            'sources': {
+                k: {field: v[field] for field in ('edition', 'effective_date', 'sha256', 'record_count') if field in v}
+                for k, v in cache['sources'].items()
+            },
             'completeness': cache['completeness'],
+            **lifecycle,
+            'alert': alert,
         }
 
 
@@ -1029,7 +1130,7 @@ def discover_official_tax_memo_url(changes_html: bytes) -> str | None:
     return urljoin(RATE_CHANGES_URL, matches[0])
 
 
-def atomic_write_json(path: Path, payload: dict, *, mode: int = 0o644) -> None:
+def atomic_write_json(path: Path, payload: dict, *, mode: int = 0o640) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     raw = json.dumps(payload, indent=2, sort_keys=True) + '\n'
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix='.co-admin-metadata-')
@@ -1040,8 +1141,194 @@ def atomic_write_json(path: Path, payload: dict, *, mode: int = 0o644) -> None:
             os.fsync(handle.fileno())
         os.chmod(tmp, mode)
         os.replace(tmp, path)
+        dir_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
     finally:
         Path(tmp).unlink(missing_ok=True)
+
+
+def run_managed_refresh(
+    *,
+    cache_path: Path,
+    state_path: Path | None = None,
+    lock_path: Path | None = None,
+    interval_seconds: int = 21600,
+    max_age_hours: int = 20,
+    warn_expiry_days: int = DEFAULT_WARN_EXPIRY_DAYS,
+    force: bool = False,
+    reason: str = 'scheduled',
+    correlation_id: str | None = None,
+    now_dt: datetime | None = None,
+    refresher=None,
+    enforce_minimums: bool = True,
+) -> tuple[int, dict]:
+    """Execute one locked, backoff-aware, last-known-good-preserving metadata refresh cycle.
+
+    Returns ``(http_status, sanitized_body)`` suitable for n8n orchestration and monitoring.
+    """
+    cache_path = Path(cache_path)
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    resolved_state = Path(state_path) if state_path is not None else state_path_for_cache(cache_path)
+    resolved_lock = Path(lock_path) if lock_path is not None else (cache_path.parent / DEFAULT_LOCK_NAME)
+    current_dt = (now_dt or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    now_iso = current_dt.strftime('%Y-%m-%dT%H:%M:%SZ')
+    today = current_dt.date().isoformat()
+    next_run_iso = (current_dt + timedelta(seconds=interval_seconds)).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+    lock_fd = open(resolved_lock, 'a', encoding='utf-8')
+    try:
+        try:
+            fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return 409, {
+                'component': 'tax_metadata',
+                'status': 'busy',
+                'detail': 'Another Colorado tax metadata refresh is already in progress',
+                'correlation_id': correlation_id,
+            }
+
+        state = _load_lifecycle_state(resolved_state)
+        loader = AdminMetadataCache(cache_path, enforce_minimums=enforce_minimums, state_path=resolved_state)
+        existing_cache = loader.load()
+        existing_valid = False
+        existing_age_hours = None
+        existing_sha = None
+        if existing_cache is not None:
+            try:
+                validate_metadata_cache(existing_cache, day=today, max_age_days=None,
+                                        enforce_minimums=enforce_minimums)
+                existing_valid = True
+                existing_sha = existing_cache['cache_sha256']
+                gen_dt = datetime.fromisoformat(existing_cache['generated_at'].replace('Z', '+00:00'))
+                existing_age_hours = max(0.0, (current_dt - gen_dt).total_seconds() / 3600.0)
+            except ValueError:
+                existing_valid = False
+
+        # Respect exponential backoff after transient upstream failures unless explicitly forced.
+        next_retry_raw = state.get('next_retry_after')
+        if next_retry_raw and not force:
+            try:
+                retry_dt = datetime.fromisoformat(str(next_retry_raw).replace('Z', '+00:00'))
+                if current_dt < retry_dt:
+                    state['next_scheduled_run_at'] = next_run_iso
+                    state['last_correlation_id'] = correlation_id
+                    atomic_write_json(resolved_state, state)
+                    health = loader.health_status(today, warn_expiry_days=warn_expiry_days)
+                    return 200, {
+                        'component': 'tax_metadata',
+                        'status': 'backoff',
+                        'reason': reason,
+                        'correlation_id': correlation_id,
+                        'observed_at': now_iso,
+                        'next_retry_after': next_retry_raw,
+                        'last_error': state.get('last_error'),
+                        'consecutive_failures': int(state.get('consecutive_failures') or 0),
+                        'last_known_good_preserved': existing_valid,
+                        'cache': health,
+                    }
+            except ValueError:
+                pass
+
+        # Skip redundant upstream fetches when the cache is already valid and within max_age_hours.
+        if existing_valid and not force and existing_age_hours is not None and existing_age_hours < max_age_hours:
+            state['next_scheduled_run_at'] = next_run_iso
+            state['last_correlation_id'] = correlation_id
+            state['last_outcome'] = 'idle'
+            atomic_write_json(resolved_state, state)
+            health = loader.health_status(today, warn_expiry_days=warn_expiry_days)
+            expiring = health.get('days_until_expiry') is not None and health['days_until_expiry'] <= warn_expiry_days
+            return 200, {
+                'component': 'tax_metadata',
+                'status': 'attention' if expiring else 'idle',
+                'refreshed': False,
+                'changed': False,
+                'reason': reason,
+                'correlation_id': correlation_id,
+                'observed_at': now_iso,
+                'next_scheduled_run_at': next_run_iso,
+                'cache': health,
+            }
+
+        # Perform authoritative upstream refresh into cache_path (atomic write ONLY after validation).
+        try:
+            if refresher is not None:
+                new_cache = refresher(cache_path)
+                validate_metadata_cache(new_cache, day=None, max_age_days=None,
+                                        enforce_minimums=enforce_minimums)
+                if not cache_path.is_file() or json.loads(cache_path.read_text(encoding='utf-8')).get('cache_sha256') != new_cache['cache_sha256']:
+                    atomic_write_json(cache_path, new_cache)
+            else:
+                new_cache = refresh_cache(output=cache_path, enforce_minimums=enforce_minimums)
+            changed = existing_sha != new_cache['cache_sha256']
+            state.update({
+                'last_attempt_at': now_iso,
+                'last_success_at': now_iso,
+                'last_outcome': 'ok',
+                'last_error': None,
+                'consecutive_failures': 0,
+                'next_retry_after': None,
+                'next_scheduled_run_at': next_run_iso,
+                'last_correlation_id': correlation_id,
+                'last_reason': reason,
+                'last_cache_sha256': new_cache['cache_sha256'],
+            })
+            atomic_write_json(resolved_state, state)
+            health = loader.health_status(today, warn_expiry_days=warn_expiry_days)
+            expiring = health.get('days_until_expiry') is not None and health['days_until_expiry'] <= warn_expiry_days
+            return 200, {
+                'component': 'tax_metadata',
+                'status': 'attention' if expiring else 'ok',
+                'refreshed': True,
+                'changed': changed,
+                'reason': reason,
+                'correlation_id': correlation_id,
+                'observed_at': now_iso,
+                'next_scheduled_run_at': next_run_iso,
+                'cache_sha256': new_cache['cache_sha256'],
+                'valid_from': new_cache['valid_from'],
+                'valid_through': new_cache['valid_through'],
+                'completeness': new_cache['completeness'],
+                'cache': health,
+            }
+        except Exception as exc:
+            # Preserve existing last-known-good cache completely untouched!
+            failures = int(state.get('consecutive_failures') or 0) + 1
+            backoff_sec = min(BASE_RETRY_BACKOFF_SECONDS * (2 ** (failures - 1)), MAX_RETRY_BACKOFF_SECONDS)
+            retry_iso = (current_dt + timedelta(seconds=backoff_sec)).strftime('%Y-%m-%dT%H:%M:%SZ')
+            sanitized_err = f'{type(exc).__name__}: {str(exc)[:180]}'
+            state.update({
+                'last_attempt_at': now_iso,
+                'last_outcome': 'error',
+                'last_error': sanitized_err,
+                'consecutive_failures': failures,
+                'next_retry_after': retry_iso,
+                'next_scheduled_run_at': next_run_iso,
+                'last_correlation_id': correlation_id,
+                'last_reason': reason,
+            })
+            atomic_write_json(resolved_state, state)
+            health = loader.health_status(today, warn_expiry_days=warn_expiry_days)
+            return 502, {
+                'component': 'tax_metadata',
+                'status': 'error',
+                'refreshed': False,
+                'reason': reason,
+                'correlation_id': correlation_id,
+                'observed_at': now_iso,
+                'error': sanitized_err,
+                'consecutive_failures': failures,
+                'next_retry_after': retry_iso,
+                'last_known_good_preserved': existing_valid,
+                'cache': health,
+            }
+    finally:
+        try:
+            fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
+        finally:
+            lock_fd.close()
 
 
 def refresh_cache(

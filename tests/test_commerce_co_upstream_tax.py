@@ -769,8 +769,11 @@ class UpstreamDrivenColoradoTaxTests(unittest.TestCase):
         ops_doc = (ROOT / 'docs' / 'operations' / 'commerce.md').read_text(encoding='utf-8')
         self.assertIn('--confirm-policy-sha256', ops_doc)
         self.assertNotIn('--confirm-sha256', ops_doc)
-        self.assertIn('integrations/commerce/co_admin_metadata.py refresh', ops_doc)
+        self.assertIn('enable-catalog', ops_doc)
+        self.assertIn('--component tax-metadata', ops_doc)
+        self.assertIn('RoTaxMeta0000001', ops_doc)
         self.assertIn('scripts/commerce_co_dynamic_policy.py prepare', ops_doc)
+        self.assertNotIn('integrations/commerce/co_admin_metadata.py refresh', ops_doc)
         self.assertNotIn('config/co-tax-registry/', ops_doc)
         self.assertNotIn('commerce_co_admin_registry.py', ops_doc)
 

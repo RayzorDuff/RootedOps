@@ -33,6 +33,8 @@ GENERATED = {
                                         'n8n reads it from this .env when its container is recreated; project catalog-requests again'),
     'COMMERCE_CATALOG_METADATA_TOKEN': (lambda: secrets.token_urlsafe(48),
                                         'n8n reads it from this .env when its container is recreated; project catalog-metadata again'),
+    'COMMERCE_TAX_METADATA_TOKEN': (lambda: secrets.token_urlsafe(48),
+                                    'n8n reads it from this .env when its container is recreated; project tax-metadata again'),
     'COMMERCE_ORDER_OPERATOR_TOKEN': (lambda: secrets.token_urlsafe(48),
                                       'set the same bearer token in the Appsmith order admission datasource; project operator again'),
 }

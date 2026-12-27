@@ -9,14 +9,22 @@ import logging
 import os
 from pathlib import Path
 import re
+import threading
+import time
+from urllib.request import ProxyHandler, Request, build_opener
 from uuid import uuid4
 from wsgiref.simple_server import WSGIRequestHandler, make_server
 
 import checkout_catalog
 from checkout_co_gis import cart_rates, determine, dynamic_enabled, extract_rate_bindings, scope, with_item_reviews
-from co_admin_metadata import AdminMetadataCache, CACHE_ENV as CO_ADMIN_METADATA_ENV, DEFAULT_MAX_AGE_DAYS
+from co_admin_metadata import (
+    AdminMetadataCache,
+    CACHE_ENV as CO_ADMIN_METADATA_ENV,
+    DEFAULT_CACHE_PATH as CO_ADMIN_METADATA_DEFAULT_PATH,
+    DEFAULT_MAX_AGE_DAYS,
+)
 from co_ttr import DATASET as CO_TTR_DATASET, PROVIDER as CO_TTR_PROVIDER, TOKEN_ENV as CO_TTR_TOKEN, ColoradoGIS
-from destination_jurisdiction import FIELDS, METADATA_KEY, address_identity, attest, broker_lookup, policy_digest
+from destination_jurisdiction import FIELDS, METADATA_KEY, RefuseRedirect, address_identity, attest, broker_lookup, policy_digest
 from draft_mapping import cents
 from orders import OrderReview, normalize_order, woo_source
 
@@ -33,7 +41,77 @@ TRANSIENT = frozenset({
 TRANSIENT_COLLECTION_REASONS = frozenset({
     'administration_metadata_unavailable', 'administration_metadata_stale', 'administration_metadata_expired',
 })
+RECONCILE_TRIGGER_REASONS = frozenset({
+    'municipality_administration_unmatched',
+    'administration_metadata_unavailable',
+    'administration_metadata_stale',
+    'administration_metadata_expired',
+})
+DEFAULT_RECONCILE_COOLDOWN_SECONDS = 900
 LOG = logging.getLogger('rootedops.checkout_tax')
+
+
+class MetadataReconcileTrigger:
+    """Bounded, cooldown-protected, non-blocking trigger to the authenticated local tax-metadata endpoint.
+
+    Ensures an unmatched municipality or stale metadata cache automatically kicks off authoritative
+    CDOR reconciliation without ever blocking checkout indefinitely or hammering upstream CDOR.
+    """
+
+    def __init__(self, endpoint_url: str, token: str, *, cooldown_seconds: int = DEFAULT_RECONCILE_COOLDOWN_SECONDS,
+                 opener=None, clock=time.monotonic, background: bool = True):
+        self._url = endpoint_url.rstrip('/') + '/v1/run'
+        self._token = token.strip()
+        self._cooldown = max(1, int(cooldown_seconds))
+        self._opener = opener or build_opener(ProxyHandler({}), RefuseRedirect)
+        self._clock = clock
+        self._background = background
+        self._lock = threading.Lock()
+        self._last_trigger = None
+        self._in_flight = False
+
+    def trigger(self, reason: str, correlation: str) -> bool:
+        with self._lock:
+            now = self._clock()
+            if self._in_flight:
+                return False
+            if self._last_trigger is not None and (now - self._last_trigger) < self._cooldown:
+                return False
+            self._last_trigger = now
+            self._in_flight = True
+
+        def _dispatch():
+            try:
+                body = json.dumps({
+                    'reason': 'reconcile_unmatched',
+                    'force': True,
+                    'interval_seconds': 21600,
+                    'max_age_hours': 20,
+                }).encode()
+                req = Request(
+                    self._url,
+                    data=body,
+                    headers={
+                        'Authorization': 'Bearer ' + self._token,
+                        'Content-Type': 'application/json',
+                        'X-Correlation-Id': f'checkout-{correlation[:48]}',
+                    },
+                    method='POST',
+                )
+                with self._opener.open(req, timeout=10) as resp:
+                    resp.read(4096)
+            except Exception:
+                LOG.warning('tax_metadata_reconcile_trigger_failed reason=%s correlation=%s', reason, correlation)
+            finally:
+                with self._lock:
+                    self._in_flight = False
+
+        if self._background:
+            thread = threading.Thread(target=_dispatch, name='co-tax-meta-reconcile', daemon=True)
+            thread.start()
+        else:
+            _dispatch()
+        return True
 
 
 class PrivateRequestHandler(WSGIRequestHandler):
@@ -298,7 +376,8 @@ def _admin_metadata_health(policy, admin_metadata, day):
 
 
 def application(config, token, secret, *, resolver=None, calculator=None, catalog=None,
-                admin_metadata=None, clock=lambda: int(datetime.now(timezone.utc).timestamp())):
+                admin_metadata=None, reconcile_trigger=None,
+                clock=lambda: int(datetime.now(timezone.utc).timestamp())):
     policy = config['channel_tax_policy']
     if (not re.fullmatch(r'[A-Za-z0-9_-]{43,128}', token)
             or token == secret or not isinstance(secret, str) or len(secret) < 32
@@ -362,6 +441,14 @@ def application(config, token, secret, *, resolver=None, calculator=None, catalo
                         for safe_key in ('administration_route', 'tax_calculated'):
                             if safe_key in error.details:
                                 body[safe_key] = error.details[safe_key]
+                    if (reconcile_trigger is not None
+                            and error.code == 'tax_collection_scope_review'
+                            and error.reason in RECONCILE_TRIGGER_REASONS):
+                        triggered = (reconcile_trigger.trigger(error.reason, correlation)
+                                     if hasattr(reconcile_trigger, 'trigger')
+                                     else bool(reconcile_trigger(error.reason, correlation)))
+                        if triggered:
+                            body['reconciliation_triggered'] = True
                 except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError):
                     status, body = '422 Unprocessable Entity', {'error': 'checkout_review', 'correlation': correlation}
                 if 'error' in body:
@@ -408,6 +495,24 @@ def checkout_runtime(credential, environment):
     return current
 
 
+def configured_admin_metadata(settings, environment):
+    """Resolve the read-only CDOR administration metadata cache loader and optional reconcile trigger."""
+    policy = settings.get('channel_tax_policy') or {}
+    cache_path = (environment.get(CO_ADMIN_METADATA_ENV) or '').strip()
+    if not cache_path and dynamic_enabled(policy):
+        meta_cfg = (policy.get('co_gis') or {}).get('dynamic_jurisdictions', {}).get('administration_metadata')
+        if isinstance(meta_cfg, dict) and meta_cfg.get('mode', 'upstream_or_cache') == 'upstream_or_cache':
+            cache_path = str(CO_ADMIN_METADATA_DEFAULT_PATH)
+    admin_metadata = AdminMetadataCache(cache_path) if cache_path else None
+    meta_url = (environment.get('COMMERCE_TAX_METADATA_URL') or '').strip()
+    meta_token = (environment.get('COMMERCE_TAX_METADATA_TOKEN') or '').strip()
+    reconcile_trigger = (
+        MetadataReconcileTrigger(meta_url, meta_token)
+        if meta_url and len(meta_token) >= 43 else None
+    )
+    return admin_metadata, reconcile_trigger
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', type=Path, required=True)
@@ -422,8 +527,7 @@ if __name__ == '__main__':
         catalog = checkout_catalog.configured(settings, os.environ)
         calculator = (ColoradoGIS(os.environ.get(CO_TTR_TOKEN)).determine
                       if settings['channel_tax_policy'].get('co_gis') else None)
-        cache_path = os.environ.get(CO_ADMIN_METADATA_ENV)
-        admin_metadata = AdminMetadataCache(cache_path) if cache_path else None
+        admin_metadata, reconcile_trigger = configured_admin_metadata(settings, os.environ)
     except (KeyError, TypeError, ValueError):
         parser.error('Invalid private checkout jurisdiction resolver configuration')
 
@@ -434,7 +538,7 @@ if __name__ == '__main__':
             current = checkout_runtime(args.config, os.environ)
             current_service = application(current, os.environ['COMMERCE_CHECKOUT_TAX_TOKEN'], os.environ[KEY_ENV],
                                           resolver=resolver, calculator=calculator, catalog=catalog,
-                                          admin_metadata=admin_metadata)
+                                          admin_metadata=admin_metadata, reconcile_trigger=reconcile_trigger)
         except (OSError, KeyError, ValueError, TypeError):
             respond('503 Service Unavailable', [('Content-Type', 'application/json')])
             return [b'{"error":"checkout_unavailable"}']

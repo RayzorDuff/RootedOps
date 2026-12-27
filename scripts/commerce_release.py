@@ -42,8 +42,8 @@ BENCH = '/home/frappe/frappe-bench/apps/rootedops_commerce'
 GRANTS = "has_function_privilege('{role}', 'public.mp_commerce_record_completion(jsonb)', 'EXECUTE')"
 FENCED = ('rootedops-order-admission', 'rootedops-stock-publisher', 'rootedops-commerce-notifications', 'rootedops-woo-scheduler',
           'rootedops-catalog-tax', 'rootedops-postage-reconciliation')
-FENCED_SOCKETS = ('rootedops-catalog-requests.socket', 'rootedops-catalog-metadata.socket')
-FENCED_CATALOG_WORKFLOWS = ('RoCatRequests001', 'RoCatMetadata001', 'RoCatOutcomes001')
+FENCED_SOCKETS = ('rootedops-catalog-requests.socket', 'rootedops-catalog-metadata.socket', 'rootedops-tax-metadata.socket')
+FENCED_CATALOG_WORKFLOWS = ('RoCatRequests001', 'RoCatMetadata001', 'RoTaxMeta0000001', 'RoCatOutcomes001')
 REQUIRED_INTERNAL_STEPS = {
     'mushroomprocess_migrations': 'mp_container',
     'mushroomprocess_role_verification': 'mp_container',

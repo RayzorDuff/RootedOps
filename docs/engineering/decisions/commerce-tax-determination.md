@@ -113,33 +113,35 @@ inside `channel_tax_policy`:
   a sanitized `--inspect-raw-schema` CLI mode for public civic probes so the
   operator can confirm live raw payload keys without exposing credentials or PII.
 - **Why a minimal, automatically refreshed source-derived cache is retained (`integrations/commerce/co_admin_metadata.py`):**
-  Based on the 2026-12-13 SUTS method reference and observed civic responses,
-  `automation.rates.list` returns `address`, `jurisdictionCode`,
-  `productService`, `totalSalesTax`, and `salesTax[]` (`jurisdiction`, `type`,
-  `answer`, `value`, `taxType`) without confirmed per-row self-collecting or
-  SUTS participation flags (whereas CDOR's public web UI at
+  The operator confirmed on live upstream credentials (`2026-12-27`, Greeley
+  civic probe, classification `1`, location `03-0057`, 3 rows) that
+  `automation.rates.list` returns top-level keys `address`, `jurisdictionCode`,
+  `productService`, `salesTax`, and `totalSalesTax`, and row keys `answer`,
+  `jurisdiction`, `taxType`, `type`, and `value`, with **no** native effective-date,
+  administration, or SUTS participation fields (whereas CDOR's public web UI at
   `https://salestaxlookup.colorado.gov/` renders self-administered indicators
   using a browser frontend endpoint that is not a documented merchant API).
   To avoid assuming any unfamiliar municipality is state-administered when
   upstream omits those flags, `co_admin_metadata.py` maintains a minimal,
-  automatically refreshed, runtime-only metadata cache restricted **solely** to
-  municipality administration classification (`state_administered`,
-  `home_rule_suts`, `home_rule_direct`) and effective-dated transitions derived
-  directly from official CDOR publications ([DR 1002](https://tax.colorado.gov/DR1002),
+  automatically refreshed, runtime-only metadata cache (`/var/lib/rootedops-tax-metadata/co-admin-metadata.json`)
+  restricted **solely** to municipality administration classification
+  (`state_administered`, `home_rule_suts`, `home_rule_direct`) and
+  effective-dated transitions derived directly from official CDOR publications
+  ([DR 1002](https://tax.colorado.gov/DR1002),
   [SUTS Participating Jurisdictions](https://tax.colorado.gov/SUTS-Jurisdictions),
   and [CDOR sales tax rate changes](https://tax.colorado.gov/sales-tax-rate-changes)
   Tax Memos). It stores zero tax rates, zero product taxability rules, and zero
   ZIP tables; stays out of Git and out of `policy_sha256`; carries SHA-256
   source provenance, completeness bounds (`self_collecting_total >= 60`,
   `state_administered_municipal_count >= 150`), a tamper-evident `cache_sha256`
-  seal, and freshness bounds (`max_cache_age_days`); refreshes independently of
-  individual customer orders; reloads atomically via mtime/inode check in
-  `checkout_tax.py` with zero service restarts or policy deployments; applies
-  effective-dated transitions (e.g., Gypsum moving from `home_rule_suts` to
-  `state_administered` and Sugar City adopting a municipal tax on `2027-01-01`)
-  automatically on the date boundary; and is bypassed automatically if upstream
-  GIS supplies administration and SUTS fields natively. Unmatched municipal GIS
-  identities never default to `state_administered` (`default_by_level.municipal = "unmatched"`).
+  seal, and freshness bounds (`max_cache_age_days`); reloads atomically via
+  mtime/inode check in `checkout_tax.py` with zero service restarts or policy
+  deployments; applies effective-dated transitions (e.g., Gypsum moving from
+  `home_rule_suts` to `state_administered` and Sugar City adopting a municipal
+  tax on `2027-01-01`) automatically on the date boundary; and is bypassed
+  automatically if upstream GIS supplies administration and SUTS fields
+  natively. Unmatched municipal GIS identities never default to
+  `state_administered` (`default_by_level.municipal = "unmatched"`).
 - **RootedOps business configuration (`co_gis.dynamic_jurisdictions`):**
   `channel_tax_policy` (`policy_sha256`) holds ONLY reviewed business rules:
   `collection_scope`, `administration_metadata` trust/freshness settings
@@ -174,17 +176,58 @@ inside `channel_tax_policy`:
      `liability_account_unconfigured`, plus safe `administration_route`),
      preventing unauthorized collection or incorrect financial posting without
      misreporting a generic tax calculation failure.
-- **Execution placement (`integration-architecture.md`):**
+- **Execution placement & fully automatic metadata lifecycle (`integration-architecture.md`):**
   WooCommerce registers its own native `wp_woocommerce_tax_rates` rows
   atomically inside its owning application boundary (`rootedops-jurisdiction.php`)
   using MySQL `GET_LOCK` and double-checked reads. `rootedops-checkout-tax.service`
-  remains read-only (`ProtectSystem=strict`) with zero WooCommerce DB
-  credentials, reloading refreshed metadata cache files atomically and surfacing
-  `colorado_admin_metadata` freshness/provenance on `GET /health` for remote
-  monitoring without SSH. No new standalone polling daemon or unapproved systemd
-  timer is added; scheduled refreshes of `co_admin_metadata.py refresh` run
-  independently of customer orders via operator-approved scheduling or an
-  authenticated n8n orchestration workflow.
+  remains read-only (`ProtectSystem=strict`, `User=dankmushrooms`,
+  `Group=dankmushrooms`) with zero WooCommerce DB credentials, defaulting to
+  `/var/lib/rootedops-tax-metadata/co-admin-metadata.json` when
+  `administration_metadata.mode == "upstream_or_cache"`, reloading refreshed
+  cache files atomically, and surfacing full `colorado_admin_metadata` freshness,
+  provenance, retry, and `alert` telemetry on `GET /health`.
+  The metadata refresh lifecycle is fully automatic with zero manual bootstrap,
+  zero periodic operator commands, and zero standalone polling daemons or
+  host cron/systemd timers:
+  - **Orchestration plane (n8n):** committed workflow `RoTaxMeta0000001`
+    (`n8n/RootedOps - Colorado Tax Metadata.json`, generated by
+    `scripts/render_catalog_n8n_workflows.py`) runs every 6 hours
+    (`interval_seconds: 21600`, `max_age_hours: 20`, `warn_expiry_days: 14`)
+    and calls the narrowly scoped host endpoint over HTTP with Bearer token
+    authentication — no remote shell, SSH, Docker, or filesystem nodes.
+    `RoCatOutcomes001` (`n8n/RootedOps - Catalog Run Outcomes.json`) surfaces
+    `tax_metadata` refresh failures, backoff, and approaching expiry
+    (`attention` / `error`) through n8n's `ATTENTION` outcome.
+  - **Least-privilege host boundary (`rootedops-tax-metadata.socket` + `rootedops-tax-metadata@.service`):**
+    mirrors `scripts/commerce_catalog_endpoint.py` using systemd socket
+    activation (`Accept=yes`, private port `8106`, no `WantedBy=`, short-lived
+    per-request process, `RuntimeMaxSec=120`, `User=dankmushrooms`,
+    `Group=dankmushrooms`, `StateDirectory=rootedops-tax-metadata` mode `0750`,
+    `UMask=0027`, `ProtectSystem=strict`, `LoadCredential=tax-metadata.env` +
+    `authorized`). `scripts/commerce_tax_metadata_endpoint.py` exposes only
+    `GET /v1/health` and `POST /v1/run` (never accepting arbitrary URLs, file
+    paths, or shell commands), enforces exclusive non-blocking `fcntl.flock`
+    overlap fencing (`409 busy`), bounded exponential backoff (`1800s` ->
+    `21600s` cap), validated atomic writes (`0640` + directory `fsync`), and
+    strict last-known-good preservation on upstream errors (`502 error`), while
+    recording durable attempt/retry/schedule state in sibling
+    `co-admin-metadata-state.json`.
+  - **Automatic bootstrap, bounded unmatched reconciliation, and recovery:**
+    `deploy_commerce_release_b.py enable-catalog --component tax-metadata`
+    automatically runs `--self-test` in the unit sandbox, authorizes, starts
+    the socket, verifies `/v1/health`, triggers `POST /v1/run`
+    (`reason: "bootstrap"`) to populate the initial cache when absent/stale,
+    verifies freshness and `0640` readability for the `dankmushrooms` service
+    identity, and fails closed (stopping the socket and removing authorization)
+    if bootstrap fails. When `checkout-tax` encounters an unmatched municipality
+    or stale/missing cache and `COMMERCE_TAX_METADATA_URL` +
+    `COMMERCE_TAX_METADATA_TOKEN` are configured, `MetadataReconcileTrigger`
+    dispatches at most one bounded, single-flight, 900s-cooldown background
+    `POST /v1/run` (`reason: "reconcile_unmatched"`) without blocking checkout
+    or creating an unbounded scrape. `commerce_standing.py` (enrolled host
+    reboot recovery), `backup/commerce-timer-fence.sh` (backup pause/drain),
+    and `commerce_release.py` (restore fencing of socket + `RoTaxMeta0000001`)
+    integrate `tax-metadata` into the standard host lifecycle.
 - **Initial rollout vs SUTS home-rule staging and accounting:**
   State-administered Colorado sales taxes (including Johnstown `03-0075`,
   Milliken `03-0097`, and previously unseen statutory municipalities, counties,
@@ -209,17 +252,10 @@ inside `channel_tax_policy`:
   liability accounts without creating per-municipality ledger accounts, and
   historical orders/refunds continue to verify cleanly across subsequent rate
   changes and metadata cache refreshes.
-- **Remaining operator confirmations (distinct from implementation):**
-  1. Run one sanitized `co_ttr.py --inspect-raw-schema` public civic probe (or
-     provide the SUTS portal developer method reference excerpt) to confirm
-     whether live `automation.rates.list` exposes `selfCollected`/`sutsParticipating`/`effectiveDate`
-     natively (which would allow switching `administration_metadata.mode` to
-     `"upstream_only"` and retiring the local cache entirely).
-  2. Approve the recurring schedule mechanism (n8n narrow refresh endpoint vs
-     operator-approved timer) for `co_admin_metadata.py refresh`.
-  3. Confirm SUTS enrollment, home-rule remittance workflow, and target ERPNext
+- **Remaining business-only operator approvals (distinct from implementation):**
+  1. Confirm SUTS enrollment, home-rule remittance workflow, and target ERPNext
      liability account before running `enable-route --route home_rule_suts`.
-  4. Confirm whether to authorize state-administered Special Rule 18 optional
+  2. Confirm whether to authorize state-administered Special Rule 18 optional
      paid freight (`--enable-state-administered-freight`).
 
 Classification 166 yielded geography without a classification answer in

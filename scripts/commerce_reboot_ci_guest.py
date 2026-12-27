@@ -36,11 +36,12 @@ ENV = dict(
     COMMERCE_CHECKOUT_TAX_EVIDENCE_KEY='e' * 40, CLOVER_LIVE_MERCHANT_ID='SYNTHETICMERCHANT', CLOVER_LIVE_PRIVATE_KEY='k' * 40,
     COMMERCE_CATALOG_ERP_ORIGIN='https://erp.example.test', COMMERCE_CATALOG_WOO_ORIGIN='https://shop.example.test',
     COMMERCE_CATALOG_ERP_READ_AUTHORIZATION='token reader:synthetic', COMMERCE_CATALOG_REQUESTS_TOKEN='6' * 48, COMMERCE_CATALOG_METADATA_TOKEN='7' * 48,
+    COMMERCE_TAX_METADATA_TOKEN='8' * 48, COMMERCE_TAX_METADATA_URL='http://127.0.0.1:8106',
     COMMERCE_CATALOG_PARTICIPANT_ERP_TOKEN='1' * 48, COMMERCE_CATALOG_PARTICIPANT_WORKER_TOKEN='2' * 48, COMMERCE_CATALOG_PARTICIPANT_WOO_TOKEN='3' * 48,
     COMMERCE_CATALOG_PARTICIPANT_CHECKOUT_TOKEN='4' * 48, COMMERCE_CATALOG_PARTICIPANT_TOKEN='5' * 48)
 ORDER = dict(automation_enabled=True, automatic_capture=True, channel_tax_policy=dict(enabled=True, policy_id='tax', prepayment_required=True),
              routine_order_policy=dict(enabled=True, policy_id='ordinary', tax_policy_id='tax'), mappings={'1': {}})
-ROLES = ('operator', 'worker', 'checkout-tax', 'notifications', 'stock', 'catalog-requests', 'catalog-metadata')
+ROLES = ('operator', 'worker', 'checkout-tax', 'notifications', 'stock', 'catalog-requests', 'catalog-metadata', 'tax-metadata')
 
 
 def sh(*argv, **options):
@@ -123,7 +124,7 @@ def activate():
         private(RUN / name, json.dumps(ORDER))
     policies = {'admission': RUN / 'commerce-order.json', 'checkout-tax': RUN / 'commerce-checkout-tax.json', 'notifications': ETC / 'commerce-notifications.json',
                 'stock': ETC / 'commerce-stock.json', 'catalog-requests': RUN / 'commerce-catalog-requests.env',
-                'catalog-metadata': RUN / 'commerce-catalog-metadata.env'}
+                'catalog-metadata': RUN / 'commerce-catalog-metadata.env', 'tax-metadata': RUN / 'commerce-tax-metadata.env'}
     for component, policy in policies.items():
         deploy('activate', '--component', component, '--config', policy, '--confirm-policy-sha256', hashlib.sha256(policy.read_bytes()).hexdigest())
     for marker in ('commerce-order-operator-authorized', 'usps-production-authorized', 'usps-tracking-production-authorized'):
@@ -185,6 +186,7 @@ def setup():
         override(base + '.service', f'[Service]\nExecStart=\nExecStart={PYTHON} -B {fixture} listen {port}\n')
     for name in ('requests', 'metadata'):
         override(f'rootedops-catalog-{name}@.service', f'[Service]\nExecStart=\nExecStart={PYTHON} -B {fixture} endpoint\n')
+    override('rootedops-tax-metadata@.service', f'[Service]\nExecStart=\nExecStart={PYTHON} -B {fixture} endpoint\n')
     sh('systemctl', 'daemon-reload')
     activate()
 
