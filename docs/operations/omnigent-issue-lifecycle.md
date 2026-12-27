@@ -168,6 +168,17 @@ $L record-cleanup TASK cleanup.json                  # operator account
 
 Cleanup uses the [guarded workspace cleanup](omnigent.md#legacy-adoption-planning-and-guarded-cleanup). A dirty, stashed, untracked, unpublished, in-use or unverifiable workspace is `protected` and stays. Keep the remote task branch until cleanup: without it the workspace cannot be verified and is retained. The same applies to review-only work that pushed no branch. Base clones, conversations, pull requests and logs are never removed.
 
+## Publishing work a worker cannot push
+
+When a worker has finished but cannot publish, copy a Git bundle of the one task branch, any notes and a `SHA256SUMS` listing every file to an account that may publish. There, verify before importing:
+
+```bash
+python3 scripts/ai_publication_handoff.py DELIVERY_DIR --repo CHECKOUT \
+  --bundle work.bundle --branch BRANCH --base FULL_BASE_SHA --head FULL_HEAD_SHA
+```
+
+It refuses unlisted, changed or unexpected content. Adding `--import-for-review` fetches the commit to `refs/rootedops/publication/<head>` and changes no branch. Nothing is pushed. Checksums detect corruption, not who made the files: confirm the source, base and head independently, and review every commit for sensitive data before publishing. Interrupted, unpublished work belongs to [task recovery](omnigent.md#recovering-an-interrupted-task), not this tool.
+
 ## Limits
 
 - Omnigent does not run these checks. Typing into a session before `bind-session` bypasses them.

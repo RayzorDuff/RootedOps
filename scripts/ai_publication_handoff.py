@@ -20,7 +20,7 @@ def git(repo, *args):
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
     for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
         env.pop(key, None)
-    return subprocess.run(["git", *args], cwd=repo, env=env, check=True,
+    return subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *args], cwd=repo, env=env, check=True,
                           capture_output=True, text=True).stdout.strip()
 
 
