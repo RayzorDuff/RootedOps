@@ -992,6 +992,49 @@ class LifecycleIntegrationTests(il.Case):
         self.assertEqual(item["repositories"], {il.REPO: ["contents", "issues", "pulls", "read"],
                                                 "RayzorDuff/Other": ["contents", "read"]})
 
+    def test_each_further_repository_gets_its_own_exact_base_clone(self):
+        other = "RayzorDuff/Other"
+        remote = self.root / "other.git"
+        il.git(self.root, "clone", "--quiet", "--bare", self.url, str(remote))
+        url = "file://" + str(remote)
+        head = il.git(remote, "rev-parse", "refs/heads/main")
+        ws = il.lt.ws
+        real = ws._app_url
+        self.addCleanup(setattr, ws, "_app_url", real)
+        ws._app_url = lambda repository: url if repository == other else real(repository)
+        self.project()
+        self.github_app.repos[other] = 77
+        self.broker.handle(0, 0, {"op": "authorize-repo", "args": {
+            "repository": other, "accounts": ["ai-rooted"], "profiles": ["contents"]}})
+        api = self.gh.get
+        self.gh.get = lambda path: (
+            {"full_name": other, "id": 77, "default_branch": "main"} if path == f"repos/{other}" else
+            {"object": {"sha": head}} if path.startswith(f"repos/{other}/git/ref/") else api(path))
+        tid = self.submitted()["task_id"]
+        self.approved(tid)
+        life.provision(self.store, tid, self.rooted.provisioner(self.url), extra={other: ["contents"]},
+                       github=self.gh, now=il.NOW)
+        attempt = self.store.active_attempt(tid)
+        receipt = json.loads(attempt["workspace_receipt"])
+        second = receipt["additional_workspaces"][0]
+        self.assertEqual((second["repository"], second["head_rev"], second["branch"]),
+                         (other, head, receipt["branch"]))
+        self.assertEqual(Path(second["path"]).parent, Path(receipt["path"]).parent)
+        self.assertEqual(il.git(second["path"], "rev-parse", "HEAD"), head)
+        item = self.assignments()[attempt["attempt_id"]]
+        self.assertEqual(item["workspace"], str(Path(receipt["path"]).parent))
+        self.assertEqual(item["repositories"][other], ["contents", "read"])
+        sealed = json.loads((Path(receipt["session_workspace"]) / "workspace.json").read_text())
+        self.assertEqual([r["path"] for r in sealed["repositories"]], [receipt["path"], second["path"]])
+        for bad in ({}, dict(receipt, additional_workspaces=[]),
+                    dict(receipt, additional_workspaces=[dict(second, head_rev="0" * 40)])):
+            problems = orch.validate_workspace_receipt(bad, orch.workspace_request(self.store, tid))
+            self.assertTrue(problems)
+        self.assertEqual(orch.validate_workspace_receipt(receipt, orch.workspace_request(self.store, tid)), [])
+        task = self.store.task(tid)
+        message = orch.compose_prompt(task, json.loads(attempt["worker"]), receipt)
+        self.assertIn(f"Also in this task: {other}, branch {receipt['branch']}", message)
+
     def test_workflow_writes_are_granted_only_with_an_approval(self):
         self.project(profiles=("workflows",), replace=True)
         tid = self.submitted()["task_id"]

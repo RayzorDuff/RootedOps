@@ -933,10 +933,21 @@ def workspace_request(store, task_id):
             "write_access": routing.requires_write(routing.validate_request(dict(task["routing_request"])))})
         if (task.get("assignment") or {}).get("git_auth") == "github-app":
             request["git_auth"] = "github-app"
+            extra = _additional_repositories(store, task_id, attempt["attempt_id"])
+            if extra:
+                request["additional_repositories"] = extra
     else:
         request["workspace_type"] = "scratch"
     request["request_digest"] = digest(request)
     return request
+
+
+def _additional_repositories(store, task_id, attempt_id):
+    """Further repositories recorded for this attempt, from the task's tamper-evident history (#344)."""
+    rows = store.db.execute("SELECT payload FROM events WHERE task_id=? AND kind='additional_repositories' "
+                            "ORDER BY seq DESC", (task_id,))
+    found = (json.loads(r["payload"]) for r in rows)
+    return next((p["repositories"] for p in found if p["attempt_id"] == attempt_id), None)
 
 
 RECEIPT_COUNTS = ("dirty_count", "untracked_count", "stash_count", "unpublished_commits")
@@ -982,6 +993,21 @@ def validate_workspace_receipt(receipt, request):
         problems.append(routing.reason("workspace_git_auth_mismatch",
                                        "this task uses the GitHub App broker; its workspace must be provisioned "
                                        "for it (never with the account's SSH keys)"))
+    wanted = request.get("additional_repositories") or []
+    found = receipt.get("additional_workspaces") or []
+    if [(w["repository"], w["base_sha"], w["branch"]) for w in wanted] != [
+            (w.get("repository"), w.get("head_rev"), w.get("branch")) for w in found if isinstance(w, dict)]:
+        problems.append(routing.reason("workspace_receipt_mismatch",
+                                       "the additional repositories were not provisioned as requested",
+                                       field="additional_workspaces"))
+    else:
+        for want, have in zip(wanted, found):
+            auth = have.get("authorization") or {}
+            if (have.get("path") != str(Path(str(receipt.get("path"))).parent / want["repository"].split("/")[-1])
+                    or any(have.get(k) != 0 for k in RECEIPT_COUNTS) or auth.get("read") != "verified_fetch"
+                    or (want["write_access"] and auth.get("write") != "verified_push_dry_run")):
+                problems.append(routing.reason("workspace_receipt_mismatch", "an additional workspace is unclean, "
+                                               "misplaced or unverified", field=want["repository"]))
     provisioner = receipt.get("provisioner")
     if not (isinstance(provisioner, dict) and isinstance(provisioner.get("name"), str)
             and isinstance(provisioner.get("revision"), str)):
@@ -1314,6 +1340,9 @@ def compose_prompt(task, worker, workspace_receipt):
                       f"{workspace_receipt.get('base_rev')} in {workspace_receipt.get('path')}.",
                   "Commit and push verified checkpoints to this branch; do not merge, deploy or change "
                   "production services."]
+        for extra in workspace_receipt.get("additional_workspaces") or []:
+            lines.append(f"Also in this task: {extra['repository']}, branch {extra['branch']}, starting at "
+                         f"{extra['head_rev']} in {extra['path']}.")
     if task.get("assignment"):
         lines += ["", *task["assignment"]["prompt_rules"]]
     lines += ["", f"Execution: {worker['host_name']} as {worker['linux_account']}, {worker['harness']} with "
