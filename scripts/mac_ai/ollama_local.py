@@ -337,6 +337,9 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
                 context_tokens=context_budget,
                 max_output_tokens=min(4096, max(256, context_budget // 4)),
                 timeout_seconds=task.timeout_seconds,
+                max_requests=task.max_requests,
+                max_tokens=task.max_tokens,
+                deadline=started_monotonic + task.timeout_seconds,
                 **inference_gateway_options(task.model.name),
             ) as gateway:
                 write_mode = authorization.mode == "workspace-write"
@@ -485,6 +488,10 @@ class OllamaOpenCodeAdapter(ProviderAdapter):
                 evidence["inspection_failed"] = True
 
         duration_ms = round((time.monotonic() - started_monotonic) * 1000)
+        if 'gateway' in locals():
+            counts = getattr(gateway, "request_counts", None)
+            if callable(counts):
+                evidence.update(counts(), gateway_request_rejections=dict(gateway.rejections))
         receipt = ExecutionReceipt(
             run_id=run_id,
             task_id=task.task_id,

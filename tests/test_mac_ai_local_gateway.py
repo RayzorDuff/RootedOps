@@ -154,6 +154,30 @@ class LocalGatewayTests(unittest.TestCase):
         now[0] = 2
         self.assertEqual(gateway.dispatch(GATEWAY_PATH, headers, request())[0], 504)
 
+    def test_assignment_request_budget_and_failed_reservations_are_consumed(self):
+        gateway = LocalInferenceGateway(MODEL, DIGEST, context_tokens=1024,
+            max_output_tokens=128, timeout_seconds=30, max_requests=1, max_tokens=1024,
+            verify_model=lambda _model: DIGEST,
+            forward=lambda *_args: (_ for _ in ()).throw(TimeoutError()))
+        headers = {"Authorization": "Bearer " + gateway.token, "Content-Type": "application/json"}
+        self.assertEqual(gateway.dispatch(GATEWAY_PATH, headers, request())[0], 502)
+        reserved = gateway.reserved_tokens
+        self.assertGreater(reserved, 0)
+        self.assertEqual(gateway.dispatch(GATEWAY_PATH, headers, request())[0], 429)
+        self.assertEqual(gateway.requests, 1)
+        self.assertEqual(gateway.reserved_tokens, reserved)
+        self.assertEqual(gateway.rejections["request_budget_exceeded"], 1)
+
+    def test_tool_schema_and_framing_are_in_token_reservation(self):
+        self.gateway._forward = lambda *_args: (_ for _ in ()).throw(TimeoutError())
+        small = self.dispatch(body=request())[0]
+        reserved_small = self.gateway.reserved_tokens
+        self.gateway.reserved_tokens = self.gateway.requests = 0
+        large_tools = [{"type": "function", "function": {"name": "shell", "description": "x" * 500,
+                       "parameters": {"type": "object", "properties": {}}}}]
+        self.assertEqual(self.dispatch(body=request(tools=large_tools))[0], 502)
+        self.assertGreater(self.gateway.reserved_tokens, reserved_small)
+
 
 class DellInferenceTests(unittest.TestCase):
     def test_exact_dell_model_routes_to_tunnel_and_pinned_digest(self):

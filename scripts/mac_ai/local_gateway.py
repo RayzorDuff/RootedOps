@@ -21,6 +21,8 @@ GATEWAY_PATH = "/v1/chat/completions"
 MAX_REQUEST_BYTES = 1_000_000
 MAX_RESPONSE_BYTES = 4_000_000
 MAX_MESSAGES = 512
+MAX_ASSIGNMENT_REQUESTS = 100
+MAX_ASSIGNMENT_TOKENS = 2_000_000
 
 
 class GatewayError(ContractError):
@@ -66,20 +68,31 @@ class LocalInferenceGateway:
 
     def __init__(self, model: str, digest: str, *, context_tokens: int,
                  max_output_tokens: int, timeout_seconds: float,
+                 max_requests: int = MAX_ASSIGNMENT_REQUESTS,
+                 max_tokens: int = MAX_ASSIGNMENT_TOKENS,
+                 deadline: Optional[float] = None,
                  verify_model: Callable[[str], str] = ollama_handoff.verify_model,
                  forward: Callable[[bytes, float], tuple[int, dict[str, str], bytes]] = _forward_to_ollama,
                  clock: Callable[[], float] = time.monotonic):
-        if not model or not digest or context_tokens < 1 or max_output_tokens < 1 or timeout_seconds < 1:
+        if (not model or not digest or context_tokens < 1 or max_output_tokens < 1 or
+                timeout_seconds < 1 or not 1 <= max_requests <= MAX_ASSIGNMENT_REQUESTS or
+                not 1 <= max_tokens <= MAX_ASSIGNMENT_TOKENS):
             raise GatewayError("Invalid local inference gateway limits")
         self.model = model
         self.digest = digest
         self.context_tokens = context_tokens
         self.max_output_tokens = max_output_tokens
         self.timeout_seconds = timeout_seconds
+        self.max_requests, self.max_tokens = max_requests, max_tokens
+        self.requests = self.reserved_tokens = 0
+        self.request_bytes = self.response_bytes = 0
+        self.observed_prompt_tokens = 0
+        self.rejections: dict[str, int] = {}
+        self._admission = threading.Lock()
         self._verify_model = verify_model
         self._forward = forward
         self._clock = clock
-        self._deadline = clock() + timeout_seconds
+        self._deadline = min(clock() + timeout_seconds, deadline) if deadline is not None else clock() + timeout_seconds
         self.token = secrets.token_urlsafe(32)
         self._server: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
@@ -94,54 +107,75 @@ class LocalInferenceGateway:
         if actual != self.digest:
             raise GatewayError("Installed local model digest changed")
 
+    def request_counts(self) -> dict[str, int]:
+        """Return only sanitized numeric accounting fields for the assignment receipt."""
+        return {"gateway_requests": self.requests, "gateway_request_bytes": self.request_bytes,
+                "gateway_response_bytes": self.response_bytes,
+                "gateway_reserved_tokens": self.reserved_tokens,
+                "gateway_observed_prompt_tokens": self.observed_prompt_tokens}
+
     def dispatch(self, path: str, headers: dict, body: bytes) -> tuple[int, dict[str, str], bytes]:
         """Validate one parent-approved request and return a safe HTTP response."""
+        # Hold admission through the upstream result: a second handler cannot spend
+        # the same remaining request/token allowance while the first is in flight.
+        with self._admission:
+            return self._dispatch_serial(path, headers, body)
+
+    def _dispatch_serial(self, path: str, headers: dict, body: bytes) -> tuple[int, dict[str, str], bytes]:
+        def reject(status: int, code: str):
+            self.rejections[code] = self.rejections.get(code, 0) + 1
+            return self._error(status, code)
+
+        self.request_bytes += len(body)
         if path != GATEWAY_PATH:
-            return self._error(404, "not_found")
+            return reject(404, "not_found")
         if self._clock() >= self._deadline:
-            return self._error(504, "deadline_exceeded")
+            return reject(504, "deadline_exceeded")
         normalized = {str(key).lower(): str(value) for key, value in headers.items()}
         supplied = normalized.get("authorization", "")
         if not supplied.startswith("Bearer ") or not hmac.compare_digest(supplied[7:], self.token):
-            return self._error(403, "unauthorized")
+            return reject(403, "unauthorized")
         if len(body) > MAX_REQUEST_BYTES:
-            return self._error(413, "request_too_large")
+            return reject(413, "request_too_large")
         if normalized.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
-            return self._error(415, "json_required")
+            return reject(415, "json_required")
         try:
             request = json.loads(body)
         except (ValueError, UnicodeDecodeError):
-            return self._error(400, "invalid_json")
+            return reject(400, "invalid_json")
         if not isinstance(request, dict) or request.get("model") != self.model:
-            return self._error(403, "model_not_authorized")
+            return reject(403, "model_not_authorized")
         stream = request.get("stream", False)
         if not isinstance(stream, bool):
-            return self._error(400, "invalid_stream_flag")
+            return reject(400, "invalid_stream_flag")
         messages = request.get("messages")
         if not isinstance(messages, list) or not messages or len(messages) > MAX_MESSAGES:
-            return self._error(400, "messages_invalid")
+            return reject(400, "messages_invalid")
         if any(not isinstance(message, dict) or message.get("role") not in
                ("system", "user", "assistant", "tool") for message in messages):
-            return self._error(400, "messages_invalid")
-        # UTF-8 bytes are a conservative upper bound for tokenizer token count.
-        try:
-            context_size = len(json.dumps(messages, ensure_ascii=False,
-                                          separators=(",", ":")).encode("utf-8"))
-        except (TypeError, ValueError, UnicodeEncodeError):
-            return self._error(400, "messages_invalid")
-        if context_size > self.context_tokens:
-            return self._error(413, "context_limit_exceeded")
+            return reject(400, "messages_invalid")
+        # Image/audio payloads have model-specific expansion into vision/audio
+        # tokens and cannot be accounted for from the JSON request safely.
+        for message in messages:
+            content = message.get("content")
+            if content is not None and not isinstance(content, str):
+                if not isinstance(content, list) or any(
+                        not isinstance(part, dict) or part.get("type") != "text" or
+                        not isinstance(part.get("text"), str) for part in content):
+                    return reject(400, "unsupported_content")
         output_value = request.get("max_completion_tokens", request.get("max_tokens", self.max_output_tokens))
         if (isinstance(output_value, bool) or not isinstance(output_value, int) or
                 output_value < 1 or output_value > self.max_output_tokens):
-            return self._error(413, "output_limit_exceeded")
+            return reject(413, "output_limit_exceeded")
+        if self.requests >= self.max_requests:
+            return reject(429, "request_budget_exceeded")
         try:
             self._verify()
         except GatewayError:
-            return self._error(503, "local_model_unavailable")
+            return reject(503, "local_model_unavailable")
         remaining = self._deadline - self._clock()
         if remaining <= 0:
-            return self._error(504, "deadline_exceeded")
+            return reject(504, "deadline_exceeded")
         # Buffer one bounded upstream completion and adapt it to SSE for OpenCode.
         # Never let the caller select an upstream path, model or output limit.
         allowed = {"model", "messages", "tools", "tool_choice", "temperature",
@@ -149,33 +183,60 @@ class LocalInferenceGateway:
                    "parallel_tool_calls", "reasoning_effort"}
         upstream = {key: value for key, value in request.items() if key in allowed}
         upstream["stream"] = False
+        # For byte-fallback model tokenizers, one UTF-8 byte cannot expand into
+        # more than one token. This is an upper bound, not a bytes/token ratio.
+        # Account for the complete serialized prompt, including tools and framing.
+        try:
+            prompt_bytes = len(json.dumps(upstream, ensure_ascii=False,
+                                          separators=(",", ":")).encode("utf-8"))
+        except (TypeError, ValueError, UnicodeEncodeError):
+            return reject(400, "request_invalid")
+        prompt_bound = prompt_bytes
+        output_value = min(output_value, self.max_tokens - self.reserved_tokens - prompt_bound)
+        output_value = min(output_value, self.context_tokens - prompt_bound)
+        if output_value < 1:
+            return reject(413, "token_reservation_exceeded")
+        # Reserve before sending and never refund: failures can mean the model
+        # consumed the request even when the gateway did not receive a response.
+        self.requests += 1
+        self.reserved_tokens += prompt_bound + output_value
         upstream["max_tokens"] = output_value
+        if self.reserved_tokens > self.max_tokens:
+            return reject(413, "token_reservation_exceeded")
         try:
             status, response_headers, response_body = self._forward(
                 json.dumps(upstream, ensure_ascii=False).encode("utf-8"),
                 min(remaining, self.timeout_seconds))
         except (OSError, http.client.HTTPException, TimeoutError):
-            return self._error(502, "local_inference_unavailable")
+            return reject(502, "local_inference_unavailable")
+        self.response_bytes += len(response_body)
+        if self._clock() >= self._deadline:
+            return reject(504, "deadline_exceeded")
         if 300 <= status < 400 or not 200 <= status < 300:
-            return self._error(502, "local_inference_failed")
+            return reject(502, "local_inference_failed")
         if len(response_body) > MAX_RESPONSE_BYTES:
-            return self._error(502, "response_too_large")
+            return reject(502, "response_too_large")
         try:
             result = json.loads(response_body)
         except (ValueError, UnicodeDecodeError):
-            return self._error(502, "invalid_local_response")
+            return reject(502, "invalid_local_response")
         if not isinstance(result, dict) or result.get("model") != self.model:
-            return self._error(502, "local_model_mismatch")
+            return reject(502, "local_model_mismatch")
         response_type = response_headers.get("content-type", "application/json").split(";", 1)[0].lower()
         if response_type and response_type != "application/json":
-            return self._error(502, "invalid_local_response")
+            return reject(502, "invalid_local_response")
+        usage = result.get("usage")
+        if isinstance(usage, dict) and isinstance(usage.get("prompt_tokens"), int):
+            self.observed_prompt_tokens += usage["prompt_tokens"]
+            if usage["prompt_tokens"] + output_value > self.context_tokens:
+                return reject(502, "upstream_context_accounting_invalid")
         if stream:
             try:
                 response_body = self._completion_as_sse(result)
             except (KeyError, TypeError, ValueError):
-                return self._error(502, "invalid_local_completion")
+                return reject(502, "invalid_local_completion")
             if len(response_body) > MAX_RESPONSE_BYTES:
-                return self._error(502, "response_too_large")
+                return reject(502, "response_too_large")
             return 200, {"Content-Type": "text/event-stream", "Cache-Control": "no-store"}, response_body
         return 200, {"Content-Type": "application/json", "Cache-Control": "no-store"}, response_body
 
