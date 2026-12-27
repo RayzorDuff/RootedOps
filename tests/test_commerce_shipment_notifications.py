@@ -639,5 +639,17 @@ class ShipmentNotificationTests(unittest.TestCase):
         self.assertEqual(self.step('pickup', 'ready', 'done', boxed=False), ['preparing', 'customer_collected'])
 
 
+    def test_step_recorded_days_later_sends_no_email(self):
+        # An order that was delivered before the system could record it is entered afterwards (production order 267).
+        def evidence(milestone):
+            return dict(milestone=milestone, event_at=datetime.now(timezone.utc).isoformat())
+        for milestone, flag in (('local_delivery_started', 'handoff_recorded_late'), ('carrier_handover', 'handoff_recorded_late'),
+                                ('local_delivery_completed', 'delivered_recorded_late'),
+                                ('customer_collected', 'delivered_recorded_late'), ('delivered', 'delivered_recorded_late')):
+            with self.subTest(milestone):
+                self.assertEqual(sn.withheld_reason({flag: True}, evidence(milestone), 24), 'late')
+                self.assertEqual(sn.withheld_reason({}, evidence(milestone), 24), '')
+
+
 if __name__ == '__main__':
     unittest.main()

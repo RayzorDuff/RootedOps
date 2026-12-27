@@ -708,6 +708,10 @@ def withheld_reason(shipment: dict, evidence: dict, max_age_hours) -> str:
             return 'superseded'
     elif milestone in ('carrier_handover', 'local_delivery_started') and shipment.get('delivered_at'):
         return 'superseded'
+    if (milestone in ('carrier_handover', 'local_delivery_started') and shipment.get('handoff_recorded_late')
+            or milestone in ('delivered', 'local_delivery_completed', 'customer_collected')
+            and shipment.get('delivered_recorded_late')):
+        return 'late'
     if max_age_hours is not None:
         happened = datetime.fromisoformat(evidence['event_at'].replace('Z', '+00:00'))
         if happened.tzinfo is None:
@@ -1273,7 +1277,9 @@ def _load_order_snapshots(pg, cfg: dict, woo_origin: str, woo_auth: str, *, orde
                           (SELECT count(*) FROM public.mp_shipping_box_units u WHERE u.box_id = b.id),
                           b.method,
                           coalesce(btrim(b.carrier_reference),'') <> '' AND b.postage_amount >= 0
-                          AND (b.postage='manual' OR (b.carrier_receipt IS NOT NULL AND b.last_error IS NULL))
+                          AND (b.postage='manual' OR (b.carrier_receipt IS NOT NULL AND b.last_error IS NULL)),
+                          b.handover_occurred_date < (b.handover_recorded_at AT TIME ZONE 'UTC')::date - 1,
+                          b.delivered_occurred_date < (b.delivered_recorded_at AT TIME ZONE 'UTC')::date - 1
                    FROM public.mp_shipping_boxes b
                    WHERE b.provider = 'woocommerce' AND b.site_key = %s AND b.external_order_id = %s
                    ORDER BY b.created_at, b.id""",
@@ -1292,7 +1298,7 @@ def _load_order_snapshots(pg, cfg: dict, woo_origin: str, woo_auth: str, *, orde
             for row in box_rows:
                 (bid, ref, prep, postage, cenv, carrier, service, tracking, pstate,
                  handover_at, delivered_at, dnote, pnote, created_at, pk_date, pk_conf,
-                 prep_at, confirm_at, note_at, unit_count, box_method, purchase_verified) = row
+                 prep_at, confirm_at, note_at, unit_count, box_method, purchase_verified, handover_past, delivered_past) = row
                 unit_rows = pg.execute(
                     """SELECT a.line_id, count(*)::int
                        FROM public.mp_shipping_box_units u
@@ -1330,6 +1336,9 @@ def _load_order_snapshots(pg, cfg: dict, woo_origin: str, woo_auth: str, *, orde
                     pickup_recorded_at=(note_at or confirm_at or created_at).isoformat() if (is_carrier and (note_at or confirm_at or created_at)) else None,
                     handoff_at=handover_at.isoformat() if handover_at else None,
                     delivered_at=delivered_at.isoformat() if delivered_at else None,
+                    # Recorded days after it happened. An email now would describe an old step as news.
+                    handoff_recorded_late=handover_past is True,
+                    delivered_recorded_late=delivered_past is True,
                     delivery_evidence=dnote,
                     partial_shipment=is_partial,
                     all_order_units_delivered=all_delivered,

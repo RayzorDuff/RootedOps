@@ -46,6 +46,21 @@ class AdmissionStatusTests(TestCase):
         ignored = dict(held, mushroomprocess={'status': 'ignored'})
         self.assertIsNone(admission_status([ignored], {})['safe_retry_event_id'])
 
+    def test_an_older_failure_does_not_hide_the_admitted_order(self):
+        failed = dict(revision=1, event_id='a', last_error='tax_review', state='dead', mushroomprocess=None, erp=None)
+        admitted = dict(revision=2, event_id='b', last_error=None, state='done',
+                        mushroomprocess={'status': 'applied'}, erp={'sales_order': 'SO-1'})
+        ledger = dict(sales_order='SO-1', revision=2, mp_status='processing')
+        status = admission_status([failed, admitted], ledger)
+        self.assertNotEqual(status['next_step'], 'tax_review')
+        self.assertIsNone(status['safe_retry_event_id'])
+        # The evidence stays readable.
+        self.assertEqual(status['superseded_failures'], [dict(event_id='a', revision=1, error='tax_review')])
+        # A failure stays in front while the newer receipt is not admitted in both systems, or the ledger is behind it.
+        for receipts, facts in (([failed, dict(admitted, erp=None)], ledger), ([failed, admitted], dict(ledger, revision=1)),
+                                ([failed, admitted], {}), ([admitted, dict(failed, revision=3)], ledger)):
+            self.assertEqual(admission_status(receipts, facts)['superseded_failures'], [])
+
     def test_coverage_blocks_drift_and_supports_reviewed_new_items(self):
         policy = dict(approved={'old': 'grocery_food'}, blocked={'POS'})
         extensions = dict(new=dict(tax_class='other_reviewed', reviewed_by='reviewer',

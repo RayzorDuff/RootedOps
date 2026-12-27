@@ -205,5 +205,45 @@ class CashOrderMethodValidationTest(unittest.TestCase):
             self.assertEqual(marker.read_text().strip(), f'admission:{sha}')
 
 
+class CashPostingFailureTest(unittest.TestCase):
+    """What the worker records about a refusal, and that it never records exception text."""
+
+    def refusal(self, **changes):
+        from customer_signals import ERPRequestError
+        return ERPRequestError(**dict(dict(endpoint='rootedops_commerce.routine_cash.post_receipt', operation='post_receipt',
+                                           status=403, classification='permission', correlation='c', retryable=False), **changes))
+
+    def test_codes_name_the_missing_permission_and_fit_the_ledger(self):
+        long = 'Commerce External Receipt:create'
+        for error, step, code in (
+                (self.refusal(missing=['Sales Invoice:submit']), 'erp', 'erp:permission:sales_invoice:submit'),
+                (self.refusal(missing=[long]), 'erp', 'erp:permission:commerce_external_receipt:create'),
+                (self.refusal(), 'erp', 'erp:permission'),
+                (ValueError('synthetic customer text'), 'erp', 'erp_error'),
+                (ValueError('synthetic'), 'woo', 'woo_error')):
+            with self.subTest(code):
+                self.assertEqual(cash_orders.error_code(error, step), code)
+                self.assertRegex(code, r'^[a-z][a-z0-9_:]{2,79}$')
+
+    def test_transport_reads_only_well_formed_permission_names(self):
+        import subprocess
+        import customer_signals
+        body = json.dumps(dict(exc_type='PermissionError', missing_permissions=[
+            'Sales Invoice:submit', 'x' * 200, '<script>:read', 7, 'Payment Entry:write']))
+        with patch.object(customer_signals.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, body + '\n403', '')):
+            with self.assertRaises(customer_signals.ERPRequestError) as caught:
+                customer_signals.request_erp_customer(
+                    'https://erp.example.test/api/method/rootedops_commerce.routine_cash.post_receipt', 'token synthetic', 'POST', {})
+        self.assertEqual(caught.exception.missing, ('Sales Invoice:submit', 'Payment Entry:write'))
+        self.assertFalse(caught.exception.retryable)
+        self.assertIn('missing=Sales Invoice:submit,Payment Entry:write', str(caught.exception))
+
+    def test_resume_names_the_order_and_never_an_amount(self):
+        with patch.object(cash_orders, 'call', return_value=dict(ok=True)) as call:
+            cash_orders.resume('mp', 'danks.store', '9001', 'operator@example.test', 'Permission repaired')
+        call.assert_called_once_with('mp', 'mp_commerce_cash_resume', dict(
+            site_key='danks.store', external_order_id='9001', operator='operator@example.test', reason='Permission repaired'))
+
+
 if __name__ == '__main__':
     unittest.main()

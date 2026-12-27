@@ -845,6 +845,30 @@ if __name__ == '__main__':
     unittest.main()
 
 class CandidateIsolation(unittest.TestCase):
+    def test_renewal_keeps_native_coupons_and_cash_as_reviewed(self):
+        cash = dict(enabled=True, review_reference='REV-CASH', deferred_methods=['pickup_location:0', 'szbd-shipping-method:5'])
+        for native in (True, None):
+            with self.subTest(native=native), tempfile.TemporaryDirectory() as tmp:
+                digests = set()
+                for name, config, tax, routine in (('worker', _sample_worker_config(), 'channel_tax_policy', 'routine_order_policy'),
+                                                   ('checkout', _sample_checkout_config(), 'channel_tax_policy', None),
+                                                   ('erp', _sample_erp_site_config(), 'commerce_channel_tax_policy', 'commerce_routine_order')):
+                    if native:
+                        config[tax].update(native_woo_coupons=True)
+                    if routine:
+                        config[routine]['cash'] = cash
+                    source, target = Path(tmp) / f'{name}.json', Path(tmp) / f'{name}-next.json'
+                    source.write_text(json.dumps(config), encoding='utf-8')
+                    flags = _full_2027_stage_flags(**({} if routine else dict(include_routine=False, include_guided=False)))
+                    code, out, err = _run_cli(['stage-renewal', '--source', str(source), '--output', str(target), *flags])
+                    self.assertEqual(code, 0, err)
+                    staged = json.loads(target.read_text(encoding='utf-8'))
+                    self.assertIs(staged[tax].get('native_woo_coupons'), native)
+                    if routine:
+                        self.assertEqual(staged[routine]['cash'], cash)
+                    digests.add(json.loads(out)['policy_digests'][tax + '_sha256'])
+                self.assertEqual(len(digests), 1)
+
     def test_existing_destination_and_alias(self):
         with tempfile.TemporaryDirectory() as directory:
             live = Path(directory) / 'live'

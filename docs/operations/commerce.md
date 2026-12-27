@@ -1549,7 +1549,7 @@ What happens to the money and the documents:
 - A cancelled unpaid order releases its stock. Its draft Sales Order stays for accounting to remove.
 - Emails that an order is ready for pickup, ready for local delivery or on its way state the amount due in cash.
 
-**Enable it.** Apply the coordinated MushroomProcess PostgreSQL upgrades (`107`–`111`, including migrations `109` and `111` for cash orders and `110` for lifecycle state reconciliation) via `bash scripts/deploy_latest_migrations.sh --dry-run` and `bash scripts/deploy_latest_migrations.sh`, apply least-privilege non-owner role grants where Appsmith connects as a non-owner role (`schema/pgsql/ops/settings_role_grants.sql`, `schema/pgsql/ops/lifecycle_state_reconciliation_role_grants.sql`, and migration `107` batch-harvest grants), deploy this RootedOps release, and import and publish the canonical MushroomProcess Appsmith export (`appsmith/MushroomProcess.json`) through the Appsmith deployment gate (`scripts/check_appsmith_deployment.py`). Every cash setting is off by default.
+**Enable it.** Apply the coordinated MushroomProcess PostgreSQL upgrades (`107`–`111` and `114`, including migrations `109`, `111` and `114` for cash orders and `110` for lifecycle state reconciliation) via `bash scripts/deploy_latest_migrations.sh --dry-run` and `bash scripts/deploy_latest_migrations.sh`, apply least-privilege non-owner role grants where Appsmith connects as a non-owner role (`schema/pgsql/ops/settings_role_grants.sql`, `schema/pgsql/ops/lifecycle_state_reconciliation_role_grants.sql`, and migration `107` batch-harvest grants), deploy this RootedOps release, and import and publish the canonical MushroomProcess Appsmith export (`appsmith/MushroomProcess.json`) through the Appsmith deployment gate (`scripts/check_appsmith_deployment.py`). Every cash setting is off by default.
 
 1. List the ERPNext accounts that can receive the cash. This reads only. Use an account of the company in `commerce_routine_order`; to keep cash that is not yet deposited apart from the bank, choose or create one of type *Cash*.
 
@@ -1577,13 +1577,15 @@ sudo mv "$ERP_SITE_CONFIG.cash" "$ERP_SITE_CONFIG"
 "cash": {"enabled": true, "review_reference": "REFERENCE", "deferred_methods": ["pickup_location:0"]}
 ```
 
-4. For automatic completion, write the policy to a private file (0600), in the same form as for paid orders and with its own `policy_id`, for example `cash-standing`. Use `plan --cash-completion-review "$REVIEW"` in the activation steps above. Set `DANK_MP_CASH_COMPLETION_POLICY` in `.env` to the same `policy_id` and generate the key; set both or neither. Without them, orders paid in cash stay in Processing.
+4. Check that the order worker's ERPNext identity can post a paid order: `python3 scripts/commerce_release.py verify` must show `erp_order_identity` as `current`. Otherwise [repair it](identity-and-access.md#erpnext-integration-identities) first.
+
+5. For automatic completion, write the policy to a private file (0600), in the same form as for paid orders and with its own `policy_id`, for example `cash-standing`. Use `plan --cash-completion-review "$REVIEW"` in the activation steps above. Set `DANK_MP_CASH_COMPLETION_POLICY` in `.env` to the same `policy_id` and generate the key; set both or neither. Without them, orders paid in cash stay in Processing.
 
 ```bash
 sudo python3 scripts/commerce_credentials.py generate --dotenv "$PWD/.env" --name DANK_MP_CASH_COMPLETION_KEY
 ```
 
-5. In `.env`, set `DANK_MP_CASH_ENABLED=1`. Recreate only the WordPress service, with the same image and Compose files, and compare it with this checkout. `deploy_wordpress.sh` recreates the container only when a plugin file changed, so it does not apply a changed setting.
+6. In `.env`, set `DANK_MP_CASH_ENABLED=1`. Recreate only the WordPress service, with the same image and Compose files, and compare it with this checkout. `deploy_wordpress.sh` recreates the container only when a plugin file changed, so it does not apply a changed setting.
 
 ```bash
 (
@@ -1599,7 +1601,7 @@ sudo python3 scripts/commerce_credentials.py generate --dotenv "$PWD/.env" --nam
 python3 scripts/dank-wordpress-production.py
 ```
 
-6. Install the changed settings and activate `admission` and `notifications` again. An installation is refused while one of them runs or is still authorized, so stop both and withdraw their authorization first. `CANDIDATES` holds the reviewed `commerce-order.json` and `commerce-notifications.json`. Activation refuses when a needed setting is missing. Do steps 2 to 6 in one session: on an enrolled host, a component whose settings in `.env` changed stays off after a reboot until it is activated again.
+7. Install the changed settings and activate `admission` and `notifications` again. An installation is refused while one of them runs or is still authorized, so stop both and withdraw their authorization first. `CANDIDATES` holds the reviewed `commerce-order.json` and `commerce-notifications.json`. Activation refuses when a needed setting is missing. Do steps 2 to 7 in one session: on an enrolled host, a component whose settings in `.env` changed stays off after a reboot until it is activated again.
 
 ```bash
 sudo systemctl stop rootedops-order-admission.timer rootedops-commerce-notifications.timer
@@ -1621,9 +1623,39 @@ sudo systemctl start rootedops-order-admission.timer rootedops-commerce-notifica
 
    On an [enrolled host](#reboots-pauses-and-restores), replace the last line with `sudo python3 scripts/deploy_commerce_release_b.py resume --component admission` and the same for `notifications`.
 
-7. Add `cod` to `gateways` in the private checkout tax configuration, and enable *Cash on delivery* in WooCommerce. Administrators can now use it. The shop offers cash only for the methods that you select under *Enable for shipping methods*, and hides it while that list is empty.
+8. Add `cod` to `gateways` in the private checkout tax configuration, and enable *Cash on delivery* in WooCommerce. Administrators can now use it. The shop offers cash only for the methods that you select under *Enable for shipping methods*, and hides it while that list is empty.
 
 The order worker journal reports `cash_deferred`, `awaiting_cash_receipt` and `accounted` for each order, or a short code for a step that is retried, such as `erp:http_error`.
+
+##### When a cash receipt is not posted
+
+The payment is recorded and stays recorded. Never record it again. The MushroomProcess pages show *Accounting: an administrator must repair it* with a code.
+
+| Code | Meaning | What to do |
+| --- | --- | --- |
+| `erp:permission:<document>:<permission>` | The order worker's ERPNext role lacks this permission | [Reconcile the identity](identity-and-access.md#erpnext-integration-identities), then resume |
+| `erp:permission` | ERPNext refused, but all needed permissions are present | Read the log below; a proxy in front of ERPNext can also refuse |
+| `erp:transport`, `erp:invalid_response`, `erp:http_error` | ERPNext did not answer, the answer was lost, or it reported an error | Wait for the next attempt; it reads what exists and never posts twice. If the code stays for more than an hour, read the log below |
+| `woo_error` | ERPNext is posted, WooCommerce did not confirm | Nothing, or check WooCommerce; ERPNext is not called again |
+
+ERPNext logs each refusal with a correlation ID and the names of the functions that led to it, without customer data:
+
+```bash
+sudo docker exec erpnext-backend sh -c 'grep -h post_receipt /home/frappe/frappe-bench/logs/rootedops_commerce.log "/home/frappe/frappe-bench/sites/$1/logs/rootedops_commerce.log" 2>/dev/null | tail -3' _ "$ERP_SITE"
+```
+
+Run the order worker's commands with its own configuration and environment, as a one-time unit:
+
+```bash
+order_worker() { sudo systemd-run --quiet --wait --pipe --collect --uid="$(systemctl show -p User --value rootedops-order-admission.service)" \
+  -p LoadCredential=commerce-order.json:/run/rootedops/commerce-order.json -p EnvironmentFile=/run/rootedops/commerce-order-worker.env \
+  -E COMMERCE_PRODUCTION_ORDER_PILOT=1 --working-directory="$PWD" sh -c 'exec .commerce-venv/bin/python integrations/commerce/production_order.py "$@" --config "$CREDENTIALS_DIRECTORY/commerce-order.json"' _ "$@"; }
+order_worker erp-access                               # what posting still lacks; reads only
+order_worker cash-status --order-id "$ORDER_ID"       # payment and accounting state; reads only
+order_worker cash-resume --order-id "$ORDER_ID" --operator "$NAME" --reason "Permission repaired"
+```
+
+`cash-resume` makes the recorded receipt due now; the next run of the order worker posts it. Without it, the worker tries again within an hour.
 
 **Turn it off.** Clear *Enable for shipping methods* so that the shop stops offering cash, finish or cancel the open cash orders, remove `cod` from `gateways`, then set `enabled` to `false` in the `routine_order_policy.cash` block and activate `admission` again. Receipts that are not posted yet wait until cash is enabled again.
 

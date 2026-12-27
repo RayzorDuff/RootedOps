@@ -51,7 +51,7 @@ def order_scope(config, command, selected=None):
     if config.get('mode') != 'review' or config.get('enabled') is not True:
         raise ValueError('Explicit production review mode required')
     cutoff = datetime.strptime(config['not_before_gmt'], STAMP)
-    if command in ('serve', 'operator', 'init', 'queue', 'publish', 'deliver-shipments', 'cycle', 'catalog-observed'):
+    if command in ('serve', 'operator', 'init', 'queue', 'publish', 'deliver-shipments', 'cycle', 'catalog-observed', 'erp-access'):
         if selected is not None:
             raise ValueError('This command does not take an order ID')
         return None, cutoff
@@ -150,7 +150,13 @@ def admission_status(receipts, ledger):
                 'tax_evidence': 'pending', 'payment_evidence': 'pending',
                 'safe_retry_event_id': None, 'fulfillment_prerequisites_verified': False}
     latest = max(enumerate(receipts), key=lambda pair: (pair[1]['revision'], pair[0]))[1]
-    pending = next((r for r in receipts if r['state'] in ('pending', 'leased', 'dead')), None)
+    superseded = []
+    if (latest['state'] == 'done' and latest['mushroomprocess'] and latest['erp'] and ledger.get('sales_order')
+            and ledger.get('revision') == latest['revision']):
+        # The newest receipt is admitted in both systems, so an earlier failure is history and not the next step.
+        superseded = [r for r in receipts if r is not latest and r['state'] == 'dead']
+    pending = next((r for r in receipts if r['state'] in ('pending', 'leased', 'dead')
+                    and not any(r is old for old in superseded)), None)
     current = pending or latest
     error = current['last_error']
     mp_receipt = current['mushroomprocess'] or {}
@@ -217,6 +223,8 @@ def admission_status(receipts, ledger):
             'financial_attempts': current.get('financial_attempts', 0),
             'financial_next_attempt_at': current.get('financial_next_attempt_at'),
             'safe_retry_event_id': current['event_id'] if retry else None,
+            'superseded_failures': [dict(event_id=r['event_id'], revision=r['revision'], error=r['last_error'])
+                                    for r in superseded],
             'fulfillment_prerequisites_verified': step == 'review_fulfillment_workspace',
             'ledger': ledger}
 
@@ -501,7 +509,7 @@ def deliver_shipments(mp, config):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('init', 'serve', 'status', 'queue', 'review', 'ledger', 'admission-status', 'work-once', 'capture', 'shipment', 'zero-balance', 'replay', 'publish', 'deliver-shipments', 'cycle', 'operator', 'catalog-observed'))
+    parser.add_argument('command', choices=('init', 'serve', 'status', 'queue', 'review', 'ledger', 'admission-status', 'work-once', 'capture', 'shipment', 'zero-balance', 'replay', 'publish', 'deliver-shipments', 'cycle', 'operator', 'catalog-observed', 'erp-access', 'cash-status', 'cash-resume'))
     parser.add_argument('--config', required=True, type=Path)
     parser.add_argument('--authorization', type=Path,
                         help='Copy of the activation marker; the configuration must match it')
@@ -512,6 +520,8 @@ def main():
     parser.add_argument('--posting-date')
     parser.add_argument('--event-id')
     parser.add_argument('--movement-reference')
+    parser.add_argument('--operator', help='Your name, recorded with cash-resume')
+    parser.add_argument('--reason', help='What was repaired, recorded with cash-resume')
     args = parser.parse_args()
     if os.environ.get('COMMERCE_PRODUCTION_ORDER_PILOT') != '1':
         parser.error('Explicit production opt-in and private config required')
@@ -641,6 +651,24 @@ def main():
         return
     if command == 'ledger':
         print(json.dumps(order_ledger(mp, key), default=str))
+        return
+    if command == 'erp-access':
+        # With the worker's own key: which ERPNext permissions does posting a paid order still lack?
+        erp = ReviewedERP(DEST.erp_origin, os.environ['ERP_AUTHORIZATION'], {}, request_erp_customer, production=True,
+                          destination=DEST)
+        access = erp.request(erp.base + '/api/method/rootedops_commerce.worker_access.check', erp.authorization, 'POST', {})['message']
+        print(json.dumps(access))
+        if access.get('ready') is not True:
+            raise SystemExit(1)
+        return
+    if command == 'cash-status':
+        with mp.connect() as db:
+            print(json.dumps(db.execute('SELECT public.mp_commerce_cash_state(%s,%s)', key[1:]).fetchone()[0]))
+        return
+    if command == 'cash-resume':
+        if not (args.operator or '').strip() or not (args.reason or '').strip():
+            parser.error('cash-resume needs --operator and --reason')
+        print(json.dumps(cash_orders.resume(mp, SITE, order_id, args.operator.strip(), args.reason.strip())))
         return
     if command == 'cycle':
         # Committed shipments do not wait for order admission. An admission failure is reported afterwards.
