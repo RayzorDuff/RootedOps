@@ -80,8 +80,8 @@ class Fixture:
     def family(self, key, title, attributes):
         saved = self.rpc('mp_product_family', action='save', operator='ci-operator', family_key=key, title=title,
                          site_key=SITE, catalog_visibility='visible', attributes=attributes,
-                         short_description=f'Synthetic {title}.',
-                         full_description=f'<p>Synthetic {title} family description.</p>')
+                         short_description=f'{title}.',
+                         full_description=f'<p>{title} family description.</p>')
         self.rpc('mp_product_family', action='approve', operator='ci-operator', family_key=key,
                  expected_revision=str(saved['revision']))
 
@@ -296,7 +296,8 @@ def main(argv=None):
                for name in ('Reishi bag 2.5', 'Oyster culture', 'Lions Mane culture')}
     args.facts.write_text(json.dumps({'bags': parents['Reishi bag 2.5']['permalink'],
                                       'culture': parents['Oyster culture']['permalink'],
-                                      'functional': parents['Lions Mane culture']['permalink']}))
+                                      'functional': parents['Lions Mane culture']['permalink'],
+                                      'out_of_stock_variation': int(rows['Lions Mane culture']['woo_variation'])}))
     print('PRODUCT_FAMILY_E2E=ok')
 
 

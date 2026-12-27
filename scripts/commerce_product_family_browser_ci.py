@@ -34,7 +34,10 @@ def add_to_cart(page):
 
 
 def unavailable(page):
-    expect(page.locator('.woocommerce-variation-availability')).to_contain_text('Out of stock')
+    availability = page.locator('.woocommerce-variation-availability')
+    expect(availability).to_be_visible()
+    expect(availability).to_contain_text('Out of stock')
+    page.wait_for_function('!window.jQuery || !jQuery(".single_variation").is(":animated")')
     button = page.locator('form.variations_form button.single_add_to_cart_button')
     assert 'disabled' in (button.get_attribute('class') or ''), 'an out-of-stock variation can be bought'
 
@@ -90,6 +93,12 @@ def main():
                 (1, ('Synthetic Reishi', '2.5 lb')), (2, ('Synthetic Blue Oyster',))}, chosen
             # Each line carries its own variation's price, in minor units.
             assert sorted(i['prices']['price'] for i in cart['items']) == ['1500', '2000'], cart['items']
+
+            # The greyed button is not the control: the store itself refuses an out-of-stock variation.
+            nonce = page.request.get(BASE + '/?rest_route=/wc/store/v1/cart').headers['nonce']
+            refused = page.request.post(BASE + '/?rest_route=/wc/store/v1/cart/add-item', headers={'Nonce': nonce},
+                                        data={'id': facts['out_of_stock_variation'], 'quantity': 1})
+            assert refused.status == 400 and 'stock' in refused.text().lower(), (refused.status, refused.text()[:500])
         except Exception:
             # Report first: a stuck page can make the evidence capture fail and hide the cause.
             traceback.print_exc()
