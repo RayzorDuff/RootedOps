@@ -56,6 +56,17 @@ Use GitHub-hosted Actions as the default execution environment for comprehensive
 
 Report the tested revision, CI workflow/job outcomes, relevant local checks and outstanding acceptance gaps in the PR or worker handoff.
 
+### Risk-based test selection and recovery acceptance
+
+CI-first does not mean executing every available test for every change. Select the smallest sufficient set of checks based on the affected contracts, deployment surface and failure risks. Follow required branch checks and explicit acceptance criteria; do not disable or bypass them to shorten a run.
+
+- Documentation, UI changes, ordinary application logic and routine schema migrations generally need affected unit, integration, migration or contract checks, not a fresh VM reboot, bare-metal restore or full recovery rehearsal. Escalate when their actual dependencies or risks warrant it.
+- New or changed systemd units, timers, sockets, startup configuration or scheduled workflows require focused tests of installation, enablement, activation, dependencies, restart and relevant recovery behavior, including idempotency. Prefer targeted isolated checks over an entire cross-service recovery matrix when they provide sufficient evidence.
+- Reserve full KVM reboot acceptance (including the manually dispatched `.github/workflows/commerce-reboot.yml`), bare-metal restore, and broad failure-injection rehearsals for material changes to the corresponding recovery or deployment mechanisms, major coordinated infrastructure releases where relevant, or explicitly required acceptance. Do not dispatch them reflexively on every PR or every commit.
+- Reuse applicable successful CI and acceptance evidence for unchanged code and scenarios; record the revision and why the evidence remains applicable. Re-run affected checks for subsequent changes and run the required final PR checks. Do not claim old results validate changed behavior.
+- Investigate failures sufficiently to distinguish a regression introduced by the change from an independently reproducible pre-existing defect or infrastructure flake. Fix in-scope regressions. For demonstrably unrelated failures, record evidence and track separately rather than expanding the assignment or repeatedly rerunning an expensive suite until green. Report any unresolved required acceptance gate to the operator; do not waive it yourself or represent a failed run as a pass.
+- Document the rationale for any expensive optional acceptance run, and any outstanding acceptance gaps, in the PR or handoff. Perform release-level rehearsals once against the reviewed coordinated candidate where appropriate, rather than duplicating them across unrelated constituent PRs.
+
 Create, verify, recover and rotate ERPNext integration users only with `scripts/provision_erpnext_integration_user.py` and a reviewed nonsecret profile in `config/erpnext-integration-identities/` (one dedicated role, explicit permission flags with Export off, a rationale per grant). Never hand-create integration users, roles, DocPerms or API keys, recreate an accepted identity, or rotate a credential without explicit operator authorization; restores only run `verify --after-restore`.
 
 Generated deployment files, private `.env`, credentials, recovery receipts and logs stay outside Git. Appsmith artifacts owned by other projects must be regenerated through their owning repository's pinned exporter, never hand-edited here. Preserve workflow IDs/credential bindings and existing integration identities.
