@@ -39,6 +39,12 @@ class PreflightTests(unittest.TestCase):
             self.assertEqual([], result["plan"], expected)
             self.assertIn(expected, " | ".join(result["blockers"]))
 
+    def test_ambiguous_ownership_is_refused(self):
+        result = preflight.assess(5, PRODUCT, [ROW, {**ROW, "ecommerce_id": 2}], [])
+        self.assertFalse(result["ready"])
+        self.assertEqual([], result["plan"])
+        self.assertIn("more than one MushroomProcess record", " | ".join(result["blockers"]))
+
     def test_report_only_reads_and_is_not_ready_without_listings(self):
         seen = []
 

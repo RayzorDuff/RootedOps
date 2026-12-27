@@ -26,6 +26,7 @@ sys.path.insert(0, str(ROOT / 'integrations/commerce'))
 sys.path.insert(0, str(ROOT / 'scripts'))
 import catalog_mapping as cm
 import catalog_automation as automation
+import commerce_lc_retirement_preflight as preflight
 from commerce_catalog_requests import Database, ErpCatalog, WooCatalog
 
 SITE = 'danks.store'
@@ -229,6 +230,72 @@ def package_to_order(fixture, rows, woo_order):
     return order
 
 
+def retirement(fixture, woo):
+    """An old standalone culture listing: refused while anything is outstanding, then retired keeping history.
+
+    ``woo`` performs one WooCommerce REST request. Uses the operator preflight and its read-only snapshot.
+    """
+    listing = woo('POST', '/wp-json/wc/v3/products', {
+        'name': 'Synthetic old Oyster culture', 'type': 'simple', 'sku': 'CIF-OLD-LC', 'regular_price': '12.00',
+        'status': 'publish', 'manage_stock': True, 'stock_quantity': 0, 'backorders': 'no'})
+    woo_id = int(listing['id'])
+    ec = fixture.operator(action='create_draft', name='Old Oyster culture', provider='woocommerce', site_key=SITE,
+                          external_sku='CIF-OLD-LC', external_product_id=str(woo_id), erp_item_code='CIF-OLD-LC',
+                          source_key='src:CIF-OLD-LC', status='',
+                          item_id=fixture.one("SELECT nocopk FROM public.items WHERE item_id='CIF-SYRINGE'"),
+                          strain_id=fixture.one("SELECT nocopk FROM public.strains WHERE strain_id='CIF-OYSTER'")
+                          )['ecommerce_id']
+    fixture.sql('UPDATE public.ecommerce SET sync_enabled=true WHERE nocopk=%s', ec)
+
+    def assess():
+        snapshot = subprocess.run(['psql', '-X', '-At', '-v', f'ids={woo_id}', '-f',
+                                   str(ROOT / 'scripts/commerce_lc_retirement_preflight.sql')],
+                                  check=True, capture_output=True, text=True).stdout
+        return preflight.report([woo_id], json.loads(snapshot), lambda path: woo('GET', '/wp-json/wc/v3/' + path)
+                                )['listings'][0]
+
+    def event(order, status, revision):
+        body = {'schema_version': '1', 'provider': 'woocommerce', 'site_key': SITE, 'external_order_id': str(order),
+                'event_id': f'ci-retire-{order}-{revision}', 'revision': revision, 'status': status,
+                'currency': 'USD', 'total': '12.00', 'refunds': [],
+                'lines': [{'line_id': '1', 'quantity': 1, 'ecommerce_id': ec, 'erp_item_code': 'CIF-OLD-LC'}]}
+        return fixture.one('SELECT public.mp_commerce_ingest(%s::jsonb)', json.dumps(body))
+
+    ready = assess()
+    expect(ready['ready'] and ready['plan'], f'an empty unordered listing is eligible: {ready["blockers"]}')
+    # While one syringe is still on hand an order can be taken, and the listing must then be refused.
+    fixture.sql("""INSERT INTO public.products(product_id, item_id, strain_id, storage_location_id, use_by)
+        SELECT 'CIF-OLD-SYRINGE', i.nocopk, s.nocopk, l.nocopk, CURRENT_DATE+20
+        FROM public.items i, public.strains s, public.locations l
+        WHERE i.item_id='CIF-SYRINGE' AND s.strain_id='CIF-OYSTER' AND l.name='CIF-STORE'""")
+    expect('in stock' in ' | '.join(assess()['blockers']), 'physical stock blocks retirement')
+    order = woo('POST', '/wp-json/wc/v3/orders', {'status': 'on-hold', 'line_items': [
+        {'product_id': woo_id, 'quantity': 1}]})['id']
+    expect(event(order, 'on-hold', 1) == 'applied', 'intake of the old listing order')
+    blocked = ' | '.join(assess()['blockers'])
+    expect('open order' in blocked and 'unfinished order line' in blocked, f'outstanding commitments: {blocked}')
+    woo('PUT', f'/wp-json/wc/v3/orders/{order}', {'status': 'cancelled'})
+    expect(event(order, 'cancelled', 2) == 'applied', 'cancellation')
+    fixture.sql("DELETE FROM public.products WHERE product_id='CIF-OLD-SYRINGE'")
+    expect(assess()['ready'], 'eligible again after the commitment ended')
+
+    history = ("SELECT (SELECT count(*) FROM public.mp_commerce_orders WHERE external_order_id=%s), "
+               '(SELECT count(*) FROM public.mp_catalog_mappings WHERE ecommerce_id=%s), '
+               '(SELECT erp_item_code FROM public.ecommerce WHERE nocopk=%s)')
+    before = fixture.sql(history, str(order), ec, ec)
+    # The documented retirement steps.
+    fixture.sql('UPDATE public.ecommerce SET sync_enabled=false WHERE nocopk=%s', ec)
+    woo('PUT', f'/wp-json/wc/v3/products/{woo_id}', {'status': 'private', 'stock_quantity': 0, 'backorders': 'no'})
+    retired = woo('GET', f'/wp-json/wc/v3/products/{woo_id}')
+    expect((retired['status'], retired['stock_quantity'], retired['sku']) == ('private', 0, 'CIF-OLD-LC'),
+           f'retired listing {retired["status"]}')
+    after, again = fixture.sql(history, str(order), ec, ec), assess()
+    expect(again['ready'] and after == before, f'history is preserved: {before} {after} {again["blockers"]}')
+    expect(str(woo('GET', f'/wp-json/wc/v3/orders/{order}')['line_items'][0]['product_id']) == str(woo_id),
+           'the historical order still names the retired product')
+    return woo_id
+
+
 # Native adapters -------------------------------------------------------------------------------------
 
 def bridge(method, path, body=None):
@@ -292,12 +359,14 @@ def main(argv=None):
         expect((mapping.get('item'), mapping.get('sku'), mapping.get('product_id'))
                == (row['erp_item'], row['sku'], int(row['woo_product'])), f'checkout identity of {row["name"]}: {mapping}')
     package_to_order(fixture, rows, {'publish': publish, 'create': create})
+    retired = retirement(fixture, bridge)
     parents = {name: bridge('GET', f'/wp-json/wc/v3/products/{rows[name]["woo_product"]}')
                for name in ('Reishi bag 2.5', 'Oyster culture', 'Lions Mane culture')}
     args.facts.write_text(json.dumps({'bags': parents['Reishi bag 2.5']['permalink'],
                                       'culture': parents['Oyster culture']['permalink'],
                                       'functional': parents['Lions Mane culture']['permalink'],
-                                      'out_of_stock_variation': int(rows['Lions Mane culture']['woo_variation'])}))
+                                      'out_of_stock_variation': int(rows['Lions Mane culture']['woo_variation']),
+                                      'retired_product': retired}))
     print('PRODUCT_FAMILY_E2E=ok')
 
 

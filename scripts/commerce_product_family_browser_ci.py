@@ -99,6 +99,14 @@ def main():
             refused = page.request.post(BASE + '/?rest_route=/wc/store/v1/cart/add-item', headers={'Nonce': nonce},
                                         data={'id': facts['out_of_stock_variation'], 'quantity': 1})
             assert refused.status == 400 and 'stock' in refused.text().lower(), (refused.status, refused.text()[:500])
+
+            # A retired listing is Private: a shopper can neither buy it nor open it.
+            refused = page.request.post(BASE + '/?rest_route=/wc/store/v1/cart/add-item', headers={'Nonce': nonce},
+                                        data={'id': facts['retired_product'], 'quantity': 1})
+            assert refused.status >= 400, (refused.status, refused.text()[:500])
+            cart = page.request.get(BASE + '/?rest_route=/wc/store/v1/cart').json()
+            assert facts['retired_product'] not in [item['id'] for item in cart['items']], cart['items']
+            assert page.goto(f'{BASE}/?p={facts["retired_product"]}').status == 404, 'retired listing still opens'
         except Exception:
             # Report first: a stuck page can make the evidence capture fail and hide the cause.
             traceback.print_exc()
