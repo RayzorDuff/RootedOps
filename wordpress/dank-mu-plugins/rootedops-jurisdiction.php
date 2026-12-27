@@ -343,6 +343,24 @@ function rootedops_dynamic_tax_enabled(): bool {
     return rootedops_checkout_tax_required() && defined('ROOTEDOPS_CO_DYNAMIC_TAX') && ROOTEDOPS_CO_DYNAMIC_TAX === true;
 }
 
+/**
+ * Woo stores the selected rate ID in the cart session, but order evidence uses
+ * method_id:instance_id. Flexible Shipping USPS appends a carrier service code
+ * to the rate ID. Normalize that known format only; the verifier still checks
+ * the configured method and actual order shipping line independently.
+ */
+function rootedops_checkout_cart_method(array $choices): string {
+    $choice = array_values($choices);
+    $method = count($choice) === 1 ? (string) $choice[0] : '';
+    if (in_array($method, ['local_pickup', 'pickup_location'], true)) {
+        return $method . ':0';
+    }
+    if (preg_match('/^(flexible_shipping_usps:[1-9][0-9]{0,9}):[A-Za-z0-9_-]{1,80}$/D', $method, $match)) {
+        return $match[1];
+    }
+    return $method;
+}
+
 function rootedops_dynamic_tax_rates($rates, $item, $cart): array {
     if (!rootedops_dynamic_tax_enabled()) {
         return $rates;
@@ -352,11 +370,7 @@ function rootedops_dynamic_tax_rates($rates, $item, $cart): array {
     foreach (['country', 'state', 'postcode', 'city', 'address_1', 'address_2'] as $field) {
         $address[$field] = $customer->{'get_shipping_' . $field}();
     }
-    $choice = array_values((array) WC()->session->get('chosen_shipping_methods', []));
-    $method = count($choice) === 1 ? (string) $choice[0] : '';
-    if (in_array($method, ['local_pickup', 'pickup_location'], true)) {
-        $method .= ':0';
-    }
+    $method = rootedops_checkout_cart_method((array) WC()->session->get('chosen_shipping_methods', []));
     $products = array_values(array_unique(array_map(static function ($row) {
         return (int) ($row['variation_id'] ?: $row['product_id']);
     }, $cart->get_cart())));
