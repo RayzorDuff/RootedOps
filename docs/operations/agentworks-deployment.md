@@ -1,8 +1,28 @@
 # AgentWorks deployment and upgrade
 
-Operator record and interim runbook, 2026-12-26. See #333 and #337. This is a manual procedure, not a fully qualified installer. Keep Omnigent v0.24.0 pinned.
+Operator record and interim runbook, 2026-12-26. See #333 and #337. Keep Omnigent v0.24.0 pinned.
 
-## Sequence
+## One command per identity
+
+`scripts/agentworks_deploy.py` (#344) shows where a deployment stands and applies the steps that belong to whoever runs it. It composes the tools in the manual sequence below; it has not yet been qualified on a real host.
+
+Use a clean checkout at the approved commit that the operator, root and each worker can read, and `SHA=$(git rev-parse HEAD)` after checking it is the approved one.
+
+| Who | Command |
+| --- | --- |
+| Anyone, read-only | `python3 scripts/agentworks_deploy.py status --approved-sha "$SHA" --role ROLE` (`plan` lists only unfinished steps; `verify` exits 3 while any remain) |
+| Operator | `python3 scripts/ai_worker_orchestration.py hold --reason upgrade`, then `python3 scripts/agentworks_deploy.py apply --approved-sha "$SHA" --role operator` |
+| Root | `sudo python3 scripts/agentworks_deploy.py apply --approved-sha "$SHA" --role root` |
+| Each worker account | `python3 scripts/agentworks_deploy.py apply --approved-sha "$SHA" --role worker`, then restart its host service when idle |
+| Operator, afterwards | `python3 scripts/ai_worker_orchestration.py resume-work` |
+
+- `apply` skips finished steps, so run it again after any interruption. For an interrupted control-plane rollout use `recover`.
+- A worker host service is never restarted for you, because that ends its sessions.
+- `rollback` restores the previous rollout configuration (operator), nginx drop-in (root) or host drop-in (worker). To roll back broker files, check out the previously deployed commit and `apply` it. No rollback restores a database.
+- The nginx drop-in retries for a bounded time when the Docker bridge address is not there yet at boot (#338). It takes effect at the next start of nginx and has not been reboot tested. Omnigent already restarts until its sign-in endpoint answers, so it needs no change.
+- Login renewal, orchestration store initialization, enforcement mode changes and repository authorization are still the manual steps below.
+
+## Manual sequence
 1. Preserve interrupted work, private transcripts and verified Git bundles; drain workers before changing their hosts. Do not clean or merge into the dirty production checkout.
 2. Check memory, swap and storage. Use an isolated clean release checkout at the approved merged SHA (PR #336: 254d1751734cf54c1c44bf4081344a9f2e6726ad).
 3. Configure private mode-0600 ~/.config/rootedops/omnigent-rollout.json with compose project docker, sudo -n docker, production env path and private rollout state directory. Initially omit enforcement overlay and agent publication. Run bash scripts/omnigent_rollout.sh plan --approved-sha "$SHA", apply --approved-sha "$SHA", then verify. Preserve PostgreSQL and conversation identities.
