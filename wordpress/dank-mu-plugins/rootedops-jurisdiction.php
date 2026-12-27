@@ -245,8 +245,18 @@ function rootedops_checkout_tax_failure($response, string $operation): string {
     if ($operation === 'calculation' && $error === 'checkout_review') {
         return 'Checkout address is not complete yet'; // Expected while the customer is typing.
     }
+    $reason = $safe($detail['reason'] ?? null, 'none');
     wc_get_logger()->warning(sprintf('%s refused: error=%s reason=%s correlation=%s', $operation, $error,
-        $safe($detail['reason'] ?? null, 'none'), $correlation), ['source' => 'rootedops-checkout-tax']);
+        $reason, $correlation), ['source' => 'rootedops-checkout-tax']);
+    if ($error === 'tax_remittance_readiness_review') {
+        return 'Tax was calculated, but remittance is not enabled for this destination filing route. See the log rootedops-checkout-tax.';
+    }
+    if ($error === 'tax_collection_scope_review') {
+        return 'This destination requires collection or registration review before acceptance. See the log rootedops-checkout-tax.';
+    }
+    if ($error === 'tax_shipping_policy_review') {
+        return 'Shipping tax treatment for this destination requires review. See the log rootedops-checkout-tax.';
+    }
     return 'Checkout tax ' . $operation . ' refused: ' . $error;
 }
 
@@ -534,21 +544,26 @@ function rootedops_dynamic_tax_request($config, array $request): array {
     $body = json_encode($request, JSON_THROW_ON_ERROR);
     $key = hash('sha256', $config['url'] . $config['policy_sha256'] . $body);
     if (!array_key_exists($key, $responses)) {
-        $responses[$key] = null;
+        $responses[$key] = ['rates' => null, 'error' => null];
         $response = rootedops_checkout_tax_post(substr($config['url'], 0, -7) . '/calculate', $config, $body);
         if (!is_wp_error($response) && wp_remote_retrieve_response_code($response) === 200) {
             $decoded = json_decode(wp_remote_retrieve_body($response), true, 32, JSON_THROW_ON_ERROR);
             if (($decoded['policy_sha256'] ?? null) === $config['policy_sha256'] && is_array($decoded['rates'] ?? null)) {
-                $responses[$key] = $decoded['rates'];
+                $responses[$key]['rates'] = $decoded['rates'];
             }
         } else {
-            rootedops_checkout_tax_failure($response, 'calculation');
+            $responses[$key]['error'] = rootedops_checkout_tax_failure($response, 'calculation');
         }
     }
-    if (!is_array($responses[$key])) {
-        throw new RuntimeException('Required tax calculation unavailable');
+    if (!is_array($responses[$key]['rates'])) {
+        $msg = is_string($responses[$key]['error'] ?? null) ? $responses[$key]['error'] : 'Required tax calculation unavailable';
+        if (str_starts_with($msg, 'Tax was calculated,') || str_starts_with($msg, 'This destination requires')
+            || str_starts_with($msg, 'Shipping tax treatment')) {
+            throw new DomainException($msg);
+        }
+        throw new RuntimeException($msg);
     }
-    return $responses[$key];
+    return $responses[$key]['rates'];
 }
 
 add_filter('woocommerce_cart_totals_get_item_tax_rates', 'rootedops_dynamic_tax_rates', PHP_INT_MAX, 3);

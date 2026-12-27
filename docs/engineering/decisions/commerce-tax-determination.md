@@ -96,66 +96,131 @@ WooCommerce refunds remain valid across rate changes.
 
 ## Dynamic Colorado jurisdiction and rate resolution
 
-Standing business tax policy is separated from dynamically observed
-jurisdiction and rate identities through `co_gis.dynamic_jurisdictions`
-(version 1). Enabling it allows checkout, WooCommerce, the order worker
-and ERPNext to calculate, verify and account for any valid Colorado
-destination within the reviewed collection and fulfillment scope—including
-previously unseen municipalities, counties, special districts, jurisdiction
-combinations and new rates in existing authorities—without modifying
-`policy_sha256`, republishing configs, restarting services or retrying
-orders.
+Authoritative tax determination, RootedOps business configuration, and
+transaction-level evidence are separated through `co_gis.dynamic_jurisdictions`
+(version 1) without maintaining a static statewide tax database in Git or
+inside `channel_tax_policy`:
 
-- **Deterministic under standing policy:** exact-address TTR GIS
-  determinations matching reviewed ERP Item classifications (`1`, `623`,
-  `235`), valid authority names and ID hashes, levels and tax types in
-  `collection_scope`, administration route resolution through dated
-  `administration_registry` (`default_by_level` + DR 1002/SUTS home-rule
-  `overrides`), ERP liability and remittance-channel assignment through
-  `liability_routing` (`authorities` -> `by_jurisdiction` -> `by_level`
-  within an authorized route -> `by_route`), append-only WooCommerce
-  `rootedops-co-evidence` rate registration (`rootedops_ensure_dynamic_co_tax_rate`),
-  and signed `co_gis_rate_ids` binding carried in `rootedops_checkout_tax_v1`.
-- **Fail-closed operator review boundaries:** provider outages, ambiguous
-  or mismatched address echoes, malformed tax rows, expired
-  `administration_registry` windows (`gis_registry_expired`), incomplete
-  or tampered registries (`gis_registry_incomplete`), unmatched or drifted
-  municipal GIS identities (`gis_authority_unmatched`, enforced by
-  requiring `default_by_level.municipal = "unmatched"` across the
-  statewide DR 1002/SUTS registry), explicitly
-  blocked jurisdictions (`gis_jurisdiction_blocked`), unapproved levels or
-  tax types, unreviewed remittance routes such as disabled `home_rule_suts`
-  or non-SUTS direct home-rule municipalities (`gis_remittance_unreviewed`),
-  fee-bearing carts, and paid freight in any jurisdiction not covered by
-  an explicit authority reference or an authorized
-  `dynamic_jurisdictions.optional_freight` route (`gis_freight_unreviewed`).
-- **Execution placement (`integration-architecture.md`):** WooCommerce
-  registers its own native `wp_woocommerce_tax_rates` rows atomically
-  inside its owning application boundary (`rootedops-jurisdiction.php`),
-  using MySQL advisory locking (`GET_LOCK`) and double-checked reads.
-  The checkout tax verifier remains stateless with no WooCommerce DB
-  credentials, and no background prepopulation daemon or timer is added.
-- **Initial rollout vs SUTS home-rule staging:** state-administered sales
-  taxes (including Johnstown and Milliken) are filed through Colorado
-  Revenue Online (`remittance_channel: "colorado_revenue_online"`, initial
-  ERPNext account `Colorado State Sales Tax Payable - DML`, subject to
-  account validation, while preserving existing Johnstown accounting
-  history and prior signed policies). Participating home-rule SUTS
-  municipalities (such as Windsor, Greeley and Boulder) are configured
-  under `home_rule_suts` with `enabled: false` until SUTS enrollment and
-  remittance readiness are independently confirmed, and can be enabled via
-  standing policy (`scripts/commerce_co_dynamic_policy.py enable-route`)
-  without per-city entries. Historical cash farmers market payments
-  through the Windsor event organizer require separate historical
-  reconciliation and do not constitute an online retail remittance
-  workflow, nor do they block the initial state-administered rollout.
-- **Reporting and reconciliation:** each signed order quote and immutable
-  ERPNext `Commerce External Receipt` preserves per-jurisdiction `level`,
-  `jurisdiction_id`, `authority`, `location_code`, `tax_type`,
-  `rate_percent`, `effective_date`, `administration_route`,
-  `remittance_channel` and `account_head`, allowing shared reviewed ERP
-  clearing liabilities (e.g., Colorado DOR / SUTS payable) without losing
-  jurisdiction-level filing detail or inventing per-city ledger accounts.
+- **Authoritative upstream tax determination (`integrations/commerce/co_ttr.py`):**
+  Colorado DOR's single-address GIS API (`https://api.ttr.services/v1/automation.rates.list`,
+  documented inside the authenticated SUTS portal at [Colorado GIS API](https://tax.colorado.gov/GIS-API))
+  owns exact address-to-jurisdiction resolution, applicable rates, product
+  taxability (`1`, `623`, `235`), `Sales` vs `Grocery` tax types, and combined
+  CDOR location codes (`CC-XXXX`). The adapter also preserves optional
+  authoritative upstream effective-date (`effectiveDate`/`effectiveOn`) and
+  per-row administration/SUTS fields (`selfCollected`/`homeRule`/`administeredBy`,
+  `sutsParticipating`) whenever the upstream response supplies them, and provides
+  a sanitized `--inspect-raw-schema` CLI mode for public civic probes so the
+  operator can confirm live raw payload keys without exposing credentials or PII.
+- **Why a minimal, automatically refreshed source-derived cache is retained (`integrations/commerce/co_admin_metadata.py`):**
+  Based on the 2026-12-13 SUTS method reference and observed civic responses,
+  `automation.rates.list` returns `address`, `jurisdictionCode`,
+  `productService`, `totalSalesTax`, and `salesTax[]` (`jurisdiction`, `type`,
+  `answer`, `value`, `taxType`) without confirmed per-row self-collecting or
+  SUTS participation flags (whereas CDOR's public web UI at
+  `https://salestaxlookup.colorado.gov/` renders self-administered indicators
+  using a browser frontend endpoint that is not a documented merchant API).
+  To avoid assuming any unfamiliar municipality is state-administered when
+  upstream omits those flags, `co_admin_metadata.py` maintains a minimal,
+  automatically refreshed, runtime-only metadata cache restricted **solely** to
+  municipality administration classification (`state_administered`,
+  `home_rule_suts`, `home_rule_direct`) and effective-dated transitions derived
+  directly from official CDOR publications ([DR 1002](https://tax.colorado.gov/DR1002),
+  [SUTS Participating Jurisdictions](https://tax.colorado.gov/SUTS-Jurisdictions),
+  and [CDOR sales tax rate changes](https://tax.colorado.gov/sales-tax-rate-changes)
+  Tax Memos). It stores zero tax rates, zero product taxability rules, and zero
+  ZIP tables; stays out of Git and out of `policy_sha256`; carries SHA-256
+  source provenance, completeness bounds (`self_collecting_total >= 60`,
+  `state_administered_municipal_count >= 150`), a tamper-evident `cache_sha256`
+  seal, and freshness bounds (`max_cache_age_days`); refreshes independently of
+  individual customer orders; reloads atomically via mtime/inode check in
+  `checkout_tax.py` with zero service restarts or policy deployments; applies
+  effective-dated transitions (e.g., Gypsum moving from `home_rule_suts` to
+  `state_administered` and Sugar City adopting a municipal tax on `2027-01-01`)
+  automatically on the date boundary; and is bypassed automatically if upstream
+  GIS supplies administration and SUTS fields natively. Unmatched municipal GIS
+  identities never default to `state_administered` (`default_by_level.municipal = "unmatched"`).
+- **RootedOps business configuration (`co_gis.dynamic_jurisdictions`):**
+  `channel_tax_policy` (`policy_sha256`) holds ONLY reviewed business rules:
+  `collection_scope`, `administration_metadata` trust/freshness settings
+  (`mode: "upstream_or_cache"` or `"upstream_only"`, `max_cache_age_days`,
+  `default_by_level`, optional `blocked_jurisdictions`), `liability_routing`
+  (`by_route`, optional `by_level` within an authorized route, optional
+  `by_jurisdiction`), and route-scoped `optional_freight`. Adding a first-ever
+  supported municipality, observing a new rate, refreshing CDOR metadata, or
+  crossing an effective date never changes `policy_sha256`, requires no policy
+  edit, no restart, and no software deployment.
+- **Separation of tax calculation from remittance readiness:**
+  `calculate_authoritative_tax()` and `checkout_co_gis.calculate_quote_preview()`
+  compute authoritative Colorado tax determinations independently of remittance
+  configuration, while order acceptance separates four distinct outcomes:
+  1. *Previously unseen supported jurisdiction:* calculates, registers an
+     append-only WooCommerce `rootedops-co-evidence` rate row under MySQL
+     `GET_LOCK`, verifies, and books automatically on first use.
+  2. *Authoritative determination unavailable:* provider outage, timeout,
+     address echo mismatch, malformed payload, or unavailable classification
+     fails closed before payment with HTTP `503` `colorado_gis_review`
+     (`gis_http_*`, `gis_timeout`, `gis_address_mismatch`, etc.).
+  3. *Unresolved collection/registration obligation or unmatched/stale metadata:*
+     blocked jurisdictions, unapproved levels/tax types, unmatched municipal
+     identities, or missing/stale/expired administration metadata fail closed
+     with `tax_collection_scope_review` (`municipality_administration_unmatched`,
+     `jurisdiction_registration_blocked`, `administration_metadata_stale`, etc.).
+  4. *Unconfigured or disabled remittance route:* authoritative tax calculation
+     succeeds (`tax_calculated: true`), while order acceptance fails closed
+     before payment with HTTP `422` `tax_remittance_readiness_review`
+     (`remittance_route_disabled:home_rule_suts`,
+     `remittance_route_unconfigured:home_rule_direct`, or
+     `liability_account_unconfigured`, plus safe `administration_route`),
+     preventing unauthorized collection or incorrect financial posting without
+     misreporting a generic tax calculation failure.
+- **Execution placement (`integration-architecture.md`):**
+  WooCommerce registers its own native `wp_woocommerce_tax_rates` rows
+  atomically inside its owning application boundary (`rootedops-jurisdiction.php`)
+  using MySQL `GET_LOCK` and double-checked reads. `rootedops-checkout-tax.service`
+  remains read-only (`ProtectSystem=strict`) with zero WooCommerce DB
+  credentials, reloading refreshed metadata cache files atomically and surfacing
+  `colorado_admin_metadata` freshness/provenance on `GET /health` for remote
+  monitoring without SSH. No new standalone polling daemon or unapproved systemd
+  timer is added; scheduled refreshes of `co_admin_metadata.py refresh` run
+  independently of customer orders via operator-approved scheduling or an
+  authenticated n8n orchestration workflow.
+- **Initial rollout vs SUTS home-rule staging and accounting:**
+  State-administered Colorado sales taxes (including Johnstown `03-0075`,
+  Milliken `03-0097`, and previously unseen statutory municipalities, counties,
+  and special districts) route through Colorado Revenue Online
+  (`remittance_channel: "colorado_revenue_online"`, ERPNext account
+  `Colorado State Sales Tax Payable - DML`), while preserving historical
+  `Johnstown Municipal Sales Tax Payable - DML`, `Sales Tax Payable - DML`,
+  pinned Woo rate IDs, and prior signed policies. `home_rule_suts` (Windsor,
+  Greeley, Boulder, etc.) starts `enabled: false` until SUTS enrollment and
+  remittance readiness are confirmed, and activates via standing business policy
+  (`scripts/commerce_co_dynamic_policy.py enable-route`) with zero per-city
+  entries. Windsor farmers market cash remittances remain a separate historical
+  reconciliation matter and never establish online retail remittance readiness.
+- **Transaction-level evidence, refunds, and jurisdiction reporting:**
+  Each signed `rootedops_checkout_tax_v1` envelope (`determination_sha256`) and
+  immutable ERPNext `Commerce External Receipt` preserves `co_gis`,
+  `co_gis_rate_ids`, compact per-transaction `co_gis_admin` provenance, and
+  per-jurisdiction `level`, `jurisdiction_id`, `authority`, `location_code`,
+  `tax_type`, `rate_percent`, `effective_date`, `administration_route`,
+  `remittance_channel`, and `account_head`. `tax_contract.summarize_jurisdiction_liabilities()`
+  produces jurisdiction-level filing totals reconciled against shared ERP
+  liability accounts without creating per-municipality ledger accounts, and
+  historical orders/refunds continue to verify cleanly across subsequent rate
+  changes and metadata cache refreshes.
+- **Remaining operator confirmations (distinct from implementation):**
+  1. Run one sanitized `co_ttr.py --inspect-raw-schema` public civic probe (or
+     provide the SUTS portal developer method reference excerpt) to confirm
+     whether live `automation.rates.list` exposes `selfCollected`/`sutsParticipating`/`effectiveDate`
+     natively (which would allow switching `administration_metadata.mode` to
+     `"upstream_only"` and retiring the local cache entirely).
+  2. Approve the recurring schedule mechanism (n8n narrow refresh endpoint vs
+     operator-approved timer) for `co_admin_metadata.py refresh`.
+  3. Confirm SUTS enrollment, home-rule remittance workflow, and target ERPNext
+     liability account before running `enable-route --route home_rule_suts`.
+  4. Confirm whether to authorize state-administered Special Rule 18 optional
+     paid freight (`--enable-state-administered-freight`).
 
 Classification 166 yielded geography without a classification answer in
 the authenticated civic checks. Positive freight requires all resolved

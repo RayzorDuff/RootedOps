@@ -246,19 +246,21 @@ class TestRoutineOrder(IntegrationTestCase):
                                     state='CO', allowed_levels=['state', 'county', 'municipal', 'special_district'],
                                     allowed_tax_types=['Sales', 'Grocery'], require_state_row=True,
                                 ),
-                                administration_registry=dict(
-                                    source_reference='Synthetic DR 1002 (current)',
-                                    valid_from=start, valid_through=stop,
+                                administration_metadata=dict(
+                                    mode='upstream_or_cache',
+                                    max_cache_age_days=14,
                                     default_by_level=dict(
                                         state='state_administered', county='state_administered',
-                                        municipal='state_administered', special_district='state_administered',
+                                        municipal='unmatched', special_district='state_administered',
                                     ),
+                                    blocked_jurisdictions={},
                                 ),
                                 liability_routing=dict(
                                     by_route=dict(
                                         state_administered=dict(
+                                            enabled=True,
                                             Sales=tax_account.name, Grocery=tax_account.name,
-                                            remittance_channel='colorado_dor_suts',
+                                            remittance_channel='colorado_revenue_online',
                                         ),
                                     ),
                                 ),
@@ -268,13 +270,32 @@ class TestRoutineOrder(IntegrationTestCase):
                         quote.update(
                             address_ref=address_ref,
                             co_gis_rate_ids={rk: '91'},
+                            co_gis_admin=dict(
+                                version=1,
+                                source='cdor_metadata_cache',
+                                cache_sha256='f' * 64,
+                                generated_at=day + 'T00:00:00Z',
+                                valid_from=start,
+                                valid_through=stop,
+                                sources=dict(
+                                    dr1002=dict(sha256='1' * 64, record_count=235),
+                                    suts=dict(sha256='2' * 64, record_count=63),
+                                ),
+                                classifications={
+                                    'municipal:' + city_id: dict(
+                                        name=city_name, route='state_administered',
+                                        effective_from=start, effective_through=stop,
+                                        origin='cdor_metadata_cache',
+                                    ),
+                                },
+                            ),
                             components=[dict(
                                 rate_id='91', level='municipal', authority=city_name,
                                 jurisdiction_id=city_id, account_head=tax_account.name,
                                 merchandise_tax='0.25', shipping_tax='0.00', tax_amount='0.25',
                                 rate_percent='2.500', tax_type='Sales', location_code='03-0097',
                                 effective_date=day, administration_route='state_administered',
-                                remittance_channel='colorado_dor_suts',
+                                remittance_channel='colorado_revenue_online',
                             )],
                             policy_sha256=hashlib.sha256(canonical(tax)).hexdigest(),
                             co_gis=dict(version=1, provider='co-ttr', dataset='co-ttr-current-v1',

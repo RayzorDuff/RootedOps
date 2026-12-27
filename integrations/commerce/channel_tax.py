@@ -88,21 +88,26 @@ def _channel_diagnostic_reason(exc):
 
 
 def woo_evidence(order, event, policy, *, issuing=False, dynamic=None, item_tax=None,
-                 co_gis_rate_ids=None, shipping_exception_method=None):
+                 co_gis_rate_ids=None, co_gis_admin=None, shipping_exception_method=None):
     """Use signed checkout amounts and match rate IDs, never derive a tax charge."""
     try:
         return _woo_evidence(
             order, event, policy, issuing=issuing, dynamic=dynamic, item_tax=item_tax,
-            co_gis_rate_ids=co_gis_rate_ids, shipping_exception_method=shipping_exception_method,
+            co_gis_rate_ids=co_gis_rate_ids, co_gis_admin=co_gis_admin,
+            shipping_exception_method=shipping_exception_method,
         )
     except OrderReview:
         raise
     except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError) as exc:
-        raise OrderReview('channel_tax_review', reason=_channel_diagnostic_reason(exc)) from exc
+        code = getattr(exc, 'error_code', None)
+        raise OrderReview(
+            code if isinstance(code, str) and code else 'channel_tax_review',
+            reason=_channel_diagnostic_reason(exc),
+        ) from exc
 
 
 def _woo_evidence(order, event, policy, *, issuing, dynamic, item_tax=None,
-                  co_gis_rate_ids=None, shipping_exception_method=None):
+                  co_gis_rate_ids=None, co_gis_admin=None, shipping_exception_method=None):
     if (policy['version'] not in (1, 2) or policy['enabled'] is not True
             or policy['site_key'] != event['site_key']
             or not policy['policy_id'] or event['currency'] != 'USD'
@@ -146,12 +151,14 @@ def _woo_evidence(order, event, policy, *, issuing, dynamic, item_tax=None,
             envelope = json.loads(raw)
             dynamic = envelope['co_gis']
             co_gis_rate_ids = envelope.get('co_gis_rate_ids')
+            co_gis_admin = envelope.get('co_gis_admin')
         items = {row['line_id']: row['erp_item_code'] for row in event['lines']}
         required = {items[str(row['id'])] for row in order['line_items'] if cents(row['total'])}
         paid_freight = bool(cents(shipping[0]['total']))
         if issuing and co_gis_rate_ids is None and dynamic_enabled(classified):
             co_gis_rate_ids = extract_rate_bindings(
                 classified, dynamic, address_ref, day, method, required, paid_freight, order['tax_lines'],
+                admin_evidence=co_gis_admin,
             )
         effective_bindings = (
             co_gis_rate_ids if co_gis_rate_ids is not None
@@ -159,7 +166,7 @@ def _woo_evidence(order, event, policy, *, issuing, dynamic, item_tax=None,
         )
         rule = effective_rule(
             classified, dynamic, address_ref, day, method, required, paid_freight,
-            rate_bindings=effective_bindings,
+            rate_bindings=effective_bindings, admin_evidence=co_gis_admin,
         )
     elif pickup:
         rule = policy['pickup'][method]
@@ -386,6 +393,8 @@ def _woo_evidence(order, event, policy, *, issuing, dynamic, item_tax=None,
         packet['co_gis'] = dynamic
     if co_gis_rate_ids:
         packet['co_gis_rate_ids'] = co_gis_rate_ids
+    if co_gis_admin is not None:
+        packet['co_gis_admin'] = co_gis_admin
     if item_tax:
         packet['item_tax'] = item_tax
     if no_collection:

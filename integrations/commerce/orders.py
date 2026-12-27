@@ -41,6 +41,8 @@ TAX_REVIEW_ACTIONS = {
     'tax_policy_expired_review': 'Approve policy and jurisdiction evidence effective on the checkout date.',
     'tax_sourcing_method_review': 'Approve the sourcing basis for this fulfillment method.',
     'tax_evidence_unavailable': 'Check the paid snapshot against the pre-payment proof. Review order dates, policy, and checkout changes before any retry.',
+    'tax_collection_scope_review': 'Confirm collection scope, registration status, or authoritative municipal administration metadata for this destination.',
+    'tax_remittance_readiness_review': 'Authoritative tax was calculated, but remittance is not enabled or configured for this jurisdiction route.',
 }
 
 
@@ -50,10 +52,11 @@ REVIEW_REASON_RE = re.compile(r'^[a-z0-9_:-]{1,64}$')
 class OrderReview(ValueError):
     """A signed order needs a reviewed mapping or commercial decision."""
 
-    def __init__(self, code, *, reason=None):
+    def __init__(self, code, *, reason=None, details=None):
         super().__init__(code)
         self.code = code
         self.reason = reason if isinstance(reason, str) and REVIEW_REASON_RE.fullmatch(reason) else None
+        self.details = dict(details) if isinstance(details, dict) else None
 
 
 def exclude_history(order):

@@ -22,6 +22,15 @@ function apply_filters($hook, $val) { return $val; }
 function is_wp_error($thing) { return $thing instanceof WP_Error; }
 function esc_html__($text, $domain = '') { return $text; }
 function esc_html($text) { return htmlspecialchars($text, ENT_QUOTES, 'UTF-8'); }
+function wp_remote_retrieve_response_code($resp) { return $resp['code'] ?? 0; }
+function wp_remote_retrieve_body($resp) { return $resp['body'] ?? ''; }
+function wc_get_logger() {
+    static $logger;
+    return $logger ??= new class {
+        public array $warnings = [];
+        public function warning(string $msg, array $ctx = []): void { $this->warnings[] = $msg; }
+    };
+}
 
 class WP_Error {
     public string $code;
@@ -198,6 +207,25 @@ $must_fail(static fn() => rootedops_dynamic_native_rates([
     "co:$fp_lock" => ['rate_percent' => '4', 'native_label' => "Lock Town Sales (CO $fp_lock)", 'dynamic' => true],
 ]), 'lock acquisition timeout');
 $wpdb->fail_lock = false;
+
+// 7. Distinct sanitized admin failure notices separating remittance readiness, collection scope, freight, and GIS failure.
+$remit_msg = rootedops_checkout_tax_failure([
+    'code' => 422,
+    'body' => json_encode(['error' => 'tax_remittance_readiness_review', 'reason' => 'remittance_route_disabled:home_rule_suts', 'correlation' => 'abc123']),
+], 'calculation');
+$assert(str_starts_with($remit_msg, 'Tax was calculated, but remittance is not enabled'), 'remittance readiness notice');
+
+$scope_msg = rootedops_checkout_tax_failure([
+    'code' => 422,
+    'body' => json_encode(['error' => 'tax_collection_scope_review', 'reason' => 'municipality_administration_unmatched', 'correlation' => 'def456']),
+], 'calculation');
+$assert(str_starts_with($scope_msg, 'This destination requires collection or registration review'), 'collection scope notice');
+
+$gis_msg = rootedops_checkout_tax_failure([
+    'code' => 503,
+    'body' => json_encode(['error' => 'colorado_gis_review', 'reason' => 'gis_timeout', 'correlation' => 'ghi789']),
+], 'calculation');
+$assert($gis_msg === 'Checkout tax calculation refused: colorado_gis_review', 'generic GIS outage notice');
 
 echo json_encode(['ok' => true, 'rows' => count($wpdb->rows), 'inserts' => WC_Tax::$inserts]) . "\n";
 """

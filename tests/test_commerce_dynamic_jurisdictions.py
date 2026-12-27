@@ -730,7 +730,8 @@ class DynamicJurisdictionResolutionTests(unittest.TestCase):
             )
             with self.assertRaises(OrderReview) as ctx:
                 issue(json.dumps(freight_bad).encode(), cfg, SECRET, NOW, calculator=provider)
-            self.assertEqual((ctx.exception.code, ctx.exception.reason), ('colorado_gis_review', 'gis_freight_unreviewed'))
+            self.assertEqual((ctx.exception.code, ctx.exception.reason),
+                             ('tax_shipping_policy_review', 'freight_jurisdiction_unreviewed'))
 
     def test_fail_closed_guardrails_remittance_blocked_expired_tamper_and_provider_outage(self):
         direct_city = dict(country='US', state='CO', postcode='81435', city='Direct HomeRule',
@@ -747,7 +748,7 @@ class DynamicJurisdictionResolutionTests(unittest.TestCase):
                 ('municipal', city, 'Sales', 'taxable', '0.045'),
             ])
 
-        # 1. Non-SUTS direct home-rule city FAILS CLOSED with gis_remittance_unreviewed
+        # 1. Non-SUTS direct home-rule city FAILS CLOSED with tax_remittance_readiness_review
         #    EVEN WHEN by_level['municipal'] is configured!
         base_order, cfg, draft = dynamic_policy_config(
             authorities={},
@@ -757,22 +758,25 @@ class DynamicJurisdictionResolutionTests(unittest.TestCase):
         )
         with self.assertRaises(OrderReview) as ctx:
             cart_rates(dict(address=direct_city, method='flat_rate:17', products=[5]), cfg, DAY, provider)
-        self.assertEqual((ctx.exception.code, ctx.exception.reason), ('colorado_gis_review', 'gis_remittance_unreviewed'))
+        self.assertEqual((ctx.exception.code, ctx.exception.reason),
+                         ('tax_remittance_readiness_review', 'remittance_route_unconfigured:home_rule_direct'))
 
-        # 2. Explicitly blocked jurisdiction FAILS CLOSED with gis_jurisdiction_blocked
+        # 2. Explicitly blocked jurisdiction FAILS CLOSED with tax_collection_scope_review
         with self.assertRaises(OrderReview) as ctx:
             cart_rates(dict(address=blocked_city, method='flat_rate:17', products=[5]), cfg, DAY, provider)
-        self.assertEqual((ctx.exception.code, ctx.exception.reason), ('colorado_gis_review', 'gis_jurisdiction_blocked'))
+        self.assertEqual((ctx.exception.code, ctx.exception.reason),
+                         ('tax_collection_scope_review', 'jurisdiction_registration_blocked'))
 
-        # 3. Expired administration registry FAILS CLOSED with gis_registry_expired
+        # 3. Expired administration registry FAILS CLOSED with tax_collection_scope_review
         expired_cfg = deepcopy(cfg)
         expired_cfg['channel_tax_policy']['co_gis']['dynamic_jurisdictions']['administration_registry']['valid_through'] = '2026-12-01'
         with self.assertRaises(OrderReview) as ctx:
             cart_rates(dict(address=dict(direct_city, city='Other Statutory'), method='flat_rate:17', products=[5]),
                        expired_cfg, DAY, provider)
-        self.assertEqual((ctx.exception.code, ctx.exception.reason), ('colorado_gis_review', 'gis_registry_expired'))
+        self.assertEqual((ctx.exception.code, ctx.exception.reason),
+                         ('tax_collection_scope_review', 'administration_metadata_expired'))
 
-        # 4. Unapproved jurisdiction level FAILS CLOSED with gis_level_unapproved
+        # 4. Unapproved jurisdiction level FAILS CLOSED with tax_collection_scope_review
         no_district_cfg = deepcopy(cfg)
         no_district_cfg['channel_tax_policy']['co_gis']['dynamic_jurisdictions']['collection_scope']['allowed_levels'] = [
             'state', 'county', 'municipal']
@@ -785,7 +789,8 @@ class DynamicJurisdictionResolutionTests(unittest.TestCase):
                     ('special_district', 'Unapproved District', 'Sales', 'taxable', '0.01'),
                 ]),
             )
-        self.assertEqual((ctx.exception.code, ctx.exception.reason), ('colorado_gis_review', 'gis_level_unapproved'))
+        self.assertEqual((ctx.exception.code, ctx.exception.reason),
+                         ('tax_collection_scope_review', 'collection_level_unapproved'))
 
         # 5. Provider outage & malformed address echo FAIL CLOSED cleanly with distinct reasons (never zero tax!)
         for err_reason in ('gis_timeout', 'gis_http_5xx', 'gis_address_mismatch'):
@@ -864,7 +869,7 @@ class DynamicJurisdictionResolutionTests(unittest.TestCase):
             worker_cfg, as_of=date(2028, 1, 5),
         )
         self.assertEqual(expired_audit['status'], 'failed')
-        self.assertTrue(any(f['code'] == 'gis_registry_expired' for f in expired_audit['failures']))
+        self.assertTrue(any(f['code'] == 'administration_metadata_expired' for f in expired_audit['failures']))
 
 
 if __name__ == '__main__':

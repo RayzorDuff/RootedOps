@@ -2,6 +2,7 @@
 from pathlib import Path
 import sys
 
+from co_admin_metadata import DEFAULT_MAX_AGE_DAYS, resolve_admin_evidence
 from destination_jurisdiction import address_identity
 from orders import OrderReview
 
@@ -11,6 +12,7 @@ from rootedops_commerce.co_gis_policy import (
     DATASET,
     ENRICHED_COMPONENT_FIELDS,
     PROVIDER,
+    calculate_authoritative_tax,
     classification,
     dynamic_enabled,
     effective_rule,
@@ -75,17 +77,121 @@ def _gis_diagnostic_reason(error):
     return 'gis_policy_rule_rejected'
 
 
-def determine(policy, address, reference, day, method, item_codes, paid_freight, provider):
+def _gis_diagnostic_code(error):
+    code = getattr(error, 'error_code', None)
+    if isinstance(code, str) and code:
+        return code
+    return 'colorado_gis_review'
+
+
+def _gis_diagnostic_details(error):
+    details = getattr(error, 'details', None)
+    return dict(details) if isinstance(details, dict) else None
+
+
+def resolve_admin_for_policy(policy, evidence, day, admin_metadata=None):
+    """Resolve compact per-transaction administration evidence when decoupled metadata mode is enabled."""
+    if not dynamic_enabled(policy):
+        return None
+    dyn = policy['co_gis']['dynamic_jurisdictions']
+    meta_cfg = dyn.get('administration_metadata')
+    if meta_cfg is None:
+        return None
+    max_age = meta_cfg.get('max_cache_age_days', DEFAULT_MAX_AGE_DAYS)
+    mode = meta_cfg.get('mode', 'upstream_or_cache')
+    try:
+        if mode == 'upstream_only' or admin_metadata is None:
+            return resolve_admin_evidence(evidence, day, cache=None, max_age_days=max_age)
+        if callable(admin_metadata):
+            return admin_metadata(evidence, day, max_age_days=max_age)
+        if hasattr(admin_metadata, 'resolve'):
+            return admin_metadata.resolve(evidence, day, max_age_days=max_age)
+        if isinstance(admin_metadata, dict):
+            return resolve_admin_evidence(evidence, day, cache=admin_metadata, max_age_days=max_age)
+        raise LookupError('administration_metadata_unavailable')
+    except LookupError as err:
+        reason = str(err) if str(err) else 'administration_metadata_unavailable'
+        raise OrderReview('tax_collection_scope_review', reason=reason) from err
+
+
+def determine(policy, address, reference, day, method, item_codes, paid_freight, provider, *, admin_metadata=None):
     try:
         needs_geography = paid_freight or policy['co_gis'].get('approved_jurisdiction_sets') is not None
         evidence = item_determinations(policy, address, reference, day, item_codes, provider,
                                        geography_required=needs_geography)
-        return evidence, effective_rule(policy, evidence, reference, day, method, item_codes, paid_freight)
+        admin_evidence = resolve_admin_for_policy(policy, evidence, day, admin_metadata=admin_metadata)
+        rule = effective_rule(
+            policy, evidence, reference, day, method, item_codes, paid_freight,
+            admin_evidence=admin_evidence,
+        )
+        if admin_evidence is not None:
+            rule = dict(rule, admin_evidence=admin_evidence)
+        return evidence, rule
+    except OrderReview:
+        raise
+    except (ArithmeticError, KeyError, TypeError, ValueError) as error:
+        raise OrderReview(
+            _gis_diagnostic_code(error),
+            reason=_gis_diagnostic_reason(error),
+            details=_gis_diagnostic_details(error),
+        ) from error
+
+
+def calculate_quote_preview(policy, address, reference, day, method, item_codes, paid_freight, provider, *,
+                            admin_metadata=None):
+    """Evaluate Stage 1 authoritative tax calculation separately from Stage 2 business/remittance readiness.
+
+    Returns both the calculated authoritative tax determination and whether business collection
+    and remittance readiness authorize order acceptance.
+    """
+    needs_geography = paid_freight or policy['co_gis'].get('approved_jurisdiction_sets') is not None
+    try:
+        evidence = item_determinations(policy, address, reference, day, item_codes, provider,
+                                       geography_required=needs_geography)
     except (ArithmeticError, KeyError, TypeError, ValueError) as error:
         raise OrderReview('colorado_gis_review', reason=_gis_diagnostic_reason(error)) from error
+    admin_evidence = None
+    admin_error = None
+    try:
+        admin_evidence = resolve_admin_for_policy(policy, evidence, day, admin_metadata=admin_metadata)
+    except OrderReview as error:
+        admin_error = error
+    calculation = calculate_authoritative_tax(
+        policy, evidence, reference, day, item_codes, admin_evidence=admin_evidence,
+    )
+    if admin_error is not None:
+        return {
+            'tax_calculated': True,
+            'determination': calculation,
+            'readiness': {
+                'ready': False,
+                'error': admin_error.code,
+                'reason': admin_error.reason,
+            },
+        }
+    try:
+        effective_rule(
+            policy, evidence, reference, day, method, item_codes, paid_freight,
+            admin_evidence=admin_evidence,
+        )
+        readiness = {'ready': True, 'error': None, 'reason': None}
+    except (ArithmeticError, KeyError, TypeError, ValueError) as error:
+        readiness = {
+            'ready': False,
+            'error': _gis_diagnostic_code(error),
+            'reason': _gis_diagnostic_reason(error),
+        }
+        details = _gis_diagnostic_details(error)
+        if details:
+            readiness.update(details)
+    return {
+        'tax_calculated': True,
+        'determination': calculation,
+        'readiness': readiness,
+    }
 
 
-def cart_rates(data, config, day, provider, catalog=None):
+def cart_rates(data, config, day, provider, catalog=None, *, admin_metadata=None):
     from channel_tax import ordinary_domestic
     from checkout_catalog import resolve
 
@@ -119,7 +225,8 @@ def cart_rates(data, config, day, provider, catalog=None):
                                rule['classes'][policy['item_classes'][item]]['rate_ids']}
                       for product, item in mappings.items()}
     else:
-        _, rule = determine(policy, address, reference, day, method, mappings.values(), False, provider)
+        _, rule = determine(policy, address, reference, day, method, mappings.values(), False, provider,
+                            admin_metadata=admin_metadata)
         by_product = {product: {rate: rule['rates'][rate] for rate in rule['dynamic_classes'][item]['rate_ids']}
                       for product, item in mappings.items()}
     if (not rule['valid_from'] <= day <= (day if rule['valid_through'] is None else rule['valid_through']) or method and method not in rule['shipping_methods']

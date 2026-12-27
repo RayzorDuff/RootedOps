@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
-"""Prepare coordinated standing-policy candidates and repeatable DR 1002/SUTS registry refreshes (#342).
+"""Prepare coordinated RootedOps standing business tax policies for dynamic Colorado resolution (#342).
 
-Never modifies live configs in place, never invents ERP liability accounts, and never silently
-broadens collection or paid-freight scope. All staged artifacts are written mode 0600 into an
-explicit output directory and verified against commerce_policy_renewal.audit_configs().
+Strictly manages RootedOps business configuration ONLY:
+  - Collection scope, remittance channel authorization (`by_route`), ERPNext liability account routing,
+    optional route-scoped freight policy, and administration metadata trust/freshness rules.
+  - Never embeds a statewide Colorado municipality registry inside `channel_tax_policy` (`policy_sha256`):
+    upstream GIS and the automatically refreshed `co_admin_metadata.py` cache evolve independently of
+    business policy digests without policy edits, service restarts, or coordinated redeployments.
+  - Never modifies live configs in place, never invents ERP liability accounts, and never silently
+    broadens collection or paid-freight scope.
 """
 import argparse
 from copy import deepcopy
@@ -22,7 +27,7 @@ for p in (str(ERP_APP), str(SCRIPTS)):
         sys.path.insert(0, p)
 
 import commerce_policy_renewal as renewal  # noqa: E402
-from rootedops_commerce.co_gis_policy import validate_dynamic_config  # noqa: E402
+from rootedops_commerce.co_gis_policy import DEFAULT_METADATA_MAX_AGE_DAYS, validate_dynamic_config  # noqa: E402
 
 
 def canonical_sha256(obj) -> str:
@@ -82,7 +87,6 @@ def _sync_routine_tax_link(container: dict, routine_key: str, history_key: str,
 
 
 def build_dynamic_section(
-    registry: dict,
     *,
     review_reference: str,
     as_of: str,
@@ -97,8 +101,11 @@ def build_dynamic_section(
     freight_review_reference: str | None = None,
     excluded_freight_jurisdictions: list[str] | None = None,
     by_jurisdiction: dict | None = None,
+    blocked_jurisdictions: dict | None = None,
+    metadata_mode: str = 'upstream_or_cache',
+    max_cache_age_days: int = DEFAULT_METADATA_MAX_AGE_DAYS,
 ) -> dict:
-    """Assemble a validated co_gis.dynamic_jurisdictions block from reviewed inputs."""
+    """Assemble a pure business-configuration co_gis.dynamic_jurisdictions block (zero statewide city registry)."""
     sa_sales = _require_verified_account(state_administered_account, 'state_administered Sales account', verified_accounts)
     sa_grocery = (
         _require_verified_account(state_administered_grocery_account, 'state_administered Grocery account', verified_accounts)
@@ -132,7 +139,7 @@ def build_dynamic_section(
             'remittance_channel': 'colorado_suts_home_rule',
             'activation_prerequisite': (
                 'Confirm SUTS enrollment, home-rule remittance workflow and ERPNext liability account; '
-                'historical cash farmers market organizer payments do not satisfy online retail remittance readiness.'
+                'historical cash farmers market organizer payments do not establish online retail remittance readiness.'
             ),
         }
 
@@ -149,14 +156,23 @@ def build_dynamic_section(
         'enabled': True,
         'version': 1,
         'review_reference': review_reference.strip(),
-        'require_authoritative_registry': True,
         'collection_scope': {
             'state': 'CO',
             'allowed_levels': ['state', 'county', 'municipal', 'special_district'],
             'allowed_tax_types': ['Sales', 'Grocery'],
             'require_state_row': True,
         },
-        'administration_registry': deepcopy(registry),
+        'administration_metadata': {
+            'mode': metadata_mode,
+            'max_cache_age_days': max_cache_age_days,
+            'default_by_level': {
+                'state': 'state_administered',
+                'county': 'state_administered',
+                'municipal': 'unmatched',
+                'special_district': 'state_administered',
+            },
+            'blocked_jurisdictions': deepcopy(blocked_jurisdictions or {}),
+        },
         'liability_routing': {
             'by_route': by_route,
             'by_level': {},
@@ -179,16 +195,14 @@ def build_dynamic_section(
 def prepare_coordinated_policy(
     *,
     worker_config: dict,
-    registry: dict,
+    dynamic_section: dict,
     new_tax_policy_id: str,
     new_routine_policy_id: str | None,
     as_of: str,
     checkout_config: dict | None = None,
     erp_site_config: dict | None = None,
-    dynamic_section: dict | None = None,
-    refresh_only: bool = False,
 ) -> dict:
-    """Stage coordinated worker/checkout/ERP/WP policy candidates with prior-digest retention and audit."""
+    """Stage coordinated worker/checkout/ERP/WP business-policy candidates with prior-digest retention and audit."""
     ref_day = date.fromisoformat(as_of)
     worker = deepcopy(worker_config)
     checkout = deepcopy(checkout_config) if checkout_config is not None else None
@@ -206,7 +220,6 @@ def prepare_coordinated_policy(
         if canonical_sha256(erp.get('commerce_channel_tax_policy') or {}) != old_tax_sha:
             raise ValueError('ERP commerce_channel_tax_policy differs from worker before staging')
 
-    # Ensure new policy IDs do not collide with any active or archived ID.
     existing_ids = renewal._collect_all_policy_ids(worker)
     if erp is not None:
         existing_ids |= renewal._collect_all_policy_ids(erp)
@@ -223,21 +236,8 @@ def prepare_coordinated_policy(
 
     new_tax = worker['channel_tax_policy']
     new_tax['policy_id'] = new_tax_policy_id
-    if refresh_only:
-        existing_dyn = new_tax['co_gis'].get('dynamic_jurisdictions')
-        if not isinstance(existing_dyn, dict) or existing_dyn.get('enabled') is not True:
-            raise ValueError('refresh-registry requires an existing enabled dynamic_jurisdictions section')
-        updated_dyn = deepcopy(existing_dyn)
-        updated_dyn['require_authoritative_registry'] = True
-        updated_dyn['administration_registry'] = deepcopy(registry)
-        validate_dynamic_config(updated_dyn, as_of)
-        new_tax['co_gis']['dynamic_jurisdictions'] = updated_dyn
-    else:
-        if dynamic_section is None:
-            raise ValueError('dynamic_section is required for initial preparation')
-        validate_dynamic_config(dynamic_section, as_of)
-        new_tax['co_gis']['dynamic_jurisdictions'] = deepcopy(dynamic_section)
-
+    validate_dynamic_config(dynamic_section, as_of)
+    new_tax['co_gis']['dynamic_jurisdictions'] = deepcopy(dynamic_section)
     new_tax_sha = canonical_sha256(new_tax)
 
     if checkout is not None:
@@ -278,7 +278,6 @@ def prepare_coordinated_policy(
         'wp_policy_sha256': new_tax_sha,
         'previous_policy_sha256': old_tax_sha,
         'archived_routine_policy_id': archived_routine,
-        'registry_sha256': new_tax['co_gis']['dynamic_jurisdictions']['administration_registry']['registry_sha256'],
         'enabled_routes': sorted(
             r for r, cfg in new_tax['co_gis']['dynamic_jurisdictions']['liability_routing']['by_route'].items()
             if cfg.get('enabled', True) is True
@@ -326,12 +325,10 @@ def enable_remittance_route(
         worker_config=worker_config,
         checkout_config=checkout_config,
         erp_site_config=erp_site_config,
-        registry=existing_dyn['administration_registry'],
+        dynamic_section=existing_dyn,
         new_tax_policy_id=new_tax_policy_id,
         new_routine_policy_id=new_routine_policy_id,
         as_of=as_of,
-        dynamic_section=existing_dyn,
-        refresh_only=False,
     )
 
 
@@ -340,27 +337,26 @@ def main(argv=None) -> int:
     sub = parser.add_subparsers(dest='command', required=True)
 
     for name, help_text in (
-        ('prepare', 'Prepare initial coordinated standing-policy candidate with dynamic Colorado jurisdictions'),
-        ('refresh-registry', 'Refresh administration_registry across coordinated policies without changing business routing'),
+        ('prepare', 'Prepare initial coordinated standing business policy with decoupled dynamic Colorado resolution'),
         ('enable-route', 'Independently activate a remittance route (e.g. home_rule_suts) after enrollment readiness'),
     ):
         p = sub.add_parser(name, help=help_text)
         p.add_argument('--worker-config', type=Path, required=True)
         p.add_argument('--checkout-config', type=Path)
         p.add_argument('--erp-site-config', type=Path)
-        if name in ('prepare', 'refresh-registry'):
-            p.add_argument('--registry', type=Path, required=True)
         p.add_argument('--new-tax-policy-id', required=True)
         p.add_argument('--new-routine-policy-id')
         p.add_argument('--as-of', default=date.today().isoformat())
         p.add_argument('--output-dir', type=Path, required=True)
+        p.add_argument('--verified-erp-accounts', type=Path, required=True,
+                       help='JSON list of verified enabled ERPNext Liability account names')
+        p.add_argument('--review-reference', required=True)
         if name == 'prepare':
-            p.add_argument('--verified-erp-accounts', type=Path, required=True,
-                           help='JSON list of verified enabled ERPNext Liability account names')
-            p.add_argument('--review-reference', required=True)
             p.add_argument('--state-administered-account', default='Colorado State Sales Tax Payable - DML')
             p.add_argument('--state-administered-grocery-account')
             p.add_argument('--state-remittance-channel', default='colorado_revenue_online')
+            p.add_argument('--metadata-mode', default='upstream_or_cache', choices=('upstream_or_cache', 'upstream_only'))
+            p.add_argument('--max-cache-age-days', type=int, default=DEFAULT_METADATA_MAX_AGE_DAYS)
             p.add_argument('--enable-home-rule-suts', action='store_true',
                            help='Explicitly activate home_rule_suts after SUTS enrollment is confirmed (off by default)')
             p.add_argument('--home-rule-suts-account',
@@ -369,13 +365,11 @@ def main(argv=None) -> int:
             p.add_argument('--enable-state-administered-freight', action='store_true')
             p.add_argument('--freight-review-reference')
             p.add_argument('--exclude-freight-jurisdiction', action='append', default=[])
-        elif name == 'enable-route':
+        else:
             p.add_argument('--route', required=True, choices=('home_rule_suts', 'home_rule_direct', 'state_administered'))
             p.add_argument('--account', required=True)
             p.add_argument('--grocery-account')
             p.add_argument('--remittance-channel', default='colorado_suts_home_rule')
-            p.add_argument('--verified-erp-accounts', type=Path, required=True)
-            p.add_argument('--review-reference', required=True)
 
     args = parser.parse_args(argv)
     if args.output_dir.exists() and any(args.output_dir.iterdir()):
@@ -384,9 +378,9 @@ def main(argv=None) -> int:
     worker_cfg = json.loads(args.worker_config.read_text(encoding='utf-8'))
     checkout_cfg = json.loads(args.checkout_config.read_text(encoding='utf-8')) if args.checkout_config else None
     erp_cfg = json.loads(args.erp_site_config.read_text(encoding='utf-8')) if args.erp_site_config else None
+    verified = set(json.loads(args.verified_erp_accounts.read_text(encoding='utf-8')))
 
     if args.command == 'enable-route':
-        verified = set(json.loads(args.verified_erp_accounts.read_text(encoding='utf-8')))
         staged = enable_remittance_route(
             worker_config=worker_cfg,
             checkout_config=checkout_cfg,
@@ -402,36 +396,30 @@ def main(argv=None) -> int:
             as_of=args.as_of,
         )
     else:
-        registry = json.loads(args.registry.read_text(encoding='utf-8'))
-        dynamic_section = None
-        if args.command == 'prepare':
-            verified = set(json.loads(args.verified_erp_accounts.read_text(encoding='utf-8')))
-            dynamic_section = build_dynamic_section(
-                registry,
-                review_reference=args.review_reference,
-                as_of=args.as_of,
-                verified_accounts=verified,
-                state_administered_account=args.state_administered_account,
-                state_administered_grocery_account=args.state_administered_grocery_account,
-                state_remittance_channel=args.state_remittance_channel,
-                enable_home_rule_suts=args.enable_home_rule_suts,
-                home_rule_suts_account=args.home_rule_suts_account,
-                home_rule_suts_grocery_account=args.home_rule_suts_grocery_account,
-                enable_state_administered_freight=args.enable_state_administered_freight,
-                freight_review_reference=args.freight_review_reference,
-                excluded_freight_jurisdictions=args.exclude_freight_jurisdiction,
-            )
-
+        dynamic_section = build_dynamic_section(
+            review_reference=args.review_reference,
+            as_of=args.as_of,
+            verified_accounts=verified,
+            state_administered_account=args.state_administered_account,
+            state_administered_grocery_account=args.state_administered_grocery_account,
+            state_remittance_channel=args.state_remittance_channel,
+            metadata_mode=args.metadata_mode,
+            max_cache_age_days=args.max_cache_age_days,
+            enable_home_rule_suts=args.enable_home_rule_suts,
+            home_rule_suts_account=args.home_rule_suts_account,
+            home_rule_suts_grocery_account=args.home_rule_suts_grocery_account,
+            enable_state_administered_freight=args.enable_state_administered_freight,
+            freight_review_reference=args.freight_review_reference,
+            excluded_freight_jurisdictions=args.exclude_freight_jurisdiction,
+        )
         staged = prepare_coordinated_policy(
             worker_config=worker_cfg,
             checkout_config=checkout_cfg,
             erp_site_config=erp_cfg,
-            registry=registry,
+            dynamic_section=dynamic_section,
             new_tax_policy_id=args.new_tax_policy_id,
             new_routine_policy_id=args.new_routine_policy_id,
             as_of=args.as_of,
-            dynamic_section=dynamic_section,
-            refresh_only=(args.command == 'refresh-registry'),
         )
 
     args.output_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
@@ -449,7 +437,6 @@ def main(argv=None) -> int:
         'as_of': args.as_of,
         'policy_sha256': staged['wp_policy_sha256'],
         'previous_policy_sha256': staged['previous_policy_sha256'],
-        'registry_sha256': staged['registry_sha256'],
         'enabled_routes': staged['enabled_routes'],
         'disabled_routes': staged['disabled_routes'],
         'audit_status': staged['audit']['status'],

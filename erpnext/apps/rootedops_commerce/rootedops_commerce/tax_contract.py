@@ -311,8 +311,11 @@ def validate_channel_evidence(quote, event, values, policy, classes, *, checkout
         policy = with_item_reviews(policy, item_tax)
     dynamic = quote.get('co_gis')
     co_gis_rate_ids = quote.get('co_gis_rate_ids')
+    co_gis_admin = quote.get('co_gis_admin')
     if co_gis_rate_ids is not None and (dynamic is None or not isinstance(co_gis_rate_ids, dict) or not co_gis_rate_ids):
         raise ValueError('Dynamic rate bindings require non-empty Colorado GIS evidence')
+    if co_gis_admin is not None and (dynamic is None or not isinstance(co_gis_admin, dict)):
+        raise ValueError('Colorado administration evidence requires Colorado GIS evidence')
     if dynamic is not None:
         from .co_gis_policy import ENRICHED_COMPONENT_FIELDS, dynamic_enabled, effective_rule
 
@@ -335,7 +338,7 @@ def validate_channel_evidence(quote, event, values, policy, classes, *, checkout
         )
         rule = effective_rule(policy, dynamic, quote['address_ref'], day, quote['shipping_method'],
                               required, bool(_money(event['commercial']['shipping'])),
-                              rate_bindings=effective_bindings)
+                              rate_bindings=effective_bindings, admin_evidence=co_gis_admin)
     elif pickup:
         if not scoped or no_collection or zero_scope or resolution or _money(event['commercial']['shipping']):
             raise ValueError('Pickup requires separately approved source policy')
@@ -511,3 +514,71 @@ def validate_channel_evidence(quote, event, values, policy, classes, *, checkout
             or net + tax != _money(event['total']) or net + tax != _money(quote['calculated_total'])):
         raise ValueError('Channel tax totals differ from signed checkout')
     return [dict(account_head=account, tax_amount=str(amount)) for account, amount in accounts.items() if amount]
+
+
+def summarize_jurisdiction_liabilities(quotes, *, start_date=None, end_date=None):
+    """Aggregate verified transaction tax quotes by jurisdiction, remittance channel, and ERP liability account.
+
+    Supports Colorado Revenue Online / SUTS filing reconciliation directly from immutable
+    signed transaction evidence without creating a separate ERP ledger account per municipality.
+    """
+    by_jurisdiction = {}
+    by_account = defaultdict(Decimal)
+    by_channel = defaultdict(Decimal)
+    orders_counted = 0
+
+    for quote in quotes:
+        if not isinstance(quote, dict):
+            continue
+        components = quote.get('components') or []
+        quote_day = None
+        if isinstance(quote.get('co_gis'), dict):
+            quote_day = quote['co_gis'].get('day')
+        if not quote_day and components and isinstance(components[0], dict):
+            quote_day = components[0].get('effective_date')
+        if start_date and (not quote_day or quote_day < start_date):
+            continue
+        if end_date and (not quote_day or quote_day > end_date):
+            continue
+        orders_counted += 1
+        for comp in components:
+            amount = _money(comp.get('tax_amount'))
+            account = _text(comp.get('account_head'), 'account_head')
+            channel = str(comp.get('remittance_channel') or 'unclassified').strip()
+            route = str(comp.get('administration_route') or 'legacy_static').strip()
+            location_code = str(comp.get('location_code') or '').strip()
+            level = str(comp.get('level') or '').strip()
+            jid = str(comp.get('jurisdiction_id') or '').strip()
+            authority = str(comp.get('authority') or '').strip()
+            tax_type = str(comp.get('tax_type') or 'Sales').strip()
+            rate_pct = str(comp.get('rate_percent') or '').strip()
+            key = (channel, route, account, location_code, level, jid, authority, tax_type, rate_pct)
+            bucket = by_jurisdiction.setdefault(key, {
+                'remittance_channel': channel,
+                'administration_route': route,
+                'account_head': account,
+                'location_code': location_code,
+                'level': level,
+                'jurisdiction_id': jid,
+                'authority': authority,
+                'tax_type': tax_type,
+                'rate_percent': rate_pct,
+                'tax_amount': Decimal('0.00'),
+                'order_count': 0,
+            })
+            bucket['tax_amount'] += amount
+            bucket['order_count'] += 1
+            by_account[account] += amount
+            by_channel[channel] += amount
+
+    rows = []
+    for key in sorted(by_jurisdiction):
+        row = dict(by_jurisdiction[key])
+        row['tax_amount'] = str(row['tax_amount'].quantize(CENT))
+        rows.append(row)
+    return {
+        'order_count': orders_counted,
+        'rows': rows,
+        'totals_by_account': {k: str(v.quantize(CENT)) for k, v in sorted(by_account.items())},
+        'totals_by_remittance_channel': {k: str(v.quantize(CENT)) for k, v in sorted(by_channel.items())},
+    }

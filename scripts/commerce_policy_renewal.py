@@ -875,29 +875,29 @@ def audit_configs(
                 'path': 'channel_tax_policy.co_gis.dynamic_jurisdictions',
                 'message': str(err),
             })
-        reg = dyn_cfg.get('administration_registry') or {}
-        if (not dyn_cfg.get('require_authoritative_registry')
-                and isinstance(reg, dict)
-                and (reg.get('default_by_level') or {}).get('municipal') == 'state_administered'):
-            warnings.append({
-                'code': 'co_gis_registry_unsealed_warning',
-                'path': 'channel_tax_policy.co_gis.dynamic_jurisdictions',
-                'message': (
-                    'dynamic_jurisdictions sets default_by_level.municipal=state_administered without '
-                    'require_authoritative_registry=true; build and seal a complete DR 1002 + SUTS registry '
-                    'before production activation.'
-                ),
-            })
-        reg_stop = _try_parse_iso_date(reg.get('valid_through')) if isinstance(reg, dict) else None
-        if reg_stop is not None and 0 <= (reg_stop - ref_date).days <= warn_days:
-            warnings.append({
-                'code': 'co_gis_registry_expiring_soon',
-                'path': 'channel_tax_policy.co_gis.dynamic_jurisdictions.administration_registry',
-                'message': (
-                    f"Colorado administration metadata expires on {reg_stop.isoformat()} "
-                    f"({(reg_stop - ref_date).days} days remaining as of {ref_date.isoformat()})."
-                ),
-            })
+        reg = dyn_cfg.get('administration_registry')
+        if isinstance(reg, dict):
+            if (not dyn_cfg.get('require_authoritative_registry')
+                    and (reg.get('default_by_level') or {}).get('municipal') == 'state_administered'):
+                warnings.append({
+                    'code': 'co_gis_registry_unsealed_warning',
+                    'path': 'channel_tax_policy.co_gis.dynamic_jurisdictions',
+                    'message': (
+                        'dynamic_jurisdictions sets default_by_level.municipal=state_administered without '
+                        'require_authoritative_registry=true; prefer decoupled administration_metadata '
+                        '(upstream_or_cache) so unrecognized municipalities fail closed.'
+                    ),
+                })
+            reg_stop = _try_parse_iso_date(reg.get('valid_through'))
+            if reg_stop is not None and 0 <= (reg_stop - ref_date).days <= warn_days:
+                warnings.append({
+                    'code': 'co_gis_registry_expiring_soon',
+                    'path': 'channel_tax_policy.co_gis.dynamic_jurisdictions.administration_registry',
+                    'message': (
+                        f"Colorado administration metadata expires on {reg_stop.isoformat()} "
+                        f"({(reg_stop - ref_date).days} days remaining as of {ref_date.isoformat()})."
+                    ),
+                })
     else:
         for expected in expected_rates:
             name, _, rate = expected.partition('=')

@@ -1,5 +1,5 @@
 """Replay recorded Colorado GIS determinations against reviewed accounting policy."""
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 import hashlib
 import json
@@ -11,6 +11,7 @@ PROVIDER = 'co-ttr'
 DATASET = 'co-ttr-current-v1'
 LEVELS = ('state', 'county', 'municipal', 'special_district')
 TAX_TYPES = ('Sales', 'Grocery')
+ADMIN_ROUTES = ('state_administered', 'home_rule_suts', 'home_rule_direct')
 SAFE_NAME_RE = re.compile(r'^[^\x00-\x1f<>]{1,128}$')
 RATE_ID_RE = re.compile(r'^[1-9][0-9]{0,9}$')
 RATE_KEY_RE = re.compile(r'^co:[a-f0-9]{24}$')
@@ -19,6 +20,7 @@ ISO_DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 SHA256_RE = re.compile(r'^[a-f0-9]{64}$')
 MIN_AUTHORITATIVE_SELF_COLLECTING = 60
 MIN_AUTHORITATIVE_STATE_ADMIN_MUNICIPAL = 150
+DEFAULT_METADATA_MAX_AGE_DAYS = 14
 MUNICIPAL_PREFIXES = ('CITY AND COUNTY OF ', 'CITY OF ', 'TOWN OF ')
 COUNTY_PREFIXES = ('CITY AND COUNTY OF ',)
 COUNTY_SUFFIX = ' COUNTY'
@@ -42,11 +44,14 @@ def registry_seal(registry):
 
 
 class ColoradoGISPolicyError(ValueError):
-    """Policy/contract validation error carrying a bounded diagnostic reason code."""
+    """Policy/contract validation error carrying a distinct review category and bounded diagnostic reason."""
 
-    def __init__(self, message, *, reason='gis_policy_rule_rejected'):
+    def __init__(self, message, *, reason='gis_policy_rule_rejected',
+                 error_code='colorado_gis_review', details=None):
         super().__init__(message)
         self.reason = reason
+        self.error_code = error_code
+        self.details = dict(details) if isinstance(details, dict) else None
 
 
 def normalized_name(value):
@@ -159,146 +164,201 @@ def validate_dynamic_config(dyn, day):
         raise ColoradoGISPolicyError('Invalid dynamic collection_scope levels or tax types',
                                      reason='gis_dynamic_policy_invalid')
 
+    meta_cfg = dyn.get('administration_metadata')
     registry = dyn.get('administration_registry')
-    if not isinstance(registry, dict):
-        raise ColoradoGISPolicyError('Dynamic administration_registry required',
-                                     reason='gis_dynamic_policy_invalid')
-    _nonempty_text(registry.get('source_reference'), 'administration_registry.source_reference')
-    reg_from = _iso_day(registry.get('valid_from'), 'administration_registry.valid_from')
-    reg_through = registry.get('valid_through')
-    if reg_through is not None:
-        reg_through = _iso_day(reg_through, 'administration_registry.valid_through')
-        if reg_through < reg_from:
-            raise ColoradoGISPolicyError('administration_registry valid_through precedes valid_from',
-                                         reason='gis_dynamic_policy_invalid')
-    if not (reg_from <= day <= (day if reg_through is None else reg_through)):
-        raise ColoradoGISPolicyError('Colorado administration metadata is outside its effective window',
-                                     reason='gis_registry_expired')
+    if meta_cfg is not None and registry is not None:
+        raise ColoradoGISPolicyError(
+            'Configure either administration_metadata (decoupled) or administration_registry (legacy), not both',
+            reason='gis_dynamic_policy_invalid',
+        )
 
-    default_by_level = registry.get('default_by_level')
-    if not isinstance(default_by_level, dict):
-        raise ColoradoGISPolicyError('administration_registry.default_by_level required',
-                                     reason='gis_dynamic_policy_invalid')
-    for lvl in allowed_levels:
-        _nonempty_text(default_by_level.get(lvl), f'default_by_level.{lvl}', max_len=64)
-
-    overrides = registry.get('overrides', {})
-    if not isinstance(overrides, dict):
-        raise ColoradoGISPolicyError('administration_registry.overrides must be a mapping',
-                                     reason='gis_dynamic_policy_invalid')
+    admin_mode = 'inline_registry'
+    max_cache_age_days = None
+    default_by_level = None
     parsed_overrides = {}
-    for jkey, entry in overrides.items():
-        if not isinstance(jkey, str) or not JURISDICTION_RE.fullmatch(jkey):
-            raise ColoradoGISPolicyError('Invalid jurisdiction key in administration_registry.overrides',
-                                         reason='gis_dynamic_policy_invalid')
-        if isinstance(entry, str):
-            parsed_overrides[jkey] = {'route': _nonempty_text(entry, f'overrides.{jkey}', max_len=64), 'name': None}
-        elif isinstance(entry, dict):
-            route = _nonempty_text(entry.get('route'), f'overrides.{jkey}.route', max_len=64)
-            expected_name = entry.get('name')
-            if expected_name is not None:
-                expected_name = _nonempty_text(expected_name, f'overrides.{jkey}.name', max_len=128)
-            parsed_overrides[jkey] = {'route': route, 'name': expected_name}
-        else:
-            raise ColoradoGISPolicyError('Invalid override entry in administration_registry',
-                                         reason='gis_dynamic_policy_invalid')
+    blocked = {}
 
-    blocked = registry.get('blocked_jurisdictions', {})
-    if not isinstance(blocked, dict):
-        raise ColoradoGISPolicyError('administration_registry.blocked_jurisdictions must be a mapping',
-                                     reason='gis_dynamic_policy_invalid')
-    for jkey, reason_text in blocked.items():
-        if not isinstance(jkey, str) or not JURISDICTION_RE.fullmatch(jkey):
-            raise ColoradoGISPolicyError('Invalid jurisdiction key in blocked_jurisdictions',
+    if meta_cfg is not None:
+        if not isinstance(meta_cfg, dict):
+            raise ColoradoGISPolicyError('Dynamic administration_metadata must be a mapping',
                                          reason='gis_dynamic_policy_invalid')
-        _nonempty_text(reason_text, f'blocked_jurisdictions.{jkey}')
+        admin_mode = meta_cfg.get('mode', 'upstream_or_cache')
+        if admin_mode not in ('upstream_or_cache', 'upstream_only'):
+            raise ColoradoGISPolicyError('administration_metadata.mode must be upstream_or_cache or upstream_only',
+                                         reason='gis_dynamic_policy_invalid')
+        max_cache_age_days = meta_cfg.get('max_cache_age_days', DEFAULT_METADATA_MAX_AGE_DAYS)
+        if type(max_cache_age_days) is not int or not 1 <= max_cache_age_days <= 90:
+            raise ColoradoGISPolicyError('administration_metadata.max_cache_age_days must be an integer 1..90',
+                                         reason='gis_dynamic_policy_invalid')
+        default_by_level = meta_cfg.get('default_by_level')
+        if not isinstance(default_by_level, dict):
+            raise ColoradoGISPolicyError('administration_metadata.default_by_level required',
+                                         reason='gis_dynamic_policy_invalid')
+        for lvl in allowed_levels:
+            _nonempty_text(default_by_level.get(lvl), f'default_by_level.{lvl}', max_len=64)
+        if 'municipal' in allowed_levels and default_by_level.get('municipal') != 'unmatched':
+            raise ColoradoGISPolicyError(
+                'administration_metadata.default_by_level.municipal must be "unmatched" so unknown municipalities never default to state_administered',
+                reason='gis_dynamic_policy_invalid',
+            )
+        blocked = meta_cfg.get('blocked_jurisdictions', {})
+        if not isinstance(blocked, dict):
+            raise ColoradoGISPolicyError('administration_metadata.blocked_jurisdictions must be a mapping',
+                                         reason='gis_dynamic_policy_invalid')
+        for jkey, reason_text in blocked.items():
+            if not isinstance(jkey, str) or not JURISDICTION_RE.fullmatch(jkey):
+                raise ColoradoGISPolicyError('Invalid jurisdiction key in blocked_jurisdictions',
+                                             reason='gis_dynamic_policy_invalid')
+            _nonempty_text(reason_text, f'blocked_jurisdictions.{jkey}')
+    else:
+        if not isinstance(registry, dict):
+            raise ColoradoGISPolicyError('Dynamic administration_metadata or administration_registry required',
+                                         reason='gis_dynamic_policy_invalid')
+        _nonempty_text(registry.get('source_reference'), 'administration_registry.source_reference')
+        reg_from = _iso_day(registry.get('valid_from'), 'administration_registry.valid_from')
+        reg_through = registry.get('valid_through')
+        if reg_through is not None:
+            reg_through = _iso_day(reg_through, 'administration_registry.valid_through')
+            if reg_through < reg_from:
+                raise ColoradoGISPolicyError('administration_registry valid_through precedes valid_from',
+                                             reason='gis_dynamic_policy_invalid')
+        if not (reg_from <= day <= (day if reg_through is None else reg_through)):
+            raise ColoradoGISPolicyError('Colorado administration metadata is outside its effective window',
+                                         reason='administration_metadata_expired',
+                                         error_code='tax_collection_scope_review')
 
-    require_auth = dyn.get('require_authoritative_registry', False)
-    if type(require_auth) is not bool:
-        raise ColoradoGISPolicyError('require_authoritative_registry must be a boolean',
-                                     reason='gis_dynamic_policy_invalid')
-    completeness = registry.get('completeness')
-    if require_auth or completeness is not None:
-        if not isinstance(completeness, dict) or completeness.get('mode') != 'authoritative_complete':
-            raise ColoradoGISPolicyError(
-                'Authoritative complete DR 1002 and SUTS registry coverage is required',
-                reason='gis_registry_incomplete',
-            )
-        if reg_through is None:
-            raise ColoradoGISPolicyError(
-                'Authoritative administration_registry requires an explicit valid_through date',
-                reason='gis_registry_incomplete',
-            )
-        if default_by_level.get('municipal') != 'unmatched':
-            raise ColoradoGISPolicyError(
-                'Authoritative administration_registry must set default_by_level.municipal to "unmatched" so unrecognized municipal GIS identities fail closed',
-                reason='gis_registry_incomplete',
-            )
-        sources = registry.get('sources')
-        if not isinstance(sources, dict) or set(sources) < {'dr1002', 'suts'}:
-            raise ColoradoGISPolicyError(
-                'Authoritative administration_registry requires dr1002 and suts source provenance',
-                reason='gis_registry_incomplete',
-            )
-        for src_name in ('dr1002', 'suts'):
-            src = sources.get(src_name)
-            if (not isinstance(src, dict)
-                    or not isinstance(src.get('sha256'), str) or not SHA256_RE.fullmatch(src['sha256'])
-                    or not isinstance(src.get('edition'), str) or not src['edition'].strip()
-                    or type(src.get('record_count')) is not int or src['record_count'] <= 0):
+        default_by_level = registry.get('default_by_level')
+        if not isinstance(default_by_level, dict):
+            raise ColoradoGISPolicyError('administration_registry.default_by_level required',
+                                         reason='gis_dynamic_policy_invalid')
+        for lvl in allowed_levels:
+            _nonempty_text(default_by_level.get(lvl), f'default_by_level.{lvl}', max_len=64)
+
+        overrides = registry.get('overrides', {})
+        if not isinstance(overrides, dict):
+            raise ColoradoGISPolicyError('administration_registry.overrides must be a mapping',
+                                         reason='gis_dynamic_policy_invalid')
+        for jkey, entry in overrides.items():
+            if not isinstance(jkey, str) or not JURISDICTION_RE.fullmatch(jkey):
+                raise ColoradoGISPolicyError('Invalid jurisdiction key in administration_registry.overrides',
+                                             reason='gis_dynamic_policy_invalid')
+            if isinstance(entry, str):
+                parsed_overrides[jkey] = {'route': _nonempty_text(entry, f'overrides.{jkey}', max_len=64), 'name': None}
+            elif isinstance(entry, dict):
+                route = _nonempty_text(entry.get('route'), f'overrides.{jkey}.route', max_len=64)
+                expected_name = entry.get('name')
+                if expected_name is not None:
+                    expected_name = _nonempty_text(expected_name, f'overrides.{jkey}.name', max_len=128)
+                parsed_overrides[jkey] = {'route': route, 'name': expected_name}
+            else:
+                raise ColoradoGISPolicyError('Invalid override entry in administration_registry',
+                                             reason='gis_dynamic_policy_invalid')
+
+        blocked = registry.get('blocked_jurisdictions', {})
+        if not isinstance(blocked, dict):
+            raise ColoradoGISPolicyError('administration_registry.blocked_jurisdictions must be a mapping',
+                                         reason='gis_dynamic_policy_invalid')
+        for jkey, reason_text in blocked.items():
+            if not isinstance(jkey, str) or not JURISDICTION_RE.fullmatch(jkey):
+                raise ColoradoGISPolicyError('Invalid jurisdiction key in blocked_jurisdictions',
+                                             reason='gis_dynamic_policy_invalid')
+            _nonempty_text(reason_text, f'blocked_jurisdictions.{jkey}')
+
+        require_auth = dyn.get('require_authoritative_registry', False)
+        if type(require_auth) is not bool:
+            raise ColoradoGISPolicyError('require_authoritative_registry must be a boolean',
+                                         reason='gis_dynamic_policy_invalid')
+        completeness = registry.get('completeness')
+        if require_auth or completeness is not None:
+            if not isinstance(completeness, dict) or completeness.get('mode') != 'authoritative_complete':
                 raise ColoradoGISPolicyError(
-                    f'Invalid {src_name} source provenance in administration_registry',
-                    reason='gis_registry_incomplete',
+                    'Authoritative complete DR 1002 and SUTS registry coverage is required',
+                    reason='administration_metadata_invalid',
+                    error_code='tax_collection_scope_review',
                 )
-        if 'tax_memo' in sources:
-            memo_src = sources['tax_memo']
-            if (not isinstance(memo_src, dict)
-                    or not isinstance(memo_src.get('sha256'), str) or not SHA256_RE.fullmatch(memo_src['sha256'])
-                    or not isinstance(memo_src.get('edition'), str) or not memo_src['edition'].strip()
-                    or type(memo_src.get('record_count')) is not int or memo_src['record_count'] < 0):
+            if reg_through is None:
                 raise ColoradoGISPolicyError(
-                    'Invalid tax_memo source provenance in administration_registry',
-                    reason='gis_registry_incomplete',
+                    'Authoritative administration_registry requires an explicit valid_through date',
+                    reason='administration_metadata_invalid',
+                    error_code='tax_collection_scope_review',
                 )
-        sc_total = completeness.get('self_collecting_total')
-        suts_count = completeness.get('home_rule_suts_count')
-        direct_count = completeness.get('home_rule_direct_count')
-        state_muni_count = completeness.get('state_administered_municipal_count')
-        alias_count = completeness.get('alias_override_count', 0)
-        if (any(type(v) is not int or v < 0 for v in (sc_total, suts_count, direct_count, state_muni_count, alias_count))
-                or sc_total < MIN_AUTHORITATIVE_SELF_COLLECTING
-                or state_muni_count < MIN_AUTHORITATIVE_STATE_ADMIN_MUNICIPAL
-                or suts_count + direct_count != sc_total):
-            raise ColoradoGISPolicyError(
-                'Administration registry completeness counts fail Colorado DR 1002/SUTS bounds',
-                reason='gis_registry_incomplete',
+            if default_by_level.get('municipal') != 'unmatched':
+                raise ColoradoGISPolicyError(
+                    'Authoritative administration_registry must set default_by_level.municipal to "unmatched" so unrecognized municipal GIS identities fail closed',
+                    reason='administration_metadata_invalid',
+                    error_code='tax_collection_scope_review',
+                )
+            sources = registry.get('sources')
+            if not isinstance(sources, dict) or set(sources) < {'dr1002', 'suts'}:
+                raise ColoradoGISPolicyError(
+                    'Authoritative administration_registry requires dr1002 and suts source provenance',
+                    reason='administration_metadata_invalid',
+                    error_code='tax_collection_scope_review',
+                )
+            for src_name in ('dr1002', 'suts'):
+                src = sources.get(src_name)
+                if (not isinstance(src, dict)
+                        or not isinstance(src.get('sha256'), str) or not SHA256_RE.fullmatch(src['sha256'])
+                        or not isinstance(src.get('edition'), str) or not src['edition'].strip()
+                        or type(src.get('record_count')) is not int or src['record_count'] <= 0):
+                    raise ColoradoGISPolicyError(
+                        f'Invalid {src_name} source provenance in administration_registry',
+                        reason='administration_metadata_invalid',
+                        error_code='tax_collection_scope_review',
+                    )
+            if 'tax_memo' in sources:
+                memo_src = sources['tax_memo']
+                if (not isinstance(memo_src, dict)
+                        or not isinstance(memo_src.get('sha256'), str) or not SHA256_RE.fullmatch(memo_src['sha256'])
+                        or not isinstance(memo_src.get('edition'), str) or not memo_src['edition'].strip()
+                        or type(memo_src.get('record_count')) is not int or memo_src['record_count'] < 0):
+                    raise ColoradoGISPolicyError(
+                        'Invalid tax_memo source provenance in administration_registry',
+                        reason='administration_metadata_invalid',
+                        error_code='tax_collection_scope_review',
+                    )
+            sc_total = completeness.get('self_collecting_total')
+            suts_count = completeness.get('home_rule_suts_count')
+            direct_count = completeness.get('home_rule_direct_count')
+            state_muni_count = completeness.get('state_administered_municipal_count')
+            alias_count = completeness.get('alias_override_count', 0)
+            if (any(type(v) is not int or v < 0 for v in (sc_total, suts_count, direct_count, state_muni_count, alias_count))
+                    or sc_total < MIN_AUTHORITATIVE_SELF_COLLECTING
+                    or state_muni_count < MIN_AUTHORITATIVE_STATE_ADMIN_MUNICIPAL
+                    or suts_count + direct_count != sc_total):
+                raise ColoradoGISPolicyError(
+                    'Administration registry completeness counts fail Colorado DR 1002/SUTS bounds',
+                    reason='administration_metadata_invalid',
+                    error_code='tax_collection_scope_review',
+                )
+            actual_suts = sum(
+                1 for jkey, row in parsed_overrides.items()
+                if jkey.startswith('municipal:') and row['route'] == 'home_rule_suts'
             )
-        actual_suts = sum(
-            1 for jkey, row in parsed_overrides.items()
-            if jkey.startswith('municipal:') and row['route'] == 'home_rule_suts'
-        )
-        actual_direct = sum(
-            1 for jkey, row in parsed_overrides.items()
-            if jkey.startswith('municipal:') and row['route'] == 'home_rule_direct'
-        )
-        actual_state_muni = sum(
-            1 for jkey, row in parsed_overrides.items()
-            if jkey.startswith('municipal:') and row['route'] == 'state_administered'
-        )
-        if (actual_suts < suts_count
-                or actual_direct < direct_count
-                or actual_state_muni < state_muni_count
-                or (actual_suts + actual_direct + actual_state_muni) != sc_total + state_muni_count + alias_count):
-            raise ColoradoGISPolicyError(
-                'Administration registry overrides do not reconcile with declared completeness counts',
-                reason='gis_registry_incomplete',
+            actual_direct = sum(
+                1 for jkey, row in parsed_overrides.items()
+                if jkey.startswith('municipal:') and row['route'] == 'home_rule_direct'
             )
-        seal = registry.get('registry_sha256')
-        if not isinstance(seal, str) or not SHA256_RE.fullmatch(seal) or seal != registry_seal(registry):
-            raise ColoradoGISPolicyError(
-                'Administration registry_sha256 integrity seal mismatch',
-                reason='gis_registry_incomplete',
+            actual_state_muni = sum(
+                1 for jkey, row in parsed_overrides.items()
+                if jkey.startswith('municipal:') and row['route'] == 'state_administered'
             )
+            if (actual_suts < suts_count
+                    or actual_direct < direct_count
+                    or actual_state_muni < state_muni_count
+                    or (actual_suts + actual_direct + actual_state_muni) != sc_total + state_muni_count + alias_count):
+                raise ColoradoGISPolicyError(
+                    'Administration registry overrides do not reconcile with declared completeness counts',
+                    reason='administration_metadata_invalid',
+                    error_code='tax_collection_scope_review',
+                )
+            seal = registry.get('registry_sha256')
+            if not isinstance(seal, str) or not SHA256_RE.fullmatch(seal) or seal != registry_seal(registry):
+                raise ColoradoGISPolicyError(
+                    'Administration registry_sha256 integrity seal mismatch',
+                    reason='administration_metadata_invalid',
+                    error_code='tax_collection_scope_review',
+                )
 
     routing = dyn.get('liability_routing')
     if not isinstance(routing, dict):
@@ -393,6 +453,8 @@ def validate_dynamic_config(dyn, day):
         )
 
     return dict(
+        admin_mode=admin_mode,
+        max_cache_age_days=max_cache_age_days,
         allowed_levels=frozenset(allowed_levels),
         allowed_tax_types=frozenset(allowed_tax_types),
         require_state=require_state,
@@ -404,6 +466,135 @@ def validate_dynamic_config(dyn, day):
         by_jurisdiction=by_jurisdiction,
         optional_freight=parsed_freight,
     )
+
+
+def validate_admin_evidence(admin_evidence, dyn, day):
+    """Validate compact signed per-transaction administration classification evidence (`co_gis_admin`)."""
+    if admin_evidence is None:
+        return None
+    if not isinstance(admin_evidence, dict) or admin_evidence.get('version') != 1:
+        raise ColoradoGISPolicyError(
+            'Invalid Colorado administration evidence version',
+            reason='administration_metadata_invalid',
+            error_code='tax_collection_scope_review',
+        )
+    source = admin_evidence.get('source')
+    if source not in ('upstream_gis', 'cdor_metadata_cache'):
+        raise ColoradoGISPolicyError(
+            'Unsupported Colorado administration evidence source',
+            reason='administration_metadata_invalid',
+            error_code='tax_collection_scope_review',
+        )
+    if dyn['admin_mode'] == 'upstream_only' and source != 'upstream_gis':
+        raise ColoradoGISPolicyError(
+            'Policy requires upstream GIS administration metadata without local cache fallback',
+            reason='administration_metadata_unavailable',
+            error_code='tax_collection_scope_review',
+        )
+    ev_from = _iso_day(admin_evidence.get('valid_from'), 'co_gis_admin.valid_from')
+    ev_through = _iso_day(admin_evidence.get('valid_through'), 'co_gis_admin.valid_through')
+    if ev_through < ev_from or not (ev_from <= day <= ev_through):
+        raise ColoradoGISPolicyError(
+            'Colorado administration metadata evidence is outside its effective window',
+            reason='administration_metadata_expired',
+            error_code='tax_collection_scope_review',
+        )
+    if source == 'cdor_metadata_cache':
+        seal = admin_evidence.get('cache_sha256')
+        if not isinstance(seal, str) or not SHA256_RE.fullmatch(seal):
+            raise ColoradoGISPolicyError(
+                'Missing or invalid cache_sha256 in administration evidence',
+                reason='administration_metadata_invalid',
+                error_code='tax_collection_scope_review',
+            )
+        sources = admin_evidence.get('sources')
+        if not isinstance(sources, dict) or not {'dr1002', 'suts'} <= set(sources):
+            raise ColoradoGISPolicyError(
+                'Administration evidence missing DR 1002 or SUTS provenance',
+                reason='administration_metadata_invalid',
+                error_code='tax_collection_scope_review',
+            )
+        for src_name in ('dr1002', 'suts'):
+            src = sources[src_name]
+            if (not isinstance(src, dict)
+                    or not isinstance(src.get('sha256'), str) or not SHA256_RE.fullmatch(src['sha256'])
+                    or type(src.get('record_count')) is not int or src['record_count'] <= 0):
+                raise ColoradoGISPolicyError(
+                    f'Invalid {src_name} provenance in administration evidence',
+                    reason='administration_metadata_invalid',
+                    error_code='tax_collection_scope_review',
+                )
+        gen_raw = admin_evidence.get('generated_at')
+        if not isinstance(gen_raw, str):
+            raise ColoradoGISPolicyError(
+                'Missing generated_at timestamp in administration evidence',
+                reason='administration_metadata_invalid',
+                error_code='tax_collection_scope_review',
+            )
+        try:
+            gen_dt = datetime.fromisoformat(gen_raw.replace('Z', '+00:00'))
+        except ValueError as err:
+            raise ColoradoGISPolicyError(
+                'Invalid generated_at timestamp in administration evidence',
+                reason='administration_metadata_invalid',
+                error_code='tax_collection_scope_review',
+            ) from err
+        if gen_dt.tzinfo is None:
+            raise ColoradoGISPolicyError(
+                'Administration evidence generated_at must include timezone',
+                reason='administration_metadata_invalid',
+                error_code='tax_collection_scope_review',
+            )
+        max_age = dyn.get('max_cache_age_days')
+        if max_age is not None:
+            age_days = (date.fromisoformat(day) - gen_dt.date()).days
+            if age_days > max_age or age_days < -1:
+                raise ColoradoGISPolicyError(
+                    'Colorado administration metadata cache exceeded freshness window',
+                    reason='administration_metadata_stale',
+                    error_code='tax_collection_scope_review',
+                )
+
+    raw_classes = admin_evidence.get('classifications')
+    if not isinstance(raw_classes, dict) or len(raw_classes) > 32:
+        raise ColoradoGISPolicyError(
+            'Invalid classifications mapping in administration evidence',
+            reason='administration_metadata_invalid',
+            error_code='tax_collection_scope_review',
+        )
+    parsed = {}
+    for jkey, entry in raw_classes.items():
+        if not isinstance(jkey, str) or not JURISDICTION_RE.fullmatch(jkey) or not isinstance(entry, dict):
+            raise ColoradoGISPolicyError(
+                'Malformed jurisdiction entry in administration evidence',
+                reason='administration_metadata_invalid',
+                error_code='tax_collection_scope_review',
+            )
+        cname = _nonempty_text(entry.get('name'), f'co_gis_admin.{jkey}.name', max_len=128)
+        route = _nonempty_text(entry.get('route'), f'co_gis_admin.{jkey}.route', max_len=64)
+        if route not in (*ADMIN_ROUTES, 'unmatched'):
+            raise ColoradoGISPolicyError(
+                'Unsupported administration route in administration evidence',
+                reason='administration_metadata_invalid',
+                error_code='tax_collection_scope_review',
+            )
+        origin = entry.get('origin')
+        if origin not in ('upstream_gis', 'cdor_metadata_cache'):
+            raise ColoradoGISPolicyError(
+                'Unsupported origin in administration evidence',
+                reason='administration_metadata_invalid',
+                error_code='tax_collection_scope_review',
+            )
+        c_from = _iso_day(entry.get('effective_from'), f'co_gis_admin.{jkey}.effective_from')
+        c_through = _iso_day(entry.get('effective_through'), f'co_gis_admin.{jkey}.effective_through')
+        if c_through < c_from or not (c_from <= day <= c_through):
+            raise ColoradoGISPolicyError(
+                'Jurisdiction administration classification is outside its effective window',
+                reason='administration_metadata_expired',
+                error_code='tax_collection_scope_review',
+            )
+        parsed[jkey] = {'name': cname, 'route': route, 'origin': origin}
+    return parsed
 
 
 def _pick_account(entry, tax_type):
@@ -441,9 +632,17 @@ def _resolve_dynamic_liability(dyn, level, jurisdiction, tax_type, route, legacy
     # 3. Route must be explicitly authorized in by_route before level or route defaults apply.
     #    This prevents by_level from bypassing an unreviewed remittance route (e.g., non-SUTS direct city).
     if route_cfg is None:
+        if isinstance(raw_route_cfg, dict) and raw_route_cfg.get('enabled') is False:
+            reason = f'remittance_route_disabled:{route}' if len(route) <= 36 else 'remittance_route_disabled'
+            msg = f'Authoritative tax calculated, but remittance route {route!r} is disabled pending enrollment/readiness'
+        else:
+            reason = f'remittance_route_unconfigured:{route}' if len(route) <= 32 else 'remittance_route_unconfigured'
+            msg = f'Authoritative tax calculated, but remittance route {route!r} is not configured'
         raise ColoradoGISPolicyError(
-            f'Colorado administration route {route!r} has no reviewed remittance/liability routing',
-            reason='gis_remittance_unreviewed',
+            msg,
+            reason=reason,
+            error_code='tax_remittance_readiness_review',
+            details={'administration_route': route, 'tax_calculated': True},
         )
     channel = route_cfg['remittance_channel']
 
@@ -459,7 +658,9 @@ def _resolve_dynamic_liability(dyn, level, jurisdiction, tax_type, route, legacy
 
     raise ColoradoGISPolicyError(
         f'Colorado administration route {route!r} lacks a reviewed ERP liability account for {tax_type}',
-        reason='gis_remittance_unreviewed',
+        reason='liability_account_unconfigured',
+        error_code='tax_remittance_readiness_review',
+        details={'administration_route': route, 'tax_calculated': True},
     )
 
 
@@ -503,19 +704,151 @@ def fraction(value):
     return result
 
 
-def effective_rule(policy, evidence, address_ref, day, method, item_codes, paid_freight, *, rate_bindings=None):
+def _resolve_authority_route(dyn, parsed_admin, level, jurisdiction, name, row):
+    """Resolve an authority's administration route from upstream GIS, signed cache evidence, or legacy overrides.
+
+    Never assumes an unmatched municipality is state-administered.
+    """
+    upstream = row.get('upstream_administration')
+    if upstream is not None:
+        if upstream in ADMIN_ROUTES:
+            return upstream
+        if upstream != 'self_collecting_unknown_suts':
+            raise ColoradoGISPolicyError('Invalid upstream Colorado administration value',
+                                         reason='gis_invalid_tax_row')
+
+    if parsed_admin is not None:
+        entry = parsed_admin.get(jurisdiction)
+        if entry is not None:
+            if normalized_name(entry['name']) != normalized_name(name):
+                raise ColoradoGISPolicyError(
+                    'Colorado GIS authority name differs from administration evidence',
+                    reason='administration_metadata_invalid',
+                    error_code='tax_collection_scope_review',
+                )
+            if upstream == 'self_collecting_unknown_suts' and entry['route'] == 'state_administered':
+                raise ColoradoGISPolicyError(
+                    'Colorado GIS self-collecting indicator conflicts with state-administered metadata',
+                    reason='administration_metadata_invalid',
+                    error_code='tax_collection_scope_review',
+                )
+            return entry['route']
+
+    if dyn['admin_mode'] == 'inline_registry':
+        override_route = lookup_registry_override(dyn['overrides'], level, jurisdiction, name)
+        if override_route is not None:
+            return override_route
+    elif level == 'municipal':
+        if parsed_admin is None:
+            raise ColoradoGISPolicyError(
+                'Colorado administration metadata is unavailable for municipal jurisdiction resolution',
+                reason='administration_metadata_unavailable',
+                error_code='tax_collection_scope_review',
+            )
+        return 'unmatched'
+
+    return dyn['default_by_level'][level]
+
+
+def calculate_authoritative_tax(policy, evidence, address_ref, day, item_codes, *, admin_evidence=None):
+    """Stage 1: Authoritative upstream tax calculation independent of remittance readiness.
+
+    Produces exact verified jurisdictions, rates, taxability, and resolved administration routes
+    for any supported Colorado address regardless of whether the municipality has previously
+    occurred or whether Dank Mushrooms has enabled remittance for that filing route.
+    """
+    config = policy['co_gis']
+    if (evidence['version'] != 1 or evidence['provider'] != PROVIDER or evidence['dataset'] != DATASET
+            or evidence['address_ref'] != address_ref or evidence['day'] != day):
+        raise ValueError('Colorado GIS evidence is outside the current determination')
+    dyn = validate_dynamic_config(config.get('dynamic_jurisdictions'), day)
+    parsed_admin = validate_admin_evidence(admin_evidence, dyn, day) if dyn is not None else None
+    by_item = {item: classification(policy, item) for item in item_codes}
+    active_codes = set(by_item.values())
+    determinations = evidence['determinations']
+    if not active_codes.issubset(set(determinations)):
+        raise ValueError('Colorado GIS evidence does not cover the required classes')
+    rates = {}
+    items = {}
+    observed_routes = {}
+    common = None
+    for code in sorted(active_codes):
+        determination = determinations[code]
+        if (str(determination['classification_id']) != code
+                or not re.fullmatch(r'[A-Za-z0-9-]{1,32}', determination['location_code'])
+                or not re.fullmatch(r'sha256:[a-f0-9]{64}', determination['record_id'])
+                or not 1 <= len(determination['taxes']) <= 32):
+            raise ValueError('Invalid Colorado GIS determination identity')
+        rows, active, total = set(), [], Decimal(0)
+        for row in determination['taxes']:
+            level, identifier, name = row['level'], row['id'], row.get('name')
+            jurisdiction = f'{level}:{identifier}'
+            if (level not in LEVELS or not isinstance(identifier, str) or not re.fullmatch(r'[a-f0-9]{32}', identifier)
+                    or jurisdiction in rows or not isinstance(name, str) or not SAFE_NAME_RE.fullmatch(name)
+                    or row['answer'] not in ('exempt', 'taxable') or row['tax_type'] not in TAX_TYPES):
+                raise ValueError('Invalid or unapproved Colorado GIS authority')
+            if authority_id(name) != identifier:
+                raise ValueError('Colorado GIS authority identifier does not match normalized name')
+            if (level == 'state') != (normalized_name(name) == 'COLORADO'):
+                raise ValueError('Unexpected state jurisdiction in Colorado GIS response')
+            rows.add(jurisdiction)
+            route = None
+            if dyn is not None:
+                route = _resolve_authority_route(dyn, parsed_admin, level, jurisdiction, name, row)
+                observed_routes[jurisdiction] = route
+            amount = fraction(row['rate'])
+            if row['answer'] != 'taxable' or not amount:
+                continue
+            total += amount
+            rk = rate_key(jurisdiction, row['tax_type'], row['rate'])
+            rates[rk] = dict(
+                level=level, jurisdiction_id=identifier, authority=name,
+                tax_type=row['tax_type'], rate=row['rate'],
+                rate_percent=format(amount * 100, 'f'),
+                native_label=native_label(jurisdiction, name, row['tax_type'], row['rate']),
+                location_code=determination['location_code'],
+                effective_date=day,
+                administration_route=route,
+                rate_key=rk,
+            )
+            active.append(rk)
+        if sum(r.startswith('state:') for r in rows) != 1 or total != fraction(determination['total_rate']):
+            raise ValueError('Colorado GIS tax rates do not reconcile by jurisdiction')
+        location = (determination['location_code'], rows)
+        if common is not None and location != common:
+            raise ValueError('Colorado GIS classifications disagree on jurisdiction')
+        common = location
+        items[code] = {'rate_keys': sorted(active), 'total_rate': format(total.normalize(), 'f')}
+    return {
+        'location_code': common[0] if common else None,
+        'effective_date': day,
+        'jurisdictions': sorted(common[1]) if common else [],
+        'administration_routes': observed_routes,
+        'admin_source': admin_evidence.get('source') if isinstance(admin_evidence, dict) else (
+            'inline_registry' if dyn and dyn['admin_mode'] == 'inline_registry' else None
+        ),
+        'rates': rates,
+        'items': {item: items[code] for item, code in by_item.items()},
+    }
+
+
+def effective_rule(policy, evidence, address_ref, day, method, item_codes, paid_freight, *,
+                   rate_bindings=None, admin_evidence=None):
     """Translate signed GIS rows to the legacy arithmetic contract and reviewed liabilities."""
     config = policy['co_gis']
     if (evidence['version'] != 1 or evidence['provider'] != PROVIDER or evidence['dataset'] != DATASET
             or evidence['address_ref'] != address_ref or evidence['day'] != day):
         raise ValueError('Colorado GIS evidence is outside the current determination')
     dyn = validate_dynamic_config(config.get('dynamic_jurisdictions'), day)
+    parsed_admin = validate_admin_evidence(admin_evidence, dyn, day) if dyn is not None else None
     if rate_bindings is not None:
         if not isinstance(rate_bindings, dict) or len(rate_bindings) > 64:
-            raise ColoradoGISPolicyError('Invalid dynamic Colorado rate bindings', reason='gis_rate_id_unreviewed')
+            raise ColoradoGISPolicyError('Invalid dynamic Colorado rate bindings', reason='gis_rate_id_unreviewed',
+                                         error_code='tax_rate_review')
         for rk, rid in rate_bindings.items():
             if not isinstance(rk, str) or not RATE_KEY_RE.fullmatch(rk) or not isinstance(rid, str) or not RATE_ID_RE.fullmatch(rid):
-                raise ColoradoGISPolicyError('Invalid dynamic Colorado rate ID binding', reason='gis_rate_id_unreviewed')
+                raise ColoradoGISPolicyError('Invalid dynamic Colorado rate ID binding', reason='gis_rate_id_unreviewed',
+                                             error_code='tax_rate_review')
     authorities = config.get('authorities')
     if authorities is None:
         if dyn is None:
@@ -565,18 +898,19 @@ def effective_rule(policy, evidence, address_ref, day, method, item_codes, paid_
                     raise ValueError('Unexpected state jurisdiction in Colorado GIS response')
                 if level not in dyn['allowed_levels']:
                     raise ColoradoGISPolicyError(f'Jurisdiction level {level!r} outside collection scope',
-                                                 reason='gis_level_unapproved')
+                                                 reason='collection_level_unapproved',
+                                                 error_code='tax_collection_scope_review')
                 if jurisdiction in dyn['blocked']:
-                    raise ColoradoGISPolicyError('Jurisdiction is blocked pending review',
-                                                 reason='gis_jurisdiction_blocked')
-                route = lookup_registry_override(dyn['overrides'], level, jurisdiction, name)
-                if route is None:
-                    route = dyn['default_by_level'][level]
-                    if route == 'unmatched':
-                        raise ColoradoGISPolicyError(
-                            f'Colorado GIS {level} authority {name!r} ({jurisdiction}) is not matched in the authoritative administration registry',
-                            reason='gis_authority_unmatched',
-                        )
+                    raise ColoradoGISPolicyError('Jurisdiction is blocked pending registration/collection review',
+                                                 reason='jurisdiction_registration_blocked',
+                                                 error_code='tax_collection_scope_review')
+                route = _resolve_authority_route(dyn, parsed_admin, level, jurisdiction, name, row)
+                if route == 'unmatched':
+                    raise ColoradoGISPolicyError(
+                        f'Colorado GIS {level} authority {name!r} ({jurisdiction}) is not matched in authoritative administration metadata',
+                        reason='municipality_administration_unmatched',
+                        error_code='tax_collection_scope_review',
+                    )
                 observed_routes[jurisdiction] = route
             rows.add(jurisdiction)
             amount = fraction(row['rate'])
@@ -586,7 +920,8 @@ def effective_rule(policy, evidence, address_ref, day, method, item_codes, paid_
             tax_type = row['tax_type']
             if dyn is not None and tax_type not in dyn['allowed_tax_types']:
                 raise ColoradoGISPolicyError(f'Tax type {tax_type!r} outside collection scope',
-                                             reason='gis_tax_type_unapproved')
+                                             reason='collection_tax_type_unapproved',
+                                             error_code='tax_collection_scope_review')
             legacy_tax_policy = (authority.get('tax_types') or {}).get(tax_type) if authority is not None else None
             if dyn is None:
                 tax_policy = authority['tax_types'][tax_type]
@@ -604,12 +939,14 @@ def effective_rule(policy, evidence, address_ref, day, method, item_codes, paid_
                 )
                 if not isinstance(account, str) or not account.strip():
                     raise ColoradoGISPolicyError('Colorado GIS needs a reviewed ERP tax liability',
-                                                 reason='gis_liability_unreviewed')
+                                                 reason='liability_account_unconfigured',
+                                                 error_code='tax_remittance_readiness_review')
                 pinned = (legacy_tax_policy or {}).get('rate_ids', {}).get(row['rate'])
                 if pinned is not None:
                     if not isinstance(pinned, str) or not RATE_ID_RE.fullmatch(pinned):
                         raise ColoradoGISPolicyError('Colorado GIS needs a reviewed native Woo rate ID',
-                                                     reason='gis_rate_id_unreviewed')
+                                                     reason='gis_rate_id_unreviewed',
+                                                     error_code='tax_rate_review')
                     rate_id = pinned
                     is_dynamic_rate = False
                 elif code not in active_codes:
@@ -624,7 +961,8 @@ def effective_rule(policy, evidence, address_ref, day, method, item_codes, paid_
                         rate_id = rate_bindings.get(rk)
                         if not isinstance(rate_id, str) or not RATE_ID_RE.fullmatch(rate_id):
                             raise ColoradoGISPolicyError('Colorado GIS needs a verified native Woo rate ID binding',
-                                                         reason='gis_rate_id_unreviewed')
+                                                         reason='gis_rate_id_unreviewed',
+                                                         error_code='tax_rate_review')
                         used_bindings.add(rk)
             if code not in active_codes:
                 continue
@@ -641,7 +979,8 @@ def effective_rule(policy, evidence, address_ref, day, method, item_codes, paid_
                     dynamic=is_dynamic_rate,
                 )
             if rate_id in rates and rates[rate_id] != rate:
-                raise ColoradoGISPolicyError('Colorado GIS rate ID is ambiguous', reason='gis_rate_id_unreviewed')
+                raise ColoradoGISPolicyError('Colorado GIS rate ID is ambiguous', reason='gis_rate_id_unreviewed',
+                                             error_code='tax_rate_review')
             rates[rate_id] = rate
             active.append(rate_id)
         if sum(row.startswith('state:') for row in rows) != 1 or total != fraction(determination['total_rate']):
@@ -652,15 +991,19 @@ def effective_rule(policy, evidence, address_ref, day, method, item_codes, paid_
         common = location
         classes[code] = dict(rate_ids=sorted(active), zero_reason='rounded_zero' if active else 'reviewed_exempt')
     if rate_bindings is not None and set(rate_bindings) != used_bindings:
-        raise ColoradoGISPolicyError('Unexpected dynamic Colorado rate bindings', reason='gis_rate_id_unreviewed')
+        raise ColoradoGISPolicyError('Unexpected dynamic Colorado rate bindings', reason='gis_rate_id_unreviewed',
+                                     error_code='tax_rate_review')
     if approved_sets is not None and (not common or '|'.join(sorted(common[1])) not in approved_sets):
         raise ValueError('Exact Colorado jurisdiction set is outside the reviewed cohort')
     shipping = None
     if paid_freight:
         freight = config['optional_freight']
+        freight_code = 'tax_shipping_policy_review' if dyn is not None else 'colorado_gis_review'
+        freight_reason = 'freight_jurisdiction_unreviewed' if dyn is not None else 'gis_freight_unreviewed'
         if not method or method not in freight['methods'] or not freight['pickup_offer_reference'] or not common:
             raise ColoradoGISPolicyError('Positive freight needs reviewed coverage for all jurisdictions',
-                                         reason='gis_freight_unreviewed')
+                                         reason=freight_reason,
+                                         error_code=freight_code)
         for jurisdiction in common[1]:
             if (authorities.get(jurisdiction) or {}).get('optional_freight_reference'):
                 continue
@@ -672,7 +1015,8 @@ def effective_rule(policy, evidence, address_ref, day, method, item_codes, paid_
                         and observed_routes.get(jurisdiction) in df['allowed_routes']):
                     continue
             raise ColoradoGISPolicyError('Positive freight needs reviewed coverage for all jurisdictions',
-                                         reason='gis_freight_unreviewed')
+                                         reason=freight_reason,
+                                         error_code=freight_code)
         shipping = dict(rate_ids=[], zero_reason='optional_separately_stated_freight')
     explicit_evidence = config['rule'].get('evidence_id')
     if explicit_evidence is not None:
@@ -691,11 +1035,13 @@ def effective_rule(policy, evidence, address_ref, day, method, item_codes, paid_
     return rule
 
 
-def extract_rate_bindings(policy, evidence, address_ref, day, method, item_codes, paid_freight, tax_lines):
+def extract_rate_bindings(policy, evidence, address_ref, day, method, item_codes, paid_freight, tax_lines, *,
+                          admin_evidence=None):
     """Bind required dynamic GIS rates to WooCommerce's observed native rate IDs at /verify time."""
     if not dynamic_enabled(policy):
         return None
-    unbound = effective_rule(policy, evidence, address_ref, day, method, item_codes, paid_freight, rate_bindings=None)
+    unbound = effective_rule(policy, evidence, address_ref, day, method, item_codes, paid_freight,
+                             rate_bindings=None, admin_evidence=admin_evidence)
     dynamic_rates = {rk: row for rk, row in unbound['rates'].items() if row.get('dynamic') is True}
     if not dynamic_rates:
         return None
