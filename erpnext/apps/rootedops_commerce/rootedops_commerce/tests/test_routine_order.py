@@ -18,8 +18,20 @@ from rootedops_commerce.order_service import stage_order
 from rootedops_commerce.routine_cash import post_receipt, read_receipt
 from rootedops_commerce.zero_balance import attach, read_routine_zero_balance
 
+from rootedops_commerce.tests.order_worker import as_order_worker, provision
+
+# Every RPC of the worker runs with the worker's own permissions. Administrator would hide a missing grant.
+stage_order, reconcile_capture, read_routine_capture, attach, read_routine_zero_balance, post_receipt, read_receipt = map(
+    as_order_worker, (stage_order, reconcile_capture, read_routine_capture, attach, read_routine_zero_balance,
+                      post_receipt, read_receipt))
+
 
 class TestRoutineOrder(IntegrationTestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        provision()
+
     def test_commerce_rpc_rolls_back_with_sanitized_diagnostics(self):
         @commerce_rpc
         def operation(payload):

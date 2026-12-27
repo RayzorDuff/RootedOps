@@ -116,6 +116,8 @@ jobs:
           docker run --rm --network host --entrypoint bash -e COMMERCE_NATIVE_CI=1 \
             -v "$PWD/erpnext/apps/rootedops_commerce:/opt/rootedops_commerce:ro" \
             -v "$PWD/scripts/commerce_frappe_ci.sh:/opt/commerce_frappe_ci.sh:ro" \
+            -v "$PWD/scripts/erpnext_identity_frappe.py:/opt/identity/erpnext_identity_frappe.py:ro" \
+            -v "$PWD/config/erpnext-integration-identities:/opt/identity/profiles:ro" \
             -v "$PWD/scripts/commerce_history_accounting_erp.py:/opt/history/commerce_history_accounting_erp.py:ro" \
             -v "$PWD/scripts/commerce_history_readback_erp.py:/opt/history/commerce_history_readback_erp.py:ro" \
             frappe/erpnext:v16.13.0 /opt/commerce_frappe_ci.sh
