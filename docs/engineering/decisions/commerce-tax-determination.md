@@ -86,18 +86,185 @@ identities. If distinct authorities share the same level and normalized
 name, pause coverage for that identity until the crosswalk has authoritative
 disambiguation.
 
-Provision native rate rows under a reserved Woo tax class in bounded,
-reviewed WP-CLI batches. Never assign the reserved class to products or
-shipping. Rows are append-only and concurrent provisioning is serialized.
-A changed provider rate uses a previously enrolled matching native identity
-or stops the dependent checkout until the new rate is reviewed. Historic
-rows and the policy used to verify paid orders must be retained. This avoids
-writing the global tax table during a shopper request.
+Provision native rate rows under the reserved `rootedops-co-evidence` Woo
+tax class. Never assign the reserved class to products or shipping. Rows
+are append-only and concurrent provisioning is serialized with MySQL
+`GET_LOCK` using the same lock identity across CLI batches and first-use
+dynamic checkout registration. Historic rows and the policy used to verify
+paid orders are always retained so historical displays, ERP readbacks and
+WooCommerce refunds remain valid across rate changes.
+
+## Dynamic Colorado jurisdiction and rate resolution
+
+Authoritative tax determination, RootedOps business configuration, and
+transaction-level evidence are separated through `co_gis.dynamic_jurisdictions`
+(version 1) without maintaining a static statewide tax database in Git or
+inside `channel_tax_policy`:
+
+- **Authoritative upstream tax determination (`integrations/commerce/co_ttr.py`):**
+  Colorado DOR's single-address GIS API (`https://api.ttr.services/v1/automation.rates.list`,
+  documented inside the authenticated SUTS portal at [Colorado GIS API](https://tax.colorado.gov/GIS-API))
+  owns exact address-to-jurisdiction resolution, applicable rates, product
+  taxability (`1`, `623`, `235`), `Sales` vs `Grocery` tax types, and combined
+  CDOR location codes (`CC-XXXX`). The adapter also preserves optional
+  authoritative upstream effective-date (`effectiveDate`/`effectiveOn`) and
+  per-row administration/SUTS fields (`selfCollected`/`homeRule`/`administeredBy`,
+  `sutsParticipating`) whenever the upstream response supplies them, and provides
+  a sanitized `--inspect-raw-schema` CLI mode for public civic probes so the
+  operator can confirm live raw payload keys without exposing credentials or PII.
+- **Why a minimal, automatically refreshed source-derived cache is retained (`integrations/commerce/co_admin_metadata.py`):**
+  The operator confirmed on live upstream credentials (`2026-12-27`, Greeley
+  civic probe, classification `1`, location `03-0057`, 3 rows) that
+  `automation.rates.list` returns top-level keys `address`, `jurisdictionCode`,
+  `productService`, `salesTax`, and `totalSalesTax`, and row keys `answer`,
+  `jurisdiction`, `taxType`, `type`, and `value`, with **no** native effective-date,
+  administration, or SUTS participation fields (whereas CDOR's public web UI at
+  `https://salestaxlookup.colorado.gov/` renders self-administered indicators
+  using a browser frontend endpoint that is not a documented merchant API).
+  To avoid assuming any unfamiliar municipality is state-administered when
+  upstream omits those flags, `co_admin_metadata.py` maintains a minimal,
+  automatically refreshed, runtime-only metadata cache (`/var/lib/rootedops-tax-metadata/co-admin-metadata.json`)
+  restricted **solely** to municipality administration classification
+  (`state_administered`, `home_rule_suts`, `home_rule_direct`) and
+  effective-dated transitions derived directly from official CDOR publications
+  ([DR 1002](https://tax.colorado.gov/DR1002),
+  [SUTS Participating Jurisdictions](https://tax.colorado.gov/SUTS-Jurisdictions),
+  and [CDOR sales tax rate changes](https://tax.colorado.gov/sales-tax-rate-changes)
+  Tax Memos). It stores zero tax rates, zero product taxability rules, and zero
+  ZIP tables; stays out of Git and out of `policy_sha256`; carries SHA-256
+  source provenance, completeness bounds (`self_collecting_total >= 60`,
+  `state_administered_municipal_count >= 150`), a tamper-evident `cache_sha256`
+  seal, and freshness bounds (`max_cache_age_days`); reloads atomically via
+  mtime/inode check in `checkout_tax.py` with zero service restarts or policy
+  deployments; applies effective-dated transitions (e.g., Gypsum moving from
+  `home_rule_suts` to `state_administered` and Sugar City adopting a municipal
+  tax on `2027-01-01`) automatically on the date boundary; and is bypassed
+  automatically if upstream GIS supplies administration and SUTS fields
+  natively. Unmatched municipal GIS identities never default to
+  `state_administered` (`default_by_level.municipal = "unmatched"`).
+- **RootedOps business configuration (`co_gis.dynamic_jurisdictions`):**
+  `channel_tax_policy` (`policy_sha256`) holds ONLY reviewed business rules:
+  `collection_scope`, `administration_metadata` trust/freshness settings
+  (`mode: "upstream_or_cache"` or `"upstream_only"`, `max_cache_age_days`,
+  `default_by_level`, optional `blocked_jurisdictions`), `liability_routing`
+  (`by_route`, optional `by_level` within an authorized route, optional
+  `by_jurisdiction`), and route-scoped `optional_freight`. Adding a first-ever
+  supported municipality, observing a new rate, refreshing CDOR metadata, or
+  crossing an effective date never changes `policy_sha256`, requires no policy
+  edit, no restart, and no software deployment.
+- **Separation of tax calculation from remittance readiness:**
+  `calculate_authoritative_tax()` and `checkout_co_gis.calculate_quote_preview()`
+  compute authoritative Colorado tax determinations independently of remittance
+  configuration, while order acceptance separates four distinct outcomes:
+  1. *Previously unseen supported jurisdiction:* calculates, registers an
+     append-only WooCommerce `rootedops-co-evidence` rate row under MySQL
+     `GET_LOCK`, verifies, and books automatically on first use.
+  2. *Authoritative determination unavailable:* provider outage, timeout,
+     address echo mismatch, malformed payload, or unavailable classification
+     fails closed before payment with HTTP `503` `colorado_gis_review`
+     (`gis_http_*`, `gis_timeout`, `gis_address_mismatch`, etc.).
+  3. *Unresolved collection/registration obligation or unmatched/stale metadata:*
+     blocked jurisdictions, unapproved levels/tax types, unmatched municipal
+     identities, or missing/stale/expired administration metadata fail closed
+     with `tax_collection_scope_review` (`municipality_administration_unmatched`,
+     `jurisdiction_registration_blocked`, `administration_metadata_stale`, etc.).
+  4. *Unconfigured or disabled remittance route:* authoritative tax calculation
+     succeeds (`tax_calculated: true`), while order acceptance fails closed
+     before payment with HTTP `422` `tax_remittance_readiness_review`
+     (`remittance_route_disabled:home_rule_suts`,
+     `remittance_route_unconfigured:home_rule_direct`, or
+     `liability_account_unconfigured`, plus safe `administration_route`),
+     preventing unauthorized collection or incorrect financial posting without
+     misreporting a generic tax calculation failure.
+- **Execution placement & fully automatic metadata lifecycle (`integration-architecture.md`):**
+  WooCommerce registers its own native `wp_woocommerce_tax_rates` rows
+  atomically inside its owning application boundary (`rootedops-jurisdiction.php`)
+  using MySQL `GET_LOCK` and double-checked reads. `rootedops-checkout-tax.service`
+  remains read-only (`ProtectSystem=strict`, `User=dankmushrooms`,
+  `Group=dankmushrooms`) with zero WooCommerce DB credentials, defaulting to
+  `/var/lib/rootedops-tax-metadata/co-admin-metadata.json` when
+  `administration_metadata.mode == "upstream_or_cache"`, reloading refreshed
+  cache files atomically, and surfacing full `colorado_admin_metadata` freshness,
+  provenance, retry, and `alert` telemetry on `GET /health`.
+  The metadata refresh lifecycle is fully automatic with zero manual bootstrap,
+  zero periodic operator commands, and zero standalone polling daemons or
+  host cron/systemd timers:
+  - **Orchestration plane (n8n):** committed workflow `RoTaxMeta0000001`
+    (`n8n/RootedOps - Colorado Tax Metadata.json`, generated by
+    `scripts/render_catalog_n8n_workflows.py`) runs every 6 hours
+    (`interval_seconds: 21600`, `max_age_hours: 20`, `warn_expiry_days: 14`)
+    and calls the narrowly scoped host endpoint over HTTP with Bearer token
+    authentication — no remote shell, SSH, Docker, or filesystem nodes.
+    `RoCatOutcomes001` (`n8n/RootedOps - Catalog Run Outcomes.json`) surfaces
+    `tax_metadata` refresh failures, backoff, and approaching expiry
+    (`attention` / `error`) through n8n's `ATTENTION` outcome.
+  - **Least-privilege host boundary (`rootedops-tax-metadata.socket` + `rootedops-tax-metadata@.service`):**
+    mirrors `scripts/commerce_catalog_endpoint.py` using systemd socket
+    activation (`Accept=yes`, private port `8106`, no `WantedBy=`, short-lived
+    per-request process, `RuntimeMaxSec=120`, `User=dankmushrooms`,
+    `Group=dankmushrooms`, `StateDirectory=rootedops-tax-metadata` mode `0750`,
+    `UMask=0027`, `ProtectSystem=strict`, `LoadCredential=tax-metadata.env` +
+    `authorized`). `scripts/commerce_tax_metadata_endpoint.py` exposes only
+    `GET /v1/health` and `POST /v1/run` (never accepting arbitrary URLs, file
+    paths, or shell commands), enforces exclusive non-blocking `fcntl.flock`
+    overlap fencing (`409 busy`), bounded exponential backoff (`1800s` ->
+    `21600s` cap), validated atomic writes (`0640` + directory `fsync`), and
+    strict last-known-good preservation on upstream errors (`502 error`), while
+    recording durable attempt/retry/schedule state in sibling
+    `co-admin-metadata-state.json`.
+  - **Automatic bootstrap, bounded unmatched reconciliation, and recovery:**
+    `deploy_commerce_release_b.py enable-catalog --component tax-metadata`
+    automatically runs `--self-test` in the unit sandbox, authorizes, starts
+    the socket, verifies `/v1/health`, triggers `POST /v1/run`
+    (`reason: "bootstrap"`) to populate the initial cache when absent/stale,
+    verifies freshness and `0640` readability for the `dankmushrooms` service
+    identity, and fails closed (stopping the socket and removing authorization)
+    if bootstrap fails. When `checkout-tax` encounters an unmatched municipality
+    or stale/missing cache and `COMMERCE_TAX_METADATA_URL` +
+    `COMMERCE_TAX_METADATA_TOKEN` are configured, `MetadataReconcileTrigger`
+    dispatches at most one bounded, single-flight, 900s-cooldown background
+    `POST /v1/run` (`reason: "reconcile_unmatched"`) without blocking checkout
+    or creating an unbounded scrape. `commerce_standing.py` (enrolled host
+    reboot recovery), `backup/commerce-timer-fence.sh` (backup pause/drain),
+    and `commerce_release.py` (restore fencing of socket + `RoTaxMeta0000001`)
+    integrate `tax-metadata` into the standard host lifecycle.
+- **Initial rollout vs SUTS home-rule staging and accounting:**
+  State-administered Colorado sales taxes (including Johnstown `03-0075`,
+  Milliken `03-0097`, and previously unseen statutory municipalities, counties,
+  and special districts) route through Colorado Revenue Online
+  (`remittance_channel: "colorado_revenue_online"`, ERPNext account
+  `Colorado State Sales Tax Payable - DML`), while preserving historical
+  `Johnstown Municipal Sales Tax Payable - DML`, `Sales Tax Payable - DML`,
+  pinned Woo rate IDs, and prior signed policies. `home_rule_suts` (Windsor,
+  Greeley, Boulder, etc.) starts `enabled: false` until SUTS enrollment and
+  remittance readiness are confirmed, and activates via standing business policy
+  (`scripts/commerce_co_dynamic_policy.py enable-route`) with zero per-city
+  entries. Windsor farmers market cash remittances remain a separate historical
+  reconciliation matter and never establish online retail remittance readiness.
+- **Transaction-level evidence, refunds, and jurisdiction reporting:**
+  Each signed `rootedops_checkout_tax_v1` envelope (`determination_sha256`) and
+  immutable ERPNext `Commerce External Receipt` preserves `co_gis`,
+  `co_gis_rate_ids`, compact per-transaction `co_gis_admin` provenance, and
+  per-jurisdiction `level`, `jurisdiction_id`, `authority`, `location_code`,
+  `tax_type`, `rate_percent`, `effective_date`, `administration_route`,
+  `remittance_channel`, and `account_head`. `tax_contract.summarize_jurisdiction_liabilities()`
+  produces jurisdiction-level filing totals reconciled against shared ERP
+  liability accounts without creating per-municipality ledger accounts, and
+  historical orders/refunds continue to verify cleanly across subsequent rate
+  changes and metadata cache refreshes.
+- **Remaining business-only operator approvals (distinct from implementation):**
+  1. Confirm SUTS enrollment, home-rule remittance workflow, and target ERPNext
+     liability account before running `enable-route --route home_rule_suts`.
+  2. Confirm whether to authorize state-administered Special Rule 18 optional
+     paid freight (`--enable-state-administered-freight`).
 
 Classification 166 yielded geography without a classification answer in
 the authenticated civic checks. Positive freight requires all resolved
-jurisdictions to be in a reviewed optional freight exemption and the
-selected method to be explicitly covered. Free shipping, free pickup and
-approved no-collection sales retain their separate dependency tests.
-The initial calculation release has no route for taxable freight or
-fee-bearing Colorado transactions.
+jurisdictions to be covered by an explicit per-authority
+`optional_freight_reference` or a standing reviewed route rule (such as
+`state_administered` under CDOR Special Rule 18) with the selected method
+and free pickup alternative explicitly reviewed. Self-collecting home-rule
+cities remain excluded from automatic paid-freight exemption unless
+individually reviewed. Free shipping, free pickup and approved
+no-collection sales retain their separate dependency tests. There is no
+route for taxable freight or fee-bearing Colorado transactions.

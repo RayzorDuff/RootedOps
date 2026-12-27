@@ -53,6 +53,8 @@ SYSTEMD_UNITS = (
     'rootedops-catalog-requests@.service',
     'rootedops-catalog-metadata.socket',
     'rootedops-catalog-metadata@.service',
+    'rootedops-tax-metadata.socket',
+    'rootedops-tax-metadata@.service',
     'rootedops-postage-reconciliation.service',
     'rootedops-postage-reconciliation.timer',
     'rootedops-commerce-notifications.service',
@@ -76,6 +78,7 @@ COMPONENT_MARKERS = {
     'catalog-tax': ('catalog-tax-authorized',),
     'catalog-requests': ('catalog-requests-authorized',),
     'catalog-metadata': ('catalog-metadata-authorized',),
+    'tax-metadata': ('tax-metadata-authorized',),
     'admission': ('commerce-order-worker-authorized',),
     'gift-admission': ('commerce-order-worker-authorized',),
     'postage': ('commerce-postage-authorized',),
@@ -97,6 +100,7 @@ COMPONENT_UNITS = {
     'catalog-tax': ('rootedops-catalog-tax.timer', 'rootedops-catalog-tax.service'),
     'catalog-requests': ('rootedops-catalog-requests.socket',),
     'catalog-metadata': ('rootedops-catalog-metadata.socket',),
+    'tax-metadata': ('rootedops-tax-metadata.socket',),
     'admission': ('rootedops-order-admission.timer', 'rootedops-order-admission.service'),
     'gift-admission': ('rootedops-order-admission.timer', 'rootedops-order-admission.service'),
     'postage': ('rootedops-postage-reconciliation.timer', 'rootedops-postage-reconciliation.service'),
@@ -181,6 +185,7 @@ def project_roles(dotenv: Path, run_dir: Path, roles: list, *, dry_run: bool = F
         'catalog-participant': 'commerce-catalog-participant.env',
         'catalog-requests': 'commerce-catalog-requests.env',
         'catalog-metadata': 'commerce-catalog-metadata.env',
+        'tax-metadata': 'commerce-tax-metadata.env',
         'postage': 'commerce-postage.env',
         'notifications': 'commerce-notifications.env',
         'stock': 'commerce-stock.env',
@@ -542,8 +547,9 @@ def activate_component(component: str, run_dir: Path, config_path: Path, confirm
 CATALOG_ENDPOINTS = {
     'catalog-requests': 'commerce-catalog-requests.env',
     'catalog-metadata': 'commerce-catalog-metadata.env',
+    'tax-metadata': 'commerce-tax-metadata.env',
 }
-CATALOG_PORTS = {'catalog-requests': 8104, 'catalog-metadata': 8105}
+CATALOG_PORTS = {'catalog-requests': 8104, 'catalog-metadata': 8105, 'tax-metadata': 8106}
 
 
 def install_catalog_bind(systemd_dir: Path, bind_address: str, *, dry_run: bool = False) -> list:
@@ -566,7 +572,7 @@ def rollback_component(component: str, run_dir: Path) -> dict:
         targets = sorted({m for markers in COMPONENT_MARKERS.values() for m in markers})
         units = []
         for comp in ('stock', 'woo-scheduler', 'notifications', 'postage', 'admission', 'catalog-requests', 'catalog-metadata',
-                     'catalog-tax', 'catalog-participants', 'checkout-tax', 'receiver', 'operator'):
+                     'tax-metadata', 'catalog-tax', 'catalog-participants', 'checkout-tax', 'receiver', 'operator'):
             units.extend(COMPONENT_UNITS[comp])
     elif component in COMPONENT_MARKERS:
         targets = list(COMPONENT_MARKERS[component])
@@ -697,6 +703,7 @@ DAEMONS = {
     # Listening sockets; each connection starts one short-lived run.
     'rootedops-catalog-requests.socket': 'catalog-requests-authorized',
     'rootedops-catalog-metadata.socket': 'catalog-metadata-authorized',
+    'rootedops-tax-metadata.socket': 'tax-metadata-authorized',
 }
 
 
@@ -710,6 +717,8 @@ def upgrade_authorizations(run_dir, etc_dir, markers, blockers):
                                         'catalog-requests'),
         'catalog-metadata-authorized': ('catalog-metadata', run_dir / CATALOG_ENDPOINTS['catalog-metadata'],
                                         'catalog-metadata'),
+        'tax-metadata-authorized': ('tax-metadata', run_dir / CATALOG_ENDPOINTS['tax-metadata'],
+                                    'tax-metadata'),
     }
     roles = set()
     for marker in markers:
@@ -799,7 +808,8 @@ def host_install_plan(repo: Path, systemd_dir: Path, run_dir: Path, etc_dir: Pat
     if not runtime['ok']:
         blockers.append('runtime_venv_not_ready')
     for name in ('integrations/commerce/production_order.py', 'scripts/commerce_catalog_participant.py',
-                 'scripts/commerce_catalog_endpoint.py', 'integrations/commerce/catalog_automation.py'):
+                 'scripts/commerce_catalog_endpoint.py', 'integrations/commerce/catalog_automation.py',
+                 'scripts/commerce_tax_metadata_endpoint.py', 'integrations/commerce/co_admin_metadata.py'):
         if not (runtime_root / name).is_file():
             blockers.append('runtime_source_missing:' + name)
     active = []

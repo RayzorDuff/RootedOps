@@ -28,7 +28,7 @@ class CatalogWorkflowStructureTests(unittest.TestCase):
             for forbidden in ("executeCommand", "Bearer ey", "Basic ", "password", "docker.sock", "/bin/sh"):
                 self.assertNotIn(forbidden, text, name)
             self.assertEqual("v1", workflow["settings"]["executionOrder"])
-        self.assertEqual(3, len(ids))
+        self.assertEqual(4, len(ids))
 
     def test_dispatchers_call_only_the_configured_endpoint_with_env_secrets(self):
         for name, env in (("n8n/RootedOps - Catalog Requests.json", "COMMERCE_CATALOG_REQUESTS"),
@@ -159,7 +159,7 @@ class InstallerTests(unittest.TestCase):
         report = inst.install(self.paths(), n8n)
         self.assertTrue(report["ok"])
         self.assertEqual("RoCatOutcomes001", n8n.imported[0])
-        self.assertEqual({"RoCatRequests001", "RoCatMetadata001"}, set(n8n.imported[1:]))
+        self.assertEqual({"RoCatRequests001", "RoCatMetadata001", "RoTaxMeta0000001"}, set(n8n.imported[1:]))
         self.assertFalse(any(w["published_now"] for w in report["workflows"]))
         self.assertEqual([], n8n.published)
 

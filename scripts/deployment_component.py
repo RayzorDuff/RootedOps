@@ -1097,7 +1097,7 @@ class N8nWorkflowsComponent(DeploymentComponent):
         )
 
     def activate(self, ctx: ExecutionContext, authorization: dict[str, Any]) -> ComponentResult:
-        workflow_ids = list(authorization.get("workflow_ids") or ("RoCatOutcomes001", "RoCatMetadata001", "RoCatRequests001"))
+        workflow_ids = list(authorization.get("workflow_ids") or ("RoCatOutcomes001", "RoCatMetadata001", "RoCatRequests001", "RoTaxMeta0000001"))
         args = ["publish"]
         for wid in workflow_ids:
             args.extend(["--workflow-id", str(wid)])
@@ -1110,7 +1110,8 @@ class N8nWorkflowsComponent(DeploymentComponent):
         )
 
     def rollback_or_fence(self, ctx: ExecutionContext, reason: str) -> ComponentResult:
-        args = ["unpublish", "--workflow-id", "RoCatRequests001", "--workflow-id", "RoCatMetadata001", "--workflow-id", "RoCatOutcomes001"]
+        args = ["unpublish", "--workflow-id", "RoCatRequests001", "--workflow-id", "RoCatMetadata001",
+                "--workflow-id", "RoTaxMeta0000001", "--workflow-id", "RoCatOutcomes001"]
         data = self._run_installer(ctx, args)
         return ComponentResult(
             ok=bool(data.get("ok", True)),

@@ -2110,9 +2110,281 @@ requires the following reviewed values.
   The method's `origin` provides the reviewed exact Colorado address.
 - `optional_freight` lists only reviewed `methods` and a
   `pickup_offer_reference`. Add an `optional_freight_reference` to each
-  separately reviewed authority in the exemption group. An uncovered
-  authority blocks paid freight. Leave Greeley uncovered pending the
-  operative rule review.
+  separately reviewed authority in the exemption group, or configure
+  `dynamic_jurisdictions.optional_freight` (`allowed_routes`,
+  `review_reference`, optional `excluded_jurisdictions` and
+  `authority_references`). An uncovered authority (such as an unreviewed
+  self-collecting home-rule city) blocks paid freight. Leave Greeley and
+  Boulder uncovered pending their operative rule reviews.
+- `dynamic_jurisdictions` (version 1, optional) separates standing
+  RootedOps business configuration from upstream Colorado GIS determinations,
+  automatically refreshed CDOR administration metadata, and dynamically
+  observed rate IDs so previously unseen supported jurisdictions, rate changes,
+  and effective-dated state transitions work automatically without editing
+  `co_gis.authorities`, changing `policy_sha256`, restarting services, or
+  retrying orders:
+  - `collection_scope`: `state: "CO"`, `allowed_levels`, `allowed_tax_types`,
+    `require_state_row`.
+  - `administration_metadata`: trust and freshness policy ONLY (no embedded
+    statewide city list): `mode` (`"upstream_or_cache"` or `"upstream_only"`),
+    `max_cache_age_days` (default `14`), `default_by_level` (`state`, `county`
+    and `special_district` default to `state_administered`, while `municipal`
+    MUST be `"unmatched"` so unrecognized municipalities never default to
+    `state_administered`), and optional `blocked_jurisdictions`.
+  - `liability_routing`: `by_route` (each authorized route declares `enabled`,
+    `remittance_channel` and reviewed ERP `account_head` or per-tax-type
+    `Sales`/`Grocery` accounts; disabled `home_rule_suts` and unconfigured
+    `home_rule_direct` fail closed with `tax_remittance_readiness_review`
+    rather than a generic tax calculation error), optional `by_level` (applies
+    only inside an authorized route) and optional `by_jurisdiction` overrides.
+    Existing `co_gis.authorities` entries remain supported as explicit overrides
+    and pinned rate IDs.
+  - When enabled, `rootedops-jurisdiction.php` resolves existing matching
+    `rootedops-co-evidence` rows on the read-only fast path and atomically
+    registers newly observed `(jurisdiction, tax_type, rate)` rows under
+    MySQL `GET_LOCK` on first use. Historical rows are never overwritten or
+    deleted, preserving order display, ERP readback and WooCommerce refunds
+    across rate changes.
+
+#### Automatic Colorado administration metadata lifecycle (n8n + socket-activated endpoint)
+
+Live upstream GIS responses (`automation.rates.list`, confirmed by operator
+civic probe on `2026-12-27`: `address`, `jurisdictionCode`, `productService`,
+`salesTax`, `totalSalesTax`; row keys `answer`, `jurisdiction`, `taxType`,
+`type`, `value`) omit municipal administration, SUTS participation, and
+effective-date fields. `integrations/commerce/co_admin_metadata.py` maintains
+a minimal, runtime-only, source-derived cache at
+`/var/lib/rootedops-tax-metadata/co-admin-metadata.json` (zero tax rates, zero
+taxability rules, zero Git commits, decoupled from `policy_sha256`) derived
+directly from official CDOR DR 1002 XLSX, SUTS Participating Jurisdictions
+HTML, and effective-dated CDOR Tax Memo DOCX files on `https://tax.colorado.gov/`.
+
+Initial population, scheduled daily/6-hourly refresh, verification, retries,
+expiry alerting, and reboot recovery are **fully automatic** — no manual cache
+population or recurring terminal refresh commands are required:
+
+- **Scheduled orchestration (n8n):** `RoTaxMeta0000001`
+  (`n8n/RootedOps - Colorado Tax Metadata.json`) runs every 6 hours
+  (`interval_seconds: 21600`, `max_age_hours: 20`, `warn_expiry_days: 14`)
+  against `rootedops-tax-metadata.socket` (private port `8106`, Bearer
+  `COMMERCE_TAX_METADATA_TOKEN`, `Accept=yes`, `User=dankmushrooms`,
+  `Group=dankmushrooms`, `StateDirectory=rootedops-tax-metadata` mode `0750`,
+  `UMask=0027`, `ProtectSystem=strict`). `RoCatOutcomes001`
+  (`n8n/RootedOps - Catalog Run Outcomes.json`) flags failures, retry backoff,
+  and approaching `valid_through` expiry (`ATTENTION`) in n8n.
+- **Automatic bootstrap on enable:** `deploy_commerce_release_b.py enable-catalog --component tax-metadata`
+  runs sandbox `--self-test`, authorizes, starts the socket, verifies `/v1/health`,
+  triggers `POST /v1/run` (`reason: "bootstrap"`) to populate the cache
+  atomically (`0640` + directory `fsync`), verifies freshness and readability
+  for `rootedops-checkout-tax.service` (`dankmushrooms`), and fails closed
+  (stopping the socket and removing authorization) if bootstrap fails.
+- **Zero-restart updates, resilience, and bounded reconciliation:**
+  `rootedops-checkout-tax.service` defaults to
+  `/var/lib/rootedops-tax-metadata/co-admin-metadata.json` whenever
+  `administration_metadata.mode == "upstream_or_cache"`, reloads atomic
+  replacements automatically without a restart or `policy_sha256` change,
+  applies effective-dated transitions automatically on date boundaries,
+  preserves last-known-good metadata on upstream failures with bounded
+  exponential backoff (`1800s` -> `21600s` cap) and `fcntl.flock` overlap
+  fencing (`409 busy`), and triggers at most one bounded single-flight
+  (900s cooldown) background reconciliation (`POST /v1/run`,
+  `reason: "reconcile_unmatched"`) if checkout ever sees an unmatched
+  municipality or stale cache.
+- **Read-only health & diagnostics (optional inspection, never required for normal operation):**
+
+```bash
+# Inspect live endpoint authorization, freshness, provenance, retry state, and alert status:
+sudo python3 scripts/deploy_commerce_release_b.py catalog-status --component tax-metadata
+
+# Optional read-only local cache verification or municipality lookup:
+python3 integrations/commerce/co_admin_metadata.py verify \
+  --cache /var/lib/rootedops-tax-metadata/co-admin-metadata.json \
+  --as-of "$(date -u +%F)" \
+  --max-age-days 14
+
+python3 integrations/commerce/co_admin_metadata.py lookup \
+  --cache /var/lib/rootedops-tax-metadata/co-admin-metadata.json \
+  --municipality Milliken \
+  --as-of "$(date -u +%F)"
+
+# Optional read-only upstream GIS raw-schema civic probe (if CDOR announces API changes):
+python3 integrations/commerce/co_ttr.py --env-file "$probe_env" \
+  --street '1200 11th Ave' --city Greeley --zip 80631 --classification 1 --inspect-raw-schema
+```
+
+#### Coordinated rollout, verification and rollback for dynamic jurisdiction resolution
+
+Use `config/commerce-co-dynamic-tax.example.json` as the business-policy schema
+reference. Every step below requires explicit operator approval and verified
+ERPNext liability accounts.
+
+- **Initial state-administered scope (Colorado Revenue Online):** uses the
+  existing ERPNext liability account `Colorado State Sales Tax Payable - DML`
+  (subject to live account verification) with
+  `remittance_channel: "colorado_revenue_online"`, covering state-administered
+  destinations including Johnstown (`03-0075`), Milliken (`03-0097`), and
+  previously unseen statutory Colorado municipalities, counties, and special
+  districts while preserving historical `Johnstown Municipal Sales Tax Payable - DML`,
+  `Sales Tax Payable - DML`, and prior signed policies.
+- **Independent SUTS home-rule activation:** `home_rule_suts` (including
+  Windsor, Greeley, Boulder and other SUTS-participating self-collecting
+  home-rule municipalities) is pre-configured with `enabled: false`. Authoritative
+  tax calculation still succeeds while order acceptance fails closed with HTTP
+  `422` `tax_remittance_readiness_review` (`remittance_route_disabled:home_rule_suts`)
+  until SUTS enrollment, home-rule remittance workflow and ERPNext liability
+  account are confirmed. Historical Windsor farmers market cash remittances
+  require separate historical reconciliation and do not establish online retail
+  remittance readiness; they do not block the initial state-administered rollout.
+
+1. **Stage the automatic `tax-metadata` component, bootstrap the cache, publish the n8n schedule, and prepare the standing business policy (zero manual cache refresh, zero city list in policy):**
+
+```bash
+# Set COMMERCE_TAX_METADATA_URL=http://<n8n-bridge-ip>:8106 in private .env, then generate the high-entropy Bearer token:
+python3 scripts/commerce_credentials.py generate --dotenv .env --only COMMERCE_TAX_METADATA_TOKEN
+
+# Plan and install the scoped socket-activated endpoint (touches only tax-metadata units/projection/bind):
+sudo python3 scripts/deploy_commerce_release_b.py plan \
+  --components tax-metadata --dotenv .env --catalog-bind "$BRIDGE" --n8n-source "$N8N_NET"
+sudo python3 scripts/deploy_commerce_release_b.py install \
+  --components tax-metadata --dotenv .env --catalog-bind "$BRIDGE" --n8n-source "$N8N_NET"
+
+# Review projection SHA-256 and enable: runs sandbox --self-test, authorizes, starts socket, verifies /v1/health,
+# and AUTOMATICALLY bootstraps /var/lib/rootedops-tax-metadata/co-admin-metadata.json (mode 0640, dankmushrooms):
+TAX_META_PROJ_SHA="$(sudo python3 scripts/deploy_commerce_release_b.py catalog-status --component tax-metadata \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["projection_sha256"])')"
+sudo python3 scripts/deploy_commerce_release_b.py enable-catalog \
+  --component tax-metadata --confirm-projection-sha256 "$TAX_META_PROJ_SHA"
+
+# Pass COMMERCE_TAX_METADATA_URL/TOKEN to n8n and install/publish the scheduled + outcome alerting workflows:
+sudo docker compose --env-file ./.env -f docker/docker-compose.yml up -d n8n
+python3 scripts/install_n8n_workflows.py plan --dotenv .env
+python3 scripts/install_n8n_workflows.py install --dotenv .env
+python3 scripts/install_n8n_workflows.py publish --dotenv .env \
+  --workflow-id RoCatOutcomes001 --workflow-id RoTaxMeta0000001
+
+# Stage the standing business policy (embeds zero statewide city list):
+umask 077
+python3 scripts/commerce_co_dynamic_policy.py prepare \
+  --worker-config "$PRIVATE_CURRENT_WORKER_JSON" \
+  --checkout-config "$PRIVATE_CURRENT_CHECKOUT_JSON" \
+  --erp-site-config "$PRIVATE_CURRENT_ERP_SITE_CONFIG" \
+  --verified-erp-accounts "$PRIVATE_VERIFIED_ERP_ACCOUNTS_JSON" \
+  --review-reference "$OPERATOR_REVIEW_REF" \
+  --state-administered-account "Colorado State Sales Tax Payable - DML" \
+  --state-remittance-channel colorado_revenue_online \
+  --new-tax-policy-id "$NEW_TAX_POLICY_ID" \
+  --new-routine-policy-id "$NEW_ROUTINE_POLICY_ID" \
+  --as-of "$(date -u +%F)" \
+  --output-dir "$PRIVATE_STAGED_DIR"
+# Add --enable-state-administered-freight --freight-review-reference "$FREIGHT_REF" only if authorizing state-administered optional freight.
+# Keep home_rule_suts disabled (default) until SUTS enrollment is confirmed; activate later without per-city edits via:
+#   python3 scripts/commerce_co_dynamic_policy.py enable-route --route home_rule_suts --account "$CONFIRMED_SUTS_HR_ACCOUNT" ...
+
+python3 scripts/commerce_policy_renewal.py audit \
+  --config "$PRIVATE_STAGED_DIR/commerce-order.json" \
+  --checkout-config "$PRIVATE_STAGED_DIR/checkout-tax.json" \
+  --erp-site-config "$PRIVATE_STAGED_DIR/erp-site-config-patch.json" \
+  --wp-policy-digest "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["policy_sha256"])' "$PRIVATE_STAGED_DIR/preparation-manifest.json")"
+
+python3 scripts/commerce_co_catalog_readiness.py \
+  "$PRIVATE_STAGED_DIR/checkout-tax.json" \
+  "$PRIVATE_WOO_TAX_EXPORT" \
+  "$PRIVATE_VERIFIED_ERP_ACCOUNTS_JSON"
+```
+
+Later, once SUTS enrollment and home-rule remittance readiness are established,
+enable `home_rule_suts` across all participating self-collecting home-rule
+municipalities via standing business policy (no code change and no per-city entries):
+
+```bash
+umask 077
+python3 scripts/commerce_co_dynamic_policy.py enable-route \
+  --worker-config "$PRIVATE_CURRENT_WORKER_JSON" \
+  --checkout-config "$PRIVATE_CURRENT_CHECKOUT_JSON" \
+  --erp-site-config "$PRIVATE_CURRENT_ERP_SITE_CONFIG" \
+  --route home_rule_suts \
+  --account "$CONFIRMED_CO_SUTS_HOME_RULE_LIABILITY_ACCOUNT" \
+  --remittance-channel colorado_suts_home_rule \
+  --verified-erp-accounts "$PRIVATE_VERIFIED_ERP_ACCOUNTS_JSON" \
+  --review-reference "$SUTS_ENROLLMENT_REVIEW_REF" \
+  --new-tax-policy-id "$NEW_SUTS_TAX_POLICY_ID" \
+  --new-routine-policy-id "$NEW_SUTS_ROUTINE_POLICY_ID" \
+  --as-of "$(date -u +%F)" \
+  --output-dir "$PRIVATE_STAGED_SUTS_DIR"
+```
+
+2. **Build, dry-run verify and promote the persistent ERPNext image (no database migration required):**
+
+```bash
+# Inspect current persistent image ID first for rollback approval.
+APPROVED_BASE_ID="$(sudo docker image inspect rootedops-erpnext:version-16 --format '{{.Id}}')"
+CANDIDATE_TAG="rootedops-erpnext:review-$(git rev-parse --short=12 HEAD)"
+
+APPROVED_BASE_ID="$APPROVED_BASE_ID" FLIT_WHEEL="$PRIVATE_FLIT_WHEEL" \
+  bash scripts/erpnext_image_candidate.sh --build --from-existing-image rootedops-erpnext:version-16 --tag "$CANDIDATE_TAG"
+
+bash scripts/erpnext_promote_persistent_image.sh --candidate "$CANDIDATE_TAG" --dry-run
+
+APPROVED_CANDIDATE_ID="$(sudo docker image inspect "$CANDIDATE_TAG" --format '{{.Id}}')"
+APPROVED_BASE_ID="$APPROVED_BASE_ID" APPROVED_CANDIDATE_ID="$APPROVED_CANDIDATE_ID" \
+  APPROVED_RECREATE_ID="$APPROVED_CANDIDATE_ID" \
+  bash scripts/erpnext_promote_persistent_image.sh --candidate "$CANDIDATE_TAG" --recreate
+```
+
+3. **Refresh WordPress MU plugin and host commerce services:**
+
+```bash
+bash scripts/dank-wordpress-mu-preflight.sh --prepare
+bash scripts/dank-wordpress-mu-preflight.sh --check "$REVIEWED_WP_CONTAINER"
+bash scripts/deploy_commerce.sh --dry-run --dotenv .env --backup-dir "$PRIVATE_PRE_UPGRADE_BACKUP"
+bash scripts/deploy_commerce.sh --dotenv .env --backup-dir "$PRIVATE_PRE_UPGRADE_BACKUP"
+```
+
+4. **Install the coordinated policy across all four participants and verify readback:**
+   - Merge `$PRIVATE_STAGED_DIR/erp-site-config-patch.json` into the ERPNext site's private `site_config.json` (preserving `commerce_channel_tax_policy_history[previous_policy_sha256]`) and reload ERPNext workers.
+   - Install `$PRIVATE_STAGED_DIR/commerce-order.json` to `/run/rootedops/commerce-order.json` and `$PRIVATE_STAGED_DIR/checkout-tax.json` to `/run/rootedops/commerce-checkout-tax.json` (mode `0600`, alongside their persistent private backups), update WordPress's configured `policy_sha256` to match `preparation-manifest.json`, and re-activate both `checkout-tax` and `admission` using `--confirm-policy-sha256` against the exact `/run/rootedops/` staged paths:
+
+```bash
+sudo install -m 0600 "$PRIVATE_STAGED_DIR/checkout-tax.json" /run/rootedops/commerce-checkout-tax.json
+sudo install -m 0600 "$PRIVATE_STAGED_DIR/commerce-order.json" /run/rootedops/commerce-order.json
+NEW_CHECKOUT_SHA="$(sudo sha256sum /run/rootedops/commerce-checkout-tax.json | awk '{print $1}')"
+NEW_WORKER_SHA="$(sudo sha256sum /run/rootedops/commerce-order.json | awk '{print $1}')"
+
+sudo python3 scripts/deploy_commerce_release_b.py hold --component admission
+sudo python3 scripts/deploy_commerce_release_b.py activate --component checkout-tax \
+  --config /run/rootedops/commerce-checkout-tax.json --confirm-policy-sha256 "$NEW_CHECKOUT_SHA"
+sudo systemctl restart rootedops-checkout-tax.service
+sudo python3 scripts/deploy_commerce_release_b.py activate --component admission \
+  --config /run/rootedops/commerce-order.json --confirm-policy-sha256 "$NEW_WORKER_SHA"
+sudo python3 scripts/deploy_commerce_release_b.py resume --component admission
+# Re-enroll standing authorization so rootedops-tax-metadata.socket and checkout-tax both survive ordinary reboots:
+ENROLL_SHA="$(sudo python3 scripts/deploy_commerce_release_b.py enroll \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["enrollment_sha256"])')"
+sudo python3 scripts/deploy_commerce_release_b.py enroll --confirm-enrollment-sha256 "$ENROLL_SHA"
+sudo python3 scripts/deploy_commerce_release_b.py standing
+```
+
+   - Readback verification: confirm `deploy_commerce_release_b.py catalog-status --component tax-metadata` reports `authorized: true`, `socket_state: "active"`, and `health.cache.status: "fresh"`; confirm `GET /health` on `rootedops-checkout-tax.service` reports `colorado_dynamic_jurisdictions: true`, `colorado_admin_metadata.status: "fresh"`, `colorado_admin_metadata.alert.level: "ok"`, and the exact `policy_sha256`; confirm `RoTaxMeta0000001` and `RoCatOutcomes001` are published in n8n; re-run `scripts/commerce_policy_renewal.py audit` against live private files (zero failures); and verify first-use synthetic calculation (including a non-private statutory destination such as Milliken `03-0097` and a fail-closed remittance-readiness check) on an isolated target before live traffic.
+
+5. **Rollback (services, scheduler, cache permissions, policies, and ERPNext image):**
+
+```bash
+# Unpublish the n8n tax-metadata scheduler and fence the socket-activated endpoint cleanly:
+python3 scripts/install_n8n_workflows.py unpublish --dotenv .env --workflow-id RoTaxMeta0000001
+sudo python3 scripts/deploy_commerce_release_b.py disable-catalog --component tax-metadata
+sudo python3 scripts/deploy_commerce_release_b.py hold --component admission
+sudo systemctl stop rootedops-checkout-tax.service
+# Preserve /var/lib/rootedops-tax-metadata (owner dankmushrooms:dankmushrooms, dir 0750, files 0640)
+# so last-known-good cache/state and permissions remain intact (or restore from backup if reverting cache).
+# Restore prior commerce-order.json, checkout-tax.json, ERP site_config.json and WordPress policy_sha256
+# (keeping the rolled-back policy digest inside *_history while any orders signed under it finish reconciling).
+sudo docker tag "$ROLLBACK_ERPNEXT_TAG" rootedops-erpnext:version-16
+sudo docker compose --env-file ./.env -f docker/docker-compose.yml up -d \
+  erpnext-apps-init erpnext-backend erpnext-queue-short erpnext-queue-long erpnext-scheduler erpnext-websocket erpnext-frontend
+sudo systemctl start rootedops-checkout-tax.service
+```
+
+Never delete append-only `rootedops-co-evidence` rows in `wp_woocommerce_tax_rates` or `Commerce External Receipt` records during rollback; retain them intact for historical order display, ERP reconciliation and refunds.
 
 Create a mode-0600 reviewed JSON manifest with up to 256 entries.
 Each entry includes `jurisdiction` (`level:id`), `authority` (the

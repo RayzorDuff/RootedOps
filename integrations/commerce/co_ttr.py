@@ -1,6 +1,6 @@
 """Colorado DOR GIS single-address lookup via the documented TTR API."""
 import argparse
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 import fcntl
 import hashlib
@@ -67,6 +67,110 @@ PRODUCT_LABELS = {
 LEVELS = {'state': 'state', 'county': 'county', 'city': 'municipal',
           'municipal': 'municipal', 'municipality': 'municipal', 'district': 'special_district',
           'special district': 'special_district'}
+ISO_DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+UPSTREAM_ADMIN_BOOL_KEYS = ('selfCollected', 'isSelfCollected', 'selfAdministered', 'isSelfAdministered', 'homeRule', 'isHomeRule')
+UPSTREAM_ADMIN_STR_KEYS = ('administeredBy', 'collectedBy', 'administration', 'administrationType')
+UPSTREAM_SUTS_BOOL_KEYS = ('sutsParticipating', 'isSutsParticipating', 'suts', 'isSuts', 'inSuts')
+UPSTREAM_EFFECTIVE_DATE_KEYS = ('effectiveDate', 'effectiveOn')
+UPSTREAM_STATE_ADMIN_VALUES = frozenset({'state', 'state_administered', 'state-administered', 'state_collected', 'state-collected', 'cdor', 'dor'})
+UPSTREAM_SELF_ADMIN_VALUES = frozenset({'self', 'self_collected', 'self-collected', 'self_administered', 'self-administered', 'home_rule', 'home-rule', 'local'})
+
+
+def _parse_optional_iso_date(payload):
+    """Return validated ISO effective date if supplied by the upstream payload, else None."""
+    for key in UPSTREAM_EFFECTIVE_DATE_KEYS:
+        if key not in payload or payload[key] is None or payload[key] == '':
+            continue
+        raw = payload[key]
+        if not isinstance(raw, str):
+            raise ColoradoGISError('Invalid Colorado GIS effective date', reason='gis_invalid_response')
+        candidate = raw.strip()[:10] if len(raw.strip()) >= 10 else raw.strip()
+        if not ISO_DATE_RE.fullmatch(candidate):
+            raise ColoradoGISError('Invalid Colorado GIS effective date', reason='gis_invalid_response')
+        try:
+            if date.fromisoformat(candidate).isoformat() != candidate:
+                raise ValueError('non-canonical date')
+        except ValueError as err:
+            raise ColoradoGISError('Invalid Colorado GIS effective date', reason='gis_invalid_response') from err
+        return candidate
+    return None
+
+
+def _parse_optional_row_administration(row):
+    """Extract optional authoritative administration/SUTS classification if supplied by upstream GIS.
+
+    Never guesses when fields are absent; fails closed if an upstream field is present with an
+    invalid or contradictory type/value.
+    """
+    is_self_collected = None
+    for key in UPSTREAM_ADMIN_BOOL_KEYS:
+        if key not in row or row[key] is None:
+            continue
+        val = row[key]
+        if type(val) is not bool:
+            raise ColoradoGISError('Invalid Colorado GIS administration flag', reason='gis_invalid_tax_row')
+        if is_self_collected is not None and is_self_collected != val:
+            raise ColoradoGISError('Conflicting Colorado GIS administration flags', reason='gis_invalid_tax_row')
+        is_self_collected = val
+    for key in UPSTREAM_ADMIN_STR_KEYS:
+        if key not in row or row[key] is None or row[key] == '':
+            continue
+        val = row[key]
+        if not isinstance(val, str):
+            raise ColoradoGISError('Invalid Colorado GIS administration value', reason='gis_invalid_tax_row')
+        norm = val.strip().lower().replace(' ', '_')
+        if norm in UPSTREAM_STATE_ADMIN_VALUES:
+            parsed = False
+        elif norm in UPSTREAM_SELF_ADMIN_VALUES:
+            parsed = True
+        else:
+            raise ColoradoGISError('Unsupported Colorado GIS administration value', reason='gis_invalid_tax_row')
+        if is_self_collected is not None and is_self_collected != parsed:
+            raise ColoradoGISError('Conflicting Colorado GIS administration values', reason='gis_invalid_tax_row')
+        is_self_collected = parsed
+
+    suts = None
+    for key in UPSTREAM_SUTS_BOOL_KEYS:
+        if key not in row or row[key] is None:
+            continue
+        val = row[key]
+        if type(val) is not bool:
+            raise ColoradoGISError('Invalid Colorado GIS SUTS participation flag', reason='gis_invalid_tax_row')
+        if suts is not None and suts != val:
+            raise ColoradoGISError('Conflicting Colorado GIS SUTS participation flags', reason='gis_invalid_tax_row')
+        suts = val
+
+    if is_self_collected is None:
+        return None
+    if is_self_collected is False:
+        return 'state_administered'
+    if suts is True:
+        return 'home_rule_suts'
+    if suts is False:
+        return 'home_rule_direct'
+    return 'self_collecting_unknown_suts'
+
+
+def inspect_raw_schema(raw):
+    """Return a sanitized structural summary of a raw TTR JSON response (no PII, no secrets)."""
+    payload = json.loads(raw, parse_float=Decimal, parse_constant=Decimal, object_pairs_hook=unique_object)
+    if not isinstance(payload, dict):
+        raise ColoradoGISError('Invalid Colorado GIS response', reason='gis_json_invalid')
+    rows = payload.get('salesTax') if isinstance(payload.get('salesTax'), list) else []
+    row_keys = sorted({k for row in rows if isinstance(row, dict) for k in row})
+    top_keys = sorted(payload.keys())
+    return {
+        'top_level_keys': top_keys,
+        'sales_tax_row_keys': row_keys,
+        'observed_effective_date_fields': [k for k in UPSTREAM_EFFECTIVE_DATE_KEYS if k in payload],
+        'observed_administration_fields': [
+            k for k in (*UPSTREAM_ADMIN_BOOL_KEYS, *UPSTREAM_ADMIN_STR_KEYS) if k in row_keys
+        ],
+        'observed_suts_fields': [k for k in UPSTREAM_SUTS_BOOL_KEYS if k in row_keys],
+        'jurisdiction_code': payload.get('jurisdictionCode') if isinstance(payload.get('jurisdictionCode'), str) else None,
+        'row_count': len(rows),
+        'record_id': 'sha256:' + hashlib.sha256(raw).hexdigest(),
+    }
 
 
 def normalized(value):
@@ -183,8 +287,12 @@ def parse_response(raw, address, product_id):
         except ValueError as err:
             raise ColoradoGISError('Invalid Colorado GIS fractional rate',
                                    reason='gis_invalid_tax_row') from err
-        taxes.append(dict(level=level, id=identifier, name=name, answer=answer,
-                          rate=row_rate, tax_type=tax_type))
+        tax_entry = dict(level=level, id=identifier, name=name, answer=answer,
+                         rate=row_rate, tax_type=tax_type)
+        upstream_admin = _parse_optional_row_administration(row)
+        if upstream_admin is not None:
+            tax_entry['upstream_administration'] = upstream_admin
+        taxes.append(tax_entry)
     try:
         jurisdiction_key([dict(level=row['level'], id=row['id']) for row in taxes])
         total = rate(payload.get('totalSalesTax'))
@@ -192,8 +300,12 @@ def parse_response(raw, address, product_id):
         raise ColoradoGISError('Invalid Colorado GIS tax summary', reason='gis_invalid_tax_row') from err
     if sum(row['rate'] for row in taxes if row['answer'] == 'taxable') != total:
         raise ColoradoGISError('Colorado GIS taxable rates do not reconcile', reason='gis_total_mismatch')
-    return dict(location_code=code, classification_id=product_id, total_rate=total, taxes=taxes,
-                record_id='sha256:' + hashlib.sha256(raw).hexdigest())
+    result = dict(location_code=code, classification_id=product_id, total_rate=total, taxes=taxes,
+                  record_id='sha256:' + hashlib.sha256(raw).hexdigest())
+    upstream_effective_date = _parse_optional_iso_date(payload)
+    if upstream_effective_date is not None:
+        result['upstream_effective_date'] = upstream_effective_date
+    return result
 
 
 def _bounded_delay(value, default):
@@ -325,6 +437,22 @@ class ColoradoGIS:
             raise ColoradoGISError('Colorado GIS lookup unavailable or invalid', reason='gis_invalid_response') from None
         return dict(result, matched_address_ref=reference, effective_date=day)
 
+    def probe_raw_schema(self, destination, day, product_id):
+        """Fetch raw response for a public civic address and return only sanitized schema metadata."""
+        address, _ = address_identity(destination)
+        if (day != self._today() or (address['country'], address['state']) != ('US', 'CO')
+                or not re.fullmatch(r'\d{5}(?:-\d{4})?', address['postcode'])
+                or type(product_id) is not int or product_id not in PRODUCT_LABELS
+                or not all(value.isprintable() or value == '' for value in address.values())):
+            raise ColoradoGISError('Colorado GIS requires an approved classification and a current Colorado address',
+                                   reason='gis_request_invalid')
+        request = Request(ENDPOINT, json.dumps(dict(address=request_address(address),
+                                                   productServiceId=product_id)).encode(),
+                          {'Content-Type': 'application/json', 'Accept': 'application/json',
+                           'Authorization': 'Bearer ' + self._token}, method='POST')
+        raw = self._fetch_raw(request)
+        return inspect_raw_schema(raw)
+
     def lookup(self, destination, day):
         result = self.determine(destination, day, 1)
         return dict(match='exact', matched_address_ref=result['matched_address_ref'],
@@ -352,12 +480,17 @@ def main():
     parser.add_argument('--city', required=True)
     parser.add_argument('--zip', required=True)
     parser.add_argument('--classification', type=int, choices=PRODUCT_LABELS, default=166)
+    parser.add_argument('--inspect-raw-schema', action='store_true',
+                        help='Print only sanitized top-level and salesTax row keys observed in the raw API payload')
     args = parser.parse_args()
     try:
         provider = ColoradoGIS(read_private_token(args.env_file))
-        result = provider.determine(dict(country='US', state='CO', address_1=args.street,
-                                         city=args.city, postcode=args.zip),
-                                    datetime.now(timezone.utc).date().isoformat(), args.classification)
+        dest = dict(country='US', state='CO', address_1=args.street, city=args.city, postcode=args.zip)
+        today = datetime.now(timezone.utc).date().isoformat()
+        if args.inspect_raw_schema:
+            print(json.dumps(provider.probe_raw_schema(dest, today, args.classification), indent=2, sort_keys=True))
+            return
+        result = provider.determine(dest, today, args.classification)
     except ClassificationUnavailable:
         parser.exit(1, 'Colorado GIS classification-specific determination unavailable\n')
     except (OSError, ValueError):

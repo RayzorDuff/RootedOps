@@ -177,16 +177,19 @@ class TestRoutineOrder(IntegrationTestCase):
                 ('9808', '10.00', '2.00', None),
                 ('9809', '10.00', '0.00', None),
                 ('9810', '10.00', '0.00', None),  # The same taxed order, to be paid in cash
+                ('9811', '10.00', '0.00', None),  # Unseen jurisdiction resolved dynamically via standing routing (#342)
             ):
                 gift = number in ('9806', '9807')
                 zero = number == '9804' or gift
                 total = {'9801': '10.00', '9802': '7.35', '9803': '2.00', '9804': '0.00', '9805': '2.10',
-                         '9806': '0.00', '9807': '0.00', '9808': '12.00', '9809': '10.35', '9810': '10.35'}[number]
+                         '9806': '0.00', '9807': '0.00', '9808': '12.00', '9809': '10.35', '9810': '10.35',
+                         '9811': '10.25'}[number]
                 cash = number == '9810'
-                dynamic = number == '9809' or cash
+                dynamic_unseen = number == '9811'
+                dynamic = number == '9809' or cash or dynamic_unseen
                 taxed = number == '9802' or dynamic
                 freight_taxed = number == '9805'
-                merchandise_tax = '0.35' if taxed else '0.00'
+                merchandise_tax = '0.25' if dynamic_unseen else ('0.35' if taxed else '0.00')
                 freight_tax = '0.10' if freight_taxed else '0.00'
                 tax_amount = '0.10' if freight_taxed else merchandise_tax
                 address = ('synthetic-taxed-freight' if freight_taxed else
@@ -226,30 +229,106 @@ class TestRoutineOrder(IntegrationTestCase):
                     quote['components'] = [dict(**tax_rate, rate_id='8', merchandise_tax=merchandise_tax,
                                                 shipping_tax=freight_tax, tax_amount=tax_amount)]
                 if dynamic:
-                    state_id, city_id = 'a' * 32, 'b' * 32
+                    from rootedops_commerce.co_gis_policy import authority_id, rate_key
                     address_ref = 'c' * 64
                     rule = tax['destinations']['synthetic-address']
                     tax['item_classes'] = {item.name: 'grocery_food', freight.name: 'shipping'}
-                    tax['co_gis'] = dict(rule=rule, item_classifications={item.name: 623}, authorities={
-                        'state:' + state_id: dict(name='Colorado', tax_types={}),
-                        'municipal:' + city_id: dict(name='Synthetic Municipality', tax_types={
-                            'Grocery': dict(account_head=tax_account.name, rate_ids={'0.0346': '8'})}),
-                    })
-                    quote.update(address_ref=address_ref,
-                                 components=[dict(**dict(tax_rate, jurisdiction_id=city_id), rate_id='8',
-                                                  merchandise_tax='0.35', shipping_tax='0.00', tax_amount='0.35')],
-                                 policy_sha256=hashlib.sha256(canonical(tax)).hexdigest(),
-                                 co_gis=dict(version=1, provider='co-ttr', dataset='co-ttr-current-v1',
-                                             address_ref=address_ref, day=day, determinations={'623': dict(
-                                                 location_code='00-0100', classification_id=623, total_rate='0.0346',
-                                                 record_id='sha256:' + 'd' * 64, taxes=[
-                                                     dict(level='state', id=state_id, name='Colorado', answer='exempt',
-                                                          tax_type='Sales', rate='0.029'),
-                                                     dict(level='municipal', id=city_id, name='Synthetic Municipality',
-                                                          answer='taxable', tax_type='Grocery', rate='0.0346')])}))
+                    if dynamic_unseen:
+                        state_id = authority_id('Colorado')
+                        city_name = 'Synthetic Unseen Town'
+                        city_id = authority_id(city_name)
+                        rk = rate_key('municipal:' + city_id, 'Sales', '0.025')
+                        tax['co_gis'] = dict(
+                            rule=rule, item_classifications={item.name: 623}, authorities={},
+                            dynamic_jurisdictions=dict(
+                                enabled=True, version=1, review_reference='synthetic-standing-dynamic-v1',
+                                collection_scope=dict(
+                                    state='CO', allowed_levels=['state', 'county', 'municipal', 'special_district'],
+                                    allowed_tax_types=['Sales', 'Grocery'], require_state_row=True,
+                                ),
+                                administration_metadata=dict(
+                                    mode='upstream_or_cache',
+                                    max_cache_age_days=14,
+                                    default_by_level=dict(
+                                        state='state_administered', county='state_administered',
+                                        municipal='unmatched', special_district='state_administered',
+                                    ),
+                                    blocked_jurisdictions={},
+                                ),
+                                liability_routing=dict(
+                                    by_route=dict(
+                                        state_administered=dict(
+                                            enabled=True,
+                                            Sales=tax_account.name, Grocery=tax_account.name,
+                                            remittance_channel='colorado_revenue_online',
+                                        ),
+                                    ),
+                                ),
+                            ),
+                        )
+                        quote['lines'][0]['rate_allocations'] = {'91': '0.25'}
+                        quote.update(
+                            address_ref=address_ref,
+                            co_gis_rate_ids={rk: '91'},
+                            co_gis_admin=dict(
+                                version=1,
+                                source='cdor_metadata_cache',
+                                cache_sha256='f' * 64,
+                                generated_at=day + 'T00:00:00Z',
+                                valid_from=start,
+                                valid_through=stop,
+                                sources=dict(
+                                    dr1002=dict(sha256='1' * 64, record_count=235),
+                                    suts=dict(sha256='2' * 64, record_count=63),
+                                ),
+                                classifications={
+                                    'municipal:' + city_id: dict(
+                                        name=city_name, route='state_administered',
+                                        effective_from=start, effective_through=stop,
+                                        origin='cdor_metadata_cache',
+                                    ),
+                                },
+                            ),
+                            components=[dict(
+                                rate_id='91', level='municipal', authority=city_name,
+                                jurisdiction_id=city_id, account_head=tax_account.name,
+                                merchandise_tax='0.25', shipping_tax='0.00', tax_amount='0.25',
+                                rate_percent='2.500', tax_type='Sales', location_code='03-0097',
+                                effective_date=day, administration_route='state_administered',
+                                remittance_channel='colorado_revenue_online',
+                            )],
+                            policy_sha256=hashlib.sha256(canonical(tax)).hexdigest(),
+                            co_gis=dict(version=1, provider='co-ttr', dataset='co-ttr-current-v1',
+                                        address_ref=address_ref, day=day, determinations={'623': dict(
+                                            location_code='03-0097', classification_id=623, total_rate='0.025',
+                                            record_id='sha256:' + 'e' * 64, taxes=[
+                                                dict(level='state', id=state_id, name='Colorado', answer='exempt',
+                                                     tax_type='Sales', rate='0.029'),
+                                                dict(level='municipal', id=city_id, name=city_name,
+                                                     answer='taxable', tax_type='Sales', rate='0.025')])}),
+                        )
+                    else:
+                        state_id, city_id = 'a' * 32, 'b' * 32
+                        tax['co_gis'] = dict(rule=rule, item_classifications={item.name: 623}, authorities={
+                            'state:' + state_id: dict(name='Colorado', tax_types={}),
+                            'municipal:' + city_id: dict(name='Synthetic Municipality', tax_types={
+                                'Grocery': dict(account_head=tax_account.name, rate_ids={'0.0346': '8'})}),
+                        })
+                        quote.update(address_ref=address_ref,
+                                     components=[dict(**dict(tax_rate, jurisdiction_id=city_id), rate_id='8',
+                                                      merchandise_tax='0.35', shipping_tax='0.00', tax_amount='0.35')],
+                                     policy_sha256=hashlib.sha256(canonical(tax)).hexdigest(),
+                                     co_gis=dict(version=1, provider='co-ttr', dataset='co-ttr-current-v1',
+                                                 address_ref=address_ref, day=day, determinations={'623': dict(
+                                                     location_code='00-0100', classification_id=623, total_rate='0.0346',
+                                                     record_id='sha256:' + 'd' * 64, taxes=[
+                                                         dict(level='state', id=state_id, name='Colorado', answer='exempt',
+                                                              tax_type='Sales', rate='0.029'),
+                                                         dict(level='municipal', id=city_id, name='Synthetic Municipality',
+                                                              answer='taxable', tax_type='Grocery', rate='0.0346')])}))
                     # The policy does not list this Item; the signed ERP review supplies its classification.
                     from rootedops_commerce.item_tax_review import approve_item_tax
-                    if not cash:  # The review of the previous order still applies.
+                    if not cash and not dynamic_unseen:  # The review of the previous order still applies.
                         review = approve_item_tax(item.name, 'culinary_food', day, 'Synthetic checkout review')
                     tax['item_classes'].pop(item.name)
                     tax['co_gis']['item_classifications'].clear()

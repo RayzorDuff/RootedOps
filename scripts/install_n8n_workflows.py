@@ -46,6 +46,7 @@ CATALOG_WORKFLOWS = (
     'n8n/RootedOps - Catalog Run Outcomes.json',
     'n8n/RootedOps - Catalog Requests.json',
     'n8n/RootedOps - Catalog Item Groups.json',
+    'n8n/RootedOps - Colorado Tax Metadata.json',
 )
 FORBIDDEN_NODE_TYPES = ('executeCommand', 'ssh', 'docker', 'localFileTrigger', 'readWriteFile')
 WORKFLOW_ID = re.compile(r'^[A-Za-z0-9]{16}$')

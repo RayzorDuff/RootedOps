@@ -4,7 +4,7 @@
 Description=Remember which commerce components run at shutdown
 Documentation=file:/home/dankmushrooms/RootedOps/docs/operations/commerce.md
 After=docker.service rootedops-checkout-tax.service rootedops-order-operator.service rootedops-order-receiver.service
-After=rootedops-catalog-requests.socket rootedops-catalog-metadata.socket
+After=rootedops-catalog-requests.socket rootedops-catalog-metadata.socket rootedops-tax-metadata.socket
 After=rootedops-catalog-participant@erp.service rootedops-catalog-participant@worker.service rootedops-catalog-participant@woo.service rootedops-catalog-participant@checkout.service
 After=rootedops-order-admission.timer rootedops-stock-publisher.timer rootedops-woo-scheduler.timer rootedops-catalog-tax.timer
 After=rootedops-postage-reconciliation.timer rootedops-commerce-notifications.timer dank-usps-label@production.timer dank-usps-tracking@production.timer
