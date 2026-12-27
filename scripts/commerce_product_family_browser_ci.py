@@ -77,7 +77,8 @@ def main():
 
             page.goto(facts['culture'])
             choose(page, strain='Synthetic Blue Oyster')
-            expect(page.locator(price)).to_contain_text('15.00')
+            # WooCommerce shows no separate variation price when every variation costs the same.
+            expect(page.locator('body')).to_contain_text('15.00')
             page.fill('form.variations_form input.qty', '2')
             add_to_cart(page)
 
@@ -85,6 +86,8 @@ def main():
             chosen = {(i['name'], i['quantity'], tuple(v['value'] for v in i['variation'])) for i in cart['items']}
             assert {(q, v) for _, q, v in chosen} == {
                 (1, ('Synthetic Reishi', '2.5 lb')), (2, ('Synthetic Blue Oyster',))}, chosen
+            # Each line carries its own variation's price, in minor units.
+            assert sorted(i['prices']['price'] for i in cart['items']) == ['1500', '2000'], cart['items']
         except Exception:
             page.screenshot(path=args.screenshots / 'failure.png', full_page=True)
             (args.screenshots / 'failure.html').write_text(page.content())

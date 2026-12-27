@@ -867,6 +867,33 @@ operator procedure.
 python3 scripts/commerce_catalog_requests.py --config /run/credentials/catalog-requests/catalog.json
 ```
 
+## Variable products (product families)
+
+Operators define families and enrol combinations in MushroomProcess (**Inventory & Commerce Mapping**). The catalog
+request worker creates the parent `MPF-<KEY>`, its non-sales ERPNext anchor Item and content, and each variation.
+The existing ERPNext integration identity and its permissions are unchanged, and no workflow, timer or service is
+added.
+
+Before publishing the first family:
+
+- In WooCommerce, keep **Hide out of stock items from the catalog** off, so approved variations without stock stay
+  visible and cannot be bought.
+- Check the theme shows the native variation selectors.
+- Publish one variation, then confirm on the storefront the option lists, price, tax at checkout and that the
+  parent's text is the family's text.
+
+A combination that already exists in WooCommerce is linked with link verification, not created again. To withdraw
+a family, set the parent to Private and pause sync for its variations. Do not delete products that have orders.
+After a restore or an interrupted publication, use **Check WooCommerce Again**; do not create the product by hand.
+
+### Deploying and rolling back
+
+Coordinate with MushroomProcess: pause catalog processing, order intake and the stock publisher; apply migrations 112
+and 113 and their grants; update the ERPNext commerce app, the catalog worker and the WordPress plugin
+`rootedops-fulfillment.php` from one reviewed revision; import the Appsmith export; verify read-only; resume. To roll
+back, set family parents to Private first (an earlier plugin refuses stock updates for these variations), then restore
+the previous RootedOps release and Appsmith export. The database tables can stay.
+
 ## Recurring Commercial Catalog Publication (`#86`)
 
 `scripts/commerce_catalog_publish.py` projects approved (`publication_status = "Published"`) ERPNext `Commercial Product Content`, `Item Price`, commercial identifiers (`SKU`/`GTIN`), and explicit `Commerce Channel Override` fields to reviewed WooCommerce products and variations without touching WordPress imagery, physical stock, reservations, orders, or draft visibility.
