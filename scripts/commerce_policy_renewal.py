@@ -876,6 +876,18 @@ def audit_configs(
                 'message': str(err),
             })
         reg = dyn_cfg.get('administration_registry') or {}
+        if (not dyn_cfg.get('require_authoritative_registry')
+                and isinstance(reg, dict)
+                and (reg.get('default_by_level') or {}).get('municipal') == 'state_administered'):
+            warnings.append({
+                'code': 'co_gis_registry_unsealed_warning',
+                'path': 'channel_tax_policy.co_gis.dynamic_jurisdictions',
+                'message': (
+                    'dynamic_jurisdictions sets default_by_level.municipal=state_administered without '
+                    'require_authoritative_registry=true; build and seal a complete DR 1002 + SUTS registry '
+                    'before production activation.'
+                ),
+            })
         reg_stop = _try_parse_iso_date(reg.get('valid_through')) if isinstance(reg, dict) else None
         if reg_stop is not None and 0 <= (reg_stop - ref_date).days <= warn_days:
             warnings.append({

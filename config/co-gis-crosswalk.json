@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "description": "Reviewed Colorado DR 1002 / SUTS to Colorado GIS (TTR) authority-name and consolidated city-county crosswalk aliases. Never authorizes tax collection; ensures official self-collecting home-rule entries cannot miss their override due to spelling, abbreviation, or dual-level naming differences.",
+  "strip_prefixes": [
+    "CITY AND COUNTY OF ",
+    "CITY OF ",
+    "TOWN OF "
+  ],
+  "municipal_aliases": {
+    "DENVER": [
+      "Denver",
+      "City and County of Denver"
+    ],
+    "BROOMFIELD": [
+      "Broomfield",
+      "City and County of Broomfield"
+    ],
+    "MT CRESTED BUTTE": [
+      "Mt. Crested Butte",
+      "Mount Crested Butte"
+    ],
+    "MOUNT CRESTED BUTTE": [
+      "Mount Crested Butte",
+      "Mt. Crested Butte"
+    ],
+    "COLORADO SPRINGS": [
+      "Colorado Springs",
+      "Colo. Springs"
+    ],
+    "FORT COLLINS": [
+      "Fort Collins",
+      "Ft. Collins"
+    ],
+    "GLENWOOD SPRINGS": [
+      "Glenwood Springs"
+    ],
+    "STEAMBOAT SPRINGS": [
+      "Steamboat Springs"
+    ],
+    "GREENWOOD VILLAGE": [
+      "Greenwood Village"
+    ],
+    "CHERRY HILLS VILLAGE": [
+      "Cherry Hills Village"
+    ],
+    "MOUNTAIN VILLAGE": [
+      "Mountain Village"
+    ],
+    "FEDERAL HEIGHTS": [
+      "Federal Heights"
+    ],
+    "COMMERCE CITY": [
+      "Commerce City"
+    ],
+    "CENTRAL CITY": [
+      "Central City"
+    ],
+    "BLACK HAWK": [
+      "Black Hawk"
+    ],
+    "LONE TREE": [
+      "Lone Tree"
+    ],
+    "WINTER PARK": [
+      "Winter Park"
+    ],
+    "WOODLAND PARK": [
+      "Woodland Park"
+    ],
+    "CASTLE ROCK": [
+      "Castle Rock"
+    ],
+    "CASTLE PINES": [
+      "Castle Pines"
+    ],
+    "GRAND JUNCTION": [
+      "Grand Junction"
+    ],
+    "CANON CITY": [
+      "Canon City",
+      "Cañon City"
+    ]
+  },
+  "consolidated_city_counties": [
+    "DENVER",
+    "BROOMFIELD"
+  ]
+}

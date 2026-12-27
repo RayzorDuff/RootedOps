@@ -1,0 +1,93 @@
+{
+  "_comment": "Initial reviewed standing-policy candidate template for RootedOps #342 (Colorado Revenue Online state-administered rollout; SUTS home-rule support pre-configured with enabled=false until SUTS enrollment and remittance readiness are independently confirmed). Do NOT deploy directly: compile the authoritative DR 1002 + SUTS administration_registry via scripts/commerce_co_admin_registry.py and stage coordinated participant configs via scripts/commerce_co_dynamic_policy.py.",
+  "co_gis": {
+    "authorities": {
+      "_comment": "Preserve existing reviewed authorities (including Johnstown accounting history and pinned WooCommerce rate IDs). Previously unseen state-administered Colorado jurisdictions (such as Milliken, 03-0097) resolve dynamically without per-city entries."
+    },
+    "dynamic_jurisdictions": {
+      "enabled": true,
+      "version": 1,
+      "review_reference": "REPLACE_WITH_OPERATOR_STANDING_TAX_REVIEW_REF",
+      "require_authoritative_registry": true,
+      "collection_scope": {
+        "state": "CO",
+        "allowed_levels": [
+          "state",
+          "county",
+          "municipal",
+          "special_district"
+        ],
+        "allowed_tax_types": [
+          "Sales",
+          "Grocery"
+        ],
+        "require_state_row": true
+      },
+      "administration_registry": {
+        "schema_version": 1,
+        "source_reference": "CDOR DR 1002 (REPLACE_WITH_EDITION_YYYY-MM-DD) & SUTS Participating Jurisdictions (REPLACE_WITH_AS_OF_YYYY-MM-DD)",
+        "sources": {
+          "dr1002": {
+            "url": "https://tax.colorado.gov/DR1002",
+            "edition": "REPLACE_WITH_DR1002_EDITION",
+            "sha256": "REPLACE_WITH_64_HEX_DR1002_SHA256",
+            "record_count": 270
+          },
+          "suts": {
+            "url": "https://tax.colorado.gov/SUTS-Jurisdictions",
+            "edition": "REPLACE_WITH_SUTS_AS_OF_DATE",
+            "sha256": "REPLACE_WITH_64_HEX_SUTS_SHA256",
+            "record_count": 70
+          }
+        },
+        "valid_from": "2027-01-01",
+        "valid_through": "2027-06-30",
+        "default_by_level": {
+          "state": "state_administered",
+          "county": "state_administered",
+          "municipal": "state_administered",
+          "special_district": "state_administered"
+        },
+        "overrides": {
+          "_comment": "Populated exhaustively by scripts/commerce_co_admin_registry.py build from official DR 1002 + SUTS + config/co-gis-crosswalk.json for ALL self-collecting home-rule municipalities (including Windsor, Greeley, Boulder, Denver, Broomfield as home_rule_suts, and non-SUTS cities as home_rule_direct)."
+        },
+        "blocked_jurisdictions": {},
+        "completeness": {
+          "mode": "authoritative_complete",
+          "self_collecting_total": 70,
+          "home_rule_suts_count": 64,
+          "home_rule_direct_count": 6,
+          "state_administered_municipal_count": 200,
+          "alias_override_count": 0
+        },
+        "registry_sha256": "REPLACE_WITH_SEAL_FROM_commerce_co_admin_registry_py"
+      },
+      "liability_routing": {
+        "by_route": {
+          "state_administered": {
+            "enabled": true,
+            "Sales": "Colorado State Sales Tax Payable - DML",
+            "Grocery": "Colorado State Sales Tax Payable - DML",
+            "remittance_channel": "colorado_revenue_online"
+          },
+          "home_rule_suts": {
+            "enabled": false,
+            "remittance_channel": "colorado_suts_home_rule",
+            "activation_prerequisite": "Confirm SUTS enrollment, home-rule remittance workflow and ERPNext liability account; historical cash farmers market organizer payments (e.g. Windsor) require separate historical reconciliation and do not establish online retail remittance readiness."
+          }
+        },
+        "by_level": {},
+        "by_jurisdiction": {}
+      },
+      "optional_freight": {
+        "_comment": "Optional: include ONLY when operator authorizes state-administered Special Rule 18 optional-pickup freight exemption. Self-collecting home-rule cities (home_rule_suts and home_rule_direct) remain excluded unless explicitly reviewed.",
+        "allowed_routes": [
+          "state_administered"
+        ],
+        "review_reference": "REPLACE_WITH_OPERATOR_SPECIAL_RULE_18_FREIGHT_REVIEW_REF",
+        "excluded_jurisdictions": [],
+        "authority_references": {}
+      }
+    }
+  }
+}

@@ -131,6 +131,20 @@ orders.
   using MySQL advisory locking (`GET_LOCK`) and double-checked reads.
   The checkout tax verifier remains stateless with no WooCommerce DB
   credentials, and no background prepopulation daemon or timer is added.
+- **Initial rollout vs SUTS home-rule staging:** state-administered sales
+  taxes (including Johnstown and Milliken) are filed through Colorado
+  Revenue Online (`remittance_channel: "colorado_revenue_online"`, initial
+  ERPNext account `Colorado State Sales Tax Payable - DML`, subject to
+  account validation, while preserving existing Johnstown accounting
+  history and prior signed policies). Participating home-rule SUTS
+  municipalities (such as Windsor, Greeley and Boulder) are configured
+  under `home_rule_suts` with `enabled: false` until SUTS enrollment and
+  remittance readiness are independently confirmed, and can be enabled via
+  standing policy (`scripts/commerce_co_dynamic_policy.py enable-route`)
+  without per-city entries. Historical cash farmers market payments
+  through the Windsor event organizer require separate historical
+  reconciliation and do not constitute an online retail remittance
+  workflow, nor do they block the initial state-administered rollout.
 - **Reporting and reconciliation:** each signed order quote and immutable
   ERPNext `Commerce External Receipt` preserves per-jurisdiction `level`,
   `jurisdiction_id`, `authority`, `location_code`, `tax_type`,

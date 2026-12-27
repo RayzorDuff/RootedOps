@@ -16,10 +16,26 @@ RATE_ID_RE = re.compile(r'^[1-9][0-9]{0,9}$')
 RATE_KEY_RE = re.compile(r'^co:[a-f0-9]{24}$')
 JURISDICTION_RE = re.compile(r'^(state|county|municipal|special_district):[a-f0-9]{32}$')
 ISO_DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+SHA256_RE = re.compile(r'^[a-f0-9]{64}$')
+MIN_AUTHORITATIVE_SELF_COLLECTING = 60
+MIN_AUTHORITATIVE_STATE_ADMIN_MUNICIPAL = 150
 ENRICHED_COMPONENT_FIELDS = (
     'rate_percent', 'tax_type', 'location_code', 'effective_date',
     'administration_route', 'remittance_channel',
 )
+
+
+def registry_seal(registry):
+    """Compute the deterministic tamper-evident SHA-256 over an authoritative administration registry."""
+    payload = {
+        key: registry[key]
+        for key in (
+            'schema_version', 'source_reference', 'sources', 'valid_from', 'valid_through',
+            'default_by_level', 'overrides', 'blocked_jurisdictions', 'completeness',
+        )
+        if key in registry
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
 class ColoradoGISPolicyError(ValueError):
@@ -151,6 +167,71 @@ def validate_dynamic_config(dyn, day):
                                          reason='gis_dynamic_policy_invalid')
         _nonempty_text(reason_text, f'blocked_jurisdictions.{jkey}')
 
+    require_auth = dyn.get('require_authoritative_registry', False)
+    if type(require_auth) is not bool:
+        raise ColoradoGISPolicyError('require_authoritative_registry must be a boolean',
+                                     reason='gis_dynamic_policy_invalid')
+    completeness = registry.get('completeness')
+    if require_auth or completeness is not None:
+        if not isinstance(completeness, dict) or completeness.get('mode') != 'authoritative_complete':
+            raise ColoradoGISPolicyError(
+                'Authoritative complete DR 1002 and SUTS registry coverage is required',
+                reason='gis_registry_incomplete',
+            )
+        if reg_through is None:
+            raise ColoradoGISPolicyError(
+                'Authoritative administration_registry requires an explicit valid_through date',
+                reason='gis_registry_incomplete',
+            )
+        sources = registry.get('sources')
+        if not isinstance(sources, dict) or set(sources) < {'dr1002', 'suts'}:
+            raise ColoradoGISPolicyError(
+                'Authoritative administration_registry requires dr1002 and suts source provenance',
+                reason='gis_registry_incomplete',
+            )
+        for src_name in ('dr1002', 'suts'):
+            src = sources.get(src_name)
+            if (not isinstance(src, dict)
+                    or not isinstance(src.get('sha256'), str) or not SHA256_RE.fullmatch(src['sha256'])
+                    or not isinstance(src.get('edition'), str) or not src['edition'].strip()
+                    or type(src.get('record_count')) is not int or src['record_count'] <= 0):
+                raise ColoradoGISPolicyError(
+                    f'Invalid {src_name} source provenance in administration_registry',
+                    reason='gis_registry_incomplete',
+                )
+        sc_total = completeness.get('self_collecting_total')
+        suts_count = completeness.get('home_rule_suts_count')
+        direct_count = completeness.get('home_rule_direct_count')
+        state_muni_count = completeness.get('state_administered_municipal_count')
+        alias_count = completeness.get('alias_override_count', 0)
+        if (any(type(v) is not int or v < 0 for v in (sc_total, suts_count, direct_count, state_muni_count, alias_count))
+                or sc_total < MIN_AUTHORITATIVE_SELF_COLLECTING
+                or state_muni_count < MIN_AUTHORITATIVE_STATE_ADMIN_MUNICIPAL
+                or suts_count + direct_count != sc_total):
+            raise ColoradoGISPolicyError(
+                'Administration registry completeness counts fail Colorado DR 1002/SUTS bounds',
+                reason='gis_registry_incomplete',
+            )
+        actual_suts = sum(
+            1 for jkey, row in parsed_overrides.items()
+            if jkey.startswith('municipal:') and row['route'] == 'home_rule_suts'
+        )
+        actual_direct = sum(
+            1 for jkey, row in parsed_overrides.items()
+            if jkey.startswith('municipal:') and row['route'] == 'home_rule_direct'
+        )
+        if actual_suts < suts_count or actual_direct < direct_count or (actual_suts + actual_direct) != sc_total + alias_count:
+            raise ColoradoGISPolicyError(
+                'Administration registry overrides do not reconcile with declared completeness counts',
+                reason='gis_registry_incomplete',
+            )
+        seal = registry.get('registry_sha256')
+        if not isinstance(seal, str) or not SHA256_RE.fullmatch(seal) or seal != registry_seal(registry):
+            raise ColoradoGISPolicyError(
+                'Administration registry_sha256 integrity seal mismatch',
+                reason='gis_registry_incomplete',
+            )
+
     routing = dyn.get('liability_routing')
     if not isinstance(routing, dict):
         raise ColoradoGISPolicyError('Dynamic liability_routing required',
@@ -159,12 +240,20 @@ def validate_dynamic_config(dyn, day):
     if not isinstance(by_route, dict) or not by_route:
         raise ColoradoGISPolicyError('liability_routing.by_route must be a non-empty mapping',
                                      reason='gis_dynamic_policy_invalid')
+    enabled_routes = 0
     for route_name, entry in by_route.items():
         _nonempty_text(route_name, 'by_route key', max_len=64)
         if not isinstance(entry, dict):
             raise ColoradoGISPolicyError(f'Invalid by_route entry for {route_name}',
                                          reason='gis_dynamic_policy_invalid')
+        route_enabled = entry.get('enabled', True)
+        if type(route_enabled) is not bool:
+            raise ColoradoGISPolicyError(f'by_route.{route_name}.enabled must be a boolean',
+                                         reason='gis_dynamic_policy_invalid')
         _nonempty_text(entry.get('remittance_channel'), f'by_route.{route_name}.remittance_channel', max_len=128)
+        if not route_enabled:
+            continue
+        enabled_routes += 1
         has_account = False
         for key in ('account_head', *TAX_TYPES):
             if key in entry and entry[key] is not None:
@@ -173,6 +262,9 @@ def validate_dynamic_config(dyn, day):
         if not has_account:
             raise ColoradoGISPolicyError(f'by_route.{route_name} requires at least one reviewed ERP account_head',
                                          reason='gis_dynamic_policy_invalid')
+    if enabled_routes < 1:
+        raise ColoradoGISPolicyError('liability_routing.by_route requires at least one enabled route',
+                                     reason='gis_dynamic_policy_invalid')
 
     by_level = routing.get('by_level', {})
     if not isinstance(by_level, dict):
@@ -257,7 +349,8 @@ def _pick_account(entry, tax_type):
 
 def _resolve_dynamic_liability(dyn, level, jurisdiction, tax_type, route, legacy_tax_policy):
     """Resolve reviewed ERP liability account and remittance channel under standing policy."""
-    route_cfg = dyn['by_route'].get(route)
+    raw_route_cfg = dyn['by_route'].get(route)
+    route_cfg = raw_route_cfg if isinstance(raw_route_cfg, dict) and raw_route_cfg.get('enabled', True) is True else None
     juris_cfg = dyn['by_jurisdiction'].get(jurisdiction)
 
     # 1. Explicit legacy authority tax_type account_head takes precedence if present.

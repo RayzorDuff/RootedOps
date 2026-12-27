@@ -56,6 +56,8 @@ def report(config, woo_classes, liabilities):
                 if not isinstance(entry, dict):
                     issues.append(dict(jurisdiction=f'{section}:{scope_key}', tax_type='all', issue='invalid_liability_routing'))
                     continue
+                if section == 'by_route' and entry.get('enabled', True) is False:
+                    continue
                 for field in ('account_head', 'Sales', 'Grocery'):
                     account = entry.get(field)
                     if account is not None and (not isinstance(account, str) or account not in liabilities):
