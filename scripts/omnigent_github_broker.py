@@ -58,7 +58,7 @@ CAPABILITIES = {"read": {}, "contents": {"contents": "write"}, "pulls": {"pull_r
 ALIASES = {"develop": ("contents", "pulls"), "review": ("pulls", "checks")}
 MAX_HOURS = 72
 RENEW_MARGIN = 600          # hand out only tokens with more than ten minutes left
-ADMIN_OPS = ("authorize-repo", "deauthorize-repo", "assign", "bind", "suspend", "resume", "revoke", "list",
+ADMIN_OPS = ("authorize-repo", "deauthorize-repo", "assign", "grant", "bind", "suspend", "resume", "revoke", "list",
              "leases", "health", "export-policy", "import-policy", "audit")
 WORKER_OPS = ("credential", "erase", "context")
 
@@ -345,7 +345,17 @@ class Broker:
         self.audit("repository_deauthorized", repository=repository)
         return {"repository": repository, "revoked_assignments": ended}
 
-    def assign(self, id, account, workspace, repositories, hours=12, isolation="shared-uid", task=None, **_):
+    def grant(self, *, id, account, workspace, repositories, hours=12, isolation="shared-uid",
+              task=None, session_id=None, pending_session=False, apply=False, **_):
+        """Preview or grant access under existing policy, binding a known session in one operation."""
+        require(type(apply) is bool and type(pending_session) is bool, "Invalid grant flags")
+        require((session_id is not None) != pending_session,
+                "Specify either a session ID or explicit pending-session")
+        return self.assign(id, account, workspace, repositories, hours, isolation, task,
+                           session_id=session_id, grant=True, preview=not apply)
+
+    def assign(self, id, account, workspace, repositories, hours=12, isolation="shared-uid", task=None,
+               *, session_id=None, grant=False, preview=False, **_):
         require(re.fullmatch(r"[A-Za-z0-9._:-]{1,80}", id or ""), "Invalid assignment ID")
         require(account in self.workers.values(), "Unknown worker account")
         require(isinstance(hours, (int, float)) and 0 < hours <= MAX_HOURS, f"Hours must be 0-{MAX_HOURS}")
@@ -365,14 +375,31 @@ class Broker:
             require(set(caps) <= set(entry["capabilities"]),
                     f"{name} does not authorize: " + ", ".join(sorted(set(caps) - set(entry["capabilities"]))))
             chosen[name] = {"id": entry["id"], "capabilities": caps}
+        if session_id is not None:
+            require(isinstance(session_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{4,128}", session_id),
+                    "Invalid session ID")
+            require(all(o["session_id"] != session_id or o["id"] == id for o in self.assignments()
+                        if o["state"] in ("active", "suspended")),
+                    "The session is bound to another assignment")
         record = {"id": id, "account": account, "workspace": workspace, "repositories": chosen,
-                  "primary": next(iter(repositories)), "isolation": isolation, "task": task, "session_id": None,
+                  "primary": next(iter(repositories)), "isolation": isolation, "task": task, "session_id": session_id,
                   "created_at": self.clock(), "expires_at": self.clock() + hours * 3600}
         row = self.db.execute("SELECT 1 FROM assignments WHERE id=?", (id,)).fetchone()
         if row:
             old = self.assignment(id)
             same = all(old[k] == record[k] for k in ("account", "workspace", "repositories", "isolation"))
             require(old["state"] == "active" and same, "The assignment ID exists with other settings or has ended")
+            if not grant:
+                return self.describe(old)
+            require(old["primary"] == record["primary"] and old["task"] == task,
+                    "The assignment ID exists with other settings or has ended")
+            require(old["session_id"] in (None, session_id), "The assignment is bound to another session")
+            bind_needed = session_id is not None and old["session_id"] is None
+            if preview:
+                return self.describe(old) | {"preview": True, "action": "bind" if bind_needed else "unchanged",
+                                             "requested_session_id": session_id}
+            if bind_needed:
+                return self.bind(id, session_id)
             return self.describe(old)
         live = [i for i in self.assignments() if i["account"] == account and i["state"] in ("active", "suspended")]
         for other in live:
@@ -380,10 +407,14 @@ class Broker:
                     f"The workspace overlaps assignment {other['id']}")
         require(not live or (isolation != "exclusive" and all(i["isolation"] != "exclusive" for i in live)),
                 "Exclusive isolation: the account already has another open assignment")
+        if preview:
+            return self.describe(dict(record, state="planned")) | {"preview": True, "action": "create"}
         self.save(record, "active")
         self.audit("assignment_opened", assignment=id, account=account, workspace=workspace,
                    repositories={n: r["capabilities"] for n, r in chosen.items()}, task=task,
                    expires=iso(record["expires_at"]))
+        if session_id is not None:
+            self.audit("session_bound", assignment=id, session=session_id)
         return self.describe(dict(record, state="active"))
 
     def bind(self, id, session_id, **_):
@@ -606,6 +637,18 @@ def build_parser():
     g.add_argument("--hours", type=float, default=12)
     g.add_argument("--isolation", choices=("shared-uid", "exclusive"), default="shared-uid")
     g.add_argument("--task")
+    g = sub.add_parser("grant", help="preview or grant an assignment under existing policy")
+    g.add_argument("id")
+    g.add_argument("--account", required=True)
+    g.add_argument("--workspace", required=True)
+    g.add_argument("--repository", action="append", required=True, metavar="OWNER/NAME=PROFILE[,PROFILE]")
+    g.add_argument("--hours", type=float, default=12)
+    g.add_argument("--isolation", choices=("shared-uid", "exclusive"), default="shared-uid")
+    g.add_argument("--task")
+    session = g.add_mutually_exclusive_group(required=True)
+    session.add_argument("--session-id")
+    session.add_argument("--pending-session", action="store_true", help="workspace access before a session exists")
+    g.add_argument("--apply", action="store_true", help="grant access; default is preview only")
     b = sub.add_parser("bind", help="bind an assignment to an Omnigent session")
     b.add_argument("id")
     b.add_argument("session_id")
@@ -653,10 +696,12 @@ def main(argv=None):
         values = {k: v for k, v in vars(args).items() if k not in ("command", "socket")}
         if args.command == "authorize-repo":
             values = {"repository": args.repository, "accounts": args.account, "profiles": args.profile}
-        elif args.command == "assign":
+        elif args.command in ("assign", "grant"):
             repositories = {}
             for item in args.repository:
                 name, _, profiles = item.partition("=")
+                if args.command == "grant":
+                    require(name not in repositories, "Duplicate repository in grant")
                 repositories[name] = [p for p in profiles.split(",") if p]
             values["repositories"] = repositories
             del values["repository"]
