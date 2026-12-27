@@ -282,6 +282,48 @@ class CheckoutAdmissionTest(unittest.TestCase):
         self.assertIsNone(self.last_error(5601))
         self.assertEqual((len(self.cash_calls), len(self.projected), self.available(mapping)), (3, 1, 2))
 
+    def test_hyphenated_local_delivery_and_pickup_defer_while_other_methods_wait(self):
+        self.rule['shipping_methods'] = ['flat_rate:17', 'szbd-shipping-method:5', 'szbd-shipping-method:6']
+        self.tax['pickup'] = {'pickup_location:0': {
+            **self.rule, 'origin': self.order['shipping'], 'shipping_methods': ['pickup_location:0']}}
+        self.enable_cash('pickup_location:0', 'szbd-shipping-method:5')
+        mapping, code = self.product(265, stock=5, review=SUPPLY)
+
+        local_ok = self.cash_order(
+            5610, 265, code,
+            shipping_lines=[dict(self.order['shipping_lines'][0], method_id='szbd-shipping-method', instance_id=5)],
+        )
+        pickup_ok = self.cash_order(
+            5611, 265, code,
+            total='8.40', total_tax='0.40', shipping_total='0.00', shipping_tax='0.00',
+            pickup_origin=self.order['shipping'],
+            shipping_lines=[dict(id=2, method_id='pickup_location', instance_id=0,
+                                 total='0.00', total_tax='0.00', taxes=[])],
+            tax_lines=[dict(rate_id=3, tax_total='0.40', shipping_tax_total='0.00')],
+        )
+        local_other_instance = self.cash_order(
+            5612, 265, code,
+            shipping_lines=[dict(self.order['shipping_lines'][0], method_id='szbd-shipping-method', instance_id=6)],
+        )
+        parcel_unapproved = self.cash_order(5613, 265, code)
+
+        for order in (local_ok, pickup_ok, local_other_instance, parcel_unapproved):
+            self.deliver(order, 'processing')
+        outcomes = {row['order_id']: row['capture'] for row in self.cycle()}
+        self.assertEqual(outcomes, {
+            '5610': 'cash_deferred',
+            '5611': 'cash_deferred',
+            '5612': 'awaiting_cash_receipt',
+            '5613': 'awaiting_cash_receipt',
+        })
+        self.assertEqual((self.state(5610)['preparation_released'], self.state(5610)['deferred']['shipping_method']),
+                         (True, 'szbd-shipping-method:5'))
+        self.assertEqual((self.state(5611)['preparation_released'], self.state(5611)['deferred']['shipping_method']),
+                         (True, 'pickup_location:0'))
+        self.assertEqual((self.state(5612)['preparation_released'], self.state(5612)['deferred']), (False, None))
+        self.assertEqual((self.state(5613)['preparation_released'], self.state(5613)['deferred']), (False, None))
+        self.assertEqual(self.available(mapping), 1)
+
     def test_order_returns_from_on_hold_and_can_still_be_paid(self):
         self.enable_cash('flat_rate:17')
         mapping, code = self.product(264, stock=1, review=SUPPLY)
