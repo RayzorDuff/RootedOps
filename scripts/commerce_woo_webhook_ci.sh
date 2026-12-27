@@ -57,6 +57,25 @@ mkdir -m 700 "$fixture/hostname-private"
 "$COMMERCE_WP_CLI" eval-file "$GITHUB_WORKSPACE/scripts/commerce_wordpress_hostname.php" restore /fixture/hostname-private/journal.json
 "$COMMERCE_WP_CLI" eval-file "$GITHUB_WORKSPACE/scripts/commerce_wordpress_hostname_ci.php" before
 python integrations/commerce/test_inbox_postgres.py -v
+# Native variable product families, end to end, on a MushroomProcess database of their own.
+psql -X -q -v ON_ERROR_STOP=1 -c 'CREATE DATABASE product_families'
+while IFS= read -r rel; do
+  PGDATABASE=product_families psql -X -q -v ON_ERROR_STOP=1 -f ".ci/mushroomprocess/$rel" >/dev/null
+done < <(python3 .ci/mushroomprocess/scripts/migration_manifest.py plan rebuild)
+"$COMMERCE_WP_CLI" option update woocommerce_hide_out_of_stock_items no
+"$COMMERCE_WP_CLI" option update woocommerce_coming_soon no
+PGDATABASE=product_families python scripts/commerce_product_family_ci.py --facts "$fixture/families.json"
+cp -r wordpress/themes/dank-storefront "$fixture/wordpress/wp-content/themes/"
+"$COMMERCE_WP_CLI" theme activate dank-storefront
+docker run -d --name commerce-woo-http --network host --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  -v "$fixture:/fixture" --workdir /fixture/wordpress --entrypoint wp wordpress:cli-php8.3 \
+  server --host=127.0.0.1 --port=8100
+trap 'docker rm -f commerce-woo-http >/dev/null 2>&1 || true; rm -rf "$fixture"' EXIT
+for attempt in {1..30}; do curl -fsS -o /dev/null http://127.0.0.1:8100/ && break; sleep 2; done
+python scripts/commerce_product_family_browser_ci.py --facts "$fixture/families.json" \
+  --screenshots "$GITHUB_WORKSPACE/.ci/screenshots"
+docker rm -f commerce-woo-http >/dev/null
+trap 'rm -rf "$fixture"' EXIT
 cp wordpress/dank-mu-plugins/rootedops-jurisdiction.php "$fixture/wordpress/wp-content/mu-plugins/"
 "$COMMERCE_WP_CLI" eval-file "$GITHUB_WORKSPACE/tests/php/commerce-checkout-tax-native.php"
 "$COMMERCE_WP_CLI" eval-file "$GITHUB_WORKSPACE/tests/php/commerce-dynamic-co-native.php"
