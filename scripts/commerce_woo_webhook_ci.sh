@@ -72,8 +72,11 @@ docker run -d --name commerce-woo-http --network host --user "$(id -u):$(id -g)"
   server --host=127.0.0.1 --port=8100
 trap 'docker rm -f commerce-woo-http >/dev/null 2>&1 || true; rm -rf "$fixture"' EXIT
 for attempt in {1..30}; do curl -fsS -o /dev/null http://127.0.0.1:8100/ && break; sleep 2; done
-python scripts/commerce_product_family_browser_ci.py --facts "$fixture/families.json" \
-  --screenshots "$GITHUB_WORKSPACE/.ci/screenshots"
+# The pinned image carries its own browser; the runner OS is not supported by every Playwright release.
+mkdir -p "$GITHUB_WORKSPACE/.ci/screenshots"
+docker run --rm --network host --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$GITHUB_WORKSPACE:/work" -v "$fixture:/facts:ro" \
+  mcr.microsoft.com/playwright/python:v1.55.0-noble bash -c \
+  'pip install -q --target /tmp/pw playwright==1.55.0 && PYTHONPATH=/tmp/pw python /work/scripts/commerce_product_family_browser_ci.py --facts /facts/families.json --screenshots /work/.ci/screenshots'
 docker rm -f commerce-woo-http >/dev/null
 trap 'rm -rf "$fixture"' EXIT
 cp wordpress/dank-mu-plugins/rootedops-jurisdiction.php "$fixture/wordpress/wp-content/mu-plugins/"

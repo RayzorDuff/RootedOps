@@ -37,7 +37,7 @@ jobs:
       PGPASSWORD: synthetic-only
       PGDATABASE: commerce_test
       COMMERCE_STAGING_ONLY: '1'
-      MUSHROOMPROCESS_REVISION: 6e48f1fae03e29f7ccf6405ed3d4a94a16f735eb
+      MUSHROOMPROCESS_REVISION: d15c6bb9da9eb55fb74556549d8f7318910f0933
       COMMERCE_INBOX_DSN: postgresql://commerce_test:synthetic-only@localhost:5432/commerce_test
     steps:
       - uses: actions/checkout@v4
@@ -90,8 +90,6 @@ jobs:
           done
           docker logs commerce-erp-http
           exit 1
-      - name: Install the browser for the storefront check
-        run: pip install 'playwright==1.55.0' && python -m playwright install --with-deps chromium
       - run: COMMERCE_NATIVE_ERP_HTTP=1 bash scripts/commerce_woo_webhook_ci.sh
       - if: always()
         uses: actions/upload-artifact@v4
