@@ -309,12 +309,13 @@ class CheckoutAdmissionTest(unittest.TestCase):
 
         for order in (local_ok, pickup_ok, local_other_instance, parcel_unapproved):
             self.deliver(order, 'processing')
-        outcomes = {row['order_id']: row['capture'] for row in self.cycle()}
+        rows = self.cycle()
+        outcomes = {row['order_id']: row for row in rows if row.get('order_id') in ('5610', '5611', '5612', '5613')}
         self.assertEqual(outcomes, {
-            '5610': 'cash_deferred',
-            '5611': 'cash_deferred',
-            '5612': 'awaiting_cash_receipt',
-            '5613': 'awaiting_cash_receipt',
+            '5610': dict(order_id='5610', worked=True, capture='cash_deferred'),
+            '5611': dict(order_id='5611', worked=True, capture='cash_deferred'),
+            '5612': dict(order_id='5612', worked=True, capture='awaiting_cash_receipt'),
+            '5613': dict(order_id='5613', worked=True, capture='awaiting_cash_receipt'),
         })
         self.assertEqual((self.state(5610)['preparation_released'], self.state(5610)['deferred']['shipping_method']),
                          (True, 'szbd-shipping-method:5'))
