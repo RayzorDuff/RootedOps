@@ -344,7 +344,9 @@ class TestRoutineOrder(IntegrationTestCase):
                     # The policy does not list this Item; the signed ERP review supplies its classification.
                     from rootedops_commerce.item_tax_review import approve_item_tax
                     if not cash and not dynamic_unseen:  # The review of the previous order still applies.
-                        review = approve_item_tax(item.name, 'culinary_food', start, 'Synthetic checkout review')
+                        # Reviewed at the start of the year, so it covers the order that is a few days old.
+                        with patch('rootedops_commerce.item_tax_review.utc_day', return_value=start):
+                            review = approve_item_tax(item.name, 'culinary_food', start, 'Synthetic checkout review')
                     tax['item_classes'].pop(item.name)
                     tax['co_gis']['item_classifications'].clear()
                     quote.update(policy_sha256=hashlib.sha256(canonical(tax)).hexdigest(), item_tax={item.name: dict(
