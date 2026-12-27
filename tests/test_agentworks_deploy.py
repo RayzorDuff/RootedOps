@@ -32,6 +32,7 @@ class DeployTests(unittest.TestCase):
         self.repo = self.tmp / "repo"
         for name in ("scripts", "config", "docs/agentworks", "docker/omnigent/enforcement"):
             shutil.copytree(ROOT / name, self.repo / name, ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(ROOT / "docker/agentworks-workers", self.repo / "docker/agentworks-workers")
         shutil.copyfile(ROOT / ".env.example", self.repo / ".env.example")
         for args in (["init", "-q"], ["add", "-A"],
                      ["-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-qm", "r"]):

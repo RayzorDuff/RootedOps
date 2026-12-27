@@ -25,6 +25,7 @@ STAMP = "agentworks-release.json"
 # What a release installs or runs; the manifest records a digest of each.
 ARTIFACTS = ("scripts/agentworks_deploy.py", "config/agentworks/nginx-boot-readiness.conf",
              "scripts/omnigent_github_broker.py", "scripts/omnigent_github_client.py",
+             "docker/agentworks-workers/Dockerfile", "docker/agentworks-workers/docker-compose.yml",
              "scripts/omnigent_github_host.py", "scripts/omnigent_gh_access.py",
              "scripts/install_omnigent_github_broker.sh", "scripts/omnigent_rollout.py",
              "scripts/ai_issue_lifecycle.py", "scripts/ai_worker_orchestration.py",

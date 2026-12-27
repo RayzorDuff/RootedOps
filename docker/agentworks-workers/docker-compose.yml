@@ -1,0 +1,57 @@
+# Isolated AgentWorks workers (#335), a project of its own: nothing here joins the RootedOps stack's
+# networks or volumes. Not qualified for production. See docs/operations/agentworks-workers.md.
+name: agentworks-workers
+
+x-worker: &worker
+  restart: unless-stopped
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: ${AGENTWORKS_PIDS_LIMIT:-512}
+  mem_limit: ${AGENTWORKS_MEM_LIMIT:-4g}
+  cpus: ${AGENTWORKS_CPUS:-2}
+  tmpfs: ["/tmp:size=1g,mode=1777"]
+
+services:
+  worker-ai-rooted:
+    <<: *worker
+    build:
+      context: ../..
+      dockerfile: docker/agentworks-workers/Dockerfile
+      args: {ACCOUNT: ai-rooted, UID: "${AI_ROOTED_UID:?}", GID: "${AI_ROOTED_GID:?}"}
+    command: ["--server", "${OMNIGENT_SERVER_URL:?}"]
+    networks: [ai-rooted]
+    volumes:
+      - ${AI_ROOTED_HOME:?}:/home/ai-rooted
+      - ${BROKER_RUN_DIR:-/run/rootedops-github-broker}:/run/rootedops-github-broker:ro
+
+  worker-ai-dank:
+    <<: *worker
+    build:
+      context: ../..
+      dockerfile: docker/agentworks-workers/Dockerfile
+      args: {ACCOUNT: ai-dank, UID: "${AI_DANK_UID:?}", GID: "${AI_DANK_GID:?}"}
+    command: ["--server", "${OMNIGENT_SERVER_URL:?}"]
+    networks: [ai-dank]
+    volumes:
+      - ${AI_DANK_HOME:?}:/home/ai-dank
+      - ${BROKER_RUN_DIR:-/run/rootedops-github-broker}:/run/rootedops-github-broker:ro
+
+  worker-ai-edanks:
+    <<: *worker
+    build:
+      context: ../..
+      dockerfile: docker/agentworks-workers/Dockerfile
+      args: {ACCOUNT: ai-edanks, UID: "${AI_EDANKS_UID:?}", GID: "${AI_EDANKS_GID:?}"}
+    command: ["--server", "${OMNIGENT_SERVER_URL:?}"]
+    networks: [ai-edanks]
+    volumes:
+      - ${AI_EDANKS_HOME:?}:/home/ai-edanks
+      - ${BROKER_RUN_DIR:-/run/rootedops-github-broker}:/run/rootedops-github-broker:ro
+
+# One network each, so a worker cannot reach another worker.
+networks:
+  ai-rooted:
+  ai-dank:
+  ai-edanks:
