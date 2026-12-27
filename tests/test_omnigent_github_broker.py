@@ -193,6 +193,61 @@ class AuthorizationTests(Base):
         self.assertEqual(self.worker()["repository"], ONE)  # primary
 
 
+class AdditiveAuthorizationTests(Base):
+    """#339: authorizing again adds; only an explicit withdrawal or replacement removes."""
+
+    def state(self, name):
+        return next(i["state"] for i in self.admin("list")["assignments"] if i["id"] == name)
+
+    def setUp(self):
+        super().setUp()
+        self.authorize(accounts=("ai-rooted",))
+        self.assign("first")
+
+    def test_adding_an_account_preserves_the_other_and_its_assignment(self):
+        out = self.authorize(accounts=("ai-dank",), profiles=("read",))
+        self.assertEqual(out["accounts"], ["ai-dank", "ai-rooted"])
+        self.assertIn("pulls", out["capabilities"])
+        self.assertEqual((out["applied"], out["affected_assignments"], self.state("first")), (True, [], "active"))
+        self.assertEqual(self.admin("list")["eligible_unassigned"][ONE], ["ai-dank"])
+
+    def test_repeating_an_authorization_changes_nothing(self):
+        before = len(self.admin("audit")["audit"])
+        out = self.authorize()
+        self.assertEqual((out["changed"], out["applied"]), (False, False))
+        self.assertEqual(len([e for e in self.admin("audit")["audit"][before:] if e["event"].startswith("repos")]), 0)
+
+    def test_replacement_previews_then_revokes_only_what_it_removes(self):
+        self.authorize(accounts=("ai-dank",))
+        self.assign("second", account="ai-dank")
+        args = {"repository": ONE, "accounts": ["ai-dank"], "profiles": ["develop", "issues"], "replace": True}
+        preview = self.admin("authorize-repo", dry_run=True, **args)
+        self.assertEqual((preview["removed"]["accounts"], preview["affected_assignments"], preview["applied"]),
+                         (["ai-rooted"], ["first"], False))
+        self.assertEqual(self.state("first"), "active")
+        self.admin("authorize-repo", **args)
+        self.assertEqual((self.state("first"), self.state("second")), ("revoked", "active"))
+        self.authorize()  # restoring eligibility must not revive the revoked assignment
+        self.assertEqual(self.state("first"), "revoked")
+        with self.assertRaises(Refused):
+            self.admin("resume", id="first")
+
+    def test_withdrawal_removes_named_access_and_is_audited(self):
+        self.authorize(accounts=("ai-dank",))
+        out = self.admin("withdraw-repo", repository=ONE, profiles=["pulls"], reason="done")
+        self.assertNotIn("pulls", out["capabilities"])
+        self.assertEqual((out["accounts"], self.state("first")), (["ai-dank", "ai-rooted"], "revoked"))
+        event = [e for e in self.admin("audit")["audit"] if e["event"] == "repository_authorized"][-1]["detail"]
+        self.assertEqual((event["reason"], event["affected_assignments"], event["operator_uid"]), ("done", ["first"], 0))
+        self.assertIn("pulls", event["before"]["capabilities"])
+        self.denied("deauthorize-repo", self.admin, "withdraw-repo", repository=ONE,
+                    accounts=["ai-dank", "ai-rooted"])
+
+    def test_a_replaced_repository_identity_is_not_merged(self):
+        self.gh.repos[ONE] = 99
+        self.denied("different repository", self.authorize, accounts=("ai-dank",))
+
+
 class SessionTests(Base):
     def setUp(self):
         super().setUp()
@@ -259,7 +314,7 @@ class SessionTests(Base):
         self.denied("suspended", self.worker)
         self.admin("resume", id="a")
         token = self.worker()["token"]
-        self.authorize(profiles=("read",))  # narrowed
+        self.admin("withdraw-repo", repository=ONE, profiles=["contents", "pulls", "issues"])  # narrowed
         self.assertNotIn(token, self.gh.tokens)
         self.denied("revoked", self.worker)
         self.at("b")

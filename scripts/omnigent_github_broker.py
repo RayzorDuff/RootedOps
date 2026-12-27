@@ -58,7 +58,7 @@ CAPABILITIES = {"read": {}, "contents": {"contents": "write"}, "pulls": {"pull_r
 ALIASES = {"develop": ("contents", "pulls"), "review": ("pulls", "checks")}
 MAX_HOURS = 72
 RENEW_MARGIN = 600          # hand out only tokens with more than ten minutes left
-ADMIN_OPS = ("authorize-repo", "deauthorize-repo", "assign", "bind", "suspend", "resume", "revoke", "list",
+ADMIN_OPS = ("authorize-repo", "withdraw-repo", "deauthorize-repo", "assign", "bind", "suspend", "resume", "revoke", "list",
              "leases", "health", "export-policy", "import-policy", "audit")
 WORKER_OPS = ("credential", "erase", "context")
 
@@ -162,6 +162,7 @@ class Broker:
         self.run_dir = Path(config["run_dir"])
         self.run_dir.mkdir(parents=True, exist_ok=True, mode=0o755)
         self.lock = threading.RLock()
+        self.actor = None           # operator UID of the request being served
         self.tokens = {}            # (assignment, repo) -> (token, expires)
         self.unrevoked = []         # (token, expires) whose revocation GitHub has not confirmed
         self.revoke_leftovers()
@@ -318,32 +319,84 @@ class Broker:
 
     # --------------------------------------------------------- operator ops
 
-    def authorize_repo(self, repository, accounts, profiles, **_):
+    def authorize_repo(self, repository, accounts, profiles, replace=False, dry_run=False, reason="operator", **_):
+        """Add accounts and capabilities to a repository's authorization, or replace it when asked to."""
         require(REPOSITORY.fullmatch(repository or ""), "Repository must be OWNER/NAME")
         require(accounts and set(accounts) <= set(self.workers.values()), "Name configured worker accounts")
-        record = {"id": self.discover(repository), "accounts": sorted(set(accounts)),
-                  "capabilities": capabilities(profiles)}
-        self.db.execute("INSERT OR REPLACE INTO repositories VALUES (?,?)", (repository, json.dumps(record)))
-        self.audit("repository_authorized", repository=repository, **record)
-        # Narrowing takes effect at once on assignments already issued.
+        before = self.repositories().get(repository)
+        identity = self.discover(repository)
+        requested = capabilities(profiles)
+        if before and not replace:
+            require(before["id"] == identity, f"{repository} is now a different repository than the one authorized; "
+                    "review it and use --replace")
+            accounts = set(accounts) | set(before["accounts"])
+            requested = sorted(set(requested) | set(before["capabilities"]))
+        after = {"id": identity, "accounts": sorted(set(accounts)), "capabilities": requested}
+        return self.change_authorization(repository, before, after, dry_run=dry_run, reason=reason)
+
+    def withdraw_repo(self, repository, accounts=None, profiles=None, dry_run=False, reason="operator", **_):
+        """Remove named accounts or capability profiles and leave the rest of the authorization alone."""
+        before = self.repositories().get(repository)
+        require(before, "The repository is not authorized")
+        require(accounts or profiles, "Name the accounts or profiles to remove, or use deauthorize-repo")
+        removed = set(capabilities(profiles)) - {"read"} if profiles else set()
+        require(not profiles or removed, "read cannot be removed; remove the account instead")
+        after = {"id": before["id"], "accounts": sorted(set(before["accounts"]) - set(accounts or ())),
+                 "capabilities": sorted(set(before["capabilities"]) - removed)}
+        require(after["accounts"], "That removes every account; use deauthorize-repo")
+        return self.change_authorization(repository, before, after, dry_run=dry_run, reason=reason)
+
+    def affected_by(self, repository, record):
+        """Open assignments that hold more than ``record`` allows; ``None`` means nothing is allowed."""
+        found = []
         for item in self.assignments():
             have = item["repositories"].get(repository)
             if have and item["state"] in ("active", "suspended") and (
-                    item["account"] not in record["accounts"]
+                    record is None or item["account"] not in record["accounts"]
                     or not set(have["capabilities"]) <= set(record["capabilities"])
                     or have["id"] != record["id"]):
-                self.end(item, "revoked", "repository authorization narrowed")
-        return dict(record, repository=repository)
+                found.append(item["id"])
+        return found
 
-    def deauthorize_repo(self, repository, **_):
-        require(repository in self.repositories(), "The repository is not authorized")
-        self.db.execute("DELETE FROM repositories WHERE name=?", (repository,))
-        ended = [i["id"] for i in self.assignments() if repository in i["repositories"]
-                 and i["state"] in ("active", "suspended")]
-        for assignment_id in ended:
-            self.end(self.assignment(assignment_id), "revoked", "repository deauthorized")
-        self.audit("repository_deauthorized", repository=repository)
-        return {"repository": repository, "revoked_assignments": ended}
+    def change_authorization(self, repository, before, after, *, dry_run, reason):
+        old = before or {"accounts": [], "capabilities": []}
+        report = dict(after, repository=repository, before=before, changed=before != after, applied=False,
+                      removed={k: sorted(set(old[k]) - set(after[k])) for k in ("accounts", "capabilities")},
+                      affected_assignments=self.affected_by(repository, after))
+        if dry_run or not report["changed"]:
+            return report
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            self.db.execute("INSERT OR REPLACE INTO repositories VALUES (?,?)", (repository, json.dumps(after)))
+            self.audit("repository_authorized", repository=repository, operator_uid=self.actor, reason=reason,
+                       before=before, after=after, affected_assignments=report["affected_assignments"])
+            # Narrowing takes effect at once; a revoked assignment is never revived by restoring access.
+            for assignment_id in report["affected_assignments"]:
+                self.end(self.assignment(assignment_id), "revoked", "repository authorization narrowed")
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+        self.db.execute("COMMIT")
+        return dict(report, applied=True)
+
+    def deauthorize_repo(self, repository, dry_run=False, reason="operator", **_):
+        before = self.repositories().get(repository)
+        require(before, "The repository is not authorized")
+        ended = self.affected_by(repository, None)
+        if not dry_run:
+            self.db.execute("DELETE FROM repositories WHERE name=?", (repository,))
+            for assignment_id in ended:
+                self.end(self.assignment(assignment_id), "revoked", "repository deauthorized")
+            self.audit("repository_deauthorized", repository=repository, operator_uid=self.actor, reason=reason,
+                       before=before, affected_assignments=ended)
+        return {"repository": repository, "revoked_assignments": ended, "applied": not dry_run}
+
+    def eligible_unassigned(self):
+        """Accounts that may be assigned a repository but hold no open assignment: eligibility is not access."""
+        held = {(i["account"], name) for i in self.assignments() if i["state"] in ("active", "suspended")
+                for name in i["repositories"]}
+        return {name: [a for a in entry["accounts"] if (a, name) not in held]
+                for name, entry in self.repositories().items()}
 
     def assign(self, id, account, workspace, repositories, hours=12, isolation="shared-uid", task=None, **_):
         require(re.fullmatch(r"[A-Za-z0-9._:-]{1,80}", id or ""), "Invalid assignment ID")
@@ -429,8 +482,8 @@ class Broker:
 
     def operator(self, op, args):
         if op == "list":
-            return {"repositories": self.repositories(), "assignments": [self.describe(i) for i in
-                                                                           self.assignments()]}
+            return {"repositories": self.repositories(), "eligible_unassigned": self.eligible_unassigned(),
+                    "assignments": [self.describe(i) for i in self.assignments()]}
         if op == "leases":
             return {"leases": [{"assignment": a, "repository": r, "expires_at": iso(e)}
                                for (a, r), (_, e) in sorted(self.tokens.items())]}
@@ -482,7 +535,10 @@ class Broker:
         if not here:
             ended = [i for i in mine if within(cwd, i["workspace"])]
             require(not ended, f"The assignment for this workspace is {ended[-1]['state'] if ended else ''}")
-            raise Refused("No assignment authorizes this directory or session")
+            eligible = any(account in entry["accounts"] for entry in self.repositories().values())
+            raise Refused("No assignment authorizes this directory or session" + (
+                ". This account is eligible for repositories, but eligibility is not access: ask the operator "
+                "to open an assignment" if eligible else ""))
         require(len(here) == 1, "More than one assignment covers this directory")
         item = here[0]
         require(not bound or item in bound, "This session belongs to another assignment")
@@ -517,6 +573,7 @@ class Broker:
             self.expire()
             if op in ADMIN_OPS:
                 require(uid in self.operators, "Only an operator account may run " + op)
+                self.actor = uid
                 return self.operator(op, args)
             require(op in WORKER_OPS, "Unknown operation")
             require(uid in self.workers, "Only a configured worker account may request credentials")
@@ -591,13 +648,21 @@ def build_parser():
     sub = p.add_subparsers(dest="command", required=True)
     s = sub.add_parser("serve", help="run the broker (root, via systemd)")
     s.add_argument("--config", default=str(CONFIG))
-    a = sub.add_parser("authorize-repo", help="approve a repository; its ID is discovered")
+    a = sub.add_parser("authorize-repo", help="add accounts and profiles to a repository; its ID is discovered")
     a.add_argument("repository")
     a.add_argument("--account", action="append", required=True)
     a.add_argument("--profile", action="append", default=[], help="read, contents, pulls, issues, checks, "
                    "actions, workflows, develop, review")
+    a.add_argument("--replace", action="store_true", help="set exactly these accounts and profiles, removing others")
+    w = sub.add_parser("withdraw-repo", help="remove accounts or profiles and keep the rest")
+    w.add_argument("repository")
+    w.add_argument("--account", action="append")
+    w.add_argument("--profile", action="append")
     d = sub.add_parser("deauthorize-repo")
     d.add_argument("repository")
+    for command in (a, w, d):
+        command.add_argument("--dry-run", action="store_true", help="show the change and affected assignments")
+        command.add_argument("--reason", default="operator")
     g = sub.add_parser("assign", help="open an assignment")
     g.add_argument("id")
     g.add_argument("--account", required=True)
@@ -652,7 +717,11 @@ def main(argv=None):
             return 0
         values = {k: v for k, v in vars(args).items() if k not in ("command", "socket")}
         if args.command == "authorize-repo":
-            values = {"repository": args.repository, "accounts": args.account, "profiles": args.profile}
+            values = {"repository": args.repository, "accounts": args.account, "profiles": args.profile,
+                      "replace": args.replace, "dry_run": args.dry_run, "reason": args.reason}
+        elif args.command == "withdraw-repo":
+            values = {"repository": args.repository, "accounts": args.account, "profiles": args.profile,
+                      "dry_run": args.dry_run, "reason": args.reason}
         elif args.command == "assign":
             repositories = {}
             for item in args.repository:

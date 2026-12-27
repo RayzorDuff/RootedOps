@@ -308,6 +308,7 @@ def add_project(store, github, *, key, repository, classification, access, accou
               "operations": sorted(set(operations)), "beneficiary": beneficiary, "ci": ci,
               "omnigent_project": omnigent_project or key, "git_auth": git_auth,
               "profiles": sorted(set(profiles))}
+    previous = None
     with store.transaction() as db:
         for row in db.execute("SELECT project_key, record FROM lifecycle_projects"):
             other = json.loads(row["record"])
@@ -316,6 +317,7 @@ def add_project(store, github, *, key, repository, classification, access, accou
                     return dict(record, changed=False)
                 _require(replace and row["project_key"] == key, "project_exists",
                          "the project exists with other settings; review them and pass --replace")
+                previous = other
             else:
                 _require(other["repository_id"] != record["repository_id"], "repository_already_registered",
                          "one repository maps to one project", project=row["project_key"])
@@ -324,6 +326,15 @@ def add_project(store, github, *, key, repository, classification, access, accou
             # A broker refusal rolls the project back.
             broker_call("authorize-repo", repository=repository, accounts=record["allowed_accounts"],
                         profiles=capability_profiles(record, ceiling=True))
+            # Authorization is additive, so withdraw exactly what this project granted before and no longer does.
+            if previous and previous.get("git_auth") == "github-app" and previous["repository"] == repository:
+                gone = sorted(set(previous["allowed_accounts"]) - set(record["allowed_accounts"]))
+                expand = _load("omnigent_github_broker", "omnigent_github_broker.py").capabilities
+                dropped = sorted(set(expand(capability_profiles(previous, ceiling=True)))
+                                 - set(expand(capability_profiles(record, ceiling=True))))
+                if gone or dropped:
+                    broker_call("withdraw-repo", repository=repository, accounts=gone or None,
+                                profiles=dropped or None, reason="project " + key + " replaced")
         db.execute("INSERT OR REPLACE INTO lifecycle_projects VALUES (?,?)", (key, orch._dumps(record)))
     return dict(record, changed=True)
 

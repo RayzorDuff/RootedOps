@@ -209,7 +209,20 @@ rootedops-github deauthorize-repo OWNER/NAME     # ends every assignment using i
 journalctl -u rootedops-github-broker
 ```
 
-`authorize-repo` replaces the whole entry for that repository, as does `project-add --git-auth github-app`; name every account and profile it should keep. Narrowing a repository's authorization revokes assignments that exceed it. New repositories in the installation are never authorized automatically.
+### Change who may use a repository
+
+`authorize-repo` only adds. Accounts, profiles and open assignments you do not name are left alone.
+
+```bash
+rootedops-github authorize-repo OWNER/NAME --account ai-dank --profile develop
+rootedops-github withdraw-repo OWNER/NAME --account ai-dank --dry-run     # preview, then run without --dry-run
+rootedops-github withdraw-repo OWNER/NAME --profile pulls --reason "review finished"
+rootedops-github authorize-repo OWNER/NAME --account ai-rooted --profile read --replace --dry-run
+```
+
+`--replace` sets exactly the accounts and profiles named. Every change reports `before`, what was `removed` and the `affected_assignments`, and records them with the operator's user ID and `--reason` in `audit`. An assignment that exceeds the new authorization is revoked. It stays revoked if access is restored later: open a new assignment.
+
+Authorization is eligibility, not access. A worker has no token until it also has an open assignment; `list` shows such accounts under `eligible_unassigned`. Replacing a project with fewer accounts or profiles withdraws exactly the difference. New repositories in the installation are never authorized automatically.
 
 ## Diagnostics
 
