@@ -1,0 +1,58 @@
+# AgentWorks development disposition register
+
+Tracks every known piece of AgentWorks development for [#344](https://github.com/RayzorDuff/RootedOps/issues/344), so that nothing is lost when a branch or workspace is retired. Surveyed 2026-12-27 against `origin/main` `14df3a6`. **Nothing here authorizes closing an issue or PR, or deleting a branch or workspace.**
+
+Status: **integrated** (in `main`), **recovered** (preserved and published by #344), **superseded** (proof given), **deferred** (preserved ref named), **blocked** (evidence not reachable).
+
+## Coverage and limits
+
+Surveyed: all remote branches and open PRs, and the `ai-rooted` account (worktrees, standalone clones, dirty files, stashes, local-only branches, 2026-12-25 checkpoints and recovery bundles).
+
+Not surveyed, so not known to be free of unpublished work:
+
+| Location | Why | Operator action |
+| --- | --- | --- |
+| `ai-dank`, `ai-edanks` accounts | No access from the integration worker | As each account: `python3 scripts/ai_workspace_cleanup.py inventory --self --format text`, then report anything `dirty`, `untracked`, stashed or `remote_missing` |
+| Operator account workspaces and maintenance evidence | Same | Same command with `--root DIR` for each project directory |
+| `RootedOps-mac-ai-recovery` checkout with preliminary Gemini rate-pacing changes ([#194](https://github.com/RayzorDuff/RootedOps/issues/194)) | Not on this host | Export `git status` and a patch, or confirm it is gone |
+| Any `mac-ai-handoff` installation on the operator's Mac ([#332](https://github.com/RayzorDuff/RootedOps/issues/332)) | Not on this host | Confirm whether it is in use |
+
+## Recovered on 2026-12-27
+
+| Source | What it holds | Now preserved at |
+| --- | --- | --- |
+| `ai-rooted` `GitHub/mac-ai-192-rooted-20261205T214336Z`, uncommitted | Per-assignment request and token budgets, serialized admission and prompt-bound context accounting for the Mac-AI inference gateway; 3 files; its 19 tests pass | Branch `preserve/mac-ai-192-gateway-budgets` at `447bca6`, based on `develop/mac-ai-contract`. Adoption is not reviewed |
+| `ai-rooted` local-only branches and the standalone `mac-ai-192` and `RootedOps-216` clones | See below | Private verified bundles and the patch, with `SHA256SUMS`, in `~/omnigent-recovery/agentworks-344-preservation-20261227/` on `ai-rooted` |
+
+## Remote branches and pull requests
+
+| Source (head) | Unique content | Status and evidence |
+| --- | --- | --- |
+| [#300](https://github.com/RayzorDuff/RootedOps/pull/300) `feature/omnigent-repeatable-rollout` (`2da46d7`) | Rollout scaffold | **Superseded:** `git cherry` reports its only commit as already applied to `main` (through #309). PR can be closed with approval |
+| [#282](https://github.com/RayzorDuff/RootedOps/pull/282) `docs/omnigent-worker-authentication-recovery` (`29ceb21`) | Worker native sign-in, SSH host trust, OpenRouter pilot, fresh-host credential boundaries | **Deferred:** partly overtaken by the GitHub App broker. Reconcile the sign-in and host-trust sections into `docs/operations/omnigent.md` |
+| [#211](https://github.com/RayzorDuff/RootedOps/pull/211) `feature/omnigent-chatgpt-import` (`388c458`) | ChatGPT migration, continuation and shared context retrieval ([#208](https://github.com/RayzorDuff/RootedOps/issues/208)); 49 files, about 12,800 lines, with tests | **Deferred:** not in `main`, conflicts with it, and has had no independent code or privacy review. Branch is complete on the remote; the older local head `67725fc` is its ancestor |
+| [#199](https://github.com/RayzorDuff/RootedOps/pull/199) `develop/mac-ai-193-hardening` (`c5b8af7`) | Exact-SHA GitHub CI acceptance (`scripts/mac_ai/github_ci.py`) | **Deferred:** to be ported (#332) |
+| [#200](https://github.com/RayzorDuff/RootedOps/pull/200) `develop/mac-ai-191-hardening` (`c1fab04`) | AppArmor `bwrap` provisioning; remote sandbox qualification | **Deferred:** provisioning to be ported to host bootstrap (#332, #210) |
+| [#202](https://github.com/RayzorDuff/RootedOps/pull/202) `develop/mac-ai-192-context-failures` (`a8e44d6`) | Local inference tool and context failures; inference gateway | **Deferred:** requirements carried to #286; see also the recovered gateway work above |
+| `develop/mac-ai-contract` (`fb05de6`), `-188-objectives` (`1277281`), `-191-antigravity` (`811c9d8`); PRs #189, #201, #203 closed | Predecessor dispatcher | **Superseded** by AgentWorks as recorded in the [specification](../specifications/agentworks.md#succession-from-mac-ai); branches retained |
+| `codex/omnigent-evaluation` (`c8dc44c`) | Disposable evaluation stack in `deploy/omnigent-eval/`, account-local runner paths, restore with credential rotation | **Deferred:** the deployment is superseded by the `omnigent` Compose profile. Its restore and isolation steps are unreviewed input for the isolated worker design (#335) |
+| `feature/omnigent-publication-handoff` (`3dae0c9`) | Offline verifier for a completed-work delivery | **Deferred:** to be ported (#216) |
+| `feature/omnigent-github-access` (`c4606fc`) | Early deploy-key tool | **Superseded:** `scripts/omnigent_github_access.py` in `main` (`634712f`) replaces it |
+| `review/ollama-tooling` (`1c5bb56`), `ollama-tooling-dev` (`d3a45de`) | Ollama doctor and handoff scripts from before `mac-ai` | **Deferred:** branches retained; Dell tooling in `main` covers the current route |
+| `recovery/195-antigravity-checkpoint` (`caf9b30`), `recovery/216-agy-20261219T195137Z` (`85de450`), `feature/195-free-inference-providers-integration` (`257ae6d`) | Interrupted and follow-up work | **Integrated:** none has a commit absent from `main` |
+
+## Local material on `ai-rooted`
+
+| Source | Status and evidence |
+| --- | --- |
+| Worktree `issue-195-free-inference-providers`, 13 uncommitted files | **Integrated as a record:** every file is byte-identical to published `caf9b30` |
+| `recovery/checkpoint-20261225T152305Z-fda03c0c31c4` (`ebffd69`) | **Integrated:** all six files reached `main` |
+| `feature/omnigent-session-workspaces` (`a93ba58`) | **Integrated:** all files reached `main` except its changelog line |
+| `GitHub/RootedOps-216` (`d270d7d`, no remote) | **Integrated:** every changed blob appears in published `82c8f83` |
+| Clones `issue-216-recovery`, `acceptance-292-987afa6` | **Integrated:** every branch head is in the RootedOps object database |
+| `GitHub/omnigent-acceptance` (one `fixture.txt`, no commits) | Synthetic fixture; no development content |
+| Dell qualification campaign cells under `~/dell-qualification/` | **Deferred:** evidence for #286, left in place |
+| `recovery/178-144-test3-reproduction` (`b0888ca`) | OrgWorks and MailFlow, outside AgentWorks; published and left alone |
+| Commerce branches (`backup/c5-pre-squash-ebe3020`, `131`, `26`, `264`, `235`) | Outside AgentWorks; merged by their PRs or published; also in the private bundle |
+
+A reconciliation register from 2026-12-24 is kept private on operator instruction and is not reproduced here.

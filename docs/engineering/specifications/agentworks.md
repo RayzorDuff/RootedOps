@@ -87,6 +87,8 @@ The `mac-ai` dispatcher (`scripts/mac_ai*`, `scripts/ollama_*`) was never merged
 
 This naming adoption removes nothing. The native Codex operator tooling in `linode_bootstrap.sh` did not come from `mac-ai` and is unaffected.
 
+The [disposition register](../context/agentworks-disposition.md) records where each piece of branch and local work ended up.
+
 ## Release identity
 
 Five identities are independent. Changing one does not change another.
