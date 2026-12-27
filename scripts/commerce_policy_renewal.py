@@ -863,6 +863,12 @@ def audit_configs(
     dyn_cfg = co_gis_cfg.get('dynamic_jurisdictions') if isinstance(co_gis_cfg, dict) else None
     dyn_active = isinstance(dyn_cfg, dict) and dyn_cfg.get('enabled') is True
     if dyn_active:
+        if co_gis_cfg.get('approved_jurisdiction_sets') is not None:
+            failures.append({
+                'code': 'dynamic_co_legacy_cohort_conflict',
+                'path': 'channel_tax_policy.co_gis.approved_jurisdiction_sets',
+                'message': 'Active dynamic Colorado policy retains the legacy exact jurisdiction cohort; migrate the policy before activation.',
+            })
         erp_app_root = str(Path(__file__).resolve().parents[1] / 'erpnext' / 'apps' / 'rootedops_commerce')
         if erp_app_root not in sys.path:
             sys.path.insert(0, erp_app_root)

@@ -238,6 +238,9 @@ def prepare_coordinated_policy(
     new_tax['policy_id'] = new_tax_policy_id
     validate_dynamic_config(dynamic_section, as_of)
     new_tax['co_gis']['dynamic_jurisdictions'] = deepcopy(dynamic_section)
+    # The exact static cohort belongs only to the archived legacy policy. Keeping
+    # it here makes first-use dynamic destinations fail in effective_rule().
+    new_tax['co_gis'].pop('approved_jurisdiction_sets', None)
     new_tax_sha = canonical_sha256(new_tax)
 
     if checkout is not None:

@@ -650,6 +650,13 @@ class UpstreamDrivenColoradoTaxTests(unittest.TestCase):
         _, base_cfg, _ = build_decoupled_business_config()
         base_tax = deepcopy(base_cfg['channel_tax_policy'])
         base_tax['co_gis'].pop('dynamic_jurisdictions', None)
+        # Reproduce migration of a real static, Johnstown-only policy.
+        cohort = '|'.join(sorted([
+            'state:' + authority_id('Colorado'),
+            'county:' + authority_id('Weld'),
+            'municipal:' + authority_id('Johnstown'),
+        ]))
+        base_tax['co_gis']['approved_jurisdiction_sets'] = [cohort]
         base_tax['policy_id'] = 'co-static-2026-v1'
         worker = dict(
             channel_tax_policy=deepcopy(base_tax),
@@ -680,6 +687,39 @@ class UpstreamDrivenColoradoTaxTests(unittest.TestCase):
         self.assertEqual(staged['audit']['status'], 'ok')
         self.assertNotIn('administration_registry',
                          staged['worker_config']['channel_tax_policy']['co_gis']['dynamic_jurisdictions'])
+
+        # All current participants must lose the legacy cohort, while historical
+        # policy content and its digest stay exact.
+        for active in (staged['worker_config']['channel_tax_policy'],
+                       staged['checkout_config']['channel_tax_policy'],
+                       staged['erp_site_config']['commerce_channel_tax_policy']):
+            self.assertNotIn('approved_jurisdiction_sets', active['co_gis'])
+        previous = staged['previous_policy_sha256']
+        self.assertEqual(staged['worker_config']['channel_tax_policy_history'][previous], base_tax)
+        self.assertEqual(staged['erp_site_config']['commerce_channel_tax_policy_history'][previous], base_tax)
+        self.assertEqual(dyn_policy.canonical_sha256(base_tax), previous)
+
+        # A previously unseen destination must work on the actual migrated policy.
+        migrated = deepcopy(base_cfg)
+        migrated['channel_tax_policy'] = staged['worker_config']['channel_tax_policy']
+        addr = dict(country='US', state='CO', postcode='80543', city='Milliken',
+                    address_1='1101 Broad St', address_2='')
+        def provider(address, day, kind):
+            return make_gis_response(address, day, kind, '03-0097', [
+                ('state', 'Colorado', 'Sales', 'taxable', '0.029'),
+                ('county', 'Weld', 'Sales', 'taxable', '0'),
+                ('municipal', 'Milliken', 'Sales', 'taxable', '0.025'),
+            ])
+        result = cart_rates(dict(address=addr, method='szbd-shipping-method:5', products=[5]),
+                            migrated, DAY_2026, provider,
+                            admin_metadata=build_synthetic_statewide_cache())
+        self.assertTrue(result['5'])
+        bad = deepcopy(staged['worker_config'])
+        bad['channel_tax_policy']['co_gis']['approved_jurisdiction_sets'] = [cohort]
+        bad_audit = renewal.audit_configs(bad, as_of=date.fromisoformat(DAY_2026))
+        self.assertEqual(bad_audit['status'], 'failed')
+        self.assertTrue(any(f['code'] == 'dynamic_co_legacy_cohort_conflict'
+                            for f in bad_audit['failures']))
 
         # Enabling home_rule_suts preserves history & archives previous policy cleanly
         staged_suts = dyn_policy.enable_remittance_route(
