@@ -67,7 +67,8 @@ done < <(python3 .ci/mushroomprocess/scripts/migration_manifest.py plan rebuild)
 PGDATABASE=product_families python scripts/commerce_product_family_ci.py --facts "$fixture/families.json"
 cp -r wordpress/themes/dank-storefront "$fixture/wordpress/wp-content/themes/"
 "$COMMERCE_WP_CLI" theme activate dank-storefront
-docker run -d --name commerce-woo-http --network host --user "$(id -u):$(id -g)" -e HOME=/tmp \
+# Several workers: WordPress requests itself, which stalls a single-threaded server.
+docker run -d --name commerce-woo-http --network host --user "$(id -u):$(id -g)" -e HOME=/tmp -e PHP_CLI_SERVER_WORKERS=8 \
   -v "$fixture:/fixture" --workdir /fixture/wordpress --entrypoint wp wordpress:cli-php8.3 \
   server --host=127.0.0.1 --port=8100
 trap 'docker rm -f commerce-woo-http >/dev/null 2>&1 || true; rm -rf "$fixture"' EXIT

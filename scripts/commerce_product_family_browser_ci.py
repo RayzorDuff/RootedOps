@@ -8,6 +8,8 @@ different variations in one cart. Saves screenshots for review.
 import argparse
 import json
 from pathlib import Path
+import sys
+import traceback
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -89,8 +91,14 @@ def main():
             # Each line carries its own variation's price, in minor units.
             assert sorted(i['prices']['price'] for i in cart['items']) == ['1500', '2000'], cart['items']
         except Exception:
-            page.screenshot(path=args.screenshots / 'failure.png', full_page=True)
-            (args.screenshots / 'failure.html').write_text(page.content())
+            # Report first: a stuck page can make the evidence capture fail and hide the cause.
+            traceback.print_exc()
+            print('failed at', page.url, file=sys.stderr, flush=True)
+            try:
+                (args.screenshots / 'failure.html').write_text(page.content())
+                page.screenshot(path=args.screenshots / 'failure.png', timeout=15000)
+            except Exception as capture:
+                print('evidence capture failed:', capture, file=sys.stderr)
             raise
         finally:
             browser.close()
