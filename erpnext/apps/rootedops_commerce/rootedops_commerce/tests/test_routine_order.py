@@ -272,7 +272,7 @@ class TestRoutineOrder(IntegrationTestCase):
                                 rate_id='91', level='municipal', authority=city_name,
                                 jurisdiction_id=city_id, account_head=tax_account.name,
                                 merchandise_tax='0.25', shipping_tax='0.00', tax_amount='0.25',
-                                rate_percent='2.5', tax_type='Sales', location_code='03-0097',
+                                rate_percent='2.500', tax_type='Sales', location_code='03-0097',
                                 effective_date=day, administration_route='state_administered',
                                 remittance_channel='colorado_dor_suts',
                             )],
