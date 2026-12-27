@@ -118,13 +118,17 @@ orders.
   and signed `co_gis_rate_ids` binding carried in `rootedops_checkout_tax_v1`.
 - **Fail-closed operator review boundaries:** provider outages, ambiguous
   or mismatched address echoes, malformed tax rows, expired
-  `administration_registry` windows (`gis_registry_expired`), explicitly
+  `administration_registry` windows (`gis_registry_expired`), incomplete
+  or tampered registries (`gis_registry_incomplete`), unmatched or drifted
+  municipal GIS identities (`gis_authority_unmatched`, enforced by
+  requiring `default_by_level.municipal = "unmatched"` across the
+  statewide DR 1002/SUTS registry), explicitly
   blocked jurisdictions (`gis_jurisdiction_blocked`), unapproved levels or
-  tax types, unreviewed remittance routes such as non-SUTS direct
-  home-rule municipalities (`gis_remittance_unreviewed`), fee-bearing
-  carts, and paid freight in any jurisdiction not covered by an explicit
-  authority reference or an authorized `dynamic_jurisdictions.optional_freight`
-  route (`gis_freight_unreviewed`).
+  tax types, unreviewed remittance routes such as disabled `home_rule_suts`
+  or non-SUTS direct home-rule municipalities (`gis_remittance_unreviewed`),
+  fee-bearing carts, and paid freight in any jurisdiction not covered by
+  an explicit authority reference or an authorized
+  `dynamic_jurisdictions.optional_freight` route (`gis_freight_unreviewed`).
 - **Execution placement (`integration-architecture.md`):** WooCommerce
   registers its own native `wp_woocommerce_tax_rates` rows atomically
   inside its owning application boundary (`rootedops-jurisdiction.php`),

@@ -45,11 +45,11 @@
         "default_by_level": {
           "state": "state_administered",
           "county": "state_administered",
-          "municipal": "state_administered",
+          "municipal": "unmatched",
           "special_district": "state_administered"
         },
         "overrides": {
-          "_comment": "Populated exhaustively by scripts/commerce_co_admin_registry.py build from official DR 1002 + SUTS + config/co-gis-crosswalk.json for ALL self-collecting home-rule municipalities (including Windsor, Greeley, Boulder, Denver, Broomfield as home_rule_suts, and non-SUTS cities as home_rule_direct)."
+          "_comment": "Populated exhaustively by scripts/commerce_co_admin_registry.py build from official DR 1002 + SUTS + config/co-gis-crosswalk.json for ALL official Colorado municipalities (self-collecting home-rule as home_rule_suts / home_rule_direct plus state-administered municipalities as state_administered). Any unmatched municipal GIS identity fails closed with gis_authority_unmatched. See verified statewide registries in config/co-tax-registry/."
         },
         "blocked_jurisdictions": {},
         "completeness": {

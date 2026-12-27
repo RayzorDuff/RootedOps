@@ -1,0 +1,281 @@
+municipality,location_code,county,administration
+Arvada,11-0004,Adams; Jefferson,self_collecting
+Arvada,12-0058,Adams; Jefferson,self_collecting
+Aurora,10-0001,Adams; Arapahoe; Douglas,self_collecting
+Aurora,10-0002,Adams; Arapahoe; Douglas,self_collecting
+Aurora,12-0003,Adams; Arapahoe; Douglas,self_collecting
+Aurora,12-0062,Adams; Arapahoe; Douglas,self_collecting
+Aurora,47-0030,Adams; Arapahoe; Douglas,self_collecting
+Avon,44-0003,Eagle,self_collecting
+Black Hawk,60-0004,Gilpin,self_collecting
+Boulder,07-0003,Boulder,self_collecting
+Breckenridge,61-0001,Summit,self_collecting
+Brighton,03-0151,Adams; Weld,self_collecting
+Brighton,03-0157,Adams; Weld,self_collecting
+Brighton,12-0008,Adams; Weld,self_collecting
+Broomfield,64-0001,Broomfield,self_collecting
+Broomfield,64-0005,Broomfield,self_collecting
+Broomfield,64-0006,Broomfield,self_collecting
+Broomfield,64-0007,Broomfield,self_collecting
+Castle Pines,47-0043,Douglas,self_collecting
+Castle Rock,47-0002,Douglas,self_collecting
+Centennial,10-0040,Arapahoe,self_collecting
+Central City,60-0005,Gilpin,self_collecting
+Cherry Hills Village,10-0031,Arapahoe,self_collecting
+Colorado Springs,04-0001,El Paso,self_collecting
+Colorado Springs,04-0017,El Paso,self_collecting
+Commerce City,12-0055,Adams,self_collecting
+Cortez,32-0005,Montezuma,self_collecting
+Craig,42-0004,Moffat,self_collecting
+Crested Butte,40-0017,Gunnison,self_collecting
+Crested Butte,40-0018,Gunnison,self_collecting
+Dacono,03-0028,Weld,self_collecting
+Delta,18-0011,Delta,self_collecting
+Denver,01-0006,Denver,self_collecting
+Durango,20-0014,La Plata,self_collecting
+Englewood,10-0006,Arapahoe,self_collecting
+Evans,03-0041,Weld,self_collecting
+Federal Heights,12-0016,Adams,self_collecting
+Fort Collins,06-0031,Larimer,self_collecting
+Frisco,61-0007,Summit,self_collecting
+Glendale,10-0033,Arapahoe,self_collecting
+Glenwood Springs,24-0016,Garfield,self_collecting
+Golden,11-0042,Jefferson,self_collecting
+Grand Junction,08-0018,Mesa,self_collecting
+Greeley,03-0057,Weld,self_collecting
+Greenwood Village,10-0034,Arapahoe,self_collecting
+Gypsum,44-0026,Eagle,self_collecting
+Lafayette,07-0034,Boulder,self_collecting
+Lakewood,11-0059,Jefferson,self_collecting
+Lakewood,11-0060,Jefferson,self_collecting
+Lamar,17-0017,Prowers,self_collecting
+Littleton,10-0011,Arapahoe; Douglas; Jefferson,self_collecting
+Littleton,11-0145,Arapahoe; Douglas; Jefferson,self_collecting
+Littleton,47-0027,Arapahoe; Douglas; Jefferson,self_collecting
+Littleton,47-0048,Arapahoe; Douglas; Jefferson,self_collecting
+Lone Tree,47-0031,Douglas,self_collecting
+Lone Tree,47-0050,Douglas,self_collecting
+Longmont,03-0156,Boulder; Weld,self_collecting
+Longmont,07-0040,Boulder; Weld,self_collecting
+Louisville,07-0041,Boulder,self_collecting
+Loveland,06-0049,Larimer,self_collecting
+Montrose,21-0011,Montrose,self_collecting
+Monument,04-0057,El Paso,self_collecting
+Monument,04-0100,El Paso,self_collecting
+Monument,04-0103,El Paso,self_collecting
+Mountain Village,50-0010,San Miguel,self_collecting
+Mt. Crested Butte,40-0073,Gunnison,self_collecting
+Northglenn,03-0153,Adams; Weld,self_collecting
+Northglenn,12-0054,Adams; Weld,self_collecting
+Parker,47-0016,Douglas,self_collecting
+Parker,47-0046,Douglas,self_collecting
+Pueblo,02-0043,Pueblo,self_collecting
+Ridgway,56-0017,Ouray,self_collecting
+Rifle,24-0035,Garfield,self_collecting
+Sheridan,10-0020,Arapahoe,self_collecting
+Silverthorne,61-0017,Summit,self_collecting
+Snowmass Village,57-0019,Pitkin,self_collecting
+Steamboat Springs,28-0041,Routt,self_collecting
+Steamboat Springs,28-0049,Routt,self_collecting
+Sterling,13-0029,Logan,self_collecting
+Telluride,50-0027,San Miguel,self_collecting
+Thornton,12-0044,Adams,self_collecting
+Timnath,03-0158,Larimer; Weld,self_collecting
+Timnath,06-0077,Larimer; Weld,self_collecting
+Vail,44-0060,Eagle,self_collecting
+Westminster,11-0142,Adams; Jefferson,self_collecting
+Westminster,12-0043,Adams; Jefferson,self_collecting
+Wheat Ridge,11-0124,Jefferson,self_collecting
+Windsor,03-0142,Larimer; Weld,self_collecting
+Windsor,06-0084,Larimer; Weld,self_collecting
+Winter Park,53-0024,Grand,self_collecting
+Woodland Park,04-0097,El Paso; Teller,self_collecting
+Woodland Park,43-0026,El Paso; Teller,self_collecting
+Aguilar,05-0003,Las Animas,state_administered
+Akron,27-0001,Washington,state_administered
+Alamosa,30-0001,Alamosa,state_administered
+Alma,54-0001,Park,state_administered
+Antonito,25-0001,Conejos,state_administered
+Arriba,33-0001,Lincoln,state_administered
+Aspen,57-0001,Pitkin,state_administered
+Ault,03-0006,Weld,state_administered
+Basalt,44-0005,Eagle; Pitkin,state_administered
+Basalt,57-0018,Eagle; Pitkin,state_administered
+Bayfield,20-0003,La Plata,state_administered
+Bennett,10-0042,Adams; Arapahoe,state_administered
+Bennett,12-0007,Adams; Arapahoe,state_administered
+Berthoud,03-0008,Larimer; Weld,state_administered
+Berthoud,06-0009,Larimer; Weld,state_administered
+Blanca,38-0001,Costilla,state_administered
+Blue River,61-0022,Summit,state_administered
+Brush,15-0004,Morgan,state_administered
+Buena Vista,31-0008,Chaffee,state_administered
+Burlington,26-0002,Kit Carson,state_administered
+Calhan,04-0009,El Paso,state_administered
+Calhan,04-0098,El Paso,state_administered
+Canon City,14-0008,Fremont,state_administered
+Carbondale,24-0007,Garfield,state_administered
+Cedaredge,18-0006,Delta,state_administered
+Center,23-0035,Rio Grande; Saguache,state_administered
+Center,35-0004,Rio Grande; Saguache,state_administered
+Cheyenne Wells,46-0006,Cheyenne,state_administered
+Cokedale,05-0019,Las Animas,state_administered
+Collbran,08-0008,Mesa,state_administered
+Columbine Valley,10-0032,Arapahoe,state_administered
+Crawford,18-0010,Delta,state_administered
+Creede,62-0002,Mineral,state_administered
+Crestone,35-0007,Saguache,state_administered
+Cripple Creek,43-0006,Teller,state_administered
+Crook,13-0006,Logan,state_administered
+De Beque,08-0009,Mesa,state_administered
+Deer Trail,10-0005,Arapahoe,state_administered
+Del Norte,23-0002,Rio Grande,state_administered
+Dillon,61-0005,Summit,state_administered
+Dinosaur,42-0001,Moffat,state_administered
+Dolores,32-0006,Montezuma,state_administered
+Dove Creek,58-0004,Dolores,state_administered
+Eads,45-0006,Kiowa,state_administered
+Eagle,44-0022,Eagle,state_administered
+Eaton,03-0036,Weld,state_administered
+Eckley,19-0005,Yuma,state_administered
+Edgewater,11-0032,Jefferson,state_administered
+Elizabeth,34-0006,Elbert,state_administered
+Empire,51-0007,Clear Creek,state_administered
+Erie,03-0039,Boulder; Weld,state_administered
+Erie,03-0082,Boulder; Weld,state_administered
+Erie,07-0081,Boulder; Weld,state_administered
+Estes Park,06-0027,Larimer,state_administered
+Fairplay,54-0007,Park,state_administered
+Firestone,03-0043,Weld,state_administered
+Firestone,03-0154,Weld,state_administered
+Firestone,03-0155,Weld,state_administered
+Flagler,26-0004,Kit Carson,state_administered
+Fleming,13-0008,Logan,state_administered
+Florence,14-0022,Fremont,state_administered
+Fort Lupton,03-0044,Weld,state_administered
+Fort Morgan,15-0008,Morgan,state_administered
+Fountain,04-0031,El Paso,state_administered
+Fountain,04-0099,El Paso,state_administered
+Fowler,09-0011,Otero,state_administered
+Foxfield,10-0009,Arapahoe,state_administered
+Fraser,53-0007,Grand,state_administered
+Frederick,03-0046,Weld,state_administered
+Fruita,08-0014,Mesa,state_administered
+Garden City,03-0050,Weld,state_administered
+Georgetown,51-0010,Clear Creek,state_administered
+Gilcrest,03-0052,Weld,state_administered
+Granada,17-0010,Prowers,state_administered
+Granby,53-0009,Grand,state_administered
+Grand Lake,53-0010,Grand,state_administered
+Green Mountain Falls,04-0038,El Paso; Teller,state_administered
+Green Mountain Falls,43-0031,El Paso; Teller,state_administered
+Grover,03-0060,Weld,state_administered
+Gunnison,40-0027,Gunnison,state_administered
+Haxtun,37-0003,Phillips,state_administered
+Hayden,28-0020,Routt,state_administered
+Holly,17-0013,Prowers,state_administered
+Holyoke,37-0004,Phillips,state_administered
+Hooper,30-0010,Alamosa,state_administered
+Hot Sulphur Springs,53-0017,Grand,state_administered
+Hotchkiss,18-0018,Delta,state_administered
+Hudson,03-0070,Weld,state_administered
+Hugo,33-0012,Lincoln,state_administered
+Idaho Springs,51-0011,Clear Creek,state_administered
+Ignacio,20-0023,La Plata,state_administered
+Johnstown,03-0075,Larimer; Weld,state_administered
+Johnstown,06-0086,Larimer; Weld,state_administered
+Johnstown,06-0087,Larimer; Weld,state_administered
+Julesburg,39-0004,Sedgwick,state_administered
+Keenesburg,03-0078,Weld,state_administered
+Kersey,03-0080,Weld,state_administered
+Kiowa,34-0008,Elbert,state_administered
+Kit Carson,46-0009,Cheyenne,state_administered
+Kremmling,53-0012,Grand,state_administered
+La Jara,25-0010,Conejos,state_administered
+La Junta,09-0016,Otero,state_administered
+La Salle,03-0085,Weld,state_administered
+La Veta,16-0031,Huerfano,state_administered
+Lakeside,11-0058,Jefferson,state_administered
+Lakeside,11-0151,Jefferson,state_administered
+Larkspur,47-0012,Douglas,state_administered
+Las Animas,29-0016,Bent,state_administered
+Leadville,41-0024,Lake,state_administered
+Limon,33-0016,Lincoln,state_administered
+Lochbuie,03-0150,Adams; Weld,state_administered
+Lochbuie,03-0159,Adams; Weld,state_administered
+Lochbuie,12-0061,Adams; Weld,state_administered
+Log Lane Village,15-0038,Morgan,state_administered
+Lyons,07-0042,Boulder,state_administered
+Manassa,25-0015,Conejos,state_administered
+Mancos,32-0017,Montezuma,state_administered
+Manitou Springs,04-0052,El Paso,state_administered
+Manzanola,09-0017,Otero,state_administered
+Marble,40-0042,Gunnison,state_administered
+Mead,03-0095,Weld,state_administered
+Merino,13-0020,Logan,state_administered
+Milliken,03-0097,Weld,state_administered
+Minturn,44-0030,Eagle,state_administered
+Moffat,35-0017,Saguache,state_administered
+Monte Vista,23-0018,Rio Grande,state_administered
+Montezuma,61-0011,Summit,state_administered
+Morrison,11-0071,Jefferson,state_administered
+Mountain View,11-0074,Jefferson,state_administered
+Naturita,21-0012,Montrose,state_administered
+Nederland,07-0049,Boulder,state_administered
+New Castle,24-0031,Garfield,state_administered
+Norwood,50-0017,San Miguel,state_administered
+Nucla,21-0013,Montrose,state_administered
+Nunn,03-0100,Weld,state_administered
+Oak Creek,28-0028,Routt,state_administered
+Olathe,21-0015,Montrose,state_administered
+Ophir,50-0018,San Miguel,state_administered
+Ordway,36-0006,Crowley,state_administered
+Otis,27-0014,Washington,state_administered
+Ouray,56-0011,Ouray,state_administered
+Ovid,39-0005,Sedgwick,state_administered
+Pagosa Springs,48-0012,Archuleta,state_administered
+Palisade,08-0027,Mesa,state_administered
+Palmer Lake,04-0059,El Paso,state_administered
+Palmer Lake,04-0102,El Paso,state_administered
+Paonia,18-0024,Delta,state_administered
+Parachute,24-0018,Garfield,state_administered
+Pierce,03-0106,Weld,state_administered
+Pitkin,40-0049,Gunnison,state_administered
+Platteville,03-0107,Weld,state_administered
+Poncha Springs,31-0027,Chaffee,state_administered
+Ramah,04-0064,El Paso,state_administered
+Red Cliff,44-0038,Eagle,state_administered
+Rico,58-0010,Dolores,state_administered
+Rocky Ford,09-0027,Otero,state_administered
+Romeo,25-0021,Conejos,state_administered
+Saguache,35-0022,Saguache,state_administered
+Salida,31-0031,Chaffee,state_administered
+San Luis,38-0019,Costilla,state_administered
+Sanford,25-0023,Conejos,state_administered
+Sawpit,50-0030,San Miguel,state_administered
+Sedgwick,39-0006,Sedgwick,state_administered
+Seibert,26-0008,Kit Carson,state_administered
+Severance,03-0112,Weld,state_administered
+Silt,24-0042,Garfield,state_administered
+Silver Cliff,52-0008,Custer,state_administered
+Silver Plume,51-0015,Clear Creek,state_administered
+Silverton,55-0018,San Juan,state_administered
+Simla,34-0014,Elbert,state_administered
+South Fork,23-0023,Rio Grande,state_administered
+Springfield,22-0022,Baca,state_administered
+Stratton,26-0009,Kit Carson,state_administered
+Superior,07-0067,Boulder; Jefferson,state_administered
+Superior,11-0143,Boulder; Jefferson,state_administered
+Trinidad,05-0102,Las Animas,state_administered
+Victor,43-0023,Teller,state_administered
+Walden,59-0018,Jackson,state_administered
+Walsenburg,16-0068,Huerfano,state_administered
+Walsh,22-0027,Baca,state_administered
+Ward,07-0073,Boulder,state_administered
+Wellington,06-0082,Larimer,state_administered
+Westcliffe,52-0009,Custer,state_administered
+Wiggins,15-0032,Morgan,state_administered
+Wiley,17-0027,Prowers,state_administered
+Wray,19-0017,Yuma,state_administered
+Yampa,28-0048,Routt,state_administered
+Yuma,19-0018,Yuma,state_administered

@@ -2124,11 +2124,18 @@ requires the following reviewed values.
   restarting services or retrying orders:
   - `collection_scope`: `state: "CO"`, `allowed_levels`, `allowed_tax_types`,
     `require_state_row`.
-  - `administration_registry`: `source_reference`, `valid_from`,
+  - `administration_registry`: `source_reference`, `sources`, `valid_from`,
     `valid_through` (audited by `scripts/commerce_policy_renewal.py`),
-    `default_by_level` (e.g., `state_administered`), `overrides` (dated
-    DR 1002 / SUTS self-collecting home-rule classifications such as
-    `home_rule_suts` and `home_rule_direct`), and `blocked_jurisdictions`.
+    `default_by_level` (`state`, `county` and `special_district` default to
+    `state_administered`, while `municipal` MUST be `"unmatched"` under
+    `require_authoritative_registry: true`), `overrides` (exhaustively
+    compiled from official CDOR DR 1002 and SUTS data for BOTH all
+    self-collecting home-rule municipalities as `home_rule_suts` /
+    `home_rule_direct` + consolidated city-county keys AND all
+    state-administered Colorado municipalities as `state_administered`),
+    and `blocked_jurisdictions`. Any unrecognized or drifted municipal GIS
+    identity fails closed with `gis_authority_unmatched` rather than
+    silently falling through to `state_administered`.
   - `liability_routing`: `by_route` (each authorized route declares its
     `remittance_channel` and reviewed ERP `account_head` or per-tax-type
     `Sales`/`Grocery` accounts; omitting `home_rule_direct` causes non-SUTS
@@ -2147,19 +2154,38 @@ requires the following reviewed values.
 
 Do not maintain Colorado municipalities reactively per customer order and do not deploy a partial `overrides` map with `default_by_level.municipal = "state_administered"`. Production standing policies set `require_authoritative_registry: true`, which causes runtime validation (`co_gis_policy.py`) and `scripts/commerce_policy_renewal.py audit` to fail closed (`gis_registry_incomplete`) unless `administration_registry` carries:
 
-- SHA-256 provenance for both the official CDOR DR 1002 edition (`https://tax.colorado.gov/DR1002`) and the official SUTS Participating Jurisdictions export (`https://tax.colorado.gov/SUTS-Jurisdictions`);
+- `default_by_level.municipal = "unmatched"` so that **every** official Colorado municipality (both self-collecting home-rule AND state-administered) is explicitly compiled into `overrides` and any unmatched or drifted municipal GIS identity fails closed with `gis_authority_unmatched` (distinct from an unauthorized remittance route `gis_remittance_unreviewed`);
+- SHA-256 provenance for the official CDOR DR 1002 spreadsheet (`https://tax.colorado.gov/DR1002` / `https://tax.colorado.gov/sales-use-tax-rates-lookup`), the official SUTS Participating Jurisdictions page (`https://tax.colorado.gov/SUTS-Jurisdictions`), and any applied CDOR Tax Memo (`https://tax.colorado.gov/sales-tax-rate-changes`);
 - Explicit dated effective bounds (`valid_from` and non-null `valid_through`, aligned to Colorado's January 1 / July 1 DR 1002 semi-annual schedule);
-- Complete coverage floors (`self_collecting_total >= 60`, `state_administered_municipal_count >= 150`, `home_rule_suts_count + home_rule_direct_count == self_collecting_total`, zero SUTS/DR 1002 orphans or conflicts) and reviewed spelling/city-county crosswalk aliases (`config/co-gis-crosswalk.json`);
+- Reconciled statewide coverage across all official DR 1002 and SUTS municipality lists (zero SUTS/DR 1002 orphans or unresolved conflicts, full override reconciliation for `home_rule_suts`, `home_rule_direct`, and `state_administered`, consolidated city-county keys for Denver and Broomfield, and reviewed spelling/prefix crosswalk aliases in `config/co-gis-crosswalk.json`);
 - A verified tamper-evident `registry_sha256` seal.
 
-Build, verify and crosswalk-check a new registry ahead of each January 1 / July 1 DR 1002 cycle or SUTS participation update:
+Verified statewide registry artifacts (compiled directly from official CDOR datasets with zero synthetic filler) are tracked under `config/co-tax-registry/`:
+
+- **Current period (`2026-07-01`..`2026-12-31`):** `config/co-tax-registry/co-admin-registry-2026-h2.json` (`registry_sha256`: `ec04c7d282236a66636b7bd8e540dead154c9d18083c9888f339977be9872b6d`) — compiled from official CDOR `Colorado_Jurisdiction_Codes_Rates_July-Dec2026.xlsx` (`sha256`: `14c1d97dfa337e37ab57274c6ae8cc48af7f11fce9b0c6f2b8fb8b1ca3429be7`) and `SUTS-Jurisdictions` HTML as of `2026-12-27` (`sha256`: `cc89731abcb8931614f0cd25bd21b73769960d005a9460397cce14a4e174f526`). Covers **65** self-collecting home-rule municipalities (**63** `home_rule_suts`, **2** `home_rule_direct`: Delta and Telluride) and **170** state-administered taxing municipalities, reconciled against normalized `dr1002-2026-h2.normalized.csv` and `suts-2026-12-27.normalized.csv`.
+- **January 2027 period (`2027-01-01`..`2027-06-30`):** `config/co-tax-registry/co-admin-registry-2027-h1.json` (`registry_sha256`: `6d1545d90ef15ca765ea9556dfdc169ec349c0977f01a32a483ad17f34a0ddf1`) — derived from the official July–Dec 2026 DR 1002 XLSX, `SUTS-Jurisdictions`, and official CDOR `Tax_Memo_12-3-26.docx` (`LOCAL TAX CHANGES – EFFECTIVE – 01/01/2027`, `sha256`: `5b336a70758aa4ec976f3fdabb4f1d1f8b08584779788f05608d268b310da512`), because CDOR had not yet published the standalone `Jan-June2027.xlsx` workbook as of `2026-12-27`. Captures both 2027-01-01 municipal administration transitions (**Gypsum** moving from `home_rule_suts` to `state_administered`, and **Sugar City** instituting a 2.00% `state_administered` city sales tax), yielding **64** self-collecting home-rule municipalities (**62** `home_rule_suts`, **2** `home_rule_direct`) and **172** state-administered taxing municipalities, reconciled against `dr1002-2027-h1.normalized.csv` and `suts-2027-h1.normalized.csv`. Re-run the refresh procedure below directly against `Colorado_Jurisdiction_Codes_Rates_Jan-June2027.xlsx` once CDOR posts it.
+
+Build, normalize, verify against the full official lists, and crosswalk-check a new registry directly from official CDOR `.xlsx`, `.html`, and optional `.docx` Tax Memo files ahead of each January 1 / July 1 DR 1002 cycle or SUTS participation update:
 
 ```bash
 umask 077
+# 1. Download official CDOR sources into a private working directory:
+curl -fsSL "$CDOR_DR1002_XLSX_URL" -o "$PRIVATE_DIR/dr1002.xlsx"
+curl -fsSL https://tax.colorado.gov/SUTS-Jurisdictions -o "$PRIVATE_DIR/suts.html"
+
+# 2. Optional: export human-diffable normalized CSV snapshots for audit:
+python3 scripts/commerce_co_admin_registry.py normalize \
+  --dr1002 "$PRIVATE_DIR/dr1002.xlsx" \
+  --suts "$PRIVATE_DIR/suts.html" \
+  --dr1002-out "$PRIVATE_DIR/dr1002.normalized.csv" \
+  --suts-out "$PRIVATE_DIR/suts.normalized.csv"
+
+# 3. Compile the sealed statewide registry (add --tax-memo / --tax-memo-edition when applying a CDOR memo ahead of a new XLSX):
 python3 scripts/commerce_co_admin_registry.py build \
-  --dr1002 "$PRIVATE_DIR/dr1002.csv" \
-  --suts "$PRIVATE_DIR/suts-jurisdictions.csv" \
+  --dr1002 "$PRIVATE_DIR/dr1002.xlsx" \
+  --suts "$PRIVATE_DIR/suts.html" \
   --dr1002-edition 2027-01-01 \
+  --dr1002-url "$CDOR_DR1002_XLSX_URL" \
   --suts-as-of 2027-01-01 \
   --valid-from 2027-01-01 \
   --valid-through 2027-06-30 \
@@ -2167,9 +2193,12 @@ python3 scripts/commerce_co_admin_registry.py build \
   --output "$PRIVATE_DIR/co-admin-registry.json" \
   --report-output "$PRIVATE_DIR/co-admin-crosswalk-report.json"
 
+# 4. Verify integrity seal AND reconcile 100% of municipalities against the official DR 1002 + SUTS lists:
 python3 scripts/commerce_co_admin_registry.py verify \
   --registry "$PRIVATE_DIR/co-admin-registry.json" \
-  --as-of 2027-01-01
+  --as-of 2027-01-01 \
+  --dr1002 "$PRIVATE_DIR/dr1002.xlsx" \
+  --suts "$PRIVATE_DIR/suts.html"
 
 python3 scripts/commerce_co_admin_registry.py crosswalk-check \
   --registry "$PRIVATE_DIR/co-admin-registry.json" \
@@ -2200,6 +2229,7 @@ Use `config/commerce-co-dynamic-tax.example.json` as the schema reference. Every
 - **Independent SUTS home-rule activation:** `home_rule_suts` (including Windsor, Greeley, Boulder and other SUTS-participating self-collecting home-rule municipalities) is pre-configured with `enabled: false` and fails closed (`gis_remittance_unreviewed`) until SUTS enrollment, home-rule remittance workflow and ERPNext liability account are independently confirmed. Historical cash payments handed through the Windsor farmers market organizer require separate historical reconciliation and do not establish an online retail remittance workflow; they do not block the initial state-administered rollout.
 
 1. **Prepare the coordinated standing-policy candidate (archives prior digests automatically):**
+   Pass `config/co-tax-registry/co-admin-registry-2026-h2.json` for the remainder of `2026-07-01`..`2026-12-31`, or `config/co-tax-registry/co-admin-registry-2027-h1.json` for `2027-01-01`..`2027-06-30` (after updating the parent policy `valid_through` window through `2027-06-30` and completing calendar-year RDF reassessment):
 
 ```bash
 umask 077
@@ -2207,7 +2237,7 @@ python3 scripts/commerce_co_dynamic_policy.py prepare \
   --worker-config "$PRIVATE_CURRENT_WORKER_JSON" \
   --checkout-config "$PRIVATE_CURRENT_CHECKOUT_JSON" \
   --erp-site-config "$PRIVATE_CURRENT_ERP_SITE_CONFIG" \
-  --registry "$PRIVATE_DIR/co-admin-registry.json" \
+  --registry config/co-tax-registry/co-admin-registry-2026-h2.json \
   --verified-erp-accounts "$PRIVATE_VERIFIED_ERP_ACCOUNTS_JSON" \
   --review-reference "$OPERATOR_REVIEW_REF" \
   --state-administered-account "Colorado State Sales Tax Payable - DML" \
@@ -2272,6 +2302,7 @@ APPROVED_BASE_ID="$APPROVED_BASE_ID" APPROVED_CANDIDATE_ID="$APPROVED_CANDIDATE_
 3. **Refresh WordPress MU plugin and host commerce services:**
 
 ```bash
+bash scripts/dank-wordpress-mu-preflight.sh --prepare
 bash scripts/dank-wordpress-mu-preflight.sh --check "$REVIEWED_WP_CONTAINER"
 bash scripts/deploy_commerce.sh --dry-run --dotenv .env --backup-dir "$PRIVATE_PRE_UPGRADE_BACKUP"
 bash scripts/deploy_commerce.sh --dotenv .env --backup-dir "$PRIVATE_PRE_UPGRADE_BACKUP"
@@ -2279,14 +2310,20 @@ bash scripts/deploy_commerce.sh --dotenv .env --backup-dir "$PRIVATE_PRE_UPGRADE
 
 4. **Install the coordinated policy across all four participants and verify readback:**
    - Merge `$PRIVATE_STAGED_DIR/erp-site-config-patch.json` into the ERPNext site's private `site_config.json` (preserving `commerce_channel_tax_policy_history[previous_policy_sha256]`) and reload ERPNext workers.
-   - Install `$PRIVATE_STAGED_DIR/commerce-order.json` and `$PRIVATE_STAGED_DIR/checkout-tax.json` into their private runtime paths (mode `0600`), update WordPress's configured `policy_sha256` to match `preparation-manifest.json`, and re-activate/restart with the new file digests:
+   - Install `$PRIVATE_STAGED_DIR/commerce-order.json` to `/run/rootedops/commerce-order.json` and `$PRIVATE_STAGED_DIR/checkout-tax.json` to `/run/rootedops/commerce-checkout-tax.json` (mode `0600`, alongside their persistent private backups), update WordPress's configured `policy_sha256` to match `preparation-manifest.json`, and re-activate both `checkout-tax` and `admission` using `--confirm-policy-sha256` against the exact `/run/rootedops/` staged paths:
 
 ```bash
-NEW_WORKER_SHA="$(sha256sum "$PRIVATE_WORKER_TARGET" | awk '{print $1}')"
+sudo install -m 0600 "$PRIVATE_STAGED_DIR/checkout-tax.json" /run/rootedops/commerce-checkout-tax.json
+sudo install -m 0600 "$PRIVATE_STAGED_DIR/commerce-order.json" /run/rootedops/commerce-order.json
+NEW_CHECKOUT_SHA="$(sudo sha256sum /run/rootedops/commerce-checkout-tax.json | awk '{print $1}')"
+NEW_WORKER_SHA="$(sudo sha256sum /run/rootedops/commerce-order.json | awk '{print $1}')"
+
 sudo python3 scripts/deploy_commerce_release_b.py hold --component admission
+sudo python3 scripts/deploy_commerce_release_b.py activate --component checkout-tax \
+  --config /run/rootedops/commerce-checkout-tax.json --confirm-policy-sha256 "$NEW_CHECKOUT_SHA"
 sudo systemctl restart rootedops-checkout-tax.service
 sudo python3 scripts/deploy_commerce_release_b.py activate --component admission \
-  --config "$PRIVATE_WORKER_TARGET" --confirm-sha256 "$NEW_WORKER_SHA"
+  --config /run/rootedops/commerce-order.json --confirm-policy-sha256 "$NEW_WORKER_SHA"
 sudo python3 scripts/deploy_commerce_release_b.py resume --component admission
 sudo python3 scripts/deploy_commerce_release_b.py standing
 ```

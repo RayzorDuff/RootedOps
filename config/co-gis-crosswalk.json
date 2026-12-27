@@ -1,11 +1,41 @@
 {
   "schema_version": 1,
-  "description": "Reviewed Colorado DR 1002 / SUTS to Colorado GIS (TTR) authority-name and consolidated city-county crosswalk aliases. Never authorizes tax collection; ensures official self-collecting home-rule entries cannot miss their override due to spelling, abbreviation, or dual-level naming differences.",
+  "description": "Reviewed Colorado DR 1002 / SUTS to Colorado GIS (TTR) authority-name normalization and consolidated city-county crosswalk. Never authorizes tax collection; ensures official self-collecting and state-administered municipalities resolve deterministically while unmatched municipal GIS identities fail closed.",
   "strip_prefixes": [
     "CITY AND COUNTY OF ",
     "CITY OF ",
     "TOWN OF "
   ],
+  "county_strip_suffixes": [
+    " COUNTY"
+  ],
+  "dr1002_xlsx_name_rules": {
+    "strip_parentheticals": true,
+    "strip_suffixes": [
+      " IN PIF",
+      " PIF",
+      " ARISTA LID",
+      " FLATIRON LID",
+      " LID",
+      " JEFFERSON",
+      "-DOUGLAS"
+    ],
+    "exact_renames": {
+      "CHERRY HILLS VLG": "Cherry Hills Village",
+      "GREEN MTN FALLS": "Green Mountain Falls",
+      "MT CRESTED BUTTE": "Mt. Crested Butte",
+      "WELD/LOCHBUIE RTD ONLY": "Lochbuie",
+      "WILLAMSBURG": "Williamsburg"
+    },
+    "skip_prefixes": [
+      "UNINCORPORATED"
+    ]
+  },
+  "suts_html_renames": {
+    "CASTLE PINE": "Castle Pines",
+    "MT CRESTED BUTTE": "Mt. Crested Butte",
+    "CAÑON CITY": "Canon City"
+  },
   "municipal_aliases": {
     "DENVER": [
       "Denver",
@@ -17,6 +47,7 @@
     ],
     "MT CRESTED BUTTE": [
       "Mt. Crested Butte",
+      "Mt Crested Butte",
       "Mount Crested Butte"
     ],
     "MOUNT CRESTED BUTTE": [
@@ -31,6 +62,34 @@
       "Fort Collins",
       "Ft. Collins"
     ],
+    "FORT LUPTON": [
+      "Fort Lupton",
+      "Ft. Lupton"
+    ],
+    "FORT MORGAN": [
+      "Fort Morgan",
+      "Ft. Morgan"
+    ],
+    "CHERRY HILLS VILLAGE": [
+      "Cherry Hills Village",
+      "Cherry Hills Vlg"
+    ],
+    "GREEN MOUNTAIN FALLS": [
+      "Green Mountain Falls",
+      "Green Mtn Falls"
+    ],
+    "CANON CITY": [
+      "Canon City",
+      "Cañon City"
+    ],
+    "DE BEQUE": [
+      "De Beque",
+      "DeBeque"
+    ],
+    "LA SALLE": [
+      "La Salle",
+      "LaSalle"
+    ],
     "GLENWOOD SPRINGS": [
       "Glenwood Springs"
     ],
@@ -39,9 +98,6 @@
     ],
     "GREENWOOD VILLAGE": [
       "Greenwood Village"
-    ],
-    "CHERRY HILLS VILLAGE": [
-      "Cherry Hills Village"
     ],
     "MOUNTAIN VILLAGE": [
       "Mountain Village"
@@ -75,10 +131,6 @@
     ],
     "GRAND JUNCTION": [
       "Grand Junction"
-    ],
-    "CANON CITY": [
-      "Canon City",
-      "Cañon City"
     ]
   },
   "consolidated_city_counties": [

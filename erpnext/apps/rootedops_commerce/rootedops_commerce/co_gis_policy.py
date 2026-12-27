@@ -19,6 +19,9 @@ ISO_DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 SHA256_RE = re.compile(r'^[a-f0-9]{64}$')
 MIN_AUTHORITATIVE_SELF_COLLECTING = 60
 MIN_AUTHORITATIVE_STATE_ADMIN_MUNICIPAL = 150
+MUNICIPAL_PREFIXES = ('CITY AND COUNTY OF ', 'CITY OF ', 'TOWN OF ')
+COUNTY_PREFIXES = ('CITY AND COUNTY OF ',)
+COUNTY_SUFFIX = ' COUNTY'
 ENRICHED_COMPONENT_FIELDS = (
     'rate_percent', 'tax_type', 'location_code', 'effective_date',
     'administration_route', 'remittance_channel',
@@ -52,6 +55,49 @@ def normalized_name(value):
 
 def authority_id(name):
     return hashlib.sha256(normalized_name(name).encode()).hexdigest()[:32]
+
+
+def lookup_registry_override(overrides, level, jurisdiction, name):
+    """Resolve an authority's administration route from compiled overrides with canonical prefix/suffix matching.
+
+    Prevents a GIS prefix variant (e.g. 'Town of Windsor', 'City and County of Denver', 'Denver County')
+    from missing its authoritative classification while verifying normalized name equality against
+    hash collisions.
+    """
+    norm = normalized_name(name)
+    override = overrides.get(jurisdiction)
+    if override is not None:
+        if override['name'] is not None and normalized_name(override['name']) != norm:
+            raise ValueError('Colorado GIS authority name differs from administration override')
+        return override['route']
+
+    if level == 'municipal':
+        for prefix in MUNICIPAL_PREFIXES:
+            if norm.startswith(prefix):
+                stripped = norm[len(prefix):].strip()
+                if stripped:
+                    alt_key = f'municipal:{authority_id(stripped)}'
+                    alt = overrides.get(alt_key)
+                    if alt is not None:
+                        if alt['name'] is not None and normalized_name(alt['name']) != stripped:
+                            raise ValueError('Colorado GIS authority name differs from administration override')
+                        return alt['route']
+    elif level == 'county':
+        candidates = []
+        for prefix in COUNTY_PREFIXES:
+            if norm.startswith(prefix):
+                candidates.append(norm[len(prefix):].strip())
+        if norm.endswith(COUNTY_SUFFIX):
+            candidates.append(norm[:-len(COUNTY_SUFFIX)].strip())
+        for stripped in candidates:
+            if stripped:
+                alt_key = f'county:{authority_id(stripped)}'
+                alt = overrides.get(alt_key)
+                if alt is not None:
+                    if alt['name'] is not None and normalized_name(alt['name']) != stripped:
+                        raise ValueError('Colorado GIS authority name differs from administration override')
+                    return alt['route']
+    return None
 
 
 def rate_identity(jurisdiction, tax_type, rate):
@@ -183,6 +229,11 @@ def validate_dynamic_config(dyn, day):
                 'Authoritative administration_registry requires an explicit valid_through date',
                 reason='gis_registry_incomplete',
             )
+        if default_by_level.get('municipal') != 'unmatched':
+            raise ColoradoGISPolicyError(
+                'Authoritative administration_registry must set default_by_level.municipal to "unmatched" so unrecognized municipal GIS identities fail closed',
+                reason='gis_registry_incomplete',
+            )
         sources = registry.get('sources')
         if not isinstance(sources, dict) or set(sources) < {'dr1002', 'suts'}:
             raise ColoradoGISPolicyError(
@@ -197,6 +248,16 @@ def validate_dynamic_config(dyn, day):
                     or type(src.get('record_count')) is not int or src['record_count'] <= 0):
                 raise ColoradoGISPolicyError(
                     f'Invalid {src_name} source provenance in administration_registry',
+                    reason='gis_registry_incomplete',
+                )
+        if 'tax_memo' in sources:
+            memo_src = sources['tax_memo']
+            if (not isinstance(memo_src, dict)
+                    or not isinstance(memo_src.get('sha256'), str) or not SHA256_RE.fullmatch(memo_src['sha256'])
+                    or not isinstance(memo_src.get('edition'), str) or not memo_src['edition'].strip()
+                    or type(memo_src.get('record_count')) is not int or memo_src['record_count'] < 0):
+                raise ColoradoGISPolicyError(
+                    'Invalid tax_memo source provenance in administration_registry',
                     reason='gis_registry_incomplete',
                 )
         sc_total = completeness.get('self_collecting_total')
@@ -220,7 +281,14 @@ def validate_dynamic_config(dyn, day):
             1 for jkey, row in parsed_overrides.items()
             if jkey.startswith('municipal:') and row['route'] == 'home_rule_direct'
         )
-        if actual_suts < suts_count or actual_direct < direct_count or (actual_suts + actual_direct) != sc_total + alias_count:
+        actual_state_muni = sum(
+            1 for jkey, row in parsed_overrides.items()
+            if jkey.startswith('municipal:') and row['route'] == 'state_administered'
+        )
+        if (actual_suts < suts_count
+                or actual_direct < direct_count
+                or actual_state_muni < state_muni_count
+                or (actual_suts + actual_direct + actual_state_muni) != sc_total + state_muni_count + alias_count):
             raise ColoradoGISPolicyError(
                 'Administration registry overrides do not reconcile with declared completeness counts',
                 reason='gis_registry_incomplete',
@@ -501,13 +569,14 @@ def effective_rule(policy, evidence, address_ref, day, method, item_codes, paid_
                 if jurisdiction in dyn['blocked']:
                     raise ColoradoGISPolicyError('Jurisdiction is blocked pending review',
                                                  reason='gis_jurisdiction_blocked')
-                override = dyn['overrides'].get(jurisdiction)
-                if override is not None:
-                    if override['name'] is not None and override['name'] != name:
-                        raise ValueError('Colorado GIS authority name differs from administration override')
-                    route = override['route']
-                else:
+                route = lookup_registry_override(dyn['overrides'], level, jurisdiction, name)
+                if route is None:
                     route = dyn['default_by_level'][level]
+                    if route == 'unmatched':
+                        raise ColoradoGISPolicyError(
+                            f'Colorado GIS {level} authority {name!r} ({jurisdiction}) is not matched in the authoritative administration registry',
+                            reason='gis_authority_unmatched',
+                        )
                 observed_routes[jurisdiction] = route
             rows.add(jurisdiction)
             amount = fraction(row['rate'])

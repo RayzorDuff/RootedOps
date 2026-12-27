@@ -201,10 +201,12 @@ class AuthoritativeRegistryAndPolicyReadinessTests(unittest.TestCase):
             self.assertEqual(registry['overrides']['county:' + authority_id('Denver')]['route'], 'home_rule_suts')
             self.assertEqual(registry['overrides']['county:' + authority_id('Broomfield')]['route'], 'home_rule_suts')
             self.assertEqual(registry['overrides']['municipal:' + authority_id('Telluride')]['route'], 'home_rule_direct')
-            # Milliken matches the exact production KeyError hash from RootedOps #342!
+            # Milliken matches the exact production KeyError hash from RootedOps #342 and is explicitly
+            # indexed as state_administered while default_by_level.municipal is 'unmatched'!
             milliken_id = authority_id('Milliken')
             self.assertEqual(milliken_id, 'cf0c34da20ca4a4318ea58cf424a1859')
-            self.assertNotIn('municipal:' + milliken_id, registry['overrides'])
+            self.assertEqual(registry['overrides']['municipal:' + milliken_id]['route'], 'state_administered')
+            self.assertEqual(registry['default_by_level']['municipal'], 'unmatched')
 
             # Probe crosswalk validator passes on Milliken (03-0097), Greeley (03-0057), Mount Crested Butte, Telluride
             probes = [
@@ -619,6 +621,303 @@ class AuthoritativeRegistryAndPolicyReadinessTests(unittest.TestCase):
             self.assertEqual(manifest3['audit_status'], 'ok')
             self.assertEqual(manifest3['enabled_routes'], ['home_rule_suts', 'state_administered'])
             self.assertEqual(manifest3['disabled_routes'], [])
+
+    def test_verified_statewide_registries_first_use_multiple_municipalities_and_fail_closed(self):
+        """End-to-end statewide verification using ONLY the real compiled official CDOR 2026-H2 and 2027-H1 registries."""
+        reg_dir = ROOT / 'config' / 'co-tax-registry'
+        reg_2026_path = reg_dir / 'co-admin-registry-2026-h2.json'
+        reg_2027_path = reg_dir / 'co-admin-registry-2027-h1.json'
+        reg_2026 = json.loads(reg_2026_path.read_text(encoding='utf-8'))
+        reg_2027 = json.loads(reg_2027_path.read_text(encoding='utf-8'))
+
+        # 1. Verify BOTH real statewide registries reconcile 100% against the official normalized municipality lists.
+        v2026 = reg_cli.verify_registry_against_official_lists(
+            reg_2026,
+            as_of='2026-12-27',
+            dr1002_path=reg_dir / 'dr1002-2026-h2.normalized.csv',
+            suts_path=reg_dir / 'suts-2026-12-27.normalized.csv',
+        )
+        self.assertEqual(v2026['official_list_reconciliation'], dict(
+            self_collecting_verified=65,
+            home_rule_suts_verified=63,
+            home_rule_direct_verified=2,
+            state_administered_verified=170,
+        ))
+        self.assertEqual(reg_2026['default_by_level']['municipal'], 'unmatched')
+
+        v2027 = reg_cli.verify_registry_against_official_lists(
+            reg_2027,
+            as_of='2027-01-01',
+            dr1002_path=reg_dir / 'dr1002-2027-h1.normalized.csv',
+            suts_path=reg_dir / 'suts-2027-h1.normalized.csv',
+        )
+        self.assertEqual(v2027['official_list_reconciliation'], dict(
+            self_collecting_verified=64,
+            home_rule_suts_verified=62,
+            home_rule_direct_verified=2,
+            state_administered_verified=172,
+        ))
+        self.assertEqual(reg_2027['default_by_level']['municipal'], 'unmatched')
+
+        # Anti-misclassification: default_by_level.municipal='state_administered' is REJECTED when authoritative!
+        weakened = deepcopy(reg_2026)
+        weakened['default_by_level']['municipal'] = 'state_administered'
+        with self.assertRaises(ColoradoGISPolicyError) as err:
+            validate_dynamic_config(
+                dict(
+                    enabled=True, version=1, review_reference='test-weakened', require_authoritative_registry=True,
+                    collection_scope=dict(state='CO', allowed_levels=['state', 'county', 'municipal', 'special_district'],
+                                          allowed_tax_types=['Sales', 'Grocery'], require_state_row=True),
+                    administration_registry=weakened,
+                    liability_routing=dict(by_route=dict(state_administered=dict(
+                        account_head='Colorado State Sales Tax Payable - DML',
+                        remittance_channel='colorado_revenue_online'))),
+                ),
+                '2026-12-27',
+            )
+        self.assertEqual(err.exception.reason, 'gis_registry_incomplete')
+
+        # 2. Prepare standing policy with real 2026-H2 statewide registry (Revenue Online enabled; SUTS disabled).
+        day_2026 = '2026-12-27'
+        now_2026 = timestamp(day_2026 + 'T12:00:00')
+        verified_accounts = {
+            'Colorado State Sales Tax Payable - DML',
+            'Johnstown Sales Tax Payable - DML',
+            'Colorado SUTS Home-Rule Tax Payable - DML',
+        }
+        base_order, worker_cfg, checkout_cfg, erp_cfg, draft = legacy_participant_configs()
+        dyn_2026 = dyn_policy.build_dynamic_section(
+            reg_2026,
+            review_reference='REV-342-STATEWIDE-2026H2',
+            as_of=day_2026,
+            verified_accounts=verified_accounts,
+            state_administered_account='Colorado State Sales Tax Payable - DML',
+            state_remittance_channel='colorado_revenue_online',
+            enable_state_administered_freight=True,
+            freight_review_reference='CDOR Special Rule 18 optional pickup',
+        )
+        staged_2026 = dyn_policy.prepare_coordinated_policy(
+            worker_config=worker_cfg, checkout_config=checkout_cfg, erp_site_config=erp_cfg,
+            registry=reg_2026,
+            new_tax_policy_id='co-tax-policy-2026-h2-statewide-v1',
+            new_routine_policy_id='routine-policy-2026-h2-statewide-v1',
+            as_of=day_2026,
+            dynamic_section=dyn_2026,
+        )
+        self.assertEqual(staged_2026['audit']['failures'], [])
+        self.assertEqual(staged_2026['enabled_routes'], ['state_administered'])
+        self.assertEqual(staged_2026['disabled_routes'], ['home_rule_suts'])
+
+        cand_checkout = staged_2026['checkout_config']
+        cand_policy = staged_2026['worker_config']['channel_tax_policy']
+        from rootedops_commerce.co_gis_policy import native_label
+        woo_table = SyntheticWooTaxTable(start_id=200)
+        woo_table.register_pinned('7', native_label('state:' + authority_id('Colorado'), 'Colorado', 'Sales', '0.029'), '2.9')
+
+        # 3. First-use calculation for MULTIPLE previously unseen state-administered municipalities and
+        #    special districts beyond Dank Mushrooms' order history — zero manual per-city entries!
+        statewide_destinations = [
+            # (city, postcode, loc_code, taxes_for_class_1, expected_total_tax_on_20_usd)
+            ('Milliken', '80543', '03-0097', [
+                ('state', 'Colorado', 'Sales', 'taxable', '0.029'),
+                ('county', 'Weld', 'Sales', 'taxable', '0'),
+                ('municipal', 'Milliken', 'Sales', 'taxable', '0.025'),
+            ], '1.08'),
+            ('Eaton', '80615', '03-0036', [
+                ('state', 'Colorado', 'Sales', 'taxable', '0.029'),
+                ('county', 'Weld', 'Sales', 'taxable', '0'),
+                ('municipal', 'Eaton', 'Sales', 'taxable', '0.04'),
+            ], '1.38'),
+            ('Berthoud', '80513', '06-0009', [
+                ('state', 'Colorado', 'Sales', 'taxable', '0.029'),
+                ('county', 'Larimer', 'Sales', 'taxable', '0.0105'),
+                ('municipal', 'Berthoud', 'Sales', 'taxable', '0.04'),
+                ('special_district', 'Berthoud Fire Protection District', 'Sales', 'taxable', '0.01'),
+            ], '1.79'),
+            ('Lyons', '80540', '07-0042', [
+                ('state', 'Colorado', 'Sales', 'taxable', '0.029'),
+                ('county', 'Boulder', 'Sales', 'taxable', '0.01335'),
+                ('municipal', 'Lyons', 'Sales', 'taxable', '0.04'),
+                ('special_district', 'Regional Transportation District', 'Sales', 'taxable', '0.01'),
+                ('special_district', 'Scientific and Cultural Facilities District', 'Sales', 'taxable', '0.001'),
+            ], '1.87'),
+            ('Palisade', '81526', '08-0027', [
+                ('state', 'Colorado', 'Sales', 'taxable', '0.029'),
+                ('county', 'Mesa', 'Sales', 'taxable', '0.02'),
+                ('municipal', 'Palisade', 'Sales', 'taxable', '0.02'),
+                ('special_district', 'Mesa County Public Safety Improvements', 'Sales', 'taxable', '0.0037'),
+            ], '1.45'),
+            ('Estes Park', '80517', '06-0027', [
+                ('state', 'Colorado', 'Sales', 'taxable', '0.029'),
+                ('county', 'Larimer', 'Sales', 'taxable', '0.0105'),
+                ('municipal', 'Town of Estes Park', 'Sales', 'taxable', '0.05'),
+            ], '1.79'),
+            ('Cañon City', '81212', '14-0008', [
+                ('state', 'Colorado', 'Sales', 'taxable', '0.029'),
+                ('county', 'Fremont', 'Sales', 'taxable', '0.025'),
+                ('municipal', 'Cañon City', 'Sales', 'taxable', '0.033'),
+            ], '1.74'),
+        ]
+        for idx, (city, postcode, loc_code, tax_rows, expected_tax) in enumerate(statewide_destinations, start=1):
+            addr = dict(country='US', state='CO', postcode=postcode, city=city,
+                        address_1=f'{100 + idx} Civic Center Way', address_2='')
+            provider = lambda a, d, k, lc=loc_code, tr=tax_rows: make_gis_response(a, d, k, lc, tr)
+            quoted = cart_rates(dict(address=addr, method='flat_rate:17', products=[5]), cand_checkout, day_2026, provider)
+            order = build_woo_order(
+                base_order, woo_table, quoted, address=addr, method='flat_rate:17',
+                line_specs=[dict(product_id=5, sku='KIT', quantity=1, subtotal='20.00', total='20.00')],
+                day=day_2026, order_id=8100 + idx, created_via='checkout',
+            )
+            proof = issue(json.dumps(order).encode(), cand_checkout, SECRET, now_2026, calculator=provider)
+            settled = dict(order, status='processing', payment_method='clover_payments',
+                           transaction_id=f'syn-statewide-{idx}', date_paid_gmt=day_2026 + 'T12:00:01',
+                           meta_data=[dict(key=META, value=json.dumps(proof))])
+            _, identity = woo_source(json.dumps(settled).encode(), cand_policy['site_key'], f'syn-sw-{idx}')
+            event = normalize_order(
+                settled, identity, cand_checkout['mappings'], {'clover_payments': 'clover'},
+                reviewed_mapping=True, pilot_items={'FOOD', 'KIT', 'SUPP'},
+                channel_tax_policy=cand_policy, production=True, clover_capture_pilot=True,
+            )
+            erp_draft, quote = compile_draft(event, draft)
+            erp_taxes = validate_channel_evidence(
+                quote, event, erp_draft, cand_policy, cand_policy['item_classes'], checkout_key=SECRET,
+            )
+            self.assertEqual(
+                erp_taxes,
+                [dict(account_head='Colorado State Sales Tax Payable - DML', tax_amount=expected_tax)],
+                msg=f'Mismatch for {city} ({loc_code})',
+            )
+            self.assertTrue(all(c['administration_route'] == 'state_administered' for c in quote['components']))
+            self.assertTrue(all(c['remittance_channel'] == 'colorado_revenue_online' for c in quote['components']))
+
+        # 4. Unmatched municipal GIS identity MUST fail closed with gis_authority_unmatched (never fall through!).
+        for unknown_muni in ('Windsor-Annex-Drifted', 'City of Phantomville', 'Greeley Typo'):
+            addr = dict(country='US', state='CO', postcode='80550', city=unknown_muni,
+                        address_1='999 Drift Ln', address_2='')
+            with self.assertRaises(OrderReview) as ctx:
+                cart_rates(
+                    dict(address=addr, method='flat_rate:17', products=[5]),
+                    cand_checkout, day_2026,
+                    lambda a, d, k, m=unknown_muni: make_gis_response(a, d, k, '03-9999', [
+                        ('state', 'Colorado', 'Sales', 'taxable', '0.029'),
+                        ('municipal', m, 'Sales', 'taxable', '0.035'),
+                    ]),
+                )
+            self.assertEqual((ctx.exception.code, ctx.exception.reason), ('colorado_gis_review', 'gis_authority_unmatched'))
+
+        # 5. Home-rule SUTS cities (including prefix variants, Lakewood LID, Durango, consolidated Denver/Broomfield)
+        #    AND Gypsum (still self-collecting in 2026-H2!) fail closed with gis_remittance_unreviewed while SUTS is disabled.
+        for level, auth_name, loc_code in (
+            ('municipal', 'Windsor', '03-0142'),
+            ('municipal', 'Town of Windsor', '03-0142'),
+            ('municipal', 'Durango', '20-0014'),
+            ('municipal', 'Lakewood', '11-0059'),
+            ('municipal', 'Castle Pines', '47-0043'),
+            ('municipal', 'Cherry Hills Village', '10-0031'),
+            ('municipal', 'Gypsum', '44-0026'),
+            ('county', 'Denver County', '01-0006'),
+            ('county', 'City and County of Broomfield', '64-0001'),
+        ):
+            addr = dict(country='US', state='CO', postcode='80550', city='Denver',
+                        address_1='100 Civic Plaza', address_2='')
+            with self.assertRaises(OrderReview) as ctx:
+                cart_rates(
+                    dict(address=addr, method='flat_rate:17', products=[5]),
+                    cand_checkout, day_2026,
+                    lambda a, d, k, lv=level, nm=auth_name, lc=loc_code: make_gis_response(a, d, k, lc, [
+                        ('state', 'Colorado', 'Sales', 'taxable', '0.029'),
+                        (lv, nm, 'Sales', 'taxable', '0.035'),
+                    ]),
+                )
+            self.assertEqual(
+                (ctx.exception.code, ctx.exception.reason),
+                ('colorado_gis_review', 'gis_remittance_unreviewed'),
+                msg=f'Expected gis_remittance_unreviewed for {level}:{auth_name}',
+            )
+
+        # 6. Enable home_rule_suts independently: SUTS home-rule cities (Windsor, Durango, Denver) now resolve,
+        #    while official non-SUTS direct cities (Delta, Telluride) STILL fail closed with gis_remittance_unreviewed,
+        #    and unmatched municipal names STILL fail closed with gis_authority_unmatched!
+        suts_on = dyn_policy.enable_remittance_route(
+            worker_config=staged_2026['worker_config'],
+            checkout_config=staged_2026['checkout_config'],
+            erp_site_config=staged_2026['erp_site_config'],
+            route='home_rule_suts',
+            account='Colorado SUTS Home-Rule Tax Payable - DML',
+            remittance_channel='colorado_suts_home_rule',
+            verified_accounts=verified_accounts,
+            review_reference='REV-SUTS-STATEWIDE-ON',
+            new_tax_policy_id='co-tax-policy-2026-h2-suts-v1',
+            new_routine_policy_id='routine-policy-2026-h2-suts-v1',
+            as_of=day_2026,
+        )
+        for suts_city, loc_code in (('Windsor', '03-0142'), ('Durango', '20-0014'), ('City and County of Denver', '01-0006')):
+            q = cart_rates(
+                dict(address=dict(country='US', state='CO', postcode='80202', city=suts_city,
+                                  address_1='100 Civic Plaza', address_2=''),
+                     method='flat_rate:17', products=[5]),
+                suts_on['checkout_config'], day_2026,
+                lambda a, d, k, nm=suts_city, lc=loc_code: make_gis_response(a, d, k, lc, [
+                    ('state', 'Colorado', 'Sales', 'taxable', '0.029'),
+                    ('municipal', nm, 'Sales', 'taxable', '0.0365'),
+                ]),
+            )
+            self.assertEqual(len(q['5']), 2)
+        for direct_city, loc_code in (('Delta', '18-0011'), ('Telluride', '50-0027')):
+            with self.assertRaises(OrderReview) as ctx:
+                cart_rates(
+                    dict(address=dict(country='US', state='CO', postcode='81416', city=direct_city,
+                                      address_1='100 Main St', address_2=''),
+                         method='flat_rate:17', products=[5]),
+                    suts_on['checkout_config'], day_2026,
+                    lambda a, d, k, nm=direct_city, lc=loc_code: make_gis_response(a, d, k, lc, [
+                        ('state', 'Colorado', 'Sales', 'taxable', '0.029'),
+                        ('municipal', nm, 'Sales', 'taxable', '0.03'),
+                    ]),
+                )
+            self.assertEqual((ctx.exception.code, ctx.exception.reason), ('colorado_gis_review', 'gis_remittance_unreviewed'))
+
+        # 7. Real 2027-H1 transition (Tax_Memo_12-3-26.docx):
+        #    Gypsum moves to state_administered AND Sugar City adds 2% state-collected city tax effective 2027-01-01!
+        w_2027 = deepcopy(staged_2026['worker_config'])
+        c_2027 = deepcopy(staged_2026['checkout_config'])
+        e_2027 = deepcopy(staged_2026['erp_site_config'])
+        for doc in (w_2027['channel_tax_policy'], c_2027['channel_tax_policy'], e_2027['commerce_channel_tax_policy']):
+            doc['valid_through'] = '2027-06-30'
+            doc['co_gis']['rule']['valid_through'] = '2027-06-30'
+        for rdoc in (w_2027['routine_order_policy'], e_2027['commerce_routine_order']):
+            rdoc['valid_through'] = '2027-06-30'
+        staged_2027 = dyn_policy.prepare_coordinated_policy(
+            worker_config=w_2027, checkout_config=c_2027, erp_site_config=e_2027,
+            registry=reg_2027,
+            new_tax_policy_id='co-tax-policy-2027-h1-statewide-v1',
+            new_routine_policy_id='routine-policy-2027-h1-statewide-v1',
+            as_of='2027-01-01',
+            refresh_only=True,
+        )
+        self.assertEqual(staged_2027['audit']['status'], 'ok')
+        self.assertEqual(staged_2027['enabled_routes'], ['state_administered'])
+        for city_2027, postcode_2027, loc_2027, rate_2027 in (
+            ('Gypsum', '81637', '44-0026', '0.03'),
+            ('Sugar City', '81076', '36-0008', '0.02'),
+        ):
+            q27 = cart_rates(
+                dict(address=dict(country='US', state='CO', postcode=postcode_2027, city=city_2027,
+                                  address_1='100 Civic Center', address_2=''),
+                     method='flat_rate:17', products=[5]),
+                staged_2027['checkout_config'], '2027-01-01',
+                lambda a, d, k, nm=city_2027, lc=loc_2027, rt=rate_2027: make_gis_response(a, d, k, lc, [
+                    ('state', 'Colorado', 'Sales', 'taxable', '0.029'),
+                    ('municipal', nm, 'Sales', 'taxable', rt),
+                ]),
+            )
+            self.assertEqual(len(q27['5']), 2)
+
+        # 8. Guard against runbook CLI drift: deploy_commerce_release_b.py activate uses --confirm-policy-sha256.
+        commerce_doc = (ROOT / 'docs' / 'operations' / 'commerce.md').read_text(encoding='utf-8')
+        self.assertNotIn('--confirm-sha256', commerce_doc)
+        self.assertIn('--component checkout-tax', commerce_doc)
+        self.assertIn('--confirm-policy-sha256 "$NEW_WORKER_SHA"', commerce_doc)
 
 
 if __name__ == '__main__':
