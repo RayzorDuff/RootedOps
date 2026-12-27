@@ -12,7 +12,7 @@ from time import monotonic
 from customer_signals import ERPRequestError
 from payment_reconciliation import post_and_verify
 
-METHOD = re.compile(r'[a-z][a-z0-9_]{0,63}:[0-9]{1,10}')
+METHOD = re.compile(r'(?=[a-z0-9_-]{1,64}:)[a-z][a-z0-9]*(?:[_-][a-z0-9]+)*:[0-9]{1,10}')
 DUE_LIMIT = 20
 TIME_BUDGET = 45  # Seconds. The rest of the worker's run belongs to order admission.
 
