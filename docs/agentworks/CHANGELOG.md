@@ -7,3 +7,6 @@ While the major number is 0: a **patch** fixes behaviour and needs no migration 
 ## [0.1.0] - unreleased
 
 Release candidate. Not tagged, not deployed and not live qualified. See [release notes](releases/0.1.0.md).
+
+- Added: multi-repository workspaces, maintenance hold, deployment command, nginx boot retry, isolated worker containers, check monitor, publication handoff verifier, release manifest and installed stamp.
+- Changed: `authorize-repo` adds access instead of replacing it. Operator action: use `withdraw-repo` or `--replace` to narrow, and reinstall the broker.

@@ -284,6 +284,12 @@ Reasons are `quota_exhausted`, `auth_failed`, `context_exhausted`, `wrong_harnes
 
 After a restart, run `reconcile --discover --token-file "$OMNIGENT_TOKEN"`. The client pages the complete session list and reads each RootedOps-labelled session (Omnigent has no label filter). If any page fails, reconciliation runs without a listing rather than on a partial one, so a missing session is never taken as proof that nothing was dispatched. A saved listing (`--sessions listing.json`) is still accepted. Reconciliation expires lapsed reservations and applies observed session status. It never relaunches. A dispatch that was prepared but not confirmed becomes `dispatch_uncertain` after five minutes and needs `resolve-dispatch TASK --outcome not_dispatched|dispatched --evidence "..."`. Two sessions with one dispatch key, missing session status and uncertain effects are listed under `operator_required`.
 
+#### Moving work to another session or host
+
+Omnigent 0.24.0 can file a session into a project, rename, label, archive, switch its agent and bind another runner. It has no operation that moves an existing session to another host or workspace. Its fork operation (`POST /v1/sessions/{id}/fork`) does accept a host and workspaces and copies the history, which carries private conversation content into the other account; RootedOps does not call it. Project filing is organizational and grants nothing.
+
+To reassign issue work, keep the task and replace the attempt: record a verified checkpoint, `prepare-handoff`, `authorize-handoff`, then provision. The replacement continues each repository from its published task branch in a new workspace, and the previous one is retained. Conversation history does not travel.
+
 #### Holding work for maintenance
 
 `hold --reason "..."` stops new reservations, workspace provisioning and prompt releases. It does not stop, message or change a running session. `drain-status` lists the active attempts, their accounts and sessions, and which have no verified checkpoint yet (`unpreserved`). Preserve or finish those before stopping a worker host; `resume-work` lifts the hold. The hold covers only work started through this store: sessions opened directly in Omnigent are not listed, so also check the web UI.
