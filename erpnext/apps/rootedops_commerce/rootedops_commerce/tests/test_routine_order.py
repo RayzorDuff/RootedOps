@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import frappe
 from frappe.tests import IntegrationTestCase
-from frappe.utils import today
+from frappe.utils import add_days, today
 
 from rootedops_commerce.clover_payment import read_routine_capture, reconcile_capture
 from rootedops_commerce.co_gis_policy import dynamic_evidence_id
@@ -16,14 +16,15 @@ from rootedops_commerce.diagnostics import commerce_rpc
 from rootedops_commerce.external_receipt import canonical
 from rootedops_commerce.order_service import stage_order
 from rootedops_commerce.routine_cash import post_receipt, read_receipt
+from rootedops_commerce.tests.order_worker import as_order_worker, lacking, provision
+from rootedops_commerce.worker_access import check
 from rootedops_commerce.zero_balance import attach, read_routine_zero_balance
-
-from rootedops_commerce.tests.order_worker import as_order_worker, provision
 
 # Every RPC of the worker runs with the worker's own permissions. Administrator would hide a missing grant.
 stage_order, reconcile_capture, read_routine_capture, attach, read_routine_zero_balance, post_receipt, read_receipt = map(
     as_order_worker, (stage_order, reconcile_capture, read_routine_capture, attach, read_routine_zero_balance,
                       post_receipt, read_receipt))
+worker_access = as_order_worker(check)
 
 
 class TestRoutineOrder(IntegrationTestCase):
@@ -191,6 +192,8 @@ class TestRoutineOrder(IntegrationTestCase):
                 ('9810', '10.00', '0.00', None),  # The same taxed order, to be paid in cash
                 ('9811', '10.00', '0.00', None),  # Unseen jurisdiction resolved dynamically via standing routing (#342)
             ):
+                # Cash is usually paid days after the order. The receipt still posts on the day it was received.
+                day = max(start, add_days(today(), -3)) if number == '9810' else today()
                 gift = number in ('9806', '9807')
                 zero = number == '9804' or gift
                 total = {'9801': '10.00', '9802': '7.35', '9803': '2.00', '9804': '0.00', '9805': '2.10',
@@ -341,7 +344,7 @@ class TestRoutineOrder(IntegrationTestCase):
                     # The policy does not list this Item; the signed ERP review supplies its classification.
                     from rootedops_commerce.item_tax_review import approve_item_tax
                     if not cash and not dynamic_unseen:  # The review of the previous order still applies.
-                        review = approve_item_tax(item.name, 'culinary_food', day, 'Synthetic checkout review')
+                        review = approve_item_tax(item.name, 'culinary_food', start, 'Synthetic checkout review')
                     tax['item_classes'].pop(item.name)
                     tax['co_gis']['item_classifications'].clear()
                     quote.update(policy_sha256=hashlib.sha256(canonical(tax)).hexdigest(), item_tax={item.name: dict(
@@ -500,6 +503,20 @@ class TestRoutineOrder(IntegrationTestCase):
         self.assertEqual(frappe.db.get_value('Sales Order', staged['sales_order'], 'docstatus'), 0)
 
         self.assertEqual(read_receipt(json.dumps(receipt), sign(receipt), allow_missing=True), {'status': 'not_posted'})
+        # A missing permission refuses the receipt without any financial effect, is named, and is repaired in place.
+        for doctype, flag in (('Account', 'read'), ('Commerce External Receipt', 'create'), ('Sales Order', 'submit'),
+                              ('Sales Invoice', 'submit'), ('Payment Entry', 'submit')):
+            with self.subTest(doctype=doctype, flag=flag):
+                with lacking(doctype, flag):
+                    self.assertEqual(worker_access()['missing'], [f'{doctype}:{flag}'])
+                    self.assertEqual(read_receipt(json.dumps(receipt), sign(receipt), allow_missing=True), {'status': 'not_posted'})
+                    frappe.db.savepoint('refused')
+                    with self.assertRaises(frappe.PermissionError):
+                        post_receipt(json.dumps(receipt), sign(receipt))
+                    frappe.db.rollback(save_point='refused')
+                self.assertEqual((count('Sales Invoice'), count('Payment Entry')), before)
+                self.assertEqual(frappe.db.get_value('Sales Order', staged['sales_order'], 'docstatus'), 0)
+        self.assertEqual(worker_access(), dict(ready=True, missing=[], dedicated_role=True))
         # The customer pays after the policies were renewed.
         renewed = dict(policy, policy_id='routine-renewed', tax_policy_id='tax-renewed')
         later = dict(receipt, routine_policy_id='routine-renewed')

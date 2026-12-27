@@ -1,9 +1,9 @@
 name: Commerce integration contracts
 on:
   push:
-    paths: ['scripts/commerce_history_*', 'scripts/commerce_frappe_ci.sh', 'scripts/commerce_ecwid_*', 'integrations/commerce/shipment_notifications.py', 'integrations/commerce/paid_completion.py', 'integrations/commerce/cash_orders.py', 'tests/php/commerce-admin-orders-native.php', 'erpnext/apps/rootedops_commerce/rootedops_commerce/routine_cash.py', 'erpnext/apps/rootedops_commerce/rootedops_commerce/tests/test_routine_order.py', '.github/workflows/commerce-integration.yml']
+    paths: ['scripts/commerce_history_*', 'scripts/commerce_frappe_ci.sh', 'scripts/commerce_ecwid_*', 'integrations/commerce/shipment_notifications.py', 'integrations/commerce/paid_completion.py', 'integrations/commerce/cash_orders.py', 'tests/php/commerce-admin-orders-native.php', 'erpnext/apps/rootedops_commerce/rootedops_commerce/routine_cash.py', 'erpnext/apps/rootedops_commerce/rootedops_commerce/worker_access.py', 'erpnext/apps/rootedops_commerce/rootedops_commerce/diagnostics.py', 'erpnext/apps/rootedops_commerce/rootedops_commerce/tests/**', 'scripts/erpnext_identity_frappe.py', 'config/erpnext-integration-identities/**', '.github/workflows/commerce-integration.yml']
   pull_request:
-    paths: ['integrations/commerce/**', 'erpnext/apps/rootedops_commerce/**', 'tests/test_commerce*', 'tests/php/commerce-*-native.php', 'scripts/commerce_woo_webhook_ci.sh', 'scripts/commerce_history_*', 'wordpress/dank-mu-plugins/rootedops-jurisdiction.php', 'wordpress/dank-mu-plugins/rootedops-fulfillment.php', '.github/workflows/commerce-integration.yml']
+    paths: ['integrations/commerce/**', 'erpnext/apps/rootedops_commerce/**', 'scripts/erpnext_identity_frappe.py', 'config/erpnext-integration-identities/**', 'tests/test_commerce*', 'tests/php/commerce-*-native.php', 'scripts/commerce_woo_webhook_ci.sh', 'scripts/commerce_history_*', 'wordpress/dank-mu-plugins/rootedops-jurisdiction.php', 'wordpress/dank-mu-plugins/rootedops-fulfillment.php', '.github/workflows/commerce-integration.yml']
 permissions:
   contents: read
 jobs:
@@ -121,6 +121,34 @@ jobs:
             -v "$PWD/scripts/commerce_history_accounting_erp.py:/opt/history/commerce_history_accounting_erp.py:ro" \
             -v "$PWD/scripts/commerce_history_readback_erp.py:/opt/history/commerce_history_readback_erp.py:ro" \
             frappe/erpnext:v16.13.0 /opt/commerce_frappe_ci.sh
+  # Production images follow ERPNext version 16. Newer releases add permission checks to the documents the worker posts.
+  frappe-current:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: synthetic-ci-only
+          MARIADB_ROOT_HOST: '%'
+        ports: ['3306:3306']
+        options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=5s --health-retries=20
+      redis:
+        image: redis:7.2-alpine
+        ports: ['6379:6379']
+    steps:
+      - uses: actions/checkout@v4
+      - name: Post orders as the order worker on a recent ERPNext release
+        shell: bash
+        run: |
+          set -o pipefail
+          docker run --rm --network host --entrypoint bash -e COMMERCE_NATIVE_CI=1 \
+            -e COMMERCE_TEST_MODULE=rootedops_commerce.tests.test_routine_order \
+            -v "$PWD/erpnext/apps/rootedops_commerce:/opt/rootedops_commerce:ro" \
+            -v "$PWD/scripts/commerce_frappe_ci.sh:/opt/commerce_frappe_ci.sh:ro" \
+            -v "$PWD/scripts/erpnext_identity_frappe.py:/opt/identity/erpnext_identity_frappe.py:ro" \
+            -v "$PWD/config/erpnext-integration-identities:/opt/identity/profiles:ro" \
+            frappe/erpnext:v16.64.1 /opt/commerce_frappe_ci.sh
   appsmith-harness-contracts:
     name: SignatureGate offline harness contracts (not browser E2E)
     runs-on: ubuntu-latest
