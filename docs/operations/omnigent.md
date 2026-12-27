@@ -284,6 +284,10 @@ Reasons are `quota_exhausted`, `auth_failed`, `context_exhausted`, `wrong_harnes
 
 After a restart, run `reconcile --discover --token-file "$OMNIGENT_TOKEN"`. The client pages the complete session list and reads each RootedOps-labelled session (Omnigent has no label filter). If any page fails, reconciliation runs without a listing rather than on a partial one, so a missing session is never taken as proof that nothing was dispatched. A saved listing (`--sessions listing.json`) is still accepted. Reconciliation expires lapsed reservations and applies observed session status. It never relaunches. A dispatch that was prepared but not confirmed becomes `dispatch_uncertain` after five minutes and needs `resolve-dispatch TASK --outcome not_dispatched|dispatched --evidence "..."`. Two sessions with one dispatch key, missing session status and uncertain effects are listed under `operator_required`.
 
+#### Holding work for maintenance
+
+`hold --reason "..."` stops new reservations, workspace provisioning and prompt releases. It does not stop, message or change a running session. `drain-status` lists the active attempts, their accounts and sessions, and which have no verified checkpoint yet (`unpreserved`). Preserve or finish those before stopping a worker host; `resume-work` lifts the hold. The hold covers only work started through this store: sessions opened directly in Omnigent are not listed, so also check the web UI.
+
 #### Recovering an interrupted task
 
 When a worker stops mid-task, for example on allowance exhaustion, its unpublished work exists only in its workspace. `scripts/ai_task_recovery.py` turns that workspace into a verified checkpoint and prepares the handoff, using the same store. Run it as the worker account that owns the workspace. It refuses to read another account's workspace (`cross_account_refused`).

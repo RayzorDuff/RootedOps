@@ -264,6 +264,7 @@ def provision(store, task_id, provisioner, *, extra=None, github=None, hours=12,
     ``extra`` maps further repositories to capability profiles when the governing
     assignment needs coordinated changes; each must already be authorized.
     """
+    orch.require_no_maintenance_hold(store)  # before the broker grants anything
     now = now or orch.utc_now()
     record = assignment(store, task_id)
     _require(record["phase"] == "assigned", "invalid_phase", "the assignment is not open", phase=record["phase"])

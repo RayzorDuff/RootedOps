@@ -491,6 +491,47 @@ def task_identity(content, idempotency_key):
     return "task-" + digest(submission_key)[:20], submission_key
 
 
+# ---------------------------------------------------------------- maintenance
+
+def maintenance_hold(store):
+    row = store.db.execute("SELECT value FROM meta WHERE key='maintenance_hold'").fetchone()
+    return json.loads(row["value"]) if row else None
+
+
+def set_maintenance_hold(store, reason, *, now=None, actor="operator"):
+    """Stop new work starting before maintenance. Sessions already running are not touched."""
+    _require(isinstance(reason, str) and reason.strip(), "reason_required", "say why work is held")
+    hold = {"reason": reason.strip()[:300], "actor": actor, "since": iso(now or utc_now())}
+    with store.transaction() as db:
+        db.execute("INSERT OR REPLACE INTO meta VALUES ('maintenance_hold', ?)", (json.dumps(hold),))
+    return hold
+
+
+def clear_maintenance_hold(store):
+    with store.transaction() as db:
+        cleared = db.execute("DELETE FROM meta WHERE key='maintenance_hold'").rowcount
+    return {"cleared": bool(cleared)}
+
+
+def require_no_maintenance_hold(store):
+    hold = maintenance_hold(store)
+    _require(hold is None, "maintenance_hold", "no new work starts while maintenance is held", **(hold or {}))
+
+
+def drain_status(store):
+    """What maintenance would interrupt, and whether each piece has a verified checkpoint to resume from."""
+    rows = store.db.execute("SELECT task_id, attempt_id, state, session_id, worker FROM attempts "
+                            "WHERE state IN (?,?,?,?) ORDER BY created_at", ACTIVE_ATTEMPT_STATES).fetchall()
+    active = []
+    for row in rows:
+        worker = json.loads(row["worker"])
+        active.append({"task_id": row["task_id"], "attempt_id": row["attempt_id"], "state": row["state"],
+                       "session_id": row["session_id"], "linux_account": worker.get("linux_account"),
+                       "verified_checkpoint": _latest_verified_checkpoint(store, row["task_id"]) is not None})
+    return {"hold": maintenance_hold(store), "active": active,
+            "drained": not active, "unpreserved": [a["task_id"] for a in active if not a["verified_checkpoint"]]}
+
+
 def submit(store, spec, *, now=None, actor="operator"):
     """Create a task, or return the existing one for a duplicate submission."""
     now = now or utc_now()
@@ -714,6 +755,7 @@ def reserve(store, task_id, worker_id, routing_state, *, now=None, actor="operat
     active reservation deducted, so two concurrent callers cannot both claim
     the last allowance of a pool: the second sees the first's row.
     """
+    require_no_maintenance_hold(store)
     now = now or utc_now()
     housekeeping(store, now)
     with store.transaction() as db:
@@ -1024,6 +1066,7 @@ def provision(store, task_id, provisioner, *, now=None, actor="provisioner"):
     operator may retry or release the reservation. Idempotent: an attempt that
     already has a receipt is returned unchanged.
     """
+    require_no_maintenance_hold(store)
     now = now or utc_now()
     with store.transaction():
         task = store.task(task_id)
@@ -1360,6 +1403,7 @@ def release_prompt(store, task_id, *, now=None, actor="operator", billing=None):
     eligibility is re-verified now (credentials, allowance and evidence can
     change after launch); a refusal releases nothing.
     """
+    require_no_maintenance_hold(store)
     now = now or utc_now()
     authorize_billing(store, task_id, billing, now=now, actor=actor, stage="release_prompt")
     with store.transaction():
@@ -2152,6 +2196,10 @@ def build_parser():
     p.add_argument("task_id")
     p = sub.add_parser("history", help="append-only task history")
     p.add_argument("task_id")
+    p = sub.add_parser("hold", help="stop new work starting, before maintenance")
+    p.add_argument("--reason", required=True)
+    sub.add_parser("resume-work", help="lift the maintenance hold")
+    sub.add_parser("drain-status", help="active attempts and whether each has a verified checkpoint")
     p = sub.add_parser("reconcile", help="recover after restart (never relaunches)")
     src = p.add_mutually_exclusive_group()
     src.add_argument("--sessions", help="Omnigent session listing JSON (labels carry dispatch keys)")
@@ -2196,6 +2244,12 @@ def main(argv=None):
             out = classify(_read_json(args.spec), now=now)
         elif c == "provision":
             out = provision(store, args.task_id, _provisioner(args), now=now, actor=a)
+        elif c == "hold":
+            out = set_maintenance_hold(store, args.reason, now=now, actor=a)
+        elif c == "resume-work":
+            out = clear_maintenance_hold(store)
+        elif c == "drain-status":
+            out = drain_status(store)
         elif c == "queue":
             out = queue(store, include_terminal=args.all)
         elif c == "recommend":
