@@ -464,7 +464,10 @@ def inspect_mp_db(
     """Read-only inspection and 4-way classification of a MushroomProcess PostgreSQL database."""
     mp_repo = mp_repo.resolve()
     rebuild_files = resolve_mp_rebuild_plan(mp_repo)
-    base_files = collect_sql_with_includes(mp_repo, rebuild_files[:1])
+    # A release-bounded MushroomProcess rebuilds from a current base that holds every
+    # table, so an existing database is recognized by the historical bootstrap tables.
+    bootstrap = mp_repo / "schema/pgsql/history/bootstrap/001_tables.sql"
+    base_files = collect_sql_with_includes(mp_repo, [bootstrap] if bootstrap.is_file() else rebuild_files[:1])
     all_schema_files = collect_sql_with_includes(mp_repo, rebuild_files)
     base_tables = extract_expected_tables(mp_repo, base_files)
     expected_tables = extract_expected_tables(mp_repo, all_schema_files)
