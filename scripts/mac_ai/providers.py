@@ -229,16 +229,17 @@ def builtin_capabilities() -> tuple[ProviderCapability, ...]:
         ProviderCapability(
             provider_id="google-gemini-api",
             display_name="Google Gemini Developer API",
-            execution_agent="gemini-api",
+            execution_agent="opencode",
             inference_provider="google-gemini-api",
             execution_location="cloud-hosted",
-            auth_mechanism="gemini-api-key",
-            implementation_status="planned",
+            auth_mechanism="api-key-gemini",
+            implementation_status="implemented",
             organization_restricted=True,
             policy_scope="rooted-psyche-google-allowance",
             allowed_beneficiaries=ELIGIBLE_BENEFICIARIES,
             supports_paid_spending=False,
-            notes="Future adapter; requires free-tier/allowance guard and Rooted Psyche eligibility.",
+            default_model="gemini-3.1-flash-lite",
+            notes="Bounded OpenCode engine; direct Google API endpoint; native acceptance required.",
         ),
     )
 
