@@ -184,3 +184,30 @@ It refuses unlisted, changed or unexpected content. Adding `--import-for-review`
 - Omnigent does not run these checks. Typing into a session before `bind-session` bypasses them.
 - `bind-session` is your statement that this browser session serves this task; browser sessions carry no dispatch label, so `ai_worker_orchestration.py reconcile` cannot rediscover them and will ask you to resolve them.
 - Workspace isolation is not isolation between sessions on one Linux account.
+
+## Project-wide closure readiness
+
+The commands above close work AgentWorks launched. `scripts/agentworks_lifecycle_report.py` covers every open issue and pull request, and can be run periodically without a worker rereading the project:
+
+```bash
+python3 scripts/agentworks_lifecycle_report.py --repo RayzorDuff/RootedOps report \
+  --register ~/.agentworks/lifecycle/register.json --store "$STORE" \
+  --checkout . --deployed-revision "$DEPLOYED_SHA" \
+  --out ~/.agentworks/lifecycle/report.json --markdown ~/.agentworks/lifecycle/report.md
+```
+
+For each item it shows related pull requests (those that mention it), whether their merges are in the deployed revision, AgentWorks assignments with their attempts and verified commit, and the reviewed disposition. Set `--deployed-revision` from the deployment record of the component concerned; components deploy separately.
+
+The register is a private JSON list. Each entry has `number`, `class`, `evidence`, `residual`, `successor`, `needs`, `confidence`, `comment`, `proposed_issues` and `assessed_updated_at` (the item's GitHub `updated_at` when it was read). The classes are listed at the top of the script. An item that changed after assessment becomes `reassess`. A merged pull request alone leaves it `unassessed`. Outputs are owner-only and refused inside a Git checkout.
+
+To close a reviewed batch:
+
+```bash
+python3 scripts/agentworks_lifecycle_report.py --repo RayzorDuff/RootedOps plan \
+  --register "$REGISTER" --item 123 --item 124 --out ~/.agentworks/lifecycle/plan.json
+# Read every comment in the plan, then:
+python3 scripts/agentworks_lifecycle_report.py --repo RayzorDuff/RootedOps close \
+  --plan ~/.agentworks/lifecycle/plan.json --approve "$DIGEST" --receipt ~/.agentworks/lifecycle/receipt.json
+```
+
+`plan` refuses an item with no evidence or comment, a residual without a successor issue, low confidence, an open assignment, or (for completed work) an open related pull request. `close` needs the digest of that exact plan, checks the whole batch is unchanged before writing, and can be rerun after an interruption. It closes and comments only: it never merges, deletes a branch, removes a workspace or creates an issue.
