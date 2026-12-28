@@ -50,7 +50,7 @@ ready
 step "Reproduce the drift: sources newer than the image in the shared volume (the retired deploy path)"
 git archive "$HEAD_SHA" erpnext/apps/rootedops_commerce |
   sudo docker exec -i -u 0 erpnext-backend tar -xf - -C /home/frappe/frappe-bench/apps/rootedops_commerce --strip-components=3
-sudo docker exec -u 0 erpnext-backend chown -R frappe:frappe /home/frappe/frappe-bench/apps/rootedops_commerce
+sudo docker exec -u 0 erpnext-backend chown -R frappe /home/frappe/frappe-bench/apps/rootedops_commerce
 bench_ migrate >/dev/null
 "${COMPOSE[@]}" restart "${SERVICES[@]}"; ready
 expected="$(git diff --name-only "$IMAGE_SOURCE" "$HEAD_SHA" -- erpnext/apps | wc -l)"
