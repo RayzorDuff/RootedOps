@@ -299,6 +299,7 @@ def lifecycle(fixture, rows, publish):
         subprocess.run(['docker', 'exec', '-w', '/home/frappe/frappe-bench', 'commerce-erp-http', 'bench', '--site',
                         'erp-test.danks.store', 'set-config', '--parse', key, repr(value)], check=True,
                        capture_output=True, text=True)
+        time.sleep(65)  # The running ERPNext server keeps its site settings for up to a minute.
 
     site_config('commerce_clover_capture_pilot', {'enabled': True})
     mappings = {str(r['woo_variation'] or r['woo_product']): {
