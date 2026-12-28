@@ -190,6 +190,11 @@ def refund_line(invoice, item, tax, cash_account):
     from erpnext.accounts.doctype.sales_invoice.sales_invoice import make_sales_return
 
     _disposable()
+    # ERPNext's installer marks customers as receivable; this minimal site may not have it, and without it
+    # ERPNext books a payment to a customer with the wrong sign.
+    found = frappe.db.get_value('Party Type', 'Customer', 'account_type')
+    frappe.db.set_value('Party Type', 'Customer', 'account_type', 'Receivable')
+    frappe.clear_cache()
     note = make_sales_return(invoice)
     note.set('items', [row for row in note.items if row.item_code == item])
     note.update_stock = 0
@@ -210,7 +215,7 @@ def refund_line(invoice, item, tax, cash_account):
     payment.insert()
     payment.submit()
     frappe.db.commit()
-    print(json.dumps(dict(credit_note=note.name, payment=payment.name)))
+    print(json.dumps(dict(credit_note=note.name, payment=payment.name, customer_account_type_before=found)))
 
 
 def setup_publisher(email):
