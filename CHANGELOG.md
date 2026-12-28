@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Deploy ERPNext app code only from the persistent image (#361). `erpnext/deploy.sh` no longer copies sources into a running container: it refuses an image without the commit's code, mirrors the apps into the shared volume from that image and verifies file hashes in every service. Build and promote the image before deploying.
+
 ## [1.8.0] - 2026-12-28
 
 - AgentWorks 0.1.0 (#344), the first separately versioned AgentWorks release: tasks spanning repositories get a workspace for each; repository authorization is additive; a maintenance hold and one-command deployment with rollback; moving work between worker accounts; history search and legacy workspace retirement. Existing host workers are retained; worker containers stay disabled. Not deployed or live qualified; see the [AgentWorks changelog](docs/agentworks/CHANGELOG.md).

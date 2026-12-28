@@ -33,7 +33,7 @@ class ReleaseTests(unittest.TestCase):
         self.args = SimpleNamespace(repo=self.repo, mp_repo=self.mp, dotenv=self.env, python=None, profile=None, state_dir=self.base / 'state',
                                     systemd_dir=self.base / 'systemd', run_dir=self.base / 'run', runtime_user='worker')
         self.args.state_dir.mkdir(mode=0o700)
-        self.host = dict(running=True, migrations=2, identity=False, grants=False, app='old', plugins=False, n8n='update', published=True,
+        self.host = dict(running=True, migrations=2, identity=False, grants=False, app='old', image='new', plugins=False, n8n='update', published=True,
                          revision='a' * 40, dirty='', branch='main', receiver=True)
         self.changes, self.failing = [], None
         p = patch.object(release.deploy, 'check_venv_psycopg', lambda path: dict(ok=True, version='3')); p.start(); self.addCleanup(p.stop)
@@ -85,8 +85,9 @@ class ReleaseTests(unittest.TestCase):
         if 'psql' in text:
             return ok('true' if h['grants'] else 'false') if input != 'GRANTS' else self.change('grants', grants=True)
         if 'sha256sum' in text:
-            return ok(hashlib.sha256((h['app'] if 'exec' in argv else 'old').encode()).hexdigest() + '  hooks.py\n')
+            return ok(hashlib.sha256((h['app'] if 'exec' in argv else h['image']).encode()).hexdigest() + '  hooks.py\n')
         if 'erpnext/deploy.sh' in text:
+            self.assertEqual(argv[-2:], ['--revision', h['revision']])  # pinned: never pulls
             return self.change('erpnext', app='new')
         if 'deploy_wordpress.sh' in text:
             if '--dry-run' in argv:
@@ -136,6 +137,13 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.plan()['steps']['erp_order_identity']['http_status'], 403)
         self.assertIn('erp_order_identity', release.Release(self.args, run=self.run_host).verify()['not_current'])
 
+    def test_a_stale_persistent_image_blocks_the_deployment_instead_of_patching_containers(self):
+        self.host.update(image='old')
+        plan = self.plan()
+        self.assertEqual(plan['blocked'], ['erpnext_app'])
+        self.assertEqual(plan['steps']['erpnext_app']['image_files_differ'], 1)
+        self.assertEqual(self.changes, [])
+
     def test_upgrade_repeat_and_verify(self):
         self.host['stock_role_exists'] = True  # Existing C.5.2 stock role with old grants before identity reconciliation!
         plan = self.plan()
@@ -146,7 +154,6 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(plan['steps']['mushroomprocess_migrations']['pending_first'], 2)
         self.assertTrue(plan['steps']['mushroomprocess_migrations']['has_pending_migrations'])
         self.assertEqual(plan['steps']['n8n_workflows']['publish_again'], ['RoCatRequests001'])
-        self.assertIn('image_note', plan['steps']['erpnext_app'])
         report = self.apply(plan['plan_sha256'])
         expected = ['backup', 'migrations', 'identity', 'role_verify', 'grants', 'erpnext', 'wordpress', 'services', 'n8n', 'publish']
         self.assertEqual(self.changes, expected)

@@ -5,14 +5,17 @@ usage() {
   echo 'Usage: scripts/erpnext_image_candidate.sh [--build] [--from-existing-image IMAGE] [--tag rootedops-erpnext:review-NAME]'
   echo 'Default verifies an existing candidate. --build explicitly creates a new candidate.'
   echo '--from-existing-image layers ONLY rootedops_payroll and rootedops_commerce onto an existing image without upgrading ERPNext/Frappe/HRMS/ESS.'
+  echo '--source-revision SHA (with --from-existing-image) takes the app sources from that commit, for a rollback image of installed code.'
 }
 build=false
 tag=""
 from_existing=""
+source_revision=""
 while (($#)); do
   case "$1" in
     --build) build=true; shift ;;
     --from-existing-image) (($# >= 2)) || { usage >&2; exit 2; }; from_existing="$2"; shift 2 ;;
+    --source-revision) (($# >= 2)) && [[ "$2" =~ ^[0-9a-f]{40}$ ]] || { usage >&2; exit 2; }; source_revision="$2"; shift 2 ;;
     --tag) (($# >= 2)) || { usage >&2; exit 2; }; tag="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown argument: $1" >&2; usage >&2; exit 2 ;;
@@ -23,7 +26,12 @@ cd "$root"
 if [[ -z "$from_existing" ]]; then
   [[ -f .env && -f docker/docker-compose.yml ]] || { echo "Missing deployment configuration" >&2; exit 1; }
 fi
-revision="$(git rev-parse HEAD)"
+head_revision="$(git rev-parse HEAD)"
+revision="${source_revision:-$head_revision}"
+if [[ -n "$source_revision" ]]; then
+  [[ -n "$from_existing" ]] || { echo "--source-revision requires --from-existing-image" >&2; exit 2; }
+  git cat-file -e "$source_revision^{commit}" || { echo "Unknown source revision" >&2; exit 1; }
+fi
 tag="${tag:-rootedops-erpnext:review-${revision:0:12}}"
 [[ "$tag" =~ ^rootedops-erpnext:review-[a-zA-Z0-9_.-]+$ ]] ||
   { echo "Refusing non-candidate image tag: $tag" >&2; exit 2; }
@@ -37,9 +45,8 @@ if "$build"; then
     context=$(mktemp -d)
     trap 'rm -rf -- "$context"' EXIT
     cp "${FLIT_WHEEL:?supply reviewed flit_core 3.12.0 wheel}" "$context/flit_core-3.12.0-py3-none-any.whl"
-    git archive "$revision" docker/erpnext-apps-overlay.Dockerfile \
-      erpnext/apps/rootedops_commerce erpnext/apps/rootedops_payroll | \
-      tar -xf - -C "$context"
+    git archive "$head_revision" docker/erpnext-apps-overlay.Dockerfile | tar -xf - -C "$context"
+    git archive "$revision" erpnext/apps/rootedops_commerce erpnext/apps/rootedops_payroll | tar -xf - -C "$context"
     sudo -n docker build --network none --pull=false \
       -f "$context/docker/erpnext-apps-overlay.Dockerfile" \
       --build-arg "BASE_IMAGE=${from_existing}" \
