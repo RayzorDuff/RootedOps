@@ -263,7 +263,9 @@ class Coordinator:
 
     def backup(self, release_dir, journal):
         directory = self.state / "backups" / f"{now().replace(':', '')}-{self.sha[:12]}"
-        directory.mkdir(parents=True, mode=0o700)
+        directory.parent.mkdir(parents=True, exist_ok=True)
+        directory.parent.chmod(0o700)  # mkdir's mode applies only to the last directory it creates
+        directory.mkdir(mode=0o700)
         record = {"directory": str(directory), "files": {}, "workers": {}}
         for relative in ROOT_FILES:
             path = self.root / relative
