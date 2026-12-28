@@ -24,6 +24,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+import traceback
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_opener, urlopen
@@ -32,6 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'integrations/commerce'))
 sys.path.insert(0, str(ROOT / 'scripts'))
 import cash_orders
+import checkout_tax
 import inbox as inbox_module
 from checkout_tax import KEY_ENV
 from destination_jurisdiction import address_identity, policy_digest
@@ -138,6 +140,17 @@ def wait_for(url, headers):
     raise AssertionError(f'{url} did not start')
 
 
+def explain_verification(recorded, config):
+    """The service answers a refusal with a code only. Repeat the last request here to show why."""
+    if not recorded.exists():
+        return
+    try:
+        checkout_tax.issue(recorded.read_bytes(), config, os.environ[KEY_ENV], int(time.time()))
+    except Exception:
+        print(recorded.read_text()[:3000])
+        traceback.print_exc()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--facts', required=True, type=Path)
@@ -192,7 +205,7 @@ def main(argv=None):
                                  env=dict(os.environ, COMMERCE_CHECKOUT_TAX_TOKEN=SERVICE_TOKEN)),
                 subprocess.Popen([sys.executable, str(ROOT / 'scripts/commerce_tls_front_ci.py'),
                                   '--certificate', str(args.private / 'tax.pem'), '--key', str(args.private / 'tax.key'),
-                                  '--listen', '8443', '--target', '8104'])]
+                                  '--listen', '8443', '--target', '8104', '--record', str(args.private / 'verify.json')])]
     plugin = Path(os.environ['COMMERCE_WP_ROOT']) / 'wordpress/wp-content/mu-plugins/ci-checkout-tax.php'
     settings = base64.b64encode(json.dumps({
         'url': 'https://127.0.0.1:8443/verify', 'token': SERVICE_TOKEN, 'site_key': SITE,
@@ -203,6 +216,9 @@ def main(argv=None):
     try:
         wait_for('http://127.0.0.1:8104/health', {'Authorization': 'Bearer ' + SERVICE_TOKEN})
         taxed_order(fixture, rows, bag, culture, policy, store, method, accounts, mappings)
+    except AssertionError:
+        explain_verification(args.private / 'verify.json', dict(channel_tax_policy=policy, mappings=mappings))
+        raise
     finally:
         plugin.unlink()
         for service in services:

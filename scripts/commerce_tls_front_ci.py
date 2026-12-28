@@ -16,12 +16,16 @@ def main():
     parser.add_argument('--key', required=True)
     parser.add_argument('--listen', type=int, required=True)
     parser.add_argument('--target', type=int, required=True)
+    parser.add_argument('--record', help='keep the last request body, to explain a refusal; synthetic data only')
     args = parser.parse_args()
     upstream = build_opener(ProxyHandler({})).open
 
     class Forward(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
             body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
+            if args.record:
+                with open(args.record, 'wb') as last:
+                    last.write(body)
             request = Request(f'http://127.0.0.1:{args.target}{self.path}', data=body, headers={
                 name: self.headers[name] for name in ('Authorization', 'Content-Type') if self.headers[name]})
             try:
