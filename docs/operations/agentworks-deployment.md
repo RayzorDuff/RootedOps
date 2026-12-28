@@ -1,6 +1,133 @@
 # AgentWorks deployment and upgrade
 
-Operator record and interim runbook, 2026-12-26. See #333 and #337. Keep Omnigent v0.24.0 pinned.
+Install or upgrade AgentWorks on the existing host. Omnigent stays at 0.24.0. Existing host workers, their sessions and their workspaces are kept; worker containers are not started.
+
+- [Production procedure](#production-procedure)
+- [Acceptance checklist](#acceptance-checklist)
+- [Rollback](#rollback)
+- [How the deployment command behaves](#one-command-for-the-whole-deployment)
+
+## Production procedure
+
+Run as the operator account (an administrator, not a worker) unless a step says otherwise. Every step is pinned to one full commit ID: the one that was reviewed and whose checks passed.
+
+### 1. Pin the revision
+
+Use a new clone, so an existing checkout with local changes is left alone.
+
+```bash
+export SHA=FULL_40_CHARACTER_APPROVED_COMMIT
+git clone https://github.com/RayzorDuff/RootedOps.git ~/agentworks-release
+cd ~/agentworks-release && git checkout --detach "$SHA"
+test "$(git rev-parse HEAD)" = "$SHA" && test -z "$(git status --porcelain)" \
+  && python3 scripts/agentworks_release.py manifest > ~/agentworks-manifest-"$SHA".json
+```
+
+Keep this checkout at `$SHA` until the deployment is accepted: rollback uses it.
+
+### 2. Discover what is installed (read-only)
+
+```bash
+python3 --version                                   # 3.12 or newer
+python3 scripts/agentworks_release.py installed /usr/local/libexec/rootedops-github
+python3 scripts/agentworks_deploy.py status --approved-sha "$SHA" --role operator
+sudo python3 scripts/agentworks_deploy.py status --approved-sha "$SHA" --role root
+rootedops-github health
+rootedops-github list
+bash scripts/omnigent_rollout.sh plan --approved-sha "$SHA"
+df -h /var/lib "$HOME"; free -h
+```
+
+`not_installed` from the second command means the installed broker predates release stamps.
+
+`plan` needs the private rollout configuration, described in [Omnigent rollout](omnigent.md); its `env_file` must name the production `.env`. Read its `actions`. `unchanged` means the server is not touched. `recreate` means it restarts once, and worker hosts reconnect; if you did not expect that, stop and compare `current` with `desired_hashes` (a different checkout path changes a relative agent-directory mount). It never needs `--allow-postgres-recreate` for this release.
+
+An older installed broker does not report permission gaps. Compare `installation_permissions` from `health` with each repository's capabilities from `list`. A scope that asks for more than the installation accepted makes acceptance fail; accept the pending permission on the installation or withdraw the capability first.
+
+### 3. Hold new work and check activity
+
+```bash
+python3 scripts/ai_worker_orchestration.py hold --reason "AgentWorks deployment"
+python3 scripts/ai_worker_orchestration.py drain-status
+ps -o user,pid,etime,args -u ai-rooted,ai-dank,ai-edanks | grep -Ei 'claude|codex|opencode|antigravity|runner' | grep -v grep
+```
+
+`store_missing` on a first installation is expected: skip this step, and the deployment command creates the store and holds work itself.
+
+The hold stops orchestrated dispatch only. It does not stop someone starting a session in the web UI, so tell the people who use it. Wait for running work to finish. Deployment does not restart worker hosts, so idle and interactive sessions survive it; a server `recreate` interrupts their connection briefly.
+
+### 4. Prepare backups
+
+Run the standard [backup](backup-and-recovery.md) and confirm it completed. The deployment command then takes its own copies before changing anything, under `/var/lib/agentworks/backups`: the broker files and database, the orchestration store, worker host settings, and an online Omnigent component backup whose database dump it restores into a throwaway container. It does not copy worker workspaces or native transcripts, and does not change them.
+
+### 5. Deploy
+
+Write `/etc/agentworks/deploy.json` once ([format](#one-command-for-the-whole-deployment)), setting `source` to the absolute path of `~/agentworks-release`. Then:
+
+```bash
+sudo python3 scripts/agentworks_deploy.py deploy --approved-sha "$SHA"
+```
+
+It stops before changing anything if work is active or a preflight fails. After a failure or interruption, run the same command again or [roll back](#rollback). Keep the output: it names the backup directory and `restart_when_idle`.
+
+### 6. Verify the credential broker
+
+```bash
+rootedops-github health
+```
+
+Expect `permission_gaps` and `unreachable_repositories` to be empty. `pending_installation_approval` lists permissions registered on the App but not yet accepted on the installation; it fails acceptance only when an authorized scope needs one.
+
+### 7. Reconnect workers
+
+For each account in `restart_when_idle`, and only when it has no running session:
+
+```bash
+sudo systemctl --user -M ai-dank@ restart omnigent-host.service
+```
+
+Then confirm every worker host shows online in Omnigent. An account that is busy can be restarted later; until then it keeps its previous host settings.
+
+### 8. Accept, then release the hold
+
+Work through the checklist below, then:
+
+```bash
+python3 scripts/ai_worker_orchestration.py resume-work
+```
+
+## Acceptance checklist
+
+- [ ] `sudo python3 scripts/agentworks_deploy.py deploy --approved-sha "$SHA"` run again reports `"changed": []` and every check true.
+- [ ] `python3 scripts/agentworks_release.py installed /usr/local/libexec/rootedops-github` shows 0.1.0 and `$SHA`.
+- [ ] `bash scripts/omnigent_rollout.sh verify` passes.
+- [ ] Sign-in through the production identity provider works, and a conversation from before the deployment opens with its history.
+- [ ] Every worker host is online under the same name as before.
+- [ ] In a new session on a restarted worker, `git fetch` and `gh pr view` work for an assigned repository through the broker.
+- [ ] In the same session, a repository that was not assigned is refused.
+- [ ] One native turn completes on each harness you rely on, and each account's provider sign-in is unchanged.
+- [ ] Enforcement is in the same mode as before, no new dispatch is scheduled, and no provider was added.
+- [ ] `drain-status` shows the hold you expect before `resume-work`, and none after.
+
+Record the results with the commit ID. A check that was not run is not accepted.
+
+## Rollback
+
+```bash
+cd ~/agentworks-release
+sudo python3 scripts/agentworks_deploy.py rollback
+```
+
+Then restart, when idle, any worker host restarted after the deployment, and release your own hold with `resume-work`. If a server rollout was applied and its Compose definitions must go back too, check out the previously deployed commit and apply it with `omnigent_rollout.sh`.
+
+Limits:
+
+- Databases are never restored over live data. The copies in the backup directory are for a separately decided recovery; restoring the Omnigent dump in place would lose conversations made since.
+- The Omnigent backup is taken with the server running: the database dump is consistent, the `/data` archive is not a single point in time. For one, run `bash scripts/omnigent_rollout.sh backup` in an outage window; it stops the server while it copies.
+- Rollback covers the last deployment only.
+- Assignments, authorizations and tasks created after the deployment stay. Accounts added by `authorize-repo` are removed with `withdraw-repo`.
+- Permissions accepted on the GitHub App installation are not changed back.
+- A reboot has not been tested with the new nginx boot retry.
 
 ## One command for the whole deployment
 
@@ -19,7 +146,7 @@ sudo python3 scripts/agentworks_deploy.py deploy --approved-sha SHA
 sudo python3 scripts/agentworks_deploy.py rollback      # return to the state before it
 ```
 
-It exports the commit to a root-owned `/var/lib/agentworks/releases/SHA` and runs each step under the identity that owns it: preflight, hold and drain, backup, Omnigent rollout, broker, orchestration store, worker host settings, readiness (add your Authentik discovery URL to `readiness_urls`), security acceptance, resume. It stops while work is active (`--allow-active` accepts interrupting checkpointed work). A failed or interrupted run keeps new work held; run the same command again, or roll back. It never restarts a worker host: the result lists the ones to restart when idle. Only this software is touched; no other RootedOps service is upgraded or restarted.
+It exports the commit to a root-owned `/var/lib/agentworks/releases/SHA` and runs each step under the identity that owns it: preflight, hold and drain, backup (including a verified Omnigent backup taken without stopping the server), Omnigent rollout, broker, orchestration store, worker host settings, readiness (add your Authentik discovery URL to `readiness_urls`), security acceptance, resume. It stops while work is active (`--allow-active` accepts interrupting checkpointed work). A failed or interrupted run keeps new work held; run the same command again, or roll back. It never restarts a worker host: the result lists the ones to restart when idle. Only this software is touched; no other RootedOps service is upgraded or restarted.
 
 Security acceptance includes the GitHub App: deployment fails if the installation cannot be reached for an authorized repository, or lacks a permission that a repository policy or active assignment scope asks for. Fix the installation permissions or narrow the scope, then run the command again.
 
@@ -47,20 +174,14 @@ Use a clean checkout at the approved commit that the operator, root and each wor
 - The nginx drop-in retries for a bounded time when the Docker bridge address is not there yet at boot (#338). It takes effect at the next start of nginx and has not been reboot tested. Omnigent already restarts until its sign-in endpoint answers, so it needs no change.
 - Login renewal, orchestration store initialization, enforcement mode changes and repository authorization are still the manual steps below.
 
-## Manual sequence
-1. Preserve interrupted work, private transcripts and verified Git bundles; drain workers before changing their hosts. Do not clean or merge into the dirty production checkout.
-2. Check memory, swap and storage. Use an isolated clean release checkout at the approved merged SHA (PR #336: 254d1751734cf54c1c44bf4081344a9f2e6726ad).
-3. Configure private mode-0600 ~/.config/rootedops/omnigent-rollout.json with compose project docker, sudo -n docker, production env path and private rollout state directory. Initially omit enforcement overlay and agent publication. Run bash scripts/omnigent_rollout.sh plan --approved-sha "$SHA", apply --approved-sha "$SHA", then verify. Preserve PostgreSQL and conversation identities.
-4. Install GitHub broker with sudo bash scripts/install_omnigent_github_broker.sh; verify health after startup. Preserve App key and existing credentials. Grant repository/account profiles explicitly. Render host drop-ins as the target worker with explicit server URL, validate successful output before atomic installation, reload user systemd and restart only idle intended hosts. Preserve host identities.
-5. Initialize orchestration using project-add (project-list does not initialize a missing store). Register exact repository, classification, access, account, beneficiary, GitHub App auth and CI policy; verify project and routing separately.
-6. Back up rollout config and production env. Add docker/docker-compose.omnigent-enforcement.yml to compose_override_files with ROOTEDOPS_ENFORCEMENT=off. Plan/apply/verify. Then change to audit and repeat. Worker drop-in adds PYTHONPATH=/usr/local/lib/rootedops/enforcement and ROOTEDOPS_HOST_ENFORCEMENT=audit without replacing broker ExecStart. Verify live environment, not merely file contents.
-7. Authenticate operator discovery. If public device grant returns 403, use local listener http://127.0.0.1:18080 with correct Host, X-Forwarded-Proto and privately obtained client secret; approve via public browser URL. Poll /oauth/token with form-encoded device grant, not JSON. Validate token with client discover before atomically replacing private token file. Observed lifetime 3600 seconds. Discover container by compose labels rather than assumed name. Never log secrets or device codes.
-8. Verify native execution, broker health, commerce standing authorization, no fence, containers, worker state and timers. Capture baseline before controlled reboot and compare after. Do not run privileged recovery tests on production. Never enable mandatory enforcement before isolated positive and negative qualification.
+## Steps the deployment command leaves to you
 
-## Installer follow-up
-#337 should coordinate these existing component tools with plan/apply/verify/status/resume/rollback, exact SHA, validated atomic config, backup capacity, idempotence, interruption recovery, login renewal, worker identity and service-state preservation. Distinguish missing endpoint, expired token and rejected grant. Handle startup races, CLI compatibility and failed renderer output without overwriting live config. No upstream upgrade or unrelated commerce changes.
+- Broker installation and App configuration on a host that has none: [GitHub App broker](omnigent-github-app.md). Preserve the App key and existing credentials.
+- Project registration: `project-add` (`project-list` does not create a missing store). See [issue lifecycle](omnigent-issue-lifecycle.md).
+- Enforcement mode: do not change it as part of this release. Never enable mandatory enforcement before isolated positive and negative qualification.
+- Operator token renewal. If the public device grant returns 403, use the local listener `http://127.0.0.1:18080` with the production Host and `X-Forwarded-Proto` headers and the privately held client secret, approve in the browser, and poll `/oauth/token` with a form-encoded device grant. Validate with `ai_worker_omnigent_client.py discover` before replacing the token file. Never log secrets or device codes.
 
 ## Qualification disposition
 Operator directed streamlined acceptance and continuation of BookWorks on 2026-12-26. Retain audit mode; operational use is not evidence of mandatory enforcement. Native Claude Sonnet 5.6 execution and manual allow/deny passed on ai-rooted; original fixture unchanged. UI Manual selection before launch resulted in server permission_mode auto; Shift-Tab in native terminal enabled manual and approval/denial worked. Investigate propagation, do not mark it passed. Defer other harnesses, full assignment lifecycle, routing and isolated enforcement/revocation tests. Keep existing credentials until live broker qualification.
 
-See docs/operations/omnigent.md, docs/operations/omnigent-github-app.md and docs/operations/omnigent-issue-lifecycle.md for detailed supported interfaces.
+See [Omnigent](omnigent.md), [GitHub App broker](omnigent-github-app.md) and [issue lifecycle](omnigent-issue-lifecycle.md) for the underlying interfaces.

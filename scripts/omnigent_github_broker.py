@@ -217,7 +217,7 @@ class Broker:
         require(not install.get("suspended_at"), "The GitHub App installation is suspended")
         return signed, install
 
-    def scope_gaps(self, install):
+    def scope_gaps(self, install, registered=None):
         """What authorized repositories and active assignments ask for that the installation cannot give."""
         granted = install.get("permissions") or {}
         gaps, unreachable = [], []
@@ -236,6 +236,10 @@ class Broker:
                 if missing:
                     gaps.append({"repository": name, "scope": "assignment", "assignment": assignment["id"],
                                  "account": assignment["account"], "missing": missing})
+        for gap in gaps:
+            gap["remedy"] = ("accept the pending permission request on the installation"
+                             if not missing_permissions(dict(p.split(":") for p in gap["missing"]), registered or {})
+                             else "add the permission to the App registration, then accept it on the installation")
         return gaps, unreachable
 
     def mint_raw(self, signed, payload):
@@ -548,13 +552,17 @@ class Broker:
             rows = self.db.execute("SELECT at, event, detail FROM audit ORDER BY seq DESC LIMIT 100").fetchall()
             return {"audit": [{"at": a, "event": e, "detail": json.loads(d)} for a, e, d in reversed(rows)]}
         if op == "health":
-            _, install = self.installation()
-            gaps, unreachable = self.scope_gaps(install)
+            signed, install = self.installation()
+            registered = self.api("/app", signed).get("permissions") or {}
+            gaps, unreachable = self.scope_gaps(install, registered)
             return {"ok": True, "owner": install["account"]["login"], "app_id": int(install["app_id"]),
                     "permission_gaps": gaps, "unreachable_repositories": unreachable,
                     "installation_id": int(self.config["installation_id"]),
                     "repository_selection": install.get("repository_selection"),
                     "installation_permissions": install.get("permissions"),
+                    "app_permissions": registered,
+                    "pending_installation_approval": missing_permissions(registered,
+                                                                         install.get("permissions") or {}),
                     "active_assignments": len(self.assignments(state="active")), "live_tokens": len(self.tokens)}
         if op == "export-policy":
             return {"kind": "rootedops.github_broker_policy", "repositories": self.repositories()}

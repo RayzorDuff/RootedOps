@@ -192,6 +192,10 @@ def control_plane(expect, deploy, git, commit, settings, plane):
     expect("one command rolls out the control plane", code == 0 and plane.label() == "two" and plane.healthy()
            and journal().get("control_plane_receipt"), out)
     expect("conversations survive the rollout", code == 0 and kept())
+    saved = json.loads((Path(journal()["backup"]) / "manifest.json").read_text()) if journal().get("backup") else {}
+    taken = saved.get("omnigent_backup") or {}
+    expect("Omnigent was backed up and the dump restored before the change",
+           taken.get("consistency") == "online-not-atomic" and Path(taken.get("backup", "")).is_dir(), saved)
     code, out = deploy(upgraded)
     expect("repeating does not recreate it", code == 0 and out.get("changed") == [], out)
 

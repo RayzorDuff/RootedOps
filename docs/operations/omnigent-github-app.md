@@ -108,9 +108,9 @@ GitHub App permissions bound every token. The App needs:
 | Workflows | read and write | only the `workflows` profile |
 | Commit statuses | read | optional: older status checks in `gh pr checks` |
 
-A permission change must also be accepted on the installation. A missing one refuses the profile with its name; `health` shows what is granted. The operator has set Contents to read and write and Actions to read. **Workflows has not been granted; adding it is an operator decision.**
+A permission change must also be accepted on the installation. A missing one refuses the profile with its name; `health` shows what is granted. A permission registered on the App takes effect only after it is accepted on the installation; `health` shows both and lists the difference in `pending_installation_approval`. Grant Workflows only to the assignments that need it.
 
-`health` also compares what the installation grants with every repository policy and active assignment scope. `permission_gaps` names each repository that asks for more than is granted, and `unreachable_repositories` those the installation cannot see. Deployment acceptance fails while either is non-empty.
+`health` also compares what the installation grants with every repository policy and active assignment scope. `permission_gaps` names each repository that asks for more than is granted, with a `remedy`, and `unreachable_repositories` those the installation cannot see. Deployment acceptance fails while either is non-empty.
 
 As root, from a reviewed checkout of the approved commit:
 

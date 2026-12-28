@@ -100,7 +100,7 @@ def check_scopes(output):
     except (ValueError, KeyError, TypeError):
         raise CoordinationError("broker health does not report permission gaps; is the new broker running?") from None
     problems = [f"{g['repository']} ({g.get('assignment') or 'repository policy'}) needs {', '.join(g['missing'])}"
-                for g in gaps] + [f"{name} is not reachable by the installation" for name in unreachable]
+                + (f" [{g['remedy']}]" if g.get("remedy") else "") for g in gaps] + [f"{name} is not reachable by the installation" for name in unreachable]
     if problems:
         raise CoordinationError("the GitHub App installation does not cover what is authorized: "
                                 + "; ".join(problems) + ". Accept the permission or repository on the installation, "
@@ -316,8 +316,22 @@ class Coordinator:
                              f"saving {worker}'s host settings")
             record["workers"][worker] = json.loads(done.stdout)["text"]
         record["logins"] = self.fingerprints(release_dir)
+        if self.config.get("control_plane", True):
+            record["omnigent_backup"] = self.backup_control_plane()
         write_json(directory / "manifest.json", record)
         return record
+
+    def backup_control_plane(self):
+        """Back up Omnigent without stopping it, and prove the database dump restores, before anything changes."""
+        done = self.must(self.rollout("backup", "--online"), "backing up Omnigent")
+        try:
+            taken = json.loads(done.stdout)
+            directory = taken["backup"]
+        except (ValueError, KeyError, TypeError):
+            raise CoordinationError("the Omnigent backup did not say where it is") from None
+        self.must(self.rollout("restore-check", "--backup", directory),
+                  f"restoring the Omnigent backup {directory} into a throwaway database")
+        return taken
 
     def restore(self, release_dir, record):
         directory = Path(record["directory"])

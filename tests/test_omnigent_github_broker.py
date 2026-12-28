@@ -21,6 +21,7 @@ import sys
 import tempfile
 import textwrap
 import threading
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,6 +53,7 @@ class FakeGitHub:
     def __init__(self):
         self.repos = {ONE: 11, TWO: 22}
         self.granted = dict(INSTALLED)
+        self.registered = dict(INSTALLED)
         self.account, self.app_id, self.suspended = "RayzorDuff", 7, None
         self.tokens, self.mints, self.count, self.fail = {}, [], 0, False
         self.lifetime = 3600
@@ -60,6 +62,8 @@ class FakeGitHub:
     def __call__(self, path, token, method="GET", payload=None):
         if self.fail:
             raise Refused("GitHub API failed: HTTP 502")
+        if path == "/app":
+            return {"id": self.app_id, "permissions": self.registered}
         if path == "/app/installations/5":
             return {"account": {"login": self.account}, "app_id": self.app_id, "repository_selection": "selected",
                     "permissions": self.granted, "suspended_at": self.suspended}
@@ -203,6 +207,26 @@ class AdditiveAuthorizationTests(Base):
         super().setUp()
         self.authorize(accounts=("ai-rooted",))
         self.assign("first")
+
+    def test_concurrent_updates_lose_nothing(self):
+        api = self.broker.api
+
+        def slow(*args, **kw):  # widen the window between reading the authorization and writing it
+            time.sleep(0.01)
+            return api(*args, **kw)
+
+        self.broker.api = slow
+        wanted = [(("ai-dank",), ("read",)), (("ai-rooted",), ("contents",)), (("ai-rooted",), ("issues",)),
+                  (("ai-dank",), ("workflows",))] * 3
+        threads = [threading.Thread(target=self.authorize, kwargs={"accounts": a, "profiles": p}) for a, p in wanted]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(30)
+        entry = self.admin("list")["repositories"][ONE]
+        self.assertEqual(entry["accounts"], ["ai-dank", "ai-rooted"])
+        self.assertTrue({"contents", "issues", "pulls", "workflows"} <= set(entry["capabilities"]), entry)
+        self.assertEqual(self.state("first"), "active")
 
     def test_adding_an_account_preserves_the_other_and_its_assignment(self):
         out = self.authorize(accounts=("ai-dank",), profiles=("read",))
@@ -1182,8 +1206,15 @@ class HealthScopeTests(Base):
             "repository": ONE, "accounts": ["ai-rooted"], "profiles": ["workflows"]}})
         self.assertEqual(self.health()["permission_gaps"], [])
         del self.gh.granted["workflows"]
-        self.assertEqual(self.health()["permission_gaps"],
-                         [{"repository": ONE, "scope": "policy", "missing": ["workflows:write"]}])
+        report = self.health()
+        self.assertEqual(report["permission_gaps"], [{
+            "repository": ONE, "scope": "policy", "missing": ["workflows:write"],
+            "remedy": "accept the pending permission request on the installation"}])
+        self.assertEqual(report["pending_installation_approval"], ["workflows:write"])
+        del self.gh.registered["workflows"]
+        report = self.health()
+        self.assertEqual(report["pending_installation_approval"], [])
+        self.assertIn("add the permission to the App registration", report["permission_gaps"][0]["remedy"])
 
     def test_health_names_a_repository_removed_from_the_installation(self):
         self.broker.handle(0, 0, {"op": "authorize-repo", "args": {

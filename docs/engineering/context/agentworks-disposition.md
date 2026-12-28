@@ -34,7 +34,32 @@ With operator approval: issues #190, #191, #192 and #196 as not planned, and PRs
 | Windows inference host: reboot, forwarding limits, pause in use (#196) | #286, #216, #332 |
 | Rollout apply, restore and rollback acceptance (#300) | #299 |
 
-**No open issue records browser automation for workers.** Only closed #191 and #344's continuation instructions mention related work; it needs an owning issue before #344 closes.
+Browser automation for workers is carried by #362.
+
+## Backlog after AgentWorks 0.1.0 merges
+
+Proposals only; closing still needs operator approval. Merging is not acceptance.
+
+| Item | Proposal | What remains, and where |
+| --- | --- | --- |
+| #193, PR #199 | Close after merge: the read-only monitor and its tests are `scripts/ai_ci_monitor.py` | Using it from a work session belongs to #216 |
+| PR #282 | Close after merge: sign-in and fresh-host guidance is integrated | OpenRouter free pilot to #299; the branch keeps the Mac Keychain notes |
+| #339 | Close after merge: additive and withdraw operations, preview, audit, and tests including concurrent updates | None |
+| #299 | Keep open | Free worker activation, OpenCode free-tier qualification, telemetry |
+| #332 | Keep open | Retirement evidence from the other accounts and the Mac, succession items, request pacing (#194), `bwrap` provisioning, credential-isolation test |
+| #344 | Keep open until production deployment is accepted | Then close with the successors below |
+
+Unfinished #344 work and its owner:
+
+| Requirement | Owner |
+| --- | --- |
+| Browser automation and browser-lifecycle acceptance | #362 |
+| Container workers: harness and sign-in qualification, `bwrap` | #335 |
+| Real-host qualification of the deployment command, reboot, login renewal | #337, #338 |
+| Web UI reassignment; acceptance, checkpoints and cleanup for every repository of a task | #212 |
+| Harness child-session limits; unattended dispatch; recommendation and allowance collection | #216, #281 |
+| ChatGPT import | #208, PR #211 |
+| Applying Dell results to routing | #286 |
 
 ## Recovered on 2026-12-28
 

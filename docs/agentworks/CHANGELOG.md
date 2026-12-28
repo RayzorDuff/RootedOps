@@ -11,6 +11,8 @@ Release candidate. Not tagged, not deployed and not live qualified. See [release
 - Added: multi-repository workspaces, maintenance hold, one-command deployment with rollback, nginx boot retry, worker containers with an egress gate, cross-account reassignment, session continuation, bounded history search, legacy workspace retirement, project-wide closure-readiness report with approved batch closure, check monitor, publication handoff verifier, release manifest and installed stamp, `rootedops-github grant`.
 - Changed: the Dell watchdog stops sustained paging even while a run progresses; a failed or stalled session no longer counts against a model.
 - Added: deployment fails when the GitHub App installation does not cover an authorized repository or scope.
+- Added: deployment backs up Omnigent and proves the dump restores before changing anything.
+- Added: `rootedops-github health` separates permissions registered on the App from those accepted on the installation, and names the remedy for each gap.
 - Changed: each container worker needs its own host ID (`AI_*_HOST_ID`).
 - Fixed: the one-command rollback now rolls back a completed Omnigent rollout; before, it was refused for want of a receipt.
 - Fixed: workspace retirement reports a directory it cannot read instead of failing the whole run.
