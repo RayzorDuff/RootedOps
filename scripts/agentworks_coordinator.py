@@ -235,6 +235,9 @@ class Coordinator:
                            "--db", str(self.operator_db()), *args)
 
     def hold_and_drain(self, release_dir, journal):
+        if not self.operator_db().exists():  # a first deployment: an empty store, so that work can be held
+            self.must(self.script(self.config["operator"], release_dir, "agentworks_deploy.py", "migrate-store",
+                                  "--db", str(self.operator_db())), "creating the orchestration store")
         state = json.loads(self.must(self.orchestrate(release_dir, "drain-status"), "drain-status").stdout)
         if state["hold"] is None:
             self.must(self.orchestrate(release_dir, "hold", "--reason", f"AgentWorks deployment {self.sha[:12]}"),

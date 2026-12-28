@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -105,6 +106,12 @@ def main(argv=None):
         if built.returncode:
             print(built.stdout[-4000:], built.stderr[-4000:], file=sys.stderr)
             return 1
+        started = compose("up", "-d", "egress", check=False)  # workers below are run without dependencies
+        if started.returncode:
+            print(started.stderr[-4000:], file=sys.stderr)
+            return 1
+        time.sleep(3)
+        print(f"note egress: {compose('logs', 'egress', check=False).stdout.strip()[-300:]}")
         github, repository = fake_github()
         config = {"app_id": 7, "installation_id": 5, "private_key": "/dev/null",
                   "worker_accounts": list(WORKERS), "state_dir": str(base / "state"),

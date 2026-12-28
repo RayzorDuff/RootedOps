@@ -168,7 +168,8 @@ def main(argv=None):
         for worker in WORKERS:
             shutil.rmtree(home[worker] / ".config/systemd/user/omnigent-host.service.d", ignore_errors=True)
         shutil.rmtree("/var/lib/agentworks")
-        store.unlink()
+        for leftover in store.parent.glob(store.name + "*"):
+            leftover.unlink()
         code, out = deploy(first)
         expect("fresh installation", code == 0 and stamp() == first and active() and store.is_file(), out)
 
