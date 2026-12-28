@@ -277,6 +277,8 @@ def paused():
 
 
 UPGRADE = 'sudo -u dankmushrooms bash /home/dankmushrooms/RootedOps/scripts/deploy_commerce.sh --skip-inbox-schema'
+# Its final check cannot read this file. No worker reads it, so nothing else fails.
+FAILING_UPGRADE = 'echo damaged > /root/damaged.json; ' + UPGRADE + ' --receiver-config /root/damaged.json'
 
 
 @case('4. Repeated deployments with the ordinary upgrade command change nothing')
@@ -294,10 +296,9 @@ def repeated():
 @case('5. After an interrupted deployment and a power loss its timers wait for a successful one')
 def interrupted():
     # The final check of the upgrade fails after its first change.
-    host.ssh('mv /home/dankmushrooms/RootedOps/erpnext/apps/rootedops_commerce /home/dankmushrooms/aside')
-    failed = host.ssh(UPGRADE, check=False)
+    failed = host.ssh(FAILING_UPGRADE, check=False)
     assert failed.returncode and 'PARTIAL INSTALL' in failed.stderr, failed.stdout[-1500:] + failed.stderr[-1500:]
-    host.ssh('mv /home/dankmushrooms/aside /home/dankmushrooms/RootedOps/erpnext/apps/rootedops_commerce; sync')
+    host.ssh('sync')
     host.queue('interrupted')
     host.power_loss()
     result = host.resumed()
@@ -366,11 +367,10 @@ def wider():
 @case('5c. An upgrade interrupted after it renewed credentials is finished by the next one')
 def drift_interrupted():
     renew('ERP_AUTHORIZATION', 'token order:renewed-two')
-    host.ssh('mv /home/dankmushrooms/RootedOps/erpnext/apps/rootedops_commerce /home/dankmushrooms/aside')
-    failed = host.ssh(UPGRADE, check=False)
+    failed = host.ssh(FAILING_UPGRADE, check=False)
     if 'PARTIAL INSTALL' not in failed.stderr:
         raise AssertionError(refusal(failed))
-    host.ssh('mv /home/dankmushrooms/aside /home/dankmushrooms/RootedOps/erpnext/apps/rootedops_commerce; sync')
+    host.ssh('sync')
     host.power_loss()
     expect(set(host.resumed()['refused']), set(TIMERS), 'components kept off')
     host.ssh(UPGRADE)
