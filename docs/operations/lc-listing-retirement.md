@@ -16,6 +16,8 @@ approved the retirement; the preflight itself changes nothing.
        python3 scripts/commerce_lc_retirement_preflight.py --production-shop --shop https://dankmushrooms.net \
          --dotenv .env --product-id 101 --mp-snapshot mp-snapshot.json --output lc-retirement.json
 
+   The run reads every page of open orders, and unknown stock blocks retirement.
+
    Against staging, set the private `WC_AUTHORIZATION` header and run:
 
        python3 scripts/commerce_lc_retirement_preflight.py --shop https://shop-test2.example \

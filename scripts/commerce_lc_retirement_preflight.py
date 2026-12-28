@@ -82,8 +82,20 @@ def read_woo(get, woo_id):
         if error.code != 404:
             raise
         return None, []
-    orders = get("orders?product=%d&status=%s&per_page=100" % (woo_id, OPEN_STATUSES))
-    return product, [o["id"] for o in orders]
+    return product, open_order_ids(get, woo_id)
+
+
+def open_order_ids(get, woo_id, pages=100):
+    """Every open order, or no answer: a partial list must not read as none."""
+    found = []
+    for page in range(1, pages + 1):
+        orders = get("orders?product=%d&status=%s&per_page=100&page=%d" % (woo_id, OPEN_STATUSES, page))
+        if not isinstance(orders, list):
+            raise ValueError("WooCommerce did not return an order list")
+        found += [o["id"] for o in orders]
+        if len(orders) < 100:
+            return found
+    raise ValueError("Too many open orders to read completely; review them in WooCommerce")
 
 
 def report(ids, snapshot, get):
