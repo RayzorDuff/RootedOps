@@ -3,10 +3,12 @@ from datetime import date, datetime, timedelta, timezone
 import hashlib
 import hmac
 import json
+import os
 import uuid
 from unittest.mock import patch
 
 import frappe
+from erpnext.accounts.doctype.bank_account.bank_account import get_bank_account_details
 from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, today
 
@@ -128,6 +130,14 @@ class TestRoutineOrder(IntegrationTestCase):
         company = make('Company', company_name='Synthetic Routine Company ' + run_id, abbr=run_id.upper(),
                        default_currency='USD', country='United States', chart_of_accounts='Standard')
         customer = make('Customer', customer_name='Synthetic Routine Guest ' + run_id, customer_type='Individual')
+        # Shop customers have both, and ERPNext reads them again while it submits.
+        make('Contact', first_name='Synthetic', email_ids=[dict(email_id='synthetic@example.com', is_primary=1)],
+             phone_nos=[dict(phone='5555550100', is_primary_phone=1)], links=[dict(link_doctype='Customer', link_name=customer.name)])
+        if not frappe.db.exists('Address Template', {'is_default': 1}):
+            make('Address Template', country='United States', is_default=1, template='{{ address_line1 }}')
+        make('Address', address_title='Synthetic Routine', address_type='Billing', address_line1='1 Fixture Road', city='Fixture',
+             state='Colorado', country='United States', pincode='80000', is_primary_address=1, is_shipping_address=1,
+             links=[dict(link_doctype='Customer', link_name=customer.name)])
         price = make('Price List', price_list_name='Synthetic Routine USD ' + run_id, currency='USD', selling=1, enabled=1)
         item = make('Item', item_code='SYN-ROUTINE-FOOD-' + run_id, item_name='Synthetic Routine Food',
                     item_group='All Item Groups', stock_uom='Nos', is_stock_item=0)
@@ -139,6 +149,14 @@ class TestRoutineOrder(IntegrationTestCase):
         clearing = make('Account', account_name='Synthetic Routine Clearing', parent_account=parent,
                         company=company.name, account_type='Bank', account_currency='USD')
         liabilities = frappe.db.get_value('Account', {'company': company.name, 'root_type': 'Liability', 'is_group': 1})
+        # As in production: the company has a default bank account. ERPNext's get_payment_entry puts it on every payment,
+        # also on cash, and reads it with the caller's rights. The order worker has none for bank details.
+        checking = make('Account', account_name='Synthetic Checking', parent_account=parent,
+                        company=company.name, account_type='Bank', account_currency='USD')
+        bank = make('Bank Account', account_name='Synthetic Checking ' + run_id, bank=make('Bank', bank_name='Synthetic Bank ' + run_id).name,
+                    is_company_account=1, is_default=1, company=company.name, account=checking.name)
+        with self.assertRaises(frappe.PermissionError):
+            as_order_worker(get_bank_account_details)(bank.name)
         tax_account = make('Account', account_name='Synthetic Municipal Tax', parent_account=liabilities,
                            company=company.name, account_type='Tax', account_currency='USD')
         start, stop = f'{year}-01-01', f'{year}-12-31'
@@ -471,6 +489,10 @@ class TestRoutineOrder(IntegrationTestCase):
                     self.assertEqual(first, read_routine_capture(json.dumps(proof), sign(proof)))
                     invoice = frappe.get_doc('Sales Invoice', first['sales_invoice'])
                     self.assertEqual(float(invoice.grand_total), float(total))
+                    captured = frappe.get_doc('Payment Entry', first['payment_entry'])
+                    self.assertEqual((captured.paid_to, float(captured.received_amount), float(invoice.outstanding_amount)),
+                                     (clearing.name, float(total), 0.0))
+                    self.assertFalse(captured.bank_account or captured.bank or captured.bank_account_no)
                     if taxed or freight_taxed:
                         self.assertEqual([(row.account_head, float(row.tax_amount)) for row in invoice.taxes],
                                          [(tax_account.name, float(tax_amount))])
@@ -491,6 +513,9 @@ class TestRoutineOrder(IntegrationTestCase):
                        receipt_id=str(uuid.uuid4()), amount=event['total'], currency='USD', received_at=now.isoformat(),
                        operator='synthetic-operator', sales_order=staged['sales_order'], source_revision=1,
                        routine_policy_id=policy['policy_id'])
+        if os.environ.get('COMMERCE_POSTING_HTTP') == '1':
+            from rootedops_commerce.tests import posting_http
+            posting_http.keep(receipt, sign(receipt), dict(frappe.conf))  # posting_http.main continues in a new process
         before = count('Sales Invoice'), count('Payment Entry')
         with self.assertRaisesRegex(ValueError, 'not authenticated'):
             post_receipt(json.dumps(receipt), sign(dict(receipt, amount='1.00')))
@@ -521,7 +546,7 @@ class TestRoutineOrder(IntegrationTestCase):
                     frappe.db.rollback(save_point='refused')
                 self.assertEqual((count('Sales Invoice'), count('Payment Entry')), before)
                 self.assertEqual(frappe.db.get_value('Sales Order', staged['sales_order'], 'docstatus'), 0)
-        self.assertEqual(worker_access(), dict(ready=True, missing=[], dedicated_role=True))
+        self.assertEqual(worker_access(), dict(ready=True, missing=[], user_permissions_on=[], dedicated_role=True))
         # The customer pays after the policies were renewed.
         renewed = dict(policy, policy_id='routine-renewed', tax_policy_id='tax-renewed')
         later = dict(receipt, routine_policy_id='routine-renewed')
@@ -544,6 +569,7 @@ class TestRoutineOrder(IntegrationTestCase):
         self.assertEqual([(row.account_head, float(row.tax_amount)) for row in invoice.taxes], [(tax_account.name, 0.35)])
         self.assertEqual((payment.paid_to, float(payment.received_amount), payment.reference_no),
                          (cash_box.name, 10.35, 'mp-cash:' + receipt['receipt_id']))
+        self.assertFalse(payment.bank_account or payment.bank or payment.bank_account_no)  # cash is not in the default bank
         other = dict(receipt, receipt_id=str(uuid.uuid4()))
         with self.assertRaisesRegex(ValueError, 'financial effects'):
             post_receipt(json.dumps(other), sign(other))

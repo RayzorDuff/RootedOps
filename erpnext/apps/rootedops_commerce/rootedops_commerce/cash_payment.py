@@ -147,8 +147,8 @@ def reconcile_receipt(payload, signature):
                 provider=data['provider'], site_key=data['site_key'], external_order_id=data['external_order_id'],
                 revision=1, status='processing', draft_hash=fingerprint, sales_order=order.name)).insert()
         order.submit()
-    from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
     from erpnext.selling.doctype.sales_order.sales_order import make_sales_invoice
+    from rootedops_commerce.order_payment import receive_payment
     from rootedops_commerce.routine_order import align_invoice_dates
     invoice = make_sales_invoice(order.name)
     invoice.update_stock = 0
@@ -157,13 +157,8 @@ def reconcile_receipt(payload, signature):
     if _money(invoice.grand_total) != _money(data['amount']):
         raise ValueError('Native cash invoice total differs from receipt')
     invoice.submit()
-    payment = get_payment_entry('Sales Invoice', invoice.name, bank_account=account.name)
-    payment.posting_date = approval['posting_date']
-    payment.reference_date = approval['posting_date']
-    payment.reference_no = 'mp-cash:' + data['receipt_id']
-    payment.paid_to = account.name
-    if config.get('mode_of_payment'):
-        payment.mode_of_payment = config['mode_of_payment']
+    payment = receive_payment(invoice, account.name, approval['posting_date'], 'mp-cash:' + data['receipt_id'],
+                              config.get('mode_of_payment'))
     payment.insert()
     payment.submit()
     result = dict(sales_order=order.name, sales_invoice=invoice.name, payment_entry=payment.name)
