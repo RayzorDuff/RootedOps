@@ -6,6 +6,12 @@ INSERT INTO public.products(product_id, item_id, strain_id, storage_location_id,
  FROM public.items i, public.strains s, public.locations l
  WHERE i.item_id = 'E2E-BAG-50' AND s.strain_id = 'E2E-OYSTER' AND l.name = 'E2E-STORE';
 
+-- One culture strain has a packaged syringe; the other has none yet.
+INSERT INTO public.products(product_id, item_id, strain_id, storage_location_id, use_by, net_weight_oz)
+ SELECT 'E2E-PUBLISH-LC', i.nocopk, s.nocopk, l.nocopk, CURRENT_DATE + 30, 1
+ FROM public.items i, public.strains s, public.locations l
+ WHERE i.item_id = 'E2E-SYRINGE' AND s.strain_id = 'E2E-REISHI' AND l.name = 'E2E-STORE';
+
 -- An unlinked draft in an approved family, without stock. Publishing it creates the parent and the variation.
 SELECT public.mp_product_family(jsonb_build_object('action', 'save', 'operator', 'e2e-manager@example.com',
   'family_key', 'e2e-live-bags', 'title', 'E2E Live Bags', 'site_key', 'danks.store', 'catalog_visibility', 'visible',

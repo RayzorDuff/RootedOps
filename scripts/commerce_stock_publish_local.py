@@ -28,17 +28,36 @@ if (untrailingslashit(get_option('home')) !== $input['home']
     || !defined('ROOTEDOPS_MP_WOO_CUTOFF') || ROOTEDOPS_MP_WOO_CUTOFF !== $input['cutoff']) {
     throw new RuntimeException('Reviewed Woo stock configuration required');
 }
-function rootedops_editorial_hash_for_product($p) {
-    $seo_title = (string)$p->get_meta('_rootedops_seo_title', true);
-    $seo_desc = (string)$p->get_meta('_rootedops_seo_description', true);
-    $payload = array(
-        trim((string)$p->get_name()),
-        trim((string)$p->get_short_description()),
-        trim((string)$p->get_description()),
-        trim($seo_title),
-        trim($seo_desc),
+function rootedops_editorial_hash($values) {
+    return hash('sha256', wp_json_encode($values, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_LINE_TERMINATORS));
+}
+function rootedops_editorial_texts($p) {
+    return array(
+        'title' => trim((string)$p->get_name()),
+        'short_description' => trim((string)$p->get_short_description()),
+        'full_description' => trim((string)$p->get_description()),
+        'seo_title' => trim((string)$p->get_meta('_rootedops_seo_title', true)),
+        'seo_description' => trim((string)$p->get_meta('_rootedops_seo_description', true)),
     );
-    return hash('sha256', wp_json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+}
+// A family variation owns only its description; MushroomProcess recorded it in the form the REST API returns,
+// which is formatted. Hashing the parent here reported drift for every verified variation.
+function rootedops_variation_description($p) {
+    return trim((string)wc_format_content($p->get_description()));
+}
+function rootedops_editorial_hash_for_product($p) {
+    if ($p->get_parent_id()) {
+        return rootedops_editorial_hash(array('', '', rootedops_variation_description($p), '', ''));
+    }
+    return rootedops_editorial_hash(array_values(rootedops_editorial_texts($p)));
+}
+// One hash per field, so a later change can be named. A variation also depends on its parent's texts.
+function rootedops_editorial_fields($p, $owner) {
+    $texts = rootedops_editorial_texts($owner);
+    if ($p->get_parent_id()) {
+        $texts['variation_description'] = rootedops_variation_description($p);
+    }
+    return array_map(fn($text) => hash('sha256', $text), $texts);
 }
 
 $snapshot = $input['snapshot'];
@@ -65,7 +84,7 @@ foreach ($disable_rows as $drow) {
             'mp_available' => 0,
             'woo_status' => $status,
             'woo_title' => (string)$p->get_name(),
-            'woo_editorial_hash' => rootedops_editorial_hash_for_product($owner ?: $p),
+            'woo_editorial_hash' => rootedops_editorial_hash_for_product($p),
         );
     } else {
         // Still published: include in atomic rootedops_mp_stock batch with available=0 to halt new sales safely.
@@ -106,7 +125,8 @@ foreach ($snapshot['products'] as $row) {
         'mp_available' => $row['available'],
         'woo_status' => $p->get_status(),
         'woo_title' => (string)$p->get_name(),
-        'woo_editorial_hash' => rootedops_editorial_hash_for_product($owner ?: $p),
+        'woo_editorial_hash' => rootedops_editorial_hash_for_product($p),
+        'woo_fields' => rootedops_editorial_fields($p, $owner ?: $p),
     );
 }
 foreach ($disabled_non_publish as $item) {

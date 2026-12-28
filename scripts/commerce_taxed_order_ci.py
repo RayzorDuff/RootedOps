@@ -35,6 +35,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 import cash_orders
 import checkout_tax
 import inbox as inbox_module
+from catalog_tax import WOO_TAX, apply_woo_change
 from checkout_tax import KEY_ENV
 from destination_jurisdiction import address_identity, policy_digest
 from commerce_catalog_requests import Database
@@ -263,14 +264,23 @@ def taxed_order(fixture, rows, bag, culture, policy, store, method, accounts, ma
         return found[bag['ecommerce_id']], found[culture['ecommerce_id']]
 
     # The catalog worker creates a family parent as not taxable, and WooCommerce gives every variation its
-    # parent's tax status. Without dynamic Colorado tax, which makes the cart taxable, an operator sets the parent.
+    # parent's tax status. Without dynamic Colorado tax, which makes the cart taxable, the reviewed tax
+    # projection has to reach the parent.
+    def path(parent, item):
+        return f'/wp-json/wc/v3/products/{parent}/variations/{item}' if parent else f'/wp-json/wc/v3/products/{item}'
+
+    def read(parent, item):
+        return dict(bridge('GET', path(parent, item)), parent_id=parent)
+
     for row in (bag, culture):
-        parent = f'/wp-json/wc/v3/products/{row["woo_product"]}'
-        child = f'{parent}/variations/{row["woo_variation"]}'
-        bridge('PUT', child, {'tax_status': 'taxable'})
-        expect(bridge('GET', child)['tax_status'] == 'none', 'a write to the variation does not change its tax status')
-        bridge('PUT', parent, {'tax_status': 'taxable'})
-        expect(bridge('GET', child)['tax_status'] == 'taxable', 'the variation follows its parent')
+        parent, child = str(row['woo_product']), str(row['woo_variation'])
+        bridge('PUT', path(parent, child), {'tax_status': 'taxable'})
+        found = read(parent, child)
+        expect(found['tax_status'] == 'none', 'a write to the variation does not change its tax status')
+        change = dict(id=child, parent_id=parent, sku=row['sku'], after=dict(WOO_TAX),
+                      before={key: found[key] for key in WOO_TAX})
+        expect(apply_woo_change(change, read, lambda p, i, data: bridge('PUT', path(p, i), data)) == 'verified',
+               'the reviewed projection made the variation taxable')
 
     publish()
     start = available()

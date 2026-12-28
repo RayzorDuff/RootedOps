@@ -1748,6 +1748,8 @@ def confirm_stock(mp, site, snapshot, active, pending, receipt, actor):
         rows.append(dict(ecommerce_id=m["ecommerce_id"], mapping_revision=m["revision"],
                          woo_stock=qty, woo_status=item["woo_status"], woo_title=item.get("woo_title"),
                          woo_editorial_hash=item.get("woo_editorial_hash")))
+        if item.get("woo_fields"):
+            rows[-1]["woo_fields"] = item["woo_fields"]
     if expected:
         raise ValueError("Incomplete Woo stock readback")
     if rows and stock_interface(mp):

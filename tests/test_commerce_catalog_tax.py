@@ -61,6 +61,32 @@ class CatalogTaxTest(unittest.TestCase):
         self.assertEqual(ignored['81']['issue'], 'erp_review_required')
         self.assertIsNone(ignored['81']['woo_change'])
 
+    def test_variation_tax_status_is_written_to_its_parent(self):
+        # WooCommerce gives a variation its parent's status; a write to the variation changes only its class.
+        store = {'500': dict(id=500, type='variable', tax_status='none', tax_class=''),
+                 '501': dict(id=501, type='variation', parent_id=500, sku='S-1', tax_class='')}
+        def read(parent, identity):
+            return dict(store[identity], tax_status=store[parent or identity]['tax_status'])
+        writes = []
+        def write(parent, identity, payload):
+            writes.append((identity, payload))
+            store[identity].update({k: v for k, v in payload.items() if not (parent and k == 'tax_status')})
+        change = dict(id='501', parent_id='500', sku='S-1', before=dict(tax_status='none', tax_class=''),
+                      after=dict(tax_status='taxable', tax_class=''))
+        self.assertEqual(apply_woo_change(change, read, write), 'verified')
+        self.assertEqual(apply_woo_change(change, read, write), 'already_verified')
+        self.assertEqual(writes, [('500', {'tax_status': 'taxable'})])
+
+        store['500']['tax_status'] = 'none'
+        def drafts_only(parent, identity):
+            if identity == '500':
+                raise ValueError('published parent')
+            return read(parent, identity)
+        writes.clear()
+        with self.assertRaisesRegex(ValueError, 'published parent'):
+            apply_woo_change(change, drafts_only, write)
+        self.assertEqual(writes, [])
+
     def test_gis_determination_needs_erp_item_and_no_woo_identity(self):
         mapping, erp, woo, base = fixtures()
         findings, _ = inspect_cohort([mapping], erp, woo, {}, DAY)
