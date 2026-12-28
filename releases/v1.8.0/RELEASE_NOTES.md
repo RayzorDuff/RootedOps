@@ -19,4 +19,5 @@ Requires **MushroomProcess 1.5.0** and its database migrations; upgrade it in th
 - Orders placed under the ERPNext-reviewed tax path cannot be validated by older workers or ERPNext apps. Stop order admission and finish placed orders before returning to 1.7.0.
 - Refunds of admitted orders are held for review and posted in ERPNext by a person, including the refunded tax.
 - Before rolling back, set published product family parents to Private.
+- Checkout tax needs WooCommerce High-Performance Order Storage. Without dynamic Colorado tax, a product family parent must also be set to Taxable in WooCommerce; see [variable products](../../docs/operations/commerce.md#variable-products-product-families).
 - Clean bare-metal recovery, reboot behavior on the replacement host, the GitHub broker and live tax providers need their own qualification on the installation. Automated tests use synthetic data and do not replace it.
