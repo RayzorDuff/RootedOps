@@ -20,6 +20,7 @@ Choose the task you want to complete. Current instructions live here; historical
 
 - [Accounting and payroll](operations/accounting-and-payroll.md)
 - [Commerce integrations](operations/commerce.md)
+- [Retiring old culture listings](operations/lc-listing-retirement.md)
 - [Websites and approved publication](operations/websites-and-publication.md)
 - [Identity and access](operations/identity-and-access.md)
 - [AgentWorks: AI worker infrastructure](engineering/specifications/agentworks.md)
