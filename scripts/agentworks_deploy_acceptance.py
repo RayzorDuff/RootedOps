@@ -3,7 +3,7 @@
 
 Creates an operator and three worker accounts, a broker configuration with a throwaway key and a Git checkout,
 then drives ``agentworks_deploy.py`` exactly as an operator would. It contacts no provider and no GitHub.
-The Omnigent control plane is not part of this run (``control_plane: false``).
+``--control-plane`` adds a phase with the repository's Omnigent services and the rollout enabled.
 
     sudo python3 scripts/agentworks_deploy_acceptance.py --disposable-host
 """
@@ -47,6 +47,166 @@ def as_user(name, *argv, check=True):
     return run("runuser", "-u", name, "--", *argv, check=check, cwd="/")
 
 
+def certificate(directory, name):
+    """A throwaway authority and a certificate for one name, on a disposable host."""
+    directory.mkdir(mode=0o755, parents=True)
+    run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=acceptance CA",
+        "-keyout", str(directory / "ca.key"), "-out", str(directory / "ca.pem"))
+    run("openssl", "req", "-newkey", "rsa:2048", "-nodes", "-subj", f"/CN={name}",
+        "-keyout", str(directory / "key.pem"), "-out", str(directory / "csr.pem"))
+    (directory / "ext").write_text(f"subjectAltName=DNS:{name}\n")
+    run("openssl", "x509", "-req", "-in", str(directory / "csr.pem"), "-CA", str(directory / "ca.pem"), "-CAkey",
+        str(directory / "ca.key"), "-CAcreateserial", "-days", "2", "-extfile", str(directory / "ext"),
+        "-out", str(directory / "cert.pem"))
+    return directory
+
+
+def serve_tls(address, directory, handler):
+    import ssl
+    server = http.server.ThreadingHTTPServer((address, 443), handler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(directory / "cert.pem", directory / "key.pem")
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+class ControlPlane:
+    """The repository's own Omnigent services, run by the rollout tool exactly as in production.
+
+    The pinned server and PostgreSQL images, OIDC enforced against a stand-in issuer with a throwaway
+    certificate authority, and a private Compose override that only adds that trust file.
+    """
+
+    ISSUER = "auth.acceptance.test"
+
+    def __init__(self, home, checkout):
+        self.checkout, self.home = checkout, home[OPERATOR]
+        tls = certificate(Path("/srv/agentworks-issuer"), self.ISSUER)
+        (tls / "key.pem").chmod(0o600)
+        issuer = f"https://{self.ISSUER}/application/o/omnigent/"
+        document = json.dumps({"issuer": issuer, "authorization_endpoint": issuer + "authorize",
+                               "token_endpoint": issuer + "token", "jwks_uri": issuer + "jwks"}).encode()
+
+        class Issuer(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(document)))
+                self.end_headers()
+                self.wfile.write(document)
+
+            def log_message(self, *args):
+                pass
+
+        gateway = run("docker", "network", "inspect", "bridge", "-f",
+                      "{{(index .IPAM.Config 0).Gateway}}").stdout.strip()
+        serve_tls(gateway, tls, Issuer)
+        values = {"OMNIGENT_DB_PASSWORD": "ab" * 32, "OMNIGENT_OIDC_CLIENT_SECRET": "cd" * 32,
+                  "OMNIGENT_OIDC_COOKIE_SECRET": "ef" * 32, "OMNIGENT_OIDC_CLIENT_ID": "acceptance",
+                  "OMNIGENT_OIDC_ALLOWED_DOMAINS": "example.test", "OMNIGENT_OIDC_ISSUER": issuer,
+                  "OMNIGENT_OIDC_ORIGIN_HOST": self.ISSUER}
+        lines = (checkout / ".env.example").read_text().splitlines()
+        lines = [f"{line.split('=')[0]}={values[line.split('=')[0]]}" if line.split("=")[0] in values else line
+                 for line in lines]
+        override = self.home / "acceptance-trust.yml"
+        override.write_text(json.dumps({"services": {"omnigent": {
+            "environment": {"SSL_CERT_FILE": "/etc/acceptance-ca.pem"},
+            "volumes": [f"{tls}/ca.pem:/etc/acceptance-ca.pem:ro"]}}}))
+        config = self.home / ".config/rootedops/omnigent-rollout.json"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({
+            "kind": "rootedops.omnigent_rollout_config", "schema_version": 1, "compose_project": "awaccept",
+            "repo_root": str(checkout), "docker": ["docker"], "compose_override_files": [str(override)],
+            "health_timeout_seconds": 240}))
+        (checkout / ".env").write_text("\n".join(lines) + "\n")
+        for path in (checkout / ".env", config):
+            path.chmod(0o600)
+        run("chown", "-R", f"{OPERATOR}:{OPERATOR}", str(self.home / ".config"), str(override),
+            str(checkout / ".env"))
+        run("usermod", "-aG", "docker", OPERATOR)
+
+    def rollout(self, *args):
+        return as_user(OPERATOR, "env", f"HOME={self.home}", "bash",
+                       str(self.checkout / "scripts/omnigent_rollout.sh"), *args, check=False)
+
+    def api(self):
+        token = run("docker", "exec", "omnigent", "python", "-c",
+                    "import os; from omnigent.server.oidc import mint_session_token as mint; "
+                    "print(mint('operator@example.test', bytes.fromhex(os.environ['OMNIGENT_OIDC_COOKIE_SECRET']),"
+                    " 3600, 'oidc'))").stdout.strip()
+        return omni.Api("http://127.0.0.1:18080", token)
+
+    def healthy(self):
+        return fake.wait(lambda: run("docker", "inspect", "-f", "{{.State.Health.Status}}", "omnigent",
+                                     check=False).stdout.strip() == "healthy", 180)
+
+    def conversations(self):
+        return sorted(run("docker", "exec", "omnigent-postgres", "psql", "-U", "omnigent", "-d", "omnigent", "-Atc",
+                          "SELECT id FROM conversations ORDER BY id").stdout.split())
+
+    def label(self):
+        return run("docker", "inspect", "-f", '{{index .Config.Labels "acceptance.revision"}}', "omnigent",
+                   check=False).stdout.strip()
+
+    def close(self):
+        run("sh", "-c", "docker rm -f omnigent omnigent-postgres; docker volume prune -af", check=False)
+
+
+def control_plane(expect, deploy, git, commit, settings, plane):
+    """One-command deployment with the Omnigent rollout enabled: data kept, service ready, way back (#337)."""
+    base = git("rev-parse", "HEAD")
+    done = plane.rollout("apply", "--approved-sha", base, "--allow-first-install")
+    expect("the control plane is installed as production has it", done.returncode == 0 and plane.healthy(),
+           done.stdout[-1500:] + done.stderr[-500:])
+    refused = run("curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "http://127.0.0.1:18080/v1/sessions")
+    expect("authentication is enforced", refused.stdout.strip() == "401", refused.stdout)
+    made = plane.api().call("POST", "/imports", {"source": "claude", "external_session_id": "kept-1",
+                                                 "title": "kept conversation", "items": [{
+                                                     "type": "message", "response_id": "r1", "data": {
+                                                         "role": "user", "content": [{
+                                                             "type": "input_text", "text": "keep me"}]}}]})
+    before = plane.conversations()
+    expect("a conversation exists before the upgrade", made["session_id"] in before, before)
+
+    settings(control_plane=True)
+    path = plane.checkout / "docker/docker-compose.yml"
+    text = path.read_text().replace('    profiles: ["omnigent"]\n    image: ${OMNIGENT_SERVER_IMAGE',
+                                    '    profiles: ["omnigent"]\n    labels:\n      acceptance.revision: "two"\n'
+                                    '    image: ${OMNIGENT_SERVER_IMAGE')
+    path.write_text(text)
+    git("commit", "-qam", "control plane change")
+    upgraded = git("rev-parse", "HEAD")
+
+    def kept():
+        api = plane.api()
+        text = api.call("GET", f"/sessions/{made['session_id']}/items")["data"]
+        return set(before) <= set(plane.conversations()) and "keep me" in json.dumps(text)
+
+    def journal():
+        return json.loads(JOURNAL.read_text())
+
+    code, out = deploy(upgraded)
+    expect("one command rolls out the control plane", code == 0 and plane.label() == "two" and plane.healthy()
+           and journal().get("control_plane_receipt"), out)
+    expect("conversations survive the rollout", code == 0 and kept())
+    code, out = deploy(upgraded)
+    expect("repeating does not recreate it", code == 0 and out.get("changed") == [], out)
+
+    git("checkout", "-q", base)
+    code, out = deploy(None, command="rollback")
+    expect("rollback after a rollout succeeds and keeps the data", code == 0 and plane.healthy() and kept(), out)
+    done = plane.rollout("apply", "--approved-sha", base)
+    expect("applying the previous revision restores its definitions", done.returncode == 0 and plane.label() == ""
+           and plane.healthy() and kept(), done.stdout[-1500:] + done.stderr[-500:])
+
+    git("checkout", "-q", upgraded)
+    code, out = deploy(upgraded, fault="ready")
+    expect("a failure after the rollout is reported", code != 0 and plane.label() == "two", out)
+    code, out = deploy(None, command="rollback")
+    expect("and rolls back with the data intact", code == 0 and plane.healthy() and kept(), out)
+
+
 class FakeGitHubHost:
     """Stands in for api.github.com on this disposable host, so the real broker's real health check runs.
 
@@ -55,23 +215,13 @@ class FakeGitHubHost:
     """
 
     def __init__(self):
-        import ssl
         import importlib.util
         spec = importlib.util.spec_from_file_location("broker_fixtures",
                                                       ROOT / "tests/test_omnigent_github_broker.py")
         fixtures = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(fixtures)
         self.github, self.repository = fixtures.FakeGitHub(), fixtures.ONE
-        base = Path("/root/fake-github")
-        base.mkdir(mode=0o700)
-        run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=acceptance CA",
-            "-keyout", str(base / "ca.key"), "-out", str(base / "ca.pem"))
-        run("openssl", "req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=api.github.com",
-            "-keyout", str(base / "key.pem"), "-out", str(base / "csr.pem"))
-        (base / "ext").write_text("subjectAltName=DNS:api.github.com\n")
-        run("openssl", "x509", "-req", "-in", str(base / "csr.pem"), "-CA", str(base / "ca.pem"), "-CAkey",
-            str(base / "ca.key"), "-CAcreateserial", "-days", "2", "-extfile", str(base / "ext"),
-            "-out", str(base / "cert.pem"))
+        base = certificate(Path("/root/fake-github"), "api.github.com")
         shutil.copy(base / "ca.pem", "/usr/local/share/ca-certificates/agentworks-acceptance.crt")
         run("update-ca-certificates")
         with open("/etc/hosts", "a") as hosts:
@@ -99,11 +249,7 @@ class FakeGitHubHost:
             def log_message(self, *args):
                 pass
 
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 443), Handler)
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.load_cert_chain(base / "cert.pem", base / "key.pem")
-        self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.server = serve_tls("127.0.0.1", base, Handler)
 
 
 def app_permissions(expect, deploy, sha, github):
@@ -242,6 +388,8 @@ def main(argv=None):
     parser.add_argument("--disposable-host", action="store_true", required=True,
                         help="confirm this host runs nothing that matters")
     parser.add_argument("--omnigent", help="omnigent 0.24.0 command, readable by every account, for real sessions")
+    parser.add_argument("--control-plane", action="store_true",
+                        help="also run the Omnigent services with Docker and deploy with the rollout enabled")
     args = parser.parse_args(argv)
     if os.geteuid() != 0:
         print("run as root on a disposable host", file=sys.stderr)
@@ -308,10 +456,14 @@ def main(argv=None):
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Ready)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     Path("/etc/agentworks").mkdir(mode=0o700)
-    Path("/etc/agentworks/deploy.json").write_text(json.dumps({
-        "operator": OPERATOR, "workers": WORKERS, "source": str(checkout), "control_plane": False,
-        "min_free_mb": 200,
-        "readiness_urls": [f"http://127.0.0.1:{server.server_port}/health"]}))
+    def settings(*, control_plane=False):
+        urls = [f"http://127.0.0.1:{server.server_port}/health"]
+        Path("/etc/agentworks/deploy.json").write_text(json.dumps({
+            "operator": OPERATOR, "workers": WORKERS, "source": str(checkout), "control_plane": control_plane,
+            "min_free_mb": 200,
+            "readiness_urls": urls + (["http://127.0.0.1:18080/health"] if control_plane else [])}))
+
+    settings()
 
     def deploy(sha, fault=None, command="deploy"):
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
@@ -423,6 +575,12 @@ def main(argv=None):
                 sessions.close()
         expect("backups are private", Path("/var/lib/agentworks/backups").is_dir() and as_user(
             "ai-rooted", "sh", "-c", "cat /var/lib/agentworks/backups/*/manifest.json", check=False).returncode != 0)
+        if args.control_plane:
+            plane = ControlPlane(home, checkout)
+            try:
+                control_plane(expect, deploy, git, commit, settings, plane)
+            finally:
+                plane.close()
     finally:
         server.shutdown()
     print(json.dumps({"ok": bool(results) and all(results.values()), "checks": len(results)}))

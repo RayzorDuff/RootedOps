@@ -41,7 +41,7 @@ jobs:
   deployment:
     # A disposable runner with real systemd: deploy, upgrade, interrupt and roll back as an operator would (#337).
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
         with:
@@ -51,7 +51,7 @@ jobs:
           sudo env OMNIGENT_SKIP_WEB_UI=true /opt/agentworks-omnigent/bin/pip install --quiet \
             "git+https://github.com/omnigent-ai/omnigent.git@v0.24.0"
       - run: >-
-          sudo python3 scripts/agentworks_deploy_acceptance.py --disposable-host
+          sudo python3 scripts/agentworks_deploy_acceptance.py --disposable-host --control-plane
           --omnigent /opt/agentworks-omnigent/bin/omnigent
   omnigent-integration:
     # The pinned Omnigent server with synthetic history and no model or provider (#344).

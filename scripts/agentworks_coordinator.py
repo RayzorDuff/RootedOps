@@ -84,6 +84,14 @@ def backup_database(source, destination):
     return {"path": str(destination), "sha256": hashlib.sha256(destination.read_bytes()).hexdigest()}
 
 
+def rollout_receipt(output):
+    try:
+        receipt = json.loads(output)
+        return {"id": receipt["id"], "outcome": receipt["outcome"]}
+    except (ValueError, KeyError, TypeError):
+        raise CoordinationError("the Omnigent rollout printed no receipt") from None
+
+
 def check_scopes(output):
     """Fail when the App installation cannot serve a scope the broker has been told to grant."""
     try:
@@ -358,6 +366,10 @@ class Coordinator:
                 self.sleep(3)
         return list(self.config.get("readiness_urls", []))
 
+    def rollout(self, *args):
+        script = str(self.source() / "scripts/omnigent_rollout.sh")
+        return self.as_user(self.config["operator"], ["bash", script, *args])
+
     def acceptance(self, release_dir, before_logins):
         checks = {}
         self.must(self.system("systemctl", "is-active", UNIT), "the credential broker is not active")
@@ -420,9 +432,7 @@ class Coordinator:
                 if step["run_as"] == role and step["state"] not in ("done", "not_applicable"):
                     found.append(f"{user or role}:{step['step']}")
         if self.config.get("control_plane", True):
-            done = self.as_user(self.config["operator"],
-                                ["bash", str(self.source() / "scripts/omnigent_rollout.sh"), "verify"])
-            if done.returncode != 0:
+            if self.rollout("verify").returncode != 0:
                 found.append("operator:control_plane")
         if not self.operator_db().exists():
             found.append("operator:orchestration_store")
@@ -469,12 +479,15 @@ class Coordinator:
         record = read_json(Path(journal["backup"]) / "manifest.json")
 
         if self.config.get("control_plane", True):
-            source = str(self.source())
-            verify = self.as_user(operator, ["bash", f"{source}/scripts/omnigent_rollout.sh", "verify"])
-            if verify.returncode != 0:
+            if self.rollout("verify").returncode != 0:
                 self.checkpoint(journal, "control_plane_started", control_plane_applied=True)
-                self.must(self.as_user(operator, ["bash", f"{source}/scripts/omnigent_rollout.sh", "apply",
-                                                  "--approved-sha", self.sha]), "the Omnigent rollout")
+                self.rollout("recover")  # an interrupted apply must be undone first; harmless otherwise
+                done = self.must(self.rollout("apply", "--approved-sha", self.sha), "the Omnigent rollout")
+                applied = rollout_receipt(done.stdout)
+                if applied["outcome"] == "applied":  # "no_change" leaves nothing to undo
+                    self.checkpoint(journal, "control_plane_applied", control_plane_receipt=applied["id"])
+                else:
+                    journal["control_plane_applied"] = False
         self.checkpoint(journal, "control_plane")
 
         self.role(release_dir, None, "root")
@@ -536,12 +549,15 @@ class Coordinator:
                 self.hold_and_drain(release_dir, journal)
             notes = []
             if journal.get("control_plane_applied"):
-                source = str(self.source())
-                done = self.as_user(self.config["operator"],
-                                    ["bash", f"{source}/scripts/omnigent_rollout.sh", "rollback"])
+                receipt = journal.get("control_plane_receipt")
+                # Without a receipt the apply did not finish, and recover returns to what was recorded before it.
+                done = self.rollout("rollback", "--receipt", receipt) if receipt else self.rollout("recover")
+                notes_from_checkout = ("the Compose definitions come from the operator's checkout: check out the "
+                                       "previous revision and apply it to restore those")
                 if done.returncode != 0:
                     notes.append("the Omnigent configuration was not rolled back; run omnigent_rollout.sh "
-                                 "rollback --receipt ID: " + (done.stderr or done.stdout).strip()[-300:])
+                                 f"rollback --receipt {receipt or 'ID'}: "
+                                 + (done.stderr or done.stdout).strip()[-300:])
             self.restore(release_dir, record)
             self.point_current(journal.get("previous"))
             journal.update(status="rolled_back", rolled_back_at=now())
@@ -550,7 +566,10 @@ class Coordinator:
                 self.must(self.orchestrate(release_dir, "resume-work"), "resuming work")
                 journal["held_by_deploy"] = False
                 write_json(self.journal_path, journal)
-            return {"ok": not notes, "restored": [f for f, existed in record["files"].items()],
+            ok = not notes
+            if journal.get("control_plane_applied") and journal.get("previous"):
+                notes.append(notes_from_checkout)
+            return {"ok": ok, "restored": [f for f, existed in record["files"].items()],
                     "workers": sorted(record["workers"]), "notes": notes,
                     "data": "databases were kept as they are now; the copies taken before are in the backup",
                     "backup": journal["backup"]}
