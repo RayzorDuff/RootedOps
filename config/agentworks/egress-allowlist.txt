@@ -1,0 +1,19 @@
+# Destinations an AgentWorks worker may open a TLS tunnel to (#335). Everything else is refused,
+# including every paid fallback provider. Edit a copy and point AGENTWORKS_EGRESS_ALLOWLIST at it.
+# The Omnigent server is not listed here: it has its own fixed forward.
+
+# Git and gh through the credential broker
+github.com:443
+api.github.com:443
+codeload.github.com:443
+objects.githubusercontent.com:443
+
+# Native subscription sign-ins
+api.anthropic.com:443      # Claude Code
+console.anthropic.com:443  # Claude sign-in refresh
+chatgpt.com:443            # Codex on a ChatGPT subscription
+auth.openai.com:443        # Codex sign-in refresh
+
+# Add only a provider you have authorized for this host, for example:
+# generativelanguage.googleapis.com:443
+# opencode.ai:443

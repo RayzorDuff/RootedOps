@@ -10,6 +10,7 @@ service beyond the image build. Run as root (the broker runs as root in producti
 from __future__ import annotations
 
 import argparse
+import http.server
 import importlib.util
 import json
 import os
@@ -27,6 +28,22 @@ import omnigent_github_broker as broker  # noqa: E402
 COMPOSE = ROOT / "docker/agentworks-workers/docker-compose.yml"
 # Synthetic accounts; the UIDs only need to be distinct and unprivileged.
 WORKERS = {"ai-rooted": 4101, "ai-dank": 4102, "ai-edanks": 4103}
+STATE = (".omnigent", ".claude", ".codex", ".gemini", ".config/opencode", ".local/share/opencode", ".local/opt",
+         ".local/bin", "omnigent-workspaces")
+HOST_PORT = 18765  # a throwaway listener standing for a production service on this host
+
+
+PROXY = ("python3 -c 'import socket; s = socket.create_connection((\"egress\", 3128), 10); "
+         "s.sendall(b\"CONNECT {target} HTTP/1.1\\r\\n\\r\\n\"); print(s.recv(64).split()[1].decode())'")
+
+
+class Quiet(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
 
 
 def fake_github():
@@ -47,13 +64,22 @@ def main(argv=None):
         return 2
     base = Path(tempfile.mkdtemp(prefix="agentworks-acceptance-"))
     base.chmod(0o755)
-    env = dict(os.environ, OMNIGENT_SERVER_URL="http://invalid.invalid", BROKER_RUN_DIR=str(base / "run"))
+    upstream = http.server.ThreadingHTTPServer(("0.0.0.0", HOST_PORT), Quiet)
+    threading.Thread(target=upstream.serve_forever, daemon=True).start()
+    host_ip = subprocess.run(["docker", "network", "inspect", "bridge", "-f",
+                              "{{(index .IPAM.Config 0).Gateway}}"], capture_output=True, text=True,
+                             check=True).stdout.strip()
+    env = dict(os.environ, OMNIGENT_SERVER_URL="http://omnigent.test:8000", OMNIGENT_SERVER_HOST="omnigent.test",
+               OMNIGENT_UPSTREAM=f"{host_ip}:{HOST_PORT}", OMNIGENT_PORT="8000", BROKER_RUN_DIR=str(base / "run"))
     for name, uid in WORKERS.items():
         key = name.upper().replace("-", "_")
         home = base / "homes" / name
-        (home / "workspace").mkdir(parents=True)
+        for relative in (*STATE, "omnigent-workspaces/task"):
+            (home / relative).mkdir(parents=True, exist_ok=True)
         (home / "secret").write_text(f"{name} private\n")
-        for path in (home, home / "workspace", home / "secret"):
+        (home / "production-checkout").mkdir()
+        (home / "production-checkout/.env").write_text("SYNTHETIC=1\n")
+        for path in (home, *home.rglob("*")):
             os.chown(path, uid, uid)
         home.chmod(0o700)
         env.update({f"{key}_UID": str(uid), f"{key}_GID": str(uid), f"{key}_HOME": str(home)})
@@ -90,7 +116,7 @@ def main(argv=None):
 
         for name, uid in WORKERS.items():
             others = [o for o in WORKERS if o != name]
-            who = inside(name, "id -u; id -un; test -w /home/$(id -un)/workspace && echo writable")
+            who = inside(name, "id -u; id -un; test -w /home/$(id -un)/omnigent-workspaces/task && echo writable")
             expect(f"{name}: runs as its own account", who.stdout.split() == [str(uid), name, "writable"],
                    who.stdout + who.stderr[-300:])
             cap = inside(name, "grep -E '^(CapEff|NoNewPrivs):' /proc/self/status").stdout.split()
@@ -101,6 +127,22 @@ def main(argv=None):
                       "! command -v sudo && ! command -v systemctl && test ! -e /run/systemd/private").returncode == 0)
             expect(f"{name}: other homes are absent", inside(
                 name, " && ".join(f"test ! -e /home/{o}" for o in others)).returncode == 0)
+            expect(f"{name}: unrelated files in its host home are absent", inside(
+                name, f"test ! -e /home/{name}/secret && test ! -e /home/{name}/production-checkout").returncode == 0)
+            direct = inside(name, f"python3 -c 'import socket; socket.create_connection((\"{host_ip}\", {HOST_PORT}), 5)'")
+            expect(f"{name}: cannot reach a host service directly", direct.returncode != 0, direct.stdout)
+            expect(f"{name}: no direct internet", inside(
+                name, "python3 -c 'import socket; socket.create_connection((\"1.1.1.1\", 443), 5)'").returncode != 0)
+            for target in ("openrouter.ai:443", f"{host_ip}:{HOST_PORT}", "169.254.169.254:80",
+                           f"worker-{others[0]}:22"):
+                got = inside(name, PROXY.format(target=target))
+                expect(f"{name}: proxy refuses {target}", "403" in got.stdout, got.stdout + got.stderr[-300:])
+            got = inside(name, PROXY.format(target="github.com:443"))
+            expect(f"{name}: proxy opens an allowlisted tunnel", "200" in got.stdout, got.stdout + got.stderr[-300:])
+            got = inside(name, "python3 -c 'import urllib.request as u; "
+                               "print(u.build_opener(u.ProxyHandler({})).open(\"http://omnigent.test:8000/\","
+                               " timeout=10).status)'")
+            expect(f"{name}: reaches the Omnigent server", got.stdout.strip() == "200", got.stderr[-500:])
             expect(f"{name}: image is read-only", inside(name, "! touch /usr/local/libexec/x 2>/dev/null"
                                                          ).returncode == 0)
             expect(f"{name}: broker state is unreadable", inside(
@@ -109,7 +151,7 @@ def main(argv=None):
                 name, "test $(ls /proc | grep -c '^[0-9]') -lt 10").returncode == 0)
 
         # A real assignment, identified across the container boundary by UID and working directory.
-        workspace = "/home/ai-rooted/workspace"
+        workspace = "/home/ai-rooted/omnigent-workspaces/task"
         service.handle(0, 0, {"op": "authorize-repo", "args": {
             "repository": repository, "accounts": ["ai-rooted"], "profiles": ["contents"]}})
         service.handle(0, 0, {"op": "assign", "args": {
@@ -120,13 +162,17 @@ def main(argv=None):
         mine = inside("ai-rooted", ask, workspace)
         expect("broker identifies a containerised worker", mine.returncode == 0 and repository in mine.stdout,
                mine.stdout + mine.stderr[-500:])
-        theirs = inside("ai-dank", ask, "/home/ai-dank/workspace")
+        # Recorded, not required: whether a harness command sandbox can start inside a worker.
+        sandbox = inside("ai-rooted", "bwrap --unshare-all --ro-bind / / true")
+        print(f"note bwrap inside a worker: {'works' if sandbox.returncode == 0 else sandbox.stderr.strip()[-200:]}")
+        theirs = inside("ai-dank", ask, "/home/ai-dank/omnigent-workspaces/task")
         expect("another worker gets nothing from that assignment", theirs.returncode != 0 and
                repository not in theirs.stdout, theirs.stdout)
     finally:
         if server:
             server.shutdown()
         compose("down", "--rmi", "local", "--remove-orphans", check=False)
+        upstream.shutdown()
         shutil.rmtree(base, ignore_errors=True)
     print(json.dumps({"ok": bool(results) and all(results.values()), "checks": len(results)}))
     return 0 if results and all(results.values()) else 1

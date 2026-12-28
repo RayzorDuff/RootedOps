@@ -6,7 +6,7 @@ ARG GID
 ARG OMNIGENT_VERSION=0.24.0
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates git gh openssh-client tmux \
+ && apt-get install -y --no-install-recommends bubblewrap ca-certificates git gh openssh-client tmux \
  && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir uv==0.9.5 \
  && uv venv /opt/omnigent \
