@@ -561,6 +561,10 @@ new files for the next reboot. A held component gets the new settings and stays
 off. A component without an authorization is not touched. Local systemd overrides
 are read and never written. An upgrade never switches carrier pickups on.
 
+The upgrade cannot see whether a new API key belongs to the same user. When you
+change an ERPNext key in `.env`, check it first with `verify` of the
+[identity tool](identity-and-access.md#erpnext-integration-identities).
+
 ### Host services on their own
 
 ```bash
