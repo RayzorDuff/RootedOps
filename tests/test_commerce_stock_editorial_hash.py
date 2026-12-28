@@ -13,7 +13,7 @@ sys.path[:0] = [str(ROOT / 'scripts'), str(ROOT / 'integrations/commerce')]
 spec = importlib.util.spec_from_file_location('stock_hash', ROOT / 'scripts/commerce_stock_publish_local.py')
 stock = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(stock)
-from catalog_mapping import editorial_hash  # noqa: E402
+from catalog_mapping import editorial_field_hashes, editorial_hash  # noqa: E402
 
 STUBS = r'''
 function wp_json_encode($v, $flags = 0) { return json_encode($v, $flags); }
@@ -51,6 +51,10 @@ echo json_encode(['child' => rootedops_editorial_hash_for_product($child),
         self.assertEqual(out['fields']['title'], hashlib.sha256('Gourmet “LC” / Syringes'.encode()).hexdigest())
         self.assertEqual(set(out['fields']), {'title', 'short_description', 'full_description', 'seo_title',
                                               'seo_description', 'variation_description'})
+        # The verification records the same hashes from its REST readback (parent raw, description formatted).
+        self.assertEqual(out['fields'], editorial_field_hashes(
+            {'name': 'Gourmet “LC” / Syringes', 'short_description': 'Short', 'description': 'Family text'},
+            {'description': '<p>Blue Oyster \u2028 strain</p>\n'}))
 
 
 if __name__ == '__main__':

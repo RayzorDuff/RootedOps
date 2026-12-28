@@ -181,6 +181,17 @@ def publisher_hashes_match(fixture, rows):
     source = stock_publisher.PHP
     functions = source[source.index('function rootedops_editorial_hash('):source.index('$snapshot = $input')]
     ids = [int(row['woo_variation'] or row['woo_product']) for row in rows.values()]
+    for row in rows.values():
+        parent = bridge('GET', f"/wp-json/wc/v3/products/{row['woo_product']}?context=edit")
+        variation = bridge('GET', f"/wp-json/wc/v3/products/{row['woo_product']}/variations/{row['woo_variation']}?context=edit") \
+            if row['woo_variation'] else None
+        native = subprocess.run(
+            [os.environ['COMMERCE_WP_CLI'], 'eval', functions + (
+                '$p = wc_get_product(%d); echo "FIELDS=" . wp_json_encode(rootedops_editorial_fields($p, '
+                '$p->get_parent_id() ? wc_get_product($p->get_parent_id()) : $p)), "\\n";')
+             % int(row['woo_variation'] or row['woo_product'])], check=True, capture_output=True, text=True).stdout
+        expect(json.loads(next(l for l in native.splitlines() if l.startswith('FIELDS='))[7:])
+               == cm.editorial_field_hashes(parent, variation), f'stock editorial field hashes of {row}')
     code = functions + ('$out = array(); foreach (%s as $id) { $p = wc_get_product($id); '
                         '$out[$id] = rootedops_editorial_hash_for_product($p); } '
                         'echo "HASHES=" . wp_json_encode($out), "\\n";') % json.dumps(ids)
