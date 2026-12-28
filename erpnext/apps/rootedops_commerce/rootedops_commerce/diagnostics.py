@@ -46,6 +46,14 @@ def commerce_rpc(function):
                 else 'transient'
             ),
         )
+        if diagnostic['error_category'] == 'permission':
+            # The caller's own rights by name, so that a repair does not start with a guess.
+            try:
+                from rootedops_commerce.worker_access import missing
+                diagnostic['missing_permissions'] = missing()
+            except Exception:
+                diagnostic['missing_permissions'] = None
+            frappe.clear_messages()
         frappe.logger('rootedops_commerce').warning('%s', json.dumps(dict(diagnostic, frames=frames[-8:])))
         from werkzeug.wrappers import Response
         return Response(json.dumps(diagnostic), status=status, mimetype='application/json',

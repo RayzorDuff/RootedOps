@@ -67,6 +67,22 @@ def evidence(row, site, policy):
                 sales_order=row['sales_order'], source_revision=row['revision'], routine_policy_id=policy['policy_id'])
 
 
+def error_code(error, step):
+    """A code without exception text, which can hold customer data or credentials."""
+    if not isinstance(error, ERPRequestError):
+        return step + '_error'
+    code = f'erp:{error.classification}'
+    if error.missing:  # For example erp:permission:sales_invoice:submit
+        code += ':' + error.missing[0].lower().replace(' ', '_')
+    return code[:80]
+
+
+def resume(mp, site, order_id, operator, reason):
+    """Let the worker try a recorded receipt again now, after the cause was repaired. It records no new receipt."""
+    return call(mp, 'mp_commerce_cash_resume', dict(
+        site_key=site, external_order_id=order_id, operator=operator, reason=reason))
+
+
 def post_receipts(mp, erp, site, policy, secret, woo):
     """Post each recorded receipt in ERPNext, then show it in WooCommerce. Every step can be repeated safely."""
     if not isinstance(secret, str) or len(secret) < 32:
@@ -97,8 +113,7 @@ def post_receipts(mp, erp, site, policy, secret, woo):
                 call(mp, 'mp_commerce_cash_progress', dict(receipt_id=receipt, step='woo'))
                 status = 'accounted'
         except Exception as error:
-            # Never record exception text: it can hold customer data or credentials.
-            code = f'erp:{error.classification}' if isinstance(error, ERPRequestError) else step + '_error'
+            code = error_code(error, step)
             call(mp, 'mp_commerce_cash_progress', dict(receipt_id=receipt, step='retry', error=code))
             status = code
             if getattr(error, 'retryable', False) or step == 'woo':

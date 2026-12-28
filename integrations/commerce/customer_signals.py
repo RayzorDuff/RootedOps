@@ -33,11 +33,13 @@ def normalize_signal(raw, signature, secrets, site):
 
 
 class ERPRequestError(RuntimeError):
-    def __init__(self, *, endpoint, operation, status, classification, correlation, retryable):
+    def __init__(self, *, endpoint, operation, status, classification, correlation, retryable, missing=()):
         self.classification = classification
         self.retryable = retryable
+        self.missing = tuple(missing)  # ERPNext permissions such as 'Sales Invoice:submit'
         super().__init__(f'ERP operation={operation} endpoint={endpoint} status={status} '
-                         f'classification={classification} correlation={correlation} retryable={retryable}')
+                         f'classification={classification} correlation={correlation} retryable={retryable}'
+                         + (f' missing={",".join(self.missing)}' if self.missing else ''))
 
 
 def request_erp_customer(url, authorization, method, payload):
@@ -76,6 +78,7 @@ def request_erp_customer(url, authorization, method, payload):
     status = int(code) if re.fullmatch(r'[0-9]{3}', code) and code != '000' else None
     classification = 'transport'
     retryable = True
+    missing = ()
     if not result.returncode and status and 200 <= status < 300:
         try:
             response = json.loads(body)
@@ -98,8 +101,11 @@ def request_erp_customer(url, authorization, method, payload):
             classification = classifications.get(str(exception.get('exc_type')), classification)
             if classification != 'http_error':
                 retryable = False
+            if classification == 'permission' and isinstance(exception.get('missing_permissions'), list):
+                missing = [name for name in exception['missing_permissions']
+                           if isinstance(name, str) and re.fullmatch(r'[A-Za-z][A-Za-z ]{1,60}:[a-z]{4,8}', name)]
     error = ERPRequestError(endpoint=endpoint, operation=operation, status=status,
-                            classification=classification, correlation=correlation, retryable=retryable)
+                            classification=classification, correlation=correlation, retryable=retryable, missing=missing)
     print(error, file=sys.stderr)
     raise error
 

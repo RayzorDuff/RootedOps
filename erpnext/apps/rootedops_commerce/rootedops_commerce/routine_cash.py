@@ -133,6 +133,9 @@ def post_receipt(payload, signature):
     from erpnext.selling.doctype.sales_order.sales_order import make_sales_invoice
 
     invoice = make_sales_invoice(order.name)
+    # Older ERPNext 16 releases turn permission checks off here and newer ones do not. An identity without the
+    # reviewed grants must not work until the next ERPNext upgrade and then fail.
+    invoice.flags.ignore_permissions = False
     invoice.update_stock = 0
     align_invoice_dates(invoice, day, immediate_payment=True)
     invoice.insert()

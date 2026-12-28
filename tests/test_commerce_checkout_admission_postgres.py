@@ -15,6 +15,7 @@ from checkout_tax import KEY_ENV, META, issue
 from customer_signals import ERPRequestError
 from inbox import Inbox, PostgresInventory
 from runtime import connect_test
+import cash_orders
 import production_order
 
 SITE = production_order.SITE
@@ -324,6 +325,32 @@ class CheckoutAdmissionTest(unittest.TestCase):
         self.assertEqual((self.state(5612)['preparation_released'], self.state(5612)['deferred']), (False, None))
         self.assertEqual((self.state(5613)['preparation_released'], self.state(5613)['deferred']), (False, None))
         self.assertEqual(self.available(mapping), 1)
+
+    def test_refused_cash_posting_is_visible_and_resumes_with_the_same_receipt(self):
+        self.enable_cash('flat_rate:17')
+        mapping, code = self.product(266, stock=2, review=SUPPLY)
+        self.deliver(self.cash_order(5620, 266, code), 'processing')
+        self.cycle()
+        with self.connect() as db:
+            collected = db.execute('SELECT public.mp_commerce_collect_cash(%s::jsonb)', (json.dumps(dict(
+                site_key=SITE, external_order_id='5620', expected_due='10.50', tendered='20.00', cash_received=True,
+                change_returned=True, operator='driver@example.test')),)).fetchone()[0]
+        self.assertTrue(collected['ok'], collected)
+        self.erp_failures.append(ERPRequestError(
+            endpoint='rootedops_commerce.routine_cash.post_receipt', operation='post_receipt', status=403,
+            classification='permission', correlation='synthetic', retryable=False, missing=['Sales Invoice:submit']))
+        self.assertIn(dict(order_id='5620', cash='erp:permission:sales_invoice:submit'), self.cycle())
+        state = self.state(5620)
+        self.assertEqual((state['collection'], state['accounting'], state['receipt']['tendered'], state['receipt']['change_given']),
+                         ('collected', 'needs_administrator', '20.00', '9.50'))
+        self.assertEqual(self.posted, {})
+        # Not due before its next attempt; resuming makes it due now and keeps the receipt.
+        self.assertFalse([row for row in self.cycle() if 'cash' in row])
+        cash_orders.resume(self.mp, SITE, '5620', 'administrator', 'Permission repaired')
+        self.assertIn(dict(order_id='5620', cash='accounted'), self.cycle())
+        after = self.state(5620)
+        self.assertEqual((after['accounting'], after['receipt']['receipt_id']), ('complete', state['receipt']['receipt_id']))
+        self.assertEqual((len(self.posted), len(self.projected), self.available(mapping)), (1, 1, 1))
 
     def test_order_returns_from_on_hold_and_can_still_be_paid(self):
         self.enable_cash('flat_rate:17')
