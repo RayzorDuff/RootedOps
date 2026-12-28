@@ -243,6 +243,27 @@ def package_to_order(fixture, rows, woo_order):
     return order
 
 
+def explain_refusal(body):
+    """Replay a refused synthetic staging request inside ERPNext to print its reason, then roll back."""
+    if not body or 'payload' not in body:
+        return
+    program = """
+import sys, traceback, frappe
+frappe.init(site='erp-test.danks.store', sites_path='.')
+frappe.connect()
+frappe.set_user('Administrator')
+from rootedops_commerce.order_service import stage_order
+try:
+    stage_order.__wrapped__(sys.stdin.read())
+except Exception:
+    traceback.print_exc()
+finally:
+    frappe.db.rollback()
+"""
+    subprocess.run(['docker', 'exec', '-i', '-w', '/home/frappe/frappe-bench/sites', 'commerce-erp-http',
+                    '../env/bin/python', '-c', program], input=body['payload'], text=True, check=False)
+
+
 def lifecycle(fixture, rows, publish):
     """Real Woo orders through the signed inbox, MushroomProcess and ERPNext Sales Orders.
 
@@ -267,10 +288,7 @@ def lifecycle(fixture, rows, publish):
         try:
             return erp_call(None, token, url.replace('https://erp-test.danks.store', ''), method, body)
         except Exception:
-            # ERPNext answers with a category only; its log names the failing lines of the synthetic request.
-            subprocess.run(['docker', 'exec', '-w', '/home/frappe/frappe-bench', 'commerce-erp-http', 'bash', '-c',
-                            'tail -n 3 logs/rootedops_commerce.log* sites/erp-test.danks.store/logs/rootedops_commerce.log*'],
-                           check=False)
+            explain_refusal(body)
             raise
 
     target = inbox_module.ReviewedERP('https://erp-test.danks.store', token, {}, erp, mapping_policy=dict(
