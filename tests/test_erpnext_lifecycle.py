@@ -52,6 +52,11 @@ class FakeHost:
         self.image_at[tag] = 'rollback' if source else 'release'
         return self.image_at[tag]
 
+    url = 'https://erp.test:443'
+
+    def public_url(self):
+        return self.url, 'https://erp.test:443'
+
     def writers(self):
         return ['dank-customer-sync.timer'], list(self.active)
 
@@ -188,6 +193,14 @@ class LifecycleTests(unittest.TestCase):
         self.assertTrue(self.tool.apply(confirm)['repeated'])
         self.assertEqual(before, self.host.calls)
         self.assertEqual('current', self.tool.plan()['state'])
+
+    def test_a_wrong_public_url_is_planned_and_never_reported_current(self):
+        self.host.url = 'https://erp.test:8000'
+        self.tool.prepare(NEW)
+        self.assertEqual({'current': 'https://erp.test:8000', 'after': 'https://erp.test:443'},
+                         self.tool.plan()['plan']['public_url'])
+        self.host.running, self.host.image_at[self.host.tag] = NEW, 'release'
+        self.assertEqual('blocked', self.tool.plan()['state'])
 
     def test_rollback_before_promotion_replaces_no_files(self):
         confirm = self.reviewed()

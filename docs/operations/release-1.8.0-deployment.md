@@ -63,7 +63,7 @@ sudo -v
 ./erpnext/deploy.sh apply --confirm-plan-sha256 "PLAN_SHA256_FROM_THE_PLAN"
 ```
 
-Review the plan's revisions, image IDs and unexpected files before applying. [ERPNext application upgrades](erpnext-deployment.md) describes each step, resuming and drift. Keep salary slip email as the payroll deployment left it.
+Production's `host_name` was corrected by hand to `https://erp.danks.store:443`; confirm `.env` has `ERPNEXT_PUBLIC_URL=https://erp.danks.store` so the deployment keeps that value. Review the plan's revisions, image IDs, public URL and unexpected files before applying. [ERPNext application upgrades](erpnext-deployment.md) describes each step, resuming and drift. Keep salary slip email as the payroll deployment left it.
 
 ## 5. Plan and apply the rest of the release
 

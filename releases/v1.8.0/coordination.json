@@ -439,7 +439,7 @@
     {
       "repository": "RootedOps",
       "path": "erpnext/deploy.sh",
-      "sha256": "64b47beae5f86599217e80a6870a7fdab3652d07f376de01b6d89d35818c475b"
+      "sha256": "092f365d0132a75a0c5aac11ec9cc7f120786f5ca57d760bf7fb67d1c2832e95"
     },
     {
       "repository": "RootedOps",
@@ -449,7 +449,17 @@
     {
       "repository": "RootedOps",
       "path": "scripts/erpnext_lifecycle.py",
-      "sha256": "843c0c992a25b3cc4f5a3f10ec27e2ef469518a8db68d9a8d3d5632bfd0e20da"
+      "sha256": "9a02b4fe7a3c8f5e7f6babec4bdbfb2203d791f825dfe6bfb4fc80100328b697"
+    },
+    {
+      "repository": "RootedOps",
+      "path": "scripts/erpnext_public_url.py",
+      "sha256": "0d3fcc86abe7ab8277fb2c201bb08838caaf5832bd76b1b96f87dc571bd34fa2"
+    },
+    {
+      "repository": "RootedOps",
+      "path": "docker/erpnext-bootstrap.sh",
+      "sha256": "be49d8e3e2aee5be65ac6e08cb5c4d58efe948e3d37a7d51962c5840ca3dd391"
     },
     {
       "repository": "RootedOps",

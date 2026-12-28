@@ -31,6 +31,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import erpnext_image_parity as parity  # noqa: E402
+import erpnext_public_url as public  # noqa: E402
 
 BACKEND = parity.SERVICES[0]
 WHEEL = 'flit_core-3.12.0-py3-none-any.whl'
@@ -167,6 +168,11 @@ class Host:
 
     def parity(self, revision, apps, image=None):
         return parity.report(self.images, image or self.tag, revision, apps)['problems']
+
+    def public_url(self):
+        """(what Frappe generates now, what ERPNEXT_PUBLIC_URL calls for)"""
+        return (public.Site(self.site, self.runner).effective(),
+                public.origin(public.settings(self.root / '.env')[1]))
 
     # --- preparation
     def wheel(self, revision, folder, supplied=None):
@@ -355,8 +361,12 @@ class Lifecycle:
             raise Stopped('Run prepare --revision SHA first')
         host.check_source(prepared['target'])
         apps = host.installed_apps()
+        url, wanted = host.public_url()
         if not host.parity(prepared['target'], apps):
-            return {'state': 'current', 'target': prepared['target'], 'site': host.site}
+            if url != wanted:
+                return {'state': 'blocked', 'blockers': [f'the code is current but Frappe generates {url}, expected {wanted}; '
+                                                         'run scripts/erpnext_public_url.py apply']}
+            return {'state': 'current', 'target': prepared['target'], 'site': host.site, 'public_url': url}
         source, difference = host.discover(apps, [prepared['installed']], installed)
         current = host.image(host.tag)['id']
         blockers = []
@@ -371,7 +381,7 @@ class Lifecycle:
         if parity.differs(difference) and not allow_drift:
             blockers.append(f'the running application differs from {source[:12]}; review, then plan with --allow-drift')
         present, active = host.writers()
-        plan = dict(prepared, site=host.site, apps=apps, image_tag=host.tag, unexpected_files=drift,
+        plan = dict(prepared, public_url={'current': url, 'after': wanted}, site=host.site, apps=apps, image_tag=host.tag, unexpected_files=drift,
                     missing_files=difference['missing'], writer_units=present, steps=list(STEPS))
         result = {'state': 'blocked' if blockers else 'ready', 'blockers': blockers, 'plan': plan, 'active_writers': active}
         result['plan_sha256'] = digest(plan)

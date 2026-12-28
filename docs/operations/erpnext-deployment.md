@@ -64,6 +64,23 @@ New RootedOps deployment tools follow the same contract: an exact revision, a re
 | AgentWorks | `rootedops-agentworks` deploy, status, recover, rollback ([AgentWorks](agentworks-deployment.md)) | Approves a commit rather than a plan digest. |
 | Host recovery and clean install | `scripts/deployment_orchestrator.py` ([rebuild](test3-clean-rebuild.md)) | Installs components; does not call this upgrade. |
 
+## Public URL and PDF rendering
+
+`ERPNEXT_PUBLIC_URL` in `.env` is the public origin, without a path. ERPNext's `host_name` is set from it with the published port always explicit (`https://erp.example.org:443`). Otherwise, with developer mode on, Frappe appends the internal webserver port 8000, and PDF rendering hangs trying to reach it through the public address. The internal `webserver_port` stays 8000.
+
+Installation (`erpnext-bootstrap`), every `erpnext/deploy.sh` run and both restore paths set it. Recreating containers keeps the site configuration. `plan` shows the current and resulting URL. Do not set `host_name` by hand, and do not run the bootstrap of a release older than 1.8.0, which writes the value without a port.
+
+```bash
+python3 scripts/erpnext_public_url.py check    # read-only
+python3 scripts/erpnext_public_url.py pdf      # backend and both workers, 60 seconds each
+python3 scripts/erpnext_public_url.py pdf --salary-slip "SALARY_SLIP_NAME"   # also one real slip; sends nothing
+python3 scripts/erpnext_public_url.py apply    # correct host_name
+```
+
+`pdf` fails if wkhtmltopdf cannot load a public asset, exceeds the limit or is interrupted. The containers must therefore be able to reach the public origin; a deployment stops, still held, where they cannot.
+
+`rollback` returns application code only and keeps the corrected URL.
+
 ## Acceptance
 
 The **ERPNext persistent image parity** check runs this lifecycle on disposable Docker services with synthetic data: a start from the previously installed commit with an added file, an injected acceptance failure, resume, repeat and rollback. `tests/test_erpnext_lifecycle.py` covers failed preflight, backup, promotion, migration, acceptance and health checks, interruption, drift, repeat and rollback. Neither is production acceptance. The writer fence has no timers to stop in CI, so it is exercised on a host only in production.

@@ -17,6 +17,7 @@ validate:
 	@python3 -m unittest discover -s tests -p 'test_clean_install_apps.py' -v
 	@python3 -m unittest discover -s tests -p 'test_erpnext_image_parity.py' -v
 	@python3 -m unittest discover -s tests -p 'test_erpnext_lifecycle.py' -v
+	@python3 -m unittest discover -s tests -p 'test_erpnext_public_url.py' -v
 	@python3 -m unittest discover -s tests -p 'test_deployment_orchestrator.py' -v
 	@python3 -m unittest discover -s tests -p 'test_github_broker_recovery.py' -v
 	@python3 -m unittest discover -s tests -p 'test_ai_free_providers.py' -v

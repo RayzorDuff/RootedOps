@@ -178,6 +178,9 @@ log "Run ERPNext migration"
 "${COMPOSE[@]}" exec -T "$BACKEND" \
   bench --site "$SITE" migrate
 
+log "Set the public URL from ERPNEXT_PUBLIC_URL"
+python3 -B scripts/erpnext_public_url.py apply --site "$SITE"
+
 log "Clear Frappe cache"
 "${COMPOSE[@]}" exec -T "$BACKEND" \
   bench --site "$SITE" clear-cache
@@ -217,6 +220,9 @@ if "$commerce_selected"; then
   log "Verify commerce imports after restart"
   bash scripts/erpnext-repair-commerce-imports.sh --verify-only
 fi
+
+log "Render PDFs from the backend and workers"
+python3 -B scripts/erpnext_public_url.py pdf --site "$SITE"
 
 log "Deployment complete"
 echo "Commit: $LOCAL_HEAD"

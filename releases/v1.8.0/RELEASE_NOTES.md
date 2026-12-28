@@ -10,6 +10,7 @@ This release turns the shared infrastructure into a working commerce backbone be
 - **Operations**: one plan, apply and verify path for commerce upgrades, authorized components resume after a reboot, and a coordinated path for installation, upgrade and recovery.
 - **ERPNext upgrades**: one reviewed command path backs up, holds writers, deploys, checks and resumes, and can return the application code to the previous revision. See [ERPNext application upgrades](../../docs/operations/erpnext-deployment.md).
 - **Payroll**: finalization no longer waits on email or leaves partial results; salary slip email is queued with a status per slip. See [payroll finalization](../../docs/operations/payroll-finalization.md).
+- **Salary slip PDFs**: ERPNext no longer builds public links with its internal port, which made PDF rendering hang. Deployment sets the public URL from `ERPNEXT_PUBLIC_URL` and checks that PDFs render from the backend and workers.
 - **ERPNext images**: the persistent image is now the only source of RootedOps application code, so recreating containers or rebuilding the apps volume can no longer bring back older files.
 - **AgentWorks**: its source is included. It has not been deployed or accepted on an installation.
 - **Database upgrades**: new installations load current base schemas, and MushroomProcess upgrades run only what changed since the installed release.
