@@ -213,7 +213,15 @@ def refund_line(invoice, item, tax, cash_account):
         reference_no='synthetic-refund', reference_date=note.posting_date,
         references=[dict(reference_doctype='Sales Invoice', reference_name=owed.name, allocated_amount=-amount)]))
     payment.insert()
-    payment.submit()
+    try:
+        payment.submit()
+    except frappe.ValidationError:
+        payment.reload()
+        lines = [{key: row.get(key) for key in ('account', 'debit', 'credit', 'against', 'against_voucher')}
+                 for row in payment.build_gl_map()]
+        # The end of the output is what a failed bench command shows.
+        raise AssertionError(f'ledger lines {lines}; credit note outstanding {note.outstanding_amount}; owed {owed.name}; '
+                             f'references {[(r.reference_name, r.allocated_amount) for r in payment.references]}')
     frappe.db.commit()
     print(json.dumps(dict(credit_note=note.name, payment=payment.name, customer_account_type_before=found)))
 
