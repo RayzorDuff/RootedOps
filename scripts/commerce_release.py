@@ -294,18 +294,26 @@ class Release:
         if not self.running(backend):
             return self.absent(backend, 'ERPNext')
         changed = self.differing(['sudo', 'docker', 'exec', '-i', backend, 'sh'])
-        image = self.call(['sudo', 'docker', 'inspect', '--format', '{{.Image}}', backend]).stdout.strip()
-        in_image = self.differing(['sudo', 'docker', 'run', '--rm', '-i', '--pull', 'never', '--network', 'none', '--entrypoint', 'sh', image])
-        detail = dict(changed_files=len(changed), image_files_differ=len(in_image))
+        tag = (self.env().get('ERPNEXT_IMAGE_TAG') or 'version-16').strip('\'"')
+        persistent = self.call(['sudo', 'docker', 'image', 'inspect', '--format', '{{.Id}}', f'rootedops-erpnext:{tag}']).stdout.strip()
+        running = self.call(['sudo', 'docker', 'inspect', '--format', '{{.Image}}', backend]).stdout.strip()
+        in_image = self.differing(['sudo', 'docker', 'run', '--rm', '-i', '--pull', 'never', '--network', 'none', '--entrypoint', 'sh',
+                                   persistent or running])
+        detail = dict(changed_files=len(changed), image_files_differ=len(in_image), persistent_image=persistent)
         if in_image:
-            detail['image_note'] = ('The running app is not in the persistent image. Build and promote a reviewed candidate '
-                                    '(scripts/erpnext_image_candidate.sh, scripts/erpnext_promote_persistent_image.sh) before ERPNext is recreated')
-        if changed and self.git(self.args.repo, 'branch', '--show-current') != 'main':
+            # A deployment never copies sources around the image, so the image comes first.
+            return done('blocked', reason='The persistent ERPNext image does not contain this revision. Build and promote a '
+                        'reviewed candidate (scripts/erpnext_image_candidate.sh, scripts/erpnext_promote_persistent_image.sh), '
+                        'then plan again', **detail)
+        state = 'pending' if changed or running != persistent else 'current'
+        if state == 'pending' and self.git(self.args.repo, 'branch', '--show-current') != 'main':
             return done('blocked', reason='ERPNext is deployed from the main branch only', **detail)
-        return done('pending' if changed else 'current', **detail)
+        return done(state, **detail)
 
     def apply_erpnext(self):
-        self.must(['bash', self.args.repo / 'erpnext/deploy.sh', self.profile['erp_site'], 'commerce'], 'The ERPNext app deployment failed')
+        head = self.git(self.args.repo, 'rev-parse', 'HEAD')
+        self.must(['bash', self.args.repo / 'erpnext/deploy.sh', self.profile['erp_site'], 'commerce', '--revision', head],
+                  'The ERPNext app deployment failed')
 
     def erp_identity(self):
         """Can the order worker's own key still post a paid order? Read only. An ERPNext upgrade can change what it needs."""

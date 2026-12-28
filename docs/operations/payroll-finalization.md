@@ -41,89 +41,126 @@ sudo docker compose --env-file ./.env -f docker/docker-compose.yml exec -T erpne
 
 ## Deploy
 
-After the change is merged, on the ERPNext host, from `main` at the reviewed commit and with a verified backup. **Build and promote the image first, then deploy.** The overlay build adds the RootedOps apps to the current image without changing the Frappe, HRMS or self-service versions. It needs the reviewed ID of that image and the reviewed `flit_core` 3.12.0 wheel:
+Run on the ERPNext host, as the operator, after the pull requests are merged. Deploying recreates all six ERPNext application services, so choose a quiet window and hold the writers as in [the commerce deployment steps](commerce.md#deploy). Do not run any payroll button during the deployment. Stop at the first unexpected result.
+
+Keep **Email Salary Slip to Employee** off throughout.
+
+### 1. Check out the reviewed commit and compare
 
 ```bash
-APPROVED_BASE_ID=REVIEWED_IMAGE_ID FLIT_WHEEL=/path/to/flit_core-3.12.0-py3-none-any.whl \
-  scripts/erpnext_image_candidate.sh --build --from-existing-image rootedops-erpnext:version-16 \
-  --tag rootedops-erpnext:review-payroll
-bash scripts/erpnext_promote_persistent_image.sh --candidate rootedops-erpnext:review-payroll
-./erpnext/deploy.sh --site YOUR_SITE --app payroll
-```
-
-Use your `ERPNEXT_IMAGE_TAG` if it is not `version-16`. Deployment updates the apps volume, runs `bench migrate` (which adds the notification document type, the scheduled sweep and any missing Payroll Entry fields) and restarts the ERPNext processes.
-
-Then, in ERPNext, open **Client Script**, find the script for Payroll Entry that adds **Finalize Payroll (Safe)**, and clear **Enabled**. The app now provides these buttons. Keep the script's text for rollback.
-
-Verify:
-
-```bash
-git log -1 --format='%H %s'
+git fetch origin && git checkout main && git pull --ff-only
+export REV=REVIEWED_40_CHARACTER_COMMIT
+export INSTALLED=COMMIT_PRODUCTION_RUNS_NOW
+test "$(git rev-parse HEAD)" = "$REV"
+export SITE=erp.danks.store
+export TAG=$(awk -F= '/^ERPNEXT_IMAGE_TAG=/{print $2; exit}' .env | tr -d ' "'); TAG=${TAG:-version-16}
 c=(sudo docker compose --env-file ./.env -f docker/docker-compose.yml)
-"${c[@]}" ps erpnext-backend erpnext-queue-short erpnext-queue-long erpnext-scheduler
-"${c[@]}" exec -T erpnext-backend bench --site YOUR_SITE doctor
+
+# Read only: the services against what is installed, and the image.
+python3 scripts/erpnext_image_parity.py report --image rootedops-erpnext:$TAG --revision "$INSTALLED"
 ```
 
-### Keep the fix when containers are recreated
+The services must match `$INSTALLED`. Differences listed for `persistent-image` are expected while the image is older than the code. A `PLATFORM` mismatch or a service difference must be explained before going on.
 
-The ERPNext services run the app from the shared `erpnext_apps` volume, which hides the copy inside the image:
+### 2. Back up, then build the rollback and release images
 
-- `deploy.sh` updates the volume. Recreating containers keeps the volume, so it keeps the fix.
-- A new volume, as on a new or recovered host, is filled from the image.
-- Rebuilding the image does not update an existing volume.
-
-Plain recreation therefore keeps the deployed code, while a fresh or lost volume gets whatever the image holds. A full rebuild from `docker/erpnext-custom.Dockerfile` takes the upstream versions from `.env`; prefer the overlay build above so that a payroll fix does not also change them.
-
-To check that the processes read the same code as your checkout, compare these values:
+The overlay adds only the RootedOps apps to the current image, so Frappe, ERPNext, HRMS and self-service do not change.
 
 ```bash
-python3 erpnext/apps/rootedops_payroll/rootedops_payroll/tests/acceptance/identity.py \
-  erpnext/apps/rootedops_payroll/rootedops_payroll
-for service in erpnext-backend erpnext-queue-short erpnext-queue-long erpnext-scheduler; do
-  "${c[@]}" exec -T "$service" /home/frappe/frappe-bench/env/bin/python \
-    -m rootedops_payroll.tests.acceptance.identity
-done
+"${c[@]}" exec -T erpnext-backend bench --site "$SITE" backup --with-files
+python3 -m pip download --no-deps flit_core==3.12.0 -d "$HOME/payroll-wheel"
+export FLIT_WHEEL="$HOME/payroll-wheel/flit_core-3.12.0-py3-none-any.whl"
+export APPROVED_BASE_ID=$(sudo docker image inspect --format '{{.Id}}' rootedops-erpnext:$TAG)
+
+bash scripts/erpnext_image_candidate.sh --build --source-revision "$INSTALLED" \
+  --from-existing-image rootedops-erpnext:$TAG --tag rootedops-erpnext:review-rollback-payroll
+bash scripts/erpnext_image_candidate.sh --build \
+  --from-existing-image rootedops-erpnext:$TAG --tag rootedops-erpnext:review-payroll
+bash scripts/erpnext_promote_persistent_image.sh --candidate rootedops-erpnext:review-payroll --dry-run
 ```
 
-A difference means the volume holds other files than the commit, including files left from earlier deployments. The values do not show what an already running process loaded; `deploy.sh` restarts the processes.
+### 3. Promote and deploy
 
-## Turn automatic email back on
+Review the source, base and candidate IDs from the dry run. Promotion moves the image tag; `deploy.sh` then fills the apps volume from that image, recreates the services, migrates and compares every service.
 
-Keep **Email Salary Slip to Employee** off until these steps pass.
+```bash
+export APPROVED_CANDIDATE_ID=sha256:ID_FROM_THE_DRY_RUN
+bash scripts/erpnext_promote_persistent_image.sh --candidate rootedops-erpnext:review-payroll
+./erpnext/deploy.sh "$SITE" all --revision "$REV"
+python3 scripts/erpnext_image_parity.py report --image rootedops-erpnext:$TAG --revision "$REV"
+"${c[@]}" exec -T erpnext-backend bench --site "$SITE" doctor
+```
 
-1. Verify the deployed commit and workers as above.
-2. Time the PDF for a slip you are authorized to view. It should finish in seconds:
+Required: `ERPNEXT_PARITY_OK`, and `doctor` showing workers and the scheduler running. Resume the writers you held.
+
+Recreating containers keeps the apps volume and so keeps this code. A lost or new volume is filled from the promoted image.
+
+## Restore salary slip email
+
+Keep **Email Salary Slip to Employee** off until step 6. None of these steps changes salary slips or vouchers. **Do not rerun a completed payroll**: do not use Finalize Payroll, Create / Refresh Draft Salary Slips, or cancel and amend on it.
+
+Set the pay period end dates of the completed cycle you are recovering:
+
+```bash
+export FROM=2026-12-21 TO=2026-12-31
+run() { "${c[@]}" exec -T erpnext-backend bench --site "$SITE" execute "$@"; }
+books() {
+  run frappe.get_all --kwargs "{'doctype': 'Salary Slip', 'filters': {'end_date': ['between', ['$FROM', '$TO']]}, 'fields': ['name', 'docstatus', 'net_pay', 'modified'], 'order_by': 'name', 'limit_page_length': 0}"
+  run frappe.get_all --kwargs "{'doctype': 'Journal Entry', 'filters': {'posting_date': ['>=', '$FROM']}, 'fields': ['name', 'docstatus', 'total_debit', 'modified'], 'order_by': 'name', 'limit_page_length': 0}"
+}
+books > "$HOME/payroll-before-email.txt"
+```
+
+1. **Disable the old button script.** In ERPNext, open **Client Script**, find the Payroll Entry script that adds **Finalize Payroll (Safe)**, and clear **Enabled**. Keep its text. The app now provides the buttons.
+2. **Check PDF rendering** on one slip you may view. It should finish in seconds:
 
    ```bash
-   "${c[@]}" exec -T erpnext-backend bash -c "time bench --site YOUR_SITE execute frappe.attach_print --args \"['Salary Slip', 'SALARY_SLIP_NAME']\" >/dev/null"
+   "${c[@]}" exec -T erpnext-queue-short bash -c "time bench --site $SITE execute frappe.attach_print --args \"['Salary Slip', 'SALARY_SLIP_NAME']\" >/dev/null"
    ```
 
-   If it stalls, leave email off. Check that the address wkhtmltopdf uses for assets (`host_name` in the site configuration) is reachable from the backend and worker containers. Payroll is unaffected.
-3. List slips that were never notified. This reads only:
+   If it stalls or fails, stop. Check that `host_name` in the site configuration is reachable from the worker containers.
+3. **Preview, which sends nothing:**
 
    ```bash
-   "${c[@]}" exec -T erpnext-backend bench --site YOUR_SITE execute \
-     rootedops_payroll.api.notifications.preview_missed_notifications \
-     --kwargs "{'from_date': '2026-12-01', 'to_date': '2026-12-31'}"
+   run rootedops_payroll.api.notifications.preview_missed_notifications --kwargs "{'from_date': '$FROM', 'to_date': '$TO'}"
    ```
 
-   The list excludes slips with a notification, an Email Queue entry or a sent Communication. ERPNext clears old Email Queue rows, so compare older periods with your mail records before sending.
-4. Send one authorized slip first, then the rest. `dry_run` defaults to on; `0` sends real email to employees:
+   The list leaves out slips that have a notification, an Email Queue entry or a sent Communication. It cannot see a slip you delivered outside ERPNext, and ERPNext clears old Email Queue rows. Remove any slip already delivered from your selection, and keep the date range to the cycle you are recovering.
+4. **Send one authorized test.** This emails that employee. It works while the setting is off:
 
    ```bash
-   "${c[@]}" exec -T erpnext-backend bench --site YOUR_SITE execute \
-     rootedops_payroll.api.notifications.backfill_notifications \
-     --kwargs "{'from_date': '2026-12-01', 'to_date': '2026-12-31', 'salary_slips': ['SALARY_SLIP_NAME'], 'dry_run': 0}"
+   run rootedops_payroll.api.notifications.backfill_notifications --kwargs "{'from_date': '$FROM', 'to_date': '$TO', 'salary_slips': ['SALARY_SLIP_NAME'], 'dry_run': 0}"
+   run rootedops_payroll.api.notifications.get_notification_statuses --kwargs "{'salary_slips': ['SALARY_SLIP_NAME']}"
    ```
 
-   Confirm the notification reaches **Queued for Delivery**, the Email Queue row is **Sent**, and the attachment opens.
-5. Enable the setting in Payroll Settings and confirm it stayed saved. No earlier slip is sent by enabling it.
+5. **Confirm delivery:** the status is **Queued for Delivery**, the Email Queue row becomes **Sent**, and the attachment in the received message opens. If not, stop; see the statuses above.
+6. **Enable the setting** in Payroll Settings and confirm it stayed saved. Enabling it sends nothing for earlier slips.
+7. **Send the remaining authorized slips.** Run the preview again (the test slip is gone from it), then list exactly the slips to send:
 
-Backfill and retry create only notification and email records. They do not change salary slips or vouchers.
+   ```bash
+   run rootedops_payroll.api.notifications.backfill_notifications --kwargs "{'from_date': '$FROM', 'to_date': '$TO', 'salary_slips': ['SLIP_1', 'SLIP_2'], 'dry_run': 0}"
+   ```
+
+   Each slip has one notification record, so repeating the command cannot request it again. Confirm the statuses and Email Queue rows.
+
+Finally confirm that payroll is unchanged:
+
+```bash
+books | diff "$HOME/payroll-before-email.txt" - && echo "Salary slips and vouchers unchanged"
+```
 
 ## Roll back
 
-Revert the merge on `main` and run the deploy command again, turn **Email Salary Slip to Employee** off, and enable the saved Client Script. The notification records and added fields can stay. Rolling back restores the synchronous email path and the partial-commit behavior, so keep email off. Salary slips and vouchers created by the new version remain valid.
+Turn **Email Salary Slip to Employee** off first. Point the image tag at the rollback image and fill the volume from it:
+
+```bash
+sudo docker tag rootedops-erpnext:review-rollback-payroll rootedops-erpnext:$TAG
+python3 scripts/erpnext_image_parity.py sync --image rootedops-erpnext:$TAG
+"${c[@]}" up -d --force-recreate --no-deps --no-build erpnext-backend erpnext-queue-short erpnext-queue-long erpnext-scheduler erpnext-websocket erpnext-frontend
+python3 scripts/erpnext_image_parity.py report --image rootedops-erpnext:$TAG --revision "$INSTALLED"
+```
+
+Then enable the saved Client Script. The notification records and added fields can stay; `bench migrate` changes are not undone by an image. Rolling back restores the synchronous email path and the partial-commit behavior, so keep email off. Salary slips and vouchers remain valid. Do not use the `rollback-before-promote-*` image for the volume: it holds the older image code, not what was running.
 
 ## Acceptance
 
