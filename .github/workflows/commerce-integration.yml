@@ -37,7 +37,7 @@ jobs:
       PGPASSWORD: synthetic-only
       PGDATABASE: commerce_test
       COMMERCE_STAGING_ONLY: '1'
-      MUSHROOMPROCESS_REVISION: 97c7af4baf822b3ffba0de4064948ac5d8b18960
+      MUSHROOMPROCESS_REVISION: 6eb4e4a4ae9b0fdd91b06d92426fc48d7aec85fb
       COMMERCE_INBOX_DSN: postgresql://commerce_test:synthetic-only@localhost:5432/commerce_test
     steps:
       - uses: actions/checkout@v4
