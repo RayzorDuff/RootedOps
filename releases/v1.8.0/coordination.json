@@ -6,7 +6,7 @@
     "RootedOps": {
       "version": "1.8.0",
       "previous_tag": "v1.7.0",
-      "accepted_base": "90f8bf638b8e617b8fb2489f52115a16655870db",
+      "accepted_base": "a8576cd618f63596beba7835930cf4ceb9933ccd",
       "candidate_branch": "release/361-coordinated-1.8.0",
       "change": "runtime",
       "candidate_resolution": "Reviewed pull request head recorded externally; the annotated tag and receipt resolve the exact merge commit.",

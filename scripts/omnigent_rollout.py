@@ -1346,7 +1346,9 @@ class Rollout:
                     "-e", "POSTGRES_PASSWORD=restore-check-" + os.urandom(6).hex(), image)
         try:
             deadline = time.monotonic() + 120
-            while self.dk.run("exec", name, "pg_isready", "-U", "omnigent", "-d", "omnigent", check=False).returncode:
+            # Over TCP: the image first runs a temporary server on the socket only and shuts it down again.
+            while self.dk.run("exec", name, "pg_isready", "-h", "127.0.0.1", "-U", "omnigent", "-d", "omnigent",
+                              check=False).returncode:
                 require(time.monotonic() < deadline, "restore_target_not_ready", "isolated PostgreSQL did not start")
                 time.sleep(1)
             with open(bdir / "omnigent.dump", "rb") as fh:

@@ -21,6 +21,7 @@ import sys
 import tempfile
 import textwrap
 import threading
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,6 +53,7 @@ class FakeGitHub:
     def __init__(self):
         self.repos = {ONE: 11, TWO: 22}
         self.granted = dict(INSTALLED)
+        self.registered = dict(INSTALLED)
         self.account, self.app_id, self.suspended = "RayzorDuff", 7, None
         self.tokens, self.mints, self.count, self.fail = {}, [], 0, False
         self.lifetime = 3600
@@ -60,6 +62,8 @@ class FakeGitHub:
     def __call__(self, path, token, method="GET", payload=None):
         if self.fail:
             raise Refused("GitHub API failed: HTTP 502")
+        if path == "/app":
+            return {"id": self.app_id, "permissions": self.registered}
         if path == "/app/installations/5":
             return {"account": {"login": self.account}, "app_id": self.app_id, "repository_selection": "selected",
                     "permissions": self.granted, "suspended_at": self.suspended}
@@ -191,6 +195,81 @@ class AuthorizationTests(Base):
         self.assertNotEqual(one["token"], two["token"])
         self.assertEqual(self.gh.tokens[two["token"]]["permissions"]["contents"], "read")
         self.assertEqual(self.worker()["repository"], ONE)  # primary
+
+
+class AdditiveAuthorizationTests(Base):
+    """#339: authorizing again adds; only an explicit withdrawal or replacement removes."""
+
+    def state(self, name):
+        return next(i["state"] for i in self.admin("list")["assignments"] if i["id"] == name)
+
+    def setUp(self):
+        super().setUp()
+        self.authorize(accounts=("ai-rooted",))
+        self.assign("first")
+
+    def test_concurrent_updates_lose_nothing(self):
+        api = self.broker.api
+
+        def slow(*args, **kw):  # widen the window between reading the authorization and writing it
+            time.sleep(0.01)
+            return api(*args, **kw)
+
+        self.broker.api = slow
+        wanted = [(("ai-dank",), ("read",)), (("ai-rooted",), ("contents",)), (("ai-rooted",), ("issues",)),
+                  (("ai-dank",), ("workflows",))] * 3
+        threads = [threading.Thread(target=self.authorize, kwargs={"accounts": a, "profiles": p}) for a, p in wanted]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(30)
+        entry = self.admin("list")["repositories"][ONE]
+        self.assertEqual(entry["accounts"], ["ai-dank", "ai-rooted"])
+        self.assertTrue({"contents", "issues", "pulls", "workflows"} <= set(entry["capabilities"]), entry)
+        self.assertEqual(self.state("first"), "active")
+
+    def test_adding_an_account_preserves_the_other_and_its_assignment(self):
+        out = self.authorize(accounts=("ai-dank",), profiles=("read",))
+        self.assertEqual(out["accounts"], ["ai-dank", "ai-rooted"])
+        self.assertIn("pulls", out["capabilities"])
+        self.assertEqual((out["applied"], out["affected_assignments"], self.state("first")), (True, [], "active"))
+        self.assertEqual(self.admin("list")["eligible_unassigned"][ONE], ["ai-dank"])
+
+    def test_repeating_an_authorization_changes_nothing(self):
+        before = len(self.admin("audit")["audit"])
+        out = self.authorize()
+        self.assertEqual((out["changed"], out["applied"]), (False, False))
+        self.assertEqual(len([e for e in self.admin("audit")["audit"][before:] if e["event"].startswith("repos")]), 0)
+
+    def test_replacement_previews_then_revokes_only_what_it_removes(self):
+        self.authorize(accounts=("ai-dank",))
+        self.assign("second", account="ai-dank")
+        args = {"repository": ONE, "accounts": ["ai-dank"], "profiles": ["develop", "issues"], "replace": True}
+        preview = self.admin("authorize-repo", dry_run=True, **args)
+        self.assertEqual((preview["removed"]["accounts"], preview["affected_assignments"], preview["applied"]),
+                         (["ai-rooted"], ["first"], False))
+        self.assertEqual(self.state("first"), "active")
+        self.admin("authorize-repo", **args)
+        self.assertEqual((self.state("first"), self.state("second")), ("revoked", "active"))
+        self.authorize()  # restoring eligibility must not revive the revoked assignment
+        self.assertEqual(self.state("first"), "revoked")
+        with self.assertRaises(Refused):
+            self.admin("resume", id="first")
+
+    def test_withdrawal_removes_named_access_and_is_audited(self):
+        self.authorize(accounts=("ai-dank",))
+        out = self.admin("withdraw-repo", repository=ONE, profiles=["pulls"], reason="done")
+        self.assertNotIn("pulls", out["capabilities"])
+        self.assertEqual((out["accounts"], self.state("first")), (["ai-dank", "ai-rooted"], "revoked"))
+        event = [e for e in self.admin("audit")["audit"] if e["event"] == "repository_authorized"][-1]["detail"]
+        self.assertEqual((event["reason"], event["affected_assignments"], event["operator_uid"]), ("done", ["first"], 0))
+        self.assertIn("pulls", event["before"]["capabilities"])
+        self.denied("deauthorize-repo", self.admin, "withdraw-repo", repository=ONE,
+                    accounts=["ai-dank", "ai-rooted"])
+
+    def test_a_replaced_repository_identity_is_not_merged(self):
+        self.gh.repos[ONE] = 99
+        self.denied("different repository", self.authorize, accounts=("ai-dank",))
 
 
 class GrantTests(Base):
@@ -339,7 +418,7 @@ class SessionTests(Base):
         self.denied("suspended", self.worker)
         self.admin("resume", id="a")
         token = self.worker()["token"]
-        self.authorize(profiles=("read",))  # narrowed
+        self.admin("withdraw-repo", repository=ONE, profiles=["contents", "pulls", "issues"])  # narrowed
         self.assertNotIn(token, self.gh.tokens)
         self.denied("revoked", self.worker)
         self.at("b")
@@ -1017,6 +1096,49 @@ class LifecycleIntegrationTests(il.Case):
         self.assertEqual(item["repositories"], {il.REPO: ["contents", "issues", "pulls", "read"],
                                                 "RayzorDuff/Other": ["contents", "read"]})
 
+    def test_each_further_repository_gets_its_own_exact_base_clone(self):
+        other = "RayzorDuff/Other"
+        remote = self.root / "other.git"
+        il.git(self.root, "clone", "--quiet", "--bare", self.url, str(remote))
+        url = "file://" + str(remote)
+        head = il.git(remote, "rev-parse", "refs/heads/main")
+        ws = il.lt.ws
+        real = ws._app_url
+        self.addCleanup(setattr, ws, "_app_url", real)
+        ws._app_url = lambda repository: url if repository == other else real(repository)
+        self.project()
+        self.github_app.repos[other] = 77
+        self.broker.handle(0, 0, {"op": "authorize-repo", "args": {
+            "repository": other, "accounts": ["ai-rooted"], "profiles": ["contents"]}})
+        api = self.gh.get
+        self.gh.get = lambda path: (
+            {"full_name": other, "id": 77, "default_branch": "main"} if path == f"repos/{other}" else
+            {"object": {"sha": head}} if path.startswith(f"repos/{other}/git/ref/") else api(path))
+        tid = self.submitted()["task_id"]
+        self.approved(tid)
+        life.provision(self.store, tid, self.rooted.provisioner(self.url), extra={other: ["contents"]},
+                       github=self.gh, now=il.NOW)
+        attempt = self.store.active_attempt(tid)
+        receipt = json.loads(attempt["workspace_receipt"])
+        second = receipt["additional_workspaces"][0]
+        self.assertEqual((second["repository"], second["head_rev"], second["branch"]),
+                         (other, head, receipt["branch"]))
+        self.assertEqual(Path(second["path"]).parent, Path(receipt["path"]).parent)
+        self.assertEqual(il.git(second["path"], "rev-parse", "HEAD"), head)
+        item = self.assignments()[attempt["attempt_id"]]
+        self.assertEqual(item["workspace"], str(Path(receipt["path"]).parent))
+        self.assertEqual(item["repositories"][other], ["contents", "read"])
+        sealed = json.loads((Path(receipt["session_workspace"]) / "workspace.json").read_text())
+        self.assertEqual([r["path"] for r in sealed["repositories"]], [receipt["path"], second["path"]])
+        for bad in ({}, dict(receipt, additional_workspaces=[]),
+                    dict(receipt, additional_workspaces=[dict(second, head_rev="0" * 40)])):
+            problems = orch.validate_workspace_receipt(bad, orch.workspace_request(self.store, tid))
+            self.assertTrue(problems)
+        self.assertEqual(orch.validate_workspace_receipt(receipt, orch.workspace_request(self.store, tid)), [])
+        task = self.store.task(tid)
+        message = orch.compose_prompt(task, json.loads(attempt["worker"]), receipt)
+        self.assertIn(f"Also in this task: {other}, branch {receipt['branch']}", message)
+
     def test_workflow_writes_are_granted_only_with_an_approval(self):
         self.project(profiles=("workflows",), replace=True)
         tid = self.submitted()["task_id"]
@@ -1073,6 +1195,32 @@ class LifecycleIntegrationTests(il.Case):
                          "revocation_pending")
         life.broker_call = working
         self.assertEqual(life.reconcile_credentials(self.store, now=il.NOW)["reconciled"], {tid: "revoked"})
+
+
+class HealthScopeTests(Base):
+    def health(self):
+        return self.broker.handle(0, 0, {"op": "health", "args": {}})
+
+    def test_health_names_a_permission_the_installation_has_not_accepted(self):
+        self.broker.handle(0, 0, {"op": "authorize-repo", "args": {
+            "repository": ONE, "accounts": ["ai-rooted"], "profiles": ["workflows"]}})
+        self.assertEqual(self.health()["permission_gaps"], [])
+        del self.gh.granted["workflows"]
+        report = self.health()
+        self.assertEqual(report["permission_gaps"], [{
+            "repository": ONE, "scope": "policy", "missing": ["workflows:write"],
+            "remedy": "accept the pending permission request on the installation"}])
+        self.assertEqual(report["pending_installation_approval"], ["workflows:write"])
+        del self.gh.registered["workflows"]
+        report = self.health()
+        self.assertEqual(report["pending_installation_approval"], [])
+        self.assertIn("add the permission to the App registration", report["permission_gaps"][0]["remedy"])
+
+    def test_health_names_a_repository_removed_from_the_installation(self):
+        self.broker.handle(0, 0, {"op": "authorize-repo", "args": {
+            "repository": ONE, "accounts": ["ai-rooted"], "profiles": ["contents"]}})
+        del self.gh.repos[ONE]
+        self.assertEqual(self.health()["unreachable_repositories"], [ONE])
 
 
 if __name__ == "__main__":

@@ -26,6 +26,8 @@ validate:
 	@python3 -m unittest discover -s tests -p 'test_omnigent_github_broker.py' -v
 	@python3 -m unittest discover -s tests -p 'test_ai_issue_lifecycle.py' -v
 	@python3 -m unittest discover -s tests -p 'test_ai_agentworks_integration.py' -v
+	@python3 -m unittest discover -s tests -p 'test_agentworks_*.py' -v
+	@python3 scripts/agentworks_release.py validate >/dev/null
 	@python3 -m unittest discover -s tests -p 'test_authentik*.py' -v
 
 release-check: validate
