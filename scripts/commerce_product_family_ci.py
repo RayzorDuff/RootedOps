@@ -66,6 +66,8 @@ class Fixture:
         return self.one('SELECT revision FROM public.mp_catalog_mappings WHERE ecommerce_id=%s', ec)
 
     def seed(self):
+        # Families and culture specifications need the administrator permission.
+        self.sql("SELECT public.mp_setting_grant_admin('ci-operator', 'ci')")
         self.sql("""INSERT INTO public.strains(strain_id, species_strain, active) VALUES
             ('CIF-REISHI','Synthetic Reishi',true), ('CIF-TURKEY','Synthetic Turkey Tail',true),
             ('CIF-OYSTER','Synthetic Blue Oyster',true), ('CIF-LION','Synthetic Lions Mane',true)""")

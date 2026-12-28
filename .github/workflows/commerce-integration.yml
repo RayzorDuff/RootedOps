@@ -37,7 +37,7 @@ jobs:
       PGPASSWORD: synthetic-only
       PGDATABASE: commerce_test
       COMMERCE_STAGING_ONLY: '1'
-      MUSHROOMPROCESS_REVISION: c9b2020fdae372c421532b8015bad41a04627041
+      MUSHROOMPROCESS_REVISION: 97c7af4baf822b3ffba0de4064948ac5d8b18960
       COMMERCE_INBOX_DSN: postgresql://commerce_test:synthetic-only@localhost:5432/commerce_test
     steps:
       - uses: actions/checkout@v4
@@ -63,7 +63,7 @@ jobs:
           while IFS= read -r rel; do
             psql -X -q -v ON_ERROR_STOP=1 -f ".ci/mushroomprocess/$rel"
           done < <(python3 .ci/mushroomprocess/scripts/migration_manifest.py plan rebuild)
-          for check in 107_harvest_multiple_lots 108_application_settings 109_cash_orders 110_lifecycle_state_reconciliation 111_cash_deferral_shipping_methods 112_product_families 113_lc_package_to_order 114_cash_collection; do
+          for check in 107_harvest_multiple_lots 108_application_settings 109_cash_orders 110_lifecycle_state_reconciliation 111_cash_deferral_shipping_methods 114_cash_collection 115_product_families 116_lc_package_to_order; do
             test "$(psql -X -At -v ON_ERROR_STOP=1 -f ".ci/mushroomprocess/schema/pgsql/operations/upgrade_checks/${check}.sql")" = "applied"
           done
           psql -X -v ON_ERROR_STOP=1 -c 'SELECT public.mp_commerce_prepare_cash_packing()'

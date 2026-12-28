@@ -888,8 +888,8 @@ After a restore or an interrupted publication, use **Check WooCommerce Again**; 
 
 ### Deploying and rolling back
 
-Coordinate with MushroomProcess: pause catalog processing, order intake and the stock publisher; apply migrations 112
-and 113 and their grants; update the ERPNext commerce app, the catalog worker and the WordPress plugin
+Coordinate with MushroomProcess: pause catalog processing, order intake and the stock publisher; apply migrations 115
+and 116 and their grants; update the ERPNext commerce app, the catalog worker and the WordPress plugin
 `rootedops-fulfillment.php` from one reviewed revision; import the Appsmith export; verify read-only; resume. To roll
 back, set family parents to Private first (an earlier plugin refuses stock updates for these variations), then restore
 the previous RootedOps release and Appsmith export. The database tables can stay.
