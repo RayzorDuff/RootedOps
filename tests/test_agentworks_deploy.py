@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -23,8 +24,8 @@ class DeployTests(unittest.TestCase):
         self.tmp = Path(tmp.name).resolve()
         self.root, self.home = self.tmp / "root", self.tmp / "home"
         (self.root / "etc/nginx").mkdir(parents=True)
-        (self.root / "etc/rootedops-github").mkdir(parents=True)
-        (self.root / "etc/rootedops-github/config.json").write_text("{}")
+        (self.root / deploy.BROKER_CONFIG).parent.mkdir(parents=True)
+        (self.root / deploy.BROKER_CONFIG).write_text("{}")
         (self.home / ".omnigent").mkdir(parents=True)
         (self.home / ".omnigent/config.yaml").write_text(
             "server: https://omnigent.example\nhost:\n  host_id: h1\n  name: ai-rooted\n")
@@ -110,6 +111,29 @@ class DeployTests(unittest.TestCase):
             code = deploy.main(["verify", "--approved-sha", self.sha, "--role", "root"], repo=self.repo,
                                install_root=self.root, home=self.home, runner=self.runner)
         self.assertEqual((code, json.loads(out.getvalue())["ok"]), (3, False))
+
+    def test_migration_is_all_or_nothing_and_a_newer_store_is_refused(self):
+        db = self.tmp / "store.sqlite3"
+        self.assertEqual(deploy.orch.migrate_store(db), {"from": None, "to": deploy.orch.SCHEMA_VERSION})
+        failing = {1: ["CREATE TABLE extra (x)", "INSERT INTO missing VALUES (1)"]}
+        with self.assertRaises(sqlite3.OperationalError):
+            deploy.orch.migrate_store(db, target=2, migrations=failing)
+        self.assertEqual(deploy.orch.stored_schema_version(db), 1)
+        with contextlib.closing(sqlite3.connect(db)) as live:
+            self.assertFalse(live.execute("SELECT 1 FROM sqlite_master WHERE name='extra'").fetchone())
+        copy = deploy.coordinator.backup_database(db, self.tmp / "copy" / "store.sqlite3")
+        self.assertEqual(deploy.orch.stored_schema_version(copy["path"]), 1)
+        deploy.orch.migrate_store(db, target=2, migrations={1: ["CREATE TABLE extra (x)"]})
+        with self.assertRaises(deploy.orch.OrchestrationError):
+            deploy.orch.migrate_store(db)
+
+    def test_an_exported_release_keeps_its_identity_without_git(self):
+        export = self.tmp / "export"
+        shutil.copytree(self.repo, export, ignore=shutil.ignore_patterns(".git"))
+        (export / "REVISION").write_text(self.sha + "\n")
+        self.assertEqual(release.identity(export), {"version": release.version(export), "revision": self.sha,
+                                                    "clean": True})
+        self.assertEqual(release.problems(export), [])
 
 
 if __name__ == "__main__":

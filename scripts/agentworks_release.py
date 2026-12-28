@@ -23,7 +23,8 @@ CHANGELOG = "docs/agentworks/CHANGELOG.md"
 NOTES = "docs/agentworks/releases/{version}.md"
 STAMP = "agentworks-release.json"
 # What a release installs or runs; the manifest records a digest of each.
-ARTIFACTS = ("scripts/agentworks_deploy.py", "config/agentworks/nginx-boot-readiness.conf",
+ARTIFACTS = ("scripts/agentworks_deploy.py", "scripts/agentworks_coordinator.py",
+             "config/agentworks/nginx-boot-readiness.conf",
              "scripts/omnigent_github_broker.py", "scripts/omnigent_github_client.py",
              "docker/agentworks-workers/Dockerfile", "docker/agentworks-workers/docker-compose.yml",
              "scripts/omnigent_github_host.py", "scripts/omnigent_gh_access.py",
@@ -63,6 +64,12 @@ def git(repo: Path, *args: str) -> str:
 
 
 def identity(repo: Path = ROOT) -> dict:
+    marker = repo / "REVISION"  # an export made by the deployment coordinator, without .git
+    if marker.is_file() and not (repo / ".git").exists():
+        revision = marker.read_text(encoding="utf-8").strip()
+        if not re.fullmatch(r"[0-9a-f]{40}", revision):
+            raise ReleaseError("REVISION is not a commit ID")
+        return {"version": version(repo), "revision": revision, "clean": True}
     return {"version": version(repo), "revision": git(repo, "rev-parse", "HEAD"),
             "clean": not git(repo, "status", "--porcelain", "--untracked-files=all")}
 

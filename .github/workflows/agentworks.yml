@@ -32,3 +32,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sudo python3 scripts/agentworks_worker_acceptance.py --disposable-host
+  deployment:
+    # A disposable runner with real systemd: deploy, upgrade, interrupt and roll back as an operator would (#337).
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: sudo python3 scripts/agentworks_deploy_acceptance.py --disposable-host

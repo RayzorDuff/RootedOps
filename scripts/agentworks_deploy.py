@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""One view of an AgentWorks deployment: plan, apply, verify, status, recover, rollback.
+"""One view of an AgentWorks deployment: deploy, plan, apply, verify, status, recover, rollback.
 
 It composes the existing tools (the Omnigent rollout, the broker installer and the host drop-in renderer) and
 keeps no state of its own: every step is judged by looking at the system, so an interrupted run is resumed by
-running it again. A deployment crosses three identities. Each run changes only what its ``--role`` owns and
-prints who must run the rest. It never restarts a worker host, because that ends the sessions on it.
+running it again. A deployment crosses three identities: ``deploy`` (as root) drives all of them, and
+``apply --role`` changes only what one identity owns. It never restarts a worker host, because that ends the sessions on it.
 """
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import agentworks_coordinator as coordinator  # noqa: E402
 import agentworks_release as release  # noqa: E402
 import ai_worker_orchestration as orch  # noqa: E402
 import github_broker_recovery as gbr  # noqa: E402
@@ -27,6 +28,7 @@ UNIT = "rootedops-github-broker.service"
 BOOT_SOURCE = "config/agentworks/nginx-boot-readiness.conf"
 BOOT_TARGET = "etc/systemd/system/nginx.service.d/rootedops-boot-readiness.conf"
 LIBEXEC = "usr/local/libexec/rootedops-github"
+BROKER_CONFIG = "etc/rootedops/github-broker/config.json"
 EXIT = {"ok": 0, "failed": 1, "pending": 3}
 
 
@@ -76,7 +78,7 @@ class Deployment:
         return "pending", "; ".join(found["problems"]) or f"installed from {stamp.get('revision', 'unstamped')}"
 
     def check_broker_service(self):
-        if not (self.root / "etc/rootedops-github/config.json").exists() and self.role == "root":
+        if not (self.root / BROKER_CONFIG).exists() and self.role == "root":
             return "blocked", "the broker has no config.json; see the GitHub App guide"
         done = self.command("systemctl", "is-active", UNIT)
         return ("done", "active") if done.returncode == 0 else ("pending", (done.stdout or "").strip() or "inactive")
@@ -125,7 +127,9 @@ class Deployment:
         # Rendered and validated in full before the live file is touched (#337).
         text = gbr.render_host_dropin(self.home, self.server)
         self._replace(self.home / gbr.DROPIN, text)
-        self.must("systemctl", "--user", "daemon-reload")
+        # Without a user manager there is nothing to reload; the file is read when one starts.
+        if self.root != Path("/") or os.path.exists(f"/run/user/{os.getuid()}/bus"):
+            self.must("systemctl", "--user", "daemon-reload")
 
     @staticmethod
     def _replace(target, text):
@@ -214,14 +218,76 @@ class Deployment:
         return {"ok": True, "restored": restored, "note": note}
 
 
+def helper(args):
+    """Small operations the coordinator runs under the identity that owns the data."""
+    home = Path.home()
+    if args.command == "logins":
+        out = {}
+        for name in coordinator.LOGINS:
+            try:
+                info = (home / name).stat()
+            except OSError:
+                continue
+            out[name] = [info.st_size, info.st_mtime_ns]
+    elif args.command == "dropin":
+        target = home / gbr.DROPIN
+        if args.restore:
+            text = json.load(sys.stdin)["text"]
+            if text is None:
+                target.unlink(missing_ok=True)
+            else:
+                Deployment._replace(target, text)
+            if os.path.exists(f"/run/user/{os.getuid()}/bus"):
+                subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True, check=False)
+        out = {"text": target.read_text(encoding="utf-8") if target.exists() else None}
+    elif args.command == "store-version":
+        out = {"version": orch.stored_schema_version(args.db)}
+    elif args.command == "migrate-store":
+        out = orch.migrate_store(args.db)
+    else:
+        out = coordinator.backup_database(args.db, args.out)
+    print(json.dumps(out, sort_keys=True))
+    return EXIT["ok"]
+
+
+HELPERS = ("logins", "dropin", "store-version", "migrate-store", "backup-db")
+
+
 def main(argv=None, **overrides):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("command", choices=("plan", "apply", "verify", "status", "recover", "rollback"))
+    parser.add_argument("command", choices=("deploy", "plan", "apply", "verify", "status", "recover", "rollback",
+                                            *HELPERS))
     parser.add_argument("--approved-sha")
     parser.add_argument("--role", choices=ROLES)
     parser.add_argument("--server", help="Omnigent server URL for a worker host that does not record one")
     parser.add_argument("--db", help="operator's orchestration database")
+    parser.add_argument("--config", help="deploy and rollback: configuration (default /etc/agentworks/deploy.json)")
+    parser.add_argument("--source", help="deploy: the clean checkout to export, instead of the configured one")
+    parser.add_argument("--allow-active", action="store_true",
+                        help="deploy: continue although checkpointed work is still active")
+    parser.add_argument("--install-root", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--out", help=argparse.SUPPRESS)
+    parser.add_argument("--restore", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.install_root:
+        overrides.setdefault("install_root", args.install_root)
+    try:
+        if args.command in HELPERS:
+            return helper(args)
+        if args.command == "deploy" or (args.command == "rollback" and not args.role):
+            if os.geteuid() != 0 and "install_root" not in overrides:
+                raise DeployError(f"run {args.command} as root; it switches to the operator and workers itself")
+            joint = coordinator.Coordinator(
+                approved_sha=args.approved_sha, config=args.config, source=args.source,
+                allow_active=args.allow_active, fault=os.environ.get("AGENTWORKS_DEPLOY_FAULT"),
+                **({"install_root": overrides["install_root"]} if "install_root" in overrides else {}))
+            out = joint.deploy() if args.command == "deploy" else joint.rollback()
+            print(json.dumps(out, indent=2, sort_keys=True))
+            return EXIT["ok"] if out["ok"] else EXIT["failed"]
+    except (DeployError, coordinator.CoordinationError, OSError, ValueError, release.ReleaseError,
+            orch.OrchestrationError) as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}))
+        return EXIT["failed"]
     deployment = Deployment(approved_sha=args.approved_sha, role=args.role, server=args.server, db=args.db,
                             **overrides)
     try:

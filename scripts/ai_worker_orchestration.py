@@ -258,6 +258,44 @@ def _dumps(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
+# from version -> statements that bring a store to the next one. Version 1 is the first.
+MIGRATIONS = {}
+
+
+def stored_schema_version(path):
+    """The schema of an existing store, or None; read without creating or changing anything."""
+    if not Path(path).exists():
+        return None
+    with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
+        row = db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+    return int(row[0]) if row else None
+
+
+def migrate_store(path, *, target=None, migrations=None):
+    """Create the store, or bring it to this release's schema in one transaction."""
+    target = SCHEMA_VERSION if target is None else target
+    migrations = MIGRATIONS if migrations is None else migrations
+    found = stored_schema_version(path)
+    if found is not None and found != target:
+        _require(found < target and all(v in migrations for v in range(found, target)), "schema_version_mismatch",
+                 "no migration leads from this orchestration database to this release", found=found,
+                 expected=target)
+        with contextlib.closing(sqlite3.connect(str(path), timeout=30, isolation_level=None)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                for version in range(found, target):
+                    for statement in migrations[version]:
+                        db.execute(statement)
+                db.execute("UPDATE meta SET value=? WHERE key='schema_version'", (str(target),))
+            except BaseException:
+                db.execute("ROLLBACK")
+                raise
+            db.execute("COMMIT")
+    if target == SCHEMA_VERSION:
+        Store(path).close()
+    return {"from": found, "to": target}
+
+
 class Store:
     """Transactional orchestration state. One instance per process/connection."""
 
