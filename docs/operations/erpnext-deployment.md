@@ -77,7 +77,7 @@ python3 scripts/erpnext_public_url.py pdf --salary-slip "SALARY_SLIP_NAME"   # a
 python3 scripts/erpnext_public_url.py apply    # correct host_name
 ```
 
-`pdf` fails if wkhtmltopdf cannot load a public asset, exceeds the limit or is interrupted. The containers must therefore be able to reach the public origin; a deployment stops, still held, where they cannot.
+`pdf` passes only if a public image appears in the rendered PDF, because wkhtmltopdf can report success without it. It fails on a missing image, on exceeding the limit and on interruption. The containers must therefore be able to reach the public origin; a deployment stops, still held, where they cannot.
 
 `rollback` returns application code only and keeps the corrected URL.
 
