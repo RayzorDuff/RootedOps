@@ -187,7 +187,6 @@ def refund_line(invoice, item, tax, cash_account):
     """
     import json
 
-    from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
     from erpnext.accounts.doctype.sales_invoice.sales_invoice import make_sales_return
 
     _disposable()
@@ -198,9 +197,16 @@ def refund_line(invoice, item, tax, cash_account):
         row.tax_amount = -float(tax)
     note.insert()
     note.submit()
-    payment = get_payment_entry('Sales Invoice', note.name, bank_account=cash_account)
-    payment.reference_no = 'synthetic-refund'
-    payment.reference_date = note.posting_date
+    # Depending on the site's settings the credit balance stays on the credit note or moves to the invoice.
+    note.reload()
+    owed = note if note.outstanding_amount < 0 else frappe.get_doc('Sales Invoice', invoice)
+    amount = -note.grand_total
+    payment = frappe.get_doc(dict(
+        doctype='Payment Entry', payment_type='Pay', company=note.company, posting_date=note.posting_date,
+        party_type='Customer', party=note.customer, paid_from=cash_account, paid_to=note.debit_to,
+        paid_amount=amount, received_amount=amount, source_exchange_rate=1, target_exchange_rate=1,
+        reference_no='synthetic-refund', reference_date=note.posting_date,
+        references=[dict(reference_doctype='Sales Invoice', reference_name=owed.name, allocated_amount=-amount)]))
     payment.insert()
     payment.submit()
     frappe.db.commit()
