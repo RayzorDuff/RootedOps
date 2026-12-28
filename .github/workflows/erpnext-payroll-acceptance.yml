@@ -10,8 +10,18 @@ concurrency:
   group: erpnext-payroll-acceptance-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  lifecycle:
-    name: ERPNext Payroll Lifecycle Acceptance
+  versions:
+    name: Payroll lifecycle (${{ matrix.name }} versions)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # What was recorded on the production installation.
+          - {name: recorded, image: 'frappe/erpnext:v16.13.0', hrms: be4178aa04054ceece66d2c9ea157552962bd663,
+             ess: e13041752c1a218d6954ce9d7a2145031e762fa6, upgrade: true}
+          # What a clean installation pins (scripts/host_recovery.py). The earlier release cannot create
+          # salary slips on this HRMS, so the upgrade proof runs on the recorded versions.
+          - {name: pinned, image: '', hrms: '', ess: '', upgrade: false}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     services:
@@ -38,10 +48,11 @@ jobs:
         run: |
           set -euo pipefail
           pin() { python3 -c "import sys; sys.path.insert(0,'scripts'); import host_recovery as h; print(getattr(h, sys.argv[1]))" "$1"; }
+          image='${{ matrix.image }}'; hrms='${{ matrix.hrms }}'; ess='${{ matrix.ess }}'
           docker build -f docker/erpnext-custom.Dockerfile -t payroll-acceptance \
-            --build-arg ERPNEXT_BASE_IMAGE="$(pin ERPNEXT_BASE_IMAGE_PIN)" \
-            --build-arg ERPNEXT_HRMS_BRANCH="$(pin ERPNEXT_HRMS_PIN)" \
-            --build-arg ERPNEXT_ESS_BRANCH="$(pin ERPNEXT_ESS_PIN)" .
+            --build-arg ERPNEXT_BASE_IMAGE="${image:-$(pin ERPNEXT_BASE_IMAGE_PIN)}" \
+            --build-arg ERPNEXT_HRMS_BRANCH="${hrms:-$(pin ERPNEXT_HRMS_PIN)}" \
+            --build-arg ERPNEXT_ESS_BRANCH="${ess:-$(pin ERPNEXT_ESS_PIN)}" .
       - name: Start the disposable bench
         run: |
           chmod -R a+rX "$GITHUB_WORKSPACE" "$RUNNER_TEMP/base"
@@ -53,10 +64,12 @@ jobs:
           docker exec payroll bash /opt/pr/scripts/payroll_acceptance_ci.sh prepare
           docker exec payroll bash -c 'cd /home/frappe/frappe-bench && bench version'
       - name: Earlier release - seed the incident and show the regression tests fail
+        if: matrix.upgrade
         run: docker exec payroll bash /opt/pr/scripts/payroll_acceptance_ci.sh earlier-release
       - name: Clean installation - lifecycle, fault injection and notifications
         run: docker exec payroll bash /opt/pr/scripts/payroll_acceptance_ci.sh clean-install
       - name: Restored and upgraded installation
+        if: matrix.upgrade
         run: docker exec payroll bash /opt/pr/scripts/payroll_acceptance_ci.sh restored-upgrade
       - name: Existing payroll app tests
         run: docker exec payroll bash /opt/pr/scripts/payroll_acceptance_ci.sh unit
@@ -78,6 +91,14 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: payroll-acceptance
+          name: payroll-acceptance-${{ matrix.name }}
           path: payroll-results
           retention-days: 14
+  lifecycle:
+    # The one stable name to require on pull requests.
+    name: ERPNext Payroll Lifecycle Acceptance
+    needs: versions
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test '${{ needs.versions.result }}' = success

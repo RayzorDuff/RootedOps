@@ -1427,7 +1427,6 @@ def custom_salary_slip_save_mode(slip):
     affect salary slips handled by concurrent requests in the same process.
     """
     names = (
-        "set_salary_structure_assignment",
         "calculate_net_pay",
         "get_working_days_details",
         "compute_year_to_date",

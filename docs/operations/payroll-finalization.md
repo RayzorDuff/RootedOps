@@ -102,4 +102,4 @@ Revert the merge on `main` and run the deploy command again, turn **Email Salary
 
 ## Acceptance
 
-The **ERPNext Payroll Lifecycle Acceptance** check runs on every pull request with synthetic data on the production image and pinned HRMS. It shows that the regression tests fail against the last affected release, then runs the lifecycle, interruption, notification, clean-install, restored-and-upgraded and browser scenarios. Its artifact holds logs and screenshots. To reproduce it on a disposable Docker host, follow the steps in `.github/workflows/erpnext-payroll-acceptance.yml`.
+The **ERPNext Payroll Lifecycle Acceptance** check runs on every pull request with synthetic data on the versions recorded in production and on the pinned versions for new installations. It shows that the regression tests fail against the last affected release, then runs the lifecycle, interruption, notification, clean-install, restored-and-upgraded and browser scenarios. Its artifact holds logs and screenshots. To reproduce it on a disposable Docker host, follow the steps in `.github/workflows/erpnext-payroll-acceptance.yml`.
