@@ -14,6 +14,7 @@ Release candidate. Not tagged, not deployed and not live qualified. See [release
 - Added: deployment backs up Omnigent and proves the dump restores before changing anything.
 - Added: `rootedops-github health` separates permissions registered on the App from those accepted on the installation, and names the remedy for each gap.
 - Changed: each container worker needs its own host ID (`AI_*_HOST_ID`).
+- Fixed: the rollout's `restore-check` could start restoring against PostgreSQL's temporary initialisation server and fail.
 - Fixed: the one-command rollback now rolls back a completed Omnigent rollout; before, it was refused for want of a receipt.
 - Fixed: workspace retirement reports a directory it cannot read instead of failing the whole run.
 - Fixed: recovery and inventory no longer treat other processes' sockets as open files in a workspace.
