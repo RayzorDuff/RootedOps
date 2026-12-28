@@ -186,6 +186,9 @@ scheduler_events = {
     "hourly_maintenance": [
         "rootedops_payroll.services.plaid_sync.automatic_synchronization",
     ],
+    "cron": {
+        "*/10 * * * *": ["rootedops_payroll.services.notifications.sweep_notifications"],
+    },
 }
 
 # Testing
@@ -279,4 +282,5 @@ before_job = [
 # ignore_translatable_strings_from = []
 
 
+after_install = "rootedops_payroll.install.after_migrate"
 after_migrate = "rootedops_payroll.install.after_migrate"

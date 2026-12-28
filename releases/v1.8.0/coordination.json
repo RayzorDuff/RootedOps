@@ -310,8 +310,8 @@
     }
   ],
   "erpnext_image": {
-    "application_source_digest": "15d1e0652b453578463af98233d998678f7596f923bb47c458f1f9b67332f9e5",
-    "application_files": 187,
+    "application_source_digest": "6102d4981124c24c5693b1d1ed42857a40163e758712a8184fa829cfdaebf26a",
+    "application_files": 198,
     "build": "scripts/erpnext_image_candidate.sh --from-existing-image",
     "verify": "scripts/erpnext_image_parity.py report",
     "previous_image_source": "313b82555c148427733e1d285826377d3cca7537",

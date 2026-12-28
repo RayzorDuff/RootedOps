@@ -76,24 +76,139 @@ function employeePaymentStatusHtml(data) {
   `;
 }
 
-function renderEmployeePaymentStatusPanel(frm, data) {
+const PAYROLL_API = "rootedops_payroll.api.payroll_entry_actions.";
+
+function payrollLifecycleHtml(data) {
+  const notifications = data.notifications || [];
+  const count = (status) => notifications.filter((row) => row.status === status).length;
+  const pending = count("Requested") + count("Processing");
+  const failed = count("Failed") + count("Unknown")
+    + notifications.filter((row) => row.email_status === "Error").length;
+  const rows = [
+    ["Salary slips prepared (draft)", data.draft_salary_slips || 0],
+    ["Salary slips submitted", `${data.submitted_salary_slips || 0} of ${data.employee_count || 0}`],
+    ["Payroll accrual", `${(data.accrual || {}).state || "Not prepared"} ${(data.accrual || {}).journal_entry ? journalEntryLink(data.accrual.journal_entry) : ""}`],
+    ["Tax reserve transfer", `${(data.tax_reserve || {}).state || "Not prepared"} ${(data.tax_reserve || {}).journal_entry ? journalEntryLink(data.tax_reserve.journal_entry) : ""}`],
+    ["Salary slip notifications", `${count("Queued for Delivery")} queued for delivery, ${pending} pending, ${failed} failed or unknown`],
+  ];
+  return `
+    <p class="text-muted">RootedOps payroll stages. The document status above stays Draft until the Payroll Entry itself is submitted; payment accounting submitted is not proof that money moved.</p>
+    <table class="table table-bordered table-condensed rootedops-lifecycle">
+      <tbody>${rows.map(([label, value]) => `<tr><th>${label}</th><td>${value}</td></tr>`).join("")}</tbody>
+    </table>
+  `;
+}
+
+function payrollStatusReady(frm) {
+  return Boolean(
+    !frm.is_new() && frm.doc.company && frm.doc.start_date && frm.doc.end_date
+    && (frm.doc.employees || []).some((row) => row.employee)
+  );
+}
+
+function renderEmployeePaymentStatusPanel(frm, data, lifecycle) {
   const field = frm.fields_dict && frm.fields_dict.rootedops_employee_payment_status_html;
   if (!field || !field.$wrapper) return;
-  field.$wrapper.html(employeePaymentStatusHtml(data || {}));
+  field.$wrapper.html(
+    (lifecycle ? payrollLifecycleHtml(lifecycle) : "") + employeePaymentStatusHtml(data || {})
+  );
 }
 
 function refreshEmployeePaymentStatusPanel(frm) {
   const field = frm.fields_dict && frm.fields_dict.rootedops_employee_payment_status_html;
   if (!field || !field.$wrapper) return;
+  if (!payrollStatusReady(frm)) {
+    field.$wrapper.html('<p class="text-muted">Payroll status appears once a period and employees are saved.</p>');
+    return;
+  }
 
-  field.$wrapper.html('<p class="text-muted">Loading employee payment status...</p>');
-  frappe.call({
-    method: "rootedops_payroll.api.payroll_entry_actions.get_employee_payment_statuses",
-    args: { payroll_entry_name: frm.doc.name }
-  }).then((r) => {
-    renderEmployeePaymentStatusPanel(frm, r.message || {});
-  }).catch(() => {
-    field.$wrapper.html('<p class="text-muted">Employee payment status could not be loaded.</p>');
+  const name = frm.doc.name;
+  field.$wrapper.html('<p class="text-muted">Loading payroll status...</p>');
+  const call = (method) => frappe.call({ method: PAYROLL_API + method, args: { payroll_entry_name: name } });
+  Promise.all([call("get_employee_payment_statuses"), call("get_payroll_lifecycle")])
+    .then(([payments, lifecycle]) => {
+      if (frm.doc.name === name) {
+        renderEmployeePaymentStatusPanel(frm, payments.message || {}, lifecycle.message || {});
+      }
+    })
+    .catch(() => {
+      field.$wrapper.html('<p class="text-muted">Payroll status could not be loaded.</p>');
+    });
+}
+
+function paymentJournalLinks(data) {
+  const names = (data.payment_statuses || []).map((row) => row.journal_entry).filter(Boolean);
+  if (names.length) return names.map(journalEntryLink).join("<br>");
+  const zero = (data.zero_net_pay_salary_slips || []).length;
+  return zero ? "Not required (zero net pay)" : "None";
+}
+
+async function finalizePayroll(frm) {
+  if (frm.is_dirty()) {
+    frappe.msgprint({ title: "Save First", message: "Save or reload the Payroll Entry before finalizing." });
+    return;
+  }
+
+  const results = {};
+  const run = async (key, method, message) => {
+    const r = await frappe.call({
+      method: PAYROLL_API + method,
+      args: { payroll_entry_name: frm.doc.name },
+      freeze: true,
+      freeze_message: message
+    });
+    results[key] = r.message || {};
+    // Each step saves the Payroll Entry; keep this form on the current version.
+    await frm.reload_doc();
+    return results[key];
+  };
+
+  try {
+    await run("slips", "submit_draft_salary_slips", "Submitting salary slips...");
+    const accrual = await run("accrual", "create_consolidated_draft_journal_entry", "Preparing the payroll accrual...");
+    if (!accrual.journal_entry_skipped) {
+      await run("payments", "create_employee_payment_draft_journal_entry", "Preparing employee payments...");
+      await run("reserve", "create_tax_reserve_transfer_draft_journal_entry", "Preparing the tax reserve transfer...");
+    }
+  } catch (e) {
+    await frm.reload_doc();
+    frappe.msgprint({
+      title: "Finalize Payroll Stopped",
+      indicator: "red",
+      message: `
+        <p>The payroll flow stopped before completion. Completed salary slips and vouchers are kept.</p>
+        <p>Review the server error, correct it, and run Finalize Payroll again.</p>
+      `
+    });
+    throw e;
+  }
+
+  const slips = results.slips || {};
+  const accrual = results.accrual || {};
+  const submitted = slips.submitted_salary_slip_names || [];
+  const alreadySubmitted = slips.already_submitted_salary_slip_names || [];
+
+  frappe.msgprint({
+    title: "Payroll Finalized",
+    wide: true,
+    message: `
+      <p><b>Employees:</b> ${slips.employee_count || 0}</p>
+      <hr>
+      <p><b>Salary Slips Submitted Now:</b> ${submitted.length}</p>
+      <p>${salarySlipLinks(submitted) || "None"}</p>
+      <p><b>Salary Slips Already Submitted:</b> ${alreadySubmitted.length}</p>
+      <p>${salarySlipLinks(alreadySubmitted) || "None"}</p>
+      <hr>
+      ${accrual.journal_entry_skipped ? `
+        <p><b>Journal Entries:</b> Not required</p>
+        <p>${frappe.utils.escape_html(accrual.skip_reason || "")}</p>
+      ` : `
+        <p><b>Consolidated JE:</b> ${journalEntryLink(accrual.journal_entry)}</p>
+        <p><b>Employee Payment JEs:</b><br>${paymentJournalLinks(results.payments || {})}</p>
+        <p><b>Tax Reserve Transfer JE:</b> ${journalEntryLink((results.reserve || {}).journal_entry)}</p>
+      `}
+      <p class="text-muted">Salary slip emails are prepared separately and do not affect payroll.</p>
+    `
   });
 }
 
@@ -102,6 +217,8 @@ frappe.ui.form.on("Payroll Entry", {
     if (frm.is_new()) return;
 
     refreshEmployeePaymentStatusPanel(frm);
+
+    frm.add_custom_button("Finalize Payroll (Safe)", () => finalizePayroll(frm), "RootedOps Payroll");
 
     frm.add_custom_button("Preview Attendance Payroll", () => {
       frappe.call({
@@ -206,6 +323,7 @@ frappe.ui.form.on("Payroll Entry", {
             <p>${salarySlipLinks(slips) || "None"}</p>
           `
         });
+        frm.reload_doc();
       });
     }, "RootedOps Payroll");
 

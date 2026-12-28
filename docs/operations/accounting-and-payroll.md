@@ -6,6 +6,8 @@ Use ERPNext's authenticated interfaces for company/account/employee configuratio
 
 Keep company, bank and employee payment settings current before payroll. Review attendance/hours, Salary Slips and tax/withholding configuration before submission. Use the installed Payroll Entry actions to preview and create the appropriate accrual, reserve and employee-payment drafts. Review their account rows, company, period and employee attribution before submitting.
 
+[Payroll finalization and salary slip notifications](payroll-finalization.md) describes finalization, safe retry, email recovery and deployment.
+
 Salary Slip net pay is authoritative for employee settlement. Existing active payment attempts block duplicates; cancelled attempts remain audit history. Payroll accrual, withholding reserves, employee payments and tax remittance are different records. Do not repair a reported total by manually rewriting submitted history or bypassing an active duplicate.
 
 NACHA export is a file-generation workflow, not payment transmission. Preview totals, employee bank readiness and output validation, keep real files restricted and use the bank's approved import process. Historical successful imports in one installation do not certify another employer's originator/profile configuration.
@@ -20,6 +22,6 @@ Use the tax-liability reconciliation reports and reviewed draft actions for the 
 
 ## Deploying app changes
 
-`erpnext/deploy.sh --site YOUR_SITE --app all` is the existing main-based deployment workflow and performs source update, migration and process restarts. Supply the actual site rather than relying on its historical default. Use it only under the [upgrade procedure](../UPGRADING.md), not as a diagnostic command or detached-tag installer.
+`erpnext/deploy.sh --site YOUR_SITE --app all` is the existing main-based deployment workflow. It deploys app code only from the persistent ERPNext image: build and promote a reviewed image first with `scripts/erpnext_image_candidate.sh` and `scripts/erpnext_promote_persistent_image.sh`. It then mirrors the apps from that image into the shared apps volume, recreates services, migrates and compares file hashes, and refuses an image that lacks the commit's code. `python3 scripts/erpnext_image_parity.py report --image rootedops-erpnext:version-16` shows any difference without changing anything. Supply the actual site rather than relying on its historical default. Use it only under the [upgrade procedure](../UPGRADING.md), not as a diagnostic command or detached-tag installer.
 
 The [ERP specification](../engineering/specifications/erpnext.md) identifies the source modules and historical detailed references. Operational failures should start with source/image/dependency identity, installed apps, account/record state and the exact error; preserve data before attempting correction.

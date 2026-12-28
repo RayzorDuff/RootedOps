@@ -56,7 +56,7 @@ git archive "$HEAD_SHA" erpnext/apps/rootedops_commerce |
 sudo docker exec -u 0 erpnext-backend chown -R frappe /home/frappe/frappe-bench/apps/rootedops_commerce
 bench_ migrate >/dev/null
 "${COMPOSE[@]}" restart "${SERVICES[@]}"; ready
-expected="$(git diff --name-only "$IMAGE_SOURCE" "$HEAD_SHA" -- erpnext/apps | wc -l)"
+expected="$(git diff --name-only "$IMAGE_SOURCE" "$HEAD_SHA" -- erpnext/apps/rootedops_commerce | wc -l)"
 if parity report --image "$TAG" --app rootedops_commerce --evidence "$EVIDENCE/before.json" | tee "$WORK/before.log"; then
   echo "The drift was not detected" >&2; exit 1
 fi
@@ -83,6 +83,14 @@ parity report --image "$TAG" --evidence "$EVIDENCE/deployed.json"
 parity report --image "$TAG" --evidence "$EVIDENCE/recreated.json"
 bench_ migrate
 bench_ list-apps | tee "$EVIDENCE/installed-apps.txt"
+# With the payroll notification release: its schema arrived over the upgraded volume and
+# the running workers execute the same payroll code as the committed source (#357).
+identity=erpnext/apps/rootedops_payroll/rootedops_payroll/tests/acceptance/identity.py
+if [[ -f "$identity" ]]; then
+  code="$(python3 "$identity" erpnext/apps/rootedops_payroll/rootedops_payroll)"
+  "${COMPOSE[@]}" exec -T erpnext-backend bash -c "cd /home/frappe/frappe-bench/sites &&
+    ../env/bin/python -m rootedops_payroll.tests.acceptance.identity $SITE $code" | tee "$EVIDENCE/payroll-workers.txt"
+fi
 
 step "Repeating the deployment changes nothing"
 ./erpnext/deploy.sh "$SITE" all --revision "$HEAD_SHA"; ready
