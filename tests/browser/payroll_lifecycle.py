@@ -101,7 +101,7 @@ def journey(base, seed, output):
     token = seed["token"]
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
-        page = browser.new_page(viewport={"width": 1440, "height": 1000})
+        page = browser.new_page(viewport={"width": 1440, "height": 1000}, locale="en-US")
         console = []
         page.on("console", lambda message: console.append(f"{message.type}: {message.text}"))
         page.on("pageerror", lambda error: console.append(f"pageerror: {error}"))
@@ -113,8 +113,17 @@ def journey(base, seed, output):
             page.wait_for_function("window.frappe && frappe.new_doc && frappe.boot", timeout=90000)
 
             # 1-3: open a Payroll Entry, choose company, period and employees.
+            # Start a new one only after the list has finished loading, or it can replace the form.
+            expect(page.get_by_role("button", name="Add Payroll Entry").first).to_be_visible(timeout=90000)
+            page.wait_for_load_state("networkidle")
             page.evaluate("frappe.new_doc('Payroll Entry')")
-            page.wait_for_function("window.cur_frm && cur_frm.doctype === 'Payroll Entry' && cur_frm.is_new()")
+            page.wait_for_function(
+                "window.cur_frm && cur_frm.doctype === 'Payroll Entry' && cur_frm.is_new()"
+                " && cur_frm.fields_dict.company && cur_frm.fields_dict.employees"
+                " && frappe.get_route()[0] === 'Form'",
+                timeout=90000,
+            )
+            page.wait_for_load_state("networkidle")
             page.evaluate(
                 """async (seed) => {
                     for (const [field, value] of Object.entries({
@@ -137,6 +146,13 @@ def journey(base, seed, output):
             )
             page.wait_for_function("!cur_frm.is_new() && !cur_frm.is_dirty()", timeout=60000)
             entry = page.evaluate("cur_frm.doc.name")
+            saved = rows(base, token, "Payroll Entry", {"name": entry}, ("name", "company"))
+            assert saved == [{"name": entry, "company": seed["company"]}], (entry, saved)
+            page.goto(f"{base}/app/payroll-entry/{urllib.parse.quote(entry)}")
+            page.wait_for_function(
+                "(name) => window.cur_frm && cur_frm.doc.name === name && cur_frm.fields_dict.employees",
+                arg=entry, timeout=90000,
+            )
 
             # 4-5: prepare and review.
             run_button(page, "Create / Refresh Draft Salary Slips")
