@@ -41,6 +41,45 @@ def as_user(name, *argv, check=True):
     return run("runuser", "-u", name, "--", *argv, check=check, cwd="/")
 
 
+def reassignment(expect, checkout, home):
+    """Two repositories with unpublished work move from one real account to another (#212, #344)."""
+    remotes = Path("/srv/agentworks-git")
+    for name in ("one", "two"):
+        run("git", "init", "-q", "--bare", "--shared=0777", "-b", "main", str(remotes / f"{name}.git"))
+    run("chmod", "-R", "a+rwX", str(remotes))
+    for account in ("ai-rooted", "ai-dank"):
+        config = home[account] / ".gitconfig"
+        config.write_text(f'[user]\n name = {account}\n email = {account}@localhost\n[safe]\n directory = *\n'
+                          f'[url "file://{remotes}/"]\n insteadOf = https://github.com/example/\n')
+        run("chown", f"{account}:{account}", str(config))
+    sources = []
+    for name in ("one", "two"):
+        work = home["ai-rooted"] / "src" / name
+        as_user("ai-rooted", "sh", "-c", f"""set -e
+            git clone -q https://github.com/example/{name}.git {work} && cd {work}
+            echo base > tracked.txt && git add -A && git commit -qm base && git push -q origin HEAD:main
+            git switch -qc task && echo {name}-committed > committed.txt && git add -A && git commit -qm work
+            echo {name}-uncommitted > tracked.txt""")
+        sources.append({"path": str(work)})
+    spec = Path("/root/reassign.json")
+    spec.write_text(json.dumps({
+        "task_id": "synthetic-task", "operator": OPERATOR, "approval_ref": "acceptance", "from_account": "ai-rooted",
+        "to_account": "ai-dank", "harness": "codex", "session_id": "sess-1234", "session_status": "ended",
+        "destination_root": str(home["ai-dank"] / "continued"), "grant": False, "settle_seconds": 0,
+        "min_idle_seconds": 0, "workspaces": sources}))
+    command = [sys.executable, str(checkout / "scripts/agentworks_reassign.py"), str(spec)]
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    done = run(*command, "--apply", check=False, env=env, cwd="/")
+    moved = home["ai-dank"] / "continued"
+    expect("two repositories continue under another account", done.returncode == 0 and all(
+        (moved / n / "tracked.txt").is_file() and (moved / n / "tracked.txt").read_text() == f"{n}-uncommitted\n"
+        and (moved / n / "committed.txt").is_file() for n in ("one", "two")), done.stdout + done.stderr)
+    expect("the continuation belongs to the destination account", all(
+        (moved / n).is_dir() and (moved / n).stat().st_uid == pwd.getpwnam("ai-dank").pw_uid for n in ("one", "two")))
+    expect("the source work is kept", all(
+        (home["ai-rooted"] / "src" / n / "tracked.txt").read_text() == f"{n}-uncommitted\n" for n in ("one", "two")))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--disposable-host", action="store_true", required=True,
@@ -216,6 +255,7 @@ def main(argv=None):
             expect(f"{worker}: cannot read broker state or the store", all(
                 as_user(worker, "test", "-r", str(p), check=False).returncode != 0
                 for p in (Path("/var/lib/rootedops-github-broker"), store, key)))
+        reassignment(expect, checkout, home)
         expect("backups are private", Path("/var/lib/agentworks/backups").is_dir() and as_user(
             "ai-rooted", "sh", "-c", "cat /var/lib/agentworks/backups/*/manifest.json", check=False).returncode != 0)
     finally:

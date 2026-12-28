@@ -2,6 +2,29 @@
 
 Operator record and interim runbook, 2026-12-26. See #333 and #337. Keep Omnigent v0.24.0 pinned.
 
+## One command for the whole deployment
+
+Write `/etc/agentworks/deploy.json` once, as root:
+
+```json
+{"operator": "OPERATOR", "workers": ["ai-rooted", "ai-dank", "ai-edanks"], "source": "/home/OPERATOR/RootedOps",
+ "server": "https://omnigent.example", "control_plane": true,
+ "readiness_urls": ["http://127.0.0.1:18080/health"]}
+```
+
+Then, from a clean checkout at the approved commit:
+
+```bash
+sudo python3 scripts/agentworks_deploy.py deploy --approved-sha SHA
+sudo python3 scripts/agentworks_deploy.py rollback      # return to the state before it
+```
+
+It exports the commit to a root-owned `/var/lib/agentworks/releases/SHA` and runs each step under the identity that owns it: preflight, hold and drain, backup, Omnigent rollout, broker, orchestration store, worker host settings, readiness (add your Authentik discovery URL to `readiness_urls`), security acceptance, resume. It stops while work is active (`--allow-active` accepts interrupting checkpointed work). A failed or interrupted run keeps new work held; run the same command again, or roll back. It never restarts a worker host: the result lists the ones to restart when idle. Only this software is touched; no other RootedOps service is upgraded or restarted.
+
+Rollback restores the broker files, unit, boot retry and worker drop-ins saved before that deployment, and runs the Omnigent configuration rollback if it had applied one. Databases are kept as they are; verified copies from before are in the backup directory.
+
+CI runs this on a disposable host with real systemd and accounts: upgrade from the first deployed release, fresh installation, repetition, service restart, interruption and resume, a failed step, rollback and a newer-schema refusal. It does not run the Omnigent rollout, a real reboot or GitHub App health.
+
 ## One command per identity
 
 `scripts/agentworks_deploy.py` (#344) shows where a deployment stands and applies the steps that belong to whoever runs it. It composes the tools in the manual sequence below; it has not yet been qualified on a real host.

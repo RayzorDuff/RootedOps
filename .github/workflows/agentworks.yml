@@ -41,3 +41,17 @@ jobs:
         with:
           fetch-depth: 0
       - run: sudo python3 scripts/agentworks_deploy_acceptance.py --disposable-host
+  omnigent-integration:
+    # The pinned Omnigent server with synthetic history and no model or provider (#344).
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m venv "$RUNNER_TEMP/omnigent"
+          OMNIGENT_SKIP_WEB_UI=true "$RUNNER_TEMP/omnigent/bin/pip" install --quiet \
+            "git+https://github.com/omnigent-ai/omnigent.git@v0.24.0"
+      - run: python scripts/agentworks_omnigent_acceptance.py --omnigent "$RUNNER_TEMP/omnigent/bin/omnigent"

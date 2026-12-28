@@ -24,6 +24,8 @@ NOTES = "docs/agentworks/releases/{version}.md"
 STAMP = "agentworks-release.json"
 # What a release installs or runs; the manifest records a digest of each.
 ARTIFACTS = ("scripts/agentworks_deploy.py", "scripts/agentworks_coordinator.py",
+             "scripts/agentworks_reassign.py", "scripts/agentworks_omnigent.py", "scripts/agentworks_retirement.py",
+             "scripts/agentworks_egress_proxy.py", "scripts/ai_manual_task_recovery.py",
              "config/agentworks/nginx-boot-readiness.conf",
              "scripts/omnigent_github_broker.py", "scripts/omnigent_github_client.py",
              "docker/agentworks-workers/Dockerfile", "docker/agentworks-workers/docker-compose.yml",

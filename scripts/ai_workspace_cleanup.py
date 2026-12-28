@@ -1018,9 +1018,12 @@ def collect_process_references(target_paths: list[str], expected_uid: int) -> di
         try:
             for fd in os.listdir(fd_dir):
                 try:
-                    fd_target = os.path.realpath(os.readlink(f"{fd_dir}/{fd}"))
+                    link = os.readlink(f"{fd_dir}/{fd}")
                 except OSError:
                     continue
+                if not link.startswith("/"):
+                    continue  # socket:[n] and the like would resolve against this process's directory
+                fd_target = os.path.realpath(link)
                 for target in norm_targets:
                     if path_is_within(fd_target, target):
                         matched.add(target)
