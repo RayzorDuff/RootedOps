@@ -12,7 +12,7 @@ This release turns the shared infrastructure into a working commerce backbone be
 - **Payroll**: finalization no longer waits on email or leaves partial results; salary slip email is queued with a status per slip. See [payroll finalization](../../docs/operations/payroll-finalization.md).
 - **Salary slip PDFs**: ERPNext no longer builds public links with its internal port, which made PDF rendering hang. Deployment sets the public URL from `ERPNEXT_PUBLIC_URL` and checks that PDFs render from the backend and workers.
 - **ERPNext images**: the persistent image is now the only source of RootedOps application code, so recreating containers or rebuilding the apps volume can no longer bring back older files.
-- **AgentWorks**: its source is included. It has not been deployed or accepted on an installation.
+- **AgentWorks 0.1.0**: managed AI worker infrastructure with repository-scoped GitHub access, one-command deployment with rollback, and handover of work between worker accounts. See its [release notes](../../docs/agentworks/releases/0.1.0.md). Its production acceptance is outstanding.
 - **Database upgrades**: new installations load current base schemas, and MushroomProcess upgrades run only what changed since the installed release.
 
 ## Upgrading from 1.7.0
