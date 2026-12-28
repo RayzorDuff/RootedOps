@@ -87,8 +87,15 @@ cp wordpress/dank-mu-plugins/rootedops-jurisdiction.php "$fixture/wordpress/wp-c
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 -addext 'subjectAltName=IP:127.0.0.1' \
   -keyout "$fixture/tax.key" -out "$fixture/tax.pem" 2>/dev/null
 cat "$fixture/tax.pem" >> "$fixture/wordpress/wp-includes/certificates/ca-bundle.crt"
+# The taxed order runs on High-Performance Order Storage, as a current WooCommerce installation does.
+echo "WooCommerce order tables before: $("$COMMERCE_WP_CLI" option get woocommerce_custom_orders_table_enabled 2>/dev/null || echo unset)"
+"$COMMERCE_WP_CLI" wc hpos sync
+"$COMMERCE_WP_CLI" wc hpos enable
 PGDATABASE=product_families python scripts/commerce_taxed_order_ci.py --facts "$fixture/families.json" --private "$fixture"
 docker rm -f commerce-woo-http >/dev/null
+# The remaining checks were accepted on the storage that the fixture started with.
+"$COMMERCE_WP_CLI" wc hpos sync
+"$COMMERCE_WP_CLI" wc hpos disable
 trap 'rm -rf "$fixture"' EXIT
 "$COMMERCE_WP_CLI" eval-file "$GITHUB_WORKSPACE/tests/php/commerce-checkout-tax-native.php"
 "$COMMERCE_WP_CLI" eval-file "$GITHUB_WORKSPACE/tests/php/commerce-dynamic-co-native.php"

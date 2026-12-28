@@ -210,6 +210,11 @@ def refund_line(invoice, item, tax, cash_account):
 def setup_publisher(email):
     """The browser operator as an ERPNext user who may review tax classifications."""
     _disposable()
+    # Provisioning creates this role on an installation. ERPNext accepts an operator's classification only from a
+    # user that holds it; the Administrator of this disposable site holds every role that exists.
+    if not frappe.db.exists('Role', 'RootedOps Catalog Requests'):
+        frappe.get_doc(dict(doctype='Role', role_name='RootedOps Catalog Requests', desk_access=0)).insert()
     frappe.get_doc(dict(doctype='User', email=email, first_name='Synthetic manager', send_welcome_email=0,
                         roles=[dict(role='Accounts Manager')])).insert()
     frappe.db.commit()
+    frappe.clear_cache()
