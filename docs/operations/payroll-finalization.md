@@ -41,13 +41,17 @@ sudo docker compose --env-file ./.env -f docker/docker-compose.yml exec -T erpne
 
 ## Deploy
 
-After the change is merged, from the repository on the ERPNext host, with a verified backup:
+After the change is merged, on the ERPNext host, from `main` at the reviewed commit and with a verified backup. **Build and promote the image first, then deploy.** The overlay build adds the RootedOps apps to the current image without changing the Frappe, HRMS or self-service versions. It needs the reviewed ID of that image and the reviewed `flit_core` 3.12.0 wheel:
 
 ```bash
+APPROVED_BASE_ID=REVIEWED_IMAGE_ID FLIT_WHEEL=/path/to/flit_core-3.12.0-py3-none-any.whl \
+  scripts/erpnext_image_candidate.sh --build --from-existing-image rootedops-erpnext:version-16 \
+  --tag rootedops-erpnext:review-payroll
+bash scripts/erpnext_promote_persistent_image.sh --candidate rootedops-erpnext:review-payroll
 ./erpnext/deploy.sh --site YOUR_SITE --app payroll
 ```
 
-This copies the app, runs `bench migrate` (which adds the notification document type, the scheduled sweep and any missing Payroll Entry fields) and restarts the ERPNext processes.
+Use your `ERPNEXT_IMAGE_TAG` if it is not `version-16`. Deployment updates the apps volume, runs `bench migrate` (which adds the notification document type, the scheduled sweep and any missing Payroll Entry fields) and restarts the ERPNext processes.
 
 Then, in ERPNext, open **Client Script**, find the script for Payroll Entry that adds **Finalize Payroll (Safe)**, and clear **Enabled**. The app now provides these buttons. Keep the script's text for rollback.
 
@@ -65,10 +69,10 @@ c=(sudo docker compose --env-file ./.env -f docker/docker-compose.yml)
 The ERPNext services run the app from the shared `erpnext_apps` volume, which hides the copy inside the image:
 
 - `deploy.sh` updates the volume. Recreating containers keeps the volume, so it keeps the fix.
-- A new volume, as on a new or recovered host, is filled from the image. Build the release image from the same commit, or that host starts with older code.
+- A new volume, as on a new or recovered host, is filled from the image.
 - Rebuilding the image does not update an existing volume.
 
-A rebuild takes the Frappe, HRMS and self-service versions from `.env`. Use the release's image procedure so that a payroll fix does not also change them.
+Plain recreation therefore keeps the deployed code, while a fresh or lost volume gets whatever the image holds. A full rebuild from `docker/erpnext-custom.Dockerfile` takes the upstream versions from `.env`; prefer the overlay build above so that a payroll fix does not also change them.
 
 To check that the processes read the same code as your checkout, compare these values:
 
