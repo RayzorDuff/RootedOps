@@ -37,6 +37,9 @@ step() { printf '\n=== %s ===\n' "$1"; }
 
 step "Build the image production was promoted from, and install a site on it"
 git worktree add -q "$WORK/old" "$IMAGE_SOURCE"
+# Pulled first so the recorded upstream digest is the one the build uses.
+sudo docker pull -q frappe/erpnext:version-16
+upstream="$(sudo docker image inspect frappe/erpnext:version-16 --format '{{json .RepoDigests}}')"
 sudo docker build -q -f "$WORK/old/docker/erpnext-custom.Dockerfile" \
   --label "org.opencontainers.image.revision=$IMAGE_SOURCE" -t "$TAG" "$WORK/old"
 old_id="$(sudo docker image inspect "$TAG" --format '{{.Id}}')"
@@ -128,6 +131,6 @@ parity report --image "$TAG" --evidence "$EVIDENCE/rolled-forward.json"
   echo "previous_image_source=$IMAGE_SOURCE previous_image_id=$old_id"
   echo "installed_revision=$INSTALLED rollback_image_id=$rollback_id"
   echo "release_image_id=$APPROVED_CANDIDATE_ID"
-  sudo docker image inspect frappe/erpnext:version-16 --format 'upstream_digests={{json .RepoDigests}}'
+  echo "upstream_digests=$upstream"
 } | tee "$EVIDENCE/images.txt"
 echo ERPNEXT_PARITY_ACCEPTANCE_OK
