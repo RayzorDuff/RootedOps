@@ -25,7 +25,7 @@ configure() {
   bench --site "$1" set-config host_name "http://$1:8099"
   bench --site "$1" set-config mail_server 127.0.0.1
   bench --site "$1" set-config mail_port 1025
-  bench --site "$1" set-config auto_email_id payroll@example.invalid
+  bench --site "$1" set-config auto_email_id payroll@example.com
 }
 
 new_site() {
@@ -95,9 +95,19 @@ case "$stage" in
     run restored.localhost Upgraded 2>&1 | tee "$RESULTS/restored-upgrade.log"
     ;;
   unit)
+    # The mocked tests still need a site context for translations and the database handle.
     cd sites
-    ../env/bin/python -m unittest discover -v -s ../apps/rootedops_payroll/rootedops_payroll/tests \
-      -t ../apps/rootedops_payroll 2>&1 | tee "$RESULTS/unit.log"
+    ../env/bin/python - <<'PYTHON' 2>&1 | tee "$RESULTS/unit.log"
+import sys, unittest
+import frappe
+
+frappe.init(site="payroll.localhost")
+frappe.connect()
+suite = unittest.defaultTestLoader.discover(
+    "../apps/rootedops_payroll/rootedops_payroll/tests", top_level_dir="../apps/rootedops_payroll"
+)
+sys.exit(0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1)
+PYTHON
     ;;
   browser-seed)
     serve

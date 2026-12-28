@@ -505,6 +505,11 @@ def main(site, *filters):
     for test, trace in outcome.failures + outcome.errors:
         tail = trace[-1500:].replace("%", "%25").replace("\n", "%0A")
         print(f"::error title={test.id().split('.')[-1]}::{tail}")
+    if not outcome.wasSuccessful():
+        frappe.db.rollback()
+        # Synthetic data only: show what Frappe logged without raising.
+        for row in frappe.get_all("Error Log", fields=["method", "error"], order_by="creation desc", limit=5):
+            print(f"ERROR LOG {row.method}: {(row.error or '')[-900:]}")
     frappe.destroy()
     return 0 if outcome.wasSuccessful() and outcome.testsRun else 1
 

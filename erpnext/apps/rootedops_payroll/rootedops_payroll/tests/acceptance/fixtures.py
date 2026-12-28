@@ -130,7 +130,7 @@ def employee(firm, label, pay_model="standard_hourly", rate=HOURLY_RATE):
         status="Active",
         holiday_list=firm.holidays,
         payroll_cost_center=firm.cost_center,
-        personal_email=f"synthetic-{frappe.generate_hash(length=8)}@example.invalid",
+        personal_email=f"synthetic-{frappe.generate_hash(length=8)}@example.com",
         prefered_contact_email="Personal Email",
         salary_currency="USD",
         rootedops_hourly_rate=rate,
