@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import pwd
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -23,6 +24,11 @@ import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import agentworks_fake_model as fake  # noqa: E402
+import agentworks_omnigent as omni  # noqa: E402
+
+SERVER_PORT, MODEL_PORT = 18977, 18978
 BASELINE = "254d1751734cf54c1c44bf4081344a9f2e6726ad"  # the deployed first release (#333)
 OPERATOR, WORKERS = "awoperator", ["ai-rooted", "ai-dank", "ai-edanks"]
 LIBEXEC = Path("/usr/local/libexec/rootedops-github")
@@ -41,7 +47,59 @@ def as_user(name, *argv, check=True):
     return run("runuser", "-u", name, "--", *argv, check=check, cwd="/")
 
 
-def reassignment(expect, home):
+class Sessions:
+    """A real Omnigent server, a fake model, and one real host per account through the installed launcher."""
+
+    def __init__(self, omnigent, home):
+        self.omnigent, self.home, self.base = Path(omnigent), home, Path("/srv/agentworks-omnigent")
+        self.base.mkdir(mode=0o755)
+        self.base.chmod(0o755)
+        self.log = self.base / "model.log"
+        self.processes = []
+        agent = fake.write_agent(self.base / "agents")
+        env = {"PATH": f"{self.omnigent.parent}:/usr/bin:/bin", "HOME": str(self.base / "home"),
+               "OMNIGENT_DATA_DIR": str(self.base / "data"), "OMNIGENT_CONFIG_HOME": str(self.base / "config"),
+               "OMNIGENT_BUILTIN_AGENT_DIRS": str(agent)}
+        for key in ("HOME", "OMNIGENT_DATA_DIR", "OMNIGENT_CONFIG_HOME"):
+            Path(env[key]).mkdir()
+        self.spawn("model", [sys.executable, str(ROOT / "scripts/agentworks_fake_model.py"), str(MODEL_PORT),
+                             str(self.log)])
+        self.spawn("server", [str(self.omnigent), "server", "--host", "127.0.0.1", "--port", str(SERVER_PORT),
+                              "--no-open"], env)
+        self.api = omni.Api(f"http://127.0.0.1:{SERVER_PORT}")
+        if not fake.wait(lambda: self.api.call("GET", "/sessions")):
+            raise RuntimeError("the server did not start: " + self.output("server"))
+
+    def spawn(self, name, argv, env=None):
+        with open(self.base / f"{name}.log", "w") as log:
+            self.processes.append(subprocess.Popen(argv, env=env, stdout=log, stderr=subprocess.STDOUT, cwd="/",
+                                                   start_new_session=True))
+
+    def output(self, name):
+        return (self.base / f"{name}.log").read_text()[-2000:]
+
+    def host(self, account):
+        env = dict(fake.model_environment(MODEL_PORT), HOME=str(self.home[account]), USER=account,
+                   PATH=f"{self.omnigent.parent}:/usr/local/bin:/usr/bin:/bin",
+                   OMNIGENT_HOST_ID=f"{pwd.getpwnam(account).pw_uid:032x}", OMNIGENT_HOST_NAME=f"accept-{account}")
+        self.spawn(account, ["runuser", "-u", account, "--", "env", "-i", *[f"{k}={v}" for k, v in env.items()],
+                             str(self.omnigent.parent / "python"), "-P",
+                             str(LIBEXEC / "omnigent_github_host.py"), "--server",
+                             f"http://127.0.0.1:{SERVER_PORT}"])
+        found = fake.wait(lambda: fake.hosts(self.api).get(f"accept-{account}"))
+        if not found:
+            raise RuntimeError(f"{account} host did not connect: " + self.output(account))
+        return found
+
+    def close(self):
+        for process in reversed(self.processes):
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+
+def reassignment(expect, home, sessions=None):
     """Two repositories with unpublished work move from one real account to another (#212, #344)."""
     remotes = Path("/srv/agentworks-git")
     for name in ("one", "two"):
@@ -61,10 +119,18 @@ def reassignment(expect, home):
             git switch -qc task && echo {name}-committed > committed.txt && git add -A && git commit -qm work
             echo {name}-uncommitted > tracked.txt""")
         sources.append({"path": str(work)})
+    session_id, session_status = "sess-1234", "ended"
+    if sessions:
+        source = sessions.host("ai-rooted")
+        session_id = fake.start_session(sessions.api, source, sources[0]["path"])
+        expect("a real turn runs on the source account's host",
+               fake.turn(sessions.api, session_id, "remember the zebrafinch"), sessions.output("ai-rooted"))
+        sessions.api.call("POST", f"/sessions/{session_id}/events", {"type": "stop_session"})
+        session_status = "idle"
     spec = Path("/root/reassign.json")
     spec.write_text(json.dumps({
         "task_id": "synthetic-task", "operator": OPERATOR, "approval_ref": "acceptance", "from_account": "ai-rooted",
-        "to_account": "ai-dank", "harness": "codex", "session_id": "sess-1234", "session_status": "ended",
+        "to_account": "ai-dank", "harness": "codex", "session_id": session_id, "session_status": session_status,
         "destination_root": str(home["ai-dank"] / "continued"), "grant": False, "settle_seconds": 0,
         "min_idle_seconds": 0, "workspaces": sources}))
     command = [sys.executable, "/var/lib/agentworks/current/scripts/agentworks_reassign.py", str(spec)]
@@ -78,13 +144,30 @@ def reassignment(expect, home):
         (moved / n).is_dir() and (moved / n).stat().st_uid == pwd.getpwnam("ai-dank").pw_uid for n in ("one", "two")))
     expect("the source work is kept", all(
         (home["ai-rooted"] / "src" / n / "tracked.txt").read_text() == f"{n}-uncommitted\n" for n in ("one", "two")))
+    if sessions:
+        destination = sessions.host("ai-dank")
+        done = run(sys.executable, "/var/lib/agentworks/current/scripts/agentworks_omnigent.py", "--server",
+                   sessions.api.base[:-3], "continue", session_id, "--host-id", destination, "--workspace",
+                   str(moved / "one"), "--apply", check=False, env=env, cwd="/")
+        out = json.loads(done.stdout or "{}")
+        fork = out.get("continuation")
+        expect("the conversation is launched on the other account's host", out.get("launched"), done.stdout)
+        if fork:
+            asked = len(fake.requests(sessions.log))
+            replied = fake.turn(sessions.api, fork, "what did I ask before?")
+            state = sessions.api.call("GET", f"/sessions/{fork}")
+            expect("a turn runs there in the recovered workspace", replied and state["host_id"] == destination
+                   and state["workspace"] == str(moved / "one"), [state.get("status"), sessions.output("ai-dank")])
+            expect("the model receives the earlier conversation",
+                   any("zebrafinch" in body for body in fake.requests(sessions.log)[asked:]))
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--disposable-host", action="store_true", required=True,
                         help="confirm this host runs nothing that matters")
-    parser.parse_args(argv)
+    parser.add_argument("--omnigent", help="omnigent 0.24.0 command, readable by every account, for real sessions")
+    args = parser.parse_args(argv)
     if os.geteuid() != 0:
         print("run as root on a disposable host", file=sys.stderr)
         return 2
@@ -255,7 +338,12 @@ def main(argv=None):
             expect(f"{worker}: cannot read broker state or the store", all(
                 as_user(worker, "test", "-r", str(p), check=False).returncode != 0
                 for p in (Path("/var/lib/rootedops-github-broker"), store, key)))
-        reassignment(expect, home)
+        sessions = Sessions(args.omnigent, home) if args.omnigent else None
+        try:
+            reassignment(expect, home, sessions)
+        finally:
+            if sessions:
+                sessions.close()
         expect("backups are private", Path("/var/lib/agentworks/backups").is_dir() and as_user(
             "ai-rooted", "sh", "-c", "cat /var/lib/agentworks/backups/*/manifest.json", check=False).returncode != 0)
     finally:

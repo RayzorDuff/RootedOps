@@ -24,6 +24,8 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+import agentworks_fake_model as fake  # noqa: E402
+import agentworks_omnigent as omni  # noqa: E402
 import omnigent_github_broker as broker  # noqa: E402
 
 COMPOSE = ROOT / "docker/agentworks-workers/docker-compose.yml"
@@ -32,6 +34,7 @@ WORKERS = {"ai-rooted": 4101, "ai-dank": 4102, "ai-edanks": 4103}
 STATE = (".omnigent", ".claude", ".codex", ".gemini", ".config/opencode", ".local/share/opencode", ".local/opt",
          ".local/bin", "omnigent-workspaces")
 HOST_PORT = 18765  # a throwaway listener standing for a production service on this host
+SERVER_PORT, MODEL_PORT = 18766, 18978
 
 
 PROXY = ("python3 -c 'import socket; s = socket.create_connection((\"egress\", 3128), 10); "
@@ -55,11 +58,61 @@ def fake_github():
     return module.FakeGitHub(), module.ONE
 
 
+def connectivity(expect, compose, omnigent, base, host_ip):
+    """A real server outside; the three workers connect only through egress and run turns (#335)."""
+    state = base / "server"
+    env = {"PATH": f"{Path(omnigent).parent}:/usr/bin:/bin", "HOME": str(state / "home"),
+           "OMNIGENT_DATA_DIR": str(state / "data"), "OMNIGENT_CONFIG_HOME": str(state / "config"),
+           "OMNIGENT_BUILTIN_AGENT_DIRS": str(fake.write_agent(state / "agents"))}
+    for key in ("HOME", "OMNIGENT_DATA_DIR", "OMNIGENT_CONFIG_HOME"):
+        Path(env[key]).mkdir(parents=True)
+    with open(state / "server.log", "w") as log:
+        server = subprocess.Popen([omnigent, "server", "--host", host_ip, "--port", str(SERVER_PORT), "--no-open"],
+                                  env=env, stdout=log, stderr=subprocess.STDOUT)
+    api = omni.Api(f"http://{host_ip}:{SERVER_PORT}")
+    try:
+        if not fake.wait(lambda: api.call("GET", "/sessions")):
+            expect("a real Omnigent server starts", False, (state / "server.log").read_text()[-1500:])
+            return
+        compose("up", "-d", "--force-recreate", "egress")
+        compose("up", "-d", *[f"worker-{name}" for name in WORKERS])
+        wanted = {f"container-{name}" for name in WORKERS}
+        online = fake.wait(lambda: wanted <= set(fake.hosts(api)) and fake.hosts(api))
+        expect("three isolated workers connect as separate hosts", online,
+               compose("logs", "--tail", "40", check=False).stdout[-3000:])
+        if not online:
+            return
+        source = (Path(__file__).parent / "agentworks_fake_model.py").read_text()
+        for name in WORKERS:  # inside each worker: nothing it reaches may stand in for a provider
+            compose("exec", "-T", f"worker-{name}", "sh", "-c", "cat > /tmp/fake_model.py", stdin=source)
+            compose("exec", "-d", f"worker-{name}", "python3", "/tmp/fake_model.py", str(MODEL_PORT),
+                    "/tmp/model.log")
+
+        def seen(name):
+            return compose("exec", "-T", f"worker-{name}", "sh", "-c", "cat /tmp/model.log", check=False).stdout
+
+        session = fake.start_session(api, online["container-ai-rooted"], "/home/ai-rooted/omnigent-workspaces/task")
+        expect("a turn runs inside an isolated worker", fake.turn(api, session, "remember the zebrafinch")
+               and "zebrafinch" in seen("ai-rooted"),
+               compose("logs", "--tail", "60", "worker-ai-rooted", check=False).stdout[-3000:])
+        out = omni.continue_session(api, session, host_id=online["container-ai-dank"],
+                                    workspace="/home/ai-dank/omnigent-workspaces/task", apply=True)
+        expect("the conversation continues in another isolated worker", out["launched"]
+               and fake.turn(api, out["continuation"], "what did I ask before?")
+               and "zebrafinch" in seen("ai-dank"), out)
+    except (omni.OmnigentError, KeyError, StopIteration) as exc:
+        expect("isolated connectivity run", False, repr(exc) + (state / "server.log").read_text()[-1500:])
+    finally:
+        server.terminate()
+        server.wait(timeout=30)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--disposable-host", action="store_true", required=True,
                         help="confirm this Docker host runs nothing that matters")
-    parser.parse_args(argv)
+    parser.add_argument("--omnigent", help="omnigent 0.24.0 command; also connect the workers to a real server")
+    args = parser.parse_args(argv)
     if os.geteuid() != 0:
         print("run as root on a disposable host", file=sys.stderr)
         return 2
@@ -83,11 +136,19 @@ def main(argv=None):
         for path in (home, *home.rglob("*")):
             os.chown(path, uid, uid)
         home.chmod(0o700)
-        env.update({f"{key}_UID": str(uid), f"{key}_GID": str(uid), f"{key}_HOME": str(home)})
+        env.update({f"{key}_UID": str(uid), f"{key}_GID": str(uid), f"{key}_HOME": str(home),
+                    f"{key}_HOST_ID": f"{uid:032x}"})
+    files = ["-f", str(COMPOSE)]
+    if args.omnigent:
+        env["OMNIGENT_UPSTREAM"] = f"{host_ip}:{SERVER_PORT}"
+        override = base / "model.json"  # acceptance only: point the harness at the fake model
+        override.write_text(json.dumps({"services": {
+            f"worker-{name}": {"environment": fake.model_environment(MODEL_PORT)} for name in WORKERS}}))
+        files += ["-f", str(override)]
 
-    def compose(*args, check=True):
-        return subprocess.run(["docker", "compose", "-p", "agentworks-acceptance", "-f", str(COMPOSE), *args],
-                              env=env, capture_output=True, text=True, check=check)
+    def compose(*argv, check=True, stdin=None):
+        return subprocess.run(["docker", "compose", "-p", "agentworks-acceptance", *files, *argv],
+                              env=env, capture_output=True, text=True, check=check, input=stdin)
 
     def inside(worker, script, workdir=None):
         extra = ["-w", workdir] if workdir else []
@@ -175,6 +236,8 @@ def main(argv=None):
         theirs = inside("ai-dank", ask, "/home/ai-dank/omnigent-workspaces/task")
         expect("another worker gets nothing from that assignment", theirs.returncode != 0 and
                repository not in theirs.stdout, theirs.stdout)
+        if args.omnigent:
+            connectivity(expect, compose, args.omnigent, base, host_ip)
     finally:
         if server:
             server.shutdown()

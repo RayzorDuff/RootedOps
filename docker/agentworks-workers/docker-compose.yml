@@ -53,6 +53,9 @@ services:
       NO_PROXY: "egress,localhost,127.0.0.1,${OMNIGENT_SERVER_HOST:?}"
       no_proxy: "egress,localhost,127.0.0.1,${OMNIGENT_SERVER_HOST:?}"
       CLAUDE_CONFIG_DIR: /home/ai-rooted/.claude
+      # Its own host identity: a trial container never takes over the account's host service identity.
+      OMNIGENT_HOST_ID: ${AI_ROOTED_HOST_ID:?32 hex digits, not the ID in the account's config.yaml}
+      OMNIGENT_HOST_NAME: ${AI_ROOTED_HOST_NAME:-container-ai-rooted}
     # The home itself is empty scratch space; only the directories below survive or are shared with the host.
     tmpfs:
       - /tmp:size=1g,mode=1777
@@ -86,6 +89,9 @@ services:
       NO_PROXY: "egress,localhost,127.0.0.1,${OMNIGENT_SERVER_HOST:?}"
       no_proxy: "egress,localhost,127.0.0.1,${OMNIGENT_SERVER_HOST:?}"
       CLAUDE_CONFIG_DIR: /home/ai-dank/.claude
+      # Its own host identity: a trial container never takes over the account's host service identity.
+      OMNIGENT_HOST_ID: ${AI_DANK_HOST_ID:?32 hex digits, not the ID in the account's config.yaml}
+      OMNIGENT_HOST_NAME: ${AI_DANK_HOST_NAME:-container-ai-dank}
     # The home itself is empty scratch space; only the directories below survive or are shared with the host.
     tmpfs:
       - /tmp:size=1g,mode=1777
@@ -119,6 +125,9 @@ services:
       NO_PROXY: "egress,localhost,127.0.0.1,${OMNIGENT_SERVER_HOST:?}"
       no_proxy: "egress,localhost,127.0.0.1,${OMNIGENT_SERVER_HOST:?}"
       CLAUDE_CONFIG_DIR: /home/ai-edanks/.claude
+      # Its own host identity: a trial container never takes over the account's host service identity.
+      OMNIGENT_HOST_ID: ${AI_EDANKS_HOST_ID:?32 hex digits, not the ID in the account's config.yaml}
+      OMNIGENT_HOST_NAME: ${AI_EDANKS_HOST_NAME:-container-ai-edanks}
     # The home itself is empty scratch space; only the directories below survive or are shared with the host.
     tmpfs:
       - /tmp:size=1g,mode=1777

@@ -31,7 +31,13 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - run: sudo python3 scripts/agentworks_worker_acceptance.py --disposable-host
+      - run: |
+          sudo python3 -m venv /opt/agentworks-omnigent
+          sudo env OMNIGENT_SKIP_WEB_UI=true /opt/agentworks-omnigent/bin/pip install --quiet \
+            "git+https://github.com/omnigent-ai/omnigent.git@v0.24.0"
+      - run: >-
+          sudo python3 scripts/agentworks_worker_acceptance.py --disposable-host
+          --omnigent /opt/agentworks-omnigent/bin/omnigent
   deployment:
     # A disposable runner with real systemd: deploy, upgrade, interrupt and roll back as an operator would (#337).
     runs-on: ubuntu-latest
@@ -40,7 +46,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - run: sudo python3 scripts/agentworks_deploy_acceptance.py --disposable-host
+      - run: |
+          sudo python3 -m venv /opt/agentworks-omnigent
+          sudo env OMNIGENT_SKIP_WEB_UI=true /opt/agentworks-omnigent/bin/pip install --quiet \
+            "git+https://github.com/omnigent-ai/omnigent.git@v0.24.0"
+      - run: >-
+          sudo python3 scripts/agentworks_deploy_acceptance.py --disposable-host
+          --omnigent /opt/agentworks-omnigent/bin/omnigent
   omnigent-integration:
     # The pinned Omnigent server with synthetic history and no model or provider (#344).
     runs-on: ubuntu-latest
