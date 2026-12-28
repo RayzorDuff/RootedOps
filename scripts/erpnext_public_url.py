@@ -23,10 +23,11 @@ from erpnext_image_parity import docker_command  # noqa: E402
 
 RENDERERS = ('erpnext-backend', 'erpnext-queue-short', 'erpnext-queue-long')
 LIMIT = 60
-# Frappe returns a PDF without an asset it could not fetch, so wkhtmltopdf is first run so that any
-# failed load aborts. Nothing is written to the site; a salary slip is rendered only when named.
+# wkhtmltopdf and Frappe can both return success with a PDF that lacks an image they could not fetch,
+# whatever the load-error options say. The proof is the public image itself, at its own size, inside
+# the PDF. Nothing is written to the site; a salary slip is rendered only when named.
 RENDER = r'''
-import glob, subprocess, sys, tempfile, time
+import glob, re, struct, sys, time
 import frappe
 from frappe.utils.pdf import get_pdf
 site, expected, slip, nonce = sys.argv[1:5]
@@ -34,18 +35,23 @@ frappe.init(site=site)
 frappe.connect()
 url = frappe.utils.get_url()
 assert url == expected, f'Frappe generates {url}, expected {expected}'
-asset = url + '/' + sorted(glob.glob('assets/frappe/images/*.png'))[0]
-html = f'<html><body><p>PDF acceptance</p><img src="{asset}"></body></html>'
+def size(path):
+    with open(path, 'rb') as handle:
+        head = handle.read(24)
+    return struct.unpack('>II', head[16:24]) if head.startswith(b'\x89PNG') else (0, 0)
+# A size no broken-image placeholder has, and small enough not to be resampled.
+images = [(w * h, path, (w, h)) for path in glob.glob('assets/frappe/images/*.png') for w, h in [size(path)]
+          if 64 <= w <= 600 and 64 <= h <= 600]
+assert images, 'No suitable public image to render'
+_, path, wanted = max(images)
 started = time.monotonic()
-with tempfile.NamedTemporaryFile('w', suffix='.html') as page, tempfile.NamedTemporaryFile(suffix='.pdf') as out:
-    page.write(html)
-    page.flush()
-    subprocess.run(['wkhtmltopdf', '--quiet', '--load-error-handling', 'abort', '--load-media-error-handling', 'abort',
-                    page.name, out.name], check=True)
-pdf = get_pdf(html)
+pdf = get_pdf(f'<html><body><p>PDF acceptance</p><img src="{url}/{path}"></body></html>')
+assert pdf[:4] == b'%PDF', 'No PDF was produced'
+found = {(int(w), int(h)) for w, h in re.findall(rb'/Subtype\s*/Image\s*/Width\s+(\d+)\s*/Height\s+(\d+)', pdf)}
+assert wanted in found, f'{url}/{path} did not load into the PDF (wanted {wanted}, found {sorted(found)})'
 if slip:
     pdf = frappe.attach_print('Salary Slip', slip)['fcontent']
-assert pdf[:4] == b'%PDF', 'No PDF was produced'
+    assert pdf[:4] == b'%PDF', 'No salary slip PDF was produced'
 print(f'PDF_OK {nonce} bytes={len(pdf)} seconds={time.monotonic() - started:.2f} url={url}')
 frappe.destroy()
 '''
