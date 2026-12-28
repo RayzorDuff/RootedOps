@@ -267,7 +267,8 @@ finally:
 def lifecycle(fixture, rows, publish):
     """Real Woo orders through the signed inbox, MushroomProcess and ERPNext Sales Orders.
 
-    Payment capture is synthetic (no processor exists here) and no invoice or refund is posted to the ledger.
+    Payment capture is synthetic (no processor exists here). The taxed, booked and refunded order is in
+    scripts/commerce_taxed_order_ci.py.
     """
     mp = fixture.mp
     secret, token = 'synthetic-native-family-webhook-secret', 'token synthetic-native-woo-key:synthetic-native-woo-secret'
@@ -611,7 +612,7 @@ def main(argv=None):
                                       'culture': parents['Oyster culture']['permalink'],
                                       'functional': parents['Lions Mane culture']['permalink'],
                                       'out_of_stock_variation': int(rows['Lions Mane culture']['woo_variation']),
-                                      'retired_product': retired}))
+                                      'retired_product': retired, 'rows': rows}, default=str))
     print('PRODUCT_FAMILY_E2E=ok')
 
 

@@ -132,3 +132,76 @@ def verify_history_pair():
         print('Native Woo to ERP historical pair replay verified')
     finally:
         frappe.db.rollback()
+
+
+def _disposable():
+    if os.environ.get('COMMERCE_NATIVE_CI') != '1' or frappe.local.site != 'erp-test.danks.store':
+        raise ValueError('Disposable native CI only')
+
+
+def setup_taxed_cash(shipping_item):
+    """Books for one taxed cash order: fiscal year, tax liability, cash box and the shipping Item."""
+    import json
+    from datetime import date
+
+    from frappe.utils import today
+
+    _disposable()
+    day, company = today(), 'Native Woo Fixture'
+    year = date.fromisoformat(day).year
+    if not frappe.db.exists('Fiscal Year', {'year_start_date': ('<=', day), 'year_end_date': ('>=', day), 'disabled': 0}):
+        frappe.get_doc(dict(doctype='Fiscal Year', year=f'Synthetic {year}', year_start_date=f'{year}-01-01',
+                            year_end_date=f'{year}-12-31')).insert()
+
+    def account(name, root, kind):
+        parent = frappe.db.get_value('Account', {'company': company, 'root_type': root, 'is_group': 1})
+        return frappe.get_doc(dict(doctype='Account', account_name=name, parent_account=parent, company=company,
+                                   account_type=kind, account_currency='USD')).insert().name
+
+    result = dict(tax=account('Synthetic Sales Tax', 'Liability', 'Tax'),
+                  cash=account('Synthetic Cash Box', 'Asset', 'Cash'))
+    frappe.get_doc(dict(doctype='Item', item_code=shipping_item, item_name='Synthetic shipping',
+                        item_group='Native Fixture Items', stock_uom='Nos', is_stock_item=0)).insert()
+    frappe.db.commit()
+    print(json.dumps(result))
+
+
+def ledger(accounts):
+    """Debit less credit of each account over all posted vouchers."""
+    import json
+
+    _disposable()
+    result = {}
+    for account in accounts:
+        rows = frappe.get_all('GL Entry', filters={'account': account, 'is_cancelled': 0},
+                              fields=['debit', 'credit'], limit_page_length=0)
+        result[account] = str(round(sum(row.debit - row.credit for row in rows), 2))
+    print(json.dumps(result))
+
+
+def refund_line(invoice, item, tax, cash_account):
+    """A refund as the accountant enters it: a native credit note for one line and the cash paid back.
+
+    The reviewed tax is an "Actual" charge, which ERPNext does not prorate on a partial return, so the
+    refunded tax amount is entered on the credit note.
+    """
+    import json
+
+    from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
+    from erpnext.accounts.doctype.sales_invoice.sales_invoice import make_sales_return
+
+    _disposable()
+    note = make_sales_return(invoice)
+    note.set('items', [row for row in note.items if row.item_code == item])
+    note.update_stock = 0
+    for row in note.taxes:
+        row.tax_amount = -float(tax)
+    note.insert()
+    note.submit()
+    payment = get_payment_entry('Sales Invoice', note.name, bank_account=cash_account)
+    payment.reference_no = 'synthetic-refund'
+    payment.reference_date = note.posting_date
+    payment.insert()
+    payment.submit()
+    frappe.db.commit()
+    print(json.dumps(dict(credit_note=note.name, payment=payment.name)))

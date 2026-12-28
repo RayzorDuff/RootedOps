@@ -78,9 +78,14 @@ mkdir -p "$GITHUB_WORKSPACE/.ci/screenshots"
 docker run --rm --network host --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$GITHUB_WORKSPACE:/work" -v "$fixture:/facts:ro" \
   mcr.microsoft.com/playwright/python:v1.55.0-noble bash -c \
   'pip install -q --target /tmp/pw playwright==1.55.0 && PYTHONPATH=/tmp/pw python /work/scripts/commerce_product_family_browser_ci.py --facts /facts/families.json --screenshots /work/.ci/screenshots'
+cp wordpress/dank-mu-plugins/rootedops-jurisdiction.php "$fixture/wordpress/wp-content/mu-plugins/"
+# A taxed variation order, booked in ERPNext and refunded. WordPress must trust the local tax verifier.
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 -addext 'subjectAltName=IP:127.0.0.1' \
+  -keyout "$fixture/tax.key" -out "$fixture/tax.pem" 2>/dev/null
+cat "$fixture/tax.pem" >> "$fixture/wordpress/wp-includes/certificates/ca-bundle.crt"
+PGDATABASE=product_families python scripts/commerce_taxed_order_ci.py --facts "$fixture/families.json" --private "$fixture"
 docker rm -f commerce-woo-http >/dev/null
 trap 'rm -rf "$fixture"' EXIT
-cp wordpress/dank-mu-plugins/rootedops-jurisdiction.php "$fixture/wordpress/wp-content/mu-plugins/"
 "$COMMERCE_WP_CLI" eval-file "$GITHUB_WORKSPACE/tests/php/commerce-checkout-tax-native.php"
 "$COMMERCE_WP_CLI" eval-file "$GITHUB_WORKSPACE/tests/php/commerce-dynamic-co-native.php"
 "$COMMERCE_WP_CLI" eval-file "$GITHUB_WORKSPACE/tests/php/commerce-admin-orders-native.php"
