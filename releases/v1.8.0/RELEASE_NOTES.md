@@ -8,14 +8,20 @@ This release turns the shared infrastructure into a working commerce backbone be
 - **Orders and money**: Colorado checkout tax from current official GIS evidence, administrator-entered and cash orders, exact accounting of cash and card receipts in ERPNext, and unattended completion only under reviewed policies.
 - **Customers**: each fulfillment step for shipping, local delivery and pickup is announced through WooCommerce's own mail.
 - **Operations**: one plan, apply and verify path for commerce upgrades, authorized components resume after a reboot, and a coordinated path for installation, upgrade and recovery.
-- **AgentWorks**: repository-scoped GitHub access for workers without personal credentials, and issue-bound tasks. These are not live qualified.
+- **ERPNext images**: the persistent image is now the only source of RootedOps application code, so recreating containers or rebuilding the apps volume can no longer bring back older files.
+- **AgentWorks**: its source is included. It has not been deployed or accepted on an installation.
+- **Database upgrades**: new installations load current base schemas, and MushroomProcess upgrades run only what changed since the installed release.
 
 ## Upgrading from 1.7.0
 
-Requires **MushroomProcess 1.5.0** and its database migrations; upgrade it in the same maintenance window. Follow [Install or upgrade](../../docs/operations/commerce-release-b.md#8-install-or-upgrade), and for variable products also [their deployment, permission and rollback steps](../../docs/operations/commerce.md#deploy). Nothing in this release enables a policy, a writer or a payment method by itself.
+Requires **MushroomProcess 1.5.0** and its database migrations; upgrade it in the same maintenance window. An installation that already runs the merged commerce changes follows [Deploying 1.8.0](../../docs/operations/release-1.8.0-deployment.md). Others follow [Install or upgrade](../../docs/operations/commerce-release-b.md#8-install-or-upgrade), and for variable products also [their deployment, permission and rollback steps](../../docs/operations/commerce.md#deploy).
+
+ERPNext deployment changed: build and promote the image first. `erpnext/deploy.sh` refuses a stale image, recreates the application containers and no longer copies files from a checkout into them. Nothing in this release enables a policy, a writer or a payment method by itself.
 
 ## Compatibility and limitations
 
+- Payroll finalization reliability and notification isolation (#356, #357) is not part of this release.
+- SignatureGate and SignatureGate-Appsmith stay at 1.4.0.
 - Orders placed under the ERPNext-reviewed tax path cannot be validated by older workers or ERPNext apps. Stop order admission and finish placed orders before returning to 1.7.0.
 - Refunds of admitted orders are held for review and posted in ERPNext by a person, including the refunded tax.
 - Before rolling back, set published product family parents to Private.

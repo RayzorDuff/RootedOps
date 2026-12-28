@@ -11,7 +11,12 @@ approved the retirement; the preflight itself changes nothing.
 
        psql -X -At -v ids="101,102" -f scripts/commerce_lc_retirement_preflight.sql > mp-snapshot.json
 
-3. With the private `WC_AUTHORIZATION` header set, run:
+3. Against production, the credential comes from the private `.env` and is sent only to the production origin:
+
+       python3 scripts/commerce_lc_retirement_preflight.py --production-shop --shop https://dankmushrooms.net \
+         --dotenv .env --product-id 101 --mp-snapshot mp-snapshot.json --output lc-retirement.json
+
+   Against staging, set the private `WC_AUTHORIZATION` header and run:
 
        python3 scripts/commerce_lc_retirement_preflight.py --shop https://shop-test2.example \
          --product-id 101 --product-id 102 --mp-snapshot mp-snapshot.json --output lc-retirement.json
