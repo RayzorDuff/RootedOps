@@ -25,8 +25,9 @@ def commerce_rpc(function):
                 status = 500
             # Code locations and the refused document type and permission only. Error text, other
             # traceback locals and the Frappe message context can contain credentials or PII.
-            from rootedops_commerce.posting_trial import explain, restricted_by
+            # A fault in the explanation must never replace the sanitized answer.
             try:
+                from rootedops_commerce.posting_trial import explain
                 refusal = explain(error)
             except Exception:
                 refusal = {}
@@ -52,6 +53,7 @@ def commerce_rpc(function):
         if diagnostic['error_category'] == 'permission':
             # The caller's own rights by name, so that a repair does not start with a guess.
             try:
+                from rootedops_commerce.posting_trial import restricted_by
                 from rootedops_commerce.worker_access import missing
                 diagnostic['missing_permissions'] = missing()
                 if refusal.get('document_type'):
