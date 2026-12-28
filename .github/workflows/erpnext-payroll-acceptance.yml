@@ -89,6 +89,10 @@ jobs:
           docker exec payroll bash /opt/pr/scripts/payroll_acceptance_ci.sh collect || true
           mkdir -p payroll-results
           docker cp payroll:/tmp/results/. payroll-results/ || true
+      - name: Release image in the production services, after container recreation
+        run: |
+          docker rm -f payroll
+          PAYROLL_NATIVE_CI=1 bash scripts/payroll_release_image_acceptance.sh payroll-acceptance payroll-results/release-image
       - uses: actions/upload-artifact@v4
         if: always()
         with:
