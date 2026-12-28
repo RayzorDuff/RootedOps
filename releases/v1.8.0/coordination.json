@@ -340,8 +340,19 @@
     "credential_changes_required": false,
     "additional_recovery_acceptance_required": true
   },
+  "included_releases": [
+    {
+      "name": "AgentWorks",
+      "version": "0.1.0",
+      "repository": "RayzorDuff/RootedOps",
+      "source": "merged by RootedOps #345 at a8576cd618f63596beba7835930cf4ceb9933ccd",
+      "notes": "docs/agentworks/releases/0.1.0.md",
+      "procedure": "docs/operations/agentworks-deployment.md",
+      "production_acceptance": "outstanding"
+    }
+  ],
   "exclusions": [
-    "AgentWorks deployment acceptance",
+    "AgentWorks production acceptance",
     "BookWorks",
     "OrgWorks"
   ],

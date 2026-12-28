@@ -57,7 +57,9 @@ git archive "$HEAD_SHA" erpnext/apps/rootedops_commerce |
   sudo docker exec -i -u 0 erpnext-backend tar -xf - -C /home/frappe/frappe-bench/apps/rootedops_commerce --strip-components=3
 sudo docker exec -u 0 erpnext-backend chown -R frappe /home/frappe/frappe-bench/apps/rootedops_commerce
 bench_ migrate >/dev/null
-"${COMPOSE[@]}" restart "${SERVICES[@]}"; ready
+# The frontend last: it resolves the backend once, and a joint restart can hand out new addresses.
+"${COMPOSE[@]}" restart "${SERVICES[@]:0:5}"
+"${COMPOSE[@]}" restart erpnext-frontend; ready
 expected="$(git diff --name-only "$IMAGE_SOURCE" "$HEAD_SHA" -- erpnext/apps/rootedops_commerce | wc -l)"
 if parity report --image "$TAG" --app rootedops_commerce --evidence "$EVIDENCE/before.json" | tee "$WORK/before.log"; then
   echo "The drift was not detected" >&2; exit 1
