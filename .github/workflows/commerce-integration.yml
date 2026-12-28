@@ -1,7 +1,7 @@
 name: Commerce integration contracts
 on:
   push:
-    paths: ['scripts/commerce_history_*', 'scripts/commerce_frappe_ci.sh', 'scripts/commerce_ecwid_*', 'integrations/commerce/shipment_notifications.py', 'integrations/commerce/paid_completion.py', 'integrations/commerce/cash_orders.py', 'tests/php/commerce-admin-orders-native.php', 'erpnext/apps/rootedops_commerce/rootedops_commerce/routine_cash.py', 'erpnext/apps/rootedops_commerce/rootedops_commerce/worker_access.py', 'erpnext/apps/rootedops_commerce/rootedops_commerce/diagnostics.py', 'erpnext/apps/rootedops_commerce/rootedops_commerce/tests/**', 'scripts/erpnext_identity_frappe.py', 'config/erpnext-integration-identities/**', '.github/workflows/commerce-integration.yml']
+    paths: ['scripts/commerce_history_*', 'scripts/commerce_frappe_ci.sh', 'scripts/commerce_ecwid_*', 'integrations/commerce/shipment_notifications.py', 'integrations/commerce/paid_completion.py', 'integrations/commerce/cash_orders.py', 'tests/php/commerce-admin-orders-native.php', 'erpnext/apps/rootedops_commerce/rootedops_commerce/routine_cash.py', 'erpnext/apps/rootedops_commerce/rootedops_commerce/worker_access.py', 'erpnext/apps/rootedops_commerce/rootedops_commerce/diagnostics.py', 'erpnext/apps/rootedops_commerce/rootedops_commerce/posting_trial.py', 'erpnext/apps/rootedops_commerce/rootedops_commerce/tests/**', 'scripts/erpnext_identity_frappe.py', 'config/erpnext-integration-identities/**', '.github/workflows/commerce-integration.yml']
   pull_request:
     paths: ['integrations/commerce/**', 'erpnext/apps/rootedops_commerce/**', 'tests/test_commerce*', 'tests/php/commerce-*-native.php', 'scripts/commerce_woo_webhook_ci.sh', 'scripts/commerce_history_*', 'scripts/commerce_product_family_*', 'scripts/commerce_woo_rest_bridge_ci.php', 'wordpress/themes/dank-storefront/**', 'wordpress/dank-mu-plugins/rootedops-jurisdiction.php', 'wordpress/dank-mu-plugins/rootedops-fulfillment.php', '.github/workflows/commerce-integration.yml', 'scripts/erpnext_identity_frappe.py', 'config/erpnext-integration-identities/**']
 permissions:
@@ -128,6 +128,41 @@ jobs:
             -v "$PWD/scripts/commerce_history_accounting_erp.py:/opt/history/commerce_history_accounting_erp.py:ro" \
             -v "$PWD/scripts/commerce_history_readback_erp.py:/opt/history/commerce_history_readback_erp.py:ro" \
             frappe/erpnext:v16.13.0 /opt/commerce_frappe_ci.sh
+  # An order staged earlier is posted over HTTP with the applications that production has installed: the versions that were
+  # recorded there, and the ones that a clean installation pins (scripts/host_recovery.py).
+  cash-posting:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: recorded, image: 'v16.13.0', hrms: be4178aa04054ceece66d2c9ea157552962bd663, ess: e13041752c1a218d6954ce9d7a2145031e762fa6}
+          - {name: pinned, image: 'version-16@sha256:84fe6a72aad9f0c43dd3244c6e8c49365cee34c8f193b5d42ab2121a757b0a00', hrms: e1cfb4c16c6370ef857a32c7898effe4c5387c2d, ess: 8c96161273541dce6a420489c32f402992f6634f}
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: synthetic-ci-only
+          MARIADB_ROOT_HOST: '%'
+        ports: ['3306:3306']
+        options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=5s --health-retries=20
+      redis:
+        image: redis:7.2-alpine
+        ports: ['6379:6379']
+    steps:
+      - uses: actions/checkout@v4
+      - name: Post a staged cash order (${{ matrix.name }} versions)
+        run: |
+          docker run --rm --network host --entrypoint bash -e COMMERCE_NATIVE_CI=1 -e COMMERCE_POSTING_HTTP=1 \
+            -e HRMS_COMMIT=${{ matrix.hrms }} -e ESS_COMMIT=${{ matrix.ess }} \
+            -v "$PWD/docker/fetch-frappe-app.sh:/opt/fetch-frappe-app.sh:ro" \
+            -v "$PWD/erpnext/apps/rootedops_payroll:/opt/rootedops_payroll:ro" \
+            -v "$PWD/erpnext/apps/rootedops_commerce:/opt/rootedops_commerce:ro" \
+            -v "$PWD/scripts/commerce_frappe_ci.sh:/opt/commerce_frappe_ci.sh:ro" \
+            -v "$PWD/scripts/erpnext_identity_frappe.py:/opt/identity/erpnext_identity_frappe.py:ro" \
+            -v "$PWD/config/erpnext-integration-identities:/opt/identity/profiles:ro" \
+            frappe/erpnext:${{ matrix.image }} /opt/commerce_frappe_ci.sh
   # Production images follow ERPNext version 16. Newer releases add permission checks to the documents the worker posts.
   frappe-current:
     runs-on: ubuntu-latest

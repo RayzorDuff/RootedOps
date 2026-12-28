@@ -24,8 +24,11 @@ def missing():
 @frappe.whitelist(methods=['POST'])
 @commerce_rpc
 def check():
-    """Read only, and only about the caller. It changes nothing and returns no document."""
+    """Read only, and only about the caller. It changes nothing and returns no document.
+    User Permissions limit the documents of a role that is otherwise complete. The reviewed identity has none."""
+    from rootedops_commerce.posting_trial import restricted_by
     from rootedops_commerce.order_service import ORDER_WORKER_ROLE
 
-    lacking = missing()
-    return dict(ready=not lacking, missing=lacking, dedicated_role=ORDER_WORKER_ROLE in frappe.get_roles())
+    lacking, limits = missing(), restricted_by()
+    return dict(ready=not lacking and not limits, missing=lacking, user_permissions_on=limits,
+                dedicated_role=ORDER_WORKER_ROLE in frappe.get_roles())

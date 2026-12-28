@@ -253,7 +253,7 @@ class TestCatalog(IntegrationTestCase):
             proof = hmac.digest(secret.encode(), canonical(evidence), 'sha256').hex()
             count = frappe.db.count('Sales Invoice')
             frappe.db.savepoint('capture_fixture')
-            path = 'erpnext.accounts.doctype.payment_entry.payment_entry.get_payment_entry'
+            path = 'rootedops_commerce.order_payment.receive_payment'
             with patch(path, side_effect=RuntimeError('Fixture payment failure')):
                 with self.assertRaisesRegex(RuntimeError, 'Fixture payment failure'):
                     reconcile_capture(evidence, proof)
@@ -432,7 +432,7 @@ class TestCatalog(IntegrationTestCase):
             invoices=frappe.db.count('Sales Invoice');payments=frappe.db.count('Payment Entry')
             stock_entries=frappe.db.count('Stock Ledger Entry');deliveries=frappe.db.count('Delivery Note')
             frappe.db.savepoint('cash_receipt_fixture')
-            with patch('erpnext.accounts.doctype.payment_entry.payment_entry.get_payment_entry',side_effect=RuntimeError('Cash payment write failure')):
+            with patch('rootedops_commerce.order_payment.receive_payment',side_effect=RuntimeError('Cash payment write failure')):
                 with self.assertRaisesRegex(RuntimeError,'Cash payment write failure'):
                     reconcile_receipt(data,proof)
             frappe.db.rollback(save_point='cash_receipt_fixture')
