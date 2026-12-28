@@ -8,6 +8,7 @@ import uuid
 from unittest.mock import patch
 
 import frappe
+from erpnext.accounts.doctype.bank_account.bank_account import get_bank_account_details
 from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, today
 
@@ -148,6 +149,14 @@ class TestRoutineOrder(IntegrationTestCase):
         clearing = make('Account', account_name='Synthetic Routine Clearing', parent_account=parent,
                         company=company.name, account_type='Bank', account_currency='USD')
         liabilities = frappe.db.get_value('Account', {'company': company.name, 'root_type': 'Liability', 'is_group': 1})
+        # As in production: the company has a default bank account. ERPNext's get_payment_entry puts it on every payment,
+        # also on cash, and reads it with the caller's rights. The order worker has none for bank details.
+        checking = make('Account', account_name='Synthetic Checking', parent_account=parent,
+                        company=company.name, account_type='Bank', account_currency='USD')
+        bank = make('Bank Account', account_name='Synthetic Checking ' + run_id, bank=make('Bank', bank_name='Synthetic Bank ' + run_id).name,
+                    is_company_account=1, is_default=1, company=company.name, account=checking.name)
+        with self.assertRaises(frappe.PermissionError):
+            as_order_worker(get_bank_account_details)(bank.name)
         tax_account = make('Account', account_name='Synthetic Municipal Tax', parent_account=liabilities,
                            company=company.name, account_type='Tax', account_currency='USD')
         start, stop = f'{year}-01-01', f'{year}-12-31'
