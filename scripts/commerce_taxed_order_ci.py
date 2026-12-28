@@ -241,6 +241,16 @@ def taxed_order(fixture, rows, bag, culture, policy, store, method, accounts, ma
         found = dict(fixture.sql('SELECT ecommerce_id, available_quantity::int FROM public.mp_commerce_inventory()'))
         return found[bag['ecommerce_id']], found[culture['ecommerce_id']]
 
+    # The catalog worker creates a family parent as not taxable, and WooCommerce gives every variation its
+    # parent's tax status. Without dynamic Colorado tax, which makes the cart taxable, an operator sets the parent.
+    for row in (bag, culture):
+        parent = f'/wp-json/wc/v3/products/{row["woo_product"]}'
+        child = f'{parent}/variations/{row["woo_variation"]}'
+        bridge('PUT', child, {'tax_status': 'taxable'})
+        expect(bridge('GET', child)['tax_status'] == 'none', 'a write to the variation does not change its tax status')
+        bridge('PUT', parent, {'tax_status': 'taxable'})
+        expect(bridge('GET', child)['tax_status'] == 'taxable', 'the variation follows its parent')
+
     publish()
     start = available()
     expect(start[0] >= 1 and start[1] >= 1, f'the scenario needs stock: {start}')

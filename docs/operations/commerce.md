@@ -882,6 +882,15 @@ Before publishing the first family:
 - Publish one variation, then confirm on the storefront the option lists, price, tax at checkout and that the
   parent's text is the family's text.
 
+Check how the store taxes before the first family:
+
+- The catalog worker creates the parent as **not taxable**, and WooCommerce gives every variation its parent's tax
+  status. With dynamic Colorado tax (`ROOTEDOPS_CO_DYNAMIC_TAX`) the cart is made taxable and nothing needs doing.
+  Without it, set the parent's **Tax status** to **Taxable** in WooCommerce; checkout refuses the order until you do.
+  Do not apply a tax reconciliation change to a variation: WooCommerce ignores it.
+- Checkout tax needs **High-Performance Order Storage** (WooCommerce, Settings, Advanced, Features). With the older
+  post-based storage a new checkout order has no modification time, and the tax service refuses it.
+
 A combination that already exists in WooCommerce is linked with link verification, not created again. To withdraw
 a family, set the parent to Private and pause sync for its variations. Do not delete products that have orders.
 After a restore or an interrupted publication, use **Check WooCommerce Again**; do not create the product by hand.
