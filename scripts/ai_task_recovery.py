@@ -53,6 +53,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 _HERE = Path(__file__).resolve().parent
 
@@ -207,6 +208,30 @@ def _file_digest(path, rel):
     return [rel, oct(st.st_mode & 0o777), h.hexdigest()]
 
 
+def _is_git_probe(pid):
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as handle:
+            argv = handle.read().split(b"\0")
+    except FileNotFoundError:
+        return True  # already gone
+    except OSError:
+        return False
+    return os.path.basename(argv[0]) == b"git" and b"update-index" in argv and b"--test-untracked-cache" in argv
+
+
+def _wait_for_git_probes(path, uid, *, timeout=60, sleep=time.sleep):
+    """Let git's untracked-cache probe finish when it is the only thing still holding the workspace.
+
+    It outlives the Omnigent runner that started it by a few seconds. Any other process is left to refuse.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        pids = cleanup.collect_process_references([path], uid).get(os.path.realpath(path), [])
+        if not pids or not all(_is_git_probe(pid) for pid in pids) or time.monotonic() >= deadline:
+            return
+        sleep(1)
+
+
 def inventory_workspace(path, *, base_sha=None, remote_branch_sha=None, current_uid=None, process_refs=None):
     """Read-only inventory of a previous attempt's workspace.
 
@@ -215,6 +240,8 @@ def inventory_workspace(path, *, base_sha=None, remote_branch_sha=None, current_
     injectable for tests; by default this account's /proc is inspected.
     """
     current_uid = os.getuid() if current_uid is None else current_uid
+    if process_refs is None and os.path.isdir(path):
+        _wait_for_git_probes(path, current_uid)  # before listing files: the probe creates and removes its own
     out = {"kind": INVENTORY_KIND, "schema_version": SCHEMA_VERSION, "path": path, "observed_at": iso(utc_now()),
            "status": "ok", "problems": []}
     try:

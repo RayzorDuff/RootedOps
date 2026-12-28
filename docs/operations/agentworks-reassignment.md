@@ -43,6 +43,8 @@ sudo python3 /var/lib/agentworks/current/scripts/agentworks_reassign.py spec.jso
 sudo python3 /var/lib/agentworks/current/scripts/agentworks_reassign.py spec.json --apply
 ```
 
+Stopping a session leaves git's own untracked-cache probe running for a few seconds; the check waits for that one process and refuses for any other.
+
 Every untracked file must be listed as included or left, and files that look sensitive are never carried. All repositories are checked before any of them changes. Each is checkpointed and pushed to its recovery branch as the source account; then the source assignment is suspended, the destination is granted `develop` on the same repositories (they must already be authorized for it) and provisions from the verified revision. Running the command again resumes it. `source_assignment` is optional. Stashes and unfinished merges are refused; resolve them first.
 
 The source workspaces are not modified apart from a `refs/rootedops/` snapshot. Keep them until you have verified the continuation, then [retire them](agentworks-workspace-retirement.md).

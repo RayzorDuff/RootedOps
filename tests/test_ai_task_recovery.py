@@ -16,6 +16,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -144,6 +145,27 @@ class RecoveryCase(unittest.TestCase):
 
 
 class GitProbeLeftoverTests(unittest.TestCase):
+    def test_only_a_running_probe_is_waited_for(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for argv, waits in ((["git", "update-index", "--test-untracked-cache"], True), (["sleep", "30"], False)):
+                # A sleeping interpreter whose command line reads like the program being stood in for.
+                stand_in = subprocess.Popen([argv[0], "-c", "import time; time.sleep(30)", *argv[1:]],
+                                            executable=sys.executable, cwd=tmp)
+                time.sleep(0.2)
+                naps = []
+
+                def nap(seconds, process=stand_in):
+                    naps.append(seconds)
+                    process.kill()
+                    process.wait()
+
+                try:
+                    rec._wait_for_git_probes(tmp, os.getuid(), timeout=5, sleep=nap)
+                    self.assertEqual(bool(naps), waits, argv)
+                finally:
+                    stand_in.kill()
+                    stand_in.wait()
+
     def test_only_the_probe_files_git_leaves_behind_are_ignored(self):
         with tempfile.TemporaryDirectory() as tmp:
             subprocess.run(["git", "init", "-q", tmp], check=True)

@@ -145,7 +145,7 @@ class ControlPlane:
 
     def conversations(self):
         return sorted(run("docker", "exec", "omnigent-postgres", "psql", "-U", "omnigent", "-d", "omnigent", "-Atc",
-                          "SELECT id FROM conversations ORDER BY id").stdout.split())
+                          "SELECT encode(id, 'hex') FROM conversations ORDER BY id").stdout.split())
 
     def label(self):
         return run("docker", "inspect", "-f", '{{index .Config.Labels "acceptance.revision"}}', "omnigent",
