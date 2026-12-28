@@ -41,7 +41,7 @@ def as_user(name, *argv, check=True):
     return run("runuser", "-u", name, "--", *argv, check=check, cwd="/")
 
 
-def reassignment(expect, checkout, home):
+def reassignment(expect, home):
     """Two repositories with unpublished work move from one real account to another (#212, #344)."""
     remotes = Path("/srv/agentworks-git")
     for name in ("one", "two"):
@@ -67,7 +67,7 @@ def reassignment(expect, checkout, home):
         "to_account": "ai-dank", "harness": "codex", "session_id": "sess-1234", "session_status": "ended",
         "destination_root": str(home["ai-dank"] / "continued"), "grant": False, "settle_seconds": 0,
         "min_idle_seconds": 0, "workspaces": sources}))
-    command = [sys.executable, str(checkout / "scripts/agentworks_reassign.py"), str(spec)]
+    command = [sys.executable, "/var/lib/agentworks/current/scripts/agentworks_reassign.py", str(spec)]
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     done = run(*command, "--apply", check=False, env=env, cwd="/")
     moved = home["ai-dank"] / "continued"
@@ -255,7 +255,7 @@ def main(argv=None):
             expect(f"{worker}: cannot read broker state or the store", all(
                 as_user(worker, "test", "-r", str(p), check=False).returncode != 0
                 for p in (Path("/var/lib/rootedops-github-broker"), store, key)))
-        reassignment(expect, checkout, home)
+        reassignment(expect, home)
         expect("backups are private", Path("/var/lib/agentworks/backups").is_dir() and as_user(
             "ai-rooted", "sh", "-c", "cat /var/lib/agentworks/backups/*/manifest.json", check=False).returncode != 0)
     finally:

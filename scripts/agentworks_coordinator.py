@@ -483,14 +483,21 @@ class Coordinator:
             self.must(self.orchestrate(release_dir, "resume-work"), "resuming work")
         journal.update(status="complete", completed_at=now(), held_by_deploy=False)
         write_json(self.journal_path, journal)
-        current = self.state / "current"
-        temporary = self.state / "current.new"
-        temporary.unlink(missing_ok=True)
-        temporary.symlink_to(release_dir)
-        os.replace(temporary, current)
+        self.point_current(self.sha)
         return {"ok": True, "revision": self.sha, "changed": pending, "checks": checks, "ready": ready,
                 "backup": journal["backup"],
                 "restart_when_idle": [f"{w}: systemctl --user restart omnigent-host" for w in restart]}
+
+    def point_current(self, sha):
+        """``current`` names the deployed release's scripts, readable by the operator and workers."""
+        current = self.state / "current"
+        if not sha or not (self.state / "releases" / sha).is_dir():
+            current.unlink(missing_ok=True)
+            return
+        temporary = self.state / "current.new"
+        temporary.unlink(missing_ok=True)
+        temporary.symlink_to(self.state / "releases" / sha)
+        os.replace(temporary, current)
 
     def rollback(self):
         """Return the files this command manages to what they were before the last deployment."""
@@ -519,6 +526,7 @@ class Coordinator:
                     notes.append("the Omnigent configuration was not rolled back; run omnigent_rollout.sh "
                                  "rollback --receipt ID: " + (done.stderr or done.stdout).strip()[-300:])
             self.restore(release_dir, record)
+            self.point_current(journal.get("previous"))
             journal.update(status="rolled_back", rolled_back_at=now())
             write_json(self.journal_path, journal)
             if journal.get("held_by_deploy"):

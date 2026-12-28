@@ -6,7 +6,9 @@ left. For each repository it drives ``ai_manual_task_recovery.py`` as the accoun
 checkpoint and publish as the source, then provision as the destination. Source workspaces are only read
 (plus a ``refs/rootedops/`` snapshot), so they remain as evidence. Without ``--apply`` it only reports.
 
-    sudo python3 scripts/agentworks_reassign.py SPEC.json [--apply]
+    sudo python3 /var/lib/agentworks/current/scripts/agentworks_reassign.py SPEC.json [--apply]
+
+Run the deployed copy: the accounts it switches to cannot read the operator's checkout.
 """
 from __future__ import annotations
 
