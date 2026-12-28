@@ -223,13 +223,48 @@ def reconcile_credentials(store, *, now=None, actor="operator"):
     return {"reconciled": done}
 
 
-def provision(store, task_id, provisioner, *, extra=None, hours=12, isolation="shared-uid", workflows=None,
-              now=None, actor="operator"):
+def _pin_additional(store, task_id, attempt_id, github, extra, *, now, actor):
+    """Fix each further repository's exact start once per attempt, so a retry asks for the same thing.
+
+    A replacement attempt continues each repository from its published task branch when there is one.
+    """
+    pinned = orch._additional_repositories(store, task_id, attempt_id)
+    if pinned:
+        _require([p["repository"] for p in pinned] == list(extra), "invalid_request",
+                 "this attempt already records other additional repositories")
+        return
+    branch = store.task(task_id)["task_branch"]
+    handoff = orch._latest_verified_checkpoint(store, task_id) is not None
+    pinned = []
+    for name, profiles in extra.items():
+        info = github.get(f"repos/{name}")
+        _require(info["full_name"] == name, "repository_mismatch", "use GitHub's exact owner/name",
+                 found=info["full_name"])
+        head, existing = None, False
+        if handoff:
+            try:
+                head, existing = github.get(f"repos/{name}/git/ref/heads/{branch}")["object"]["sha"], True
+            except LifecycleError as exc:
+                # Only a branch that does not exist may fall back; anything else could lose published work.
+                if "404" not in str(exc.detail):
+                    raise
+        if not existing:
+            head = github.get(f"repos/{name}/git/ref/heads/{info['default_branch']}")["object"]["sha"]
+        pinned.append({"repository": name, "base_sha": head, "branch": branch, "existing_branch": existing,
+                       "write_access": bool({"contents", "develop", "workflows"} & set(profiles))})
+    with store.transaction():
+        store.note(task_id, "additional_repositories", now, actor=actor,
+                   payload={"attempt_id": attempt_id, "repositories": pinned})
+
+
+def provision(store, task_id, provisioner, *, extra=None, github=None, hours=12, isolation="shared-uid",
+              workflows=None, now=None, actor="operator"):
     """Open the broker assignment for this attempt, then provision its workspace.
 
     ``extra`` maps further repositories to capability profiles when the governing
     assignment needs coordinated changes; each must already be authorized.
     """
+    orch.require_no_maintenance_hold(store)  # before the broker grants anything
     now = now or orch.utc_now()
     record = assignment(store, task_id)
     _require(record["phase"] == "assigned", "invalid_phase", "the assignment is not open", phase=record["phase"])
@@ -260,6 +295,9 @@ def provision(store, task_id, provisioner, *, extra=None, hours=12, isolation="s
         home = pwd.getpwnam(account).pw_dir
         path = ws.app_workspace_path(f"{home}/{ws.DEFAULT_MANAGED_ROOT}", attempt["attempt_id"], primary)
         aid = attempt["attempt_id"]
+        if extra and github is not None:
+            _pin_additional(store, task_id, aid, github, extra, now=now, actor=actor)
+            path = path.rsplit("/", 1)[0]  # the assignment covers every clone of this session
         # A failed provisioning leaves the assignment suspended (a revoked id can never be reopened).
         if any(a["id"] == aid and a["state"] == "suspended" for a in broker_call("list")["assignments"]):
             broker_call("resume", id=aid)
@@ -308,6 +346,7 @@ def add_project(store, github, *, key, repository, classification, access, accou
               "operations": sorted(set(operations)), "beneficiary": beneficiary, "ci": ci,
               "omnigent_project": omnigent_project or key, "git_auth": git_auth,
               "profiles": sorted(set(profiles))}
+    previous = None
     with store.transaction() as db:
         for row in db.execute("SELECT project_key, record FROM lifecycle_projects"):
             other = json.loads(row["record"])
@@ -316,6 +355,7 @@ def add_project(store, github, *, key, repository, classification, access, accou
                     return dict(record, changed=False)
                 _require(replace and row["project_key"] == key, "project_exists",
                          "the project exists with other settings; review them and pass --replace")
+                previous = other
             else:
                 _require(other["repository_id"] != record["repository_id"], "repository_already_registered",
                          "one repository maps to one project", project=row["project_key"])
@@ -324,6 +364,15 @@ def add_project(store, github, *, key, repository, classification, access, accou
             # A broker refusal rolls the project back.
             broker_call("authorize-repo", repository=repository, accounts=record["allowed_accounts"],
                         profiles=capability_profiles(record, ceiling=True))
+            # Authorization is additive, so withdraw exactly what this project granted before and no longer does.
+            if previous and previous.get("git_auth") == "github-app" and previous["repository"] == repository:
+                gone = sorted(set(previous["allowed_accounts"]) - set(record["allowed_accounts"]))
+                expand = _load("omnigent_github_broker", "omnigent_github_broker.py").capabilities
+                dropped = sorted(set(expand(capability_profiles(previous, ceiling=True)))
+                                 - set(expand(capability_profiles(record, ceiling=True))))
+                if gone or dropped:
+                    broker_call("withdraw-repo", repository=repository, accounts=gone or None,
+                                profiles=dropped or None, reason="project " + key + " replaced")
         db.execute("INSERT OR REPLACE INTO lifecycle_projects VALUES (?,?)", (key, orch._dumps(record)))
     return dict(record, changed=True)
 
@@ -1268,7 +1317,8 @@ def main(argv=None, github=None):
                                   ci=args.ci, replace=args.replace, git_auth=args.git_auth, profiles=args.profile)
             elif c == "provision":
                 extra = {n: p.split(",") for n, _, p in (i.partition("=") for i in args.also)}
-                out = provision(store, args.task_id, orch._provisioner(args), extra=extra, hours=args.hours,
+                out = provision(store, args.task_id, orch._provisioner(args), extra=extra, github=github,
+                                hours=args.hours,
                                 isolation=args.isolation, workflows=args.workflows, actor=actor)
             elif c == "cleanup-access":
                 out = cleanup_access(store, args.task_id, actor=actor)

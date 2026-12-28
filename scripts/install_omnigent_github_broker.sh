@@ -66,6 +66,7 @@ case "${1:-install}" in
     link "$LIBEXEC/omnigent_github_client.py" "$LIBEXEC/shims/gh"
     link "$LIBEXEC/omnigent_github_client.py" "$BIN/rootedops-workspace"
     link "$LIBEXEC/omnigent_github_broker.py" "$BIN/rootedops-github"
+    python3 -B "$SOURCE/agentworks_release.py" stamp "$DESTDIR$LIBEXEC" >/dev/null
     echo "installed; create $CONFIG_DIR/config.json, then: systemctl daemon-reload &&" \
       "systemctl enable --now rootedops-github-broker"
     ;;

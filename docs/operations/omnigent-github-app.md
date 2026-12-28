@@ -108,7 +108,9 @@ GitHub App permissions bound every token. The App needs:
 | Workflows | read and write | only the `workflows` profile |
 | Commit statuses | read | optional: older status checks in `gh pr checks` |
 
-A permission change must also be accepted on the installation. A missing one refuses the profile with its name; `health` shows what is granted. The operator has set Contents to read and write and Actions to read. **Workflows has not been granted; adding it is an operator decision.**
+A permission change must also be accepted on the installation. A missing one refuses the profile with its name; `health` shows what is granted. A permission registered on the App takes effect only after it is accepted on the installation; `health` shows both and lists the difference in `pending_installation_approval`. Grant Workflows only to the assignments that need it.
+
+`health` also compares what the installation grants with every repository policy and active assignment scope. `permission_gaps` names each repository that asks for more than is granted, with a `remedy`, and `unreachable_repositories` those the installation cannot see. Deployment acceptance fails while either is non-empty.
 
 As root, from a reviewed checkout of the approved commit:
 
@@ -162,7 +164,7 @@ Add `--profile workflows` to `project-add` to permit workflow changes, then `pro
 
 `provision` opens the broker assignment for that attempt and then clones into `~/omnigent-workspaces/sessions/ID/repositories/NAME`. A failed clone leaves the assignment suspended, and a refused [billing check](omnigent-issue-lifecycle.md#authorize-billing) suspends it until a later check passes. `bind-session` binds the session. The assignment is revoked on `accept`, `abandon`, orchestration `cancel`, `archive`, expiry (12 hours unless `--hours`, at most 72) and at handoff authorization and when a replacement attempt is provisioned. A changed issue suspends it until `reconcile-scope`. An interrupted attempt keeps access until replaced or expired, so its work can still be published; a resumed attempt always gets new tokens. If it expired, `resume` is not possible: prepare a handoff and provision again.
 
-Coordinated changes need every repository authorized first, then `--also OWNER/NAME=develop`. `--profile review`, `checks`, `actions` on `project-add` adds those permissions.
+Coordinated changes need every repository authorized first, then `provision TASK --also OWNER/NAME=develop`. Each named repository gets its own clone beside the primary one, at its default branch's commit, on a branch with the task's name, and the prompt lists them. The session opens in the primary clone and its assignment covers them all. A replacement attempt continues each from its published task branch; unpublished work in an old clone stays there and is not carried over. Acceptance, checkpoints and guarded cleanup still cover only the primary repository. `--profile review`, `checks`, `actions` on `project-add` adds those permissions.
 
 After archiving, cleanup must verify the remote branch:
 
@@ -236,7 +238,20 @@ rootedops-github deauthorize-repo OWNER/NAME     # ends every assignment using i
 journalctl -u rootedops-github-broker
 ```
 
-`authorize-repo` replaces the whole entry for that repository, as does `project-add --git-auth github-app`; name every account and profile it should keep. Narrowing a repository's authorization revokes assignments that exceed it. New repositories in the installation are never authorized automatically.
+### Change who may use a repository
+
+`authorize-repo` only adds. Accounts, profiles and open assignments you do not name are left alone.
+
+```bash
+rootedops-github authorize-repo OWNER/NAME --account ai-dank --profile develop
+rootedops-github withdraw-repo OWNER/NAME --account ai-dank --dry-run     # preview, then run without --dry-run
+rootedops-github withdraw-repo OWNER/NAME --profile pulls --reason "review finished"
+rootedops-github authorize-repo OWNER/NAME --account ai-rooted --profile read --replace --dry-run
+```
+
+`--replace` sets exactly the accounts and profiles named. Every change reports `before`, what was `removed` and the `affected_assignments`, and records them with the operator's user ID and `--reason` in `audit`. An assignment that exceeds the new authorization is revoked. It stays revoked if access is restored later: open a new assignment.
+
+Authorization is eligibility, not access. A worker has no token until it also has an open assignment; `list` shows such accounts under `eligible_unassigned`. Replacing a project with fewer accounts or profiles withdraws exactly the difference. New repositories in the installation are never authorized automatically.
 
 ## Diagnostics
 

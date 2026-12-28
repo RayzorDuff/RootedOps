@@ -363,6 +363,22 @@ class ReservationTests(StoreCase):
         orch.approve(self.store, tid, "ok", now=later(5))
         self.assertEqual(self.state(tid), "provisioning")
 
+    def test_maintenance_hold_stops_new_work_and_reports_what_is_active(self):
+        first = self.recommended(text_spec())
+        orch.reserve(self.store, first, "rooted/agy", rstate(), now=NOW)
+        orch.approve(self.store, first, "ok", now=NOW)
+        second = self.recommended(text_spec(objectives=["Summarize the held policy"]))
+        with self.assertRaisesRegex(orch.OrchestrationError, "reason_required"):
+            orch.set_maintenance_hold(self.store, " ", now=NOW)
+        orch.set_maintenance_hold(self.store, "upgrade", now=NOW)
+        with self.assertRaisesRegex(orch.OrchestrationError, "maintenance_hold"):
+            orch.reserve(self.store, second, "rooted/agy", rstate(), now=NOW)
+        report = orch.drain_status(self.store)
+        self.assertEqual([a["task_id"] for a in report["active"]], [first])
+        self.assertEqual((report["drained"], report["unpreserved"]), (False, [first]))
+        self.assertTrue(orch.clear_maintenance_hold(self.store)["cleared"])
+        orch.reserve(self.store, second, "rooted/agy", rstate(), now=NOW)
+
     def test_stale_observation_cannot_reserve(self):
         tid = self.recommended(text_spec())
         with self.assertRaises(orch.OrchestrationError) as ctx:

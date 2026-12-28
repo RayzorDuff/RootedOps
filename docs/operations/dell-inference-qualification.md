@@ -179,7 +179,7 @@ If a known failed, unhealthy or interrupted cell of the current run leaves its o
 | Result | Meaning | Next step |
 | --- | --- | --- |
 | `passed`, `failed` | Graded. A failed answer or failed session is a result, not an error. | Read `cells/CELL/evidence.json` and `answers/report.md`. |
-| `unhealthy` | Stopped by the watchdog (memory floor, paging without progress, no progress for 120 minutes, or 8 hours). Its model is unloaded. | Check telemetry, then `retry CELL` if the cause is fixed. |
+| `unhealthy` | Stopped by the watchdog (memory floor, sustained paging even with progress, no progress for 120 minutes, or 8 hours). Its model is unloaded. | Check telemetry, then `retry CELL` if the cause is fixed. |
 | `pending` with `last_skip` | Not started: `telemetry_required`, `insufficient_memory`, `context_insufficient`, or no current authorization. | Fix the prerequisite and run again. |
 | `error`, `contaminated` | The stack or workspace failed; no judgement about the model. | `retry CELL` rebuilds it; authorize again. |
 

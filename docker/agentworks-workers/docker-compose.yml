@@ -1,0 +1,164 @@
+# Isolated AgentWorks workers (#335), a project of its own: nothing here joins the RootedOps stack's
+# networks or volumes. A worker network has no route out except the egress container, and a worker sees only
+# its own session and sign-in directories. Not qualified for production. See docs/operations/agentworks-workers.md.
+name: agentworks-workers
+
+x-worker: &worker
+  restart: unless-stopped
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: ${AGENTWORKS_PIDS_LIMIT:-512}
+  mem_limit: ${AGENTWORKS_MEM_LIMIT:-4g}
+  cpus: ${AGENTWORKS_CPUS:-2}
+  depends_on: [egress]
+
+services:
+  egress:
+    build:
+      context: ../..
+      dockerfile: docker/agentworks-workers/egress.Dockerfile
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    mem_limit: 256m
+    environment:
+      OMNIGENT_UPSTREAM: ${OMNIGENT_UPSTREAM:?host and port of the Omnigent server}
+      OMNIGENT_PORT: ${OMNIGENT_PORT:-443}
+    volumes:
+      - ${AGENTWORKS_EGRESS_ALLOWLIST:-../../config/agentworks/egress-allowlist.txt}:/etc/egress/allowlist:ro
+    networks:
+      outside:
+      ai-rooted:
+        aliases: ["${OMNIGENT_SERVER_HOST:?}"]
+      ai-dank:
+        aliases: ["${OMNIGENT_SERVER_HOST:?}"]
+      ai-edanks:
+        aliases: ["${OMNIGENT_SERVER_HOST:?}"]
+
+  worker-ai-rooted:
+    <<: *worker
+    build:
+      context: ../..
+      dockerfile: docker/agentworks-workers/Dockerfile
+      args: {ACCOUNT: ai-rooted, UID: "${AI_ROOTED_UID:?}", GID: "${AI_ROOTED_GID:?}"}
+    command: ["--server", "${OMNIGENT_SERVER_URL:?}"]
+    networks: [ai-rooted]
+    environment:
+      HTTPS_PROXY: http://egress:3128
+      https_proxy: http://egress:3128
+      NO_PROXY: "egress,localhost,127.0.0.1,${OMNIGENT_SERVER_HOST:?}"
+      no_proxy: "egress,localhost,127.0.0.1,${OMNIGENT_SERVER_HOST:?}"
+      CLAUDE_CONFIG_DIR: /home/ai-rooted/.claude
+      # Its own host identity: a trial container never takes over the account's host service identity.
+      OMNIGENT_HOST_ID: ${AI_ROOTED_HOST_ID:?32 hex digits, not the ID in the account's config.yaml}
+      OMNIGENT_HOST_NAME: ${AI_ROOTED_HOST_NAME:-container-ai-rooted}
+    # The home itself is empty scratch space; only the directories below survive or are shared with the host.
+    tmpfs:
+      - /tmp:size=1g,mode=1777
+      - /home/ai-rooted:size=256m,uid=${AI_ROOTED_UID:?},gid=${AI_ROOTED_GID:?},mode=0700
+      - /home/ai-rooted/.local:size=64m,uid=${AI_ROOTED_UID:?},gid=${AI_ROOTED_GID:?},mode=0700
+      - /home/ai-rooted/.local/share:size=64m,uid=${AI_ROOTED_UID:?},gid=${AI_ROOTED_GID:?},mode=0700
+      - /home/ai-rooted/.config:size=64m,uid=${AI_ROOTED_UID:?},gid=${AI_ROOTED_GID:?},mode=0700
+    volumes:
+      - ${BROKER_RUN_DIR:-/run/rootedops-github-broker}:/run/rootedops-github-broker:ro
+      - {type: bind, source: "${AI_ROOTED_HOME:?}/.omnigent", target: /home/ai-rooted/.omnigent, bind: {create_host_path: false}}
+      - {type: bind, source: "${AI_ROOTED_HOME:?}/.claude", target: /home/ai-rooted/.claude, bind: {create_host_path: false}}
+      - {type: bind, source: "${AI_ROOTED_HOME:?}/.codex", target: /home/ai-rooted/.codex, bind: {create_host_path: false}}
+      - {type: bind, source: "${AI_ROOTED_HOME:?}/.gemini", target: /home/ai-rooted/.gemini, bind: {create_host_path: false}}
+      - {type: bind, source: "${AI_ROOTED_HOME:?}/.config/opencode", target: /home/ai-rooted/.config/opencode, bind: {create_host_path: false}}
+      - {type: bind, source: "${AI_ROOTED_HOME:?}/.local/share/opencode", target: /home/ai-rooted/.local/share/opencode, bind: {create_host_path: false}}
+      - {type: bind, source: "${AI_ROOTED_HOME:?}/.local/opt", target: /home/ai-rooted/.local/opt, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: "${AI_ROOTED_HOME:?}/.local/bin", target: /home/ai-rooted/.local/bin, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: "${AI_ROOTED_HOME:?}/omnigent-workspaces", target: /home/ai-rooted/omnigent-workspaces, bind: {create_host_path: false}}
+
+  worker-ai-dank:
+    <<: *worker
+    build:
+      context: ../..
+      dockerfile: docker/agentworks-workers/Dockerfile
+      args: {ACCOUNT: ai-dank, UID: "${AI_DANK_UID:?}", GID: "${AI_DANK_GID:?}"}
+    command: ["--server", "${OMNIGENT_SERVER_URL:?}"]
+    networks: [ai-dank]
+    environment:
+      HTTPS_PROXY: http://egress:3128
+      https_proxy: http://egress:3128
+      NO_PROXY: "egress,localhost,127.0.0.1,${OMNIGENT_SERVER_HOST:?}"
+      no_proxy: "egress,localhost,127.0.0.1,${OMNIGENT_SERVER_HOST:?}"
+      CLAUDE_CONFIG_DIR: /home/ai-dank/.claude
+      # Its own host identity: a trial container never takes over the account's host service identity.
+      OMNIGENT_HOST_ID: ${AI_DANK_HOST_ID:?32 hex digits, not the ID in the account's config.yaml}
+      OMNIGENT_HOST_NAME: ${AI_DANK_HOST_NAME:-container-ai-dank}
+    # The home itself is empty scratch space; only the directories below survive or are shared with the host.
+    tmpfs:
+      - /tmp:size=1g,mode=1777
+      - /home/ai-dank:size=256m,uid=${AI_DANK_UID:?},gid=${AI_DANK_GID:?},mode=0700
+      - /home/ai-dank/.local:size=64m,uid=${AI_DANK_UID:?},gid=${AI_DANK_GID:?},mode=0700
+      - /home/ai-dank/.local/share:size=64m,uid=${AI_DANK_UID:?},gid=${AI_DANK_GID:?},mode=0700
+      - /home/ai-dank/.config:size=64m,uid=${AI_DANK_UID:?},gid=${AI_DANK_GID:?},mode=0700
+    volumes:
+      - ${BROKER_RUN_DIR:-/run/rootedops-github-broker}:/run/rootedops-github-broker:ro
+      - {type: bind, source: "${AI_DANK_HOME:?}/.omnigent", target: /home/ai-dank/.omnigent, bind: {create_host_path: false}}
+      - {type: bind, source: "${AI_DANK_HOME:?}/.claude", target: /home/ai-dank/.claude, bind: {create_host_path: false}}
+      - {type: bind, source: "${AI_DANK_HOME:?}/.codex", target: /home/ai-dank/.codex, bind: {create_host_path: false}}
+      - {type: bind, source: "${AI_DANK_HOME:?}/.gemini", target: /home/ai-dank/.gemini, bind: {create_host_path: false}}
+      - {type: bind, source: "${AI_DANK_HOME:?}/.config/opencode", target: /home/ai-dank/.config/opencode, bind: {create_host_path: false}}
+      - {type: bind, source: "${AI_DANK_HOME:?}/.local/share/opencode", target: /home/ai-dank/.local/share/opencode, bind: {create_host_path: false}}
+      - {type: bind, source: "${AI_DANK_HOME:?}/.local/opt", target: /home/ai-dank/.local/opt, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: "${AI_DANK_HOME:?}/.local/bin", target: /home/ai-dank/.local/bin, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: "${AI_DANK_HOME:?}/omnigent-workspaces", target: /home/ai-dank/omnigent-workspaces, bind: {create_host_path: false}}
+
+  worker-ai-edanks:
+    <<: *worker
+    build:
+      context: ../..
+      dockerfile: docker/agentworks-workers/Dockerfile
+      args: {ACCOUNT: ai-edanks, UID: "${AI_EDANKS_UID:?}", GID: "${AI_EDANKS_GID:?}"}
+    command: ["--server", "${OMNIGENT_SERVER_URL:?}"]
+    networks: [ai-edanks]
+    environment:
+      HTTPS_PROXY: http://egress:3128
+      https_proxy: http://egress:3128
+      NO_PROXY: "egress,localhost,127.0.0.1,${OMNIGENT_SERVER_HOST:?}"
+      no_proxy: "egress,localhost,127.0.0.1,${OMNIGENT_SERVER_HOST:?}"
+      CLAUDE_CONFIG_DIR: /home/ai-edanks/.claude
+      # Its own host identity: a trial container never takes over the account's host service identity.
+      OMNIGENT_HOST_ID: ${AI_EDANKS_HOST_ID:?32 hex digits, not the ID in the account's config.yaml}
+      OMNIGENT_HOST_NAME: ${AI_EDANKS_HOST_NAME:-container-ai-edanks}
+    # The home itself is empty scratch space; only the directories below survive or are shared with the host.
+    tmpfs:
+      - /tmp:size=1g,mode=1777
+      - /home/ai-edanks:size=256m,uid=${AI_EDANKS_UID:?},gid=${AI_EDANKS_GID:?},mode=0700
+      - /home/ai-edanks/.local:size=64m,uid=${AI_EDANKS_UID:?},gid=${AI_EDANKS_GID:?},mode=0700
+      - /home/ai-edanks/.local/share:size=64m,uid=${AI_EDANKS_UID:?},gid=${AI_EDANKS_GID:?},mode=0700
+      - /home/ai-edanks/.config:size=64m,uid=${AI_EDANKS_UID:?},gid=${AI_EDANKS_GID:?},mode=0700
+    volumes:
+      - ${BROKER_RUN_DIR:-/run/rootedops-github-broker}:/run/rootedops-github-broker:ro
+      - {type: bind, source: "${AI_EDANKS_HOME:?}/.omnigent", target: /home/ai-edanks/.omnigent, bind: {create_host_path: false}}
+      - {type: bind, source: "${AI_EDANKS_HOME:?}/.claude", target: /home/ai-edanks/.claude, bind: {create_host_path: false}}
+      - {type: bind, source: "${AI_EDANKS_HOME:?}/.codex", target: /home/ai-edanks/.codex, bind: {create_host_path: false}}
+      - {type: bind, source: "${AI_EDANKS_HOME:?}/.gemini", target: /home/ai-edanks/.gemini, bind: {create_host_path: false}}
+      - {type: bind, source: "${AI_EDANKS_HOME:?}/.config/opencode", target: /home/ai-edanks/.config/opencode, bind: {create_host_path: false}}
+      - {type: bind, source: "${AI_EDANKS_HOME:?}/.local/share/opencode", target: /home/ai-edanks/.local/share/opencode, bind: {create_host_path: false}}
+      - {type: bind, source: "${AI_EDANKS_HOME:?}/.local/opt", target: /home/ai-edanks/.local/opt, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: "${AI_EDANKS_HOME:?}/.local/bin", target: /home/ai-edanks/.local/bin, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: "${AI_EDANKS_HOME:?}/omnigent-workspaces", target: /home/ai-edanks/omnigent-workspaces, bind: {create_host_path: false}}
+
+# One internal network each: no route to the internet, the host or another worker. Only egress spans them.
+networks:
+  outside:
+  ai-rooted:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.inhibit_ipv4: "true"
+  ai-dank:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.inhibit_ipv4: "true"
+  ai-edanks:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.inhibit_ipv4: "true"
