@@ -472,23 +472,28 @@ def clone():
     global host
     host.queue('clone')
     host.completed('clone')
-    host.queue('for-the-original')
     host.shut_down()
     original = host
     subprocess.run(['qemu-img', 'create', '-q', '-f', 'qcow2', '-b', str(original.disk), '-F', 'qcow2', str(WORK / 'clone.qcow2')], check=True)
     host = Machine(WORK / 'clone.qcow2', '51113333', '52:54:00:00:00:02')
     host.power_on()
     expect(host.ended(), 3, 'boot service of the copy')
+    # Work that waits on the copy. Queued before the copy was made, the original could still complete it.
+    host.ssh('for i in $(seq 90); do docker exec mushroomprocess-bridge-postgres pg_isready -q -U postgres -d mushroomprocess_bridge && exit 0; sleep 1; done; exit 1')
+    host.queue('on-the-copy')
     host.reboot()
     expect((host.ended(), host.active()), (3, set()), 'the copy after another reboot')
     host.ssh('! ls /run/rootedops/*-authorized /run/rootedops/*.env 2>/dev/null')
-    assert any('another machine' in a for a in attention())
-    assert not [line for line in host.effects() if line.endswith(' for-the-original')]
+    found = attention()
+    assert any('another machine' in a for a in found), found
+    time.sleep(10)  # longer than one interval of every worker
+    expect([line for line in host.effects() if line.endswith(' on-the-copy')], [], 'operations of the copy')
     host.process.kill()
     host.process.wait()
     host = original
     host.power_on()
     expect(host.resumed()['ok'], True, 'boot service of the original')
+    host.queue('for-the-original')
     host.completed('for-the-original')
 
 
