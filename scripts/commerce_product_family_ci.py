@@ -11,25 +11,31 @@ environment. Writes storefront facts for the browser check to the file named by 
 """
 import argparse
 import base64
+import hashlib
+import hmac
 import io
 import json
 import os
+from decimal import Decimal
 from pathlib import Path
 import subprocess
 import sys
+import time
 from urllib.error import HTTPError
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'integrations/commerce'))
 sys.path.insert(0, str(ROOT / 'scripts'))
 import catalog_mapping as cm
+import inbox as inbox_module
+import orders
 import catalog_automation as automation
 import commerce_lc_retirement_preflight as preflight
 from commerce_catalog_requests import Database, ErpCatalog, WooCatalog
 
-SITE = 'danks.store'
+SITE = 'shop-test.danks.store'  # the staging storefront that erp-test.danks.store accepts
 ITEM_GROUP = 'Native Fixture Items'
 PRICE_LIST = 'Native Woo USD'
 
@@ -94,8 +100,9 @@ class Fixture:
                            item_id=self.one('SELECT nocopk FROM public.items WHERE item_id=%s', item),
                            strain_id=self.one('SELECT nocopk FROM public.strains WHERE strain_id=%s', strain),
                            status=status)['ecommerce_id']
-        self.rpc('mp_product_family', action='add_variation', operator='ci-operator', family_key=family,
-                 ecommerce_id=str(ec), values=values)
+        if family:
+            self.rpc('mp_product_family', action='add_variation', operator='ci-operator', family_key=family,
+                     ecommerce_id=str(ec), values=values)
         self.operator(action='request_creation', ecommerce_id=ec, expected_revision=self.revision(ec),
                       product={'public_title': name, 'price': price, 'category': ITEM_GROUP})
         return {'ecommerce_id': ec, 'sku': sku, 'price': price, 'name': name, 'values': values}
@@ -120,13 +127,15 @@ def build(fixture, erp, woo):
         ('grow-bags', 'Reishi bag 5', 'CIF-BAG-50', 'CIF-REISHI', 'Fully Colonized', {'weight': '5'}, '30.00'),
         ('grow-bags', 'Turkey bag 5', 'CIF-BAG-50', 'CIF-TURKEY', '', {'weight': '5'}, '31.00'),
         ('gourmet-lc', 'Oyster culture', 'CIF-SYRINGE', 'CIF-OYSTER', '', {}, '15.00'),
-        ('functional-lc', 'Lions Mane culture', 'CIF-SYRINGE', 'CIF-LION', '', {}, '16.00'))]
+        ('functional-lc', 'Lions Mane culture', 'CIF-SYRINGE', 'CIF-LION', '', {}, '16.00'),
+        (None, 'Turkey bag 2.5', 'CIF-BAG-25', 'CIF-TURKEY', '', {}, '12.50'))]
     run_worker(mp, erp, woo, 'creation')
     for row in rows:
         ec = row['ecommerce_id']
         product, variation, code = fixture.sql(
             'SELECT external_product_id, external_variation_id, erp_item_code FROM public.ecommerce WHERE nocopk=%s', ec)[0]
-        expect(product and variation and code, f'identities of {row["name"]}')
+        expect(product and code and bool(variation) == (row['name'] != 'Turkey bag 2.5'),
+               f'identities of {row["name"]}')
         row.update(woo_product=product, woo_variation=variation, erp_item=code)
         # The operator's editorial review in ERPNext.
         content = erp.get_content(code)
@@ -153,10 +162,11 @@ def publish_stock(fixture, woo_stock, rows, revision):
     products = []
     for row in rows.values():
         key = fixture.one('SELECT source_key FROM public.mp_catalog_mappings WHERE ecommerce_id=%s', row['ecommerce_id'])
+        parent = {'parent_woo_id': int(row['woo_product'])} if row['woo_variation'] else {}
         represented = dict(fixture.sql(
             "SELECT external_order_id||':'||line_id, quantity::int FROM public.mp_commerce_reservations "
             'WHERE ecommerce_id=%s', row['ecommerce_id']))
-        products.append({'woo_id': int(row['woo_variation']), 'parent_woo_id': int(row['woo_product']),
+        products.append({'woo_id': int(row['woo_variation'] or row['woo_product']), **parent,
                          'sku': row['sku'], 'source_key': key,
                          'available': int(available.get(row['ecommerce_id'], 0)), 'represented': represented})
     receipt = woo_stock({'revision': 1000 + revision, 'products': products})
@@ -205,9 +215,9 @@ def package_to_order(fixture, rows, woo_order):
     order = woo_order['create']([(rows['Oyster culture'], 2), (rows['Turkey bag 5'], 1)])
     lines = [{'line_id': str(line['id']), 'quantity': line['quantity'],
               'ecommerce_id': next(r['ecommerce_id'] for r in rows.values()
-                                   if int(r['woo_variation']) == line['variation_id']),
+                                   if int(r['woo_variation'] or 0) == line['variation_id']),
               'erp_item_code': next(r['erp_item'] for r in rows.values()
-                                    if int(r['woo_variation']) == line['variation_id'])}
+                                    if int(r['woo_variation'] or 0) == line['variation_id'])}
              for line in order['line_items']]
     expect(bag['erp_item'] not in {l['erp_item_code'] for l in lines}, 'exact variation identity')
     event = {'schema_version': '1', 'provider': 'woocommerce', 'site_key': SITE, 'external_order_id': str(order['id']),
@@ -230,6 +240,198 @@ def package_to_order(fixture, rows, woo_order):
     stock = woo_order['publish'](4)
     expect(stock[oyster]['quantity'] == 2, f'packaging does not change availability {stock}')
     return order
+
+
+def lifecycle(fixture, rows, publish):
+    """Real Woo orders through the signed inbox, MushroomProcess and ERPNext Sales Orders.
+
+    Payment capture is synthetic (no processor exists here) and no invoice or refund is posted to the ledger.
+    """
+    mp = fixture.mp
+    secret, token = 'synthetic-family-webhook-secret', 'token synthetic-native-woo-key:synthetic-native-woo-secret'
+    with mp.connect() as db:
+        db.execute((ROOT / 'integrations/commerce/inbox.sql').read_text())
+    inbox = inbox_module.Inbox(mp.connect)
+    inventory = inbox_module.PostgresInventory(mp.connect)
+
+    def erp(url, authorization, method, body):
+        return erp_call(None, token, url.replace('https://erp-test.danks.store', ''), method, body)
+
+    target = inbox_module.ReviewedERP('https://erp-test.danks.store', token, {}, erp, mapping_policy=dict(
+        company='Native Woo Fixture', currency='USD', selling_price_list=PRICE_LIST,
+        guest_customer='Native Woo Guest', allow_zero_tax_fixture=True))
+
+    def site_config(key, value):
+        subprocess.run(['docker', 'exec', '-w', '/home/frappe/frappe-bench', 'commerce-erp-http', 'bench', '--site',
+                        'erp-test.danks.store', 'set-config', '--parse', key, repr(value)], check=True,
+                       capture_output=True, text=True)
+
+    site_config('commerce_clover_capture_pilot', {'enabled': True})
+    mappings = {str(r['woo_variation'] or r['woo_product']): {
+        'sku': r['sku'], 'ecommerce_id': r['ecommerce_id'], 'erp_item_code': r['erp_item'],
+        'product_id': int(r['woo_product'])} for r in rows.values()}
+    config = {SITE: dict(pilot_items={r['erp_item'] for r in rows.values()}, mappings=mappings,
+                         gateways={'clover_payments': 'clover', '': 'manual_unpaid'},
+                         reviewed_mapping=True, clover_capture_pilot=True)}
+
+    fixture.sql("""INSERT INTO public.locations(name, active, type) SELECT 'Shipped', true, 'Terminal'
+        WHERE NOT EXISTS (SELECT 1 FROM public.locations
+                          WHERE active AND regexp_replace(lower(name), '[^a-z0-9]', '', 'g') = 'shipped')""")
+    fixture.sql("""INSERT INTO public.products(product_id, item_id, strain_id, storage_location_id, use_by, net_weight_oz)
+        SELECT 'CIF-LIFE-' || s.strain_id || '-' || n, i.nocopk, s.nocopk, l.nocopk, CURRENT_DATE+20, 40
+        FROM generate_series(1, 6) n, public.items i, public.strains s, public.locations l
+        WHERE i.item_id='CIF-BAG-25' AND s.strain_id IN ('CIF-TURKEY', 'CIF-REISHI') AND l.name='CIF-STORE'""")
+
+    simple, bag, oyster = (rows[n] for n in ('Turkey bag 2.5', 'Reishi bag 2.5', 'Oyster culture'))
+    watched = (simple, bag, oyster)
+
+    def available():
+        found = dict(fixture.sql('SELECT ecommerce_id, available_quantity::int FROM public.mp_commerce_inventory()'))
+        return tuple(found[r['ecommerce_id']] for r in watched)
+
+    def reserved(order):
+        found = dict(fixture.sql('SELECT ecommerce_id, sum(quantity)::int FROM public.mp_commerce_reservations '
+                                 'WHERE external_order_id=%s GROUP BY 1', str(order['id'])))
+        return tuple(found.get(r['ecommerce_id'], 0) for r in watched)
+
+    def held(order):
+        return fixture.one('SELECT coalesce(sum(syringes), 0)::int FROM public.mp_lc_allocations '
+                           'WHERE external_order_id=%s', str(order['id']))
+
+    stock_revision = [10]
+
+    def store_matches_inventory(label):
+        stock_revision[0] += 1
+        published = publish(stock_revision[0])
+        shown = tuple(published[int(r['woo_variation'] or r['woo_product'])]['quantity'] for r in watched)
+        expect(shown == available(), f'{label}: store {shown} differs from inventory {available()}')
+
+    def place(wanted, *, coupon=None, method='clover_payments'):
+        body = {'set_paid': True, 'payment_method': method, 'customer_id': 0, 'line_items': [
+            dict({'product_id': int(r['woo_product']), 'quantity': q},
+                 **({'variation_id': int(r['woo_variation'])} if r['woo_variation'] else {})) for r, q in wanted]}
+        if method:
+            body['transaction_id'] = f'synthetic-capture-{time.monotonic_ns()}'
+        if coupon:
+            body['coupon_lines'] = [{'code': coupon}]
+        return bridge('POST', '/wp-json/wc/v3/orders', body)
+
+    def snapshot(order, change=None, *, refund=None):
+        """Apply a store change, then return the order exactly as the store reports it."""
+        if change or refund:
+            time.sleep(1.1)  # Woo orders revisions by whole seconds.
+        if refund:
+            bridge('POST', f'/wp-json/wc/v3/orders/{order["id"]}/refunds', {'amount': refund, 'api_refund': False})
+        if change:
+            bridge('PUT', f'/wp-json/wc/v3/orders/{order["id"]}', change)
+        return bridge('GET', f'/wp-json/wc/v3/orders/{order["id"]}')
+
+    def deliver(order):
+        raw = json.dumps(order).encode()
+        signature = base64.b64encode(hmac.digest(secret.encode(), raw, 'sha256')).decode()
+        received = inbox.receive(raw, signature, secrets=[secret], site=SITE, unpaid_pilot=True)
+        while inbox_module.deliver_one(inbox, inventory, target, site=SITE, pilot_configs=config):
+            pass
+        receipts = inbox.order_status(('woocommerce', SITE, str(order['id'])))
+        expect(all(r['state'] == 'done' for r in receipts),
+               f'delivery of order {order["id"]}: {[(r["state"], r["last_error"]) for r in receipts]}')
+        return received, receipts
+
+    def sales_order(order):
+        names = fixture.sql('SELECT sales_order FROM public.mp_commerce_erp_links WHERE external_order_id=%s',
+                            str(order['id']))
+        expect(len(names) == 1, f'one ERPNext order for Woo order {order["id"]}: {names}')
+        document = erp_call(None, token, '/api/resource/Sales%20Order/' + quote(names[0][0]))['data']
+        expect(Decimal(str(document['grand_total'])) == Decimal(order['total']),
+               f'ERPNext total {document["grand_total"]} differs from Woo {order["total"]}')
+        booked, sold = {}, {}
+        for row in document['items']:
+            booked[row['item_code']] = booked.get(row['item_code'], 0) + int(row['qty'])
+        for line in order['line_items']:
+            item = mappings[str(line['variation_id'] or line['product_id'])]['erp_item_code']
+            sold[item] = sold.get(item, 0) + line['quantity']
+        expect(booked == sold, f'ERPNext lines {booked} differ from Woo {sold}')
+        return document['name']
+
+    for code, percent in (('cif-ten', '10'), ('cif-free', '100')):
+        bridge('POST', '/wp-json/wc/v3/coupons', {'code': code, 'discount_type': 'percent', 'amount': percent})
+    store_matches_inventory('before the orders')
+    start = available()
+
+    # A discounted order mixing a simple product, a stocked variation and a package-to-order variation.
+    order = place([(simple, 2), (bag, 1), (oyster, 1)], coupon='cif-ten')
+    expect(Decimal(order['discount_total']) > 0, 'the coupon was applied')
+    paid = snapshot(order)
+    deliver(paid)
+    expect((reserved(order), held(order)) == ((2, 1, 1), 1), f'reservations {reserved(order)}, holds {held(order)}')
+    expect(available() == (start[0] - 2, start[1] - 1, start[2] - 1), f'availability {available()} from {start}')
+    booked = sales_order(paid)
+    store_matches_inventory('after a mixed discounted order')
+    events = 'SELECT count(*) FROM public.mp_commerce_events WHERE external_order_id=%s'
+    seen = fixture.one(events, str(order['id']))
+    received, _ = deliver(paid)
+    expect(received['duplicate'] and fixture.one(events, str(order['id'])) == seen
+           and reserved(order) == (2, 1, 1), 'a repeated webhook changes nothing')
+
+    # A partial refund that arrives late, after the cancellation that followed it.
+    refunded = snapshot(order, refund='2.00')
+    cancelled = snapshot(order, {'status': 'cancelled'})
+    deliver(cancelled)
+    expect((reserved(order), held(order), available()) == ((0, 0, 0), 0, start), f'cancellation: {available()}')
+    deliver(refunded)
+    expect((reserved(order), available()) == ((0, 0, 0), start), 'an older event must not reserve again')
+    expect(sales_order(cancelled) == booked, 'the same ERPNext order follows the whole lifecycle')
+    store_matches_inventory('after cancellation')
+
+    # Partial then full refund releases the reservation only when nothing is left of the order.
+    order = place([(bag, 2)])
+    deliver(snapshot(order))
+    partly = snapshot(order, refund='5.00')
+    deliver(partly)
+    expect(reserved(order) == (0, 2, 0) and partly['status'] == 'processing', f'partial refund {reserved(order)}')
+    rest = str(Decimal(partly['total']) - Decimal('5.00'))
+    full = snapshot(order, {'status': 'refunded'}, refund=rest)
+    deliver(full)
+    expect((reserved(order), available()) == ((0, 0, 0), start), f'full refund: {available()}')
+    expect(fixture.one("SELECT jsonb_array_length(snapshot->'refunds') FROM public.mp_commerce_orders "
+                       'WHERE external_order_id=%s', str(order['id'])) == 2, 'both refunds are recorded once')
+    sales_order(full)
+    store_matches_inventory('after refunds')
+
+    # Partial fulfillment, then cancellation of the remainder. Shipped history stays.
+    order = place([(simple, 1), (bag, 2)])
+    deliver(snapshot(order))
+    # Stands in for the accounting confirmation, which needs a processor this fixture does not have.
+    fixture.sql('UPDATE public.mp_commerce_orders SET reservation_confirmed=true WHERE external_order_id=%s',
+                str(order['id']))
+    line = next(l for l in order['line_items'] if not l['variation_id'])
+    product = fixture.one("SELECT nocopk FROM public.products WHERE product_id='CIF-LIFE-CIF-TURKEY-1'")
+    before = available()
+    packet = ('SELECT public.mp_commerce_ship_products(%s, %s, %s, %s, %s::jsonb)', 'woocommerce', SITE,
+              str(order['id']), 'cif-movement-1', json.dumps([{'line_id': str(line['id']), 'product_ids': [product]}]))
+    expect(fixture.one(*packet) == 'partial' and fixture.one(*packet) == 'duplicate', 'partial shipment once')
+    expect(available() == before and reserved(order) == (0, 2, 0), f'shipping moves held stock only: {available()}')
+    deliver(snapshot(order, {'status': 'cancelled'}))
+    expect((reserved(order), available()) == ((0, 0, 0), (start[0] - 1, start[1], start[2])), f'{available()}')
+    expect(fixture.one('SELECT count(*) FROM public.mp_commerce_shipped_products WHERE external_order_id=%s',
+                       str(order['id'])) == 1, 'shipment history is preserved')
+    store_matches_inventory('after partial fulfillment')
+
+    # A free order needs a reviewed accounting treatment before ERPNext accepts it.
+    order = place([(bag, 1)], coupon='cif-free', method='')
+    free = snapshot(order)
+    expect(Decimal(free['total']) == 0, f'fully discounted total {free["total"]}')
+    normalized = orders.normalize_order(free, orders.woo_source(json.dumps(free).encode(), SITE, 'ci-digest')[1],
+                                        **config[SITE])
+    site_config('commerce_zero_balance_fixture', {str(order['id']): {
+        'commercial_sha256': normalized['commercial_sha256'], 'treatment': 'owner_distribution',
+        'review_reference': 'CI-SYNTHETIC-FREE'}})
+    deliver(free)
+    expect(reserved(order) == (0, 1, 0), f'a free variation is still reserved {reserved(order)}')
+    sales_order(free)
+    deliver(snapshot(order, {'status': 'cancelled'}))
+    expect((reserved(order), held(order)) == ((0, 0, 0), 0), 'cancellation of a free order')
+    store_matches_inventory('after a free order')
 
 
 def retirement(fixture, woo):
@@ -356,14 +558,17 @@ def main(argv=None):
             for r, q in wanted if q]})
 
     # The read-only lookup checkout tax uses: each variation resolves to its own Item, never the parent's.
-    query = urlencode({'site_key': SITE, 'products': json.dumps([r['woo_variation'] for r in rows.values()])})
+    query = urlencode({'site_key': SITE, 'products': json.dumps([r['woo_variation'] for r in rows.values() if r['woo_variation']])})
     found = erp_call(None, 'token synthetic-native-woo-key:synthetic-native-woo-secret',
                      '/api/method/rootedops_commerce.item_tax_review.checkout_products?' + query)['message']['products']
     for row in rows.values():
+        if not row['woo_variation']:
+            continue
         mapping = found[str(row['woo_variation'])] or {}
         expect((mapping.get('item'), mapping.get('sku'), mapping.get('product_id'))
                == (row['erp_item'], row['sku'], int(row['woo_product'])), f'checkout identity of {row["name"]}: {mapping}')
     package_to_order(fixture, rows, {'publish': publish, 'create': create})
+    lifecycle(fixture, rows, publish)
     retired = retirement(fixture, bridge)
     parents = {name: bridge('GET', f'/wp-json/wc/v3/products/{rows[name]["woo_product"]}')
                for name in ('Reishi bag 2.5', 'Oyster culture', 'Lions Mane culture')}
