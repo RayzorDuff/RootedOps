@@ -329,3 +329,67 @@ class CheckoutTaxTests(unittest.TestCase):
         response.read.return_value = json.dumps(dict(result, effective_date='2026-12-12')).encode()
         with self.assertRaisesRegex(OrderReview, 'destination_jurisdiction_review'):
             issue(json.dumps(self.order).encode(), self.config, SECRET, NOW, resolver=lookup)
+
+
+class ErpVariations:
+    """ERPNext's answer for sellable Woo IDs: a variation is known by its own ID, never by its parent."""
+
+    def __init__(self, items):
+        self.items, self.asked = items, []
+
+    def lookup(self, products, retained, day):
+        self.asked.append(list(products))
+        found = {}
+        for product in products:
+            row = self.items.get(product)
+            mapping = None if row is None else dict(zip(('item', 'sku', 'product_id', 'ecommerce_id'), row))
+            found[product] = dict(mapping=mapping, disabled=False, review=None)
+        return found
+
+
+class VariationCheckoutTaxTests(unittest.TestCase):
+    """A newly published variation (#238): signed checkout tax with no installed product list."""
+
+    def setUp(self):
+        self.order, self.config, self.rule, self.draft = fixtures()
+        self.policy = self.config['channel_tax_policy']
+        del self.config['mappings']  # Only ERPNext knows the new variation.
+        self.order['line_items'][0].update(product_id=40, variation_id=41, sku='FAM-VARIATION')
+        self.catalog = ErpVariations({'41': ('FOOD', 'FAM-VARIATION', 40, 77)})
+        patcher = patch.dict(os.environ, {KEY_ENV: SECRET, 'COMMERCE_JURISDICTION_EVIDENCE_KEY': RESOLVER_KEY})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def issue(self):
+        return issue(json.dumps(self.order).encode(), self.config, SECRET, NOW, catalog=self.catalog)
+
+    def event(self, order, mappings):
+        _, identity = woo_source(json.dumps(order).encode(), self.policy['site_key'], 'synthetic-webhook')
+        return normalize_order(order, identity, mappings, {'clover_payments': 'clover'}, reviewed_mapping=True,
+                               pilot_items={'FOOD'}, clover_capture_pilot=True, channel_tax_policy=self.policy,
+                               production=True)
+
+    def test_discounted_variation_is_signed_and_booked_against_its_own_item(self):
+        proof = self.issue()
+        self.assertEqual(self.catalog.asked, [['41']])
+        paid = dict(copy.deepcopy(self.order), status='processing', payment_method='clover_payments',
+                    transaction_id='synthetic-clover', date_paid_gmt=DAY + 'T12:00:01',
+                    meta_data=[dict(key=META, value=json.dumps(proof))])
+        mappings = {'41': dict(erp_item_code='FOOD', sku='FAM-VARIATION', product_id=40, ecommerce_id=77)}
+        event = self.event(paid, mappings)
+        self.assertEqual([(line['erp_item_code'], line['ecommerce_id']) for line in event['lines']], [('FOOD', 77)])
+        draft, quote = compile_draft(event, self.draft)
+        taxes = validate_channel_evidence(quote, event, draft, self.policy, self.policy['item_classes'],
+                                          checkout_key=SECRET)
+        self.assertEqual(taxes, [dict(account_head='Synthetic Payable', tax_amount='0.50')])
+        # Selling a different variation of the same parent after signing invalidates the proof.
+        changed = copy.deepcopy(paid)
+        changed['line_items'][0]['variation_id'] = 42
+        with self.assertRaises(OrderReview):
+            self.event(changed, dict(mappings, **{'42': mappings['41']}))
+
+    def test_the_parent_is_never_used_for_a_variation(self):
+        self.catalog.items = {'40': ('FOOD', 'PARENT', 40, 1)}
+        with self.assertRaises(OrderReview) as refused:
+            self.issue()
+        self.assertEqual(str(refused.exception), 'item_unmapped')

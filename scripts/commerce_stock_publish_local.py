@@ -53,7 +53,7 @@ foreach ($disable_rows as $drow) {
     $status = $p->get_status();
     $owner_status = $owner ? $owner->get_status() : $status;
     if ($status !== 'publish' || $owner_status !== 'publish') {
-        if (!$owner || $owner->get_meta('_rootedops_source_key', true) !== $drow['source_key']
+        if (!$owner || ($p->get_meta('_rootedops_source_key', true) ?: $owner->get_meta('_rootedops_source_key', true)) !== $drow['source_key']
             || !is_numeric($p->get_stock_quantity()) || (float)$p->get_stock_quantity() !== 0.0) {
             throw new RuntimeException('Verify zero before draining hidden stock');
         }
@@ -127,7 +127,7 @@ foreach (function_exists('wc_get_product') ? $in : array() as $m) { $p = wc_get_
   if (!$p) $why = 'missing'; elseif ($p->get_sku() !== $m['sku']) $why = 'sku';
   elseif (!$p->managing_stock()) $why = 'stock_not_managed';
   else { $o = $p->get_parent_id() ? wc_get_product($p->get_parent_id()) : $p;
-    if (!$o || $o->get_meta('_rootedops_source_key', true) !== $m['source_key']) $why = 'source_key'; }
+    if (!$o || ($p->get_meta('_rootedops_source_key', true) ?: $o->get_meta('_rootedops_source_key', true)) !== $m['source_key']) $why = 'source_key'; }
   if ($why) $out['products'][] = $m['woo_id'] . ':' . $why; }
 echo PHP_EOL, wp_json_encode($out);"""
 

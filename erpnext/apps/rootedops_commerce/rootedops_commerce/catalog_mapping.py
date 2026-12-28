@@ -251,6 +251,69 @@ def create_or_link_product(payload):
     return finish(receipt, result)
 
 
+FAMILY_SOURCE_PREFIX = "mp-family:"
+
+
+@frappe.whitelist(methods=["POST"])
+def create_family_content(payload):
+    """Idempotently create the canonical editorial record of one product family parent.
+
+    The anchor Item is non-stock and non-sales: it owns only the parent title and
+    descriptions, never a price, tax classification, channel mapping or stock.
+    Existing content is returned unchanged; ERPNext owns it after creation.
+    """
+    _require_catalog_manager()
+    data = deepcopy(frappe.parse_json(payload))
+    values = {k: (data.get(k) or "").strip() for k in ("item_code", "public_title", "item_group", "stock_uom",
+                                                       "source_key")}
+    if not all(values.values()):
+        frappe.throw("Reviewed item_code, public_title, item_group, stock_uom and source_key are required")
+    code, source_key = values["item_code"], values["source_key"]
+    family = source_key[len(FAMILY_SOURCE_PREFIX):] if source_key.startswith(FAMILY_SOURCE_PREFIX) else ""
+    if not family or code != "MPF-" + family.upper():
+        frappe.throw("A family anchor uses the Item code MPF-<KEY> and the source key mp-family:<key>")
+
+    if not frappe.db.exists("Item", code):
+        frappe.get_doc({
+            "doctype": "Item", "item_code": code, "item_name": values["public_title"],
+            "item_group": values["item_group"], "stock_uom": values["stock_uom"], "is_stock_item": 0,
+            "is_sales_item": 0, "description": data.get("full_description") or "",
+        }).insert()
+    else:
+        item = frappe.get_doc("Item", code)
+        item.check_permission("read")
+        if item.is_sales_item or item.is_stock_item:
+            frappe.throw("Item %s exists and is not a product family anchor" % code)
+
+    if not frappe.db.exists("Commercial Product Content", code):
+        content = frappe.get_doc({
+            "doctype": "Commercial Product Content", "item": code, "public_title": values["public_title"],
+            "publication_status": "Draft", "short_description": data.get("short_description") or "",
+            "full_description": data.get("full_description") or "", "source_key": source_key,
+        })
+        content.insert()
+        content.reload()
+        # Remembers what the operator approved in MushroomProcess, as ERPNext stored it.
+        content.db_set("source_payload", json.dumps({
+            "created_via": "product_family",
+            "family_editorial_hash": editorial_hash(content.public_title, content.short_description,
+                                                    content.full_description, content.seo_title,
+                                                    content.seo_description),
+        }, sort_keys=True))
+    else:
+        content = frappe.get_doc("Commercial Product Content", code)
+        content.check_permission("read")
+        if content.source_key != source_key:
+            frappe.throw("Existing Commercial Product Content source_key conflict")
+
+    return {
+        "erp_item_code": code, "erp_content_name": content.name, "public_title": content.public_title,
+        "short_description": content.short_description or "", "full_description": content.full_description or "",
+        "seo_title": content.seo_title or "", "seo_description": content.seo_description or "",
+        "publication_status": content.publication_status, "source_key": source_key,
+    }
+
+
 @frappe.whitelist(methods=["POST"])
 def sync_channel_mapping(payload):
     """Create or update Commerce Channel Mapping status without altering immutable channel keys."""
