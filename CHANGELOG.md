@@ -9,6 +9,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [1.8.0] - 2026-12-28
 
+- Add one ERPNext application upgrade lifecycle (#361, #264): `erpnext/deploy.sh prepare, plan, apply, status, rollback` with verified backup, holds and writer draining, pinned build dependency, rollback image, drift preservation, acceptance checks and resumable receipts. The platform versions are unchanged.
 - Keep the persistent ERPNext image and the running application identical (#361). Production's image lagged the running commerce app by 13 files because deployment copied sources into the shared apps volume. `erpnext/deploy.sh` now refuses an image that lacks the commit, mirrors the volume from it, recreates services, accepts `--revision` without pulling, and verifies file hashes and platform versions; `scripts/erpnext_image_parity.py` reports them read-only.
 - Consume the release-bounded MushroomProcess schema layout (#361): recognize older databases with the new base, pass backup and maintenance references to upgrades, and grant the pickup and tracking routines on fresh installs.
 - Check WordPress Compose files with the Docker privilege before any change, so a root-only override is not reported missing (#264).

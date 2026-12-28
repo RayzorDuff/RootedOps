@@ -134,6 +134,35 @@ parity sync --image "$TAG"
 bench_ migrate
 parity report --image "$TAG" --evidence "$EVIDENCE/rolled-forward.json"
 
+step "Integrated lifecycle: from the installed commit with an unexpected file, interrupted, resumed, rolled back"
+sudo docker tag "$rollback_id" "$TAG"
+parity sync --image "$TAG"
+"${COMPOSE[@]}" up -d --force-recreate --no-deps --no-build "${SERVICES[@]}"; ready
+stray=rootedops_commerce/rootedops_commerce/operator_note.txt
+echo "kept by the deployment" | sudo docker exec -i erpnext-backend tee "/home/frappe/frappe-bench/apps/$stray" >/dev/null
+export ROOTEDOPS_ERPNEXT_STATE="$EVIDENCE/lifecycle"
+value() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$@"; }
+./erpnext/deploy.sh prepare --site "$SITE" --revision "$HEAD_SHA" --installed "$INSTALLED" --wheel "$FLIT_WHEEL"
+if ./erpnext/deploy.sh plan --site "$SITE" --installed "$INSTALLED"; then echo "Drift was not blocking" >&2; exit 1; fi
+./erpnext/deploy.sh plan --site "$SITE" --installed "$INSTALLED" --allow-drift | tee "$WORK/plan.json"
+plan="$(value "$WORK/plan.json" plan_sha256)"
+if ERPNEXT_LIFECYCLE_FAIL_AT=accept ./erpnext/deploy.sh apply --site "$SITE" --confirm-plan-sha256 "$plan"; then
+  echo "The injected failure did not stop the deployment" >&2; exit 1
+fi
+held() { sudo docker exec erpnext-backend grep -c '"maintenance_mode": 1' "/home/frappe/frappe-bench/sites/$SITE/site_config.json"; }
+[[ "$(held)" == 1 ]] || { echo "A failed deployment left the site open" >&2; exit 1; }
+./erpnext/deploy.sh apply --site "$SITE" --confirm-plan-sha256 "$plan"
+if held; then echo "The hold was not released" >&2; exit 1; fi
+ready
+tar -xOf "$ROOTEDOPS_ERPNEXT_STATE"/*/unexpected-files.tar "$stray" | grep -q "kept by the deployment"
+./erpnext/deploy.sh apply --site "$SITE" --confirm-plan-sha256 "$plan" | grep -q '"repeated": true'
+./erpnext/deploy.sh plan --site "$SITE" | grep -q '"state": "current"'
+./erpnext/deploy.sh rollback --site "$SITE" --confirm-plan-sha256 "$plan"; ready
+parity report --image "$TAG" --revision "$INSTALLED" --evidence "$EVIDENCE/lifecycle-rolled-back.json"
+./erpnext/deploy.sh status --site "$SITE" > "$EVIDENCE/lifecycle-status.json"
+# Backups hold the synthetic site's configuration; receipts are the evidence.
+find "$ROOTEDOPS_ERPNEXT_STATE" -name '*.tar' -delete
+
 {
   echo "source_revision=$HEAD_SHA"
   echo "previous_image_source=$IMAGE_SOURCE previous_image_id=$old_id"

@@ -1,6 +1,6 @@
 # Deploying RootedOps 1.8.0 with MushroomProcess 1.5.0
 
-For the installation that already runs RootedOps `90f8bf638b8e617b8fb2489f52115a16655870db` and MushroomProcess `cf5fdc5f2936e1ff4be63768316355b10bf99167` (recorded on [#361](https://github.com/RayzorDuff/RootedOps/issues/361), 2026-12-28). Every step that changes production needs the operator's approval. Stop at the first unexpected result.
+For the installation that runs the merged commerce changes: RootedOps `90f8bf638b8e617b8fb2489f52115a16655870db`, or `2d656b3ed0245b74780fdbe5d5a9c572d6f7f19b` once the [payroll deployment](payroll-finalization.md) has finished, and MushroomProcess `cf5fdc5f2936e1ff4be63768316355b10bf99167` (recorded on [#361](https://github.com/RayzorDuff/RootedOps/issues/361)). Do not start while another deployment is in progress. Every step that changes production needs the operator's approval. Stop at the first unexpected result.
 
 Evidence for this procedure comes from isolated CI with synthetic data. It is not production acceptance.
 
@@ -9,7 +9,7 @@ Evidence for this procedure comes from isolated CI with synthetic data. It is no
 | Part | Change |
 | --- | --- |
 | MushroomProcess database | None expected: its migrations are already applied. The new tool only confirms that. |
-| ERPNext image | Rebuilt from the release commit. **All six application containers are recreated.** |
+| ERPNext image | Rebuilt from the release commit on the current platform. **All six application containers are recreated.** Includes the payroll changes. |
 | ERPNext apps volume | Mirrored from that image. |
 | WordPress, n8n, host services, Appsmith | As `commerce_release.py plan` reports. Appsmith import stays manual. |
 | SignatureGate, SignatureGate-Appsmith | None; both stay at 1.4.0. |
@@ -20,11 +20,10 @@ This can run before the release is merged, from a separate checkout of the relea
 
 ```bash
 python3 scripts/erpnext_image_parity.py report --image rootedops-erpnext:version-16 \
-  --revision 90f8bf638b8e617b8fb2489f52115a16655870db --app rootedops_commerce \
-  --evidence erpnext-parity-before.json
+  --revision 2d656b3ed0245b74780fdbe5d5a9c572d6f7f19b --evidence erpnext-parity-before.json
 ```
 
-Expected: the six services match `90f8bf6`, and exactly 13 `DIFF: persistent-image` lines, all under `rootedops_commerce`. That is the known drift: the image was built from `313b82555c148427733e1d285826377d3cca7537`. A different list, a `PLATFORM` mismatch or a service difference must be explained before continuing.
+After the payroll deployment the services and image should match `2d656b3` with no differences. If payroll has not been deployed, use `90f8bf638b8e617b8fb2489f52115a16655870db`; 13 `DIFF: persistent-image` lines under `rootedops_commerce` are then the known drift from `313b825`. A `PLATFORM` mismatch or a service difference must be explained before continuing.
 
 In the MushroomProcess release checkout:
 
@@ -42,11 +41,9 @@ Liquid culture and product family prerequisites, needed before anything is sold 
 - A reviewed administrator holds `settings.write`. The administrator table was empty on 2026-12-28; see [administrator permission](commerce.md#administrator-permission).
 - Old culture listings are retired only after their [preflight](lc-listing-retirement.md) passes.
 
-## 2. Back up and hold writers
+## 2. Record the starting point
 
-1. Record both checkout revisions, `docker image inspect --format '{{.Id}}' rootedops-erpnext:version-16`, and the running image of each ERPNext service.
-2. Take an ERPNext site backup with files (`bench --site erp.danks.store backup --with-files`) and confirm the recovery prerequisites in [backup and recovery](backup-and-recovery.md).
-3. Hold the writers as in [the commerce deployment steps](commerce.md#deploy). Note which were running.
+Record both checkout revisions and `docker image inspect --format '{{.Id}}' rootedops-erpnext:version-16`, and confirm the recovery prerequisites in [backup and recovery](backup-and-recovery.md). The ERPNext upgrade takes its own backup and holds its own writers.
 
 ## 3. Check out the reviewed release
 
@@ -57,56 +54,44 @@ git fetch origin --tags && git merge --ff-only v1.8.0
 git -C ../mushroomprocess fetch origin --tags && git -C ../mushroomprocess merge --ff-only v1.5.0
 ```
 
-## 4. Build the rollback image, then the release image
-
-Both are built on the current image, so the Frappe and ERPNext platform does not change. `FLIT_WHEEL` is the reviewed `flit_core` 3.12.0 wheel.
+## 4. Upgrade ERPNext
 
 ```bash
-export APPROVED_BASE_ID=$(sudo docker image inspect --format '{{.Id}}' rootedops-erpnext:version-16)
-
-# Rollback image: the application code that is running now, as an image with provenance.
-bash scripts/erpnext_image_candidate.sh --build --source-revision 90f8bf638b8e617b8fb2489f52115a16655870db \
-  --from-existing-image rootedops-erpnext:version-16 --tag rootedops-erpnext:review-rollback-90f8bf6
-
-# Release image.
-bash scripts/erpnext_image_candidate.sh --build \
-  --from-existing-image rootedops-erpnext:version-16 --tag rootedops-erpnext:review-1.8.0
-bash scripts/erpnext_promote_persistent_image.sh --candidate rootedops-erpnext:review-1.8.0 --dry-run
+sudo -v
+./erpnext/deploy.sh prepare --revision "$(git rev-parse HEAD)"
+./erpnext/deploy.sh plan
+./erpnext/deploy.sh apply --confirm-plan-sha256 "PLAN_SHA256_FROM_THE_PLAN"
 ```
 
-Review the printed source, base and candidate IDs. Then approve and promote. Promotion moves a tag only; no container changes yet.
+Review the plan's revisions, image IDs and unexpected files before applying. [ERPNext application upgrades](erpnext-deployment.md) describes each step, resuming and drift. Keep salary slip email as the payroll deployment left it.
 
-```bash
-export APPROVED_CANDIDATE_ID="sha256:REPLACE_WITH_THE_ID_FROM_THE_DRY_RUN"
-bash scripts/erpnext_promote_persistent_image.sh --candidate rootedops-erpnext:review-1.8.0
-```
-
-## 5. Plan, apply
+## 5. Plan and apply the rest of the release
 
 ```bash
 python3 scripts/commerce_release.py plan
 python3 scripts/commerce_release.py apply --confirm-plan-sha256 "$PLAN"
 ```
 
-`erpnext_app` is `blocked` until the persistent image holds this revision. When pending, it runs `erpnext/deploy.sh` pinned to the checked-out commit: mirror the volume from the image, recreate the six services, migrate, and compare hashes everywhere. A release that also changes `rootedops_payroll` additionally needs `./erpnext/deploy.sh erp.danks.store all --revision "$(git rev-parse HEAD)"`.
+Hold the writers for this part as in [the commerce deployment steps](commerce.md#deploy). `erpnext_app` should report current.
 
 ## 6. Verify and resume
 
 ```bash
+./erpnext/deploy.sh status
 python3 scripts/erpnext_image_parity.py report --image rootedops-erpnext:version-16 \
   --evidence erpnext-parity-after.json
 python3 scripts/commerce_release.py verify
 bash ../mushroomprocess/scripts/deploy_latest_migrations.sh --from 1.4.0 --verify
 ```
 
-Required: `ERPNEXT_PARITY_OK`, `ok: true` with nothing not current, and `VERIFY_OK`. Import the Appsmith export named by the plan, check datasource bindings, publish, and read the pages without changing anything. Resume only the writers you held. Keep both parity evidence files with the image IDs.
+Required: `ERPNEXT_PARITY_OK`, `ok: true` with nothing not current, and `VERIFY_OK`. Import the Appsmith export named by the plan, check datasource bindings, publish, and read the pages without changing anything. Resume only the writers you held. Keep both parity evidence files and the deployment receipt.
 
 ## Rollback
 
 | Boundary | How |
 | --- | --- |
-| Before promotion | Nothing running has changed. |
-| ERPNext code | `docker tag rootedops-erpnext:review-rollback-90f8bf6 rootedops-erpnext:version-16`, then `python3 scripts/erpnext_image_parity.py sync --image rootedops-erpnext:version-16`, then `docker compose --env-file ./.env -f docker/docker-compose.yml up -d --force-recreate --no-deps` for the six services, then a parity report with `--revision 90f8bf638b8e617b8fb2489f52115a16655870db`. |
-| Previous image | The image before promotion is kept as `rootedops-erpnext:rollback-before-promote-*`. It holds the older `313b825` code: do not mirror it into the volume unless that older code is wanted. |
-| ERPNext data | Database changes from `bench migrate` are not undone by an image. Restore the site backup only as a reviewed recovery, after holding every writer. |
+| Before `apply` | Nothing running has changed. |
+| ERPNext code | `./erpnext/deploy.sh rollback --confirm-plan-sha256` with the applied plan's digest. |
+| Previous image | Kept as `rootedops-erpnext:rollback-before-promote-*`. It may hold older code than was running: do not mirror it into the volume unless that code is wanted. |
+| ERPNext data | Database changes from `bench migrate` are not undone by an image. Restore the backup only as a reviewed recovery, after holding every writer. |
 | MushroomProcess | Migrations stay. Before returning to an older RootedOps, set published product family parents to **Private**. |

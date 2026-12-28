@@ -19,11 +19,17 @@ usage() {
 Usage: erpnext/deploy.sh [site] [payroll|commerce|all] [--revision SHA]
        erpnext/deploy.sh [payroll|commerce|all]
        erpnext/deploy.sh [--site SITE] [--app payroll|commerce|all]
+       erpnext/deploy.sh prepare|plan|apply|status|rollback ...   (complete upgrade; see --help of each)
        erpnext/deploy.sh --help
 Aliases: rootedops_payroll, rootedops_commerce
 Defaults: site=erp.danks.store, app=payroll
 USAGE
 }
+# Full upgrade with backup, holds, acceptance, recovery and rollback: scripts/erpnext_lifecycle.py
+case "${1:-}" in
+  prepare|plan|apply|status|rollback)
+    exec python3 -B "$(dirname -- "${BASH_SOURCE[0]}")/../scripts/erpnext_lifecycle.py" "$@" ;;
+esac
 normalize_app() {
   case "$1" in
     payroll|rootedops_payroll) echo payroll ;;

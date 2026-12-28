@@ -8,6 +8,8 @@ This release turns the shared infrastructure into a working commerce backbone be
 - **Orders and money**: Colorado checkout tax from current official GIS evidence, administrator-entered and cash orders, exact accounting of cash and card receipts in ERPNext, and unattended completion only under reviewed policies.
 - **Customers**: each fulfillment step for shipping, local delivery and pickup is announced through WooCommerce's own mail.
 - **Operations**: one plan, apply and verify path for commerce upgrades, authorized components resume after a reboot, and a coordinated path for installation, upgrade and recovery.
+- **ERPNext upgrades**: one reviewed command path backs up, holds writers, deploys, checks and resumes, and can return the application code to the previous revision. See [ERPNext application upgrades](../../docs/operations/erpnext-deployment.md).
+- **Payroll**: finalization no longer waits on email or leaves partial results; salary slip email is queued with a status per slip. See [payroll finalization](../../docs/operations/payroll-finalization.md).
 - **ERPNext images**: the persistent image is now the only source of RootedOps application code, so recreating containers or rebuilding the apps volume can no longer bring back older files.
 - **AgentWorks**: its source is included. It has not been deployed or accepted on an installation.
 - **Database upgrades**: new installations load current base schemas, and MushroomProcess upgrades run only what changed since the installed release.
@@ -20,7 +22,7 @@ ERPNext deployment changed: build and promote the image first. `erpnext/deploy.s
 
 ## Compatibility and limitations
 
-- Payroll finalization reliability and notification isolation (#356, #357) is not part of this release.
+- Upgrading payroll: keep salary slip email off and disable the old Payroll Entry Client Script as [payroll finalization](../../docs/operations/payroll-finalization.md) describes.
 - SignatureGate and SignatureGate-Appsmith stay at 1.4.0.
 - Orders placed under the ERPNext-reviewed tax path cannot be validated by older workers or ERPNext apps. Stop order admission and finish placed orders before returning to 1.7.0.
 - Refunds of admitted orders are held for review and posted in ERPNext by a person, including the refunded tax.

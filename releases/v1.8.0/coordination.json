@@ -6,7 +6,7 @@
     "RootedOps": {
       "version": "1.8.0",
       "previous_tag": "v1.7.0",
-      "accepted_base": "a8576cd618f63596beba7835930cf4ceb9933ccd",
+      "accepted_base": "2d656b3ed0245b74780fdbe5d5a9c572d6f7f19b",
       "candidate_branch": "release/361-coordinated-1.8.0",
       "change": "runtime",
       "candidate_resolution": "Reviewed pull request head recorded externally; the annotated tag and receipt resolve the exact merge commit.",
@@ -314,15 +314,13 @@
     "application_files": 198,
     "build": "scripts/erpnext_image_candidate.sh --from-existing-image",
     "verify": "scripts/erpnext_image_parity.py report",
-    "previous_image_source": "313b82555c148427733e1d285826377d3cca7537",
+    "previous_image_source": "2d656b3ed0245b74780fdbe5d5a9c572d6f7f19b after the payroll deployment, else 313b82555c148427733e1d285826377d3cca7537",
     "image_ids": "recorded at build time in deployment evidence"
   },
   "deployment_sequence": [
     "read-only preflight",
-    "backups and writer holds",
     "checkout exact tags",
-    "build rollback and release images",
-    "promote image",
+    "erpnext/deploy.sh prepare, plan and apply",
     "commerce_release.py plan and apply",
     "parity, migration and release verification",
     "Appsmith import",
@@ -343,7 +341,6 @@
     "additional_recovery_acceptance_required": true
   },
   "exclusions": [
-    "RootedOps #356/#357 (PR #358)",
     "AgentWorks deployment acceptance",
     "BookWorks",
     "OrgWorks"
@@ -442,12 +439,17 @@
     {
       "repository": "RootedOps",
       "path": "erpnext/deploy.sh",
-      "sha256": "0053784c058663b2bd185e75111b66e3b2d5486154371ecddf47c44865d8e591"
+      "sha256": "64b47beae5f86599217e80a6870a7fdab3652d07f376de01b6d89d35818c475b"
     },
     {
       "repository": "RootedOps",
       "path": "scripts/erpnext_image_parity.py",
       "sha256": "56a3e3f486c337aea79d2393c88a855ca0edc8ed5313f820ba88b2ca784f03d3"
+    },
+    {
+      "repository": "RootedOps",
+      "path": "scripts/erpnext_lifecycle.py",
+      "sha256": "843c0c992a25b3cc4f5a3f10ec27e2ef469518a8db68d9a8d3d5632bfd0e20da"
     },
     {
       "repository": "RootedOps",

@@ -41,6 +41,8 @@ sudo docker compose --env-file ./.env -f docker/docker-compose.yml exec -T erpne
 
 ## Deploy
 
+From 1.8.0, [ERPNext application upgrades](erpnext-deployment.md) carries out the build, backup, holds, deployment and checks below. The manual steps remain the record of the first payroll deployment.
+
 Run on the ERPNext host, as the operator, after the pull requests are merged. Deploying recreates all six ERPNext application services, so choose a quiet window and hold the writers as in [the commerce deployment steps](commerce.md#deploy). Do not run any payroll button during the deployment. Stop at the first unexpected result.
 
 Keep **Email Salary Slip to Employee** off throughout.
