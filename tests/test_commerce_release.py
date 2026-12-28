@@ -58,6 +58,8 @@ class ReleaseTests(unittest.TestCase):
             return ok(h.get('restart', 'unless-stopped') + '\n')
         if argv[-1] == 'standing':
             return ok(json.dumps(dict(dict(enrolled=False, fenced=None, components={}, authorized=[], attention=[]), **h.get('standing', {}))))
+        if 'projections' in argv:
+            return ok(json.dumps(dict(dict(refresh={}, refused={}, finishing=[], endpoints_to_start=[]), **h.get('drift', {}))))
         if 'worker_access' in text:
             self.assertEqual((input, argv[-1]), ('token key:SECRET', 'erp.danks.store'))
             self.assertNotIn('SECRET', text)
@@ -96,7 +98,7 @@ class ReleaseTests(unittest.TestCase):
         if 'deploy_commerce.sh' in text:
             for name in release.deploy.SYSTEMD_UNITS + release.deploy.standing.BOOT_UNITS:
                 (self.args.systemd_dir / name).write_text('[Unit]\n')
-            return self.change('services')
+            return self.change('services', drift={})
         if 'install_n8n_workflows.py' in text:
             self.assertEqual(argv[:2], ['python3', '-B'])  # never elevate the release or backup writer
             self.assertIn('--sudo-docker', argv)
@@ -223,6 +225,19 @@ class ReleaseTests(unittest.TestCase):
         plan = self.plan()
         self.assertEqual(plan['steps']['host_services']['credentials_to_renew'], ['stock'])
         self.assertNotIn('TOPSECRET', json.dumps(plan))
+
+    def test_drift_of_running_components_is_renewed_and_a_wider_change_stops_the_upgrade(self):
+        self.apply(self.plan()['plan_sha256']); self.assertEqual(self.plan()['pending'], [])
+        self.host['drift'] = dict(refresh=dict(admission=['ERP_AUTHORIZATION']))
+        plan = self.plan(); step = plan['steps']['host_services']
+        self.assertEqual((step['state'], step['settings_to_renew']), ('pending', dict(admission=['ERP_AUTHORIZATION'])))
+        self.assertFalse(release.Release(self.args, run=self.run_host).verify()['ok'])  # an earlier credential is not a finished upgrade
+        self.host['drift']['refresh']['stock'] = ['COMMERCE_STOCK_MP_DSN']
+        self.assertNotEqual(self.plan()['plan_sha256'], plan['plan_sha256'])  # what is renewed is part of the review
+        self.apply(self.plan()['plan_sha256']); self.assertEqual(self.plan()['steps']['host_services']['state'], 'current')
+        self.host['drift'] = dict(refused={'usps-label': ['MP_SHIPPING_USPS_PICKUP_ENABLED']}); before = list(self.changes)
+        step = self.plan()['steps']['host_services']
+        self.assertEqual(step['state'], 'blocked'); self.assertIn('usps-label', step['reason']); self.assertEqual(self.changes, before)
 
     def test_plan_and_verify_name_what_a_reboot_would_not_bring_back(self):
         self.apply(self.plan()['plan_sha256'])

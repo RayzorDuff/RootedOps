@@ -17,6 +17,7 @@ Record the tested revision with the acceptance evidence. Production reboot testi
 | Pauses | `hold`, plain `systemctl stop` and `rollback` across two reboots, then continued |
 | Repeated deployment | `deploy_commerce.sh` twice, then a reboot |
 | Interrupted deployment | `deploy_commerce.sh` fails after its first change, then power is lost; its timers wait for a successful upgrade |
+| Changed settings during an upgrade | `.env` gets another ERPNext key, carrier secret and pickup setting. The upgrade renews the files of four running components, a held one stays off, a repeat changes nothing, a reboot restores them. Switching pickups on is refused before any change. An upgrade that fails after the renewal, followed by a power loss, is finished by the next one |
 | Changed policy, credential, target | Edited policy and `.env` value; database files replaced by an older copy without a fence |
 | Backup and restore | Reboot during the backup's writer fence, with a pause made meanwhile; `fence` across reboots, refused activation, release and new activation |
 | New and copied host | The disk on another machine serial and network address starts nothing; the original continues |
