@@ -22,7 +22,8 @@ jobs:
           # What a clean installation pins (scripts/host_recovery.py). The earlier release cannot create
           # salary slips on this HRMS, so the upgrade proof runs on the recorded versions.
           - {name: pinned, image: '', hrms: '', ess: '', upgrade: false}
-    runs-on: ubuntu-latest
+    # Pinned: the browser dependencies must be installable on the runner.
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:
       mariadb:
