@@ -10,7 +10,6 @@ no port. host_name therefore always carries the published port, taken from ERPNE
   pdf     render a PDF with a public asset in the backend and both workers, within a time limit
 """
 import argparse
-import json
 from pathlib import Path
 import re
 import secrets
@@ -30,7 +29,7 @@ RENDER = r'''
 import glob, subprocess, sys, tempfile, time
 import frappe
 from frappe.utils.pdf import get_pdf
-site, expected, nonce, slip = sys.argv[1:5]
+site, expected, slip, nonce = sys.argv[1:5]
 frappe.init(site=site)
 frappe.connect()
 url = frappe.utils.get_url()
@@ -48,6 +47,15 @@ if slip:
     pdf = frappe.attach_print('Salary Slip', slip)['fcontent']
 assert pdf[:4] == b'%PDF', 'No PDF was produced'
 print(f'PDF_OK {nonce} bytes={len(pdf)} seconds={time.monotonic() - started:.2f} url={url}')
+frappe.destroy()
+'''
+# The value itself, marked: `bench execute` output differs between versions.
+EFFECTIVE = r'''
+import sys
+import frappe
+frappe.init(site=sys.argv[1])
+frappe.connect()
+print('EFFECTIVE_URL', sys.argv[2], frappe.utils.get_url())
 frappe.destroy()
 '''
 # For a restored site whose services are not running: edit the file directly.
@@ -104,12 +112,20 @@ class Site:
             raise Refused(f'{container}: {reason}\n{(result.stdout + result.stderr).strip()[-900:]}')
         return result.stdout
 
+    def script(self, container, code, *args):
+        """Run code in the site environment; its result line must carry this run's nonce."""
+        nonce = secrets.token_hex(8)
+        out = self.inside(container, 'bash', '-c', 'cd sites && exec ../env/bin/python -c "$0" "$@"', code,
+                          self.site, *args, nonce)
+        return nonce, out.splitlines()
+
     def effective(self):
-        out = self.inside(RENDERERS[0], 'bench', '--site', self.site, 'execute', 'frappe.utils.get_url')
-        lines = out.strip().splitlines()
-        if not lines:
+        nonce, lines = self.script(RENDERERS[0], EFFECTIVE)
+        marker = f'EFFECTIVE_URL {nonce} '
+        found = [line[len(marker):].strip() for line in lines if line.startswith(marker)]
+        if not found:
             raise Refused('Frappe returned no URL')
-        return json.loads(lines[-1])
+        return found[-1]
 
     def check(self, desired):
         found = self.effective()
@@ -125,10 +141,8 @@ class Site:
 
     def pdf(self, desired, slip=''):
         for container in RENDERERS:
-            nonce = secrets.token_hex(8)
-            out = self.inside(container, 'bash', '-c', 'cd sites && exec ../env/bin/python -c "$0" "$@"',
-                              RENDER, self.site, desired, nonce, slip)
-            line = next((x for x in out.splitlines() if x.startswith(f'PDF_OK {nonce} ')), None)
+            nonce, lines = self.script(container, RENDER, desired, slip)
+            line = next((x for x in lines if x.startswith(f'PDF_OK {nonce} ')), None)
             if not line:
                 raise Refused(f'{container}: the PDF check ended without a result')
             print(f'{container}: {line.replace(nonce + " ", "")}')

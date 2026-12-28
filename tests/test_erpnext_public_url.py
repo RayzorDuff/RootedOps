@@ -65,7 +65,7 @@ class BoundedCheckTests(unittest.TestCase):
         def echo(command, **options):
             self.assertIn('--kill-after=5', command)
             self.assertIn('timeout', options)
-            return Result(out=f'PDF_OK {command[-2]} bytes=1 seconds=0.1 url={self.URL}\n')
+            return Result(out=f'PDF_OK {command[-1]} bytes=1 seconds=0.1 url={self.URL}\n')
 
         self.site(echo).pdf(self.URL)
 
@@ -82,7 +82,7 @@ class BoundedCheckTests(unittest.TestCase):
 
     def test_a_wrong_url_is_refused(self):
         with self.assertRaisesRegex(public.Refused, ':8000'):
-            self.site(lambda c, **o: Result(out='"https://erp.example.org:8000"\n')).check(self.URL)
+            self.site(lambda c, **o: Result(out=f'noise\nEFFECTIVE_URL {c[-1]} https://erp.example.org:8000\n')).check(self.URL)
 
 
 if __name__ == '__main__':
