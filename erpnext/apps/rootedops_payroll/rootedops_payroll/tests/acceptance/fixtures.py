@@ -92,6 +92,9 @@ def company(tag=None):
     make("Holiday List", holiday_list_name=holidays, from_date="2025-01-01", to_date="2027-12-31")
     make("Company", company_name=name, abbr=tag, default_currency="USD", country="United States",
          chart_of_accounts="Standard")
+    if frappe.db.exists("DocType", "Holiday List Assignment"):
+        make("Holiday List Assignment", applicable_for="Company", assigned_to=name, holiday_list=holidays,
+             from_date="2025-01-01").submit()
     wages = _account(name, "Wages", "Expense")
     _account(name, "Payroll Tax Expense", "Expense")
     payable = _account(name, "RO Payroll Payable", "Liability")

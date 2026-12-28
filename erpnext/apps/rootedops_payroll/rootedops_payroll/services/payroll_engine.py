@@ -1439,6 +1439,9 @@ def custom_salary_slip_save_mode(slip):
         return None
 
     patched = [name for name in names if hasattr(slip, name)]
+    # Newer HRMS fills this while calculating amounts and reads it on submit.
+    if not hasattr(slip, "benefit_ledger_components"):
+        slip.benefit_ledger_components = []
     try:
         for name in patched:
             setattr(slip, name, _noop)
