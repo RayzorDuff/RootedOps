@@ -76,6 +76,11 @@ def wp(code):
 def store_setup():
     """One taxable destination rate, one flat shipping method and cash for that method."""
     return json.loads(wp("""
+        $before = array();
+        foreach (array('woocommerce_calc_taxes', 'woocommerce_tax_based_on', 'woocommerce_prices_include_tax',
+            'woocommerce_tax_round_at_subtotal', 'woocommerce_default_country', 'woocommerce_cod_settings') as $name) {
+            $before[$name] = get_option($name, null);
+        }
         update_option('woocommerce_calc_taxes', 'yes');
         update_option('woocommerce_tax_based_on', 'shipping');
         update_option('woocommerce_prices_include_tax', 'no');
@@ -96,8 +101,23 @@ def store_setup():
         update_option('woocommerce_cod_settings', array('enabled' => 'yes', 'title' => 'Cash',
             'enable_for_methods' => array("flat_rate:{$instance}"), 'enable_for_virtual' => 'no'));
         WC_Cache_Helper::get_transient_version('shipping', true);
-        echo wp_json_encode(array('rate' => (string) $rate, 'instance' => (int) $instance));
+        echo wp_json_encode(array('rate' => (string) $rate, 'instance' => (int) $instance,
+            'zone' => (int) $zone->get_id(), 'before' => $before));
     """))
+
+
+def store_restore(store):
+    """Leave no shipping zone, tax rate or setting behind for the checks that follow in the same store."""
+    saved = base64.b64encode(json.dumps(store).encode()).decode()
+    wp(f"""
+        $store = json_decode(base64_decode('{saved}'), true);
+        WC_Shipping_Zones::delete_zone($store['zone']);
+        WC_Tax::_delete_tax_rate($store['rate']);
+        foreach ($store['before'] as $name => $value) {{
+            $value === null ? delete_option($name) : update_option($name, $value);
+        }}
+        WC_Cache_Helper::get_transient_version('shipping', true);
+    """)
 
 
 def site_settings(values):
@@ -223,6 +243,7 @@ def main(argv=None):
         plugin.unlink()
         for service in services:
             service.terminate()
+    store_restore(store)
     print('TAXED_ORDER_E2E=ok')
 
 
