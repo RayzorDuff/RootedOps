@@ -344,7 +344,9 @@ class StandingTests(unittest.TestCase):
         report = self.keeper.enroll()
         self.assertIn('differs from .env', report['not_covered']['stock'])
         self.assertEqual(sorted(report['components']), ['admission', 'notifications'])
-        self.enroll()
+        with self.assertRaisesRegex(standing.Refused, 'would no longer start: stock'):  # never dropped silently
+            self.enroll()
+        self.keeper.enroll(self.keeper.enroll(drop=['stock'])['enrollment_sha256'], ['stock'])
         self.assertIn('stock: a reboot would leave it off', ' '.join(self.keeper.status()['attention']))
 
     # --- overrides

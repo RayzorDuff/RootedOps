@@ -370,8 +370,10 @@ import json,sys
 before, after = map(json.loads, sys.argv[1:3])
 resumed, held = set(sys.argv[3].split()), set(sys.argv[4].split())
 def state(plan):
-    return {u for u in plan["active_services"] if u.endswith(".timer") or u in
+    return {u for u in plan["active_services"] if u.endswith((".timer", ".socket")) or u in
             ("rootedops-order-operator.service", "rootedops-order-receiver.service", "rootedops-checkout-tax.service")}
+# An endpoint that an interrupted upgrade had stopped is running again now.
+resumed |= set((before.get("runtime_settings") or {}).get("endpoints_to_start", []))
 if (state(before) | resumed) - held != state(after) or not held and before["authorization_markers"] != after["authorization_markers"]:
     sys.exit("Deployment changed service or authorization state")
 ' "$plan" "$after" "${paused[*]:-}" "${held[*]:-}"

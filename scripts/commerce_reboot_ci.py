@@ -312,6 +312,69 @@ def interrupted():
     expect(host.active(), set(UNITS), 'running components')
 
 
+DOTENV = '/home/dankmushrooms/RootedOps/.env'
+
+
+def renew(name, value):
+    """Another value for one setting of .env, as an operator would write it."""
+    host.ssh(f'grep -v "^{name}=" {DOTENV} > /root/new-dotenv; echo "{name}={value}" >> /root/new-dotenv; cat /root/new-dotenv > {DOTENV}')
+
+
+@case('5a. An upgrade renews changed credentials, keeps what was off, and a reboot still works')
+def drift():
+    host.ssh(f'cp -a {DOTENV} /root/before-drift')
+    host.deploy('hold --component stock')
+    markers = host.ssh('cd /run/rootedops && ls *-authorized').stdout
+    renew('ERP_AUTHORIZATION', 'token order:renewed-one')
+    renew('MP_SHIPPING_USPS_CLIENT_SECRET', 'renewed-one')
+    renew('MP_SHIPPING_USPS_PICKUP_ENABLED', 'false')
+    affected = {'admission', 'catalog-requests', 'usps-label', 'usps-tracking'}
+    expect({a.partition(':')[0] for a in attention()}, affected, 'attention before the upgrade')
+    expect(set(json.loads(host.deploy(f'projections --dotenv {DOTENV}').stdout)['refresh']), affected, 'what the upgrade would renew')
+    for _ in range(2):  # a repeat finds nothing to renew
+        text = host.ssh(UPGRADE)
+        assert 'renewed-one' not in text.stdout + text.stderr
+        expect((host.active(), attention()), (set(UNITS) - {'stock'}, []), 'after the upgrade')
+        expect(json.loads(host.deploy(f'projections --dotenv {DOTENV}').stdout)['refresh'], {}, 'left to renew')
+    expect(host.ssh('cd /run/rootedops && ls *-authorized').stdout, markers, 'authorizations')
+    host.ssh('cd /run/rootedops && grep -q renewed-one commerce-order-worker.env && grep -q renewed-one commerce-catalog-requests.env && grep -q renewed-one mp-shipping.env')
+    host.reboot()
+    expect(host.resumed()['ok'], True, 'boot service')
+    expect(host.active(), set(UNITS) - {'stock'}, 'running components')
+    host.deploy('resume --component stock')
+
+
+@case('5b. A wider change stops the upgrade before it changes anything')
+def wider():
+    host.ssh(f'cp -a {DOTENV} /root/narrow')
+    renew('MP_SHIPPING_USPS_PICKUP_ENABLED', 'true')
+    before = host.ssh('cd /run/rootedops && sha256sum *-authorized *.env').stdout
+    refused = host.ssh(UPGRADE, check=False)
+    assert refused.returncode and 'reviewed_activation_required:usps-label:MP_SHIPPING_USPS_PICKUP_ENABLED' in refused.stderr, refused.stderr[-1500:]
+    expect((host.ssh('cd /run/rootedops && sha256sum *-authorized *.env').stdout, host.active()), (before, set(UNITS)), 'after the refusal')
+    host.ssh(f'cat /root/narrow > {DOTENV}')
+
+
+@case('5c. An upgrade interrupted after it renewed credentials is finished by the next one')
+def drift_interrupted():
+    renew('ERP_AUTHORIZATION', 'token order:renewed-two')
+    host.ssh('mv /home/dankmushrooms/RootedOps/erpnext/apps/rootedops_commerce /home/dankmushrooms/aside')
+    failed = host.ssh(UPGRADE, check=False)
+    assert failed.returncode and 'PARTIAL INSTALL' in failed.stderr, failed.stdout[-1500:] + failed.stderr[-1500:]
+    host.ssh('mv /home/dankmushrooms/aside /home/dankmushrooms/RootedOps/erpnext/apps/rootedops_commerce; sync')
+    host.power_loss()
+    expect(set(host.resumed()['refused']), set(TIMERS), 'components kept off')
+    host.ssh(UPGRADE)
+    expect((host.active(), attention()), (set(UNITS), []), 'after the repeated upgrade')
+    host.queue('renewed')
+    host.completed('renewed')
+    host.ssh(f'cat /root/before-drift > {DOTENV}')
+    host.ssh(UPGRADE)
+    host.reboot()
+    expect(host.resumed()['ok'], True, 'boot service')
+    expect(host.active(), set(UNITS), 'running components')
+
+
 @case('6. A changed policy or credential keeps only its component off')
 def changed():
     host.ssh('cp -a /etc/rootedops/commerce-notifications.json /root/policy && cp -a /home/dankmushrooms/RootedOps/.env /root/dotenv')
