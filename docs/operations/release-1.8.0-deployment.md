@@ -65,8 +65,7 @@ Both are built on the current image, so the Frappe and ERPNext platform does not
 export APPROVED_BASE_ID=$(sudo docker image inspect --format '{{.Id}}' rootedops-erpnext:version-16)
 
 # Rollback image: the application code that is running now, as an image with provenance.
-git worktree add /tmp/rootedops-installed 90f8bf638b8e617b8fb2489f52115a16655870db
-bash /tmp/rootedops-installed/scripts/erpnext_image_candidate.sh --build \
+bash scripts/erpnext_image_candidate.sh --build --source-revision 90f8bf638b8e617b8fb2489f52115a16655870db \
   --from-existing-image rootedops-erpnext:version-16 --tag rootedops-erpnext:review-rollback-90f8bf6
 
 # Release image.

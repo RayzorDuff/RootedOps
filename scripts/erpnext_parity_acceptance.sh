@@ -65,8 +65,8 @@ bench_ backup --with-files | tee "$WORK/backup.log"
 step "Build rollback (installed commit) and release candidates from the running platform, then promote"
 python3 -m pip download -q --no-deps flit_core==3.12.0 -d "$WORK/wheel"
 export FLIT_WHEEL="$WORK/wheel/flit_core-3.12.0-py3-none-any.whl" APPROVED_BASE_ID="$old_id"
-git worktree add -q "$WORK/installed" "$INSTALLED"
-bash "$WORK/installed/scripts/erpnext_image_candidate.sh" --build --from-existing-image "$TAG" --tag rootedops-erpnext:review-rollback
+bash scripts/erpnext_image_candidate.sh --build --from-existing-image "$TAG" --source-revision "$INSTALLED" \
+  --tag rootedops-erpnext:review-rollback
 bash scripts/erpnext_image_candidate.sh --build --from-existing-image "$TAG" --tag rootedops-erpnext:review-release
 export APPROVED_CANDIDATE_ID="$(sudo docker image inspect rootedops-erpnext:review-release --format '{{.Id}}')"
 rollback_id="$(sudo docker image inspect rootedops-erpnext:review-rollback --format '{{.Id}}')"

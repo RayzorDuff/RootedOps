@@ -437,7 +437,7 @@
     {
       "repository": "RootedOps",
       "path": "docker/erpnext-apps-overlay.Dockerfile",
-      "sha256": "9790df855ccbea3dca571ef12736c8bac36c25b84aa18258a8d0499be1ef0711"
+      "sha256": "244b87b2da1343862dcf4483ce77e7fb02c1f8ff980d7a2791ced3b5476c14b3"
     },
     {
       "repository": "RootedOps",
