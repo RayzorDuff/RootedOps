@@ -32,6 +32,8 @@ from frappe.utils import cint, date_diff, flt, getdate, money_in_words
 from hrms.payroll.doctype.salary_slip.salary_slip import SalarySlip
 from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
 
+from rootedops_payroll.services.notifications import request_salary_slip_notification
+
 SS_WAGE_BASE_2026 = 184500.0
 SS_RATE = 0.062
 MEDICARE_RATE = 0.0145
@@ -1067,24 +1069,29 @@ def normalized_colorado_filing_status(value):
     )
 
 
-def ytd_gross_before_period(employee, start_date, exclude_slip_name=None):
+def prior_submitted_salary_slips(employee, start_date, end_date, exclude_slip_name=None):
+    """Submitted slips earlier than this period and paid in the same calendar year."""
+    start_date = getdate(start_date)
+    year_start = getdate(end_date or start_date).replace(month=1, day=1)
     rows = frappe.get_all(
         "Salary Slip",
         filters={
             "employee": employee,
             "docstatus": 1,
-            "end_date": ["<", start_date],
+            "end_date": ["between", [year_start, start_date]],
         },
-        fields=["name", "gross_pay"],
+        fields=["name", "gross_pay", "net_pay", "end_date"],
     )
+    return [
+        row
+        for row in rows
+        if row.name != exclude_slip_name and year_start <= getdate(row.end_date) < start_date
+    ]
 
-    total = 0.0
-    for row in rows:
-        if exclude_slip_name and row.name == exclude_slip_name:
-            continue
-        total += flt(row.gross_pay)
 
-    return flt(total, 2)
+def ytd_gross_before_period(employee, start_date, exclude_slip_name=None, end_date=None):
+    rows = prior_submitted_salary_slips(employee, start_date, end_date, exclude_slip_name)
+    return flt(sum(flt(row.gross_pay) for row in rows), 2)
 
 
 def ss_employee_amount(current_gross, ytd_before):
@@ -1128,27 +1135,8 @@ def colorado_ui_company_profile(company, as_of_date=None):
     }
 
 
-def ytd_ui_gross_before_period(employee, start_date, exclude_slip_name=None):
-    start_date = getdate(start_date)
-    year_start = start_date.replace(month=1, day=1)
-    rows = frappe.get_all(
-        "Salary Slip",
-        filters={
-            "employee": employee,
-            "docstatus": 1,
-            "end_date": ["between", [year_start, start_date]],
-        },
-        fields=["name", "gross_pay", "end_date"],
-    )
-
-    total = 0.0
-    for row in rows:
-        if exclude_slip_name and row.name == exclude_slip_name:
-            continue
-        if getdate(row.end_date) >= start_date:
-            continue
-        total += flt(row.gross_pay)
-    return flt(total, 2)
+def ytd_ui_gross_before_period(employee, start_date, exclude_slip_name=None, end_date=None):
+    return ytd_gross_before_period(employee, start_date, exclude_slip_name, end_date)
 
 
 def colorado_ui_amount(current_gross, ytd_before, rate_percent, wage_base):
@@ -1432,46 +1420,35 @@ def get_existing_submitted_slip(employee, start_date, end_date):
 
 
 @contextmanager
-def custom_salary_slip_save_mode():
-    originals = {
-        "set_salary_structure_assignment": SalarySlip.set_salary_structure_assignment,
-        "calculate_net_pay": SalarySlip.calculate_net_pay,
-        "get_working_days_details": SalarySlip.get_working_days_details,
-        "compute_year_to_date": SalarySlip.compute_year_to_date,
-        "compute_month_to_date": getattr(SalarySlip, "compute_month_to_date", None),
-        "calculate_component_amounts": getattr(SalarySlip, "calculate_component_amounts", None),
-        "pull_sal_struct": getattr(SalarySlip, "pull_sal_struct", None),
-    }
+def custom_salary_slip_save_mode(slip):
+    """Keep native HRMS calculations from replacing RootedOps amounts on one slip.
 
-    def _noop(self, *args, **kwargs):
+    Only this instance is changed. Replacing the methods on the class would also
+    affect salary slips handled by concurrent requests in the same process.
+    """
+    names = (
+        "calculate_net_pay",
+        "get_working_days_details",
+        "compute_year_to_date",
+        "compute_month_to_date",
+        "calculate_component_amounts",
+        "pull_sal_struct",
+    )
+
+    def _noop(*args, **kwargs):
         return None
 
+    patched = [name for name in names if hasattr(slip, name)]
+    # Newer HRMS fills this while calculating amounts and reads it on submit.
+    if not hasattr(slip, "benefit_ledger_components"):
+        slip.benefit_ledger_components = []
     try:
-        SalarySlip.set_salary_structure_assignment = _noop
-        SalarySlip.calculate_net_pay = _noop
-        SalarySlip.get_working_days_details = _noop
-        SalarySlip.compute_year_to_date = _noop
-
-        if originals["compute_month_to_date"]:
-            SalarySlip.compute_month_to_date = _noop
-        if originals["calculate_component_amounts"]:
-            SalarySlip.calculate_component_amounts = _noop
-        if originals["pull_sal_struct"]:
-            SalarySlip.pull_sal_struct = _noop
-
+        for name in patched:
+            setattr(slip, name, _noop)
         yield
     finally:
-        SalarySlip.set_salary_structure_assignment = originals["set_salary_structure_assignment"]
-        SalarySlip.calculate_net_pay = originals["calculate_net_pay"]
-        SalarySlip.get_working_days_details = originals["get_working_days_details"]
-        SalarySlip.compute_year_to_date = originals["compute_year_to_date"]
-
-        if originals["compute_month_to_date"]:
-            SalarySlip.compute_month_to_date = originals["compute_month_to_date"]
-        if originals["calculate_component_amounts"]:
-            SalarySlip.calculate_component_amounts = originals["calculate_component_amounts"]
-        if originals["pull_sal_struct"]:
-            SalarySlip.pull_sal_struct = originals["pull_sal_struct"]
+        for name in patched:
+            slip.__dict__.pop(name, None)
 
 
 def get_company_default_letter_head(company):
@@ -1520,7 +1497,7 @@ def ensure_draft_salary_slip(employee, start_date, end_date, payroll_frequency="
     if hasattr(slip, "salary_structure_assignment"):
         slip.salary_structure_assignment = assignment.name
 
-    with custom_salary_slip_save_mode():
+    with custom_salary_slip_save_mode(slip):
         slip.insert(ignore_permissions=True)
 
     slip.reload()
@@ -1693,36 +1670,21 @@ def repair_salary_slip_totals(slip_or_name):
     deductions_sum = flt(sum(flt(row.amount) for row in slip.deductions), 2)
     net_pay = flt(earnings_sum - deductions_sum, 2)
 
-    prior_submitted = frappe.get_all(
-        "Salary Slip",
-        filters={
-            "employee": slip.employee,
-            "docstatus": 1,
-            "end_date": ["<", slip.start_date],
-        },
-        fields=["name", "gross_pay", "net_pay", "end_date"],
+    # Year-to-date values restart with each calendar year of the pay date.
+    end_date = getdate(slip.end_date)
+    prior_submitted = prior_submitted_salary_slips(
+        slip.employee, slip.start_date, end_date, exclude_slip_name=slip.name
     )
 
     prior_gross_ytd = 0.0
     prior_net_ytd = 0.0
     prior_net_mtd = 0.0
 
-    current_month = getdate(slip.end_date).month
-    current_year = getdate(slip.end_date).year
-
     for row in prior_submitted:
-        if row.name == slip.name:
-            continue
-
-        row_end = getdate(row.end_date)
-        gross_val = flt(row.gross_pay, 2)
-        net_val = flt(row.net_pay, 2)
-
-        prior_gross_ytd += gross_val
-        prior_net_ytd += net_val
-
-        if row_end.year == current_year and row_end.month == current_month:
-            prior_net_mtd += net_val
+        prior_gross_ytd += flt(row.gross_pay, 2)
+        prior_net_ytd += flt(row.net_pay, 2)
+        if getdate(row.end_date).month == end_date.month:
+            prior_net_mtd += flt(row.net_pay, 2)
 
     gross_year_to_date = flt(prior_gross_ytd + earnings_sum, 2)
     year_to_date = flt(prior_net_ytd + net_pay, 2)
@@ -1749,39 +1711,34 @@ def repair_salary_slip_totals(slip_or_name):
 
     frappe.db.set_value("Salary Slip", slip.name, updates, update_modified=False)
 
-    # Repair row-level YTD fields if present on Salary Detail rows.
-    running_earning_ytd = prior_gross_ytd
-    for row in slip.earnings:
-        row_updates = {}
-        running_earning_ytd = flt(running_earning_ytd + flt(row.amount), 2)
+    # Row-level year-to-date is cumulative per salary component.
+    prior_by_component = {}
+    if prior_submitted:
+        for row in frappe.get_all(
+            "Salary Detail",
+            filters={
+                "parenttype": "Salary Slip",
+                "parent": ["in", [prior.name for prior in prior_submitted]],
+            },
+            fields=["parentfield", "salary_component", "amount"],
+        ):
+            key = (row.parentfield, row.salary_component)
+            prior_by_component[key] = flt(prior_by_component.get(key, 0.0) + flt(row.amount), 2)
 
-        row_meta = frappe.get_meta(row.doctype)
-        fieldnames = {df.fieldname for df in row_meta.fields}
-
-        if "year_to_date" in fieldnames:
-            row_updates["year_to_date"] = running_earning_ytd
-        if "base_year_to_date" in fieldnames:
-            row_updates["base_year_to_date"] = running_earning_ytd
-
+    for row in list(slip.earnings) + list(slip.deductions):
+        fieldnames = {df.fieldname for df in frappe.get_meta(row.doctype).fields}
+        value = flt(
+            prior_by_component.get((row.parentfield, row.salary_component), 0.0) + flt(row.amount), 2
+        )
+        row_updates = {
+            fieldname: value
+            for fieldname in ("year_to_date", "base_year_to_date")
+            if fieldname in fieldnames
+        }
         if row_updates:
             frappe.db.set_value(row.doctype, row.name, row_updates, update_modified=False)
 
-    for row in slip.deductions:
-        row_updates = {}
-        row_meta = frappe.get_meta(row.doctype)
-        fieldnames = {df.fieldname for df in row_meta.fields}
-
-        # Usually deduction row YTD is cumulative by component amount, but if present,
-        # at least keep it internally consistent for single-slip cases.
-        if "year_to_date" in fieldnames:
-            row_updates["year_to_date"] = flt(row.amount, 2)
-        if "base_year_to_date" in fieldnames:
-            row_updates["base_year_to_date"] = flt(row.amount, 2)
-
-        if row_updates:
-            frappe.db.set_value(row.doctype, row.name, row_updates, update_modified=False)
-
-    frappe.db.commit()
+    # The caller owns the transaction.
     slip.reload()
     return slip
 
@@ -1800,104 +1757,50 @@ def finalize_custom_salary_slip(slip_or_name):
     return slip
 
 
+def assert_salary_slip_consistent(slip):
+    """Refuse a salary slip whose stored totals disagree with its component rows."""
+    earnings = flt(sum(flt(row.amount) for row in slip.earnings), 2)
+    deductions = flt(sum(flt(row.amount) for row in slip.deductions), 2)
+    expected = {
+        "gross_pay": earnings,
+        "total_deduction": deductions,
+        "net_pay": flt(earnings - deductions, 2),
+    }
+    wrong = [
+        f"{fieldname} is {flt(slip.get(fieldname), 2)}, expected {value}"
+        for fieldname, value in expected.items()
+        if abs(flt(slip.get(fieldname), 2) - value) >= 0.005
+    ]
+    if wrong:
+        frappe.throw(
+            f"Salary Slip {slip.name} has inconsistent financial values: {'; '.join(wrong)}. "
+            "It was not changed. Review it before continuing payroll."
+        )
+
+
 def submit_custom_salary_slip(slip_name):
+    """Submit and finalize one salary slip inside the caller's transaction.
+
+    Nothing is committed here: the submitted state, the final financial values
+    and the notification request become durable together or not at all.
+    """
     slip = frappe.get_doc("Salary Slip", slip_name)
 
-    earnings_snapshot = [
-        {
-            "name": row.name,
-            "amount": flt(row.amount, 2),
-            "default_amount": flt(getattr(row, "default_amount", row.amount), 2),
-            "depends_on_payment_days": 0,
-        }
-        for row in slip.earnings
-    ]
-
-    deductions_snapshot = [
-        {
-            "name": row.name,
-            "amount": flt(row.amount, 2),
-            "default_amount": flt(getattr(row, "default_amount", row.amount), 2),
-            "depends_on_payment_days": 0,
-        }
-        for row in slip.deductions
-    ]
-
-    summary_snapshot = {
-        "payment_days": flt(getattr(slip, "payment_days", 0.0), 2),
-        "total_working_days": flt(getattr(slip, "total_working_days", 0.0), 2),
-        "absent_days": flt(getattr(slip, "absent_days", 0.0), 2),
-        "total_working_hours": flt(getattr(slip, "total_working_hours", 0.0), 2),
-    }
-
-    # HRMS automatically queues the salary-slip email from SalarySlip.on_submit().
-    # RootedOps restores/finalizes the custom payroll values after submit(), so
-    # suppress that early email and send it only after the finalized slip is
-    # persisted.  Preserve the existing flag value in case this function is
-    # called from another payroll context.
+    # HRMS emails from SalarySlip.on_submit(), which renders the PDF inside this
+    # request. RootedOps requests the notification separately instead.
     previous_via_payroll_entry = getattr(frappe.flags, "via_payroll_entry", False)
     frappe.flags.via_payroll_entry = True
     try:
-        slip.submit()
+        with custom_salary_slip_save_mode(slip):
+            slip.submit()
     finally:
         frappe.flags.via_payroll_entry = previous_via_payroll_entry
 
-    frappe.db.commit()
+    finalize_custom_salary_slip(slip_name)
 
     slip = frappe.get_doc("Salary Slip", slip_name)
-
-    for row in earnings_snapshot:
-        frappe.db.set_value(
-            "Salary Detail",
-            row["name"],
-            {
-                "amount": row["amount"],
-                "default_amount": row["default_amount"],
-                "depends_on_payment_days": row["depends_on_payment_days"],
-            },
-            update_modified=False,
-        )
-
-    for row in deductions_snapshot:
-        frappe.db.set_value(
-            "Salary Detail",
-            row["name"],
-            {
-                "amount": row["amount"],
-                "default_amount": row["default_amount"],
-                "depends_on_payment_days": row["depends_on_payment_days"],
-            },
-            update_modified=False,
-        )
-
-    frappe.db.set_value(
-        "Salary Slip",
-        slip_name,
-        {
-            "payment_days": summary_snapshot["payment_days"],
-            "total_working_days": summary_snapshot["total_working_days"],
-            "absent_days": summary_snapshot["absent_days"],
-            "total_working_hours": summary_snapshot["total_working_hours"],
-        },
-        update_modified=False,
-    )
-    frappe.db.commit()
-
-    slip = frappe.get_doc("Salary Slip", slip_name)
-    finalize_custom_salary_slip(slip.name)
-    repair_salary_slip_totals(slip.name)
-
-    frappe.db.commit()
-
-    # Generate the PDF and enqueue the email only after all RootedOps
-    # salary-slip values have been restored and finalized.
-    slip = frappe.get_doc("Salary Slip", slip.name)
-    email_salary_slip = cint(
-        frappe.db.get_single_value("Payroll Settings", "email_salary_slip_to_employee")
-    )
-    if email_salary_slip:
-        slip.email_salary_slip()
-
+    assert_salary_slip_consistent(slip)
+    request_salary_slip_notification(slip)
     return slip
 
 
@@ -1926,14 +1829,14 @@ def normalize_saved_child_rows(slip):
 def save_custom_salary_slip(slip, employee, start_date):
     set_assignment_fields(slip, employee, start_date)
 
-    with custom_salary_slip_save_mode():
+    with custom_salary_slip_save_mode(slip):
         slip.save(ignore_permissions=True)
 
     slip.reload()
     normalize_saved_child_rows(slip)
 
     set_manual_totals(slip)
-    with custom_salary_slip_save_mode():
+    with custom_salary_slip_save_mode(slip):
         slip.save(ignore_permissions=True)
 
     slip.reload()
@@ -3039,7 +2942,6 @@ def create_journal_entry_draft_from_preview(preview, label="Journal Entry"):
         }
     )
     je.insert(ignore_permissions=True)
-    frappe.db.commit()
 
     return {
         "journal_entry_name": je.name,
@@ -3598,7 +3500,9 @@ def rebuild_hourly_salary_slip(
         overnight_flat_pay = 0.0
         gross = hourly_gross
 
-    ytd_before = ytd_gross_before_period(employee, start_date, exclude_slip_name=slip.name)
+    ytd_before = ytd_gross_before_period(
+        employee, start_date, exclude_slip_name=slip.name, end_date=end_date
+    )
 
     ss_employee = ss_employee_amount(gross, ytd_before)
     medicare_employee = medicare_employee_amount(gross)
@@ -3606,7 +3510,7 @@ def rebuild_hourly_salary_slip(
     medicare_employer = medicare_employer_amount(gross)
     colorado_ui_profile = colorado_ui_company_profile(slip.company, end_date)
     colorado_ui_ytd_before = ytd_ui_gross_before_period(
-        employee, start_date, exclude_slip_name=slip.name
+        employee, start_date, exclude_slip_name=slip.name, end_date=end_date
     )
     colorado_ui_detail = colorado_ui_amount(
         gross,
@@ -3666,7 +3570,7 @@ def rebuild_hourly_salary_slip(
     manual_totals = set_manual_totals(slip)
     slip = save_custom_salary_slip(slip, employee, start_date)
     apply_summary_fields_to_slip(slip, summary)
-    with custom_salary_slip_save_mode():
+    with custom_salary_slip_save_mode(slip):
         slip.save(ignore_permissions=True)
     slip.reload()
 

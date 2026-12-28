@@ -1,0 +1,109 @@
+name: ERPNext payroll acceptance
+# No path filter: payroll shares its image, platform pins, infrastructure and recovery tooling with everything else.
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: erpnext-payroll-acceptance-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  versions:
+    name: Payroll lifecycle (${{ matrix.name }} versions)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # What was recorded on the production installation.
+          - {name: recorded, image: 'frappe/erpnext:v16.13.0', hrms: be4178aa04054ceece66d2c9ea157552962bd663,
+             ess: e13041752c1a218d6954ce9d7a2145031e762fa6, upgrade: true}
+          # What a clean installation pins (scripts/host_recovery.py). The earlier release cannot create
+          # salary slips on this HRMS, so the upgrade proof runs on the recorded versions.
+          - {name: pinned, image: '', hrms: '', ess: '', upgrade: false}
+    # Pinned: the browser dependencies must be installable on the runner.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: synthetic-ci-only
+          MARIADB_ROOT_HOST: '%'
+        ports: ['3306:3306']
+        options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=5s --health-retries=20
+      redis:
+        image: redis:7.2-alpine
+        ports: ['6379:6379']
+    env:
+      # The last release with the synchronous finalization defect.
+      EARLIER_RELEASE: 16a41e8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check out the earlier release
+        run: git worktree add --detach "$RUNNER_TEMP/base" "$EARLIER_RELEASE"
+      - name: Build the production ERPNext image with the recorded pins
+        run: |
+          set -euo pipefail
+          pin() { python3 -c "import sys; sys.path.insert(0,'scripts'); import host_recovery as h; print(getattr(h, sys.argv[1]))" "$1"; }
+          image='${{ matrix.image }}'; hrms='${{ matrix.hrms }}'; ess='${{ matrix.ess }}'
+          docker build -f docker/erpnext-custom.Dockerfile -t payroll-acceptance \
+            --build-arg ERPNEXT_BASE_IMAGE="${image:-$(pin ERPNEXT_BASE_IMAGE_PIN)}" \
+            --build-arg ERPNEXT_HRMS_BRANCH="${hrms:-$(pin ERPNEXT_HRMS_PIN)}" \
+            --build-arg ERPNEXT_ESS_BRANCH="${ess:-$(pin ERPNEXT_ESS_PIN)}" .
+      - name: Start the disposable bench
+        run: |
+          chmod -R a+rX "$GITHUB_WORKSPACE" "$RUNNER_TEMP/base"
+          docker run -d --name payroll --network host --entrypoint sleep \
+            --add-host payroll.localhost:127.0.0.1 --add-host upgrade.localhost:127.0.0.1 \
+            --add-host restored.localhost:127.0.0.1 -e PAYROLL_NATIVE_CI=1 \
+            -v "$GITHUB_WORKSPACE:/opt/pr:ro" -v "$RUNNER_TEMP/base:/opt/base:ro" \
+            payroll-acceptance infinity
+          docker exec payroll bash /opt/pr/scripts/payroll_acceptance_ci.sh prepare
+          docker exec payroll bash -c 'cd /home/frappe/frappe-bench && bench version'
+      - name: Earlier release - seed the incident and show the regression tests fail
+        if: matrix.upgrade
+        run: docker exec payroll bash /opt/pr/scripts/payroll_acceptance_ci.sh earlier-release
+      - name: Clean installation - lifecycle, fault injection and notifications
+        run: docker exec payroll bash /opt/pr/scripts/payroll_acceptance_ci.sh clean-install
+      - name: Restored and upgraded installation
+        if: matrix.upgrade
+        run: docker exec payroll bash /opt/pr/scripts/payroll_acceptance_ci.sh restored-upgrade
+      - name: Existing payroll app tests
+        run: docker exec payroll bash /opt/pr/scripts/payroll_acceptance_ci.sh unit
+      - name: Browser journey and concurrent finalization
+        run: |
+          set -euo pipefail
+          docker exec payroll bash /opt/pr/scripts/payroll_acceptance_ci.sh browser-seed
+          docker cp payroll:/tmp/results/seed.json "$RUNNER_TEMP/seed.json"
+          pip install -q playwright==1.55.0
+          playwright install --with-deps chromium >/dev/null
+          echo '127.0.0.1 payroll.localhost' | sudo tee -a /etc/hosts >/dev/null
+          timeout 900 python3 -u tests/browser/payroll_lifecycle.py http://payroll.localhost:8099 "$RUNNER_TEMP/seed.json" payroll-results
+      - name: Collect synthetic evidence
+        if: always()
+        run: |
+          docker exec payroll bash /opt/pr/scripts/payroll_acceptance_ci.sh collect || true
+          mkdir -p payroll-results
+          docker cp payroll:/tmp/results/. payroll-results/ || true
+      - name: Release image in the production services, after container recreation
+        run: |
+          docker rm -f payroll
+          PAYROLL_NATIVE_CI=1 bash scripts/payroll_release_image_acceptance.sh payroll-acceptance payroll-results/release-image
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: payroll-acceptance-${{ matrix.name }}
+          path: payroll-results
+          retention-days: 14
+  lifecycle:
+    # The one stable name to require on pull requests.
+    name: ERPNext Payroll Lifecycle Acceptance
+    needs: versions
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test '${{ needs.versions.result }}' = success
