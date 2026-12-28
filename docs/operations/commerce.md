@@ -886,13 +886,73 @@ A combination that already exists in WooCommerce is linked with link verificatio
 a family, set the parent to Private and pause sync for its variations. Do not delete products that have orders.
 After a restore or an interrupted publication, use **Check WooCommerce Again**; do not create the product by hand.
 
-### Deploying and rolling back
+### Deploy
 
-Coordinate with MushroomProcess: pause catalog processing, order intake and the stock publisher; apply migrations 115
-and 116 and their grants; update the ERPNext commerce app, the catalog worker and the WordPress plugin
-`rootedops-fulfillment.php` from one reviewed revision; import the Appsmith export; verify read-only; resume. To roll
-back, set family parents to Private first (an earlier plugin refuses stock updates for these variations), then restore
-the previous RootedOps release and Appsmith export. The database tables can stay.
+Both pull requests must be merged first: `commerce_release.py` installs the ERPNext app from `main` only. Run as the
+deployment user from the two production checkouts. Every step needs the operator's approval for this installation.
+
+1. Record both checkout revisions and the installed Appsmith application, take a backup and verify it can be restored.
+2. Pause the writers. Note which were running; resume only those.
+
+```bash
+for c in admission stock catalog-requests catalog-metadata; do
+  sudo python3 scripts/deploy_commerce_release_b.py hold --component "$c"
+done
+```
+
+   On a host that was never [enrolled](#enroll-a-host-once), stop the matching units instead.
+3. Pull both checkouts, then review and apply the plan as in
+   [Install or upgrade](commerce-release-b.md#8-install-or-upgrade). It backs up MushroomProcess, applies the pending
+   migrations (115 and 116 among them), updates the ERPNext commerce app and the WordPress plugin
+   `rootedops-fulfillment.php`, and runs the role checks.
+
+```bash
+git -C ../mushroomprocess pull --ff-only origin main
+git pull --ff-only origin main
+python3 scripts/commerce_release.py plan
+python3 scripts/commerce_release.py apply --confirm-plan-sha256 "$PLAN"
+```
+
+4. As the MushroomProcess database owner, re-run `schema/pgsql/operations/074_catalog_provision.sql` and
+   `schema/pgsql/ops/commerce_role_grants.sql` with the installed role names.
+5. [Provision the administrator permission](#administrator-permission).
+6. Import the Appsmith export named by the plan, check the datasource bindings and publish. Open **Inventory &
+   Commerce Mapping** and **Culture Preparation** and only read.
+7. Resume what you paused with `deploy_commerce_release_b.py resume --component …`, then run
+   `python3 scripts/commerce_release.py verify`.
+
+No step above creates a family, a culture specification, stock or a store product.
+
+### Administrator permission
+
+Changing families and culture specifications needs `settings.write`; packaging and fulfillment do not. Migrations
+grant it to nobody. The database owner grants it per person, with the address that person signs in to Appsmith with:
+
+```sql
+SELECT public.mp_setting_grant_admin('<Appsmith user email>');
+SELECT public.mp_setting_revoke_admin('<Appsmith user email>');  -- to take it back
+```
+
+The database trusts the identity that Appsmith sends, so limit who can edit the Appsmith application and who can use
+its datasources. Choosing the tax classification additionally needs an ERPNext user with **Accounts Manager**.
+
+### Retire the old culture listings
+
+Only after the new listings are accepted on the storefront, and only listing by listing:
+[retirement and its read-only preflight](lc-listing-retirement.md).
+
+### Roll back
+
+1. Set published family parents to **Private** in WooCommerce. An earlier plugin refuses stock updates for these
+   variations, so they must not stay on sale.
+2. Disable culture specifications. Fulfil or cancel orders that hold flask volume.
+3. Pause the same writers, restore the previous Appsmith export and the previous RootedOps revision, and refresh the
+   ERPNext app and WordPress plugin from it. `commerce_release.py` does not go backwards; use each component's own
+   procedure.
+4. Keep the database migrations. `schema/pgsql/rollback/116_lc_package_to_order.sql`, then `115_product_families.sql`,
+   remove them only while no flask hold, preparation record or storefront variation exists.
+
+Restoring the MushroomProcess dump discards everything recorded since and needs a separate decision.
 
 ## Recurring Commercial Catalog Publication (`#86`)
 
