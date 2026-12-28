@@ -1633,16 +1633,38 @@ The payment is recorded and stays recorded. Never record it again. The MushroomP
 
 | Code | Meaning | What to do |
 | --- | --- | --- |
-| `erp:permission:<document>:<permission>` | The order worker's ERPNext role lacks this permission | [Reconcile the identity](identity-and-access.md#erpnext-integration-identities), then resume |
-| `erp:permission` | ERPNext refused, but all needed permissions are present | Read the log below; a proxy in front of ERPNext can also refuse |
+| `erp:permission:<document>:<permission>` | ERPNext refused this permission on this type of document | Run `erp-access` below. If it lists the permission under `missing`, [reconcile the identity](identity-and-access.md#erpnext-integration-identities). If not, a rule about this one document refused: use the [posting trial](#find-out-why-erpnext-refuses-a-posting). Then resume |
+| `erp:permission` | The request was refused without a named document | Read the log below. If ERPNext has no entry with that time, a proxy in front of it refused |
 | `erp:transport`, `erp:invalid_response`, `erp:http_error` | ERPNext did not answer, the answer was lost, or it reported an error | Wait for the next attempt; it reads what exists and never posts twice. If the code stays for more than an hour, read the log below |
 | `woo_error` | ERPNext is posted, WooCommerce did not confirm | Nothing, or check WooCommerce; ERPNext is not called again |
 
-ERPNext logs each refusal with a correlation ID and the names of the functions that led to it, without customer data:
+ERPNext logs each refusal with the correlation ID that the order worker also logs, the refused document type and permission, and the code locations that led to it, without customer data:
 
 ```bash
 sudo docker exec erpnext-backend sh -c 'grep -h post_receipt /home/frappe/frappe-bench/logs/rootedops_commerce.log "/home/frappe/frappe-bench/sites/$1/logs/rootedops_commerce.log" 2>/dev/null | tail -3' _ "$ERP_SITE"
 ```
+
+###### Find out why ERPNext refuses a posting
+
+A role can be complete and ERPNext still refuses one document, for example because of a *User Permission* of the worker's user, or a script or workflow of the site. The posting trial posts the order as that user, always rolls everything back, and names the refusal. It commits, queues, mails and sends nothing. While it runs, for a few seconds, the order is locked.
+
+```bash
+sudo docker exec -i -w /home/frappe/frappe-bench/sites erpnext-backend ../env/bin/python - "$ERP_SITE" "$ORDER_ID" \
+  < erpnext/apps/rootedops_commerce/rootedops_commerce/posting_trial.py
+```
+
+| Answer | Meaning |
+| --- | --- |
+| `posted: true`, `rolled_back: true` | Posting works. Resume the receipt |
+| `level: role` | The role lacks `permission` on `document_type`. Reconcile the identity |
+| `level: document`, `user_permissions_on` is not empty | A User Permission limits the worker's user to certain documents. The reviewed identity has none. Look at them in ERPNext under *User Permissions* and remove the one that nobody approved |
+| `level: document`, `user_permissions_on` is empty | `site_rules` names scripts, workflows and hooks for these documents; `step` and `frames` name the place |
+| `reason` | The order or the receipt was refused by a check, not by a permission |
+| `rolled_back: false` | Another posting may have run at the same time. Check the order before you do anything else |
+
+Do not add a role or an administrator permission to get past a refusal.
+
+###### Commands of the order worker
 
 Run the order worker's commands with its own configuration and environment, as a one-time unit:
 
