@@ -219,10 +219,12 @@ class Standing:
             record['deployment']['timers'] = [t for t in record['deployment']['timers'] if t not in units]
             if not record['deployment']['timers']:
                 del record['deployment']
+        if record and record.get('endpoints'):
+            record['endpoints'] = [u for u in record['endpoints'] if u not in units]
 
     def paused(self, record=None):
         """Units that a backup or upgrade stopped and will start again."""
-        found = set(((record or {}).get('deployment') or {}).get('timers', []))
+        found = set(((record or {}).get('deployment') or {}).get('timers', [])) | set((record or {}).get('endpoints', []))
         for name in PAUSED:
             if (self.run_dir / name).is_file():
                 found |= set((self.run_dir / name).read_text().split())
@@ -395,8 +397,9 @@ class Standing:
                 databases[f'{name}:{setting}'] = identity
         return dict(version=1, machine=self.machine(), components=components, databases=databases, firewall=self.firewall()), bodies, refused
 
-    def enroll(self, confirm=None):
-        """Review, and with the digest record, the running installation. The only way to release a fence."""
+    def enroll(self, confirm=None, drop=()):
+        """Review, and with the digest record, the running installation. The only way to release a fence.
+        A component that is authorized or was approved earlier is left out only when drop names it."""
         with self.locked(), self.backup_lock():
             try:
                 previous = self.load()
@@ -409,17 +412,22 @@ class Standing:
             if not record['machine'].get('machine_id') or not (record['machine'].get('serial') or record['machine'].get('macs')):
                 raise Refused('This machine reports no stable identity, so a copy of it could not be told apart')
             fence = self.fenced()
-            facts = dict(machine=record['machine'], fence=fence, not_covered=refused, firewall=record['firewall'],
+            forgets = sorted(set(previous['components'] if previous else ()) - set(record['components']) - set(refused))
+            lost = sorted((set(refused) | set(() if fence else forgets)) - set(drop))  # a fence revoked them on purpose
+            facts = dict(machine=record['machine'], fence=fence, not_covered=refused, forgets=forgets, dropped=sorted(drop), firewall=record['firewall'],
                          databases={k: {n: v[n] for n in v if n != 'position'} for k, v in record['databases'].items()},
                          components={k: {n: v[n] for n in v if n != 'recorded_at'} for k, v in record['components'].items()})
             digest = sha(json.dumps(facts, sort_keys=True).encode())
             report = dict(ok=True, enrolled=False, enrollment_sha256=digest, releases_fence=fence, not_covered=refused,
-                          firewall_tables=sorted(record['firewall']), forgets=sorted(set(previous['components'] if previous else ()) - set(record['components'])),
+                          firewall_tables=sorted(record['firewall']), forgets=forgets, needs_a_decision=lost,
                           components={k: v['units'] for k, v in record['components'].items()})
             if confirm is None:
                 return report
             if confirm != digest:
                 raise Refused('The installation differs from what was reviewed. Review it again')
+            if lost:
+                raise Refused('A reboot would no longer start: ' + ', '.join(lost) + '. Correct the reason that not_covered names, '
+                              'or leave a component out on purpose with --drop COMPONENT')
             record.update(enrolled_at=now())
             for component, found in record['components'].items():
                 if found['units'] == (before := (previous or {'components': {}})['components'].get(component, {})).get('units') and before.get('hold'):
@@ -580,6 +588,37 @@ class Standing:
                 if not timers:  # it started them again
                     self.note_session(started=[u for c in record['components'].values() for u in c['units'] if self.active(u) == 'active'])
             return (record.get('deployment') or {}).get('timers', [])
+
+    # --- renewed settings (commerce_projection_refresh.py)
+    def expect(self, component, files, marker_sha256, stopped):
+        """Before an upgrade renews settings: record what they will be, and the endpoints that it stops meanwhile."""
+        if not self.enrolled():
+            return
+        with self.locked():
+            record = self.load()
+            found = record['components'].get(component)
+            if not found:
+                return  # running, but not covered; status says so
+            for name, digest in files.items():
+                if name in found['files']:
+                    found['files'][name]['sha256'] = digest
+                if found['policy'] and found['policy'] == dict(found['policy'], place='run', name=name):
+                    found['policy']['sha256'] = digest
+            if marker_sha256:
+                found['marker_sha256'] = marker_sha256
+            record['endpoints'] = sorted(set(record.get('endpoints', [])) | set(stopped))
+            self.save(record)
+
+    def stopped_endpoints(self):
+        """Endpoints that an upgrade stopped and has not started again. One that is held or revoked is not listed."""
+        return self.load().get('endpoints', []) if self.enrolled() else []
+
+    def endpoints_started(self, units):
+        with self.locked():
+            record = self.load()
+            record['endpoints'] = sorted(set(record.get('endpoints', [])) - set(units))
+            self.save(record)
+            self.note_session(started=units)
 
     def observe(self):
         """Follow plain systemctl start and stop, and rm of a marker. Runs at shutdown, before the units stop."""
@@ -756,7 +795,7 @@ class Standing:
                 record['databases'][key] = identity
             self.stage(component, found)
             self.note_session(staged=[component])
-        interrupted = set((record.get('deployment') or {}).get('timers', []))
+        interrupted = set((record.get('deployment') or {}).get('timers', [])) | set(record.get('endpoints', []))
         for unit in found['units']:
             if unit not in wanted:
                 report['held'].append(unit)
@@ -806,7 +845,7 @@ class Standing:
             for unit in (*BOOT_UNITS, 'docker.service'):
                 if self.show(unit, 'UnitFileState')[0] != 'enabled':
                     attention.append(f'{unit} is not enabled' + ('' if unit == 'docker.service' else '. Run enroll'))
-            if (record.get('deployment') or {}).get('timers'):
+            if (record.get('deployment') or {}).get('timers') or record.get('endpoints'):
                 attention.append('A deployment was interrupted. Run it again')
         try:
             last = json.loads((self.run_dir / 'commerce-resume.json').read_text())

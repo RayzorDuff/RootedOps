@@ -371,21 +371,38 @@ class Release:
         return dict(done('current' if not differ and previous == revision else 'pending', units=differ, last_revision=previous),
                     **self.renewals())
 
-    def renewals(self):
-        """Components that still run with an earlier credential. Renewing one needs its own reviewed activation."""
-        if not self.args.dotenv.is_file() or not os.access(self.args.run_dir, os.R_OK | os.X_OK):
+    def drift(self):
+        """Runtime settings of authorized components that differ from .env. Read as root: their folder is private."""
+        if not self.args.dotenv.is_file() or not any((self.args.systemd_dir / n).is_file() for n in deploy.SYSTEMD_UNITS):
             return {}
+        result = self.call(self.standing_command('projections', '--dotenv', self.args.dotenv))
+        try:
+            return json.loads(result.stdout)
+        except ValueError:
+            return {} if not result.returncode else dict(unreadable=True)
+
+    def renewals(self):
+        """Components that still run with earlier settings. An upgrade renews credentials; a wider change needs its own activation."""
+        drift, report = self.drift(), {}
+        if drift.get('unreadable'):
+            return dict(state='blocked', reason='The runtime settings of the commerce services could not be compared with .env')
+        if drift.get('refused'):
+            return dict(state='blocked', settings_to_review=drift['refused'],
+                        reason='.env changes what these components reach or do. Install and activate each one again: ' + ', '.join(sorted(drift['refused'])))
+        if drift.get('refresh') or drift.get('endpoints_to_start'):
+            report = dict(state='pending', settings_to_renew=drift['refresh'], endpoints_to_start=drift.get('endpoints_to_start', []))
+        if not self.args.dotenv.is_file() or not os.access(self.args.run_dir, os.R_OK | os.X_OK):
+            return report
         checkout = deploy.scoped.refresh_checkout_catalog(self.args.dotenv, self.args.run_dir, deploy.project_env, dry_run=True)
         if checkout == 'catalog_settings_missing':
             return dict(state='blocked', reason='Checkout cannot read products from ERPNext. Set '
                         + ' and '.join(deploy.scoped.CHECKOUT_CATALOG_SETTINGS) + ' in .env')
-        stale = deploy.scoped.stale_projections(self.args.dotenv, self.args.run_dir, deploy.project_env)
-        report = {}
+        stale = set(deploy.scoped.stale_projections(self.args.dotenv, self.args.run_dir, deploy.project_env)) - set(drift.get('refresh', {}))
         if checkout == 'pending':
-            stale.remove('checkout-tax')
+            stale.discard('checkout-tax')
             report.update(state='pending', checkout_products='apply lets checkout read products and classifications from ERPNext')
-        if stale:
-            report.update(credentials_to_renew=stale, renew_note='.env changed after these components were installed. Install and activate each one again')
+        if stale:  # not authorized, so nothing runs with them
+            report.update(credentials_to_renew=sorted(stale), renew_note='.env changed after these components were installed. Install and activate each one again')
         return report
 
     def service_command(self, *extra):
@@ -489,7 +506,8 @@ class Release:
         pending = [n for n, r in report.items() if r['state'] == 'pending']
         blocked = [n for n, r in report.items() if r['state'] == 'blocked']
         facts = dict(version=1, sources={k: v['revision'] for k, v in report['sources'].items() if isinstance(v, dict)}, profile=self.profile, pending=pending,
-                     n8n=[report['n8n_workflows'].get(k) for k in ('import_unpublished', 'publish_again')])
+                     n8n=[report['n8n_workflows'].get(k) for k in ('import_unpublished', 'publish_again')],
+                     settings=report['host_services'].get('settings_to_renew', {}))
         return dict(ok=not blocked, blocked=blocked, pending=pending, steps=report, writers_authorized=False, facts=facts,
                     plan_sha256=hashlib.sha256(json.dumps(facts, sort_keys=True).encode()).hexdigest())
 

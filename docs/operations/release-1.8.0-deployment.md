@@ -74,6 +74,8 @@ python3 scripts/commerce_release.py apply --confirm-plan-sha256 "$PLAN"
 
 Hold the writers for this part as in [the commerce deployment steps](commerce.md#deploy). `erpnext_app` should report current.
 
+Read `settings_to_renew` in the plan. These are credential settings the apply writes into the runtime files of authorized components; see [changed settings during an upgrade](commerce-release-b.md#changed-settings-during-an-upgrade). Any other difference stops the upgrade before it changes anything. The plan's WordPress step includes the updated fulfillment plugin, which must be deployed together with the stock publisher.
+
 ## 6. Verify and resume
 
 ```bash

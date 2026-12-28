@@ -179,6 +179,8 @@ install_cmd=("${host[@]}" install --dotenv "$ENV_FILE" --in-place-upgrade --role
 if (( ! SKIP_SYSTEMD )); then
   if ! plan=$("${install_cmd[@]}" --dry-run --caller-drains-workers); then
     echo "$plan" >&2
+    # The reason last, where it is read.
+    "$PYTHON_BIN" -B -c 'import json,sys; print("BLOCKED:", ", ".join(json.load(sys.stdin)["blockers"]))' <<<"$plan" >&2 || true
     exit 1
   fi
   echo "$plan"
@@ -370,8 +372,10 @@ import json,sys
 before, after = map(json.loads, sys.argv[1:3])
 resumed, held = set(sys.argv[3].split()), set(sys.argv[4].split())
 def state(plan):
-    return {u for u in plan["active_services"] if u.endswith(".timer") or u in
+    return {u for u in plan["active_services"] if u.endswith((".timer", ".socket")) or u in
             ("rootedops-order-operator.service", "rootedops-order-receiver.service", "rootedops-checkout-tax.service")}
+# An endpoint that an interrupted upgrade had stopped is running again now.
+resumed |= set((before.get("runtime_settings") or {}).get("endpoints_to_start", []))
 if (state(before) | resumed) - held != state(after) or not held and before["authorization_markers"] != after["authorization_markers"]:
     sys.exit("Deployment changed service or authorization state")
 ' "$plan" "$after" "${paused[*]:-}" "${held[*]:-}"

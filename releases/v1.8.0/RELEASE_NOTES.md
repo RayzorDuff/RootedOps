@@ -8,11 +8,13 @@ This release turns the shared infrastructure into a working commerce backbone be
 - **Orders and money**: Colorado checkout tax from current official GIS evidence, administrator-entered and cash orders, exact accounting of cash and card receipts in ERPNext, and unattended completion only under reviewed policies.
 - **Customers**: each fulfillment step for shipping, local delivery and pickup is announced through WooCommerce's own mail.
 - **Operations**: one plan, apply and verify path for commerce upgrades, authorized components resume after a reboot, and a coordinated path for installation, upgrade and recovery.
+- **Changed credentials**: an upgrade renews the runtime files of authorized commerce components when a credential in `.env` changed, so they still start after a reboot. A wider change stops the upgrade before anything changes.
+- **Retired stock**: a disabled listing that is not published can now be set to zero stock.
 - **ERPNext upgrades**: one reviewed command path backs up, holds writers, deploys, checks and resumes, and can return the application code to the previous revision. See [ERPNext application upgrades](../../docs/operations/erpnext-deployment.md).
 - **Payroll**: finalization no longer waits on email or leaves partial results; salary slip email is queued with a status per slip. See [payroll finalization](../../docs/operations/payroll-finalization.md).
 - **Salary slip PDFs**: ERPNext no longer builds public links with its internal port, which made PDF rendering hang. Deployment sets the public URL from `ERPNEXT_PUBLIC_URL` and checks that PDFs render from the backend and workers.
 - **ERPNext images**: the persistent image is now the only source of RootedOps application code, so recreating containers or rebuilding the apps volume can no longer bring back older files.
-- **AgentWorks 0.1.0**: managed AI worker infrastructure with repository-scoped GitHub access, one-command deployment with rollback, and handover of work between worker accounts. See its [release notes](../../docs/agentworks/releases/0.1.0.md). Its production acceptance is outstanding.
+- **AgentWorks 0.1.0**: managed AI worker infrastructure with repository-scoped GitHub access, one-command deployment with rollback, and handover of work between worker accounts. See its [release notes](../../docs/agentworks/releases/0.1.0.md). Deployed to production and passed its automated checks; interactive and repeat-deployment acceptance are outstanding.
 - **Database upgrades**: new installations load current base schemas, and MushroomProcess upgrades run only what changed since the installed release.
 
 ## Upgrading from 1.7.0

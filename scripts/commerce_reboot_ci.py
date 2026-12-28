@@ -277,6 +277,8 @@ def paused():
 
 
 UPGRADE = 'sudo -u dankmushrooms bash /home/dankmushrooms/RootedOps/scripts/deploy_commerce.sh --skip-inbox-schema'
+# Its final check cannot read this file. No worker reads it, so nothing else fails.
+FAILING_UPGRADE = 'echo damaged > /root/damaged.json; ' + UPGRADE + ' --receiver-config /root/damaged.json'
 
 
 @case('4. Repeated deployments with the ordinary upgrade command change nothing')
@@ -294,10 +296,9 @@ def repeated():
 @case('5. After an interrupted deployment and a power loss its timers wait for a successful one')
 def interrupted():
     # The final check of the upgrade fails after its first change.
-    host.ssh('mv /home/dankmushrooms/RootedOps/erpnext/apps/rootedops_commerce /home/dankmushrooms/aside')
-    failed = host.ssh(UPGRADE, check=False)
+    failed = host.ssh(FAILING_UPGRADE, check=False)
     assert failed.returncode and 'PARTIAL INSTALL' in failed.stderr, failed.stdout[-1500:] + failed.stderr[-1500:]
-    host.ssh('mv /home/dankmushrooms/aside /home/dankmushrooms/RootedOps/erpnext/apps/rootedops_commerce; sync')
+    host.ssh('sync')
     host.queue('interrupted')
     host.power_loss()
     result = host.resumed()
@@ -309,6 +310,75 @@ def interrupted():
     host.completed('interrupted')
     host.reboot()
     host.resumed()
+    expect(host.active(), set(UNITS), 'running components')
+
+
+DOTENV = '/home/dankmushrooms/RootedOps/.env'
+
+
+def renew(name, value):
+    """Another value for one setting of .env, as an operator would write it."""
+    host.ssh(f'grep -v "^{name}=" {DOTENV} > /root/new-dotenv; echo "{name}={value}" >> /root/new-dotenv; cat /root/new-dotenv > {DOTENV}')
+
+
+def refusal(result):
+    units = host.ssh('systemctl --failed --no-legend --plain; for u in $(systemctl list-units --all --plain --no-legend "rootedops-*.service" "dank-usps-*.service" | cut -d" " -f1); do '
+                     'systemctl show $u -p Id -p ActiveState -p Result | paste -sd" "; done; journalctl -b --no-pager -o short -u "rootedops-*" -u "dank-usps-*" | grep -viE "started|starting|finished|deactivated|consumed" | tail -12', check=False).stdout
+    return f'exit {result.returncode}: {result.stderr[-500:]}\n{units[-2800:]}'
+
+
+@case('5a. An upgrade renews changed credentials, keeps what was off, and a reboot still works')
+def drift():
+    host.deploy('hold --component stock')
+    markers = host.ssh('cd /run/rootedops && ls *-authorized').stdout
+    renew('ERP_AUTHORIZATION', 'token order:renewed-one')
+    renew('MP_SHIPPING_USPS_CLIENT_SECRET', 'renewed-one')
+    renew('MP_SHIPPING_USPS_PICKUP_ENABLED', 'false')
+    affected = {'admission', 'catalog-requests', 'usps-label', 'usps-tracking'}
+    expect({a.partition(':')[0] for a in attention()}, affected, 'attention before the upgrade')
+    expect(set(json.loads(host.deploy(f'projections --dotenv {DOTENV}').stdout)['refresh']), affected, 'what the upgrade would renew')
+    for _ in range(2):  # a repeat finds nothing to renew
+        text = host.ssh(UPGRADE)
+        assert 'renewed-one' not in text.stdout + text.stderr
+        expect((host.active(), attention()), (set(UNITS) - {'stock'}, []), 'after the upgrade')
+        expect(json.loads(host.deploy(f'projections --dotenv {DOTENV}').stdout)['refresh'], {}, 'left to renew')
+    expect(host.ssh('cd /run/rootedops && ls *-authorized').stdout, markers, 'authorizations')
+    host.ssh('cd /run/rootedops && grep -q renewed-one commerce-order-worker.env && grep -q renewed-one commerce-catalog-requests.env && grep -q renewed-one mp-shipping.env')
+    host.reboot()
+    expect(host.resumed()['ok'], True, 'boot service')
+    expect(host.active(), set(UNITS) - {'stock'}, 'running components')
+    host.deploy('resume --component stock')
+
+
+@case('5b. A wider change stops the upgrade before it changes anything')
+def wider():
+    for _ in range(25):  # the check only reads, so workers that run meanwhile never block it
+        checked = host.ssh(UPGRADE + ' --dry-run', check=False)
+        assert not checked.returncode, refusal(checked)
+    host.ssh(f'cp -a {DOTENV} /root/narrow')
+    renew('MP_SHIPPING_USPS_PICKUP_ENABLED', 'true')
+    before = host.ssh('cd /run/rootedops && sha256sum *-authorized *.env').stdout
+    refused = host.ssh(UPGRADE, check=False)
+    assert refused.returncode and 'reviewed_activation_required:usps-label:MP_SHIPPING_USPS_PICKUP_ENABLED' in refused.stderr, refused.stderr[-1500:]
+    expect((host.ssh('cd /run/rootedops && sha256sum *-authorized *.env').stdout, host.active()), (before, set(UNITS)), 'after the refusal')
+    host.ssh(f'cat /root/narrow > {DOTENV}')
+
+
+@case('5c. An upgrade interrupted after it renewed credentials is finished by the next one')
+def drift_interrupted():
+    renew('ERP_AUTHORIZATION', 'token order:renewed-two')
+    failed = host.ssh(FAILING_UPGRADE, check=False)
+    if 'PARTIAL INSTALL' not in failed.stderr:
+        raise AssertionError(refusal(failed))
+    host.ssh('sync')
+    host.power_loss()
+    expect(set(host.resumed()['refused']), set(TIMERS), 'components kept off')
+    host.ssh(UPGRADE)
+    expect((host.active(), attention()), (set(UNITS), []), 'after the repeated upgrade')
+    host.queue('renewed')
+    host.completed('renewed')
+    host.reboot()
+    expect(host.resumed()['ok'], True, 'boot service')
     expect(host.active(), set(UNITS), 'running components')
 
 
@@ -402,23 +472,28 @@ def clone():
     global host
     host.queue('clone')
     host.completed('clone')
-    host.queue('for-the-original')
     host.shut_down()
     original = host
     subprocess.run(['qemu-img', 'create', '-q', '-f', 'qcow2', '-b', str(original.disk), '-F', 'qcow2', str(WORK / 'clone.qcow2')], check=True)
     host = Machine(WORK / 'clone.qcow2', '51113333', '52:54:00:00:00:02')
     host.power_on()
     expect(host.ended(), 3, 'boot service of the copy')
+    # Work that waits on the copy. Queued before the copy was made, the original could still complete it.
+    host.ssh('for i in $(seq 90); do docker exec mushroomprocess-bridge-postgres pg_isready -q -U postgres -d mushroomprocess_bridge && exit 0; sleep 1; done; exit 1')
+    host.queue('on-the-copy')
     host.reboot()
     expect((host.ended(), host.active()), (3, set()), 'the copy after another reboot')
     host.ssh('! ls /run/rootedops/*-authorized /run/rootedops/*.env 2>/dev/null')
-    assert any('another machine' in a for a in attention())
-    assert not [line for line in host.effects() if line.endswith(' for-the-original')]
+    found = attention()
+    assert any('another machine' in a for a in found), found
+    time.sleep(10)  # longer than one interval of every worker
+    expect([line for line in host.effects() if line.endswith(' on-the-copy')], [], 'operations of the copy')
     host.process.kill()
     host.process.wait()
     host = original
     host.power_on()
     expect(host.resumed()['ok'], True, 'boot service of the original')
+    host.queue('for-the-original')
     host.completed('for-the-original')
 
 

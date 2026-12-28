@@ -56,9 +56,20 @@ class PreflightTests(unittest.TestCase):
             return PRODUCT if path.startswith("products/") else []
 
         self.assertTrue(preflight.report([5], {"rows": [ROW]}, get)["ready"])
-        self.assertEqual(["products/5", "orders?product=5&status=pending,processing,on-hold&per_page=100"], seen)
+        self.assertEqual(["products/5", "orders?product=5&status=pending,processing,on-hold&per_page=100&page=1"], seen)
         self.assertFalse(preflight.report([], {"rows": []}, get)["ready"])
 
+
+    def test_every_page_of_open_orders_is_read_or_the_run_fails(self):
+        def get(path):
+            page = int(path.rsplit("=", 1)[1])
+            return [{"id": page * 1000 + n} for n in range(100 if page < 3 else 1)]
+
+        self.assertEqual(201, len(preflight.open_order_ids(get, 5)))
+        with self.assertRaisesRegex(ValueError, "completely"):
+            preflight.open_order_ids(get, 5, pages=2)
+        with self.assertRaisesRegex(ValueError, "order list"):
+            preflight.open_order_ids(lambda path: {"code": "error"}, 5)
 
     def test_unknown_stock_is_not_zero(self):
         result = self.run_one(product={**PRODUCT, "stock_quantity": None})
