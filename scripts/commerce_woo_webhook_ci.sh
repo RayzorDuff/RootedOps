@@ -47,6 +47,10 @@ cp wordpress/dank-mu-plugins/rootedops-fulfillment.php "$fixture/wordpress/wp-co
 "$COMMERCE_WP_CLI" config set ROOTEDOPS_MP_WOO_ENABLED true --raw
 "$COMMERCE_WP_CLI" config set ROOTEDOPS_MP_CASH_ENABLED true --raw
 "$COMMERCE_WP_CLI" config set ROOTEDOPS_MP_WOO_CUTOFF 0 --raw
+if [[ "${COMMERCE_APPSMITH_PUBLISH:-}" == 1 ]]; then
+  source "$GITHUB_WORKSPACE/scripts/commerce_appsmith_publish_ci.sh"
+  exit 0
+fi
 "$COMMERCE_WP_CLI" eval-file "$GITHUB_WORKSPACE/scripts/commerce_woo_publication_ci.php"
 "$COMMERCE_WP_CLI" eval-file "$GITHUB_WORKSPACE/scripts/commerce_wordpress_hostname_ci.php" seed
 mkdir -m 700 "$fixture/hostname-private"

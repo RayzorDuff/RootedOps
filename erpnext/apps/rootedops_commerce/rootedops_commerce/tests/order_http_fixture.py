@@ -205,3 +205,11 @@ def refund_line(invoice, item, tax, cash_account):
     payment.submit()
     frappe.db.commit()
     print(json.dumps(dict(credit_note=note.name, payment=payment.name)))
+
+
+def setup_publisher(email):
+    """The browser operator as an ERPNext user who may review tax classifications."""
+    _disposable()
+    frappe.get_doc(dict(doctype='User', email=email, first_name='Synthetic manager', send_welcome_email=0,
+                        roles=[dict(role='Accounts Manager')])).insert()
+    frappe.db.commit()
