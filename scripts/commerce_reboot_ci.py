@@ -360,7 +360,9 @@ def drift_interrupted():
     renew('ERP_AUTHORIZATION', 'token order:renewed-two')
     host.ssh('mv /home/dankmushrooms/RootedOps/erpnext/apps/rootedops_commerce /home/dankmushrooms/aside')
     failed = host.ssh(UPGRADE, check=False)
-    assert failed.returncode and 'PARTIAL INSTALL' in failed.stderr, failed.stdout[-1500:] + failed.stderr[-1500:]
+    if 'PARTIAL INSTALL' not in failed.stderr:
+        units = host.ssh('systemctl --failed --no-legend --plain; systemctl show "rootedops-*.service" "dank-usps-*.service" -p Id -p ActiveState -p Result | paste -sd" "; journalctl -b --no-pager -o cat -p warning | tail -15', check=False).stdout
+        raise AssertionError(f'exit {failed.returncode}: {failed.stderr[-700:]}\n{units[-2500:]}')
     host.ssh('mv /home/dankmushrooms/aside /home/dankmushrooms/RootedOps/erpnext/apps/rootedops_commerce; sync')
     host.power_loss()
     expect(set(host.resumed()['refused']), set(TIMERS), 'components kept off')

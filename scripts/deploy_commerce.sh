@@ -179,6 +179,8 @@ install_cmd=("${host[@]}" install --dotenv "$ENV_FILE" --in-place-upgrade --role
 if (( ! SKIP_SYSTEMD )); then
   if ! plan=$("${install_cmd[@]}" --dry-run --caller-drains-workers); then
     echo "$plan" >&2
+    # The reason last, where it is read.
+    "$PYTHON_BIN" -B -c 'import json,sys; print("BLOCKED:", ", ".join(json.load(sys.stdin)["blockers"]))' <<<"$plan" >&2 || true
     exit 1
   fi
   echo "$plan"
