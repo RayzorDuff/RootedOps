@@ -320,9 +320,14 @@ def renew(name, value):
     host.ssh(f'grep -v "^{name}=" {DOTENV} > /root/new-dotenv; echo "{name}={value}" >> /root/new-dotenv; cat /root/new-dotenv > {DOTENV}')
 
 
+def refusal(result):
+    units = host.ssh('systemctl --failed --no-legend --plain; for u in $(systemctl list-units --all --plain --no-legend "rootedops-*.service" "dank-usps-*.service" | cut -d" " -f1); do '
+                     'systemctl show $u -p Id -p ActiveState -p Result | paste -sd" "; done; journalctl -b --no-pager -o short -u "rootedops-*" -u "dank-usps-*" | grep -viE "started|starting|finished|deactivated|consumed" | tail -12', check=False).stdout
+    return f'exit {result.returncode}: {result.stderr[-500:]}\n{units[-2800:]}'
+
+
 @case('5a. An upgrade renews changed credentials, keeps what was off, and a reboot still works')
 def drift():
-    host.ssh(f'cp -a {DOTENV} /root/before-drift')
     host.deploy('hold --component stock')
     markers = host.ssh('cd /run/rootedops && ls *-authorized').stdout
     renew('ERP_AUTHORIZATION', 'token order:renewed-one')
@@ -346,6 +351,9 @@ def drift():
 
 @case('5b. A wider change stops the upgrade before it changes anything')
 def wider():
+    for _ in range(25):  # the check only reads, so workers that run meanwhile never block it
+        checked = host.ssh(UPGRADE + ' --dry-run', check=False)
+        assert not checked.returncode, refusal(checked)
     host.ssh(f'cp -a {DOTENV} /root/narrow')
     renew('MP_SHIPPING_USPS_PICKUP_ENABLED', 'true')
     before = host.ssh('cd /run/rootedops && sha256sum *-authorized *.env').stdout
@@ -361,8 +369,7 @@ def drift_interrupted():
     host.ssh('mv /home/dankmushrooms/RootedOps/erpnext/apps/rootedops_commerce /home/dankmushrooms/aside')
     failed = host.ssh(UPGRADE, check=False)
     if 'PARTIAL INSTALL' not in failed.stderr:
-        units = host.ssh('systemctl --failed --no-legend --plain; systemctl show "rootedops-*.service" "dank-usps-*.service" -p Id -p ActiveState -p Result | paste -sd" "; journalctl -b --no-pager -o cat -p warning | tail -15', check=False).stdout
-        raise AssertionError(f'exit {failed.returncode}: {failed.stderr[-700:]}\n{units[-2500:]}')
+        raise AssertionError(refusal(failed))
     host.ssh('mv /home/dankmushrooms/aside /home/dankmushrooms/RootedOps/erpnext/apps/rootedops_commerce; sync')
     host.power_loss()
     expect(set(host.resumed()['refused']), set(TIMERS), 'components kept off')
@@ -370,8 +377,6 @@ def drift_interrupted():
     expect((host.active(), attention()), (set(UNITS), []), 'after the repeated upgrade')
     host.queue('renewed')
     host.completed('renewed')
-    host.ssh(f'cat /root/before-drift > {DOTENV}')
-    host.ssh(UPGRADE)
     host.reboot()
     expect(host.resumed()['ok'], True, 'boot service')
     expect(host.active(), set(UNITS), 'running components')
