@@ -8,5 +8,7 @@ While the major number is 0: a **patch** fixes behaviour and needs no migration 
 
 Release candidate. Not tagged, not deployed and not live qualified. See [release notes](releases/0.1.0.md).
 
-- Added: multi-repository workspaces, maintenance hold, deployment command, nginx boot retry, isolated worker containers, check monitor, publication handoff verifier, release manifest and installed stamp.
+- Added: multi-repository workspaces, maintenance hold, one-command deployment with rollback, nginx boot retry, worker containers with an egress gate, cross-account reassignment, session continuation, bounded history search, legacy workspace retirement, check monitor, publication handoff verifier, release manifest and installed stamp, `rootedops-github grant`.
+- Changed: the Dell watchdog stops sustained paging even while a run progresses; a failed or stalled session no longer counts against a model.
+- Fixed: recovery and inventory no longer treat other processes' sockets as open files in a workspace.
 - Changed: `authorize-repo` adds access instead of replacing it. Operator action: use `withdraw-repo` or `--replace` to narrow, and reinstall the broker.

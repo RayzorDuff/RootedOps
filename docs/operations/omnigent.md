@@ -137,6 +137,19 @@ Confirm `uv` is installed, the systemd user service has the intended PATH (inclu
 3. Run a supervised synthetic read-only check (`wc -l fixture.txt`): confirm the UI displays the exact command, approve once and verify output/exit status, then deny a second request and confirm no execution occurs.
 4. Keep unattended shell and edit execution disabled until independent OS-level filesystem and network containment checks pass on a synthetic canary workspace.
 
+## Native provider sign-in and fresh hosts
+
+Sign in one dedicated Linux account at a time, under that account, with `PATH="$HOME/.local/bin:$PATH"`, and never log out a session that is running. Repository access comes from the [GitHub App broker](omnigent-github-app.md), not from copied keys or tokens.
+
+- Codex: `codex login`, then `codex login status`. Choose the subscription, not a billed API key.
+- Antigravity: `agy login`, then `agy login --status` and `agy models`.
+- Claude Code: `claude auth login`, then `claude auth status`. Choose the intended Team seat, not metered Console or extra usage.
+- A provider API key is entered only at the provider tool's own protected prompt, in a terminal outside Omnigent's recorded conversations; never in a prompt, comment, command argument or `.env`.
+
+Signed in is not execution-ready: run the inventory below and qualify capabilities separately. Sign-in never authorizes paid fallback.
+
+On a replacement host, sign in again and create new scoped keys rather than restoring provider token caches, then revoke the old ones once the replacement is confirmed. Never restore a sign-in into a different account. A recovered test host gets its own identities and is never connected with production credentials.
+
 ## Read-only native worker inventory
 
 From the RootedOps checkout, a trusted production operator with existing permission to assume the dedicated native execution accounts can run:
