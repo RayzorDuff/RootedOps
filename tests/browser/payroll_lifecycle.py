@@ -100,9 +100,19 @@ def bounded(page, function, arg=None, seconds=90):
     )
 
 
+def close_dialogs(page):
+    """A dialog ignores a close while it is still fading in, so repeat until none is left."""
+    for _attempt in range(50):
+        page.wait_for_timeout(400)
+        if not page.locator(".modal:visible").count():
+            return
+        bounded(page, "() => { frappe.hide_msgprint(true); $('.modal.show').modal('hide'); }")
+    raise AssertionError("A dialog could not be closed")
+
+
 def run_button(page, label):
     step(label)
-    bounded(page, "() => { frappe.hide_msgprint(true); }")
+    close_dialogs(page)
     group = page.locator(".inner-group-button:visible", has_text="RootedOps Payroll")
     group.locator("button").first.click()
     item = page.get_by_text(label, exact=True).filter(visible=True)
@@ -208,7 +218,7 @@ def journey(base, seed, output):
             assert {row["status"] for row in statuses} == {"Queued for Delivery"}, statuses
 
             # PAY-20: the open form is current and saves without a timestamp error.
-            bounded(page, "() => { frappe.hide_msgprint(true); }")
+            close_dialogs(page)
             step("save the open form again")
             bounded(page, "async () => { cur_frm.dirty(); await cur_frm.save(); }")
             expect(page.locator(".modal.show", has_text="has been modified")).to_have_count(0)
@@ -218,7 +228,7 @@ def journey(base, seed, output):
             assert "Salary Slips Already Submitted: 2" in dialog(page, "Payroll Finalized")
             assert vouchers(base, token, seed["company"]) == books
 
-            bounded(page, "() => { frappe.hide_msgprint(true); }")
+            close_dialogs(page)
             step("reload and read the lifecycle panel")
             page.reload()
             panel = page.locator(".rootedops-lifecycle")
