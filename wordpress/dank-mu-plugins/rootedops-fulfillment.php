@@ -984,7 +984,8 @@ function rootedops_mp_stock($request) {
             || $product->get_sku() !== $row['sku'] || !$product->get_manage_stock()
             || $product->get_parent_id() !== (int) ($row['parent_woo_id'] ?? 0)
             || $product->get_stock_managed_by_id() !== $id || $product->get_backorders() !== 'no'
-            || $owner->get_meta('_rootedops_source_key', true) !== $row['source_key']
+            // A variation carries its own key; one linked before product families uses its parent's.
+            || ($product->get_meta('_rootedops_source_key', true) ?: $owner->get_meta('_rootedops_source_key', true)) !== $row['source_key']
             || isset($products[$id])) throw new InvalidArgumentException('Exact published stock ownership required');
         $products[$id] = array('product' => $product, 'row' => $row);
         $reduced[$id] = array();

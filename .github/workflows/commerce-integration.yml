@@ -3,7 +3,7 @@ on:
   push:
     paths: ['scripts/commerce_history_*', 'scripts/commerce_frappe_ci.sh', 'scripts/commerce_ecwid_*', 'integrations/commerce/shipment_notifications.py', 'integrations/commerce/paid_completion.py', 'integrations/commerce/cash_orders.py', 'tests/php/commerce-admin-orders-native.php', 'erpnext/apps/rootedops_commerce/rootedops_commerce/routine_cash.py', 'erpnext/apps/rootedops_commerce/rootedops_commerce/worker_access.py', 'erpnext/apps/rootedops_commerce/rootedops_commerce/diagnostics.py', 'erpnext/apps/rootedops_commerce/rootedops_commerce/posting_trial.py', 'erpnext/apps/rootedops_commerce/rootedops_commerce/tests/**', 'scripts/erpnext_identity_frappe.py', 'config/erpnext-integration-identities/**', '.github/workflows/commerce-integration.yml']
   pull_request:
-    paths: ['integrations/commerce/**', 'erpnext/apps/rootedops_commerce/**', 'scripts/erpnext_identity_frappe.py', 'config/erpnext-integration-identities/**', 'tests/test_commerce*', 'tests/php/commerce-*-native.php', 'scripts/commerce_woo_webhook_ci.sh', 'scripts/commerce_history_*', 'wordpress/dank-mu-plugins/rootedops-jurisdiction.php', 'wordpress/dank-mu-plugins/rootedops-fulfillment.php', '.github/workflows/commerce-integration.yml']
+    paths: ['integrations/commerce/**', 'erpnext/apps/rootedops_commerce/**', 'tests/test_commerce*', 'tests/php/commerce-*-native.php', 'scripts/commerce_woo_webhook_ci.sh', 'scripts/commerce_history_*', 'scripts/commerce_product_family_*', 'scripts/commerce_taxed_order_ci.py', 'scripts/commerce_tls_front_ci.py', 'scripts/commerce_appsmith_publish*', 'scripts/commerce_appsmith_publish/**', 'scripts/commerce_woo_rest_bridge_ci.php', 'wordpress/themes/dank-storefront/**', 'wordpress/dank-mu-plugins/rootedops-jurisdiction.php', 'wordpress/dank-mu-plugins/rootedops-fulfillment.php', '.github/workflows/commerce-integration.yml', 'scripts/erpnext_identity_frappe.py', 'config/erpnext-integration-identities/**']
 permissions:
   contents: read
 jobs:
@@ -37,7 +37,7 @@ jobs:
       PGPASSWORD: synthetic-only
       PGDATABASE: commerce_test
       COMMERCE_STAGING_ONLY: '1'
-      MUSHROOMPROCESS_REVISION: b092c9c585c4081cdc57f75518f66c7358d54c8d
+      MUSHROOMPROCESS_REVISION: 8ba6e94ab3294b3a88b0411637e5bee26be49e50
       COMMERCE_INBOX_DSN: postgresql://commerce_test:synthetic-only@localhost:5432/commerce_test
     steps:
       - uses: actions/checkout@v4
@@ -63,7 +63,7 @@ jobs:
           while IFS= read -r rel; do
             psql -X -q -v ON_ERROR_STOP=1 -f ".ci/mushroomprocess/$rel"
           done < <(python3 .ci/mushroomprocess/scripts/migration_manifest.py plan rebuild)
-          for check in 107_harvest_multiple_lots 108_application_settings 109_cash_orders 110_lifecycle_state_reconciliation 111_cash_deferral_shipping_methods 114_cash_collection; do
+          for check in 107_harvest_multiple_lots 108_application_settings 109_cash_orders 110_lifecycle_state_reconciliation 111_cash_deferral_shipping_methods 114_cash_collection 115_product_families 116_lc_package_to_order; do
             test "$(psql -X -At -v ON_ERROR_STOP=1 -f ".ci/mushroomprocess/schema/pgsql/operations/upgrade_checks/${check}.sql")" = "applied"
           done
           psql -X -v ON_ERROR_STOP=1 -c 'SELECT public.mp_commerce_prepare_cash_packing()'
@@ -91,6 +91,100 @@ jobs:
           docker logs commerce-erp-http
           exit 1
       - run: COMMERCE_NATIVE_ERP_HTTP=1 bash scripts/commerce_woo_webhook_ci.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: storefront-product-family-screenshots
+          path: .ci/screenshots
+          include-hidden-files: true
+          if-no-files-found: ignore
+      - if: failure()
+        run: docker logs commerce-erp-http
+  # Publish & Activate clicked in the real Appsmith application, against this disposable store and ERPNext.
+  # Two independent runners, so that one green run is not the only evidence.
+  appsmith-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        attempt: [1, 2]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: commerce_test
+          POSTGRES_USER: commerce_test
+          POSTGRES_PASSWORD: synthetic-only
+        ports: ['5432:5432']
+        options: --health-cmd="pg_isready -U commerce_test" --health-interval=5s --health-retries=12
+      wordpress-db:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: synthetic-ci-only
+          MARIADB_ROOT_HOST: "%"
+          MARIADB_DATABASE: woo_fixture
+          MARIADB_USER: woo_fixture
+          MARIADB_PASSWORD: synthetic-ci-only
+        ports: ['3306:3306']
+        options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=5s --health-retries=20
+      redis:
+        image: redis:7.2-alpine
+        ports: ['6379:6379']
+    env:
+      PGHOST: localhost
+      PGUSER: commerce_test
+      PGPASSWORD: synthetic-only
+      PGDATABASE: commerce_test
+      COMMERCE_STAGING_ONLY: '1'
+      MUSHROOMPROCESS_REVISION: 8ba6e94ab3294b3a88b0411637e5bee26be49e50
+      COMMERCE_INBOX_DSN: postgresql://commerce_test:synthetic-only@localhost:5432/commerce_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: RayzorDuff/MushroomProcess
+          ref: ${{ env.MUSHROOMPROCESS_REVISION }}
+          path: .ci/mushroomprocess
+      - name: Verify the MushroomProcess dependency checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual_revision=$(git -C .ci/mushroomprocess rev-parse HEAD)
+          printf 'MushroomProcess revision %s\n' "$actual_revision"
+          [[ "$MUSHROOMPROCESS_REVISION" =~ ^[0-9a-f]{40}$ ]]
+          test "$actual_revision" = "$MUSHROOMPROCESS_REVISION"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install 'psycopg[binary]==3.3.6'
+      - name: Start native staging ERP for the Woo webhook test
+        run: |
+          set -euo pipefail
+          docker run -d --network host --name commerce-erp-http --entrypoint bash \
+            -e COMMERCE_NATIVE_CI=1 -e COMMERCE_HTTP_FIXTURE=1 \
+            -v "$PWD/erpnext/apps/rootedops_commerce:/opt/rootedops_commerce:ro" \
+            -v "$PWD/scripts/commerce_frappe_ci.sh:/opt/commerce_frappe_ci.sh:ro" \
+            frappe/erpnext:v16.13.0 /opt/commerce_frappe_ci.sh
+          for attempt in {1..150}; do
+            if curl -fsS -H 'Host: erp-test.danks.store' http://127.0.0.1:8099/api/method/ping >/dev/null; then
+              exit 0
+            fi
+            if [[ "$(docker inspect -f '{{.State.Running}}' commerce-erp-http)" != true ]]; then
+              break
+            fi
+            sleep 2
+          done
+          docker logs commerce-erp-http
+          exit 1
+      - run: COMMERCE_NATIVE_ERP_HTTP=1 COMMERCE_APPSMITH_PUBLISH=1 bash scripts/commerce_woo_webhook_ci.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: appsmith-publish-${{ matrix.attempt }}
+          path: .ci/appsmith-publish
+          include-hidden-files: true
+          if-no-files-found: ignore
       - if: failure()
         run: docker logs commerce-erp-http
   frappe:
