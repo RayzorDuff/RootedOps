@@ -297,5 +297,17 @@ if [[ -f "$BACKUP_DIR/db/rootedpsyche-wordpress-all-databases.sql.gz" ]]; then
       sh -lc 'exec mariadb -uroot -p"$MARIADB_ROOT_PASSWORD"'
 fi
 
+if [[ -f "$BACKUP_DIR/db/erpnext-all-databases.sql.gz" ]]; then
+  # A restored site_config may hold another or an incomplete public URL.
+  if [[ -n "${ERPNEXT_PUBLIC_URL:-}" && -n "${ERPNEXT_SITE_NAME:-}" ]]; then
+    log "Normalizing the restored ERPNext public URL"
+    public_origin="$(python3 -B "$REPO_ROOT/scripts/erpnext_public_url.py" origin --env-file "$ENV_FILE")"
+    public_code="$(python3 -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import erpnext_public_url as u; print(u.SET_IN_FILE)' "$REPO_ROOT/scripts")"
+    "${COMPOSE_SH[@]}" run --rm --no-deps -T --entrypoint python3 erpnext-backend -c "$public_code" "$ERPNEXT_SITE_NAME" "$public_origin"
+  else
+    echo "WARNING: ERPNEXT_PUBLIC_URL or ERPNEXT_SITE_NAME is unset; check host_name before use." >&2
+  fi
+fi
+
 log "Restore complete. Start the full stack with:"
 echo "sudo docker compose --env-file $ENV_FILE -f $COMPOSE_FILE up -d"

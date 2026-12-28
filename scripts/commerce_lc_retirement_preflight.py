@@ -11,11 +11,15 @@ import os
 from pathlib import Path
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "integrations/commerce"))
+sys.path[:0] = [str(Path(__file__).resolve().parent),
+                str(Path(__file__).resolve().parent.parent / "integrations/commerce")]
+import commerce_credentials as credentials
 from ecwid_migrate import api
 from staging_origin import staging_origin
 
 OPEN_STATUSES = "pending,processing,on-hold"
+# The only origin the .env wc/v3 credential (WOO_AUTHORIZATION) may be sent to.
+PRODUCTION_ORIGIN = "https://dankmushrooms.net"
 MANUAL_CHECKS = (
     "ERPNext: the Item is kept; review its transaction history before any Item change (disable only, never delete).",
     "Product feeds, marketing links, menus and printed material that use the listing URL.",
@@ -34,7 +38,9 @@ def assess(woo_id, product, mp_rows, open_orders):
             blockers.append("not a standalone simple product (%s)" % product.get("type"))
         if not product.get("manage_stock"):
             blockers.append("WooCommerce does not manage its stock, so zero stock cannot be shown")
-        elif (product.get("stock_quantity") or 0) > 0:
+        elif product.get("stock_quantity") is None:
+            blockers.append("WooCommerce stock is unknown; unknown is not zero")
+        elif product["stock_quantity"] > 0:
             blockers.append("WooCommerce shows stock %s" % product["stock_quantity"])
         if product.get("backorders", "no") != "no":
             notes.append("backorders are allowed now; the plan turns them off")
@@ -89,6 +95,14 @@ def report(ids, snapshot, get):
             "ready": bool(listings) and all(x["ready"] for x in listings)}
 
 
+def stored_authorization(path):
+    """WOO_AUTHORIZATION from the private .env. No other credential substitutes for it."""
+    value = credentials.settings(credentials.read(path)[0]).get("WOO_AUTHORIZATION", "").strip("'\"")
+    if not credentials.usable(value) or not value.startswith("Basic "):
+        raise ValueError("WOO_AUTHORIZATION (a Basic wc/v3 consumer credential) is not set in this .env")
+    return value
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--shop", required=True, help="approved staging HTTPS origin, or --production-shop")
@@ -97,16 +111,25 @@ def main(argv=None):
     parser.add_argument("--product-id", type=int, action="append", required=True)
     parser.add_argument("--mp-snapshot", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True, help="private report; refuses to overwrite")
+    parser.add_argument("--dotenv", type=Path, help="private .env holding the production WOO_AUTHORIZATION")
     args = parser.parse_args(argv)
-    if not os.environ.get("WC_AUTHORIZATION"):
-        parser.error("WC_AUTHORIZATION must be available privately (Basic credential header)")
+    if args.dotenv:
+        if not args.production_shop or args.shop.rstrip("/") != PRODUCTION_ORIGIN:
+            parser.error("--dotenv requires --production-shop --shop " + PRODUCTION_ORIGIN)
+        try:
+            authorization = stored_authorization(args.dotenv)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+    else:
+        authorization = os.environ.get("WC_AUTHORIZATION")
+        if not authorization:
+            parser.error("Pass --dotenv for production, or provide WC_AUTHORIZATION privately")
     if args.production_shop:
         if not args.shop.startswith("https://"):
             parser.error("HTTPS shop origin required")
         shop = args.shop.rstrip("/")
     else:
         shop = staging_origin(args.shop, "shop")
-    authorization = os.environ["WC_AUTHORIZATION"]
     result = report(args.product_id, json.loads(args.mp_snapshot.read_text()),
                     lambda path: api(shop + "/wp-json/wc/v3/" + path, authorization))
     fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)

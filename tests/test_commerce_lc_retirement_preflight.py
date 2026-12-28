@@ -1,4 +1,7 @@
+import contextlib
 import importlib.util
+import io
+import tempfile
 from pathlib import Path
 import unittest
 
@@ -56,6 +59,32 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(["products/5", "orders?product=5&status=pending,processing,on-hold&per_page=100"], seen)
         self.assertFalse(preflight.report([], {"rows": []}, get)["ready"])
 
+
+    def test_unknown_stock_is_not_zero(self):
+        result = self.run_one(product={**PRODUCT, "stock_quantity": None})
+        self.assertFalse(result["ready"])
+        self.assertIn("unknown is not zero", " | ".join(result["blockers"]))
+
+    def test_dotenv_credential_is_bound_to_production_and_never_shown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = Path(tmp) / ".env"
+            args = ["--production-shop", "--product-id", "5", "--mp-snapshot", str(Path(tmp) / "mp.json"),
+                    "--output", str(Path(tmp) / "out.json"), "--dotenv", str(env)]
+            for shop, text, mode, expected in (
+                    ("https://danks.store", "WOO_AUTHORIZATION=Basic SECRET\n", 0o600, "requires --production-shop"),
+                    (preflight.PRODUCTION_ORIGIN, "COMMERCE_WOO_FULFILLMENT_AUTHORIZATION=Basic SECRET\n", 0o600,
+                     "is not set"),
+                    (preflight.PRODUCTION_ORIGIN, "WOO_AUTHORIZATION=Basic SECRET\n", 0o644, "0600")):
+                env.write_text(text)
+                env.chmod(mode)
+                errors = io.StringIO()
+                with self.assertRaises(SystemExit), contextlib.redirect_stderr(errors):
+                    preflight.main(["--shop", shop, *args])
+                self.assertIn(expected, errors.getvalue())
+                self.assertNotIn("SECRET", errors.getvalue())
+            env.write_text("WOO_AUTHORIZATION='Basic SECRET'\n")
+            env.chmod(0o600)
+            self.assertEqual(preflight.stored_authorization(env), "Basic SECRET")
 
 if __name__ == "__main__":
     unittest.main()

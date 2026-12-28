@@ -214,7 +214,9 @@ class Release:
         # stock_publisher_identity reconciles grants after migration 104, and mandatory 066/074/104
         # verification runs right after without ever being skipped on resume.
         self.save_state(migration_roles_unchecked=True)
-        self.must(self.migration_command('--skip-verify'), 'A MushroomProcess schema migration failed')
+        self.must(self.migration_command('--skip-verify', '--backup-evidence', dump,
+                                         '--maintenance-reference', f'commerce_release:{self.evidence.name}'),
+                  'A MushroomProcess schema migration failed')
 
     def identity_command(self, action):
         extra = [x for name, option in (('isolated_target', '--isolated-target'), ('mp_owner', '--owner'), ('mp_host', '--host'))

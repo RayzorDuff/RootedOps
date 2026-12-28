@@ -19,11 +19,17 @@ usage() {
 Usage: erpnext/deploy.sh [site] [payroll|commerce|all] [--revision SHA]
        erpnext/deploy.sh [payroll|commerce|all]
        erpnext/deploy.sh [--site SITE] [--app payroll|commerce|all]
+       erpnext/deploy.sh prepare|plan|apply|status|rollback ...   (complete upgrade; see --help of each)
        erpnext/deploy.sh --help
 Aliases: rootedops_payroll, rootedops_commerce
 Defaults: site=erp.danks.store, app=payroll
 USAGE
 }
+# Full upgrade with backup, holds, acceptance, recovery and rollback: scripts/erpnext_lifecycle.py
+case "${1:-}" in
+  prepare|plan|apply|status|rollback)
+    exec python3 -B "$(dirname -- "${BASH_SOURCE[0]}")/../scripts/erpnext_lifecycle.py" "$@" ;;
+esac
 normalize_app() {
   case "$1" in
     payroll|rootedops_payroll) echo payroll ;;
@@ -172,6 +178,9 @@ log "Run ERPNext migration"
 "${COMPOSE[@]}" exec -T "$BACKEND" \
   bench --site "$SITE" migrate
 
+log "Set the public URL from ERPNEXT_PUBLIC_URL"
+python3 -B scripts/erpnext_public_url.py apply --site "$SITE"
+
 log "Clear Frappe cache"
 "${COMPOSE[@]}" exec -T "$BACKEND" \
   bench --site "$SITE" clear-cache
@@ -211,6 +220,9 @@ if "$commerce_selected"; then
   log "Verify commerce imports after restart"
   bash scripts/erpnext-repair-commerce-imports.sh --verify-only
 fi
+
+log "Render PDFs from the backend and workers"
+python3 -B scripts/erpnext_public_url.py pdf --site "$SITE"
 
 log "Deployment complete"
 echo "Commit: $LOCAL_HEAD"

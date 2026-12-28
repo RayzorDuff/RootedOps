@@ -718,8 +718,7 @@ class MushroomProcessDbComponent(DeploymentComponent):
             rebuild = apps.resolve_mp_rebuild_plan(self._mp_repo(ctx))
             req_ops = (
                 [
-                    "schema/pgsql/operations/066_shipping_provision.sql",
-                    "schema/pgsql/operations/074_catalog_provision.sql",
+                    *apps.mp_role_operations(self._mp_repo(ctx)),
                     "schema/pgsql/operations/066_shipping_verify_roles.sql",
                     "schema/pgsql/operations/074_catalog_verify_roles.sql",
                 ]
