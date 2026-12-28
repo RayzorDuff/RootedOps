@@ -48,9 +48,10 @@ class Watchdog(unittest.TestCase):
         self.assertEqual(watchdog.assess(samples(20, 60, available_bytes=1 * GIB))[1], "memory_floor")
         self.assertTrue(watchdog.assess(samples(20, 60, available_bytes=lambda i: GIB if i % 3 else 8 * GIB))[0])
         self.assertEqual(watchdog.assess(samples(20, 60, pages_per_s=9000))[1], "sustained_paging")
-        busy = samples(20, 60, pages_per_s=9000, progress=lambda i: i)
-        self.assertEqual(watchdog.assess(busy)[1], "sustained_paging", "progress does not excuse paging")
-        self.assertTrue(watchdog.assess(samples(20, 60, pages_per_s=9000, progress=lambda i: i))[0])
+        self.assertEqual(watchdog.assess(samples(20, 60, pages_per_s=9000, progress=lambda i: i))[1],
+                         "sustained_paging", "progress does not excuse paging")
+        brief = samples(20, 60, pages_per_s=lambda i: 9000 if i % 3 else 0, progress=lambda i: i)
+        self.assertTrue(watchdog.assess(brief)[0], "bursts, such as model loading, are not sustained")
         self.assertEqual(watchdog.assess(samples(130, 60))[1], "stalled")
         self.assertEqual(watchdog.assess(samples(100, 600, progress=lambda i: i))[1], "time_limit")
 
