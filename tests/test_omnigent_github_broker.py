@@ -248,6 +248,86 @@ class AdditiveAuthorizationTests(Base):
         self.denied("different repository", self.authorize, accounts=("ai-dank",))
 
 
+class GrantTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.authorize()
+        self.authorize(TWO)
+
+    def grant(self, name="a", repos=None, **kw):
+        return self.admin("grant", id=name, account=kw.pop("account", "ai-rooted"),
+                          workspace=str(self.root / "home" / kw.pop("path", name)),
+                          repositories=repos or {ONE: ["develop", "issues"], TWO: ["read"]}, **kw)
+
+    def test_preview_has_no_assignment_or_token_and_preserves_policy(self):
+        before = self.admin("list")
+        plan = self.grant(session_id="lc_session")
+        self.assertEqual(plan["action"], "create")
+        self.assertEqual(plan["state"], "planned")
+        self.assertTrue(plan["preview"])
+        self.assertEqual(plan["session_id"], "lc_session")
+        self.assertEqual(self.admin("list"), before)
+        self.assertFalse(self.broker.tokens)
+
+    def test_apply_binds_immediately_and_is_idempotent(self):
+        before = self.admin("list")["repositories"]
+        result = self.grant(session_id="lc_session", apply=True)
+        self.assertEqual(result["state"], "active")
+        self.assertEqual(result["session_id"], "lc_session")
+        self.assertEqual(self.admin("list")["repositories"], before)
+        self.assertEqual(self.grant(session_id="lc_session", apply=True), result)
+        self.env = {"OMNIGENT_SESSION_ID": "wrong_session"}
+        self.denied("another session", self.worker, repository=ONE)
+        self.env = {"OMNIGENT_SESSION_ID": "lc_session"}
+        self.assertNotEqual(self.worker(repository=ONE)["token"], self.worker(repository=TWO)["token"])
+        self.denied("bound to another", self.grant, session_id="different_session", apply=True)
+        self.denied("bound to another", self.grant, "b", session_id="lc_session", apply=True)
+        self.assertEqual(len(self.admin("list")["assignments"]), 1)
+
+    def test_new_worker_pending_then_bound_preserves_expiry(self):
+        pending = self.grant(pending_session=True, apply=True)
+        self.assertIsNone(pending["session_id"])
+        plan = self.grant(session_id="new_session")
+        self.assertEqual(plan["action"], "bind")
+        self.assertIsNone(self.admin("list")["assignments"][0]["session_id"])
+        bound = self.grant(session_id="new_session", apply=True)
+        self.assertEqual(bound["session_id"], "new_session")
+        self.assertEqual(bound["expires_at"], pending["expires_at"])
+
+    def test_refuses_missing_authorization_and_invalid_scope(self):
+        self.denied("not authorized", self.grant, repos={"RayzorDuff/Missing": ["read"]},
+                    session_id="lc_session", apply=True)
+        self.denied("not authorized for", self.grant, account="ai-dank", session_id="lc_session", apply=True)
+        self.denied("does not authorize", self.grant, repos={ONE: ["actions"]}, session_id="lc_session", apply=True)
+        self.denied("Invalid session", self.grant, session_id="bad!", apply=True)
+        self.denied("Specify either", self.grant, apply=True)
+        self.denied("Specify either", self.grant, pending_session=True, session_id="lc_session", apply=True)
+        self.assertFalse(self.admin("list")["assignments"])
+
+    def test_preserves_unrelated_and_refuses_overlap_ended_or_changed(self):
+        other = self.assign("other", {ONE: ["read"]})
+        first = self.grant(session_id="lc_session", apply=True)
+        self.denied("overlaps", self.grant, "new", path="a/child", session_id="another", apply=True)
+        self.denied("other settings", self.grant, repos={ONE: ["read"]}, session_id="lc_session", apply=True)
+        self.admin("revoke", id="a")
+        self.denied("has ended", self.grant, session_id="lc_session", apply=True)
+        self.assertEqual(next(x for x in self.admin("list")["assignments"] if x["id"] == "other"), other)
+        self.assertEqual(first["session_id"], "lc_session")
+
+    def test_worker_cannot_preview_or_grant(self):
+        self.denied("Only an operator", self.worker, "grant", id="a")
+
+    def test_cli_requires_explicit_mode_and_apply(self):
+        parser = br.build_parser()
+        base = ["grant", "a", "--account", "ai-rooted", "--workspace", "/home/ai-rooted/project",
+                "--repository", ONE + "=develop,issues"]
+        args = parser.parse_args(base + ["--session-id", "lc_session"])
+        self.assertFalse(args.apply)
+        self.assertEqual(args.session_id, "lc_session")
+        args = parser.parse_args(base + ["--pending-session", "--apply"])
+        self.assertTrue(args.pending_session and args.apply)
+
+
 class SessionTests(Base):
     def setUp(self):
         super().setUp()

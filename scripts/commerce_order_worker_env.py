@@ -34,7 +34,9 @@ ROLES = {
         # The read-only ERPNext identity supplies current product identity and classification.
         'optional': {'COMMERCE_CATALOG_ERP_READ_AUTHORIZATION', 'COMMERCE_CATALOG_ERP_ORIGIN',
                      'COMMERCE_JURISDICTION_EVIDENCE_KEY', 'COMMERCE_CHECKOUT_RESOLVER_TOKEN',
-                     'COMMERCE_CO_TTR_API_TOKEN', 'COMMERCE_CHECKOUT_CATALOG_RUNTIME'},
+                     'COMMERCE_CO_TTR_API_TOKEN', 'COMMERCE_CHECKOUT_CATALOG_RUNTIME',
+                     'COMMERCE_CO_ADMIN_METADATA_CACHE',
+                     'COMMERCE_TAX_METADATA_URL', 'COMMERCE_TAX_METADATA_TOKEN'},
     },
     # Reviewed stock publication (scripts/commerce_stock_publish_local.py): restricted MP DSN only.
     'stock': {
@@ -91,6 +93,13 @@ ROLES = {
         'required': {'COMMERCE_CATALOG_MP_DSN', 'COMMERCE_CATALOG_ERP_READ_AUTHORIZATION',
                      'COMMERCE_CATALOG_ERP_ORIGIN', 'COMMERCE_CATALOG_METADATA_TOKEN'},
         'optional': {'COMMERCE_CATALOG_SITE_KEY'},
+    },
+    # On-demand Colorado DR 1002/SUTS municipal administration metadata refresh for n8n (#342):
+    # no ERP, Woo, Clover, or DB credentials — only its private bridge URL and bearer token.
+    'tax-metadata': {
+        'required': {'COMMERCE_TAX_METADATA_TOKEN', 'COMMERCE_TAX_METADATA_URL'},
+        'optional': {'COMMERCE_CO_ADMIN_METADATA_CACHE', 'COMMERCE_TAX_METADATA_MAX_AGE_HOURS',
+                     'COMMERCE_TAX_METADATA_WARN_EXPIRY_DAYS'},
     },
     # Actual postage reconciliation worker: restricted MP postage role + ERP accounting + proof key.
     'postage': {
@@ -199,9 +208,9 @@ def project(source, destination, role):
             raise ValueError('Operator identity signing key must be high entropy')
         seen['COMMERCE_LIVE_INBOX_DSN'] = seen.pop('COMMERCE_OPERATOR_INBOX_DSN')
         seen['COMMERCE_LIVE_MP_DSN'] = seen.pop('COMMERCE_OPERATOR_MP_DSN')
-    for name in ('COMMERCE_CATALOG_REQUESTS_TOKEN', 'COMMERCE_CATALOG_METADATA_TOKEN'):
+    for name in ('COMMERCE_CATALOG_REQUESTS_TOKEN', 'COMMERCE_CATALOG_METADATA_TOKEN', 'COMMERCE_TAX_METADATA_TOKEN'):
         if name in seen and len(seen[name]) < 43:
-            raise ValueError('Catalog endpoint token must be high entropy')
+            raise ValueError('Endpoint token must be high entropy')
     if role == 'notifications':
         seen['WOO_AUTHORIZATION'] = seen.pop('COMMERCE_WOO_FULFILLMENT_AUTHORIZATION')
         if 'COMMERCE_NOTIFICATIONS_MP_DSN' in seen:

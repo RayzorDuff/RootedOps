@@ -8,7 +8,7 @@ import re
 
 from destination_jurisdiction import METADATA_KEY, address_identity, policy_digest, read_evidence
 from nexus_monitor import US_DESTINATIONS
-from checkout_co_gis import with_item_reviews
+from checkout_co_gis import ENRICHED_COMPONENT_FIELDS, dynamic_enabled, with_item_reviews
 
 from draft_mapping import cents
 from orders import OrderReview
@@ -87,20 +87,27 @@ def _channel_diagnostic_reason(exc):
     return 'channel_validation_error'
 
 
-def woo_evidence(order, event, policy, *, issuing=False, dynamic=None, item_tax=None, shipping_exception_method=None):
+def woo_evidence(order, event, policy, *, issuing=False, dynamic=None, item_tax=None,
+                 co_gis_rate_ids=None, co_gis_admin=None, shipping_exception_method=None):
     """Use signed checkout amounts and match rate IDs, never derive a tax charge."""
     try:
         return _woo_evidence(
             order, event, policy, issuing=issuing, dynamic=dynamic, item_tax=item_tax,
+            co_gis_rate_ids=co_gis_rate_ids, co_gis_admin=co_gis_admin,
             shipping_exception_method=shipping_exception_method,
         )
     except OrderReview:
         raise
     except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError) as exc:
-        raise OrderReview('channel_tax_review', reason=_channel_diagnostic_reason(exc)) from exc
+        code = getattr(exc, 'error_code', None)
+        raise OrderReview(
+            code if isinstance(code, str) and code else 'channel_tax_review',
+            reason=_channel_diagnostic_reason(exc),
+        ) from exc
 
 
-def _woo_evidence(order, event, policy, *, issuing, dynamic, item_tax=None, shipping_exception_method=None):
+def _woo_evidence(order, event, policy, *, issuing, dynamic, item_tax=None,
+                  co_gis_rate_ids=None, co_gis_admin=None, shipping_exception_method=None):
     if (policy['version'] not in (1, 2) or policy['enabled'] is not True
             or policy['site_key'] != event['site_key']
             or not policy['policy_id'] or event['currency'] != 'USD'
@@ -137,14 +144,30 @@ def _woo_evidence(order, event, policy, *, issuing, dynamic, item_tax=None, ship
     if (scoped and policy.get('co_gis') and (address['country'], address['state']) == ('US', 'CO')
             and (policy['pickup'][method].get('co_gis') is True if pickup else
                  not (zero_consideration(order) and 'CO' in policy.get('zero_consideration', {})))):
-        from checkout_co_gis import effective_rule
+        from checkout_co_gis import effective_rule, extract_rate_bindings
         if not issuing:
             from checkout_tax import META
             raw, = [row['value'] for row in order.get('meta_data', []) if row['key'] == META]
-            dynamic = json.loads(raw)['co_gis']
+            envelope = json.loads(raw)
+            dynamic = envelope['co_gis']
+            co_gis_rate_ids = envelope.get('co_gis_rate_ids')
+            co_gis_admin = envelope.get('co_gis_admin')
         items = {row['line_id']: row['erp_item_code'] for row in event['lines']}
         required = {items[str(row['id'])] for row in order['line_items'] if cents(row['total'])}
-        rule = effective_rule(classified, dynamic, address_ref, day, method, required, bool(cents(shipping[0]['total'])))
+        paid_freight = bool(cents(shipping[0]['total']))
+        if issuing and co_gis_rate_ids is None and dynamic_enabled(classified):
+            co_gis_rate_ids = extract_rate_bindings(
+                classified, dynamic, address_ref, day, method, required, paid_freight, order['tax_lines'],
+                admin_evidence=co_gis_admin,
+            )
+        effective_bindings = (
+            co_gis_rate_ids if co_gis_rate_ids is not None
+            else ({} if dynamic_enabled(classified) else None)
+        )
+        rule = effective_rule(
+            classified, dynamic, address_ref, day, method, required, paid_freight,
+            rate_bindings=effective_bindings, admin_evidence=co_gis_admin,
+        )
     elif pickup:
         rule = policy['pickup'][method]
         if (address['country'], address['state']) != ('US', 'CO'):
@@ -298,10 +321,14 @@ def _woo_evidence(order, event, policy, *, issuing, dynamic, item_tax=None, ship
                 observed != calculated[kind][rate].quantize(Decimal('.01'), rounding=ROUND_HALF_UP)
                 for kind, observed in (('merchandise', merchandise), ('shipping', freight))):
             raise OrderReview('tax_checkout_mismatch_review')
-        components.append(dict(rate_id=rate, level=mapping['level'], authority=mapping['authority'],
-                               jurisdiction_id=mapping['jurisdiction_id'], account_head=mapping['account_head'],
-                               merchandise_tax=str(merchandise), shipping_tax=str(freight),
-                               tax_amount=str(merchandise + freight)))
+        component = dict(rate_id=rate, level=mapping['level'], authority=mapping['authority'],
+                         jurisdiction_id=mapping['jurisdiction_id'], account_head=mapping['account_head'],
+                         merchandise_tax=str(merchandise), shipping_tax=str(freight),
+                         tax_amount=str(merchandise + freight))
+        if rule.get('dynamic_jurisdictions_active') is True:
+            for field in ENRICHED_COMPONENT_FIELDS:
+                component[field] = mapping[field]
+        components.append(component)
     if (seen != set(totals['merchandise']) | set(totals['shipping'])
             or sum(Decimal(row['merchandise_tax']) for row in components) != cents(order['cart_tax'])
             or sum(Decimal(row['shipping_tax']) for row in components) != cents(order['shipping_tax'])):
@@ -364,6 +391,10 @@ def _woo_evidence(order, event, policy, *, issuing, dynamic, item_tax=None, ship
         packet.update(resolution=resolution, jurisdiction_profile=resolution['profile'])
     if dynamic is not None:
         packet['co_gis'] = dynamic
+    if co_gis_rate_ids:
+        packet['co_gis_rate_ids'] = co_gis_rate_ids
+    if co_gis_admin is not None:
+        packet['co_gis_admin'] = co_gis_admin
     if item_tax:
         packet['item_tax'] = item_tax
     if no_collection:

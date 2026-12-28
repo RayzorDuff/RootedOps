@@ -80,11 +80,20 @@ const detail = body.error || body.detail || body.status || 'no detail';
 throw new Error(`Catalog ${component} run failed (HTTP ${code}): ${String(detail).slice(0, 300)}`);
 """
 
-OUTCOME = r"""// One item per request the run settled; MushroomProcess holds the durable state.
+OUTCOME = r"""// One item per request the run settled; MushroomProcess or the tax metadata state holds durable state.
 const run = $input.first().json;
 if (run.component === 'catalog_metadata') {
   return [{ json: { component: run.component, correlation_id: run.correlation_id, status: run.status,
     trigger: run.trigger, group_count: run.group_count, snapshot_id: run.snapshot_id } }];
+}
+if (run.component === 'tax_metadata') {
+  return [{ json: { component: run.component, correlation_id: run.correlation_id, status: run.status,
+    reason: run.reason || null, refreshed: Boolean(run.refreshed), changed: Boolean(run.changed),
+    cache_sha256: run.cache_sha256 || (run.cache && run.cache.cache_sha256) || null,
+    valid_through: run.valid_through || (run.cache && run.cache.valid_through) || null,
+    days_until_expiry: run.cache ? run.cache.days_until_expiry : null,
+    alert: run.cache ? run.cache.alert : null,
+    error: run.error || (run.cache && run.cache.alert && run.cache.alert.codes && run.cache.alert.codes.join(',')) || null } }];
 }
 const rows = (run.processed || []).map(r => ({ json: {
   component: run.component, correlation_id: run.correlation_id, request_id: r.request_id,
@@ -94,8 +103,16 @@ return rows.length ? rows : [{ json: { component: run.component, correlation_id:
   status: run.status, recovered: run.recovered } }];
 """
 
-ATTENTION = r"""// Fail this execution when any request needs operator attention, so it is listed as an error.
+ATTENTION = r"""// Fail this execution when any request or metadata alert needs operator attention, so it is listed as an error.
 const rows = $input.all().map(i => i.json);
+const taxAlerts = rows.filter(r => r.component === 'tax_metadata' && ['attention', 'error', 'failed'].includes(r.status));
+if (taxAlerts.length) {
+  const alert = taxAlerts[0];
+  const codes = (alert.alert && Array.isArray(alert.alert.codes) && alert.alert.codes.length)
+    ? alert.alert.codes.join(', ') : (alert.error || alert.status);
+  throw new Error(`Colorado tax administration metadata needs attention (${codes}; valid_through=${alert.valid_through || 'unknown'}, ` +
+    `days_until_expiry=${alert.days_until_expiry ?? 'unknown'}). Inspect rootedops-tax-metadata.socket and checkout-tax /health.`);
+}
 const unsettled = rows.filter(r => ['failed', 'uncertain', 'error'].includes(r.status));
 if (unsettled.length) {
   const list = unsettled.map(r => `${r.request_kind} ${r.request_id} (mapping ${r.ecommerce_id}): ${r.status}` +
@@ -121,20 +138,22 @@ def _node(node_id, name, kind, version, position, parameters, **extra):
                 position=position, **extra)
 
 
-def dispatcher(wid, name, component, env_prefix, minutes, body, prefix):
-    schedule = f"Schedule - Every {minutes} Minute{'s' if minutes > 1 else ''}"
-    http = f'HTTP - Run Catalog {component.title()} Endpoint'
+def dispatcher(wid, name, component, env_prefix, minutes, body, prefix, *,
+               schedule_label=None, schedule_rule=None, http_label=None, timeout_ms=285000,
+               enable_backoff=None, contract=CONTRACT):
+    schedule = schedule_label or f"Schedule - Every {minutes} Minute{'s' if minutes > 1 else ''}"
+    rule = schedule_rule or {'interval': [{'field': 'minutes', 'minutesInterval': minutes}]}
+    http = http_label or f'HTTP - Run Catalog {component.title()} Endpoint'
     terminals = [
         ('idle', 'Idle - Nothing Queued'),
         ('processed', 'Execute - Record Run Outcome'),
         ('busy', 'Busy - Previous Run Still Active'),
     ]
-    if component == 'metadata':
+    if enable_backoff is True or (enable_backoff is None and component == 'metadata'):
         terminals.append(('backoff', 'Backoff - Refresh Retry Not Due'))
     nodes = [
         _node(f'{prefix}-manual', 'Manual Trigger - Run Now (administrators)', 'manualTrigger', 1, [0, 0], {}),
-        _node(f'{prefix}-schedule', schedule, 'scheduleTrigger', 1.2, [0, 220],
-              {'rule': {'interval': [{'field': 'minutes', 'minutesInterval': minutes}]}}),
+        _node(f'{prefix}-schedule', schedule, 'scheduleTrigger', 1.2, [0, 220], {'rule': rule}),
         _node(f'{prefix}-http', http, 'httpRequest', 4.2, [260, 110], {
             'method': 'POST',
             'url': f'={{{{ `${{$env.{env_prefix}_URL}}/v1/run` }}}}',
@@ -144,7 +163,7 @@ def dispatcher(wid, name, component, env_prefix, minutes, body, prefix):
                 {'name': 'X-Correlation-Id', 'value': '={{ `n8n-${$execution.id}` }}'},
             ]},
             'sendBody': True, 'specifyBody': 'json', 'jsonBody': json.dumps(body),
-            'options': {'timeout': 285000, 'response': {'response': {
+            'options': {'timeout': timeout_ms, 'response': {'response': {
                 'fullResponse': True, 'neverError': True, 'responseFormat': 'json'}}}},
             onError='continueRegularOutput', retryOnFail=False),
         _node(f'{prefix}-classify', 'Code - Classify Run', 'code', 2, [520, 110],
@@ -171,7 +190,7 @@ def dispatcher(wid, name, component, env_prefix, minutes, body, prefix):
     }
     settings = dict(SETTINGS, executionTimeout=300)
     return dict(id=wid, name=name, active=False, nodes=nodes, connections=connections, settings=settings,
-                pinData={}, tags=[], meta={'rootedops_owner': 'RootedOps', 'rootedops_contract': CONTRACT,
+                pinData={}, tags=[], meta={'rootedops_owner': 'RootedOps', 'rootedops_contract': contract,
                                            'rootedops_generator': 'scripts/render_catalog_n8n_workflows.py'})
 
 
@@ -202,6 +221,16 @@ def workflows():
         'RootedOps - Catalog Item Groups.json': dispatcher(
             'RoCatMetadata001', 'RootedOps - Catalog Item Groups', 'metadata', 'COMMERCE_CATALOG_METADATA', 5,
             {'interval_seconds': 300, 'max_age_hours': 12}, 'rcm'),
+        'RootedOps - Colorado Tax Metadata.json': dispatcher(
+            'RoTaxMeta0000001', 'RootedOps - Colorado Tax Metadata', 'tax_metadata', 'COMMERCE_TAX_METADATA', 360,
+            {'interval_seconds': 21600, 'max_age_hours': 20, 'warn_expiry_days': 14}, 'rtm',
+            schedule_label='Schedule - Every 6 Hours',
+            schedule_rule={'interval': [{'field': 'hours', 'hoursInterval': 6}]},
+            http_label='HTTP - Run Colorado Tax Metadata Endpoint',
+            timeout_ms=115000,
+            enable_backoff=True,
+            contract='docs/engineering/decisions/commerce-tax-determination.md',
+        ),
         'RootedOps - Catalog Run Outcomes.json': outcomes(),
     }
 

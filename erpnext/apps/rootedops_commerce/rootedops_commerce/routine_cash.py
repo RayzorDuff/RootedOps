@@ -15,6 +15,7 @@ from rootedops_commerce.clover_payment import _verify_invoice_taxes
 from rootedops_commerce.contract import mapping_key
 from rootedops_commerce.diagnostics import commerce_rpc
 from rootedops_commerce.external_receipt import canonical, finish, lock_receipt
+from rootedops_commerce.order_payment import receive_payment
 from rootedops_commerce.order_service import _attach_financial_documents, _authorized
 from rootedops_commerce.routine_order import (
     align_invoice_dates, cash_policy, checkout_for_state, policy_for, require_no_financial_effects,
@@ -129,10 +130,12 @@ def post_receipt(payload, signature):
     require_no_financial_effects(state, order)
     if order.docstatus == 0:
         order.submit()
-    from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
     from erpnext.selling.doctype.sales_order.sales_order import make_sales_invoice
 
     invoice = make_sales_invoice(order.name)
+    # Older ERPNext 16 releases turn permission checks off here and newer ones do not. An identity without the
+    # reviewed grants must not work until the next ERPNext upgrade and then fail.
+    invoice.flags.ignore_permissions = False
     invoice.update_stock = 0
     align_invoice_dates(invoice, day, immediate_payment=True)
     invoice.insert()
@@ -140,12 +143,7 @@ def post_receipt(payload, signature):
         raise ValueError('Native invoice total differs from the cash receipt')
     _verify_invoice_taxes(invoice, order)
     invoice.submit()
-    payment = get_payment_entry('Sales Invoice', invoice.name, bank_account=account)
-    payment.posting_date = payment.reference_date = day
-    payment.reference_no = 'mp-cash:' + data['receipt_id']
-    payment.paid_to = account
-    if cash.get('mode_of_payment'):
-        payment.mode_of_payment = cash['mode_of_payment']
+    payment = receive_payment(invoice, account, day, 'mp-cash:' + data['receipt_id'], cash.get('mode_of_payment'))
     payment.insert()
     payment.submit()
     attached = _attach_financial_documents({key: data[key] for key in ('provider', 'site_key', 'external_order_id')}

@@ -383,6 +383,8 @@ class ReleaseBDeployTests(unittest.TestCase):
             (runtime / 'scripts/commerce_catalog_participant.py').write_text('# stub\n')
             (runtime / 'scripts/commerce_catalog_endpoint.py').write_text('# stub\n')
             (runtime / 'integrations/commerce/catalog_automation.py').write_text('# stub\n')
+            (runtime / 'scripts/commerce_tax_metadata_endpoint.py').write_text('# stub\n')
+            (runtime / 'integrations/commerce/co_admin_metadata.py').write_text('# stub\n')
             fake_venv = runtime / '.commerce-venv/bin'
             fake_venv.mkdir(parents=True)
             (fake_venv / 'python').write_text('#!/bin/sh\nexit 0\n')
@@ -483,7 +485,7 @@ class ReleaseBDeployTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 deploy.install_catalog_bind(self.systemd, bad)
         binds = deploy.install_catalog_bind(self.systemd, '172.18.0.1')
-        self.assertEqual(['172.18.0.1:8104', '172.18.0.1:8105'], [b['listen'] for b in binds])
+        self.assertEqual(['172.18.0.1:8104', '172.18.0.1:8105', '172.18.0.1:8106'], [b['listen'] for b in binds])
         dropin = self.systemd / 'rootedops-catalog-metadata.socket.d' / 'bind.conf'
         self.assertEqual('[Socket]\nListenStream=\nListenStream=172.18.0.1:8105\n', dropin.read_text())
         before = dropin.stat().st_mtime_ns
@@ -496,7 +498,8 @@ class ReleaseBDeployTests(unittest.TestCase):
         deploy.activate_component('catalog-metadata', self.run_dir, env, hashlib.sha256(env.read_bytes()).hexdigest())
         runtime = self.root / 'runtime'
         for name in ('integrations/commerce/production_order.py', 'scripts/commerce_catalog_participant.py',
-                     'scripts/commerce_catalog_endpoint.py', 'integrations/commerce/catalog_automation.py'):
+                     'scripts/commerce_catalog_endpoint.py', 'integrations/commerce/catalog_automation.py',
+                     'scripts/commerce_tax_metadata_endpoint.py', 'integrations/commerce/co_admin_metadata.py'):
             (runtime / name).parent.mkdir(parents=True, exist_ok=True)
             (runtime / name).write_text('# stub\n')
         plan = deploy.host_install_plan(ROOT, self.systemd, self.run_dir, self.etc_dir, None, self.dotenv, [],

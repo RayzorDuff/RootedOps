@@ -46,8 +46,10 @@ commerce_systemctl() {{
     show:dank-usps-tracking@production.timer:--property=ActiveState) echo active ;;
     show:rootedops-catalog-requests.socket:--property=LoadState) echo "${{endpoint_load:-not-found}}" ;;
     show:rootedops-catalog-metadata.socket:--property=LoadState) echo "${{endpoint_load:-not-found}}" ;;
+    show:rootedops-tax-metadata.socket:--property=LoadState) echo "${{endpoint_load:-not-found}}" ;;
     show:rootedops-catalog-requests.socket:--property=ActiveState) echo "${{endpoint_state:-active}}" ;;
     show:rootedops-catalog-metadata.socket:--property=ActiveState) echo inactive ;;
+    show:rootedops-tax-metadata.socket:--property=ActiveState) echo "${{tax_endpoint_state:-inactive}}" ;;
     list-units:*:*) echo "${{endpoint_runs:-}}" ;;
     show:dank-woo-stock.timer:--property=LoadState) echo "${{stock_load:-loaded}}" ;;
     show:*.timer:--property=LoadState) echo loaded ;;
@@ -96,13 +98,16 @@ commerce_systemctl() {{
 
     def test_catalog_endpoint_socket_stops_and_runs_drain_before_capture(self):
         result = self.run_fence(
-            'endpoint_load=loaded\nendpoint_runs="rootedops-catalog-requests@1-10.0.0.1:8104-10.0.0.2:5000.service"\n'
+            'endpoint_load=loaded\ntax_endpoint_state=active\n'
+            'endpoint_runs="rootedops-catalog-requests@1-10.0.0.1:8104-10.0.0.2:5000.service"\n'
             'sleep() { endpoint_runs=; echo drained; }',
             'fence_commerce_timers; echo captured; resume_commerce_timers')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), [
-            'stop dank-customer-sync.timer', 'stop rootedops-catalog-requests.socket', 'drained', 'captured',
+            'stop dank-customer-sync.timer', 'stop rootedops-catalog-requests.socket',
+            'stop rootedops-tax-metadata.socket', 'drained', 'captured',
             'start dank-customer-sync.timer', 'start rootedops-catalog-requests.socket',
+            'start rootedops-tax-metadata.socket',
         ])
 
     def test_catalog_endpoint_run_that_never_drains_blocks_capture(self):

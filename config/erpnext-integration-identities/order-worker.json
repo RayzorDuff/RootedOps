@@ -165,6 +165,14 @@
         "ptype": "export"
       },
       {
+        "doctype": "Bank Account",
+        "ptype": "read"
+      },
+      {
+        "doctype": "Bank Account",
+        "ptype": "select"
+      },
+      {
         "doctype": "Journal Entry",
         "ptype": "read"
       },
@@ -572,6 +580,7 @@
   "rationale": {
     "Address create is not probed": "Frappe's own All role lets every user create an address; this profile neither grants nor changes that.",
     "Address read": "ERPNext reads the address of the customer while it fills in and validates a Sales Order.",
+    "Bank Account denied": "Cash and card payments go to a reviewed GL account. rootedops_commerce.order_payment builds the Payment Entry without the company's default bank account, so the worker never needs bank details.",
     "Commerce Customer Link read": "stage_order resolves the reviewed ERPNext customer of a registered WooCommerce buyer.",
     "Commerce External Receipt read, create, write": "lock_receipt inserts or reads each idempotency receipt and finish() saves its result.",
     "Commerce Financial Link read, create": "link_financial_document records the invoice and payment once; links are never edited.",

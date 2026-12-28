@@ -176,6 +176,33 @@ $L record-cleanup TASK cleanup.json          # operator: also ends the access
 
 ## Assignments by hand
 
+Use `rootedops-github grant` on a broker version that supports it for an already-running session or a manually prepared new workspace. Run from the authorized **operator account on the worker host**, not from the `ai-*` account. The account and every requested repository/profile must already be authorized; this command never changes repository policy. For normal new issue-driven tasks use the lifecycle `provision` and `bind-session` instead.
+
+First inspect `rootedops-github health` and `rootedops-github list`. Verify the actual worker, workspace and Omnigent session ID; a project label is not proof of any of them. Preview a bounded, multi-repository assignment:
+
+```bash
+rootedops-github grant TASK-ATTEMPT --account ai-rooted \
+  --workspace /home/ai-rooted/omnigent-workspaces/managed/TASK-ATTEMPT \
+  --repository RayzorDuff/RootedOps=develop,issues \
+  --repository RayzorDuff/MushroomProcess=develop,issues \
+  --session-id SESSION_ID --hours 12
+```
+
+After reviewing the preview, repeat the same command with `--apply`. The broker checks the current policy again, and creates a bound assignment in one operation rather than opening an unbound assignment and binding it later. Conflicting sessions, overlapping workspaces, missing permissions and ended assignment IDs are refused. Retrying identical scope does not extend expiry. For a new manually prepared workspace with no session yet, explicitly use `--pending-session` instead of `--session-id`; this permits workspace-scoped access before launch. When the session exists, repeat with its `--session-id` and `--apply`, preserving the original expiry. This is not automatic session discovery, launch authorization or same-account isolation. Do not use an unbound assignment in a shared or sensitive workspace.
+
+Check the returned assignment and `rootedops-github list`. For an existing session that was launched without managed routing, check from inside the actual worker session using explicit managed routing (do not export personal tokens):
+
+```bash
+ROOTEDOPS_GH_MANAGED=1 rootedops-workspace status
+ROOTEDOPS_GH_MANAGED=1 gh api repos/RayzorDuff/RootedOps --jq .full_name
+ROOTEDOPS_GH_MANAGED=1 gh api repos/RayzorDuff/MushroomProcess --jq .full_name
+```
+
+Inspect `rootedops-github leases` and `rootedops-github audit` from the operator account after the calls. A read probe proves neither Git transport provenance nor remote write permission; qualify those separately using disposable fixtures. Explicit managed routing is necessary for legacy sessions that lack the launcher environment; do not silently fall back to personal credentials. Do not modify shared checkout Git configuration during a running session. Revoke the specific assignment on completion.
+
+The two-step `assign` / `bind` commands below remain compatible with older deployed brokers. Do not upgrade or restart the broker merely to use the new command while workers are active; integrate it through the reviewed AgentWorks release procedure.
+
+
 For a review, maintenance or an existing checkout:
 
 ```bash

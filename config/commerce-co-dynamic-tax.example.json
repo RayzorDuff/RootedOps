@@ -1,0 +1,64 @@
+{
+  "_comment": "Standing business tax configuration template for RootedOps #342. Contains ONLY RootedOps business rules (collection scope, metadata trust/freshness rules, authorized remittance channels, ERPNext liability routing, optional freight policy). Contains NO statewide municipality registry: upstream GIS (co_ttr.py) supplies rates/taxability/boundaries and the automatically refreshed source-derived cache (co_admin_metadata.py) supplies municipal administration/SUTS classification independently of policy_sha256.",
+  "co_gis": {
+    "authorities": {
+      "_comment": "Preserve existing reviewed authorities (including Johnstown accounting history and pinned WooCommerce rate IDs). Previously unseen supported Colorado jurisdictions (such as Milliken, 03-0097) resolve dynamically without per-city entries."
+    },
+    "dynamic_jurisdictions": {
+      "enabled": true,
+      "version": 1,
+      "review_reference": "REPLACE_WITH_OPERATOR_STANDING_TAX_REVIEW_REF",
+      "collection_scope": {
+        "state": "CO",
+        "allowed_levels": [
+          "state",
+          "county",
+          "municipal",
+          "special_district"
+        ],
+        "allowed_tax_types": [
+          "Sales",
+          "Grocery"
+        ],
+        "require_state_row": true
+      },
+      "administration_metadata": {
+        "mode": "upstream_or_cache",
+        "max_cache_age_days": 14,
+        "default_by_level": {
+          "state": "state_administered",
+          "county": "state_administered",
+          "municipal": "unmatched",
+          "special_district": "state_administered"
+        },
+        "blocked_jurisdictions": {}
+      },
+      "liability_routing": {
+        "by_route": {
+          "state_administered": {
+            "enabled": true,
+            "Sales": "Colorado State Sales Tax Payable - DML",
+            "Grocery": "Colorado State Sales Tax Payable - DML",
+            "remittance_channel": "colorado_revenue_online"
+          },
+          "home_rule_suts": {
+            "enabled": false,
+            "remittance_channel": "colorado_suts_home_rule",
+            "activation_prerequisite": "Confirm SUTS enrollment, home-rule remittance workflow and ERPNext liability account; historical cash farmers market organizer payments (e.g. Windsor) require separate historical reconciliation and do not establish online retail remittance readiness."
+          }
+        },
+        "by_level": {},
+        "by_jurisdiction": {}
+      },
+      "optional_freight": {
+        "_comment": "Optional: include ONLY when operator authorizes state-administered Special Rule 18 optional-pickup freight exemption. Self-collecting home-rule cities (home_rule_suts and home_rule_direct) remain excluded unless explicitly reviewed.",
+        "allowed_routes": [
+          "state_administered"
+        ],
+        "review_reference": "REPLACE_WITH_OPERATOR_SPECIAL_RULE_18_FREIGHT_REVIEW_REF",
+        "excluded_jurisdictions": [],
+        "authority_references": {}
+      }
+    }
+  }
+}

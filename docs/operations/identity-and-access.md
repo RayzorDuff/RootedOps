@@ -32,7 +32,18 @@ Every ERPNext user that a RootedOps integration authenticates as is created, che
 
 The `catalog-requests` user is a Website User that holds only its own role, without desk access. The role creates and reads Item and Item Price, reads Price List, and creates, reads and writes Commerce External Receipt, Commercial Product Content and Commerce Channel Mapping. It never writes or deletes an existing Item or price, and it never submits, cancels or exports. Earlier installations also gave this user Sales Manager. The profile lists that role under `retired_roles`: `verify` reports it, and `reconcile` removes it without touching any other role or permission. Sales Manager is also refused if anything assigns it again, along with the other broad roles listed under `forbidden_roles`.
 
-The `order-worker` user is also a Website User with only its own role. It creates and submits Sales Orders, Sales Invoices and Payment Entries; ERPNext requires write permission to submit. It cannot cancel, amend, delete or export anything, and it cannot read journals or change items, prices or customers. Cash receipts and postage accounting do not accept this role. When its key is set, it replaces the shared `ERP_AUTHORIZATION` for the `worker` and `gift-worker` projections only. Install the `rootedops_commerce` version that recognizes the role before removing the earlier Sales Manager or Accounts Manager role; until then orders stop with a permission error.
+The `order-worker` user is also a Website User with only its own role. It creates and submits Sales Orders, Sales Invoices and Payment Entries; ERPNext requires write permission to submit. It cannot cancel, amend, delete or export anything, and it cannot read journals or change items, prices or customers. It also posts the recorded receipts of cash orders, to the approved cash account only; postage accounting does not accept this role. When its key is set, it replaces the shared `ERP_AUTHORIZATION` for the `worker` and `gift-worker` projections only. Install the `rootedops_commerce` version that recognizes the role before removing the earlier Sales Manager or Accounts Manager role; until then orders stop with a permission error.
+
+**Check and repair the order worker.** After an ERPNext upgrade, a restore or a change to the profile, `commerce_release.py verify` shows under `erp_order_identity` whether the worker's own key can still post a paid order. If it reports `attention`, or a cash receipt shows `erp:permission:...`:
+
+```bash
+id_args=(--profile order-worker --user "$ORDER_WORKER_USER" --site "$ERP_SITE" --docker-container erpnext-backend --dotenv "$PWD/.env")
+sudo python3 scripts/provision_erpnext_integration_user.py plan "${id_args[@]}"        # lists every difference; changes nothing
+sudo python3 scripts/provision_erpnext_integration_user.py reconcile "${id_args[@]}"   # restores missing rows of this role only
+sudo python3 scripts/provision_erpnext_integration_user.py verify "${id_args[@]}"
+```
+
+`reconcile` keeps the user and its key. Receipts that were refused then [post by themselves](commerce.md#when-a-cash-receipt-is-not-posted). Do not add a broader role to make a posting work.
 
 A new integration needs a new reviewed profile with a rationale for each permission. Run the tool from the RootedOps checkout as root, so it can run Frappe as the bench user and keep the `.env` owner. It runs Frappe in the bench `sites` directory and sends secrets only on standard input. It never prints a secret, puts one in a command line or writes one to a receipt.
 

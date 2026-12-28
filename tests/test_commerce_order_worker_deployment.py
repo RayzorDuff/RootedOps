@@ -167,7 +167,7 @@ class OrderUnitContractTests(unittest.TestCase):
         self.assertIs(config['channel_tax_policy']['enabled'], False)
         self.assertEqual(set(ROLES), {'receiver', 'worker', 'gift-worker', 'operator', 'checkout-tax',
                                       'catalog-tax', 'catalog-participant', 'catalog-requests', 'catalog-metadata',
-                                      'postage', 'notifications', 'stock', 'woo-scheduler'})
+                                      'tax-metadata', 'postage', 'notifications', 'stock', 'woo-scheduler'})
 
     def test_unattended_units_compare_the_policy_with_its_activation(self):
         for unit, marker in (('rootedops-commerce-notifications', 'commerce-notifications-authorized'),
@@ -216,7 +216,9 @@ class OrderUnitContractTests(unittest.TestCase):
         self.assertEqual(role['optional'], {'COMMERCE_CATALOG_ERP_READ_AUTHORIZATION', 'COMMERCE_CATALOG_ERP_ORIGIN',
                                             'COMMERCE_JURISDICTION_EVIDENCE_KEY',
                                             'COMMERCE_CHECKOUT_RESOLVER_TOKEN', 'COMMERCE_CO_TTR_API_TOKEN',
-                                            'COMMERCE_CHECKOUT_CATALOG_RUNTIME'})
+                                            'COMMERCE_CHECKOUT_CATALOG_RUNTIME',
+                                            'COMMERCE_CO_ADMIN_METADATA_CACHE',
+                                            'COMMERCE_TAX_METADATA_URL', 'COMMERCE_TAX_METADATA_TOKEN'})
 
 
 if __name__ == '__main__':

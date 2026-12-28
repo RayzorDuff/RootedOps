@@ -43,6 +43,7 @@ UNITS = {
     'catalog-participants': tuple(f'rootedops-catalog-participant@{n}.service' for n in ('erp', 'worker', 'woo', 'checkout')),
     'catalog-requests': ('rootedops-catalog-requests.socket',),
     'catalog-metadata': ('rootedops-catalog-metadata.socket',),
+    'tax-metadata': ('rootedops-tax-metadata.socket',),
     'admission': ('rootedops-order-admission.timer',),
     'gift-admission': ('rootedops-order-admission.timer',),
     'stock': ('rootedops-stock-publisher.timer',),
@@ -521,7 +522,7 @@ class Standing:
             if self.systemctl('stop', unit).returncode:
                 raise Refused(f'{unit} did not stop')
         self.drain([u[:-6] + '.service' for u in loaded if u.endswith('.timer')])
-        for component in ('catalog-requests', 'catalog-metadata'):
+        for component in ('catalog-requests', 'catalog-metadata', 'tax-metadata'):
             if UNITS[component][0] in loaded:
                 self.drain(scoped.running_instances(scoped.COMPONENT_RUNTIME[component][1], lambda c: self.run(c, text=True, capture_output=True)))
         return dict(fenced=True, reason=self.fenced(), stopped=loaded)

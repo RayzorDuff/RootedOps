@@ -3,12 +3,14 @@ from datetime import date, datetime, timedelta, timezone
 import hashlib
 import hmac
 import json
+import os
 import uuid
 from unittest.mock import patch
 
 import frappe
+from erpnext.accounts.doctype.bank_account.bank_account import get_bank_account_details
 from frappe.tests import IntegrationTestCase
-from frappe.utils import today
+from frappe.utils import add_days, today
 
 from rootedops_commerce.clover_payment import read_routine_capture, reconcile_capture
 from rootedops_commerce.co_gis_policy import dynamic_evidence_id
@@ -16,10 +18,23 @@ from rootedops_commerce.diagnostics import commerce_rpc
 from rootedops_commerce.external_receipt import canonical
 from rootedops_commerce.order_service import stage_order
 from rootedops_commerce.routine_cash import post_receipt, read_receipt
+from rootedops_commerce.tests.order_worker import as_order_worker, lacking, provision
+from rootedops_commerce.worker_access import check
 from rootedops_commerce.zero_balance import attach, read_routine_zero_balance
+
+# Every RPC of the worker runs with the worker's own permissions. Administrator would hide a missing grant.
+stage_order, reconcile_capture, read_routine_capture, attach, read_routine_zero_balance, post_receipt, read_receipt = map(
+    as_order_worker, (stage_order, reconcile_capture, read_routine_capture, attach, read_routine_zero_balance,
+                      post_receipt, read_receipt))
+worker_access = as_order_worker(check)
 
 
 class TestRoutineOrder(IntegrationTestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        provision()
+
     def test_commerce_rpc_rolls_back_with_sanitized_diagnostics(self):
         @commerce_rpc
         def operation(payload):
@@ -115,6 +130,14 @@ class TestRoutineOrder(IntegrationTestCase):
         company = make('Company', company_name='Synthetic Routine Company ' + run_id, abbr=run_id.upper(),
                        default_currency='USD', country='United States', chart_of_accounts='Standard')
         customer = make('Customer', customer_name='Synthetic Routine Guest ' + run_id, customer_type='Individual')
+        # Shop customers have both, and ERPNext reads them again while it submits.
+        make('Contact', first_name='Synthetic', email_ids=[dict(email_id='synthetic@example.com', is_primary=1)],
+             phone_nos=[dict(phone='5555550100', is_primary_phone=1)], links=[dict(link_doctype='Customer', link_name=customer.name)])
+        if not frappe.db.exists('Address Template', {'is_default': 1}):
+            make('Address Template', country='United States', is_default=1, template='{{ address_line1 }}')
+        make('Address', address_title='Synthetic Routine', address_type='Billing', address_line1='1 Fixture Road', city='Fixture',
+             state='Colorado', country='United States', pincode='80000', is_primary_address=1, is_shipping_address=1,
+             links=[dict(link_doctype='Customer', link_name=customer.name)])
         price = make('Price List', price_list_name='Synthetic Routine USD ' + run_id, currency='USD', selling=1, enabled=1)
         item = make('Item', item_code='SYN-ROUTINE-FOOD-' + run_id, item_name='Synthetic Routine Food',
                     item_group='All Item Groups', stock_uom='Nos', is_stock_item=0)
@@ -126,6 +149,14 @@ class TestRoutineOrder(IntegrationTestCase):
         clearing = make('Account', account_name='Synthetic Routine Clearing', parent_account=parent,
                         company=company.name, account_type='Bank', account_currency='USD')
         liabilities = frappe.db.get_value('Account', {'company': company.name, 'root_type': 'Liability', 'is_group': 1})
+        # As in production: the company has a default bank account. ERPNext's get_payment_entry puts it on every payment,
+        # also on cash, and reads it with the caller's rights. The order worker has none for bank details.
+        checking = make('Account', account_name='Synthetic Checking', parent_account=parent,
+                        company=company.name, account_type='Bank', account_currency='USD')
+        bank = make('Bank Account', account_name='Synthetic Checking ' + run_id, bank=make('Bank', bank_name='Synthetic Bank ' + run_id).name,
+                    is_company_account=1, is_default=1, company=company.name, account=checking.name)
+        with self.assertRaises(frappe.PermissionError):
+            as_order_worker(get_bank_account_details)(bank.name)
         tax_account = make('Account', account_name='Synthetic Municipal Tax', parent_account=liabilities,
                            company=company.name, account_type='Tax', account_currency='USD')
         start, stop = f'{year}-01-01', f'{year}-12-31'
@@ -177,16 +208,21 @@ class TestRoutineOrder(IntegrationTestCase):
                 ('9808', '10.00', '2.00', None),
                 ('9809', '10.00', '0.00', None),
                 ('9810', '10.00', '0.00', None),  # The same taxed order, to be paid in cash
+                ('9811', '10.00', '0.00', None),  # Unseen jurisdiction resolved dynamically via standing routing (#342)
             ):
+                # Cash is usually paid days after the order. The receipt still posts on the day it was received.
+                day = max(start, add_days(today(), -3)) if number == '9810' else today()
                 gift = number in ('9806', '9807')
                 zero = number == '9804' or gift
                 total = {'9801': '10.00', '9802': '7.35', '9803': '2.00', '9804': '0.00', '9805': '2.10',
-                         '9806': '0.00', '9807': '0.00', '9808': '12.00', '9809': '10.35', '9810': '10.35'}[number]
+                         '9806': '0.00', '9807': '0.00', '9808': '12.00', '9809': '10.35', '9810': '10.35',
+                         '9811': '10.25'}[number]
                 cash = number == '9810'
-                dynamic = number == '9809' or cash
+                dynamic_unseen = number == '9811'
+                dynamic = number == '9809' or cash or dynamic_unseen
                 taxed = number == '9802' or dynamic
                 freight_taxed = number == '9805'
-                merchandise_tax = '0.35' if taxed else '0.00'
+                merchandise_tax = '0.25' if dynamic_unseen else ('0.35' if taxed else '0.00')
                 freight_tax = '0.10' if freight_taxed else '0.00'
                 tax_amount = '0.10' if freight_taxed else merchandise_tax
                 address = ('synthetic-taxed-freight' if freight_taxed else
@@ -226,31 +262,109 @@ class TestRoutineOrder(IntegrationTestCase):
                     quote['components'] = [dict(**tax_rate, rate_id='8', merchandise_tax=merchandise_tax,
                                                 shipping_tax=freight_tax, tax_amount=tax_amount)]
                 if dynamic:
-                    state_id, city_id = 'a' * 32, 'b' * 32
+                    from rootedops_commerce.co_gis_policy import authority_id, rate_key
                     address_ref = 'c' * 64
                     rule = tax['destinations']['synthetic-address']
                     tax['item_classes'] = {item.name: 'grocery_food', freight.name: 'shipping'}
-                    tax['co_gis'] = dict(rule=rule, item_classifications={item.name: 623}, authorities={
-                        'state:' + state_id: dict(name='Colorado', tax_types={}),
-                        'municipal:' + city_id: dict(name='Synthetic Municipality', tax_types={
-                            'Grocery': dict(account_head=tax_account.name, rate_ids={'0.0346': '8'})}),
-                    })
-                    quote.update(address_ref=address_ref,
-                                 components=[dict(**dict(tax_rate, jurisdiction_id=city_id), rate_id='8',
-                                                  merchandise_tax='0.35', shipping_tax='0.00', tax_amount='0.35')],
-                                 policy_sha256=hashlib.sha256(canonical(tax)).hexdigest(),
-                                 co_gis=dict(version=1, provider='co-ttr', dataset='co-ttr-current-v1',
-                                             address_ref=address_ref, day=day, determinations={'623': dict(
-                                                 location_code='00-0100', classification_id=623, total_rate='0.0346',
-                                                 record_id='sha256:' + 'd' * 64, taxes=[
-                                                     dict(level='state', id=state_id, name='Colorado', answer='exempt',
-                                                          tax_type='Sales', rate='0.029'),
-                                                     dict(level='municipal', id=city_id, name='Synthetic Municipality',
-                                                          answer='taxable', tax_type='Grocery', rate='0.0346')])}))
+                    if dynamic_unseen:
+                        state_id = authority_id('Colorado')
+                        city_name = 'Synthetic Unseen Town'
+                        city_id = authority_id(city_name)
+                        rk = rate_key('municipal:' + city_id, 'Sales', '0.025')
+                        tax['co_gis'] = dict(
+                            rule=rule, item_classifications={item.name: 623}, authorities={},
+                            dynamic_jurisdictions=dict(
+                                enabled=True, version=1, review_reference='synthetic-standing-dynamic-v1',
+                                collection_scope=dict(
+                                    state='CO', allowed_levels=['state', 'county', 'municipal', 'special_district'],
+                                    allowed_tax_types=['Sales', 'Grocery'], require_state_row=True,
+                                ),
+                                administration_metadata=dict(
+                                    mode='upstream_or_cache',
+                                    max_cache_age_days=14,
+                                    default_by_level=dict(
+                                        state='state_administered', county='state_administered',
+                                        municipal='unmatched', special_district='state_administered',
+                                    ),
+                                    blocked_jurisdictions={},
+                                ),
+                                liability_routing=dict(
+                                    by_route=dict(
+                                        state_administered=dict(
+                                            enabled=True,
+                                            Sales=tax_account.name, Grocery=tax_account.name,
+                                            remittance_channel='colorado_revenue_online',
+                                        ),
+                                    ),
+                                ),
+                            ),
+                        )
+                        quote['lines'][0]['rate_allocations'] = {'91': '0.25'}
+                        quote.update(
+                            address_ref=address_ref,
+                            co_gis_rate_ids={rk: '91'},
+                            co_gis_admin=dict(
+                                version=1,
+                                source='cdor_metadata_cache',
+                                cache_sha256='f' * 64,
+                                generated_at=day + 'T00:00:00Z',
+                                valid_from=start,
+                                valid_through=stop,
+                                sources=dict(
+                                    dr1002=dict(sha256='1' * 64, record_count=235),
+                                    suts=dict(sha256='2' * 64, record_count=63),
+                                ),
+                                classifications={
+                                    'municipal:' + city_id: dict(
+                                        name=city_name, route='state_administered',
+                                        effective_from=start, effective_through=stop,
+                                        origin='cdor_metadata_cache',
+                                    ),
+                                },
+                            ),
+                            components=[dict(
+                                rate_id='91', level='municipal', authority=city_name,
+                                jurisdiction_id=city_id, account_head=tax_account.name,
+                                merchandise_tax='0.25', shipping_tax='0.00', tax_amount='0.25',
+                                rate_percent='2.500', tax_type='Sales', location_code='03-0097',
+                                effective_date=day, administration_route='state_administered',
+                                remittance_channel='colorado_revenue_online',
+                            )],
+                            policy_sha256=hashlib.sha256(canonical(tax)).hexdigest(),
+                            co_gis=dict(version=1, provider='co-ttr', dataset='co-ttr-current-v1',
+                                        address_ref=address_ref, day=day, determinations={'623': dict(
+                                            location_code='03-0097', classification_id=623, total_rate='0.025',
+                                            record_id='sha256:' + 'e' * 64, taxes=[
+                                                dict(level='state', id=state_id, name='Colorado', answer='exempt',
+                                                     tax_type='Sales', rate='0.029'),
+                                                dict(level='municipal', id=city_id, name=city_name,
+                                                     answer='taxable', tax_type='Sales', rate='0.025')])}),
+                        )
+                    else:
+                        state_id, city_id = 'a' * 32, 'b' * 32
+                        tax['co_gis'] = dict(rule=rule, item_classifications={item.name: 623}, authorities={
+                            'state:' + state_id: dict(name='Colorado', tax_types={}),
+                            'municipal:' + city_id: dict(name='Synthetic Municipality', tax_types={
+                                'Grocery': dict(account_head=tax_account.name, rate_ids={'0.0346': '8'})}),
+                        })
+                        quote.update(address_ref=address_ref,
+                                     components=[dict(**dict(tax_rate, jurisdiction_id=city_id), rate_id='8',
+                                                      merchandise_tax='0.35', shipping_tax='0.00', tax_amount='0.35')],
+                                     policy_sha256=hashlib.sha256(canonical(tax)).hexdigest(),
+                                     co_gis=dict(version=1, provider='co-ttr', dataset='co-ttr-current-v1',
+                                                 address_ref=address_ref, day=day, determinations={'623': dict(
+                                                     location_code='00-0100', classification_id=623, total_rate='0.0346',
+                                                     record_id='sha256:' + 'd' * 64, taxes=[
+                                                         dict(level='state', id=state_id, name='Colorado', answer='exempt',
+                                                              tax_type='Sales', rate='0.029'),
+                                                         dict(level='municipal', id=city_id, name='Synthetic Municipality',
+                                                              answer='taxable', tax_type='Grocery', rate='0.0346')])}))
                     # The policy does not list this Item; the signed ERP review supplies its classification.
                     from rootedops_commerce.item_tax_review import approve_item_tax
-                    if not cash:  # The review of the previous order still applies.
-                        review = approve_item_tax(item.name, 'culinary_food', day, 'Synthetic checkout review')
+                    if not cash and not dynamic_unseen:  # The review of the previous order still applies.
+                        # Reviewed at the start of the year, so it covers the order that is a few days old.
+                        with patch('rootedops_commerce.item_tax_review.utc_day', return_value=start):
+                            review = approve_item_tax(item.name, 'culinary_food', start, 'Synthetic checkout review')
                     tax['item_classes'].pop(item.name)
                     tax['co_gis']['item_classifications'].clear()
                     quote.update(policy_sha256=hashlib.sha256(canonical(tax)).hexdigest(), item_tax={item.name: dict(
@@ -375,6 +489,10 @@ class TestRoutineOrder(IntegrationTestCase):
                     self.assertEqual(first, read_routine_capture(json.dumps(proof), sign(proof)))
                     invoice = frappe.get_doc('Sales Invoice', first['sales_invoice'])
                     self.assertEqual(float(invoice.grand_total), float(total))
+                    captured = frappe.get_doc('Payment Entry', first['payment_entry'])
+                    self.assertEqual((captured.paid_to, float(captured.received_amount), float(invoice.outstanding_amount)),
+                                     (clearing.name, float(total), 0.0))
+                    self.assertFalse(captured.bank_account or captured.bank or captured.bank_account_no)
                     if taxed or freight_taxed:
                         self.assertEqual([(row.account_head, float(row.tax_amount)) for row in invoice.taxes],
                                          [(tax_account.name, float(tax_amount))])
@@ -395,6 +513,9 @@ class TestRoutineOrder(IntegrationTestCase):
                        receipt_id=str(uuid.uuid4()), amount=event['total'], currency='USD', received_at=now.isoformat(),
                        operator='synthetic-operator', sales_order=staged['sales_order'], source_revision=1,
                        routine_policy_id=policy['policy_id'])
+        if os.environ.get('COMMERCE_POSTING_HTTP') == '1':
+            from rootedops_commerce.tests import posting_http
+            posting_http.keep(receipt, sign(receipt), dict(frappe.conf))  # posting_http.main continues in a new process
         before = count('Sales Invoice'), count('Payment Entry')
         with self.assertRaisesRegex(ValueError, 'not authenticated'):
             post_receipt(json.dumps(receipt), sign(dict(receipt, amount='1.00')))
@@ -409,6 +530,23 @@ class TestRoutineOrder(IntegrationTestCase):
         self.assertEqual(frappe.db.get_value('Sales Order', staged['sales_order'], 'docstatus'), 0)
 
         self.assertEqual(read_receipt(json.dumps(receipt), sign(receipt), allow_missing=True), {'status': 'not_posted'})
+        # A missing permission refuses the receipt without any financial effect, is named, and is repaired in place.
+        for doctype, flag in (('Account', 'read'), ('Commerce External Receipt', 'create'), ('Sales Order', 'submit'),
+                              ('Sales Order', 'write'), ('Sales Invoice', 'write'), ('Sales Invoice', 'submit'),
+                              ('Payment Entry', 'write'), ('Payment Entry', 'submit'), ('Company', 'select')):
+            with self.subTest(doctype=doctype, flag=flag):
+                with lacking(doctype, flag):
+                    self.assertEqual(worker_access()['missing'], [f'{doctype}:{flag}'])
+                    self.assertEqual(read_receipt(json.dumps(receipt), sign(receipt), allow_missing=True), {'status': 'not_posted'})
+                    if doctype == 'Company':
+                        continue  # Named above. Earlier ERPNext 16 releases do not enforce it while posting.
+                    frappe.db.savepoint('refused')
+                    with self.assertRaises(frappe.PermissionError):
+                        post_receipt(json.dumps(receipt), sign(receipt))
+                    frappe.db.rollback(save_point='refused')
+                self.assertEqual((count('Sales Invoice'), count('Payment Entry')), before)
+                self.assertEqual(frappe.db.get_value('Sales Order', staged['sales_order'], 'docstatus'), 0)
+        self.assertEqual(worker_access(), dict(ready=True, missing=[], user_permissions_on=[], dedicated_role=True))
         # The customer pays after the policies were renewed.
         renewed = dict(policy, policy_id='routine-renewed', tax_policy_id='tax-renewed')
         later = dict(receipt, routine_policy_id='routine-renewed')
@@ -431,6 +569,7 @@ class TestRoutineOrder(IntegrationTestCase):
         self.assertEqual([(row.account_head, float(row.tax_amount)) for row in invoice.taxes], [(tax_account.name, 0.35)])
         self.assertEqual((payment.paid_to, float(payment.received_amount), payment.reference_no),
                          (cash_box.name, 10.35, 'mp-cash:' + receipt['receipt_id']))
+        self.assertFalse(payment.bank_account or payment.bank or payment.bank_account_no)  # cash is not in the default bank
         other = dict(receipt, receipt_id=str(uuid.uuid4()))
         with self.assertRaisesRegex(ValueError, 'financial effects'):
             post_receipt(json.dumps(other), sign(other))

@@ -9,13 +9,22 @@ import logging
 import os
 from pathlib import Path
 import re
+import threading
+import time
+from urllib.request import ProxyHandler, Request, build_opener
 from uuid import uuid4
 from wsgiref.simple_server import WSGIRequestHandler, make_server
 
 import checkout_catalog
-from checkout_co_gis import cart_rates, determine, scope, with_item_reviews
+from checkout_co_gis import cart_rates, determine, dynamic_enabled, extract_rate_bindings, scope, with_item_reviews
+from co_admin_metadata import (
+    AdminMetadataCache,
+    CACHE_ENV as CO_ADMIN_METADATA_ENV,
+    DEFAULT_CACHE_PATH as CO_ADMIN_METADATA_DEFAULT_PATH,
+    DEFAULT_MAX_AGE_DAYS,
+)
 from co_ttr import DATASET as CO_TTR_DATASET, PROVIDER as CO_TTR_PROVIDER, TOKEN_ENV as CO_TTR_TOKEN, ColoradoGIS
-from destination_jurisdiction import FIELDS, METADATA_KEY, address_identity, attest, broker_lookup, policy_digest
+from destination_jurisdiction import FIELDS, METADATA_KEY, RefuseRedirect, address_identity, attest, broker_lookup, policy_digest
 from draft_mapping import cents
 from orders import OrderReview, normalize_order, woo_source
 
@@ -29,7 +38,80 @@ TRANSIENT = frozenset({
     'tax_delivery_fee_review', 'channel_tax_configuration_review', 'tax_evidence_unavailable',
     'colorado_gis_review', 'catalog_identity_unavailable',
 })
+TRANSIENT_COLLECTION_REASONS = frozenset({
+    'administration_metadata_unavailable', 'administration_metadata_stale', 'administration_metadata_expired',
+})
+RECONCILE_TRIGGER_REASONS = frozenset({
+    'municipality_administration_unmatched',
+    'administration_metadata_unavailable',
+    'administration_metadata_stale',
+    'administration_metadata_expired',
+})
+DEFAULT_RECONCILE_COOLDOWN_SECONDS = 900
 LOG = logging.getLogger('rootedops.checkout_tax')
+
+
+class MetadataReconcileTrigger:
+    """Bounded, cooldown-protected, non-blocking trigger to the authenticated local tax-metadata endpoint.
+
+    Ensures an unmatched municipality or stale metadata cache automatically kicks off authoritative
+    CDOR reconciliation without ever blocking checkout indefinitely or hammering upstream CDOR.
+    """
+
+    def __init__(self, endpoint_url: str, token: str, *, cooldown_seconds: int = DEFAULT_RECONCILE_COOLDOWN_SECONDS,
+                 opener=None, clock=time.monotonic, background: bool = True):
+        self._url = endpoint_url.rstrip('/') + '/v1/run'
+        self._token = token.strip()
+        self._cooldown = max(1, int(cooldown_seconds))
+        self._opener = opener or build_opener(ProxyHandler({}), RefuseRedirect)
+        self._clock = clock
+        self._background = background
+        self._lock = threading.Lock()
+        self._last_trigger = None
+        self._in_flight = False
+
+    def trigger(self, reason: str, correlation: str) -> bool:
+        with self._lock:
+            now = self._clock()
+            if self._in_flight:
+                return False
+            if self._last_trigger is not None and (now - self._last_trigger) < self._cooldown:
+                return False
+            self._last_trigger = now
+            self._in_flight = True
+
+        def _dispatch():
+            try:
+                body = json.dumps({
+                    'reason': 'reconcile_unmatched',
+                    'force': True,
+                    'interval_seconds': 21600,
+                    'max_age_hours': 20,
+                }).encode()
+                req = Request(
+                    self._url,
+                    data=body,
+                    headers={
+                        'Authorization': 'Bearer ' + self._token,
+                        'Content-Type': 'application/json',
+                        'X-Correlation-Id': f'checkout-{correlation[:48]}',
+                    },
+                    method='POST',
+                )
+                with self._opener.open(req, timeout=10) as resp:
+                    resp.read(4096)
+            except Exception:
+                LOG.warning('tax_metadata_reconcile_trigger_failed reason=%s correlation=%s', reason, correlation)
+            finally:
+                with self._lock:
+                    self._in_flight = False
+
+        if self._background:
+            thread = threading.Thread(target=_dispatch, name='co-tax-meta-reconcile', daemon=True)
+            thread.start()
+        else:
+            _dispatch()
+        return True
 
 
 class PrivateRequestHandler(WSGIRequestHandler):
@@ -114,7 +196,7 @@ def optional_resolution(order, policy, resolver):
     return encode(result).decode()
 
 
-def issue(raw, config, secret, now, *, resolver=None, calculator=None, catalog=None):
+def issue(raw, config, secret, now, *, resolver=None, calculator=None, catalog=None, admin_metadata=None):
     from channel_tax import woo_evidence, zero_consideration
 
     policy = config['channel_tax_policy']
@@ -145,7 +227,7 @@ def issue(raw, config, secret, now, *, resolver=None, calculator=None, catalog=N
     event = normalize_order(candidate, identity, mappings, {'': 'manual_unpaid'},
                             reviewed_mapping=True, inventory_required=False,
                             pilot_items={m['erp_item_code'] for m in mappings.values()})
-    dynamic = resolved = None
+    dynamic = resolved = co_gis_rate_ids = co_gis_admin = None
     if len(order['shipping_lines']) == 1:
         shipping = order['shipping_lines'][0]
         method = f"{shipping['method_id']}:{shipping['instance_id']}"
@@ -157,14 +239,27 @@ def issue(raw, config, secret, now, *, resolver=None, calculator=None, catalog=N
                     not (zero_consideration(order) and 'CO' in policy.get('zero_consideration', {}))):
                 items = {row['line_id']: row['erp_item_code'] for row in event['lines']}
                 required = {items[str(row['id'])] for row in order['line_items'] if cents(row['total'])}
-                dynamic, _ = determine(with_item_reviews(policy, item_tax), address, reference,
-                                       order['date_created_gmt'][:10], method,
-                                       required, bool(cents(shipping['total'])), calculator)
+                classified = with_item_reviews(policy, item_tax)
+                day = order['date_created_gmt'][:10]
+                paid_freight = bool(cents(shipping['total']))
+                dynamic, rule = determine(classified, address, reference, day, method,
+                                          required, paid_freight, calculator, admin_metadata=admin_metadata)
+                co_gis_admin = rule.get('admin_evidence')
+                if dynamic_enabled(classified):
+                    try:
+                        co_gis_rate_ids = extract_rate_bindings(
+                            classified, dynamic, reference, day, method,
+                            required, paid_freight, order['tax_lines'],
+                            admin_evidence=co_gis_admin,
+                        )
+                    except (ArithmeticError, KeyError, TypeError, ValueError) as error:
+                        raise OrderReview('tax_rate_review', reason=getattr(error, 'reason', None) or 'gis_rate_id_unreviewed') from error
         if dynamic is None:
             resolved = optional_resolution(order, policy, resolver)
     if resolved:
         order = dict(order, meta_data=[*order.get('meta_data', []), dict(key=METADATA_KEY, value=resolved)])
-    tax = woo_evidence(order, event, policy, issuing=True, dynamic=dynamic, item_tax=item_tax)
+    tax = woo_evidence(order, event, policy, issuing=True, dynamic=dynamic, item_tax=item_tax,
+                       co_gis_rate_ids=co_gis_rate_ids, co_gis_admin=co_gis_admin)
     expires_at = min(now + MAX_VALIDITY, (now // 86400 + 1) * 86400 - 1)
     proof = dict(version=2 if cash else 1, site_key=policy['site_key'], merchant_id=policy['merchant_id'],
                  order_id=order['id'],
@@ -177,9 +272,22 @@ def issue(raw, config, secret, now, *, resolver=None, calculator=None, catalog=N
         result['jurisdiction'] = resolved
     if dynamic is not None:
         result['co_gis'] = dynamic
+    if co_gis_rate_ids:
+        result['co_gis_rate_ids'] = co_gis_rate_ids
+    if co_gis_admin is not None:
+        result['co_gis_admin'] = co_gis_admin
     if item_tax:
         result['item_tax'] = item_tax
     return result
+
+
+def recorded_co_gis_rate_ids(order):
+    """Dynamic Woo rate bindings stored with the checkout proof. ``verify_order_proof`` authenticates them."""
+    try:
+        raw, = [row['value'] for row in order.get('meta_data', []) if row['key'] == META]
+        return json.loads(raw).get('co_gis_rate_ids')
+    except (AttributeError, TypeError, ValueError):
+        return None
 
 
 def recorded_item_tax(order):
@@ -244,7 +352,32 @@ def policy_for_paid_order(order, current, retained):
         raise OrderReview('tax_evidence_unavailable') from error
 
 
-def application(config, token, secret, *, resolver=None, calculator=None, catalog=None, clock=lambda: int(datetime.now(timezone.utc).timestamp())):
+def _admin_metadata_health(policy, admin_metadata, day):
+    if not dynamic_enabled(policy):
+        return None
+    dyn = policy['co_gis']['dynamic_jurisdictions']
+    meta_cfg = dyn.get('administration_metadata')
+    if meta_cfg is None:
+        reg = dyn.get('administration_registry') or {}
+        return {
+            'status': 'inline_policy',
+            'valid_from': reg.get('valid_from'),
+            'valid_through': reg.get('valid_through'),
+        }
+    mode = meta_cfg.get('mode', 'upstream_or_cache')
+    if mode == 'upstream_only':
+        return {'status': 'upstream_only'}
+    max_age = meta_cfg.get('max_cache_age_days', DEFAULT_MAX_AGE_DAYS)
+    if admin_metadata is None:
+        return {'status': 'missing', 'path_configured': False, 'max_age_days': max_age}
+    if hasattr(admin_metadata, 'health_status'):
+        return admin_metadata.health_status(day, max_age_days=max_age)
+    return {'status': 'configured', 'max_age_days': max_age}
+
+
+def application(config, token, secret, *, resolver=None, calculator=None, catalog=None,
+                admin_metadata=None, reconcile_trigger=None,
+                clock=lambda: int(datetime.now(timezone.utc).timestamp())):
     policy = config['channel_tax_policy']
     if (not re.fullmatch(r'[A-Za-z0-9_-]{43,128}', token)
             or token == secret or not isinstance(secret, str) or len(secret) < 32
@@ -268,10 +401,14 @@ def application(config, token, secret, *, resolver=None, calculator=None, catalo
                             catalog_source='erpnext' if catalog else 'installed_list',
                             mapped_products=len(config.get('mappings') or {}),
                             colorado_dynamic=calculator is not None,
+                            colorado_dynamic_jurisdictions=dynamic_enabled(policy),
                             colorado_reviewed_item_classes=len(policy.get('co_gis', {}).get('item_classifications', {})),
                             colorado_reviewed_authorities=len(policy.get('co_gis', {}).get('authorities', {})),
                             resolver_path=(policy.get('address_resolution', {}).get('provider', 'configured')
                                            if resolver is not None else 'woo_or_reviewed_policy'))
+                meta_health = _admin_metadata_health(policy, admin_metadata, day)
+                if meta_health is not None:
+                    body['colorado_admin_metadata'] = meta_health
                 if config.get('catalog_job'):
                     body.update(catalog_job=config['catalog_job'], catalog_active=config['mappings'])
             elif method == 'POST' and path in ('/verify', '/calculate'):
@@ -284,16 +421,34 @@ def application(config, token, secret, *, resolver=None, calculator=None, catalo
                         if not policy.get('co_gis'):
                             raise ValueError('Dynamic tax is disabled')
                         day = datetime.fromtimestamp(now, timezone.utc).date().isoformat()
-                        body = dict(rates=cart_rates(json.loads(raw), config, day, calculator, catalog),
+                        body = dict(rates=cart_rates(json.loads(raw), config, day, calculator, catalog,
+                                                     admin_metadata=admin_metadata),
                                     policy_sha256=policy_digest(policy))
                     else:
-                        body = issue(raw, config, secret, now, resolver=resolver, calculator=calculator, catalog=catalog)
+                        body = issue(raw, config, secret, now, resolver=resolver, calculator=calculator,
+                                     catalog=catalog, admin_metadata=admin_metadata)
                     status = '200 OK'
                 except OrderReview as error:
-                    status = '503 Service Unavailable' if error.code in TRANSIENT else '422 Unprocessable Entity'
+                    is_transient = (
+                        error.code in TRANSIENT
+                        or (error.code == 'tax_collection_scope_review' and error.reason in TRANSIENT_COLLECTION_REASONS)
+                    )
+                    status = '503 Service Unavailable' if is_transient else '422 Unprocessable Entity'
                     body = {'error': error.code, 'correlation': correlation}
                     if error.reason:
                         body['reason'] = error.reason
+                    if error.details:
+                        for safe_key in ('administration_route', 'tax_calculated'):
+                            if safe_key in error.details:
+                                body[safe_key] = error.details[safe_key]
+                    if (reconcile_trigger is not None
+                            and error.code == 'tax_collection_scope_review'
+                            and error.reason in RECONCILE_TRIGGER_REASONS):
+                        triggered = (reconcile_trigger.trigger(error.reason, correlation)
+                                     if hasattr(reconcile_trigger, 'trigger')
+                                     else bool(reconcile_trigger(error.reason, correlation)))
+                        if triggered:
+                            body['reconciliation_triggered'] = True
                 except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError):
                     status, body = '422 Unprocessable Entity', {'error': 'checkout_review', 'correlation': correlation}
                 if 'error' in body:
@@ -340,6 +495,24 @@ def checkout_runtime(credential, environment):
     return current
 
 
+def configured_admin_metadata(settings, environment):
+    """Resolve the read-only CDOR administration metadata cache loader and optional reconcile trigger."""
+    policy = settings.get('channel_tax_policy') or {}
+    cache_path = (environment.get(CO_ADMIN_METADATA_ENV) or '').strip()
+    if not cache_path and dynamic_enabled(policy):
+        meta_cfg = (policy.get('co_gis') or {}).get('dynamic_jurisdictions', {}).get('administration_metadata')
+        if isinstance(meta_cfg, dict) and meta_cfg.get('mode', 'upstream_or_cache') == 'upstream_or_cache':
+            cache_path = str(CO_ADMIN_METADATA_DEFAULT_PATH)
+    admin_metadata = AdminMetadataCache(cache_path) if cache_path else None
+    meta_url = (environment.get('COMMERCE_TAX_METADATA_URL') or '').strip()
+    meta_token = (environment.get('COMMERCE_TAX_METADATA_TOKEN') or '').strip()
+    reconcile_trigger = (
+        MetadataReconcileTrigger(meta_url, meta_token)
+        if meta_url and len(meta_token) >= 43 else None
+    )
+    return admin_metadata, reconcile_trigger
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', type=Path, required=True)
@@ -354,6 +527,7 @@ if __name__ == '__main__':
         catalog = checkout_catalog.configured(settings, os.environ)
         calculator = (ColoradoGIS(os.environ.get(CO_TTR_TOKEN)).determine
                       if settings['channel_tax_policy'].get('co_gis') else None)
+        admin_metadata, reconcile_trigger = configured_admin_metadata(settings, os.environ)
     except (KeyError, TypeError, ValueError):
         parser.error('Invalid private checkout jurisdiction resolver configuration')
 
@@ -363,7 +537,8 @@ if __name__ == '__main__':
         try:
             current = checkout_runtime(args.config, os.environ)
             current_service = application(current, os.environ['COMMERCE_CHECKOUT_TAX_TOKEN'], os.environ[KEY_ENV],
-                                          resolver=resolver, calculator=calculator, catalog=catalog)
+                                          resolver=resolver, calculator=calculator, catalog=catalog,
+                                          admin_metadata=admin_metadata, reconcile_trigger=reconcile_trigger)
         except (OSError, KeyError, ValueError, TypeError):
             respond('503 Service Unavailable', [('Content-Type', 'application/json')])
             return [b'{"error":"checkout_unavailable"}']

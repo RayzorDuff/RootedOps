@@ -34,6 +34,7 @@ COMPONENT_UNIT_FILES = {
     'catalog-tax': ('rootedops-catalog-tax.service', 'rootedops-catalog-tax.timer'),
     'catalog-requests': ('rootedops-catalog-requests.socket', 'rootedops-catalog-requests@.service'),
     'catalog-metadata': ('rootedops-catalog-metadata.socket', 'rootedops-catalog-metadata@.service'),
+    'tax-metadata': ('rootedops-tax-metadata.socket', 'rootedops-tax-metadata@.service'),
     'admission': ('rootedops-order-admission.service', 'rootedops-order-admission.timer'),
     'gift-admission': ('rootedops-order-admission.service', 'rootedops-order-admission.timer'),
     'postage': ('rootedops-postage-reconciliation.service', 'rootedops-postage-reconciliation.timer'),
@@ -45,6 +46,7 @@ COMPONENT_ROLES = {
     'operator': ('operator',), 'receiver': ('receiver',), 'checkout-tax': ('checkout-tax',),
     'catalog-participants': ('catalog-participant',), 'catalog-tax': ('catalog-tax',),
     'catalog-requests': ('catalog-requests',), 'catalog-metadata': ('catalog-metadata',),
+    'tax-metadata': ('tax-metadata',),
     'admission': ('worker',), 'gift-admission': ('gift-worker',), 'postage': ('postage',),
     'notifications': ('notifications',), 'stock': ('stock',), 'woo-scheduler': ('woo-scheduler',),
 }
@@ -52,10 +54,12 @@ COMPONENT_ROLES = {
 COMPONENT_RUNTIME = {
     'catalog-requests': ('rootedops-catalog-requests.socket', 'rootedops-catalog-requests@'),
     'catalog-metadata': ('rootedops-catalog-metadata.socket', 'rootedops-catalog-metadata@'),
+    'tax-metadata': ('rootedops-tax-metadata.socket', 'rootedops-tax-metadata@'),
 }
 LEGACY_STOCK_UNITS = ('dank-woo-stock.timer', 'dank-woo-stock.service')
-CATALOG_PORTS = {'catalog-requests': 8104, 'catalog-metadata': 8105}
+CATALOG_PORTS = {'catalog-requests': 8104, 'catalog-metadata': 8105, 'tax-metadata': 8106}
 ROLE_FILES = {'catalog-requests': 'commerce-catalog-requests.env', 'catalog-metadata': 'commerce-catalog-metadata.env',
+              'tax-metadata': 'commerce-tax-metadata.env',
               'checkout-tax': 'commerce-checkout-tax.env', 'catalog-tax': 'commerce-catalog-tax.env',
               'catalog-participant': 'commerce-catalog-participant.env', 'operator': 'commerce-order-operator.env',
               'receiver': 'commerce-order-receiver.env', 'worker': 'commerce-order-worker.env',
@@ -63,13 +67,15 @@ ROLE_FILES = {'catalog-requests': 'commerce-catalog-requests.env', 'catalog-meta
               'notifications': 'commerce-notifications.env', 'stock': 'commerce-stock.env',
               'woo-scheduler': 'commerce-woo-scheduler.env'}
 CATALOG_PROJECTIONS = {'catalog-requests': 'commerce-catalog-requests.env',
-                       'catalog-metadata': 'commerce-catalog-metadata.env'}
-CATALOG_WORKFLOWS = {'catalog-requests': 'RoCatRequests001', 'catalog-metadata': 'RoCatMetadata001'}
+                       'catalog-metadata': 'commerce-catalog-metadata.env',
+                       'tax-metadata': 'commerce-tax-metadata.env'}
+CATALOG_WORKFLOWS = {'catalog-requests': 'RoCatRequests001', 'catalog-metadata': 'RoCatMetadata001',
+                     'tax-metadata': 'RoTaxMeta0000001'}
 OUTCOMES_WORKFLOW = 'RoCatOutcomes001'
-SANDBOX_KEYS = ('User', 'Group', 'WorkingDirectory', 'Environment', 'NoNewPrivileges', 'ProtectSystem',
-                'ProtectHome', 'BindReadOnlyPaths', 'PrivateTmp', 'PrivateDevices', 'RestrictAddressFamilies',
-                'RestrictSUIDSGID', 'ProtectKernelTunables', 'ProtectKernelModules', 'ProtectControlGroups',
-                'CapabilityBoundingSet', 'UMask')
+SANDBOX_KEYS = ('User', 'Group', 'WorkingDirectory', 'Environment', 'StateDirectory', 'StateDirectoryMode',
+                'NoNewPrivileges', 'ProtectSystem', 'ProtectHome', 'BindReadOnlyPaths', 'PrivateTmp',
+                'PrivateDevices', 'RestrictAddressFamilies', 'RestrictSUIDSGID', 'ProtectKernelTunables',
+                'ProtectKernelModules', 'ProtectControlGroups', 'CapabilityBoundingSet', 'UMask')
 
 
 def _run(command, **kwargs):
@@ -592,7 +598,8 @@ def sandbox_self_test(component, unit_text, run_dir, *, run=_run):
     for key, value in settings:
         if key in SANDBOX_KEYS:
             props += ['-p', f'{key}={value}']
-    props += ['-p', f'LoadCredential=catalog.env:{run_dir / CATALOG_PROJECTIONS[component]}']
+    cred_name = 'tax-metadata.env' if component == 'tax-metadata' else 'catalog.env'
+    props += ['-p', f'LoadCredential={cred_name}:{run_dir / CATALOG_PROJECTIONS[component]}']
     unit = f'rootedops-{component}-selftest-{secrets.token_hex(4)}'
     command = ['systemd-run', '--wait', '--pipe', '--quiet', '--collect', f'--unit={unit}'] + props + \
         ['--'] + exec_start.split() + ['--self-test']
@@ -607,19 +614,37 @@ def sandbox_self_test(component, unit_text, run_dir, *, run=_run):
     return report
 
 
-def endpoint_health(component, listen, run_dir, *, timeout=10):
-    """GET /v1/health over the reviewed bind with the projection's token (never printed)."""
+def _endpoint_token(component, run_dir):
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    if component == 'tax-metadata':
+        from commerce_tax_metadata_endpoint import TOKEN_ENV, read_projection
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, 'tax-metadata.env').write_bytes((run_dir / CATALOG_PROJECTIONS[component]).read_bytes())
+            settings, _ = read_projection(tmp, component)
+        return settings.get(TOKEN_ENV, '')
     from commerce_catalog_endpoint import SERVICES, read_projection
     service = component.split('-', 1)[1]
     with tempfile.TemporaryDirectory() as tmp:
         Path(tmp, 'catalog.env').write_bytes((run_dir / CATALOG_PROJECTIONS[component]).read_bytes())
         settings, _ = read_projection(tmp, component)
-    token = settings.get(SERVICES[service]['token'], '')
+    return settings.get(SERVICES[service]['token'], '')
+
+
+def _endpoint_http(component, listen, run_dir, method, path, *, body_dict=None, timeout=10):
+    token = _endpoint_token(component, run_dir)
     host, port = listen.rsplit(':', 1)
-    request = (f'GET /v1/health HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\n'
-               'Connection: close\r\n\r\n').encode()
+    body = json.dumps(body_dict).encode() if body_dict is not None else b''
+    headers = [
+        f'{method} {path} HTTP/1.1',
+        f'Host: {host}',
+        f'Authorization: Bearer {token}',
+        'Connection: close',
+    ]
+    if body_dict is not None:
+        headers.append('Content-Type: application/json')
+        headers.append(f'Content-Length: {len(body)}')
+    request = ('\r\n'.join(headers) + '\r\n\r\n').encode() + body
     data = b''
     with socket.create_connection((host, int(port)), timeout=timeout) as conn:
         conn.sendall(request)
@@ -628,18 +653,32 @@ def endpoint_health(component, listen, run_dir, *, timeout=10):
             if not chunk:
                 break
             data += chunk
-    head, _, body = data.partition(b'\r\n\r\n')
+    head, _, resp_body = data.partition(b'\r\n\r\n')
     status = int(head.split()[1]) if head else 0
     try:
-        payload = json.loads(body or b'{}')
+        payload = json.loads(resp_body or b'{}')
     except ValueError:
         payload = {}
     return status, payload
 
 
+def endpoint_health(component, listen, run_dir, *, timeout=10):
+    """GET /v1/health over the reviewed bind with the projection's token (never printed)."""
+    return _endpoint_http(component, listen, run_dir, 'GET', '/v1/health', timeout=timeout)
+
+
+def endpoint_bootstrap_run(component, listen, run_dir, *, timeout=90):
+    """POST /v1/run (reason=bootstrap) to populate the initial tax-metadata cache automatically."""
+    return _endpoint_http(
+        component, listen, run_dir, 'POST', '/v1/run',
+        body_dict={'reason': 'bootstrap', 'interval_seconds': 21600, 'max_age_hours': 20, 'warn_expiry_days': 14},
+        timeout=timeout,
+    )
+
+
 def enable_catalog(component, *, repo, systemd_dir, run_dir, confirm_sha256, render, activate, rollback,
-                   dotenv=None, project=None, health_attempts=10, run=_run):
-    """configure -> verify -> authorize -> start -> health; fence again on any failure."""
+                   dotenv=None, project=None, health_attempts=10, run=_run, bootstrap_run=None):
+    """configure -> verify -> authorize -> start -> health [-> bootstrap for tax-metadata]; fence again on failure."""
     steps = []
     report = dict(component=component, enabled=False, steps=steps)
     names = COMPONENT_UNIT_FILES[component]
@@ -690,12 +729,58 @@ def enable_catalog(component, *, repo, systemd_dir, run_dir, confirm_sha256, ren
     report['health'] = dict(status=status, authorized=payload.get('authorized'), configured=payload.get('configured'),
                             problem=payload.get('problem'), authorization_problem=payload.get('authorization_problem'),
                             error=last_error)
+    if payload.get('cache') is not None:
+        report['health']['cache'] = payload['cache']
     if status != 200 or payload.get('authorized') is not True or payload.get('configured') is not True:
         run(['systemctl', 'stop', socket_unit])
         rollback(component, run_dir)
         report['error'] = 'Health check failed; the socket was stopped and the authorization removed'
         return report
     steps.append('health_verified')
+    if component == 'tax-metadata':
+        cache_info = payload.get('cache') or {}
+        cache_state = cache_info.get('status')
+        if cache_state != 'fresh':
+            runner = bootstrap_run or endpoint_bootstrap_run
+            try:
+                boot_status, boot_payload = runner(component, listen, run_dir)
+            except OSError as exc:
+                boot_status, boot_payload = 0, {'error': f'{type(exc).__name__}: {exc}'}
+            boot_cache_info = boot_payload.get('cache') or {}
+            report['bootstrap'] = dict(
+                http_status=boot_status,
+                status=boot_payload.get('status'),
+                cache_sha256=boot_payload.get('cache_sha256') or boot_cache_info.get('cache_sha256'),
+                valid_through=boot_payload.get('valid_through') or boot_cache_info.get('valid_through'),
+                error=boot_payload.get('error'),
+            )
+            boot_cache = boot_cache_info.get('status')
+            if boot_status != 200 or boot_payload.get('status') not in ('ok', 'idle', 'attention') or boot_cache != 'fresh':
+                run(['systemctl', 'stop', socket_unit])
+                rollback(component, run_dir)
+                report['error'] = 'Initial tax-metadata cache bootstrap failed; the socket was stopped and authorization removed'
+                return report
+            cache_info = boot_cache_info
+        else:
+            report['bootstrap'] = dict(
+                skipped=True,
+                reason='already_fresh',
+                cache_sha256=cache_info.get('cache_sha256'),
+                valid_through=cache_info.get('valid_through'),
+            )
+        raw_cache_path = cache_info.get('cache_path')
+        if raw_cache_path and Path(raw_cache_path).is_file():
+            mode = stat.S_IMODE(Path(raw_cache_path).stat().st_mode)
+            if (mode & 0o440) != 0o440:
+                run(['systemctl', 'stop', socket_unit])
+                rollback(component, run_dir)
+                report['error'] = (
+                    f'Tax metadata cache at {raw_cache_path} has mode {oct(mode)}; '
+                    'expected owner+group readable (0640) for checkout-tax service identity'
+                )
+                return report
+            report['bootstrap']['cache_mode'] = oct(mode)
+        steps.append('metadata_cache_bootstrapped')
     report['enabled'] = True
     workflow = CATALOG_WORKFLOWS[component]
     report['next_step'] = (
@@ -738,6 +823,8 @@ def catalog_status(component, *, repo, systemd_dir, run_dir, render, run=_run):
             code, payload = endpoint_health(component, listen, run_dir, timeout=5)
             status['health'] = dict(status=code, authorized=payload.get('authorized'),
                                     configured=payload.get('configured'), problem=payload.get('problem'))
+            if payload.get('cache') is not None:
+                status['health']['cache'] = payload['cache']
         except OSError as exc:
             status['health'] = dict(error=f'{type(exc).__name__}: {exc}')
     return status

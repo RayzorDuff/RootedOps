@@ -56,8 +56,8 @@ fence_commerce_timers() {
       *) echo "Unexpected timer state: $timer $state" >&2; return 1 ;;
     esac
   done
-  # Socket-activated catalog endpoints for n8n: refuse new runs, then drain running ones.
-  for socket in rootedops-catalog-requests.socket rootedops-catalog-metadata.socket; do
+  # Socket-activated catalog and tax-metadata endpoints for n8n: refuse new runs, then drain running ones.
+  for socket in rootedops-catalog-requests.socket rootedops-catalog-metadata.socket rootedops-tax-metadata.socket; do
     state=$(commerce_systemctl show "$socket" --property=LoadState --value) || return 1
     [[ "$state" == not-found ]] && continue
     [[ "$state" == loaded ]] || return 1

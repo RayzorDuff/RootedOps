@@ -42,8 +42,8 @@ BENCH = '/home/frappe/frappe-bench/apps/rootedops_commerce'
 GRANTS = "has_function_privilege('{role}', 'public.mp_commerce_record_completion(jsonb)', 'EXECUTE')"
 FENCED = ('rootedops-order-admission', 'rootedops-stock-publisher', 'rootedops-commerce-notifications', 'rootedops-woo-scheduler',
           'rootedops-catalog-tax', 'rootedops-postage-reconciliation')
-FENCED_SOCKETS = ('rootedops-catalog-requests.socket', 'rootedops-catalog-metadata.socket')
-FENCED_CATALOG_WORKFLOWS = ('RoCatRequests001', 'RoCatMetadata001', 'RoCatOutcomes001')
+FENCED_SOCKETS = ('rootedops-catalog-requests.socket', 'rootedops-catalog-metadata.socket', 'rootedops-tax-metadata.socket')
+FENCED_CATALOG_WORKFLOWS = ('RoCatRequests001', 'RoCatMetadata001', 'RoTaxMeta0000001', 'RoCatOutcomes001')
 REQUIRED_INTERNAL_STEPS = {
     'mushroomprocess_migrations': 'mp_container',
     'mushroomprocess_role_verification': 'mp_container',
@@ -59,6 +59,14 @@ BROWSER_ACCEPTANCE_CHECKS = (
     'erp_tax_classification_verified',
     'publish_and_activate_verified',
 )
+ERP_ACCESS = """import json, sys, urllib.error, urllib.request
+request = urllib.request.Request('http://127.0.0.1:8000/api/method/rootedops_commerce.worker_access.check', data=b'{}', method='POST', headers={
+    'Host': sys.argv[1], 'Authorization': sys.stdin.read().strip(), 'Content-Type': 'application/json', 'Accept': 'application/json'})
+try:
+    print(json.dumps(json.load(urllib.request.urlopen(request, timeout=30))['message']))
+except urllib.error.HTTPError as error:
+    print(json.dumps(dict(ready=False, http_status=error.code)))
+"""
 DONE = ('current', 'unconfigured', 'manual')
 
 
@@ -88,7 +96,8 @@ class Release:
                       ('stock_publisher_identity', self.stock_identity, self.apply_stock_identity),
                       ('mushroomprocess_role_verification', self.migration_roles, self.apply_migration_roles),
                       ('completion_grants', self.completion_grants, self.apply_completion_grants),
-                      ('erpnext_app', self.erpnext, self.apply_erpnext), ('wordpress_plugins', self.wordpress, self.apply_wordpress),
+                      ('erpnext_app', self.erpnext, self.apply_erpnext),
+                      ('erp_order_identity', self.erp_identity, None), ('wordpress_plugins', self.wordpress, self.apply_wordpress),
                       ('host_services', self.services, self.apply_services), ('reboot_recovery', self.reboot, None),
                       ('n8n_workflows', self.n8n, self.apply_n8n), ('appsmith', self.appsmith, None)]
 
@@ -297,6 +306,28 @@ class Release:
 
     def apply_erpnext(self):
         self.must(['bash', self.args.repo / 'erpnext/deploy.sh', self.profile['erp_site'], 'commerce'], 'The ERPNext app deployment failed')
+
+    def erp_identity(self):
+        """Can the order worker's own key still post a paid order? Read only. An ERPNext upgrade can change what it needs."""
+        backend, env = self.profile['erp_backend'], self.env()
+        if not self.running(backend):
+            return self.absent(backend, 'ERPNext')
+        key = (env.get('COMMERCE_ORDER_ERP_AUTHORIZATION') or env.get('ERP_AUTHORIZATION') or '').strip('\'"')
+        if not key:
+            return done('unconfigured', reason='No ERPNext key for the order worker')
+        # Asked inside the container, so that a recovery target never reaches another host. The key goes through stdin.
+        result = self.call(['sudo', 'docker', 'exec', '-i', backend, '/home/frappe/frappe-bench/env/bin/python', '-c', ERP_ACCESS, self.profile['erp_site']], input=key)
+        try:
+            found = json.loads(result.stdout)
+        except ValueError:
+            found = {}
+        if found.get('ready') is True:
+            return done('current', dedicated_role=found.get('dedicated_role') is True)
+        missing = [m for m in found.get('missing') or [] if re.fullmatch(r'[A-Za-z ]{1,60}:[a-z]{1,20}', str(m))]
+        # Not 'blocked': the upgrade itself may bring the repair. verify reports it until it is repaired.
+        return done('attention', missing=missing, http_status=found.get('http_status'),
+                    action='Paid orders cannot be posted in ERPNext. Run provision_erpnext_integration_user.py verify, then reconcile, '
+                           'with the order-worker profile (docs/operations/identity-and-access.md)')
 
     def wordpress_command(self, *extra):
         return ['bash', self.args.repo / 'scripts/deploy_wordpress.sh', '--container', self.profile['wordpress_container'],

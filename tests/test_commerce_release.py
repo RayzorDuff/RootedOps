@@ -58,6 +58,10 @@ class ReleaseTests(unittest.TestCase):
             return ok(h.get('restart', 'unless-stopped') + '\n')
         if argv[-1] == 'standing':
             return ok(json.dumps(dict(dict(enrolled=False, fenced=None, components={}, authorized=[], attention=[]), **h.get('standing', {}))))
+        if 'worker_access' in text:
+            self.assertEqual((input, argv[-1]), ('token key:SECRET', 'erp.danks.store'))
+            self.assertNotIn('SECRET', text)
+            return ok(json.dumps(h.get('access', dict(ready=True, missing=[], dedicated_role=True))))
         if 'inspect' in argv:
             return ok('true\n' if h['running'] and 'State' in text else 'sha256:img\n' if h['running'] else '', 0 if h['running'] else 1)
         if 'pg_dump' in text:
@@ -117,6 +121,20 @@ class ReleaseTests(unittest.TestCase):
     def apply(self, digest):
         with open(os.devnull, 'w') as quiet, patch.object(sys, 'stderr', quiet):
             return release.Release(self.args, run=self.run_host).apply(digest)
+
+    def test_order_identity_is_checked_with_its_own_key_and_never_blocks_the_repair(self):
+        self.assertEqual(self.plan()['steps']['erp_order_identity']['state'], 'unconfigured')
+        self.write_env(LIVE + 'COMMERCE_ORDER_ERP_AUTHORIZATION="token key:SECRET"\n')
+        self.assertEqual(self.plan()['steps']['erp_order_identity'], dict(state='current', dedicated_role=True))
+        self.host['access'] = dict(ready=False, missing=['Sales Invoice:submit', '<script>'], dedicated_role=True)
+        plan = self.plan()
+        self.assertEqual((plan['steps']['erp_order_identity']['state'], plan['steps']['erp_order_identity']['missing']),
+                         ('attention', ['Sales Invoice:submit']))
+        self.assertNotIn('erp_order_identity', plan['blocked'] + plan['pending'])
+        self.assertNotIn('SECRET', json.dumps(plan))
+        self.host['access'] = dict(ready=False, http_status=403)
+        self.assertEqual(self.plan()['steps']['erp_order_identity']['http_status'], 403)
+        self.assertIn('erp_order_identity', release.Release(self.args, run=self.run_host).verify()['not_current'])
 
     def test_upgrade_repeat_and_verify(self):
         self.host['stock_role_exists'] = True  # Existing C.5.2 stock role with old grants before identity reconciliation!

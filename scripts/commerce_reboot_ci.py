@@ -18,7 +18,8 @@ WORK, IMAGE = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
 TIMERS = {'admission': 'rootedops-order-admission.timer', 'stock': 'rootedops-stock-publisher.timer', 'notifications': 'rootedops-commerce-notifications.timer',
           'usps-label': 'dank-usps-label@production.timer', 'usps-tracking': 'dank-usps-tracking@production.timer'}
 OTHERS = {'checkout-tax': 'rootedops-checkout-tax.service', 'operator': 'rootedops-order-operator.service',
-          'catalog-requests': 'rootedops-catalog-requests.socket', 'catalog-metadata': 'rootedops-catalog-metadata.socket'}
+          'catalog-requests': 'rootedops-catalog-requests.socket', 'catalog-metadata': 'rootedops-catalog-metadata.socket',
+          'tax-metadata': 'rootedops-tax-metadata.socket'}
 UNITS = {**TIMERS, **OTHERS}
 NEVER = {'woo-scheduler': 'rootedops-woo-scheduler.timer', 'postage': 'rootedops-postage-reconciliation.timer'}  # installed, never authorized
 KINDS = {'admission': 'financial', 'stock': 'inventory', 'notifications': 'notification', 'usps-label': 'carrier-label', 'usps-tracking': 'carrier-tracking'}
@@ -217,7 +218,7 @@ def ordinary():
         host.completed(key)
     expect(host.ssh('cd /run/rootedops && sha256sum *-authorized *.env commerce-order.json commerce-checkout-tax.json').stdout, before, 'runtime files')
     host.ssh('stat -c %a /run/rootedops/* | sort -u | grep -qx 600 && nft list table inet rootedops_order_operator | grep -q "dport 8103"')
-    host.ssh('for port in 8102 8103 8104 8105; do curl -fsS --max-time 10 http://127.0.0.1:$port/ | grep -q ok || { echo "port $port"; exit 1; }; done')
+    host.ssh('for port in 8102 8103 8104 8105 8106; do curl -fsS --max-time 10 http://127.0.0.1:$port/ | grep -q ok || { echo "port $port"; exit 1; }; done')
     expect(attention(), [], 'attention')
 
 
