@@ -19,7 +19,7 @@
       "previous_tag": "v1.4.0",
       "accepted_base": "cf5fdc5f2936e1ff4be63768316355b10bf99167",
       "candidate_branch": "release/361-migration-architecture",
-      "candidate_commit": "9581dc0d6e7159b0b16777cd61f1ec0b41cd95d4",
+      "candidate_commit": "adc6b683c6f57e13d05e59dfe32aa38af9d93396",
       "change": "runtime",
       "repository": "RayzorDuff/MushroomProcess",
       "proposed_tag": "v1.5.0",
