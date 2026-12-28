@@ -96,6 +96,13 @@ once erpnext-configurator
 parity report --image "$TAG" --evidence "$EVIDENCE/fresh-volume.json"
 
 step "Commerce acceptance on the recreated services"
+# The native tests load these CI-only helpers from /opt, outside the application code.
+sudo docker exec -u 0 erpnext-backend mkdir -p /opt/identity /opt/history
+sudo docker cp scripts/erpnext_identity_frappe.py erpnext-backend:/opt/identity/
+sudo docker cp config/erpnext-integration-identities erpnext-backend:/opt/identity/profiles
+for helper in accounting readback; do
+  sudo docker cp "scripts/commerce_history_${helper}_erp.py" erpnext-backend:/opt/history/
+done
 bench_ set-config allow_tests true
 bench_ run-tests --app rootedops_commerce
 
