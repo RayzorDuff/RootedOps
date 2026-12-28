@@ -264,7 +264,14 @@ def lifecycle(fixture, rows, publish):
     inventory = inbox_module.PostgresInventory(mp.connect)
 
     def erp(url, authorization, method, body):
-        return erp_call(None, token, url.replace('https://erp-test.danks.store', ''), method, body)
+        try:
+            return erp_call(None, token, url.replace('https://erp-test.danks.store', ''), method, body)
+        except Exception:
+            # ERPNext answers with a category only; its log names the failing lines of the synthetic request.
+            subprocess.run(['docker', 'exec', '-w', '/home/frappe/frappe-bench', 'commerce-erp-http', 'bash', '-c',
+                            'tail -n 3 logs/rootedops_commerce.log* sites/erp-test.danks.store/logs/rootedops_commerce.log*'],
+                           check=False)
+            raise
 
     target = inbox_module.ReviewedERP('https://erp-test.danks.store', token, {}, erp, mapping_policy=dict(
         company='Native Woo Fixture', currency='USD', selling_price_list=PRICE_LIST,
