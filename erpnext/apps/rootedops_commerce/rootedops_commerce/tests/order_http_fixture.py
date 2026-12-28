@@ -187,9 +187,13 @@ def refund_line(invoice, item, tax, cash_account):
     """
     import json
 
+    from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
     from erpnext.accounts.doctype.sales_invoice.sales_invoice import make_sales_return
 
     _disposable()
+    # ERPNext's installer creates this record; without it a payment back to a customer is booked with the wrong sign.
+    if not frappe.db.exists('Party Type', 'Customer'):
+        frappe.get_doc(dict(doctype='Party Type', party_type='Customer', account_type='Receivable')).insert()
     note = make_sales_return(invoice)
     note.set('items', [row for row in note.items if row.item_code == item])
     note.update_stock = 0
@@ -197,23 +201,13 @@ def refund_line(invoice, item, tax, cash_account):
         row.tax_amount = -float(tax)
     note.insert()
     note.submit()
-    # Depending on the site's settings the credit balance stays on the credit note or moves to the invoice.
-    # The money paid back is a Journal Entry: ERPNext in this minimal site books a Payment Entry of type Pay
-    # to a customer with the wrong sign and refuses it.
-    note.reload()
-    owed = note if note.outstanding_amount < 0 else frappe.get_doc('Sales Invoice', invoice)
-    amount = -note.grand_total
-    payment = frappe.get_doc(dict(
-        doctype='Journal Entry', voucher_type='Cash Entry', company=note.company, posting_date=note.posting_date,
-        user_remark='Synthetic refund paid in cash',
-        accounts=[dict(account=note.debit_to, party_type='Customer', party=note.customer,
-                       debit_in_account_currency=amount, reference_type='Sales Invoice', reference_name=owed.name),
-                  dict(account=cash_account, credit_in_account_currency=amount)]))
+    payment = get_payment_entry('Sales Invoice', note.name, bank_account=cash_account)
+    payment.reference_no = 'synthetic-refund'
+    payment.reference_date = note.posting_date
     payment.insert()
     payment.submit()
     frappe.db.commit()
-    print(json.dumps(dict(credit_note=note.name, payment=payment.name,
-                          owed_after=float(frappe.db.get_value('Sales Invoice', owed.name, 'outstanding_amount')))))
+    print(json.dumps(dict(credit_note=note.name, payment=payment.name)))
 
 
 def setup_publisher(email):
