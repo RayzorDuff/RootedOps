@@ -60,7 +60,28 @@ c=(sudo docker compose --env-file ./.env -f docker/docker-compose.yml)
 "${c[@]}" exec -T erpnext-backend bench --site YOUR_SITE doctor
 ```
 
-Keep the image current too: rebuild the ERPNext custom image before recreating services, as `deploy.sh` warns.
+### Keep the fix when containers are recreated
+
+The ERPNext services run the app from the shared `erpnext_apps` volume, which hides the copy inside the image:
+
+- `deploy.sh` updates the volume. Recreating containers keeps the volume, so it keeps the fix.
+- A new volume, as on a new or recovered host, is filled from the image. Build the release image from the same commit, or that host starts with older code.
+- Rebuilding the image does not update an existing volume.
+
+A rebuild takes the Frappe, HRMS and self-service versions from `.env`. Use the release's image procedure so that a payroll fix does not also change them.
+
+To check that the processes read the same code as your checkout, compare these values:
+
+```bash
+python3 erpnext/apps/rootedops_payroll/rootedops_payroll/tests/acceptance/identity.py \
+  erpnext/apps/rootedops_payroll/rootedops_payroll
+for service in erpnext-backend erpnext-queue-short erpnext-queue-long erpnext-scheduler; do
+  "${c[@]}" exec -T "$service" /home/frappe/frappe-bench/env/bin/python \
+    -m rootedops_payroll.tests.acceptance.identity
+done
+```
+
+A difference means the volume holds other files than the commit, including files left from earlier deployments. The values do not show what an already running process loaded; `deploy.sh` restarts the processes.
 
 ## Turn automatic email back on
 
@@ -102,4 +123,4 @@ Revert the merge on `main` and run the deploy command again, turn **Email Salary
 
 ## Acceptance
 
-The **ERPNext Payroll Lifecycle Acceptance** check runs on every pull request with synthetic data on the versions recorded in production and on the pinned versions for new installations. It shows that the regression tests fail against the last affected release, then runs the lifecycle, interruption, notification, clean-install, restored-and-upgraded and browser scenarios. Its artifact holds logs and screenshots. To reproduce it on a disposable Docker host, follow the steps in `.github/workflows/erpnext-payroll-acceptance.yml`.
+The **ERPNext Payroll Lifecycle Acceptance** check runs on every pull request with synthetic data on the versions recorded in production and on the pinned versions for new installations. It shows that the regression tests fail against the last affected release, then runs the lifecycle, interruption, notification, clean-install, restored-and-upgraded and browser scenarios. It then runs the built image in the Compose services with a new apps volume, recreates the containers, checks which code the backend and workers run, and repeats the lifecycle and browser scenarios. Its artifact holds logs and screenshots. To reproduce it on a disposable Docker host, follow the steps in `.github/workflows/erpnext-payroll-acceptance.yml`.
