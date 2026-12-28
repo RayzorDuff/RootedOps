@@ -21,6 +21,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+import traceback
 from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
@@ -252,6 +253,14 @@ def lifecycle(fixture, rows, publish):
     with mp.connect() as db:
         db.execute((ROOT / 'integrations/commerce/inbox.sql').read_text())
     inbox = inbox_module.Inbox(mp.connect)
+    record_failure = inbox.fail
+
+    def explain(claim, error_code, *args, **kwargs):
+        # The inbox deliberately stores no exception text; synthetic fixture data is safe to show.
+        traceback.print_exc()
+        return record_failure(claim, error_code, *args, **kwargs)
+
+    inbox.fail = explain
     inventory = inbox_module.PostgresInventory(mp.connect)
 
     def erp(url, authorization, method, body):
