@@ -1,0 +1,28 @@
+name: ERPNext persistent image parity
+on:
+  pull_request:
+    paths: ['docker/**', 'erpnext/**', 'scripts/erpnext*', '.env.example', 'tests/test_erpnext*', '.github/workflows/erpnext-image.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - run: python3 -m unittest discover -s tests -p 'test_erpnext_*.py' -v
+      - name: Reproduce the drift, promote, recreate, repeat, restore and roll back
+        env:
+          ERPNEXT_PARITY_ACCEPTANCE: '1'
+          EVIDENCE_DIR: ${{ runner.temp }}/erpnext-evidence
+        run: bash scripts/erpnext_parity_acceptance.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: erpnext-parity-evidence
+          path: ${{ runner.temp }}/erpnext-evidence
+          if-no-files-found: warn
