@@ -132,8 +132,8 @@ def employee(firm, label, pay_model="standard_hourly", rate=HOURLY_RATE):
         salary_currency="USD",
         rootedops_hourly_rate=rate,
         rootedops_pay_model=pay_model,
-        rootedops_federal_filing_status="single",
-        rootedops_colorado_filing_status="single",
+        rootedops_federal_filing_status="Single",
+        rootedops_colorado_filing_status="Single",
         rootedops_payroll_payment_method="Venmo",
         rootedops_payroll_payment_active=1,
     )
