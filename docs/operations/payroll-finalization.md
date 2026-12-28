@@ -111,37 +111,54 @@ books() {
 books > "$HOME/payroll-before-email.txt"
 ```
 
-1. **Disable the old button script.** In ERPNext, open **Client Script**, find the Payroll Entry script that adds **Finalize Payroll (Safe)**, and clear **Enabled**. Keep its text. The app now provides the buttons.
-2. **Check PDF rendering** on one slip you may view. It should finish in seconds:
+### 1. Disable the old button script
 
-   ```bash
-   "${c[@]}" exec -T erpnext-queue-short bash -c "time bench --site $SITE execute frappe.attach_print --args \"['Salary Slip', 'SALARY_SLIP_NAME']\" >/dev/null"
-   ```
+In ERPNext, open **Client Script**, find the Payroll Entry script that adds **Finalize Payroll (Safe)**, and clear **Enabled**. Keep its text. The app now provides the buttons.
 
-   If it stalls or fails, stop. Check that `host_name` in the site configuration is reachable from the worker containers.
-3. **Preview, which sends nothing:**
+### 2. Check PDF rendering
 
-   ```bash
-   run rootedops_payroll.api.notifications.preview_missed_notifications --kwargs "{'from_date': '$FROM', 'to_date': '$TO'}"
-   ```
+On one slip you may view. It should finish in seconds:
 
-   The list leaves out slips that have a notification, an Email Queue entry or a sent Communication. It cannot see a slip you delivered outside ERPNext, and ERPNext clears old Email Queue rows. Remove any slip already delivered from your selection, and keep the date range to the cycle you are recovering.
-4. **Send one authorized test.** This emails that employee. It works while the setting is off:
+```bash
+"${c[@]}" exec -T erpnext-queue-short bash -c "time bench --site $SITE execute frappe.attach_print --args \"['Salary Slip', 'SALARY_SLIP_NAME']\" >/dev/null"
+```
 
-   ```bash
-   run rootedops_payroll.api.notifications.backfill_notifications --kwargs "{'from_date': '$FROM', 'to_date': '$TO', 'salary_slips': ['SALARY_SLIP_NAME'], 'dry_run': 0}"
-   run rootedops_payroll.api.notifications.get_notification_statuses --kwargs "{'salary_slips': ['SALARY_SLIP_NAME']}"
-   ```
+If it stalls or fails, stop. Check that `host_name` in the site configuration is reachable from the worker containers.
 
-5. **Confirm delivery:** the status is **Queued for Delivery**, the Email Queue row becomes **Sent**, and the attachment in the received message opens. If not, stop; see the statuses above.
-6. **Enable the setting** in Payroll Settings and confirm it stayed saved. Enabling it sends nothing for earlier slips.
-7. **Send the remaining authorized slips.** Run the preview again (the test slip is gone from it), then list exactly the slips to send:
+### 3. Preview, which sends nothing
 
-   ```bash
-   run rootedops_payroll.api.notifications.backfill_notifications --kwargs "{'from_date': '$FROM', 'to_date': '$TO', 'salary_slips': ['SLIP_1', 'SLIP_2'], 'dry_run': 0}"
-   ```
+```bash
+run rootedops_payroll.api.notifications.preview_missed_notifications --kwargs "{'from_date': '$FROM', 'to_date': '$TO'}"
+```
 
-   Each slip has one notification record, so repeating the command cannot request it again. Confirm the statuses and Email Queue rows.
+The list leaves out slips that have a notification, an Email Queue entry or a sent Communication. It cannot see a slip you delivered outside ERPNext, and ERPNext clears old Email Queue rows. Remove any slip already delivered from your selection, and keep the date range to the cycle you are recovering.
+
+### 4. Send one authorized test
+
+This emails that employee. It works while the setting is off:
+
+```bash
+run rootedops_payroll.api.notifications.backfill_notifications --kwargs "{'from_date': '$FROM', 'to_date': '$TO', 'salary_slips': ['SALARY_SLIP_NAME'], 'dry_run': 0}"
+run rootedops_payroll.api.notifications.get_notification_statuses --kwargs "{'salary_slips': ['SALARY_SLIP_NAME']}"
+```
+
+### 5. Confirm delivery
+
+The status is **Queued for Delivery**, the Email Queue row becomes **Sent**, and the attachment in the received message opens. If not, stop; see the statuses above.
+
+### 6. Enable the setting
+
+Turn it on in Payroll Settings and confirm it stayed saved. Enabling it sends nothing for earlier slips.
+
+### 7. Send the remaining authorized slips
+
+Run the preview again (the test slip is gone from it), then list exactly the slips to send:
+
+```bash
+run rootedops_payroll.api.notifications.backfill_notifications --kwargs "{'from_date': '$FROM', 'to_date': '$TO', 'salary_slips': ['SLIP_1', 'SLIP_2'], 'dry_run': 0}"
+```
+
+Each slip has one notification record, so repeating the command cannot request it again. Confirm the statuses and Email Queue rows.
 
 Finally confirm that payroll is unchanged:
 
