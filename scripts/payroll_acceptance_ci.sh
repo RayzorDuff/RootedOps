@@ -110,6 +110,9 @@ sys.exit(0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() el
 PYTHON
     ;;
   browser-seed)
+    # An earlier stage's server may still hold the earlier release in memory.
+    pkill -f 'serve --port 8099' || true
+    sleep 3
     serve
     run payroll.localhost seed-browser /opt/base/erpnext/client_scripts/payroll_entry_rootedops_payroll.js \
       | sed -n 's/^SEED //p' > "$RESULTS/seed.json"

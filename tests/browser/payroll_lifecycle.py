@@ -86,7 +86,7 @@ def run_button(page, label):
     page.evaluate("frappe.hide_msgprint(true)")
     group = page.locator(".inner-group-button:visible", has_text="RootedOps Payroll")
     group.locator("button").first.click()
-    item = group.locator(".dropdown-menu a", has_text=label)
+    item = page.locator(".dropdown-menu:visible").get_by_text(label, exact=True)
     expect(item).to_have_count(1)
     item.click()
 
