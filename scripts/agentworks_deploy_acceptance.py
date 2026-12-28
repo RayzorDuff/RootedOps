@@ -50,11 +50,13 @@ def as_user(name, *argv, check=True):
 def certificate(directory, name):
     """A throwaway authority and a certificate for one name, on a disposable host."""
     directory.mkdir(mode=0o755, parents=True)
+    # Python 3.13 and later verify strictly: the authority needs key usage, the leaf an authority key identifier.
     run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=acceptance CA",
-        "-keyout", str(directory / "ca.key"), "-out", str(directory / "ca.pem"))
+        "-addext", "keyUsage=critical,keyCertSign,cRLSign", "-keyout", str(directory / "ca.key"), "-out", str(directory / "ca.pem"))
     run("openssl", "req", "-newkey", "rsa:2048", "-nodes", "-subj", f"/CN={name}",
         "-keyout", str(directory / "key.pem"), "-out", str(directory / "csr.pem"))
-    (directory / "ext").write_text(f"subjectAltName=DNS:{name}\n")
+    (directory / "ext").write_text(f"subjectAltName=DNS:{name}\nauthorityKeyIdentifier=keyid\n"
+                                   "basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n")
     run("openssl", "x509", "-req", "-in", str(directory / "csr.pem"), "-CA", str(directory / "ca.pem"), "-CAkey",
         str(directory / "ca.key"), "-CAcreateserial", "-days", "2", "-extfile", str(directory / "ext"),
         "-out", str(directory / "cert.pem"))

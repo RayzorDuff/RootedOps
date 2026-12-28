@@ -21,9 +21,11 @@ sudo python3 scripts/agentworks_deploy.py rollback      # return to the state be
 
 It exports the commit to a root-owned `/var/lib/agentworks/releases/SHA` and runs each step under the identity that owns it: preflight, hold and drain, backup, Omnigent rollout, broker, orchestration store, worker host settings, readiness (add your Authentik discovery URL to `readiness_urls`), security acceptance, resume. It stops while work is active (`--allow-active` accepts interrupting checkpointed work). A failed or interrupted run keeps new work held; run the same command again, or roll back. It never restarts a worker host: the result lists the ones to restart when idle. Only this software is touched; no other RootedOps service is upgraded or restarted.
 
-Rollback restores the broker files, unit, boot retry and worker drop-ins saved before that deployment, and runs the Omnigent configuration rollback if it had applied one. Databases are kept as they are; verified copies from before are in the backup directory.
+Security acceptance includes the GitHub App: deployment fails if the installation cannot be reached for an authorized repository, or lacks a permission that a repository policy or active assignment scope asks for. Fix the installation permissions or narrow the scope, then run the command again.
 
-CI runs this on a disposable host with real systemd and accounts: upgrade from the first deployed release, fresh installation, repetition, service restart, interruption and resume, a failed step, rollback and a newer-schema refusal. It does not run the Omnigent rollout, a real reboot or GitHub App health.
+Rollback restores the broker files, unit, boot retry and worker drop-ins saved before that deployment. If it applied an Omnigent rollout, it also runs the configuration rollback for that receipt (environment and agent directory). Compose definitions come from the operator's checkout, so to restore those, check out the previous revision and apply it with `omnigent_rollout.sh`. Databases are kept as they are; verified copies from before are in the backup directory.
+
+CI runs this on a disposable host with real systemd and accounts: upgrade from the first deployed release, fresh installation, repetition, service restart, interruption and resume, a failed step, rollback and a newer-schema refusal. It then runs the pinned Omnigent and PostgreSQL images with OIDC enforced against a stand-in issuer: rollout, repetition, rollback, a failure after the rollout, and that an existing conversation survives each. App permissions are checked against a fake GitHub. It does not run a real reboot, the production identity provider or GitHub.
 
 ## One command per identity
 

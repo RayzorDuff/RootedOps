@@ -58,12 +58,13 @@ def fake_github():
     return module.FakeGitHub(), module.ONE
 
 
-def connectivity(expect, compose, omnigent, base, host_ip):
+def connectivity(expect, compose, env_compose, omnigent, base, host_ip):
     """A real server outside; the three workers connect only through egress and run turns (#335)."""
     state = base / "server"
     env = {"PATH": f"{Path(omnigent).parent}:/usr/bin:/bin", "HOME": str(state / "home"),
            "OMNIGENT_DATA_DIR": str(state / "data"), "OMNIGENT_CONFIG_HOME": str(state / "config"),
-           "OMNIGENT_BUILTIN_AGENT_DIRS": str(fake.write_agent(state / "agents"))}
+           "OMNIGENT_BUILTIN_AGENT_DIRS": str(fake.write_agent(state / "agents")),
+           "OMNIGENT_AUTH_ENABLED": "0"}  # a non-loopback bind asks for accounts otherwise
     for key in ("HOME", "OMNIGENT_DATA_DIR", "OMNIGENT_CONFIG_HOME"):
         Path(env[key]).mkdir(parents=True)
     with open(state / "server.log", "w") as log:
@@ -74,6 +75,7 @@ def connectivity(expect, compose, omnigent, base, host_ip):
         if not fake.wait(lambda: api.call("GET", "/sessions")):
             expect("a real Omnigent server starts", False, (state / "server.log").read_text()[-1500:])
             return
+        env_compose["OMNIGENT_UPSTREAM"] = f"{host_ip}:{SERVER_PORT}"  # until here egress pointed at the stub
         compose("up", "-d", "--force-recreate", "egress")
         compose("up", "-d", *[f"worker-{name}" for name in WORKERS])
         wanted = {f"container-{name}" for name in WORKERS}
@@ -140,7 +142,6 @@ def main(argv=None):
                     f"{key}_HOST_ID": f"{uid:032x}"})
     files = ["-f", str(COMPOSE)]
     if args.omnigent:
-        env["OMNIGENT_UPSTREAM"] = f"{host_ip}:{SERVER_PORT}"
         override = base / "model.json"  # acceptance only: point the harness at the fake model
         override.write_text(json.dumps({"services": {
             f"worker-{name}": {"environment": fake.model_environment(MODEL_PORT)} for name in WORKERS}}))
@@ -237,7 +238,7 @@ def main(argv=None):
         expect("another worker gets nothing from that assignment", theirs.returncode != 0 and
                repository not in theirs.stdout, theirs.stdout)
         if args.omnigent:
-            connectivity(expect, compose, args.omnigent, base, host_ip)
+            connectivity(expect, compose, env, args.omnigent, base, host_ip)
     finally:
         if server:
             server.shutdown()

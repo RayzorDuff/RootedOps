@@ -17,6 +17,20 @@ python3 scripts/agentworks_retirement.py evidence \
 
 For each directory the report gives unpublished files and commits, stashes, dependent worktrees, files that look like secrets (never copied) and whether a process is working there. Include the repository that owns linked worktrees: its local branches, including archive refs, are only judged there.
 
+### Every repository in one account, without changing it
+
+For an account or a Mac with no current checkout. It writes only to a new temporary directory and a private report. Judging against fresh reference clones means nothing has to be fetched inside a workspace. `SHA` is a commit that has the tool.
+
+```bash
+umask 077; d=$(mktemp -d)
+curl -fsSL "https://raw.githubusercontent.com/RayzorDuff/RootedOps/SHA/scripts/agentworks_retirement.py" -o "$d/retirement.py"
+git clone -q https://github.com/RayzorDuff/RootedOps.git "$d/ref"
+paths=(); while IFS= read -r -d '' g; do paths+=("${g%/.git}"); done < <(find "$HOME" \( -name node_modules -o -name .cache -o -name Library -o -name .Trash \) -prune -o -name .git -print0 2>/dev/null)
+python3 -I "$d/retirement.py" evidence --reference "$d/ref" "${paths[@]}" > "$HOME/agentworks-evidence-$(id -un).json"
+```
+
+Add directories that are not repositories to the last command. Add a `--reference` for another project's fresh clone if you have access; without one, its content is judged against that workspace's own remote refs, which errs towards keeping it.
+
 ## 2. Preserve
 
 ```bash

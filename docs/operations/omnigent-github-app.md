@@ -110,6 +110,8 @@ GitHub App permissions bound every token. The App needs:
 
 A permission change must also be accepted on the installation. A missing one refuses the profile with its name; `health` shows what is granted. The operator has set Contents to read and write and Actions to read. **Workflows has not been granted; adding it is an operator decision.**
 
+`health` also compares what the installation grants with every repository policy and active assignment scope. `permission_gaps` names each repository that asks for more than is granted, and `unreachable_repositories` those the installation cannot see. Deployment acceptance fails while either is non-empty.
+
 As root, from a reviewed checkout of the approved commit:
 
 ```bash

@@ -34,6 +34,16 @@ class RetirementTests(unittest.TestCase):
         subprocess.run(["git", "clone", "-q", str(self.origin), str(path)], check=True, capture_output=True)
         return path
 
+    def test_a_directory_that_cannot_be_read_is_reported_and_kept(self):
+        broken = self.tmp / "broken"
+        broken.mkdir()
+        (broken / ".git").write_text("gitdir: /nonexistent\n")
+        records = ret.collect([str(broken), str(self.work)], [], busy=lambda: [])
+        self.assertIn("error", records[0])
+        self.assertFalse(records[1]["unique"])
+        entry = ret.build_plan(records, [], lambda record: None)["entries"][0]
+        self.assertEqual((entry["state"], entry["eligible"]), ("retained", False))
+
     def commit(self, path, name, text):
         (path / name).write_text(text)
         git(path, "add", name)

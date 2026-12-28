@@ -208,7 +208,13 @@ def content_digest(path, record):
 def collect(paths, references, busy=busy_directories):
     blobs, commits = published_blobs(references)
     running = busy()
-    return [inspect(p, blobs, commits, running) for p in paths]
+    records = []
+    for p in paths:
+        try:
+            records.append(inspect(p, blobs, commits, running))
+        except (RetirementError, OSError) as exc:  # reported and kept; the other directories are still judged
+            records.append({"path": str(Path(p).expanduser()), "kind": "unreadable", "error": str(exc)})
+    return records
 
 
 def sha256_file(path):
@@ -313,6 +319,11 @@ def classify(record, archive, pull=None):
 def build_plan(records, archives, pulls):
     entries = []
     for record in records:
+        if record.get("error"):
+            entries.append({"path": record["path"], "kind": record["kind"], "state": "retained", "eligible": False,
+                            "blockers": ["it could not be inspected: " + record["error"]], "digest": None,
+                            "preservation": None, "pull_request": None})
+            continue
         archive = preserved(record, archives)
         pull = pulls(record)
         state, blockers = classify(record, archive, pull)
@@ -396,8 +407,10 @@ def main(argv=None):
             if args.command == "evidence":
                 out = {"observed_at": now(), "workspaces": records}
             elif args.command == "preserve":
-                out = {"preserved": [preserve(r, args.out) for r in records if r["unique"]],
-                       "nothing_unique": [r["path"] for r in records if not r["unique"]]}
+                readable = [r for r in records if not r.get("error")]
+                out = {"preserved": [preserve(r, args.out) for r in readable if r["unique"]],
+                       "nothing_unique": [r["path"] for r in readable if not r["unique"]],
+                       "not_inspected": [r for r in records if r.get("error")]}
             else:
                 out = build_plan(records, args.preservation, pull_request if args.github else lambda r: None)
     except (RetirementError, OSError, ValueError, KeyError) as exc:

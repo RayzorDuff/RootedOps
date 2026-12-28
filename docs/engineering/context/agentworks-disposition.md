@@ -22,6 +22,20 @@ The operator inventoried all four Linode accounts and the Mac on 2026-12-28. Cou
 
 To supply evidence, run the [retirement tool's](../../operations/agentworks-workspace-retirement.md) `evidence` command as each account and on the Mac.
 
+## Closed on 2026-12-28
+
+With operator approval: issues #190, #191, #192 and #196 as not planned, and PRs #200, #202 and #300 unmerged. No branch was deleted: `develop/mac-ai-191-hardening` (`c1fab04`), `develop/mac-ai-192-context-failures` (`a8e44d6`) and `feature/omnigent-repeatable-rollout` (`2da46d7`, already applied to `main`) remain on origin. Closing does not mean implemented.
+
+| Unfinished requirement | Now carried by |
+| --- | --- |
+| Negative credential-isolation test (#190); AppArmor `bwrap` provisioning (#191, #200) | #332, #210 |
+| OpenCode free-tier and private-server qualification (#190) | #299 |
+| Gateway decision, context accounting, local model qualification (#192, #202) | #332, #286 |
+| Windows inference host: reboot, forwarding limits, pause in use (#196) | #286, #216, #332 |
+| Rollout apply, restore and rollback acceptance (#300) | #299 |
+
+**No open issue records browser automation for workers.** Only closed #191 and #344's continuation instructions mention related work; it needs an owning issue before #344 closes.
+
 ## Recovered on 2026-12-28
 
 | Source | What it holds | Now preserved at |
@@ -47,12 +61,12 @@ To supply evidence, run the [retirement tool's](../../operations/agentworks-work
 
 | Source (head) | Unique content | Status and evidence |
 | --- | --- | --- |
-| [#300](https://github.com/RayzorDuff/RootedOps/pull/300) `feature/omnigent-repeatable-rollout` (`2da46d7`) | Rollout scaffold | **Superseded:** `git cherry` reports its only commit as already applied to `main` (through #309). PR can be closed with approval |
+| [#300](https://github.com/RayzorDuff/RootedOps/pull/300) `feature/omnigent-repeatable-rollout` (`2da46d7`) | Rollout scaffold | **Superseded; PR closed 2026-12-28:** `git cherry` reports its only commit as already applied to `main` (through #309). Branch retained |
 | [#282](https://github.com/RayzorDuff/RootedOps/pull/282) `docs/omnigent-worker-authentication-recovery` (`29ceb21`) | Worker native sign-in, SSH host trust, OpenRouter pilot, fresh-host credential boundaries | **Partly integrated (2026-12-28):** the sign-in and fresh-host guidance is in `docs/operations/omnigent.md`. Deploy keys and SSH host trust are superseded by the GitHub App broker; the OpenRouter pilot is left on the branch. PR can be closed with approval |
 | [#211](https://github.com/RayzorDuff/RootedOps/pull/211) `feature/omnigent-chatgpt-import` (`388c458`) | ChatGPT migration, continuation and shared context retrieval ([#208](https://github.com/RayzorDuff/RootedOps/issues/208)); 49 files, about 12,800 lines, with tests | **Deferred:** not in `main`, conflicts with it, and has had one independent review (2026-12-28), which found it **not mergeable as is**: a recursion crash on long conversations, attachments matched across conversations, partial imports skipped on retry, unscanned `.env` and binary uploads, and a local console that hands its token to any local account. Port `retrieval.py`, `archive.py` and the parser after those fixes. Branch is complete on the remote; the older local head `67725fc` is its ancestor |
 | [#199](https://github.com/RayzorDuff/RootedOps/pull/199) `develop/mac-ai-193-hardening` (`c5b8af7`) | Exact-SHA GitHub CI acceptance (`scripts/mac_ai/github_ci.py`) | **Integrated by #344:** the monitor, its 16 tests and guide are now `scripts/ai_ci_monitor.py`, renamed with behaviour unchanged. The PR's changelog and index lines are not carried |
-| [#200](https://github.com/RayzorDuff/RootedOps/pull/200) `develop/mac-ai-191-hardening` (`c1fab04`) | AppArmor `bwrap` provisioning; remote sandbox qualification | **Deferred:** an AppArmor change to host bootstrap needs privileged qualification on an isolated host (#332, #210). Branch retained |
-| [#202](https://github.com/RayzorDuff/RootedOps/pull/202) `develop/mac-ai-192-context-failures` (`a8e44d6`) | Local inference tool and context failures; inference gateway | **Deferred:** requirements carried to #286; see also the recovered gateway work above |
+| [#200](https://github.com/RayzorDuff/RootedOps/pull/200) `develop/mac-ai-191-hardening` (`c1fab04`) | AppArmor `bwrap` provisioning; remote sandbox qualification | **Deferred; PR closed 2026-12-28:** an AppArmor change to host bootstrap needs privileged qualification on an isolated host (#332, #210). Branch retained |
+| [#202](https://github.com/RayzorDuff/RootedOps/pull/202) `develop/mac-ai-192-context-failures` (`a8e44d6`) | Local inference tool and context failures; inference gateway | **Deferred; PR closed 2026-12-28:** requirements carried to #286 and #332; see also the recovered gateway work above. Branch retained |
 | `develop/mac-ai-contract` (`fb05de6`), `-188-objectives` (`1277281`), `-191-antigravity` (`811c9d8`); PRs #189, #201, #203 closed | Predecessor dispatcher | **Superseded** by AgentWorks as recorded in the [specification](../specifications/agentworks.md#succession-from-mac-ai); branches retained |
 | `codex/omnigent-evaluation` (`c8dc44c`) | Disposable evaluation stack in `deploy/omnigent-eval/`, account-local runner paths, restore with credential rotation | **Deferred:** the deployment is superseded by the `omnigent` Compose profile. Its restore and isolation steps are unreviewed input for the isolated worker design (#335) |
 | `feature/omnigent-publication-handoff` (`3dae0c9`) | Offline verifier for a completed-work delivery | **Integrated by #344:** cherry-picked with provenance, repository hooks disabled, tests and guide added |
