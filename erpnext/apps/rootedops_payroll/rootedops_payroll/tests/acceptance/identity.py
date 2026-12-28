@@ -22,6 +22,9 @@ def verify_workers(site, expected):
 
     frappe.init(site=site)
     frappe.connect()
+    doctype = "RootedOps Salary Slip Notification"
+    assert frappe.db.exists("DocType", doctype) and frappe.db.table_exists(doctype), f"{doctype} was not migrated"
+    print(f"PASS {doctype} is migrated")
     for queue in ("short", "long"):
         job = frappe.enqueue("rootedops_payroll.tests.acceptance.identity.code_identity", queue=queue)
         for _attempt in range(120):
