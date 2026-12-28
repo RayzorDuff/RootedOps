@@ -87,7 +87,6 @@ bench_ list-apps | tee "$EVIDENCE/installed-apps.txt"
 # the running workers execute the same payroll code as the committed source (#357).
 identity=erpnext/apps/rootedops_payroll/rootedops_payroll/tests/acceptance/identity.py
 if [[ -f "$identity" ]]; then
-  bench_ execute frappe.get_doc --args '["DocType", "RootedOps Salary Slip Notification"]' >/dev/null
   code="$(python3 "$identity" erpnext/apps/rootedops_payroll/rootedops_payroll)"
   "${COMPOSE[@]}" exec -T erpnext-backend bash -c "cd /home/frappe/frappe-bench/sites &&
     ../env/bin/python -m rootedops_payroll.tests.acceptance.identity $SITE $code" | tee "$EVIDENCE/payroll-workers.txt"
