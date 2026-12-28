@@ -57,8 +57,6 @@ case "$stage" in
     bench set-config -g redis_cache redis://127.0.0.1:6379
     bench set-config -g redis_queue redis://127.0.0.1:6379
     bench set-config -g redis_socketio redis://127.0.0.1:6379
-    (cd apps/hrms && yarn install --frozen-lockfile --ignore-scripts >/dev/null)
-    bench build --app hrms
     ;;
   earlier-release)
     use_app /opt/base
