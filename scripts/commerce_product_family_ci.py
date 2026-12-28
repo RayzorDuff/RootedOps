@@ -248,7 +248,7 @@ def lifecycle(fixture, rows, publish):
     Payment capture is synthetic (no processor exists here) and no invoice or refund is posted to the ledger.
     """
     mp = fixture.mp
-    secret, token = 'synthetic-family-webhook-secret', 'token synthetic-native-woo-key:synthetic-native-woo-secret'
+    secret, token = 'synthetic-native-family-webhook-secret', 'token synthetic-native-woo-key:synthetic-native-woo-secret'
     with mp.connect() as db:
         db.execute((ROOT / 'integrations/commerce/inbox.sql').read_text())
     inbox = inbox_module.Inbox(mp.connect)
