@@ -355,5 +355,44 @@ esac
                     self.assertIn('names another WordPress image', result.stderr)
 
 
+class WordPressComposeFileTests(unittest.TestCase):
+    """Every selected Compose file is checked with the Docker privilege before any change."""
+    def test_root_only_override_is_present_and_missing_or_empty_is_refused(self):
+        for case, expected in (('root-only', 'would recreate only dank-wordpress'), ('missing', 'missing or empty'),
+                               ('empty', 'missing or empty')):
+            with self.subTest(case), TemporaryDirectory() as tmp:
+                base = Path(tmp); private = base / 'private'; private.mkdir()
+                override = private / 'override.yml'
+                if case != 'missing':
+                    override.write_text('' if case == 'empty' else 'services: {}\n')
+                (base / 'compose.yml').write_text('services: {}\n')
+                private.chmod(0)  # only the privileged stub below can look inside
+                self.addCleanup(lambda path=private: path.exists() and path.chmod(0o700))
+                (base / 'docker').write_text(f"""#!/usr/bin/env bash
+case "$*" in
+ *State.Running*) echo true ;;
+ *compose.project.config_files*|*config_files*) echo {base}/compose.yml,{override} ;;
+ *working_dir*) echo {base} ;;
+ *"compose.project\\"}}}}"*) echo store ;;
+ *"json .Mounts"*) echo '[]' ;;
+esac
+""")
+                (base / 'sudo').write_text(f"""#!/usr/bin/env bash
+if [[ "$1" == test ]]; then chmod 700 {private}; "$@"; result=$?; chmod 000 {private}; exit $result; fi
+exec "$@"
+""")
+                for name in ('docker', 'sudo'):
+                    (base / name).chmod(0o755)
+                env = {k: v for k, v in os.environ.items() if k != 'DANK_WP_DOCKER_DIRECT'}
+                env['PATH'] = f'{base}:' + env['PATH']
+                result = subprocess.run(['bash', str(ROOT / 'scripts/deploy_wordpress.sh'), '--container', 'wp', '--dry-run',
+                                         '--skip-http', '--env-file', str(base / 'none')], env=env, text=True, capture_output=True)
+                private.chmod(0o700)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(expected, result.stderr, result.stdout[-600:])
+                if case != 'root-only':
+                    self.assertNotIn('[2/5]', result.stdout)
+
+
 if __name__ == '__main__':
     unittest.main()

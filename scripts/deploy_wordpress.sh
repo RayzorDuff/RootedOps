@@ -49,8 +49,12 @@ while [[ $# -gt 0 ]]; do
 done
 
 DOCKER=(sudo docker)
+# Compose reads its files with the Docker privilege, so existence is checked with it
+# too: a root-only override (mode 0600) is present, not missing. Nothing is chmodded.
+PRIVILEGE=(sudo)
 if [[ "${DANK_WP_DOCKER_DIRECT:-0}" == "1" ]]; then
   DOCKER=(docker)
+  PRIVILEGE=()
 fi
 
 PLUGINS=(
@@ -83,8 +87,14 @@ if (( ${#COMPOSE_FILES[@]} == 0 )); then
 fi
 
 echo "  COMPOSE_PROJECT=${COMPOSE_PROJECT:-<unset>} WORKDIR=${COMPOSE_WORKDIR:-<unset>}"
+# Every selected file is checked before anything changes, including in a dry run.
 for cf in "${COMPOSE_FILES[@]}"; do
   echo "  COMPOSE_FILE=$cf"
+  [[ "$cf" == /* ]] || cf="${COMPOSE_WORKDIR:-$PWD}/$cf"
+  if ! "${PRIVILEGE[@]}" test -f "$cf" || ! "${PRIVILEGE[@]}" test -s "$cf"; then
+    echo "Required Compose file missing or empty (refusing partial recreation): $cf" >&2
+    exit 1
+  fi
 done
 
 TAX_ENFORCEMENT_BEFORE="$("${DOCKER[@]}" exec "$CONTAINER" sh -c 'printf "%s" "${WP_TAX_ENFORCEMENT_ACTIVE:-<unset>}"' </dev/null)"
@@ -125,10 +135,6 @@ else
   fi
   compose_args+=(-p "$COMPOSE_PROJECT")
   for cf in "${COMPOSE_FILES[@]}"; do
-    if [[ ! -f "$cf" || ! -s "$cf" ]]; then
-      echo "Required Compose file missing or empty (refusing partial recreation): $cf" >&2
-      exit 1
-    fi
     compose_args+=(-f "$cf")
   done
   if [[ -n "$COMPOSE_WORKDIR" && -d "$COMPOSE_WORKDIR" ]]; then
