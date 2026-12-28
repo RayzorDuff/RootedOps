@@ -178,24 +178,20 @@ class ProductionFixRegressionTests(unittest.TestCase):
         )
         fake_frappe.whitelist = lambda **_: (lambda f: f)
         fake_frappe.local.request = None
-        fake_erpnext_pe = SimpleNamespace(get_payment_entry=lambda *a, **kw: payment)
         fake_erpnext_so = SimpleNamespace(make_sales_invoice=lambda *a, **kw: invoice)
         fake_modules = {
             'frappe': fake_frappe,
             'erpnext': SimpleNamespace(),
-            'erpnext.accounts': SimpleNamespace(),
-            'erpnext.accounts.doctype': SimpleNamespace(),
-            'erpnext.accounts.doctype.payment_entry': SimpleNamespace(),
-            'erpnext.accounts.doctype.payment_entry.payment_entry': fake_erpnext_pe,
             'erpnext.selling': SimpleNamespace(),
             'erpnext.selling.doctype': SimpleNamespace(),
             'erpnext.selling.doctype.sales_order': SimpleNamespace(),
             'erpnext.selling.doctype.sales_order.sales_order': fake_erpnext_so,
         }
         with patch.dict(sys.modules, fake_modules):
-            from rootedops_commerce import clover_payment, routine_order
+            from rootedops_commerce import clover_payment, order_payment, routine_order
             sig = hmac.digest(key.encode(), clover_payment.canonical(data), 'sha256').hex()
             with patch.object(clover_payment, 'frappe', fake_frappe), \
+                    patch.object(order_payment, 'receive_payment', return_value=payment) as received, \
                     patch.object(clover_payment, '_authorized', return_value=None), \
                     patch('rootedops_commerce.routine_order.frappe', fake_frappe), \
                     patch('rootedops_commerce.routine_order.verify_capture', return_value=None), \
@@ -212,6 +208,7 @@ class ProductionFixRegressionTests(unittest.TestCase):
         self.assertTrue(invoice.submitted)
         self.assertEqual(result['sales_invoice'], 'ACC-SINV-2026-TEST')
         self.assertEqual(result['payment_entry'], 'ACC-PAY-2026-TEST')
+        received.assert_called_once_with(invoice, 'Clover Clearing - DML', '2026-12-16', 'CLV-249')
 
     def test_restore_scripts_retain_fenced_history_and_strip_active_writers(self):
         for rel in ('scripts/commerce_restore.py', 'scripts/full_restore.py'):

@@ -94,9 +94,9 @@ def reconcile_capture(payload, signature):
         invoice_name, payment_name = state.sales_invoice, state.payment_entry
         _verify_clearing(payment_name, clearing.name, data)
     else:
-        from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
         from erpnext.selling.doctype.sales_order.sales_order import make_sales_invoice
 
+        from rootedops_commerce.order_payment import receive_payment
         from rootedops_commerce.routine_order import align_invoice_dates
         invoice = make_sales_invoice(order.name)
         invoice.update_stock = 0
@@ -110,11 +110,7 @@ def reconcile_capture(payload, signature):
         if routine:
             _verify_invoice_taxes(invoice, order)
         invoice.submit()
-        payment = get_payment_entry('Sales Invoice', invoice.name, bank_account=clearing.name)
-        payment.posting_date = data['posting_date']
-        payment.reference_date = data['posting_date']
-        payment.reference_no = data['payment_id']
-        payment.paid_to = clearing.name
+        payment = receive_payment(invoice, clearing.name, data['posting_date'], data['payment_id'])
         payment.insert()
         payment.submit()
         invoice_name, payment_name = invoice.name, payment.name

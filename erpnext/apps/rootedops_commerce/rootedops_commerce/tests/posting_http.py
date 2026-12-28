@@ -98,6 +98,9 @@ def main(site):
         assert status == 200, first
         assert call('routine_cash.post_receipt', packet) == (200, first) == call('routine_cash.read_receipt', packet)
         assert state() == (1, 1, 1), state()
+        paid = frappe.get_doc('Payment Entry', first['message']['payment_entry'])
+        assert (paid.paid_to, paid.bank_account) == (frappe.conf.commerce_routine_order['cash']['cash_account'], None), paid.as_dict()
+        assert frappe.db.count('Bank Account', dict(is_company_account=1, is_default=1, company=paid.company)) == 1
         print('CASH_POSTING_HTTP_OK')
     finally:
         frappe.destroy()

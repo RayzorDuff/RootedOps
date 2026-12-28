@@ -54,6 +54,7 @@ STANDARD = {
     'Sales Order': [perm('Sales Manager', *FULL), perm('Sales User', 'read', 'write', 'create')],
     'Sales Invoice': [perm('Accounts User', *FULL), perm('Accounts Manager', *FULL)],
     'Payment Entry': [perm('Accounts User', *FULL), perm('Accounts Manager', *FULL)],
+    'Bank Account': [perm('Accounts User', *FULL), perm('Accounts Manager', *FULL)],
     'Journal Entry': [perm('Accounts User', *FULL), perm('Accounts Manager', *FULL)],
     'Customer': [perm('Sales User', 'read', 'write', 'create'), perm('Sales Manager', 'read', 'report'),
                  perm('Sales Master Manager', *FULL)],

@@ -489,6 +489,10 @@ class TestRoutineOrder(IntegrationTestCase):
                     self.assertEqual(first, read_routine_capture(json.dumps(proof), sign(proof)))
                     invoice = frappe.get_doc('Sales Invoice', first['sales_invoice'])
                     self.assertEqual(float(invoice.grand_total), float(total))
+                    captured = frappe.get_doc('Payment Entry', first['payment_entry'])
+                    self.assertEqual((captured.paid_to, float(captured.received_amount), float(invoice.outstanding_amount)),
+                                     (clearing.name, float(total), 0.0))
+                    self.assertFalse(captured.bank_account or captured.bank or captured.bank_account_no)
                     if taxed or freight_taxed:
                         self.assertEqual([(row.account_head, float(row.tax_amount)) for row in invoice.taxes],
                                          [(tax_account.name, float(tax_amount))])
@@ -565,6 +569,7 @@ class TestRoutineOrder(IntegrationTestCase):
         self.assertEqual([(row.account_head, float(row.tax_amount)) for row in invoice.taxes], [(tax_account.name, 0.35)])
         self.assertEqual((payment.paid_to, float(payment.received_amount), payment.reference_no),
                          (cash_box.name, 10.35, 'mp-cash:' + receipt['receipt_id']))
+        self.assertFalse(payment.bank_account or payment.bank or payment.bank_account_no)  # cash is not in the default bank
         other = dict(receipt, receipt_id=str(uuid.uuid4()))
         with self.assertRaisesRegex(ValueError, 'financial effects'):
             post_receipt(json.dumps(other), sign(other))

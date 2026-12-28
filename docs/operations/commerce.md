@@ -1664,6 +1664,8 @@ sudo docker exec -i -w /home/frappe/frappe-bench/sites erpnext-backend ../env/bi
 
 Do not add a role or an administrator permission to get past a refusal.
 
+A refusal of `Bank Account` with `read` comes from a release before the correction in RootedOps #353. There, ERPNext put the default bank account of the company on every payment and read its bank details. Install the current ERPNext app; do not grant the permission. Payments of the order worker name the reviewed cash or clearing account and no bank account.
+
 ###### Commands of the order worker
 
 Run the order worker's commands with its own configuration and environment, as a one-time unit:
