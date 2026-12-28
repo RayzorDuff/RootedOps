@@ -3,6 +3,7 @@ from datetime import date, datetime, timedelta, timezone
 import hashlib
 import hmac
 import json
+import os
 import uuid
 from unittest.mock import patch
 
@@ -128,6 +129,14 @@ class TestRoutineOrder(IntegrationTestCase):
         company = make('Company', company_name='Synthetic Routine Company ' + run_id, abbr=run_id.upper(),
                        default_currency='USD', country='United States', chart_of_accounts='Standard')
         customer = make('Customer', customer_name='Synthetic Routine Guest ' + run_id, customer_type='Individual')
+        # Shop customers have both, and ERPNext reads them again while it submits.
+        make('Contact', first_name='Synthetic', email_ids=[dict(email_id='synthetic@example.com', is_primary=1)],
+             phone_nos=[dict(phone='5555550100', is_primary_phone=1)], links=[dict(link_doctype='Customer', link_name=customer.name)])
+        if not frappe.db.exists('Address Template', {'is_default': 1}):
+            make('Address Template', country='United States', is_default=1, template='{{ address_line1 }}')
+        make('Address', address_title='Synthetic Routine', address_type='Billing', address_line1='1 Fixture Road', city='Fixture',
+             state='Colorado', country='United States', pincode='80000', is_primary_address=1, is_shipping_address=1,
+             links=[dict(link_doctype='Customer', link_name=customer.name)])
         price = make('Price List', price_list_name='Synthetic Routine USD ' + run_id, currency='USD', selling=1, enabled=1)
         item = make('Item', item_code='SYN-ROUTINE-FOOD-' + run_id, item_name='Synthetic Routine Food',
                     item_group='All Item Groups', stock_uom='Nos', is_stock_item=0)
@@ -491,6 +500,9 @@ class TestRoutineOrder(IntegrationTestCase):
                        receipt_id=str(uuid.uuid4()), amount=event['total'], currency='USD', received_at=now.isoformat(),
                        operator='synthetic-operator', sales_order=staged['sales_order'], source_revision=1,
                        routine_policy_id=policy['policy_id'])
+        if os.environ.get('COMMERCE_POSTING_HTTP') == '1':
+            from rootedops_commerce.tests import posting_http
+            posting_http.keep(receipt, sign(receipt), dict(frappe.conf))  # posting_http.main continues in a new process
         before = count('Sales Invoice'), count('Payment Entry')
         with self.assertRaisesRegex(ValueError, 'not authenticated'):
             post_receipt(json.dumps(receipt), sign(dict(receipt, amount='1.00')))
@@ -521,7 +533,7 @@ class TestRoutineOrder(IntegrationTestCase):
                     frappe.db.rollback(save_point='refused')
                 self.assertEqual((count('Sales Invoice'), count('Payment Entry')), before)
                 self.assertEqual(frappe.db.get_value('Sales Order', staged['sales_order'], 'docstatus'), 0)
-        self.assertEqual(worker_access(), dict(ready=True, missing=[], dedicated_role=True))
+        self.assertEqual(worker_access(), dict(ready=True, missing=[], user_permissions_on=[], dedicated_role=True))
         # The customer pays after the policies were renewed.
         renewed = dict(policy, policy_id='routine-renewed', tax_policy_id='tax-renewed')
         later = dict(receipt, routine_policy_id='routine-renewed')
