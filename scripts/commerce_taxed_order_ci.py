@@ -256,6 +256,9 @@ def taxed_order(fixture, rows, bag, culture, policy, store, method, accounts, ma
     chosen = next(rate for package in cart['shipping_rates'] for rate in package['shipping_rates']
                   if rate['rate_id'] == method)
     shopper.call('cart/select-shipping-rate', {'package_id': 0, 'rate_id': chosen['rate_id']})
+    # The Blocks checkout page reads the checkout before it places the order. That creates the draft order,
+    # and only a draft that was saved before has the modification time that the tax verification records.
+    shopper.call('checkout')
     placed = shopper.call('checkout', {'payment_method': 'cod', 'billing_address': {**CONTACT, **ADDRESS},
                                        'shipping_address': buyer})
     order = bridge('GET', f'/wp-json/wc/v3/orders/{placed["order_id"]}')

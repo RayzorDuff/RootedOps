@@ -53,6 +53,8 @@ def publish_to_store(ctx):
     app.open(MAPPING)
     app.click('btnPubNewProduct')
     app.text('txtPublishHeading', 'New product')
+    # New Product reads three ERPNext lists and only then clears the form; an earlier choice would be cleared.
+    app.settle()
     app.choose('selPubItem', 'E2E grow bag 5 lb')
     app.choose('selPubStrain', 'E2E Blue Oyster')
     app.choose('selPubStatus', 'Products only')
