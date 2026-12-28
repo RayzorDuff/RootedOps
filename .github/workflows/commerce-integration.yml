@@ -63,7 +63,7 @@ jobs:
           while IFS= read -r rel; do
             psql -X -q -v ON_ERROR_STOP=1 -f ".ci/mushroomprocess/$rel"
           done < <(python3 .ci/mushroomprocess/scripts/migration_manifest.py plan rebuild)
-          for check in 107_harvest_multiple_lots 108_application_settings 109_cash_orders 110_lifecycle_state_reconciliation 111_cash_deferral_shipping_methods 114_cash_collection 115_product_families 116_lc_package_to_order; do
+          for check in 107_harvest_multiple_lots 108_application_settings 109_cash_orders 110_lifecycle_state_reconciliation 111_cash_deferral_shipping_methods 114_cash_collection 115_product_families 116_lc_package_to_order 117_mapping_stabilization; do
             test "$(psql -X -At -v ON_ERROR_STOP=1 -f ".ci/mushroomprocess/schema/pgsql/operations/upgrade_checks/${check}.sql")" = "applied"
           done
           psql -X -v ON_ERROR_STOP=1 -c 'SELECT public.mp_commerce_prepare_cash_packing()'
