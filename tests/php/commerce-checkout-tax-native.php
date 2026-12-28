@@ -100,4 +100,54 @@ try {
         throw $error;
     }
 }
-WP_CLI::success('Native tax calculation, classic and Store API outage and checkout evidence persistence verified');
+// A variation is verified as itself: the payload carries the parent and the chosen variation.
+$parent = new WC_Product_Variable(wc_get_product_id_by_sku('ROOTEDOPS-SYNTHETIC-PARENT'));
+$parent->set_name('Synthetic variable checkout test');
+$parent->set_sku('ROOTEDOPS-SYNTHETIC-PARENT');
+$attribute = new WC_Product_Attribute();
+$attribute->set_name('Weight');
+$attribute->set_options(['5 lb']);
+$attribute->set_visible(true);
+$attribute->set_variation(true);
+$parent->set_attributes([$attribute]);
+$parent->set_tax_status('taxable');
+$parent->save();
+$variation = new WC_Product_Variation(wc_get_product_id_by_sku('ROOTEDOPS-SYNTHETIC-VARIATION'));
+$variation->set_parent_id($parent->get_id());
+$variation->set_sku('ROOTEDOPS-SYNTHETIC-VARIATION');
+$variation->set_attributes(['weight' => '5 lb']);
+$variation->set_regular_price('10.00');
+$variation->save();
+
+$order = wc_create_order();
+$order->set_currency('USD');
+$order->set_address(['country' => 'US', 'state' => 'OR', 'postcode' => '00000',
+    'city' => 'Synthetic', 'address_1' => '12 Fixture Road'], 'shipping');
+$order->set_payment_method('fixture_gateway');
+$order->add_product(wc_get_product($variation->get_id()), 1);
+$shipping = new WC_Order_Item_Shipping();
+$shipping->set_method_id('flat_rate');
+$shipping->set_instance_id(17);
+$shipping->set_total('2.00');
+$order->add_item($shipping);
+$order->calculate_totals();
+$order->save();
+if ((float) $order->get_total_tax() !== 0.60 || (float) $order->get_total() !== 12.60) {
+    WP_CLI::error('Woo did not calculate the expected native amount for a variation');
+}
+$sent = null;
+add_filter('pre_http_request', static function ($empty, $request, $url) use (&$sent) {
+    if ($url === 'https://tax-fixture.invalid/verify') {
+        $sent = json_decode($request['body'], true, 32, JSON_THROW_ON_ERROR);
+    }
+    return $empty;
+}, 9, 3);
+$unavailable = false;
+do_action('woocommerce_checkout_order_processed', $order->get_id(), [], $order);
+if ((int) ($sent['line_items'][0]['product_id'] ?? 0) !== $parent->get_id()
+    || (int) ($sent['line_items'][0]['variation_id'] ?? 0) !== $variation->get_id()
+    || ($sent['line_items'][0]['sku'] ?? '') !== 'ROOTEDOPS-SYNTHETIC-VARIATION'
+    || !wc_get_order($order->get_id())->get_meta('rootedops_checkout_tax_v1')) {
+    WP_CLI::error('Variation checkout tax verification did not identify the chosen variation');
+}
+WP_CLI::success('Native tax calculation, classic and Store API outage, variation identity and checkout evidence persistence verified');
