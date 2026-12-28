@@ -190,11 +190,6 @@ def refund_line(invoice, item, tax, cash_account):
     from erpnext.accounts.doctype.sales_invoice.sales_invoice import make_sales_return
 
     _disposable()
-    # ERPNext's installer marks customers as receivable; this minimal site may not have it, and without it
-    # ERPNext books a payment to a customer with the wrong sign.
-    found = frappe.db.get_value('Party Type', 'Customer', 'account_type')
-    frappe.db.set_value('Party Type', 'Customer', 'account_type', 'Receivable')
-    frappe.clear_cache()
     note = make_sales_return(invoice)
     note.set('items', [row for row in note.items if row.item_code == item])
     note.update_stock = 0
@@ -203,27 +198,22 @@ def refund_line(invoice, item, tax, cash_account):
     note.insert()
     note.submit()
     # Depending on the site's settings the credit balance stays on the credit note or moves to the invoice.
+    # The money paid back is a Journal Entry: ERPNext in this minimal site books a Payment Entry of type Pay
+    # to a customer with the wrong sign and refuses it.
     note.reload()
     owed = note if note.outstanding_amount < 0 else frappe.get_doc('Sales Invoice', invoice)
     amount = -note.grand_total
     payment = frappe.get_doc(dict(
-        doctype='Payment Entry', payment_type='Pay', company=note.company, posting_date=note.posting_date,
-        party_type='Customer', party=note.customer, paid_from=cash_account, paid_to=note.debit_to,
-        paid_amount=amount, received_amount=amount, source_exchange_rate=1, target_exchange_rate=1,
-        reference_no='synthetic-refund', reference_date=note.posting_date,
-        references=[dict(reference_doctype='Sales Invoice', reference_name=owed.name, allocated_amount=-amount)]))
+        doctype='Journal Entry', voucher_type='Cash Entry', company=note.company, posting_date=note.posting_date,
+        user_remark='Synthetic refund paid in cash',
+        accounts=[dict(account=note.debit_to, party_type='Customer', party=note.customer,
+                       debit_in_account_currency=amount, reference_type='Sales Invoice', reference_name=owed.name),
+                  dict(account=cash_account, credit_in_account_currency=amount)]))
     payment.insert()
-    try:
-        payment.submit()
-    except frappe.ValidationError:
-        payment.reload()
-        lines = [{key: row.get(key) for key in ('account', 'debit', 'credit', 'against', 'against_voucher')}
-                 for row in payment.build_gl_map()]
-        # The end of the output is what a failed bench command shows.
-        raise AssertionError(f'ledger lines {lines}; credit note outstanding {note.outstanding_amount}; owed {owed.name}; '
-                             f'references {[(r.reference_name, r.allocated_amount) for r in payment.references]}')
+    payment.submit()
     frappe.db.commit()
-    print(json.dumps(dict(credit_note=note.name, payment=payment.name, customer_account_type_before=found)))
+    print(json.dumps(dict(credit_note=note.name, payment=payment.name,
+                          owed_after=float(frappe.db.get_value('Sales Invoice', owed.name, 'outstanding_amount')))))
 
 
 def setup_publisher(email):

@@ -360,12 +360,12 @@ def taxed_order(fixture, rows, bag, culture, policy, store, method, accounts, ma
     credit = erp_fixture('refund_line', invoice=invoice['name'], item=culture['erp_item'],
                          tax=line['total_tax'], cash_account=accounts['cash'])
     note = document('Sales Invoice', credit['credit_note'])
-    refund = document('Payment Entry', credit['payment'])
+    refund = document('Journal Entry', credit['payment'])
     expect((note['docstatus'], note['is_return'], note['return_against'], Decimal(str(note['grand_total'])),
             Decimal(str(note['total_taxes_and_charges'])))
            == (1, 1, invoice['name'], -returned, -Decimal(line['total_tax'])), f'credit note {note["grand_total"]}')
-    expect((refund['docstatus'], refund['payment_type'], Decimal(str(refund['paid_amount']))) == (1, 'Pay', returned),
-           'refund payment')
+    expect((refund['docstatus'], Decimal(str(refund['total_debit']))) == (1, returned)
+           and Decimal(str(credit['owed_after'])) == 0, f'refund payment {credit}')
     books = erp_fixture('ledger', accounts=[accounts['tax'], accounts['cash']])
     expect((Decimal(books[accounts['tax']]), Decimal(books[accounts['cash']]))
            == (-(tax - Decimal(line['total_tax'])), total - returned), f'ledger after refund {books}')
