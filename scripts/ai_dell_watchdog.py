@@ -158,9 +158,9 @@ def assess(samples, *, settings=DEFAULTS):
 
     if sustained(lambda s: s.get("available_bytes") is not None and s["available_bytes"] < settings["floor_gib"] * GIB):
         return False, "memory_floor"
-    if sustained(lambda s: (s.get("pages_per_s") or 0) >= settings["paging_pages_per_s"]
-                 and s["progress"] == last["progress"]):
-        return False, "paging_without_progress"
+    # Progress does not excuse it: slow work is acceptable, a machine that keeps paging is not (#344).
+    if sustained(lambda s: (s.get("pages_per_s") or 0) >= settings["paging_pages_per_s"]):
+        return False, "sustained_paging"
     moved = next((s for s in samples if s["progress"] == last["progress"]), last)
     if last["t"] - moved["t"] >= settings["stall_seconds"]:
         return False, "stalled"

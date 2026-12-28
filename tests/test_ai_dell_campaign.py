@@ -47,7 +47,9 @@ class Watchdog(unittest.TestCase):
         self.assertTrue(watchdog.assess(slow)[0])
         self.assertEqual(watchdog.assess(samples(20, 60, available_bytes=1 * GIB))[1], "memory_floor")
         self.assertTrue(watchdog.assess(samples(20, 60, available_bytes=lambda i: GIB if i % 3 else 8 * GIB))[0])
-        self.assertEqual(watchdog.assess(samples(20, 60, pages_per_s=9000))[1], "paging_without_progress")
+        self.assertEqual(watchdog.assess(samples(20, 60, pages_per_s=9000))[1], "sustained_paging")
+        busy = samples(20, 60, pages_per_s=9000, progress=lambda i: i)
+        self.assertEqual(watchdog.assess(busy)[1], "sustained_paging", "progress does not excuse paging")
         self.assertTrue(watchdog.assess(samples(20, 60, pages_per_s=9000, progress=lambda i: i))[0])
         self.assertEqual(watchdog.assess(samples(130, 60))[1], "stalled")
         self.assertEqual(watchdog.assess(samples(100, 600, progress=lambda i: i))[1], "time_limit")
@@ -380,7 +382,8 @@ class SupervisionRemediation(unittest.TestCase):
         self.assertEqual(q38["session_execution_reliability"], 0.0)
         self.assertIsNone(q38["correctness"])
         self.assertEqual(q38["partial_answer_correctness"], 1.0)
-        self.assertEqual(q38["proposal"], "failed")
+        # The session crashed: inconclusive about the model, and still not a qualification.
+        self.assertEqual(q38["proposal"], "inconclusive")
         q4 = rows["qwen4:35b-a3b"]
         self.assertEqual(q4["sessions_completed"], 1)
         self.assertEqual(q4["operational_reliability"], 1.0)
@@ -511,6 +514,23 @@ class CampaignAcceptance(unittest.TestCase):
 
     def cli_run(self):
         return self.cli("run", "--poll", "2")
+
+
+class ReportAttributionTests(unittest.TestCase):
+    """A crashed or stalled session is not evidence about the model's reasoning (#286, #344)."""
+
+    def row(self, state, reason, score):
+        cell = {"state": state, "task": "architecture-deviation", "model": "m", "digest": "d" * 12, "context": 32768,
+                "result": {"state": state, "reason": reason, "score": score, "seconds": 1.0}}
+        report = campaign_tool.report({"cells": [cell]})
+        return report["categories"]["architectural_design"][0]
+
+    def test_execution_failures_are_separate_from_model_failures(self):
+        self.assertEqual(self.row("failed", "completed", 0.0)["proposal"], "failed")
+        for state, reason in (("failed", "failed"), ("unhealthy", "stalled")):
+            row = self.row(state, reason, 1.0)
+            self.assertEqual((row["proposal"], row["model_failures"], row["execution_failures"]),
+                             ("inconclusive", 0, 1), (state, reason))
 
 
 if __name__ == "__main__":
