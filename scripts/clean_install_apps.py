@@ -452,6 +452,20 @@ def classify_db_state(
     }
 
 
+def mp_role_operations(mp_repo: Path) -> list[str]:
+    """Role provisioning for a fresh database, in dependency order.
+
+    Some migrations grant a restricted role only when it already exists, which is
+    never the case on a clean install, so the pickup and tracking grants run too.
+    """
+    operations = "schema/pgsql/operations"
+    ordered = ("066_shipping_provision", "073_pickup_provision", "074_catalog_provision",
+               "089_shipping_tracking_grants")
+    required = {"066_shipping_provision", "074_catalog_provision"}
+    return [f"{operations}/{name}.sql" for name in ordered
+            if name in required or (mp_repo / operations / f"{name}.sql").is_file()]
+
+
 def inspect_mp_db(
     mp_repo: Path,
     *,
@@ -619,10 +633,7 @@ def init_mushroomprocess(
     extra_seeds: list[str] = []
 
     if provision_roles:
-        role_ops = [
-            "schema/pgsql/operations/066_shipping_provision.sql",
-            "schema/pgsql/operations/074_catalog_provision.sql",
-        ]
+        role_ops = mp_role_operations(mp_repo)
         role_verify = [
             "schema/pgsql/operations/066_shipping_verify_roles.sql",
             "schema/pgsql/operations/074_catalog_verify_roles.sql",
