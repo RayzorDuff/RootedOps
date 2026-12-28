@@ -237,6 +237,9 @@ def retirement(fixture, woo):
 
     ``woo`` performs one WooCommerce REST request. Uses the operator preflight and its read-only snapshot.
     """
+    # Its own strain: earlier scenarios leave packaged syringes that would count as this listing's stock.
+    fixture.sql("INSERT INTO public.strains(strain_id, species_strain, active) VALUES "
+                "('CIF-OLD', 'Synthetic old Oyster', true)")
     listing = woo('POST', '/wp-json/wc/v3/products', {
         'name': 'Synthetic old Oyster culture', 'type': 'simple', 'sku': 'CIF-OLD-LC', 'regular_price': '12.00',
         'status': 'publish', 'manage_stock': True, 'stock_quantity': 0, 'backorders': 'no'})
@@ -245,7 +248,7 @@ def retirement(fixture, woo):
                           external_sku='CIF-OLD-LC', external_product_id=str(woo_id), erp_item_code='CIF-OLD-LC',
                           source_key='src:CIF-OLD-LC', status='',
                           item_id=fixture.one("SELECT nocopk FROM public.items WHERE item_id='CIF-SYRINGE'"),
-                          strain_id=fixture.one("SELECT nocopk FROM public.strains WHERE strain_id='CIF-OYSTER'")
+                          strain_id=fixture.one("SELECT nocopk FROM public.strains WHERE strain_id='CIF-OLD'")
                           )['ecommerce_id']
     fixture.sql('UPDATE public.ecommerce SET sync_enabled=true WHERE nocopk=%s', ec)
 
@@ -269,7 +272,7 @@ def retirement(fixture, woo):
     fixture.sql("""INSERT INTO public.products(product_id, item_id, strain_id, storage_location_id, use_by)
         SELECT 'CIF-OLD-SYRINGE', i.nocopk, s.nocopk, l.nocopk, CURRENT_DATE+20
         FROM public.items i, public.strains s, public.locations l
-        WHERE i.item_id='CIF-SYRINGE' AND s.strain_id='CIF-OYSTER' AND l.name='CIF-STORE'""")
+        WHERE i.item_id='CIF-SYRINGE' AND s.strain_id='CIF-OLD' AND l.name='CIF-STORE'""")
     expect('in stock' in ' | '.join(assess()['blockers']), 'physical stock blocks retirement')
     order = woo('POST', '/wp-json/wc/v3/orders', {'status': 'on-hold', 'line_items': [
         {'product_id': woo_id, 'quantity': 1}]})['id']
