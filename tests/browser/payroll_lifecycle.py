@@ -82,8 +82,27 @@ def ready(base, token):
     raise AssertionError("The ERPNext API did not become ready")
 
 
+def step(label):
+    print(f"STEP {label}", flush=True)
+
+
+def bounded(page, function, arg=None, seconds=90):
+    """page.evaluate has no timeout of its own: fail instead of waiting on a promise forever."""
+    return page.evaluate(
+        f"""(arg) => Promise.race([
+            Promise.resolve(({function})(arg)),
+            new Promise((_, reject) => setTimeout(() => reject(new Error(
+                'No answer after {seconds}s. Shown: '
+                + [...document.querySelectorAll('.modal.show, .desk-alert')].map((el) => el.innerText).join(' | ')
+            )), {seconds * 1000}))
+        ])""",
+        arg,
+    )
+
+
 def run_button(page, label):
-    page.evaluate("frappe.hide_msgprint(true)")
+    step(label)
+    bounded(page, "() => { frappe.hide_msgprint(true); }")
     group = page.locator(".inner-group-button:visible", has_text="RootedOps Payroll")
     group.locator("button").first.click()
     item = page.get_by_text(label, exact=True).filter(visible=True)
@@ -124,7 +143,9 @@ def journey(base, seed, output):
                 timeout=90000,
             )
             page.wait_for_load_state("networkidle")
-            page.evaluate(
+            step("fill and save a new Payroll Entry")
+            bounded(
+                page,
                 """async (seed) => {
                     for (const [field, value] of Object.entries({
                         company: seed.company, payroll_frequency: 'Weekly', posting_date: seed.end_date,
@@ -187,8 +208,9 @@ def journey(base, seed, output):
             assert {row["status"] for row in statuses} == {"Queued for Delivery"}, statuses
 
             # PAY-20: the open form is current and saves without a timestamp error.
-            page.evaluate("frappe.hide_msgprint(true)")
-            page.evaluate("async () => { cur_frm.dirty(); await cur_frm.save(); }")
+            bounded(page, "() => { frappe.hide_msgprint(true); }")
+            step("save the open form again")
+            bounded(page, "async () => { cur_frm.dirty(); await cur_frm.save(); }")
             expect(page.locator(".modal.show", has_text="has been modified")).to_have_count(0)
 
             # 10: repeating the workflow changes nothing.
@@ -196,7 +218,8 @@ def journey(base, seed, output):
             assert "Salary Slips Already Submitted: 2" in dialog(page, "Payroll Finalized")
             assert vouchers(base, token, seed["company"]) == books
 
-            page.evaluate("frappe.hide_msgprint(true)")
+            bounded(page, "() => { frappe.hide_msgprint(true); }")
+            step("reload and read the lifecycle panel")
             page.reload()
             panel = page.locator(".rootedops-lifecycle")
             panel.wait_for(state="attached", timeout=60000)

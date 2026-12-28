@@ -82,7 +82,7 @@ jobs:
           pip install -q playwright==1.55.0
           playwright install --with-deps chromium >/dev/null
           echo '127.0.0.1 payroll.localhost' | sudo tee -a /etc/hosts >/dev/null
-          python3 tests/browser/payroll_lifecycle.py http://payroll.localhost:8099 "$RUNNER_TEMP/seed.json" payroll-results
+          timeout 900 python3 -u tests/browser/payroll_lifecycle.py http://payroll.localhost:8099 "$RUNNER_TEMP/seed.json" payroll-results
       - name: Collect synthetic evidence
         if: always()
         run: |
