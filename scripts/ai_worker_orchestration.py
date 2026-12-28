@@ -258,6 +258,44 @@ def _dumps(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
+# from version -> statements that bring a store to the next one. Version 1 is the first.
+MIGRATIONS = {}
+
+
+def stored_schema_version(path):
+    """The schema of an existing store, or None; read without creating or changing anything."""
+    if not Path(path).exists():
+        return None
+    with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
+        row = db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+    return int(row[0]) if row else None
+
+
+def migrate_store(path, *, target=None, migrations=None):
+    """Create the store, or bring it to this release's schema in one transaction."""
+    target = SCHEMA_VERSION if target is None else target
+    migrations = MIGRATIONS if migrations is None else migrations
+    found = stored_schema_version(path)
+    if found is not None and found != target:
+        _require(found < target and all(v in migrations for v in range(found, target)), "schema_version_mismatch",
+                 "no migration leads from this orchestration database to this release", found=found,
+                 expected=target)
+        with contextlib.closing(sqlite3.connect(str(path), timeout=30, isolation_level=None)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                for version in range(found, target):
+                    for statement in migrations[version]:
+                        db.execute(statement)
+                db.execute("UPDATE meta SET value=? WHERE key='schema_version'", (str(target),))
+            except BaseException:
+                db.execute("ROLLBACK")
+                raise
+            db.execute("COMMIT")
+    if target == SCHEMA_VERSION:
+        Store(path).close()
+    return {"from": found, "to": target}
+
+
 class Store:
     """Transactional orchestration state. One instance per process/connection."""
 
@@ -491,6 +529,47 @@ def task_identity(content, idempotency_key):
     return "task-" + digest(submission_key)[:20], submission_key
 
 
+# ---------------------------------------------------------------- maintenance
+
+def maintenance_hold(store):
+    row = store.db.execute("SELECT value FROM meta WHERE key='maintenance_hold'").fetchone()
+    return json.loads(row["value"]) if row else None
+
+
+def set_maintenance_hold(store, reason, *, now=None, actor="operator"):
+    """Stop new work starting before maintenance. Sessions already running are not touched."""
+    _require(isinstance(reason, str) and reason.strip(), "reason_required", "say why work is held")
+    hold = {"reason": reason.strip()[:300], "actor": actor, "since": iso(now or utc_now())}
+    with store.transaction() as db:
+        db.execute("INSERT OR REPLACE INTO meta VALUES ('maintenance_hold', ?)", (json.dumps(hold),))
+    return hold
+
+
+def clear_maintenance_hold(store):
+    with store.transaction() as db:
+        cleared = db.execute("DELETE FROM meta WHERE key='maintenance_hold'").rowcount
+    return {"cleared": bool(cleared)}
+
+
+def require_no_maintenance_hold(store):
+    hold = maintenance_hold(store)
+    _require(hold is None, "maintenance_hold", "no new work starts while maintenance is held", **(hold or {}))
+
+
+def drain_status(store):
+    """What maintenance would interrupt, and whether each piece has a verified checkpoint to resume from."""
+    rows = store.db.execute("SELECT task_id, attempt_id, state, session_id, worker FROM attempts "
+                            "WHERE state IN (?,?,?,?) ORDER BY created_at", ACTIVE_ATTEMPT_STATES).fetchall()
+    active = []
+    for row in rows:
+        worker = json.loads(row["worker"])
+        active.append({"task_id": row["task_id"], "attempt_id": row["attempt_id"], "state": row["state"],
+                       "session_id": row["session_id"], "linux_account": worker.get("linux_account"),
+                       "verified_checkpoint": _latest_verified_checkpoint(store, row["task_id"]) is not None})
+    return {"hold": maintenance_hold(store), "active": active,
+            "drained": not active, "unpreserved": [a["task_id"] for a in active if not a["verified_checkpoint"]]}
+
+
 def submit(store, spec, *, now=None, actor="operator"):
     """Create a task, or return the existing one for a duplicate submission."""
     now = now or utc_now()
@@ -714,6 +793,7 @@ def reserve(store, task_id, worker_id, routing_state, *, now=None, actor="operat
     active reservation deducted, so two concurrent callers cannot both claim
     the last allowance of a pool: the second sees the first's row.
     """
+    require_no_maintenance_hold(store)
     now = now or utc_now()
     housekeeping(store, now)
     with store.transaction() as db:
@@ -933,10 +1013,21 @@ def workspace_request(store, task_id):
             "write_access": routing.requires_write(routing.validate_request(dict(task["routing_request"])))})
         if (task.get("assignment") or {}).get("git_auth") == "github-app":
             request["git_auth"] = "github-app"
+            extra = _additional_repositories(store, task_id, attempt["attempt_id"])
+            if extra:
+                request["additional_repositories"] = extra
     else:
         request["workspace_type"] = "scratch"
     request["request_digest"] = digest(request)
     return request
+
+
+def _additional_repositories(store, task_id, attempt_id):
+    """Further repositories recorded for this attempt, from the task's tamper-evident history (#344)."""
+    rows = store.db.execute("SELECT payload FROM events WHERE task_id=? AND kind='additional_repositories' "
+                            "ORDER BY seq DESC", (task_id,))
+    found = (json.loads(r["payload"]) for r in rows)
+    return next((p["repositories"] for p in found if p["attempt_id"] == attempt_id), None)
 
 
 RECEIPT_COUNTS = ("dirty_count", "untracked_count", "stash_count", "unpublished_commits")
@@ -982,6 +1073,21 @@ def validate_workspace_receipt(receipt, request):
         problems.append(routing.reason("workspace_git_auth_mismatch",
                                        "this task uses the GitHub App broker; its workspace must be provisioned "
                                        "for it (never with the account's SSH keys)"))
+    wanted = request.get("additional_repositories") or []
+    found = receipt.get("additional_workspaces") or []
+    if [(w["repository"], w["base_sha"], w["branch"]) for w in wanted] != [
+            (w.get("repository"), w.get("head_rev"), w.get("branch")) for w in found if isinstance(w, dict)]:
+        problems.append(routing.reason("workspace_receipt_mismatch",
+                                       "the additional repositories were not provisioned as requested",
+                                       field="additional_workspaces"))
+    else:
+        for want, have in zip(wanted, found):
+            auth = have.get("authorization") or {}
+            if (have.get("path") != str(Path(str(receipt.get("path"))).parent / want["repository"].split("/")[-1])
+                    or any(have.get(k) != 0 for k in RECEIPT_COUNTS) or auth.get("read") != "verified_fetch"
+                    or (want["write_access"] and auth.get("write") != "verified_push_dry_run")):
+                problems.append(routing.reason("workspace_receipt_mismatch", "an additional workspace is unclean, "
+                                               "misplaced or unverified", field=want["repository"]))
     provisioner = receipt.get("provisioner")
     if not (isinstance(provisioner, dict) and isinstance(provisioner.get("name"), str)
             and isinstance(provisioner.get("revision"), str)):
@@ -998,6 +1104,7 @@ def provision(store, task_id, provisioner, *, now=None, actor="provisioner"):
     operator may retry or release the reservation. Idempotent: an attempt that
     already has a receipt is returned unchanged.
     """
+    require_no_maintenance_hold(store)
     now = now or utc_now()
     with store.transaction():
         task = store.task(task_id)
@@ -1314,6 +1421,9 @@ def compose_prompt(task, worker, workspace_receipt):
                       f"{workspace_receipt.get('base_rev')} in {workspace_receipt.get('path')}.",
                   "Commit and push verified checkpoints to this branch; do not merge, deploy or change "
                   "production services."]
+        for extra in workspace_receipt.get("additional_workspaces") or []:
+            lines.append(f"Also in this task: {extra['repository']}, branch {extra['branch']}, starting at "
+                         f"{extra['head_rev']} in {extra['path']}.")
     if task.get("assignment"):
         lines += ["", *task["assignment"]["prompt_rules"]]
     lines += ["", f"Execution: {worker['host_name']} as {worker['linux_account']}, {worker['harness']} with "
@@ -1331,6 +1441,7 @@ def release_prompt(store, task_id, *, now=None, actor="operator", billing=None):
     eligibility is re-verified now (credentials, allowance and evidence can
     change after launch); a refusal releases nothing.
     """
+    require_no_maintenance_hold(store)
     now = now or utc_now()
     authorize_billing(store, task_id, billing, now=now, actor=actor, stage="release_prompt")
     with store.transaction():
@@ -2123,6 +2234,10 @@ def build_parser():
     p.add_argument("task_id")
     p = sub.add_parser("history", help="append-only task history")
     p.add_argument("task_id")
+    p = sub.add_parser("hold", help="stop new work starting, before maintenance")
+    p.add_argument("--reason", required=True)
+    sub.add_parser("resume-work", help="lift the maintenance hold")
+    sub.add_parser("drain-status", help="active attempts and whether each has a verified checkpoint")
     p = sub.add_parser("reconcile", help="recover after restart (never relaunches)")
     src = p.add_mutually_exclusive_group()
     src.add_argument("--sessions", help="Omnigent session listing JSON (labels carry dispatch keys)")
@@ -2167,6 +2282,12 @@ def main(argv=None):
             out = classify(_read_json(args.spec), now=now)
         elif c == "provision":
             out = provision(store, args.task_id, _provisioner(args), now=now, actor=a)
+        elif c == "hold":
+            out = set_maintenance_hold(store, args.reason, now=now, actor=a)
+        elif c == "resume-work":
+            out = clear_maintenance_hold(store)
+        elif c == "drain-status":
+            out = drain_status(store)
         elif c == "queue":
             out = queue(store, include_terminal=args.all)
         elif c == "recommend":

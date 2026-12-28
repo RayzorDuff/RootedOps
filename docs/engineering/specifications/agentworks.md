@@ -87,6 +87,8 @@ The `mac-ai` dispatcher (`scripts/mac_ai*`, `scripts/ollama_*`) was never merged
 
 This naming adoption removes nothing. The native Codex operator tooling in `linode_bootstrap.sh` did not come from `mac-ai` and is unaffected.
 
+The [disposition register](../context/agentworks-disposition.md) records where each piece of branch and local work ended up.
+
 ## Release identity
 
 Five identities are independent. Changing one does not change another.
@@ -94,19 +96,26 @@ Five identities are independent. Changing one does not change another.
 | Identity | Form | Recorded in |
 | --- | --- | --- |
 | RootedOps | Git SHA; reviewed milestones use `VERSION` and `vX.Y.Z` tags | [Release maintenance](../../DEVELOPMENT.md#release-maintenance) |
-| AgentWorks | Release name plus the exact RootedOps commit | The release record below |
+| AgentWorks | Version plus the exact RootedOps commit | The release manifest, below |
 | Upstream Omnigent | Upstream version, revision and image digests | [Omnigent operations](../../operations/omnigent.md#verified-image-digests) |
 | Upstream Symphony | None adopted | The release record, if adopted |
 | Harnesses | Each program's version, per worker account | The release record |
 
-**Proposed mechanism**, consistent with the existing release rules:
+AgentWorks is versioned independently, as the operator approved for [#344](https://github.com/RayzorDuff/RootedOps/issues/344).
 
-- Between releases, AgentWorks is identified by the RootedOps commit SHA and `CHANGELOG.md` Unreleased entries, prefixed "AgentWorks:".
-- A release has a descriptive name and one record under [acceptance records](../acceptance/README.md) listing the RootedOps commit, upstream Omnigent, Symphony and harness versions, what was qualified, limitations and the rollback point. It appears in the next RootedOps release notes.
-- An AgentWorks release does not by itself bump `VERSION`.
-- No AgentWorks version number exists. Whether to add one, and tags such as `agentworks/vX.Y.Z`, needs operator approval. OrgWorks defines no separate version either.
+| Item | Where |
+| --- | --- |
+| Version (MAJOR.MINOR.PATCH) | `config/agentworks/VERSION` |
+| Compatibility matrix: Omnigent, images, broker, schemas, harnesses | `config/agentworks/compatibility.json` |
+| Changelog and per-release notes | [AgentWorks changelog](../../agentworks/CHANGELOG.md) |
+| Manifest of an exact clean commit with artifact digests | `python3 scripts/agentworks_release.py manifest` |
+| What is installed on a host | `agentworks-release.json` beside the installed programs; `agentworks_release.py installed DIR` |
 
-The first release is **AgentWorks — Infrastructure Integration and Production Release** ([#333](https://github.com/RayzorDuff/RootedOps/issues/333)). It keeps upstream Omnigent 0.24.0; deploying updated AgentWorks infrastructure on it is an AgentWorks release, not an Omnigent upgrade.
+- A version names a release; the commit in its manifest identifies the code.
+- While the major number is 0, a patch needs no migration step and a minor release may change behaviour, configuration, stored formats or upgrade steps.
+- `make validate` and CI fail when the version, notes, pins and code disagree.
+- An AgentWorks release does not bump RootedOps `VERSION`. A tag namespace (proposed `agentworks/vX.Y.Z`), and publishing a release, need operator approval after acceptance. No earlier commit is tagged retrospectively.
+- The first release, **AgentWorks — Infrastructure Integration and Production Release** ([#333](https://github.com/RayzorDuff/RootedOps/issues/333)), stays unnumbered.
 
 ## Release qualification and production sequence
 

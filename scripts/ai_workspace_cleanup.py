@@ -1018,9 +1018,12 @@ def collect_process_references(target_paths: list[str], expected_uid: int) -> di
         try:
             for fd in os.listdir(fd_dir):
                 try:
-                    fd_target = os.path.realpath(os.readlink(f"{fd_dir}/{fd}"))
+                    link = os.readlink(f"{fd_dir}/{fd}")
                 except OSError:
                     continue
+                if not link.startswith("/"):
+                    continue  # socket:[n] and the like would resolve against this process's directory
+                fd_target = os.path.realpath(link)
                 for target in norm_targets:
                     if path_is_within(fd_target, target):
                         matched.add(target)
@@ -2457,7 +2460,31 @@ def validate_task_request(request: Any) -> dict[str, Any]:
         for key in ("existing_branch", "write_access"):
             if not isinstance(request.get(key), bool):
                 raise ProvisionError("workspace_request_invalid", f"{key} must be boolean")
+        _validate_additional(request)
     return request
+
+
+def _validate_additional(request: dict[str, Any]) -> None:
+    """Further repositories of one task (#344): each its own exact-base clone, only through the broker."""
+    extra = request.get("additional_repositories")
+    if extra is None:
+        return
+    bad = ProvisionError("workspace_request_invalid", "unusable additional_repositories")
+    if request.get("git_auth") != "github-app" or not isinstance(extra, list) or not 1 <= len(extra) <= 8:
+        raise bad
+    names = [str(request["repository"]).rsplit("/", 1)[-1].lower()]
+    for item in extra:
+        if not (isinstance(item, dict) and isinstance(item.get("repository"), str)
+                and REPO_SLUG_RE.fullmatch(item["repository"]) and FULL_SHA_RE.fullmatch(str(item.get("base_sha")))
+                and isinstance(item.get("existing_branch"), bool) and isinstance(item.get("write_access"), bool)):
+            raise bad
+        try:
+            _validate_git_ref_name(item.get("branch") or "", "branch")
+        except CleanupError:
+            raise bad from None
+        names.append(item["repository"].rsplit("/", 1)[-1].lower())
+    if len(set(names)) != len(names):
+        raise ProvisionError("workspace_request_invalid", "two repositories of one task share a directory name")
 
 
 def _register(registry_path: Path, account: str, home: str, expected_uid: int, entry: dict[str, Any]) -> None:
@@ -2509,6 +2536,17 @@ def app_workspace_path(root: str, attempt_id: str, repository: str) -> str:
     return os.path.join(root, "sessions", app_session_id(attempt_id), "repositories", name)
 
 
+def _app_url(repository: str) -> str:
+    return f"https://x-access-token@github.com/{repository}.git"
+
+
+def _session_entries(path: str, request: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """(clone path, request entry) for the primary repository and then each additional one."""
+    parent = os.path.dirname(path)
+    return [(path, request)] + [(os.path.join(parent, r["repository"].rsplit("/", 1)[-1]), r)
+                                for r in request.get("additional_repositories") or []]
+
+
 def _write_app_session_record(path: str, request: dict[str, Any], *, account: str, url: str,
                               expected_uid: int) -> str:
     """The sealed ``workspace.json`` of ai_session_workspace.py. Inlined: this script reaches workers on stdin."""
@@ -2517,7 +2555,8 @@ def _write_app_session_record(path: str, request: dict[str, Any], *, account: st
     if os.path.lexists(record_path):
         found = _safe_load_json(record_path)
         repos = found.get("repositories") if isinstance(found, dict) else None
-        if not repos or repos[0].get("path") != path or repos[0].get("start_revision") != request["base_sha"]:
+        seen = [(r.get("path"), r.get("start_revision")) for r in repos or []]
+        if seen != [(p, r["base_sha"]) for p, r in _session_entries(path, request)]:
             raise ProvisionError("worktree_conflict", "the session directory records another workspace", path=path)
         return str(session_dir)
     for sub in ("evidence", "artifacts"):
@@ -2527,9 +2566,10 @@ def _write_app_session_record(path: str, request: dict[str, Any], *, account: st
         "kind": "rootedops.session_workspace", "schema_version": SCHEMA_VERSION, "session_id": session_dir.name,
         "project": name, "state": "provisioned", "request": {}, "request_digest": request["request_digest"],
         "worker": {"account": account, "host": request["omnigent_host_name"]},
-        "repositories": [{"name": name, "url": url, "path": path, "cache": None,
-                          "requested_revision": request["base_sha"], "revision_kind": "commit",
-                          "start_revision": request["base_sha"], "branch": request["branch"]}],
+        "repositories": [{"name": Path(p).name, "url": url if p == path else _app_url(r["repository"]),
+                          "path": p, "cache": None, "requested_revision": r["base_sha"], "revision_kind": "commit",
+                          "start_revision": r["base_sha"], "branch": r["branch"]}
+                         for p, r in _session_entries(path, request)],
         "launch_repository": name, "created_at": now, "updated_at": now,
         "state_history": [{"at": now, "from": None, "to": "provisioned", "note": "broker-authenticated clone"}],
         "fork_of": None, "artifact_review": None, "recovery": None, "archives": [],
@@ -2548,13 +2588,32 @@ def _provision_app_clone(request: dict[str, Any], *, account: str, home: str, ex
     SSH-authenticated checkouts. The broker assignment covers this directory, so
     every network command runs inside it.
     """
-    base_sha, branch, resume = request["base_sha"], request["branch"], request["existing_branch"]
-    repository = request["repository"]
     registry = load_registry(registry_path, account, home, expected_uid)
     managed_root = os.path.normpath(registry["managed_roots"][0] if registry["managed_roots"]
                                     else policy["managed_roots"][0])
-    path = app_workspace_path(managed_root, request["attempt_id"], repository)
+    path = app_workspace_path(managed_root, request["attempt_id"], request["repository"])
     env = dict(git_env(account, home), GIT_CONFIG_GLOBAL="/dev/null")  # no SSH rewrites or stored helpers
+    cloned = [_app_clone(clone_path, entry, request["task_id"], account=account, home=home,
+                         expected_uid=expected_uid, policy=policy, registry_path=registry_path, env=env,
+                         clone_url=clone_url if entry is request else None)
+              for clone_path, entry in _session_entries(path, request)]
+    session = _write_app_session_record(path, request, account=account,
+                                        url=clone_url or _app_url(request["repository"]), expected_uid=expected_uid)
+    result = dict(cloned[0], workspace_manager="session-workspace", independent_clone=True, git_auth="github-app",
+                  session_workspace=os.path.realpath(session), session_id=os.path.basename(session))
+    if cloned[1:]:
+        result["additional_workspaces"] = [
+            {"repository": entry["repository"], "branch": entry["branch"], **item}
+            for entry, item in zip(request["additional_repositories"], cloned[1:])]
+    return result
+
+
+def _app_clone(path: str, entry: dict[str, Any], task_id: str, *, account: str, home: str, expected_uid: int,
+               policy: dict[str, Any], registry_path: Path, env: dict[str, str],
+               clone_url: str | None) -> dict[str, Any]:
+    """One standalone clone at an exact commit, registered for inventory."""
+    base_sha, branch, resume = entry["base_sha"], entry["branch"], entry["existing_branch"]
+    repository = entry["repository"]
     timeout = int(policy["git_timeout_seconds"])
     remote_timeout = int(policy["remote_timeout_seconds"])
     status = "already_exists"
@@ -2563,7 +2622,7 @@ def _provision_app_clone(request: dict[str, Any], *, account: str, home: str, ex
     else:
         safe_private_dir(Path(path), expected_uid, create=True)
         status = "created"
-    url = clone_url or f"https://x-access-token@github.com/{repository}.git"
+    url = clone_url or _app_url(repository)
     if not os.path.isdir(os.path.join(path, ".git")):
         for args in (["init", "--quiet"], ["remote", "add", "origin", url],
                      ["config", "--add", "credential.helper", ""],
@@ -2602,20 +2661,17 @@ def _provision_app_clone(request: dict[str, Any], *, account: str, home: str, ex
     project_id = f"proj-{hashlib.sha256(repo_id.lower().encode('utf-8')).hexdigest()[:12]}"
     _register(registry_path, account, home, expected_uid, {
         "workspace_id": ws_id, "path": path, "realpath": real, "role": "clone", "kind": "standalone_clone",
-        "repository": repo_id, "project_id": project_id, "task_id": request["task_id"], "branch": branch,
+        "repository": repo_id, "project_id": project_id, "task_id": task_id, "branch": branch,
         "base_rev": base_sha, "adopted_at": utc_now(), "adopted_by": account,
         "note": "Managed broker-authenticated task clone (#317)"})
     authorization = {"read": "verified_fetch", "write": "not_required"}
-    if request["write_access"]:
+    if entry["write_access"]:
         rc, _, _ = run_git(path, ["push", "--dry-run", "--porcelain", "origin", f"{base_sha}:refs/heads/{branch}"],
                            env, timeout=remote_timeout)
         if rc != 0:
             raise ProvisionError("repository_write_unauthorized", "the assignment cannot push the task branch")
         authorization["write"] = "verified_push_dry_run"
-    session = _write_app_session_record(path, request, account=account, url=url, expected_uid=expected_uid)
     return {"workspace_id": ws_id, "path": real, "head_rev": base_sha, "project_id": project_id,
-            "workspace_manager": "session-workspace", "independent_clone": True, "git_auth": "github-app",
-            "session_workspace": os.path.realpath(session), "session_id": os.path.basename(session),
             "worktree_status": status, "authorization": authorization,
             **_cleanliness(path, branch, env, timeout)}
 

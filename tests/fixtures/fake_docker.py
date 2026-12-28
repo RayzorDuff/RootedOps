@@ -170,9 +170,14 @@ if cmd == "exec":
         if r is None:
             fail("no such container")
         if rest[0] == "pg_isready":
+            r["ready_over_tcp"] = "-h" in rest
+            save()
             sys.exit(0)
         if rest[0] == "pg_restore":
             data = sys.stdin.buffer.read()
+            # The image's temporary initialisation server answers on the socket only, then shuts down.
+            if not r.get("ready_over_tcp"):
+                fail("pg_restore: error: FATAL:  the database system is shutting down")
             if not data.startswith(b"PGDMP"):
                 fail("pg_restore: not a valid archive")
             r["ids"] = json.loads(data[6:])["conversations"]

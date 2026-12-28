@@ -15,6 +15,8 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install PyYAML==6.0.2
+      - run: python scripts/agentworks_release.py validate
+      - run: python -m unittest discover -s tests -p 'test_agentworks_*.py'
       - run: python -m unittest discover -s tests -p 'test_ai_*.py'
       - run: python -m unittest discover -s tests -p 'test_omnigent*.py'
       - run: python -m unittest discover -s tests -p 'test_*authz*.py'
@@ -23,3 +25,45 @@ jobs:
       - run: python -m unittest discover -s tests -p 'test_clean_install*.py'
       - run: bash scripts/run_recovery_tests.sh
       - run: bash -n scripts/install_omnigent_github_broker.sh backup/backup-stack.sh
+  worker-isolation:
+    # A disposable runner: build the worker images and try to break out of them (#335).
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo python3 -m venv /opt/agentworks-omnigent
+          sudo env OMNIGENT_SKIP_WEB_UI=true /opt/agentworks-omnigent/bin/pip install --quiet \
+            "git+https://github.com/omnigent-ai/omnigent.git@v0.24.0"
+      - run: >-
+          sudo python3 scripts/agentworks_worker_acceptance.py --disposable-host
+          --omnigent /opt/agentworks-omnigent/bin/omnigent
+  deployment:
+    # A disposable runner with real systemd: deploy, upgrade, interrupt and roll back as an operator would (#337).
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: |
+          sudo python3 -m venv /opt/agentworks-omnigent
+          sudo env OMNIGENT_SKIP_WEB_UI=true /opt/agentworks-omnigent/bin/pip install --quiet \
+            "git+https://github.com/omnigent-ai/omnigent.git@v0.24.0"
+      - run: >-
+          sudo python3 scripts/agentworks_deploy_acceptance.py --disposable-host --control-plane
+          --omnigent /opt/agentworks-omnigent/bin/omnigent
+  omnigent-integration:
+    # The pinned Omnigent server with synthetic history and no model or provider (#344).
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m venv "$RUNNER_TEMP/omnigent"
+          OMNIGENT_SKIP_WEB_UI=true "$RUNNER_TEMP/omnigent/bin/pip" install --quiet \
+            "git+https://github.com/omnigent-ai/omnigent.git@v0.24.0"
+      - run: python scripts/agentworks_omnigent_acceptance.py --omnigent "$RUNNER_TEMP/omnigent/bin/omnigent"

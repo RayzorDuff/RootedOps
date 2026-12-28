@@ -657,6 +657,10 @@ def report(doc, *, min_runs=coding.DEFAULT_MIN_RUNS):
             passes = sum(r["state"] == "passed" for r in results)
             reports_written = sum(1 for r in results if r.get("report_written") is True)
             exec_reliability = round(len(completed) / len(results), 3)
+            # Only a finished session that was graded wrong says something about the model. A failed or stalled
+            # session is a harness or infrastructure outcome until someone reads its evidence.
+            model_failures = sum(r["state"] == "failed" for r in completed)
+            execution_failures = len(results) - len(completed)
             rows.append({
                 "model": model, "digest": digest[:12], "context": context, "runs": len(results), "passed": passes,
                 "sessions_completed": len(completed), "sessions_failed": len(session_failed),
@@ -667,7 +671,8 @@ def report(doc, *, min_runs=coding.DEFAULT_MIN_RUNS):
                 "operational_reliability": exec_reliability,
                 "median_seconds": statistics.median(seconds) if seconds else None,
                 "reasoning_quality": "pending_independent_review",
-                "proposal": "failed" if any(r["state"] == "failed" for r in results) else
+                "model_failures": model_failures, "execution_failures": execution_failures,
+                "proposal": "failed" if model_failures else "inconclusive" if execution_failures else
                             "passed" if passes >= min_runs and passes == len(results) else "pending"})
         rows.sort(key=lambda r: (-(r["correctness"] or 0), -r["operational_reliability"],
                                  r["median_seconds"] or float("inf")))
