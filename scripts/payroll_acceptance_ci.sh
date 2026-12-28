@@ -47,7 +47,9 @@ run() {
 
 serve() {
   if ! curl -fsS -H 'Host: payroll.localhost' http://127.0.0.1:8099/api/method/ping >/dev/null 2>&1; then
-    nohup bench serve --port 8099 --noreload > "$RESULTS/serve.log" 2>&1 &
+    # Its own process group, so that a later stage can stop it and its children.
+    nohup setsid bench serve --port 8099 --noreload > "$RESULTS/serve.log" 2>&1 &
+    echo $! > "$RESULTS/serve.pid"
   fi
 }
 
@@ -111,8 +113,13 @@ PYTHON
     ;;
   browser-seed)
     # An earlier stage's server may still hold the earlier release in memory.
-    pkill -f 'serve --port 8099' || true
-    sleep 3
+    if [ -f "$RESULTS/serve.pid" ]; then
+      kill -- "-$(cat "$RESULTS/serve.pid")" 2>/dev/null || true
+      for _ in $(seq 30); do
+        curl -fsS -H 'Host: payroll.localhost' http://127.0.0.1:8099/api/method/ping >/dev/null 2>&1 || break
+        sleep 1
+      done
+    fi
     serve
     run payroll.localhost seed-browser /opt/base/erpnext/client_scripts/payroll_entry_rootedops_payroll.js \
       | sed -n 's/^SEED //p' > "$RESULTS/seed.json"
