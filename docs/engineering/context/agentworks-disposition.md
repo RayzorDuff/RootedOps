@@ -1,6 +1,6 @@
 # AgentWorks development disposition register
 
-Tracks every known piece of AgentWorks development for [#344](https://github.com/RayzorDuff/RootedOps/issues/344), so that nothing is lost when a branch or workspace is retired. Surveyed 2026-12-27 against `origin/main` `14df3a6`. **Nothing here authorizes closing an issue or PR, or deleting a branch or workspace.**
+Tracks every known piece of AgentWorks development for [#344](https://github.com/RayzorDuff/RootedOps/issues/344), so that nothing is lost when a branch or workspace is retired. Surveyed 2026-12-27 against `origin/main` `14df3a6`; reconciled 2026-12-28 with `16a41e8` (including #350, whose `grant` command is merged with #345's additive authorization) and with the operator's Linode and Mac inventories. **Nothing here authorizes closing an issue or PR, or deleting a branch or workspace.**
 
 Status: **integrated** (in `main`), **recovered** (preserved and published by #344), **superseded** (proof given), **deferred** (preserved ref named), **blocked** (evidence not reachable).
 
@@ -8,14 +8,33 @@ Status: **integrated** (in `main`), **recovered** (preserved and published by #3
 
 Surveyed: all remote branches and open PRs, and the `ai-rooted` account (worktrees, standalone clones, dirty files, stashes, local-only branches, 2026-12-25 checkpoints and recovery bundles).
 
-Not surveyed, so not known to be free of unpublished work:
+The operator inventoried all four Linode accounts and the Mac on 2026-12-28. Counts: `ai-rooted` 43 workspaces (2.0 GiB), `ai-dank` 20 (424.7 MiB), `ai-edanks` 6 (106.9 MiB), operator account 27 (1.6 GiB); no account reports reclaimable bytes. Content in other accounts and on the Mac has not been examined by the integration worker, so these rows are **blocked** until their evidence report is supplied:
 
-| Location | Why | Operator action |
+| Location | Reported | Status |
 | --- | --- | --- |
-| `ai-dank`, `ai-edanks` accounts | No access from the integration worker | As each account: `python3 scripts/ai_workspace_cleanup.py inventory --self --format text`, then report anything `dirty`, `untracked`, stashed or `remote_missing` |
-| Operator account workspaces and maintenance evidence | Same | Same command with `--root DIR` for each project directory |
-| `RootedOps-mac-ai-recovery` checkout with preliminary Gemini rate-pacing changes ([#194](https://github.com/RayzorDuff/RootedOps/issues/194)) | Not on this host | Export `git status` and a patch, or confirm it is gone |
-| Any `mac-ai-handoff` installation on the operator's Mac ([#332](https://github.com/RayzorDuff/RootedOps/issues/332)) | Not on this host | Confirm whether it is in use |
+| `ai-dank` `GitHub/RootedOps-omnigent-migration` | 17 modified files, unpublished commits | **Blocked.** Probably the newer state of #211; do not review #211 as final until compared |
+| `ai-dank` `GitHub/mac-ai-integration-a812605a28ed` | 17 modified files, no remote | **Blocked** |
+| `ai-dank` `RootedOps-216` | 2 modified, 1 untracked | **Blocked** |
+| `ai-edanks` `GitHub/mac-ai-192-20261205T213136Z` | standalone, no remote | **Blocked** |
+| Remaining `ai-dank`, `ai-edanks` and operator workspaces | counts only | **Blocked** |
+| Mac: `RootedOps-mac-ai-192`, `-groq`, `-review.elLaLu`, `-unified`, `-202`, `-203`, `-202-final`, `-191`, `-202-dell`, `-200` | clean working trees; local archive refs dated 2026-12-16 | **Blocked:** clean is not the same as published. Verify every ref of the base repository |
+| Mac: `AI-Assignments/mac-ai-gemini`, `~/.local/bin/mac-ai-handoff`, `~/.local/share/rootedops-mac-ai` | still installed | **Retained** until preserved; see [retirement](../../operations/agentworks-workspace-retirement.md) |
+
+To supply evidence, run the [retirement tool's](../../operations/agentworks-workspace-retirement.md) `evidence` command as each account and on the Mac.
+
+## Recovered on 2026-12-28
+
+| Source | What it holds | Now preserved at |
+| --- | --- | --- |
+| Mac `RootedOps-mac-ai-recovery`, base `f0ee1bd`, 3 modified and 1 untracked file ([#194](https://github.com/RayzorDuff/RootedOps/issues/194)) | Gemini provider wiring for the Mac-AI hosted adapter | Branch `preserve/mac-ai-194-gemini` at `6e4e1d7`, exactly as supplied |
+| `ai-rooted` clones with content not in any remote ref | `MushroomProcess`, `RootedOps-216`, `mac-ai-192-rooted`, `omnigent-acceptance`, `RootedOps-project`, `qualification` | Private verified copies in `~/omnigent-recovery/agentworks-344-inventory-20261228/`; four secret-like files were not copied. `BookWorks*` directories were left to their owner |
+
+### Gemini reconciliation (#194)
+
+- **Not mergeable:** it marks the provider implemented without registering its adapter, so 23 of the existing Mac-AI tests error (they pass on the base). Thought-signature handling and project attestation are empty placeholders.
+- **No request pacing:** #194 asked for `rate_limits.py` with shared rolling windows; neither the patch nor AgentWorks has it. AgentWorks has shared quota-pool reservations and a 300-second cooldown after a rate limit.
+- **Not ported:** the current Gemini worker is the Omnigent `opencode` route (`gemini-3.8-flash`); porting the Mac-AI adapter (`gemini-3.1-flash-lite`) would revive the predecessor dispatcher.
+- **Outstanding:** request pacing needs a component in the request path (a gateway, #202) and stays **deferred**.
 
 ## Recovered on 2026-12-27
 
@@ -30,7 +49,7 @@ Not surveyed, so not known to be free of unpublished work:
 | --- | --- | --- |
 | [#300](https://github.com/RayzorDuff/RootedOps/pull/300) `feature/omnigent-repeatable-rollout` (`2da46d7`) | Rollout scaffold | **Superseded:** `git cherry` reports its only commit as already applied to `main` (through #309). PR can be closed with approval |
 | [#282](https://github.com/RayzorDuff/RootedOps/pull/282) `docs/omnigent-worker-authentication-recovery` (`29ceb21`) | Worker native sign-in, SSH host trust, OpenRouter pilot, fresh-host credential boundaries | **Deferred:** partly overtaken by the GitHub App broker. Reconcile the sign-in and host-trust sections into `docs/operations/omnigent.md` |
-| [#211](https://github.com/RayzorDuff/RootedOps/pull/211) `feature/omnigent-chatgpt-import` (`388c458`) | ChatGPT migration, continuation and shared context retrieval ([#208](https://github.com/RayzorDuff/RootedOps/issues/208)); 49 files, about 12,800 lines, with tests | **Deferred:** not in `main`, conflicts with it, and has had no independent code or privacy review. Branch is complete on the remote; the older local head `67725fc` is its ancestor |
+| [#211](https://github.com/RayzorDuff/RootedOps/pull/211) `feature/omnigent-chatgpt-import` (`388c458`) | ChatGPT migration, continuation and shared context retrieval ([#208](https://github.com/RayzorDuff/RootedOps/issues/208)); 49 files, about 12,800 lines, with tests | **Deferred:** not in `main`, conflicts with it, and has had one independent review (2026-12-28), which found it **not mergeable as is**: a recursion crash on long conversations, attachments matched across conversations, partial imports skipped on retry, unscanned `.env` and binary uploads, and a local console that hands its token to any local account. Port `retrieval.py`, `archive.py` and the parser after those fixes. Branch is complete on the remote; the older local head `67725fc` is its ancestor |
 | [#199](https://github.com/RayzorDuff/RootedOps/pull/199) `develop/mac-ai-193-hardening` (`c5b8af7`) | Exact-SHA GitHub CI acceptance (`scripts/mac_ai/github_ci.py`) | **Integrated by #344:** the monitor, its 16 tests and guide are now `scripts/ai_ci_monitor.py`, renamed with behaviour unchanged. The PR's changelog and index lines are not carried |
 | [#200](https://github.com/RayzorDuff/RootedOps/pull/200) `develop/mac-ai-191-hardening` (`c1fab04`) | AppArmor `bwrap` provisioning; remote sandbox qualification | **Deferred:** an AppArmor change to host bootstrap needs privileged qualification on an isolated host (#332, #210). Branch retained |
 | [#202](https://github.com/RayzorDuff/RootedOps/pull/202) `develop/mac-ai-192-context-failures` (`a8e44d6`) | Local inference tool and context failures; inference gateway | **Deferred:** requirements carried to #286; see also the recovered gateway work above |

@@ -27,6 +27,7 @@ Choose the task you want to complete. Current instructions live here; historical
 - [Issue-bound Omnigent work: request to cleanup](operations/omnigent-issue-lifecycle.md)
 - [Worker GitHub authentication (GitHub App broker)](operations/omnigent-github-app.md)
 - [Isolated AgentWorks worker containers](operations/agentworks-workers.md) (release candidate)
+- [Retiring legacy workspaces and Mac-AI](operations/agentworks-workspace-retirement.md)
 - [Exact-revision pull request check monitor](operations/agentworks-ci-monitor.md)
 - [Retiring personal GitHub credentials from workers](operations/omnigent-github-credential-retirement.md)
 - [Worker GitHub repository access (SSH deploy keys)](operations/omnigent-github-access.md)
