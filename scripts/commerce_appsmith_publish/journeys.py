@@ -33,7 +33,9 @@ def submit(app, title, price, shared_visibility=False):
     app.fill('inpPubShort', f'{title} for the browser check')
     app.fill('inpPubFull', f'{title} full description')
     app.fill('inpPubPrice', price)
-    if not shared_visibility:  # a family decides it for all its variations
+    if shared_visibility:  # a family decides it for all its variations
+        expect(app.w('selPubVisibility')).to_contain_text('Visible: shop and search')
+    else:
         app.choose('selPubVisibility', 'Visible: shop and search')
     app.choose('selPubTax', 'Cultivation supplies')
     app.check('chkPubApprove')
@@ -54,7 +56,7 @@ def publish_to_store(ctx):
     app.open(MAPPING)
     app.click('btnPubNewProduct')
     app.text('txtPublishHeading', 'New product')
-    # New Product reads three ERPNext lists and only then clears the form; an earlier choice would be cleared.
+    # New Product reads three ERPNext lists after clearing the form.
     app.settle()
     app.choose('selPubItem', 'E2E grow bag 5 lb')
     app.choose('selPubStrain', 'E2E Blue Oyster')
@@ -72,7 +74,7 @@ def publish_to_store(ctx):
     variation = db.one("SELECT nocopk FROM public.ecommerce WHERE external_sku='E2E-LIVE-TT25'")
     app.row('tblCatalogMappings', 'Turkey', '2.5')
     app.text('txtPublishHeading', f'Mapping #{variation}')
-    submit(app, 'E2E Turkey Tail bag 2.5', '14.25')
+    submit(app, 'E2E Turkey Tail bag 2.5', '14.25', shared_visibility=True)
     db.wait(authorizations, want=2)
     finish(db, variation, 'active_no_stock')
     app.open(MAPPING)
