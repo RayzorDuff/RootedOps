@@ -95,6 +95,11 @@ def permissions_for(caps):
     return permissions
 
 
+def missing_permissions(permissions, granted):
+    return sorted(f"{k}:{v}" for k, v in permissions.items()
+                  if granted.get(k) not in (("write",) if v == "write" else ("read", "write")))
+
+
 def within(path, root):
     return path == root or path.startswith(root.rstrip("/") + "/")
 
@@ -212,6 +217,27 @@ class Broker:
         require(not install.get("suspended_at"), "The GitHub App installation is suspended")
         return signed, install
 
+    def scope_gaps(self, install):
+        """What authorized repositories and active assignments ask for that the installation cannot give."""
+        granted = install.get("permissions") or {}
+        gaps, unreachable = [], []
+        for name, entry in sorted(self.repositories().items()):
+            missing = missing_permissions(permissions_for(entry["capabilities"]), granted)
+            if missing:
+                gaps.append({"repository": name, "scope": "policy", "missing": missing})
+            try:
+                if self.discover(name) != entry["id"]:
+                    unreachable.append(name)
+            except Refused:
+                unreachable.append(name)
+        for assignment in self.assignments(state="active"):
+            for name, repo in sorted(assignment["repositories"].items()):
+                missing = missing_permissions(permissions_for(repo["capabilities"]), granted)
+                if missing:
+                    gaps.append({"repository": name, "scope": "assignment", "assignment": assignment["id"],
+                                 "account": assignment["account"], "missing": missing})
+        return gaps, unreachable
+
     def mint_raw(self, signed, payload):
         return self.api(f"/app/installations/{self.config['installation_id']}/access_tokens", signed, "POST",
                         payload)
@@ -247,8 +273,7 @@ class Broker:
         granted = install.get("permissions") or {}
         if granted.get("statuses"):
             permissions["statuses"] = "read"
-        missing = sorted(f"{k}:{v}" for k, v in permissions.items()
-                         if granted.get(k) not in (("write",) if v == "write" else ("read", "write")))
+        missing = missing_permissions(permissions, granted)
         require(not missing, "The GitHub App installation lacks " + ", ".join(missing)
                 + "; the operator must add it to the App and accept the change on the installation")
         try:
@@ -524,7 +549,9 @@ class Broker:
             return {"audit": [{"at": a, "event": e, "detail": json.loads(d)} for a, e, d in reversed(rows)]}
         if op == "health":
             _, install = self.installation()
+            gaps, unreachable = self.scope_gaps(install)
             return {"ok": True, "owner": install["account"]["login"], "app_id": int(install["app_id"]),
+                    "permission_gaps": gaps, "unreachable_repositories": unreachable,
                     "installation_id": int(self.config["installation_id"]),
                     "repository_selection": install.get("repository_selection"),
                     "installation_permissions": install.get("permissions"),

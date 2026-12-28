@@ -1173,5 +1173,24 @@ class LifecycleIntegrationTests(il.Case):
         self.assertEqual(life.reconcile_credentials(self.store, now=il.NOW)["reconciled"], {tid: "revoked"})
 
 
+class HealthScopeTests(Base):
+    def health(self):
+        return self.broker.handle(0, 0, {"op": "health", "args": {}})
+
+    def test_health_names_a_permission_the_installation_has_not_accepted(self):
+        self.broker.handle(0, 0, {"op": "authorize-repo", "args": {
+            "repository": ONE, "accounts": ["ai-rooted"], "profiles": ["workflows"]}})
+        self.assertEqual(self.health()["permission_gaps"], [])
+        del self.gh.granted["workflows"]
+        self.assertEqual(self.health()["permission_gaps"],
+                         [{"repository": ONE, "scope": "policy", "missing": ["workflows:write"]}])
+
+    def test_health_names_a_repository_removed_from_the_installation(self):
+        self.broker.handle(0, 0, {"op": "authorize-repo", "args": {
+            "repository": ONE, "accounts": ["ai-rooted"], "profiles": ["contents"]}})
+        del self.gh.repos[ONE]
+        self.assertEqual(self.health()["unreachable_repositories"], [ONE])
+
+
 if __name__ == "__main__":
     unittest.main()

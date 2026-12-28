@@ -47,6 +47,81 @@ def as_user(name, *argv, check=True):
     return run("runuser", "-u", name, "--", *argv, check=check, cwd="/")
 
 
+class FakeGitHubHost:
+    """Stands in for api.github.com on this disposable host, so the real broker's real health check runs.
+
+    A local certificate authority is added to the system trust store and the name is pointed at this machine.
+    Never use on a host that matters.
+    """
+
+    def __init__(self):
+        import ssl
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("broker_fixtures",
+                                                      ROOT / "tests/test_omnigent_github_broker.py")
+        fixtures = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fixtures)
+        self.github, self.repository = fixtures.FakeGitHub(), fixtures.ONE
+        base = Path("/root/fake-github")
+        base.mkdir(mode=0o700)
+        run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=acceptance CA",
+            "-keyout", str(base / "ca.key"), "-out", str(base / "ca.pem"))
+        run("openssl", "req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=api.github.com",
+            "-keyout", str(base / "key.pem"), "-out", str(base / "csr.pem"))
+        (base / "ext").write_text("subjectAltName=DNS:api.github.com\n")
+        run("openssl", "x509", "-req", "-in", str(base / "csr.pem"), "-CA", str(base / "ca.pem"), "-CAkey",
+            str(base / "ca.key"), "-CAcreateserial", "-days", "2", "-extfile", str(base / "ext"),
+            "-out", str(base / "cert.pem"))
+        shutil.copy(base / "ca.pem", "/usr/local/share/ca-certificates/agentworks-acceptance.crt")
+        run("update-ca-certificates")
+        with open("/etc/hosts", "a") as hosts:
+            hosts.write("127.0.0.1 api.github.com\n")
+        github = self.github
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def handle_api(self):
+                length = int(self.headers.get("Content-Length", 0))
+                payload = json.loads(self.rfile.read(length)) if length else None
+                token = self.headers.get("Authorization", "").split()[-1:]
+                try:
+                    status, value = 200, github(self.path, token and token[0], self.command, payload)
+                except Exception as exc:  # noqa: BLE001 - reported to the caller as GitHub would
+                    status, value = 422, {"message": str(exc)}
+                data = json.dumps(value).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            do_GET = do_POST = do_DELETE = handle_api
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 443), Handler)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(base / "cert.pem", base / "key.pem")
+        self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+
+def app_permissions(expect, deploy, sha, github):
+    """Deployment acceptance fails when the installation cannot serve an authorized scope (#317)."""
+    run("runuser", "-u", OPERATOR, "--", "/usr/local/bin/rootedops-github", "authorize-repo", github.repository,
+        "--account", "ai-rooted", "--profile", "workflows", cwd="/")
+    code, out = deploy(sha)
+    expect("acceptance verifies the installation against authorized scopes",
+           code == 0 and out["checks"].get("github_app_permissions_cover_scopes"), out)
+    granted = github.github.granted.pop("workflows")
+    code, out = deploy(sha)
+    expect("a permission the installation has not accepted fails acceptance",
+           code != 0 and "workflows:write" in out.get("error", ""), out)
+    github.github.granted["workflows"] = granted
+    code, out = deploy(sha)
+    expect("accepting it clears the failure", code == 0, out)
+
+
 class Sessions:
     """A real Omnigent server, a fake model, and one real host per account through the installed launcher."""
 
@@ -206,7 +281,7 @@ def main(argv=None):
     broker = Path("/etc/rootedops/github-broker")
     broker.mkdir(parents=True, mode=0o700)
     (broker / "config.json").write_text(json.dumps({
-        "app_id": 1, "installation_id": 1, "private_key": str(key), "worker_accounts": WORKERS,
+        "app_id": 7, "installation_id": 5, "private_key": str(key), "worker_accounts": WORKERS,
         "operator_accounts": [OPERATOR]}))
 
     checkout = home[OPERATOR] / "RootedOps"
@@ -235,7 +310,7 @@ def main(argv=None):
     Path("/etc/agentworks").mkdir(mode=0o700)
     Path("/etc/agentworks/deploy.json").write_text(json.dumps({
         "operator": OPERATOR, "workers": WORKERS, "source": str(checkout), "control_plane": False,
-        "broker_health": False, "min_free_mb": 200,
+        "min_free_mb": 200,
         "readiness_urls": [f"http://127.0.0.1:{server.server_port}/health"]}))
 
     def deploy(sha, fault=None, command="deploy"):
@@ -266,6 +341,7 @@ def main(argv=None):
         return run("systemctl", "is-active", UNIT, check=False).returncode == 0
 
     try:
+        github = FakeGitHubHost()
         first = git("rev-parse", "HEAD")
 
         # Upgrade from the integration that is deployed today: unstamped files and a running broker.
@@ -338,6 +414,7 @@ def main(argv=None):
             expect(f"{worker}: cannot read broker state or the store", all(
                 as_user(worker, "test", "-r", str(p), check=False).returncode != 0
                 for p in (Path("/var/lib/rootedops-github-broker"), store, key)))
+        app_permissions(expect, deploy, second, github)
         sessions = Sessions(args.omnigent, home) if args.omnigent else None
         try:
             reassignment(expect, home, sessions)

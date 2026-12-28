@@ -84,6 +84,21 @@ def backup_database(source, destination):
     return {"path": str(destination), "sha256": hashlib.sha256(destination.read_bytes()).hexdigest()}
 
 
+def check_scopes(output):
+    """Fail when the App installation cannot serve a scope the broker has been told to grant."""
+    try:
+        health = json.loads(output)
+        gaps, unreachable = health["permission_gaps"], health["unreachable_repositories"]
+    except (ValueError, KeyError, TypeError):
+        raise CoordinationError("broker health does not report permission gaps; is the new broker running?") from None
+    problems = [f"{g['repository']} ({g.get('assignment') or 'repository policy'}) needs {', '.join(g['missing'])}"
+                for g in gaps] + [f"{name} is not reachable by the installation" for name in unreachable]
+    if problems:
+        raise CoordinationError("the GitHub App installation does not cover what is authorized: "
+                                + "; ".join(problems) + ". Accept the permission or repository on the installation, "
+                                "or withdraw the capability")
+
+
 class Coordinator:
     def __init__(self, *, approved_sha=None, config=None, source=None, install_root=Path("/"),
                  runner=subprocess.run, accounts=pwd.getpwnam, fault=None, allow_active=False, sleep=time.sleep):
@@ -361,8 +376,10 @@ class Coordinator:
                     raise CoordinationError(f"{worker} can read {private}")
             checks[f"{worker}_confined"] = True
         if self.config.get("broker_health", True):
-            self.must(self.as_user(self.config["operator"], [client, "health"]), "broker health")
+            done = self.must(self.as_user(self.config["operator"], [client, "health"]), "broker health")
             checks["github_app_health"] = True
+            check_scopes(done.stdout)
+            checks["github_app_permissions_cover_scopes"] = True
         after = self.fingerprints(release_dir)
         for worker, files in (before_logins or {}).items():
             gone = sorted(set(files) - set(after[worker]))
