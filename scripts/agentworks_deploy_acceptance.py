@@ -375,7 +375,7 @@ def reassignment(expect, home, sessions=None):
         out = json.loads(done.stdout or "{}")
         fork = out.get("continuation")
         expect("the conversation is launched on the other account's host", out.get("launched"), done.stdout)
-        if fork:
+        if out.get("launched"):
             asked = len(fake.requests(sessions.log))
             replied = fake.turn(sessions.api, fork, "what did I ask before?")
             state = sessions.api.call("GET", f"/sessions/{fork}")

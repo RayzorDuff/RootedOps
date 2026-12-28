@@ -140,6 +140,23 @@ def _text(proc):
     return proc.stdout.decode("utf-8", errors="replace").strip()
 
 
+GIT_PROBE_FILE = re.compile(r"^(?:.*/)?mtime-test-[A-Za-z0-9]{6}/(?:newfile|new-dir/new)$")
+
+
+def _git_probe_leftover(path, name):
+    """Scratch files of ``git update-index --test-untracked-cache``, left when the probe is interrupted.
+
+    Omnigent's runner starts that probe in every workspace, so stopping a session can leave them behind.
+    """
+    if not GIT_PROBE_FILE.match(name):
+        return False
+    try:
+        info = os.lstat(os.path.join(path, name))
+    except FileNotFoundError:
+        return True  # the probe removed it between the listing and here
+    return stat.S_ISREG(info.st_mode) and info.st_size <= 16
+
+
 def _status_entries(path):
     """Porcelain v1 -z entries: (index_status, worktree_status, path)."""
     raw = git(path, "status", "--porcelain=v1", "-z", "--untracked-files=all").stdout.decode("utf-8", "replace")
@@ -150,7 +167,8 @@ def _status_entries(path):
             i += 1
             continue
         x, y, name = item[0], item[1], item[3:]
-        out.append((x, y, name))
+        if not (x == "?" and _git_probe_leftover(path, name)):
+            out.append((x, y, name))
         i += 2 if x in "RC" else 1  # renames carry the original path next
     return out
 

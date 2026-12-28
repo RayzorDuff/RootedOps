@@ -64,7 +64,7 @@ def connectivity(expect, compose, env_compose, omnigent, base, host_ip):
     env = {"PATH": f"{Path(omnigent).parent}:/usr/bin:/bin", "HOME": str(state / "home"),
            "OMNIGENT_DATA_DIR": str(state / "data"), "OMNIGENT_CONFIG_HOME": str(state / "config"),
            "OMNIGENT_BUILTIN_AGENT_DIRS": str(fake.write_agent(state / "agents")),
-           "OMNIGENT_AUTH_ENABLED": "0"}  # a non-loopback bind asks for accounts otherwise
+           "OMNIGENT_LOCAL_SINGLE_USER": "1"}  # no accounts on this throwaway server, although it is not loopback
     for key in ("HOME", "OMNIGENT_DATA_DIR", "OMNIGENT_CONFIG_HOME"):
         Path(env[key]).mkdir(parents=True)
     with open(state / "server.log", "w") as log:

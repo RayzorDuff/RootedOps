@@ -143,6 +143,19 @@ class RecoveryCase(unittest.TestCase):
         return ctx.exception
 
 
+class GitProbeLeftoverTests(unittest.TestCase):
+    def test_only_the_probe_files_git_leaves_behind_are_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["git", "init", "-q", tmp], check=True)
+            for name, text in (("mtime-test-Ab3xY9/newfile", "data"), ("mtime-test-Ab3xY9/new-dir/new", ""),
+                               ("mtime-test-Ab3xY9/notes.md", ""), ("mtime-test-Zz9zZ9/newfile", "real work " * 9),
+                               ("new-dir/new", "")):
+                (Path(tmp) / name).parent.mkdir(parents=True, exist_ok=True)
+                (Path(tmp) / name).write_text(text)
+            self.assertEqual(sorted(n for _, _, n in rec._status_entries(tmp)),
+                             ["mtime-test-Ab3xY9/notes.md", "mtime-test-Zz9zZ9/newfile", "new-dir/new"])
+
+
 class InterruptedWorkTests(RecoveryCase):
     def test_allowance_exhaustion_before_publication_preserves_everything(self):
         tid = self.running()
