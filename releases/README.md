@@ -2,7 +2,7 @@
 
 | Records | Purpose |
 | --- | --- |
-| [v1.8.0](v1.8.0/RELEASE_NOTES.md) | Commerce operations. Prepared; not tagged or published. |
+| [v1.8.0](v1.8.0/RELEASE_NOTES.md) | Commerce operations; requires MushroomProcess 1.5.0. |
 | [v1.7.0](v1.7.0/RELEASE_NOTES.md) | Documentation and Usability; coordinated release 2026.12.1. |
 | `v1.1.0` through `v1.4.0` and earlier retained focused directories | Original milestone/release metadata; preserved without rewriting history. |
 | [v1.6.0](v1.6.0/RELEASE_NOTES.md) | Published coordinated baseline source notes; the proposed human announcement is reviewed separately before a GitHub Release edit. |

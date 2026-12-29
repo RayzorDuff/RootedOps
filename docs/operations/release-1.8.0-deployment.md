@@ -32,6 +32,8 @@ In the MushroomProcess release checkout:
 bash scripts/deploy_latest_migrations.sh --from 1.4.0 --dry-run
 ```
 
+If it reports `SOURCE RELEASE NOT PROVEN`, stop: do not continue, and keep every `MISSING:` line for review ([Upgrading](https://github.com/RayzorDuff/MushroomProcess/blob/main/docs/UPGRADING.md#plan-apply-and-verify)). The listing only reads.
+
 Expected: `SOURCE_RELEASE_OK`, one `PENDING (dry-run)` line for `117_mapping_stabilization.sql` and `pending_first=1`. Explain any other pending migration before continuing.
 
 Before the upgrade, run the read-only [verification query for mapping #93](https://github.com/RayzorDuff/MushroomProcess/pull/216) from the MushroomProcess change and keep its output; leave out `fields_recorded`, whose column does not exist yet.
