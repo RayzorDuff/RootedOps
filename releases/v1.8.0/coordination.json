@@ -1,13 +1,13 @@
 {
   "release": "2026.12.2",
-  "status": "draft candidate; not approved, tagged or published",
+  "status": "release record; the annotated tags establish publication, and production adoption is recorded separately",
   "milestone": "Commerce Operations",
   "components": {
     "RootedOps": {
       "version": "1.8.0",
       "previous_tag": "v1.7.0",
       "accepted_base": "2d656b3ed0245b74780fdbe5d5a9c572d6f7f19b",
-      "candidate_branch": "release/361-coordinated-1.8.0",
+      "candidate_branch": "fix/361-final-release",
       "change": "runtime",
       "candidate_resolution": "Reviewed pull request head recorded externally; the annotated tag and receipt resolve the exact merge commit.",
       "repository": "RayzorDuff/RootedOps",
@@ -18,8 +18,8 @@
       "version": "1.5.0",
       "previous_tag": "v1.4.0",
       "accepted_base": "cf5fdc5f2936e1ff4be63768316355b10bf99167",
-      "candidate_branch": "release/361-migration-architecture",
-      "candidate_commit": "2e118e3e7125061f8d59748006d4d61e34aac655",
+      "candidate_branch": "fix/361-source-proof",
+      "candidate_commit": "9c7725812530e39700bbe6c3343b5df4498976a4",
       "change": "runtime",
       "repository": "RayzorDuff/MushroomProcess",
       "proposed_tag": "v1.5.0",
@@ -355,11 +355,12 @@
       "procedure": "docs/operations/agentworks-deployment.md",
       "deployed": "a8576cd618f63596beba7835930cf4ceb9933ccd",
       "automated_acceptance": "passed 2026-12-28 (8 of 8, operator report)",
-      "production_acceptance": "outstanding: interactive and repeat deployment"
+      "repeat_deployment": "passed, no change; conversations and repository assignments retained (operator report)",
+      "production_acceptance": "outstanding: independent container operation, automatic reassignment, real-host reboot and rollback"
     }
   ],
   "exclusions": [
-    "AgentWorks interactive and repeat-deployment acceptance",
+    "AgentWorks containers, automatic reassignment and real-host reboot and rollback",
     "BookWorks",
     "OrgWorks"
   ],
