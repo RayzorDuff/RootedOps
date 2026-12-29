@@ -19,7 +19,7 @@
       "previous_tag": "v1.4.0",
       "accepted_base": "cf5fdc5f2936e1ff4be63768316355b10bf99167",
       "candidate_branch": "release/361-migration-architecture",
-      "candidate_commit": "adc6b683c6f57e13d05e59dfe32aa38af9d93396",
+      "candidate_commit": "2e118e3e7125061f8d59748006d4d61e34aac655",
       "change": "runtime",
       "repository": "RayzorDuff/MushroomProcess",
       "proposed_tag": "v1.5.0",
@@ -61,7 +61,7 @@
   "migration_scopes": {
     "MushroomProcess": {
       "from": "1.4.0",
-      "count": 47,
+      "count": 48,
       "registry": "schema/pgsql/migrations.json"
     },
     "RootedOps": {
@@ -307,6 +307,11 @@
       "repository": "MushroomProcess",
       "path": "schema/pgsql/migrations/116_lc_package_to_order.sql",
       "sha256": "51ceca75566de3103fb4aa52be837c588307a0ac5045e9a5fa93a41196099b8e"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/117_mapping_stabilization.sql",
+      "sha256": "fc075eca4c5579b6f32a1bb1692d6d776b0379db7cd768cc533b06c501a5c756"
     }
   ],
   "erpnext_image": {
@@ -402,32 +407,32 @@
     {
       "repository": "MushroomProcess",
       "path": "appsmith/MushroomProcess.json",
-      "sha256": "5bc4cb777869158de04f20b3c2c249512d3b15a898895ff6d4ab441ec3a9c47d"
+      "sha256": "12dbe45c1e338ce609d834f498aa17ced542519df8ef5f01c0e2bff2ea729191"
     },
     {
       "repository": "MushroomProcess",
       "path": "config/deployment/manifest.json",
-      "sha256": "bcd9a9dcf673dc73d8546dd3faa8f28d65b821621e5218ffab98e1bfefbbc7bb"
+      "sha256": "e1140f6a73558d19d6a9485a9e6e812f69be7316578eae3b5d3df1c1c71db7d1"
     },
     {
       "repository": "MushroomProcess",
       "path": "schema/pgsql/migrations.json",
-      "sha256": "d21de4b21f6529d619219fc6413612aea9522c5b69ae5fdc2c1d41adf6e44089"
+      "sha256": "60c0d891b40f203321ec36cea1d96392699662def1e11ed90e251b543d9ec9fa"
     },
     {
       "repository": "MushroomProcess",
       "path": "schema/pgsql/base/001_schema.sql",
-      "sha256": "e2ebb01fc4b1be8e337ac14bfdef305a3ce5e1569d52c62b549fb92d0f72a5bb"
+      "sha256": "12f408c83de8bce047ec5c127941be32771567111fc3c40f1221c1e51a86278f"
     },
     {
       "repository": "MushroomProcess",
       "path": "schema/pgsql/base/002_reference_data.sql",
-      "sha256": "b1a0605ef4a45b2a319997b45dad6603052bd3b5edbe65b61ffb70cfde39d73e"
+      "sha256": "45507c86e31a064c541691c1d76c927b2a1517c6e451de66575f028f3280facd"
     },
     {
       "repository": "MushroomProcess",
       "path": "schema/pgsql/base/003_constraints.sql",
-      "sha256": "e71d05060be38701f80fc1635af057245e145b4b76d950741cb6e495153824bf"
+      "sha256": "d5e35778596b99cdebd0807902d1f9098171eb248db8076acc53147f471b6608"
     },
     {
       "repository": "RootedOps",

@@ -8,7 +8,8 @@ Evidence for this procedure comes from isolated CI with synthetic data. It is no
 
 | Part | Change |
 | --- | --- |
-| MushroomProcess database | None expected: its migrations are already applied. The new tool only confirms that. |
+| MushroomProcess database | Migration 117 (product mapping). Earlier migrations are already applied. |
+| RootedOps catalog services | Restart, so their workers run the new code. |
 | ERPNext image | Rebuilt from the release commit on the current platform. **All six application containers are recreated.** Includes the payroll changes. |
 | ERPNext apps volume | Mirrored from that image. |
 | WordPress, n8n, host services, Appsmith | As `commerce_release.py plan` reports. Appsmith import stays manual. |
@@ -31,7 +32,9 @@ In the MushroomProcess release checkout:
 bash scripts/deploy_latest_migrations.sh --from 1.4.0 --dry-run
 ```
 
-Expected: `SOURCE_RELEASE_OK` and `pending_first=0`.
+Expected: `SOURCE_RELEASE_OK`, one `PENDING (dry-run)` line for `117_mapping_stabilization.sql` and `pending_first=1`. Explain any other pending migration before continuing.
+
+Before the upgrade, run the read-only [verification query for mapping #93](https://github.com/RayzorDuff/MushroomProcess/pull/216) from the MushroomProcess change and keep its output; leave out `fields_recorded`, whose column does not exist yet.
 
 Liquid culture and product family prerequisites, needed before anything is sold that way (none of them is enabled by this release):
 
@@ -67,12 +70,24 @@ Production's `host_name` was corrected by hand to `https://erp.danks.store:443`;
 
 ## 5. Plan and apply the rest of the release
 
+Stop the stock publisher timer first. `apply` installs migration 117 with its own database backup as the evidence.
+
 ```bash
+sudo systemctl stop rootedops-stock-publisher.timer
 python3 scripts/commerce_release.py plan
 python3 scripts/commerce_release.py apply --confirm-plan-sha256 "$PLAN"
 ```
 
 Hold the writers for this part as in [the commerce deployment steps](commerce.md#deploy). `erpnext_app` should report current.
+
+Then restart the catalog services and start the timer again:
+
+```bash
+sudo systemctl try-restart 'rootedops-catalog-*.service'
+sudo systemctl start rootedops-stock-publisher.timer
+```
+
+Migration 117 must be installed before the new Appsmith export is imported in step 6: an older database ignores the chosen product family and would create a standalone product.
 
 Read `settings_to_renew` in the plan. These are credential settings the apply writes into the runtime files of authorized components; see [changed settings during an upgrade](commerce-release-b.md#changed-settings-during-an-upgrade). Any other difference stops the upgrade before it changes anything. The plan's WordPress step includes the updated fulfillment plugin, which must be deployed together with the stock publisher.
 
@@ -86,7 +101,7 @@ python3 scripts/commerce_release.py verify
 bash ../mushroomprocess/scripts/deploy_latest_migrations.sh --from 1.4.0 --verify
 ```
 
-Required: `ERPNEXT_PARITY_OK`, `ok: true` with nothing not current, and `VERIFY_OK`. Import the Appsmith export named by the plan, check datasource bindings, publish, and read the pages without changing anything. Resume only the writers you held. Keep both parity evidence files and the deployment receipt.
+Required: `ERPNEXT_PARITY_OK`, `ok: true` with nothing not current, and `VERIFY_OK`. Import the Appsmith export named by the plan, check datasource bindings, publish, and read the pages without changing anything. Resume only the writers you held. After two stock runs, repeat the mapping #93 query and check product #271's tax status as [MushroomProcess #216](https://github.com/RayzorDuff/MushroomProcess/pull/216) describes; correcting the tax status needs separate approval. Keep both parity evidence files and the deployment receipt.
 
 ## Rollback
 
@@ -96,4 +111,5 @@ Required: `ERPNEXT_PARITY_OK`, `ok: true` with nothing not current, and `VERIFY_
 | ERPNext code | `./erpnext/deploy.sh rollback --confirm-plan-sha256` with the applied plan's digest. |
 | Previous image | Kept as `rootedops-erpnext:rollback-before-promote-*`. It may hold older code than was running: do not mirror it into the volume unless that code is wanted. |
 | ERPNext data | Database changes from `bench migrate` are not undone by an image. Restore the backup only as a reviewed recovery, after holding every writer. |
+| Appsmith | Restore the previous export and RootedOps revision; migration 117 stays. |
 | MushroomProcess | Migrations stay. Before returning to an older RootedOps, set published product family parents to **Private**. |

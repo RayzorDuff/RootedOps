@@ -4,7 +4,7 @@ This release turns the shared infrastructure into a working commerce backbone be
 
 ## Highlights
 
-- **Products**: publish and activate a product from one submission, with its ERPNext tax classification. Approved product families become native WooCommerce variable products, including liquid culture syringes packaged after the order.
+- **Products**: publish and activate a product from one submission, with its ERPNext tax classification. Approved product families become native WooCommerce variable products, including liquid culture syringes packaged after the order. Everyday products are created from one form, families are managed in the standard view, and verified variations no longer report false editorial drift.
 - **Orders and money**: Colorado checkout tax from current official GIS evidence, administrator-entered and cash orders, exact accounting of cash and card receipts in ERPNext, and unattended completion only under reviewed policies.
 - **Customers**: each fulfillment step for shipping, local delivery and pickup is announced through WooCommerce's own mail.
 - **Operations**: one plan, apply and verify path for commerce upgrades, authorized components resume after a reboot, and a coordinated path for installation, upgrade and recovery.
