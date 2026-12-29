@@ -34,6 +34,7 @@ import inbox as inbox_module
 import orders
 import catalog_automation as automation
 import commerce_lc_retirement_preflight as preflight
+import commerce_stock_publish_local as stock_publisher
 from commerce_catalog_requests import Database, ErpCatalog, WooCatalog
 
 SITE = 'shop-test.danks.store'  # the staging storefront that erp-test.danks.store accepts
@@ -173,6 +174,33 @@ def publish_stock(fixture, woo_stock, rows, revision):
     receipt = woo_stock({'revision': 1000 + revision, 'products': products})
     expect(receipt['status'] == 'published', f'stock publication {receipt}')
     return {r['woo_id']: r for r in receipt['products']}
+
+
+def publisher_hashes_match(fixture, rows):
+    """The stock publisher must hash what publication verified, or every stock run reports drift (MP #198)."""
+    source = stock_publisher.PHP
+    functions = source[source.index('function rootedops_editorial_hash('):source.index('$snapshot = $input')]
+    ids = [int(row['woo_variation'] or row['woo_product']) for row in rows.values()]
+    for row in rows.values():
+        parent = bridge('GET', f"/wp-json/wc/v3/products/{row['woo_product']}?context=edit")
+        variation = bridge('GET', f"/wp-json/wc/v3/products/{row['woo_product']}/variations/{row['woo_variation']}?context=edit") \
+            if row['woo_variation'] else None
+        native = subprocess.run(
+            [os.environ['COMMERCE_WP_CLI'], 'eval', functions + (
+                '$p = wc_get_product(%d); echo "FIELDS=" . wp_json_encode(rootedops_editorial_fields($p, '
+                '$p->get_parent_id() ? wc_get_product($p->get_parent_id()) : $p)), "\\n";')
+             % int(row['woo_variation'] or row['woo_product'])], check=True, capture_output=True, text=True).stdout
+        expect(json.loads(next(l for l in native.splitlines() if l.startswith('FIELDS='))[7:])
+               == cm.editorial_field_hashes(parent, variation), f'stock editorial field hashes of {row}')
+    code = functions + ('$out = array(); foreach (%s as $id) { $p = wc_get_product($id); '
+                        '$out[$id] = rootedops_editorial_hash_for_product($p); } '
+                        'echo "HASHES=" . wp_json_encode($out), "\\n";') % json.dumps(ids)
+    run = subprocess.run([os.environ['COMMERCE_WP_CLI'], 'eval', code], check=True, capture_output=True, text=True)
+    hashes = json.loads(next(line for line in run.stdout.splitlines() if line.startswith('HASHES='))[7:])
+    for name, row in rows.items():
+        stored = fixture.one('SELECT woo_editorial_hash FROM public.mp_catalog_mappings WHERE ecommerce_id=%s',
+                             row['ecommerce_id'])
+        expect(hashes[str(row['woo_variation'] or row['woo_product'])] == stored, f'stock editorial hash of {name}')
 
 
 def package_to_order(fixture, rows, woo_order):
@@ -583,6 +611,7 @@ def main(argv=None):
                       'erp_authorization': 'token synthetic-native-woo-key:synthetic-native-woo-secret'},
                      call=erp_call)
     rows = build(fixture, erp, woo)
+    publisher_hashes_match(fixture, rows)
 
     def publish(revision):
         return publish_stock(fixture, lambda body: bridge('POST', '/wp-json/rootedops/v1/inventory', body),

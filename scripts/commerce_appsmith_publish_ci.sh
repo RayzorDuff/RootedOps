@@ -12,7 +12,7 @@ mkdir -p "$out"
 PGDATABASE=e2e_publish python scripts/commerce_appsmith_publish/worker.py run "$ready" > "$out/worker.log" 2>&1 &
 worker=$!
 status=0
-E2E_DATABASES=e2e_publish E2E_JOURNEYS=publish_to_store E2E_OUT="$out" \
+E2E_DATABASES=e2e_publish E2E_JOURNEYS='publish_to_store family_two_strains' E2E_OUT="$out" \
   E2E_EXTRA="$GITHUB_WORKSPACE/scripts/commerce_appsmith_publish/journeys.py" \
   E2E_BEFORE="psql -X -q -v ON_ERROR_STOP=1 -f '$GITHUB_WORKSPACE/scripts/commerce_appsmith_publish/fixtures.sql' && for i in {1..90}; do [[ -e '$ready' ]] && break; sleep 2; done; [[ -e '$ready' ]]" \
   .ci/mushroomprocess/e2e/appsmith/run.sh || status=$?
