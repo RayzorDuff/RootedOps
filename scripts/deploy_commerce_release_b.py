@@ -38,6 +38,7 @@ sys.path.insert(0, str(ROOT / 'integrations/commerce'))
 sys.path.insert(0, str(ROOT / 'scripts'))
 from commerce_order_worker_env import ROLES, project as project_env  # noqa: E402
 import commerce_component_deploy as scoped  # noqa: E402
+import commerce_projection_refresh as projections  # noqa: E402
 import commerce_standing as standing  # noqa: E402
 
 SYSTEMD_UNITS = (
@@ -707,7 +708,8 @@ DAEMONS = {
 }
 
 
-def upgrade_authorizations(run_dir, etc_dir, markers, blockers):
+def upgrade_authorizations(run_dir, etc_dir, markers, blockers, finishing=()):
+    """finishing: components whose recorded renewal was interrupted. This upgrade completes them."""
     policies = {
         'commerce-order-worker-authorized': ('admission', run_dir / 'commerce-order.json', 'worker'),
         'commerce-checkout-tax-authorized': ('checkout-tax', run_dir / 'commerce-checkout-tax.json', 'checkout-tax'),
@@ -730,7 +732,7 @@ def upgrade_authorizations(run_dir, etc_dir, markers, blockers):
             component, policy, role = policies[marker]
             if component == 'admission' and path.read_bytes().startswith(b'gift-admission:'):
                 component, role = 'gift-admission', 'gift-worker'
-            if (_safe_stat_file(policy) != (True, True)
+            if component not in finishing and (_safe_stat_file(policy) != (True, True)
                     or path.read_bytes().strip() != f'{component}:{sha256_file(policy)}'.encode()):
                 blockers.append('active_authorization_markers')
             roles.add(role)
@@ -738,6 +740,8 @@ def upgrade_authorizations(run_dir, etc_dir, markers, blockers):
             # Three digests; the third needs the database and is checked again by every run.
             files = (('stock', etc_dir / 'commerce-stock.json'), ('projection', run_dir / 'commerce-stock.env'))
             approved = path.read_text().splitlines()
+            if 'stock' in finishing:
+                files = files[:1]
             if any(_safe_stat_file(f) != (True, True) or f'{name}:{sha256_file(f)}' not in approved for name, f in files):
                 blockers.append('active_authorization_markers')
             roles.add('stock')
@@ -779,7 +783,7 @@ def service_inventory(blockers):
 def host_install_plan(repo: Path, systemd_dir: Path, run_dir: Path, etc_dir: Path,
                       standalone_root: Path, dotenv: Path, roles: list,
                       runtime_root: Path = PRODUCTION_ROOT,
-                      in_place_upgrade: bool = False) -> dict:
+                      in_place_upgrade: bool = False, drift: dict = None) -> dict:
     """Read-only host inventory; never stop a service or print configuration values."""
     standalone = detect_standalone_operator(systemd_dir, etc_dir, standalone_root)
     preserve = standalone['present']
@@ -796,7 +800,8 @@ def host_install_plan(repo: Path, systemd_dir: Path, run_dir: Path, etc_dir: Pat
     if in_place_upgrade:
         if 'commerce-order-operator-authorized' in markers and not preserve:
             blockers.append('missing_operator_configuration')
-        required.update(upgrade_authorizations(run_dir, etc_dir, markers, blockers))
+        required.update(upgrade_authorizations(run_dir, etc_dir, markers, blockers, (drift or {}).get('finishing', ())))
+        blockers += projections.blockers(drift) if drift else []
         if 'gift-worker' in required and 'worker' in required:
             blockers.append('conflicting_worker_projection')
     elif set(markers) - ({'commerce-order-operator-authorized'} if preserve else set()):
@@ -834,13 +839,14 @@ def host_install_plan(repo: Path, systemd_dir: Path, run_dir: Path, etc_dir: Pat
     return dict(ok=not blockers, blockers=blockers, preserve_operator=preserve,
                 standalone_operator=standalone, runtime_venv=runtime,
                 role_requirements=role_check, authorization_markers=markers,
-                active_services=active,
+                active_services=active, runtime_settings=drift,
                 planned_units=[n for n in SYSTEMD_UNITS if not
                                (preserve and n == 'rootedops-order-operator.service')])
 
 
 STANDING_COMMANDS = {
-    'enroll': lambda keeper, args: keeper.enroll(args.confirm_enrollment_sha256),
+    'enroll': lambda keeper, args: keeper.enroll(args.confirm_enrollment_sha256, args.drop),
+    'projections': lambda keeper, args: projections.review(keeper),
     'hold': lambda keeper, args: keeper.change(args.component, 'held'),
     'resume': lambda keeper, args: keeper.change(args.component, 'running'),
     'fence': lambda keeper, args: keeper.fence(args.reason),
@@ -924,6 +930,10 @@ def main():
 
     enr = sub.add_parser('enroll', help='Once per installation: review, then record, what a reboot brings back')
     enr.add_argument('--confirm-enrollment-sha256', help='Record exactly the enrollment that was reviewed; without it nothing changes')
+    enr.add_argument('--drop', nargs='+', default=[], metavar='COMPONENT', choices=sorted(standing.UNITS),
+                     help='Leave these out on purpose although they are authorized or were approved earlier')
+    prj = sub.add_parser('projections', help='Read-only: runtime settings that differ from .env, and what an upgrade would renew')
+    prj.add_argument('--dotenv', type=Path)
     for name, text in (('hold', 'Stop one component and keep it off across reboots; its authorization stays'),
                        ('resume', 'Start one held component')):
         sub.add_parser(name, help=text).add_argument('--component', required=True, choices=sorted(standing.UNITS))
@@ -950,6 +960,12 @@ def main():
 
     args = parser.parse_args()
     keeper = standing.Standing(state_dir=args.state_dir, run_dir=args.run_dir, etc_dir=args.etc_dir, runtime_root=args.runtime_root)
+
+    if getattr(args, 'dotenv', None):
+        keeper.dotenv = args.dotenv
+
+    def drift():
+        return projections.review(keeper, args.roles) if args.in_place_upgrade and args.dotenv else None
 
     def activate(component, *rest, **options):
         keeper.refuse_fenced()
@@ -1020,14 +1036,14 @@ def main():
     elif args.command == 'plan':
         result = host_install_plan(args.repo, args.systemd_dir, args.run_dir,
                                    args.etc_dir, args.standalone_root, args.dotenv, args.roles,
-                                   runtime_root=args.runtime_root, in_place_upgrade=args.in_place_upgrade)
+                                   runtime_root=args.runtime_root, in_place_upgrade=args.in_place_upgrade, drift=drift())
         print(json.dumps(result, indent=2, sort_keys=True))
         sys.exit(0 if result['ok'] else 1)
     elif args.command == 'install':
         plan = host_install_plan(args.repo, args.systemd_dir, args.run_dir,
                                  args.etc_dir, args.standalone_root, args.dotenv, args.roles,
                                  runtime_root=args.runtime_root,
-                                 in_place_upgrade=args.in_place_upgrade)
+                                 in_place_upgrade=args.in_place_upgrade, drift=drift())
         install_units(args.repo, args.systemd_dir, dry_run=True, preserve_operator=plan['preserve_operator'],
                       runtime_root=args.runtime_root, runtime_user=args.runtime_user)
         # A full install rewrites every unit, so running scheduled workers must be drained
@@ -1065,18 +1081,22 @@ def main():
         roles = project_roles(args.dotenv, args.run_dir, args.roles, dry_run=args.dry_run) if args.dotenv else []
         checkout = (scoped.refresh_checkout_catalog(args.dotenv, args.run_dir, project_env)
                     if args.dotenv and args.in_place_upgrade else 'not_applicable')
+        try:
+            renewed = projections.refresh(keeper, args.roles) if args.dotenv and args.in_place_upgrade else dict(refreshed={}, endpoints_started=[])
+        except (standing.Refused, standing.Waiting) as exc:
+            sys.exit(f'Stopped: {exc}')
         kept_standing = {}
         if args.in_place_upgrade and keeper.enrolled():
             # The reviewed upgrade wrote these runtime files again, and the caller restarts their services.
             kept = keeper.load()['components']
             for component in [c for c in kept if set(scoped.COMPONENT_ROLES.get(c, ())) & set(args.roles)
-                              or c == 'checkout-tax' and checkout == 'refreshed']:
+                              or c == 'checkout-tax' and checkout == 'refreshed' or c in renewed['refreshed']]:
                 kept_standing[component] = keeper.record(component, keep_units=True)
                 if not kept_standing[component]['survives_reboot']:
                     print(f"WARNING: a reboot would leave {component} off: {kept_standing[component]['reason']}", file=sys.stderr)
         binds = install_catalog_bind(args.systemd_dir, args.catalog_bind, dry_run=args.dry_run) if args.catalog_bind else []
         print(json.dumps(dict(installed_units=units, projected_roles=roles, catalog_endpoint_binds=binds,
-                              checkout_catalog=checkout, standing=kept_standing,
+                              checkout_catalog=checkout, renewed_settings=renewed, standing=kept_standing,
                               standalone_operator_preserved=standalone['present'],
                               inbox_schema_prepared=bool(inbox_roles and not args.in_place_upgrade), writers_activated=False), indent=2, sort_keys=True))
     elif args.command == 'migrate-config':

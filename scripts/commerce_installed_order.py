@@ -127,8 +127,9 @@ def prepare(source):
     # Creation refuses an existing database; there is intentionally no reset path.
     subprocess.run(['docker','exec',MP,'sh','-c','createdb -U "$POSTGRES_USER" commerce_integration_test'],check=True)
     subprocess.run(['docker','cp',str(source/'schema/pgsql'),MP+':/tmp/commerce-order-schema'],check=True)
-    for path in sorted((source/'schema/pgsql').glob('0*.sql')):
-        p=subprocess.run(command+['-f','/tmp/commerce-order-schema/'+path.name],capture_output=True,text=True)
+    schema=source/'schema/pgsql'
+    for path in sorted((schema/'base').glob('*.sql')) or sorted(schema.glob('0*.sql')):
+        p=subprocess.run(command+['-f','/tmp/commerce-order-schema/'+path.relative_to(schema).as_posix()],capture_output=True,text=True)
         if p.returncode:raise RuntimeError('Isolated schema migration failed: '+path.name+' '+p.stderr[-800:])
     sql=Path(__file__).resolve().parents[1]/'integrations/commerce/inbox.sql'
     subprocess.run(command,input=sql.read_text()+"\ncreate table rootedops_commerce_fixture(marker text primary key);insert into rootedops_commerce_fixture values('installed-order-v1');",text=True,check=True,capture_output=True)

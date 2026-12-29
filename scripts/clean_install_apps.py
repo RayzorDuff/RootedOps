@@ -452,6 +452,20 @@ def classify_db_state(
     }
 
 
+def mp_role_operations(mp_repo: Path) -> list[str]:
+    """Role provisioning for a fresh database, in dependency order.
+
+    Some migrations grant a restricted role only when it already exists, which is
+    never the case on a clean install, so the pickup and tracking grants run too.
+    """
+    operations = "schema/pgsql/operations"
+    ordered = ("066_shipping_provision", "073_pickup_provision", "074_catalog_provision",
+               "089_shipping_tracking_grants")
+    required = {"066_shipping_provision", "074_catalog_provision"}
+    return [f"{operations}/{name}.sql" for name in ordered
+            if name in required or (mp_repo / operations / f"{name}.sql").is_file()]
+
+
 def inspect_mp_db(
     mp_repo: Path,
     *,
@@ -464,7 +478,10 @@ def inspect_mp_db(
     """Read-only inspection and 4-way classification of a MushroomProcess PostgreSQL database."""
     mp_repo = mp_repo.resolve()
     rebuild_files = resolve_mp_rebuild_plan(mp_repo)
-    base_files = collect_sql_with_includes(mp_repo, rebuild_files[:1])
+    # A release-bounded MushroomProcess rebuilds from a current base that holds every
+    # table, so an existing database is recognized by the historical bootstrap tables.
+    bootstrap = mp_repo / "schema/pgsql/history/bootstrap/001_tables.sql"
+    base_files = collect_sql_with_includes(mp_repo, [bootstrap] if bootstrap.is_file() else rebuild_files[:1])
     all_schema_files = collect_sql_with_includes(mp_repo, rebuild_files)
     base_tables = extract_expected_tables(mp_repo, base_files)
     expected_tables = extract_expected_tables(mp_repo, all_schema_files)
@@ -616,10 +633,7 @@ def init_mushroomprocess(
     extra_seeds: list[str] = []
 
     if provision_roles:
-        role_ops = [
-            "schema/pgsql/operations/066_shipping_provision.sql",
-            "schema/pgsql/operations/074_catalog_provision.sql",
-        ]
+        role_ops = mp_role_operations(mp_repo)
         role_verify = [
             "schema/pgsql/operations/066_shipping_verify_roles.sql",
             "schema/pgsql/operations/074_catalog_verify_roles.sql",

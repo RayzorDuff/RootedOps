@@ -187,6 +187,22 @@ class CleanInstallAppsTests(unittest.TestCase):
                 "partial_or_unknown",
             )
 
+    def test_mp_current_base_still_recognizes_an_older_database_as_needing_migration(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            mp = Path(temporary).resolve()
+            old = mp / "schema/pgsql/history/bootstrap/001_tables.sql"
+            base = mp / "schema/pgsql/base/001_schema.sql"
+            for path, tables in ((old, ["lots"]), (base, ["lots", "shipments"])):
+                path.parent.mkdir(parents=True)
+                path.write_text("".join(f"CREATE TABLE public.{name} (id int);\n" for name in tables))
+            (mp / "schema/pgsql/operations").mkdir()
+            inspected = SimpleNamespace(returncode=0, stderr="", stdout="TABLES_BEGIN\nlots\nTABLES_END\n")
+            with patch.object(apps, "resolve_mp_rebuild_plan", return_value=[base]):
+                info = apps.inspect_mp_db(mp, container="fixture", require_roles=False,
+                                          docker_cmd=["docker"], runner=lambda *a, **k: inspected)
+            self.assertEqual(info["state"], "needs_forward_migration")
+            self.assertEqual(info["missing_expected_tables"], ["shipments"])
+
     def test_mp_init_fails_closed_on_manifest_check_error(self):
         with tempfile.TemporaryDirectory() as d:
             mp = self._make_fake_mp_repo(Path(d), fail_check=True)

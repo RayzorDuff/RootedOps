@@ -27,13 +27,16 @@ def finish(db, ec, outcome, seconds=420):
         time.sleep(3)
 
 
-def submit(app, title, price):
+def submit(app, title, price, shared_visibility=False):
     app.fill('inpPubTitle', title)
     app.choose('selPubItemGroup', 'Native Fixture Items')
     app.fill('inpPubShort', f'{title} for the browser check')
     app.fill('inpPubFull', f'{title} full description')
     app.fill('inpPubPrice', price)
-    app.choose('selPubVisibility', 'Visible: shop and search')
+    if shared_visibility:  # a family decides it for all its variations
+        expect(app.w('selPubVisibility')).to_contain_text('Visible: shop and search')
+    else:
+        app.choose('selPubVisibility', 'Visible: shop and search')
     app.choose('selPubTax', 'Cultivation supplies')
     app.check('chkPubApprove')
     button = app.w('btnPublishActivate').locator('button')
@@ -53,7 +56,7 @@ def publish_to_store(ctx):
     app.open(MAPPING)
     app.click('btnPubNewProduct')
     app.text('txtPublishHeading', 'New product')
-    # New Product reads three ERPNext lists and only then clears the form; an earlier choice would be cleared.
+    # New Product reads three ERPNext lists after clearing the form.
     app.settle()
     app.choose('selPubItem', 'E2E grow bag 5 lb')
     app.choose('selPubStrain', 'E2E Blue Oyster')
@@ -71,7 +74,7 @@ def publish_to_store(ctx):
     variation = db.one("SELECT nocopk FROM public.ecommerce WHERE external_sku='E2E-LIVE-TT25'")
     app.row('tblCatalogMappings', 'Turkey', '2.5')
     app.text('txtPublishHeading', f'Mapping #{variation}')
-    submit(app, 'E2E Turkey Tail bag 2.5', '14.25')
+    submit(app, 'E2E Turkey Tail bag 2.5', '14.25', shared_visibility=True)
     db.wait(authorizations, want=2)
     finish(db, variation, 'active_no_stock')
     app.open(MAPPING)
@@ -84,4 +87,59 @@ def publish_to_store(ctx):
         'variation': {'ecommerce_id': variation, 'price': '14.25', 'stock': 0, 'family_key': 'e2e-live-bags'}}))
 
 
-JOURNEYS = {'publish_to_store': publish_to_store}
+def family_two_strains(ctx):
+    """Create a gourmet culture family, add two strains with the one product form, then stock and edits."""
+    db = ctx.db
+    published = json.loads((ctx.out / 'published.json').read_text())
+    app = ctx.app('manager')
+    app.open(MAPPING)
+    app.open_families()
+    app.choose('selFamily', 'New product family')
+    expect(app.w('inpFamilyTitle').locator('input, textarea').first).to_have_value('')
+    app.fill('inpFamilyTitle', 'E2E Gourmet Cultures')
+    app.fill('inpFamilyShort', 'Gourmet liquid cultures')
+    app.fill('inpFamilyFull', 'Lawful gourmet mushroom cultures')
+    app.choose('selFamilyVisibility', 'Visible: shop and search')
+    app.click('btnFamilySave')
+    db.wait("SELECT count(*) FROM public.mp_product_families WHERE title='E2E Gourmet Cultures'", want=1)
+    app.text('txtFamilyStatus', 'E2E Gourmet Cultures')
+    app.click('btnFamilyApprove')
+    db.wait("SELECT state FROM public.mp_product_families WHERE title='E2E Gourmet Cultures'", want='approved')
+    app.shot('family-approved')
+
+    family = []
+    before = db.one('SELECT count(*) FROM public.mp_catalog_publish_authorizations')
+    for number, (strain, price, stock) in enumerate((('E2E Reishi', '15.00', 1), ('E2E Turkey Tail', '16.50', 0)), 1):
+        app.open(MAPPING)
+        app.open_families()
+        app.choose('selFamily', 'E2E Gourmet Cultures')
+        app.click('btnFamilyNewVariation')
+        app.text('txtPubFamily', 'Adds a variation to E2E Gourmet Cultures')
+        app.settle()
+        app.choose('selPubItem', 'E2E LC syringe')
+        app.choose('selPubStrain', strain)
+        app.choose('selPubStatus', 'Products only')
+        submit(app, f'{strain} liquid culture', price, shared_visibility=True)
+        db.wait('SELECT count(*) FROM public.mp_catalog_publish_authorizations', want=before + number)
+        ec = db.one('SELECT ecommerce_id FROM public.mp_catalog_publish_authorizations ORDER BY seq DESC LIMIT 1')
+        finish(db, ec, 'available' if stock else 'active_no_stock')
+        family.append({'ecommerce_id': ec, 'price': price, 'stock': stock})
+
+    ids = [row['ecommerce_id'] for row in family]
+    # Later stock runs must leave the verified content alone.
+    verified = ("SELECT count(*) FROM public.mp_catalog_mappings WHERE ecommerce_id = ANY(%s) "
+                "AND editorial_drift_status='in_sync' AND editorial_verified_fields IS NOT NULL")
+    db.wait(verified, ids, want=2)
+    seen = db.one('SELECT max(last_synced_at) FROM public.mp_catalog_mappings WHERE ecommerce_id = ANY(%s)', ids)
+    db.wait('SELECT count(*) FROM public.mp_catalog_mappings WHERE ecommerce_id = ANY(%s) AND last_synced_at > %s',
+            ids, seen, want=2)
+    assert db.one(verified, ids) == 2, 'a stock publication reported drift'
+    app.open(MAPPING)
+    app.row('tblCatalogMappings', 'E2E LC syringe', 'Turkey')
+    app.text('txtPubReadiness', 'Out of stock: WooCommerce confirmed zero stock')
+    app.shot('variations-published')
+    published['family'] = family
+    (ctx.out / 'published.json').write_text(json.dumps(published))
+
+
+JOURNEYS = {'publish_to_store': publish_to_store, 'family_two_strains': family_two_strains}

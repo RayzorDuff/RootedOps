@@ -58,6 +58,8 @@ class ReleaseTests(unittest.TestCase):
             return ok(h.get('restart', 'unless-stopped') + '\n')
         if argv[-1] == 'standing':
             return ok(json.dumps(dict(dict(enrolled=False, fenced=None, components={}, authorized=[], attention=[]), **h.get('standing', {}))))
+        if 'projections' in argv:
+            return ok(json.dumps(dict(dict(refresh={}, refused={}, finishing=[], endpoints_to_start=[]), **h.get('drift', {}))))
         if 'worker_access' in text:
             self.assertEqual((input, argv[-1]), ('token key:SECRET', 'erp.danks.store'))
             self.assertNotIn('SECRET', text)
@@ -96,7 +98,7 @@ class ReleaseTests(unittest.TestCase):
         if 'deploy_commerce.sh' in text:
             for name in release.deploy.SYSTEMD_UNITS + release.deploy.standing.BOOT_UNITS:
                 (self.args.systemd_dir / name).write_text('[Unit]\n')
-            return self.change('services')
+            return self.change('services', drift={})
         if 'install_n8n_workflows.py' in text:
             self.assertEqual(argv[:2], ['python3', '-B'])  # never elevate the release or backup writer
             self.assertIn('--sudo-docker', argv)
@@ -223,6 +225,19 @@ class ReleaseTests(unittest.TestCase):
         plan = self.plan()
         self.assertEqual(plan['steps']['host_services']['credentials_to_renew'], ['stock'])
         self.assertNotIn('TOPSECRET', json.dumps(plan))
+
+    def test_drift_of_running_components_is_renewed_and_a_wider_change_stops_the_upgrade(self):
+        self.apply(self.plan()['plan_sha256']); self.assertEqual(self.plan()['pending'], [])
+        self.host['drift'] = dict(refresh=dict(admission=['ERP_AUTHORIZATION']))
+        plan = self.plan(); step = plan['steps']['host_services']
+        self.assertEqual((step['state'], step['settings_to_renew']), ('pending', dict(admission=['ERP_AUTHORIZATION'])))
+        self.assertFalse(release.Release(self.args, run=self.run_host).verify()['ok'])  # an earlier credential is not a finished upgrade
+        self.host['drift']['refresh']['stock'] = ['COMMERCE_STOCK_MP_DSN']
+        self.assertNotEqual(self.plan()['plan_sha256'], plan['plan_sha256'])  # what is renewed is part of the review
+        self.apply(self.plan()['plan_sha256']); self.assertEqual(self.plan()['steps']['host_services']['state'], 'current')
+        self.host['drift'] = dict(refused={'usps-label': ['MP_SHIPPING_USPS_PICKUP_ENABLED']}); before = list(self.changes)
+        step = self.plan()['steps']['host_services']
+        self.assertEqual(step['state'], 'blocked'); self.assertIn('usps-label', step['reason']); self.assertEqual(self.changes, before)
 
     def test_plan_and_verify_name_what_a_reboot_would_not_bring_back(self):
         self.apply(self.plan()['plan_sha256'])
@@ -353,6 +368,45 @@ esac
                     self.assertIn('--no-deps --pull never dank-wordpress', recreated[0]); self.assertIn('IMAGE_UNCHANGED', result.stdout)
                 else:
                     self.assertIn('names another WordPress image', result.stderr)
+
+
+class WordPressComposeFileTests(unittest.TestCase):
+    """Every selected Compose file is checked with the Docker privilege before any change."""
+    def test_root_only_override_is_present_and_missing_or_empty_is_refused(self):
+        for case, expected in (('root-only', 'would recreate only dank-wordpress'), ('missing', 'missing or empty'),
+                               ('empty', 'missing or empty')):
+            with self.subTest(case), TemporaryDirectory() as tmp:
+                base = Path(tmp); private = base / 'private'; private.mkdir()
+                override = private / 'override.yml'
+                if case != 'missing':
+                    override.write_text('' if case == 'empty' else 'services: {}\n')
+                (base / 'compose.yml').write_text('services: {}\n')
+                private.chmod(0)  # only the privileged stub below can look inside
+                self.addCleanup(lambda path=private: path.exists() and path.chmod(0o700))
+                (base / 'docker').write_text(f"""#!/usr/bin/env bash
+case "$*" in
+ *State.Running*) echo true ;;
+ *compose.project.config_files*|*config_files*) echo {base}/compose.yml,{override} ;;
+ *working_dir*) echo {base} ;;
+ *"compose.project\\"}}}}"*) echo store ;;
+ *"json .Mounts"*) echo '[]' ;;
+esac
+""")
+                (base / 'sudo').write_text(f"""#!/usr/bin/env bash
+if [[ "$1" == test ]]; then chmod 700 {private}; "$@"; result=$?; chmod 000 {private}; exit $result; fi
+exec "$@"
+""")
+                for name in ('docker', 'sudo'):
+                    (base / name).chmod(0o755)
+                env = {k: v for k, v in os.environ.items() if k != 'DANK_WP_DOCKER_DIRECT'}
+                env['PATH'] = f'{base}:' + env['PATH']
+                result = subprocess.run(['bash', str(ROOT / 'scripts/deploy_wordpress.sh'), '--container', 'wp', '--dry-run',
+                                         '--skip-http', '--env-file', str(base / 'none')], env=env, text=True, capture_output=True)
+                private.chmod(0o700)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(expected, result.stderr, result.stdout[-600:])
+                if case != 'root-only':
+                    self.assertNotIn('[2/5]', result.stdout)
 
 
 if __name__ == '__main__':

@@ -503,6 +503,10 @@ and restarts it; the plan announces this. It leaves the tax policy, its digest
 and the authorization unchanged. ERPNext is updated first because the new service
 asks it for [products at checkout](commerce.md#products-at-checkout).
 
+It also renews the private runtime files of authorized components when `.env`
+changed. The plan lists them under `settings_to_renew` by setting name, never by
+value. See [Changed settings during an upgrade](#changed-settings-during-an-upgrade).
+
 Before returning to a release without that connection, stop order admission and
 finish the orders already placed: older workers and ERPNext apps cannot validate
 evidence that names an ERPNext review.
@@ -534,6 +538,32 @@ the plan names, check the datasource bindings and publish, as in
 [Stage 2b](#stage-2b--appsmith-publication-and-post-publish-reconciliation).
 `erpnext_app` reports `image_note` when the running app is missing from the
 persistent image; the app would then be lost when the containers are recreated.
+
+### Changed settings during an upgrade
+
+A running component uses a copy of its settings in `/run/rootedops`. When `.env`
+changed since, it still works with the old value, and the next reboot would refuse
+to start it. To see the differences without changing anything:
+
+```bash
+sudo python3 scripts/deploy_commerce_release_b.py projections --dotenv "$PWD/.env"
+```
+
+| Answer | Meaning |
+| --- | --- |
+| `refresh` | The upgrade renews these settings: API keys, tokens, secrets, database passwords, and carrier settings that enable nothing |
+| `refused` | The change is wider: another database, login, origin, merchant or carrier account, a missing credential, or a function switched on. The upgrade stops before it changes anything. Review the change, then install and activate that component, or correct `.env` |
+| `finishing`, `endpoints_to_start` | An earlier upgrade was interrupted. Run it again; it finishes these |
+
+The upgrade stops the timers and endpoints first and waits for running work. It
+keeps every authorization as it is, starts only what ran before, and records the
+new files for the next reboot. A held component gets the new settings and stays
+off. A component without an authorization is not touched. Local systemd overrides
+are read and never written. An upgrade never switches carrier pickups on.
+
+The upgrade cannot see whether a new API key belongs to the same user. When you
+change an ERPNext key in `.env`, check it first with `verify` of the
+[identity tool](identity-and-access.md#erpnext-integration-identities).
 
 ### Host services on their own
 

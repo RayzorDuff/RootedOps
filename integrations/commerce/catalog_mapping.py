@@ -38,6 +38,22 @@ def woo_meta_value(woo_product, key):
     return ""
 
 
+def editorial_field_hashes(product, variation=None):
+    """One hash per field, exactly as the stock publisher computes them in WordPress (MP 117).
+
+    ``product`` is the simple product or family parent read with ``context=edit``; a variation's
+    description is formatted by WooCommerce in every context. PHP ``trim`` removes only these characters.
+    """
+    texts = {"title": product.get("name"), "short_description": product.get("short_description"),
+             "full_description": product.get("description"),
+             "seo_title": woo_meta_value(product, "_rootedops_seo_title"),
+             "seo_description": woo_meta_value(product, "_rootedops_seo_description")}
+    if variation is not None:
+        texts["variation_description"] = variation.get("description")
+    return {name: hashlib.sha256((text or "").strip(" \t\n\r\0\x0b").encode()).hexdigest()
+            for name, text in texts.items()}
+
+
 def woo_editorial_hash(woo_product):
     return editorial_hash(
         woo_product.get("name") or "",
@@ -1187,6 +1203,8 @@ def publication_observation(req, content, product, variation, erp_price, parent_
         "erp_editorial_hash": drift["erp_editorial_hash"],
         "woo_title": product.get("name") or "", "woo_status": status,
         "woo_editorial_hash": drift["woo_editorial_hash"],
+        # What was just compared; later stock readbacks are compared with it.
+        "woo_fields": editorial_field_hashes(product, variation),
         "editorial_drift_status": drift["editorial_drift_status"],
         "editorial_drift_detail": drift["editorial_drift_detail"],
         "changed_fields": drift["changed_fields"],
@@ -1748,6 +1766,8 @@ def confirm_stock(mp, site, snapshot, active, pending, receipt, actor):
         rows.append(dict(ecommerce_id=m["ecommerce_id"], mapping_revision=m["revision"],
                          woo_stock=qty, woo_status=item["woo_status"], woo_title=item.get("woo_title"),
                          woo_editorial_hash=item.get("woo_editorial_hash")))
+        if item.get("woo_fields"):
+            rows[-1]["woo_fields"] = item["woo_fields"]
     if expected:
         raise ValueError("Incomplete Woo stock readback")
     if rows and stock_interface(mp):

@@ -139,7 +139,16 @@ def apply_woo_change(change, read, write):
         return 'already_verified'
     if observed != change['before']:
         raise ValueError('Woo tax status changed after review')
-    write(change['parent_id'], change['id'], WOO_TAX.copy())
+    if change['parent_id']:
+        # WooCommerce gives a variation its parent's tax status and ignores a status written to the variation,
+        # so the status belongs to the parent and only the class to the variation.
+        if observed['tax_status'] != WOO_TAX['tax_status']:
+            read('', change['parent_id'])  # the caller's read guard (identity, draft-only) covers the parent too
+            write('', change['parent_id'], {'tax_status': WOO_TAX['tax_status']})
+        if observed['tax_class'] != WOO_TAX['tax_class']:
+            write(change['parent_id'], change['id'], {'tax_class': WOO_TAX['tax_class']})
+    else:
+        write('', change['id'], WOO_TAX.copy())
     if state() != WOO_TAX:
         raise ValueError('Woo tax status could not be verified')
     return 'verified'

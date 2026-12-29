@@ -187,7 +187,24 @@ print("Verified ERPNext Python imports:", ", ".join(sys.argv[1:]))
 PY
 
 echo "Setting ERPNext host_name..."
-bench --site "${ERPNEXT_SITE_NAME}" set-config host_name "${ERPNEXT_PUBLIC_URL}"
+# The published port is always explicit: developer mode appends the internal webserver port
+# to a host_name without one. Same rule as scripts/erpnext_public_url.py.
+public_origin="$(python3 - "${ERPNEXT_PUBLIC_URL}" <<'PY'
+import re, sys
+from urllib.parse import urlsplit
+p = urlsplit(sys.argv[1].strip().strip('"\''))
+try:
+    port = p.port or {'http': 80, 'https': 443}.get(p.scheme)
+except ValueError:
+    port = None
+host = p.hostname or ''
+if (p.scheme not in ('http', 'https') or not port or not re.fullmatch(r'[a-z0-9.-]+|[0-9a-f:]+', host)
+        or p.username or p.password or p.path not in ('', '/') or p.query or p.fragment):
+    sys.exit('ERPNEXT_PUBLIC_URL must be an http(s) origin without a path')
+print(f'{p.scheme}://{f"[{host}]" if ":" in host else host}:{port}')
+PY
+)"
+bench --site "${ERPNEXT_SITE_NAME}" set-config host_name "$public_origin"
 
 echo "Running migrate..."
 bench --site "${ERPNEXT_SITE_NAME}" migrate

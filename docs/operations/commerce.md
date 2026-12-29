@@ -38,7 +38,8 @@ sudo python3 scripts/deploy_commerce_release_b.py standing
 The first command changes nothing. Do not run this during a backup. Check three parts of its answer:
 
 - `components` lists each unit as `running` or `held`. Only `running` units start after a reboot. Installing a policy file is never enough to be listed.
-- `not_covered` must be empty. It names an authorized component that a reboot could not rebuild, and why, for example a runtime file that differs from `.env`.
+- `needs_a_decision` must be empty. It names every component that is authorized or was approved earlier and that a reboot would no longer start. The enrollment is refused until you correct the reason, or leave the component out on purpose: add `--drop COMPONENT` to both commands.
+- `not_covered` gives the reason. It names an authorized component that a reboot could not rebuild, for example a runtime file that differs from `.env`.
 - `forgets` names components of an earlier enrollment that are no longer authorized.
 
 Later activations with `activate` or `enable-catalog` are recorded by themselves; their answer says `survives_reboot`. `enroll` is refused while a backup runs or an upgrade is unfinished, because their paused timers would be recorded as held. Run it again after you create an authorization by hand, which applies to the order operator and the USPS workers, and after a change to the host firewall tables named `rootedops_*`.
@@ -50,7 +51,7 @@ Later activations with `activate` or `enable-catalog` are recorded by themselves
 - its policy, its credentials in `.env`, or a private file that its unit or an override in `/etc/systemd/system` names;
 - its database: another server, a recreated database, or one that is older than when commerce last used it.
 
-`sudo python3 scripts/deploy_commerce_release_b.py standing` shows this before and after a reboot. `python3 scripts/commerce_release.py verify` includes it under `reboot_recovery`. Both only read. To bring a changed component back, review the change, then install and activate that component again. When a database was really replaced, follow [After a restore](#after-a-restore).
+`sudo python3 scripts/deploy_commerce_release_b.py standing` shows this before and after a reboot. `python3 scripts/commerce_release.py verify` includes it under `reboot_recovery`. Both only read. After a changed credential in `.env`, run the [upgrade](commerce-release-b.md#changed-settings-during-an-upgrade): it renews the runtime files. For any other change, review it, then install and activate that component again. When a database was really replaced, follow [After a restore](#after-a-restore).
 
 ```bash
 systemctl status rootedops-commerce-resume.service
@@ -837,9 +838,11 @@ reports whether the endpoint is authorized and configured, without values.
 - **Change configuration or rotate a credential**: unpublish, disable, plan,
   install, enable with the new projection digest, publish (steps 4–8).
   A plan of the [release tool](commerce-release-b.md#8-install-or-upgrade) lists
-  components that still use an earlier credential under
-  `credentials_to_renew`. It never replaces a credential of an authorized
-  component itself, and `enable-catalog` refuses a projection that no longer
+  components that still use an earlier credential. For an authorized one
+  (`settings_to_renew`) the upgrade itself
+  [renews it](commerce-release-b.md#changed-settings-during-an-upgrade); you can
+  use that instead of these steps. One that is installed but not authorized is
+  listed under `credentials_to_renew`. `enable-catalog` refuses a projection that no longer
   matches `.env`.
 - **Backup**: the backup writer fence stops the two sockets and waits for any
   running request to finish before capture, then restarts only sockets that were

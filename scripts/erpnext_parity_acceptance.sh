@@ -21,6 +21,8 @@ SERVICES=(erpnext-backend erpnext-queue-short erpnext-queue-long erpnext-schedul
 
 sed -e "s/^ERPNEXT_SITE_NAME=.*/ERPNEXT_SITE_NAME=$SITE/" -e "s|^ERPNEXT_PUBLIC_URL=.*|ERPNEXT_PUBLIC_URL=http://$SITE|" \
     -e 's/^ERPNEXT_INSTALL_COMMERCE=.*/ERPNEXT_INSTALL_COMMERCE=1/' .env.example > .env
+# A public origin the backend and workers can really fetch from.
+sed -i 's|^ERPNEXT_PUBLIC_URL=.*|ERPNEXT_PUBLIC_URL=http://erpnext-frontend:8080|' .env
 chmod 600 .env
 COMPOSE=(sudo docker compose --env-file ./.env -f docker/docker-compose.yml)
 once() { "${COMPOSE[@]}" --profile erpnext-init up --no-deps --no-build --exit-code-from "$1" "$1"; }
@@ -55,7 +57,9 @@ git archive "$HEAD_SHA" erpnext/apps/rootedops_commerce |
   sudo docker exec -i -u 0 erpnext-backend tar -xf - -C /home/frappe/frappe-bench/apps/rootedops_commerce --strip-components=3
 sudo docker exec -u 0 erpnext-backend chown -R frappe /home/frappe/frappe-bench/apps/rootedops_commerce
 bench_ migrate >/dev/null
-"${COMPOSE[@]}" restart "${SERVICES[@]}"; ready
+# The frontend last: it resolves the backend once, and a joint restart can hand out new addresses.
+"${COMPOSE[@]}" restart "${SERVICES[@]:0:5}"
+"${COMPOSE[@]}" restart erpnext-frontend; ready
 expected="$(git diff --name-only "$IMAGE_SOURCE" "$HEAD_SHA" -- erpnext/apps/rootedops_commerce | wc -l)"
 if parity report --image "$TAG" --app rootedops_commerce --evidence "$EVIDENCE/before.json" | tee "$WORK/before.log"; then
   echo "The drift was not detected" >&2; exit 1
@@ -133,6 +137,50 @@ parity sync --image "$TAG"
 "${COMPOSE[@]}" up -d --force-recreate --no-deps --no-build "${SERVICES[@]}"; ready
 bench_ migrate
 parity report --image "$TAG" --evidence "$EVIDENCE/rolled-forward.json"
+
+step "Integrated lifecycle: from the installed commit with an unexpected file, interrupted, resumed, rolled back"
+sudo docker tag "$rollback_id" "$TAG"
+parity sync --image "$TAG"
+"${COMPOSE[@]}" up -d --force-recreate --no-deps --no-build "${SERVICES[@]}"; ready
+stray=rootedops_commerce/rootedops_commerce/operator_note.txt
+echo "kept by the deployment" | sudo docker exec -i erpnext-backend tee "/home/frappe/frappe-bench/apps/$stray" >/dev/null
+step "Public URL: developer mode with internal port 8000 must not leak into it"
+public() { python3 -B scripts/erpnext_public_url.py "$@"; }
+bench_ set-config -p developer_mode 1
+sed 's|^ERPNEXT_PUBLIC_URL=.*|ERPNEXT_PUBLIC_URL=https://erp.acceptance.test|' .env > "$WORK/https.env"
+bench_ set-config host_name https://erp.acceptance.test
+public check --env-file "$WORK/https.env" 2>"$WORK/url.log" && { echo "The appended port was not detected" >&2; exit 1; }
+grep -q 'https://erp.acceptance.test:8000' "$WORK/url.log"
+public apply --env-file "$WORK/https.env"
+bench_ set-config host_name http://erpnext-frontend:9
+sed 's|^ERPNEXT_PUBLIC_URL=.*|ERPNEXT_PUBLIC_URL=http://erpnext-frontend:9|' .env > "$WORK/dead.env"
+if public pdf --env-file "$WORK/dead.env"; then echo "A PDF passed without its public asset" >&2; exit 1; fi
+bench_ set-config host_name http://erpnext-frontend   # the deployment below must correct this
+export ROOTEDOPS_ERPNEXT_STATE="$EVIDENCE/lifecycle"
+value() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$@"; }
+./erpnext/deploy.sh prepare --site "$SITE" --revision "$HEAD_SHA" --installed "$INSTALLED" --wheel "$FLIT_WHEEL"
+if ./erpnext/deploy.sh plan --site "$SITE" --installed "$INSTALLED"; then echo "Drift was not blocking" >&2; exit 1; fi
+./erpnext/deploy.sh plan --site "$SITE" --installed "$INSTALLED" --allow-drift | tee "$WORK/plan.json"
+plan="$(value "$WORK/plan.json" plan_sha256)"
+if ERPNEXT_LIFECYCLE_FAIL_AT=accept ./erpnext/deploy.sh apply --site "$SITE" --confirm-plan-sha256 "$plan"; then
+  echo "The injected failure did not stop the deployment" >&2; exit 1
+fi
+held() { sudo docker exec erpnext-backend grep -c '"maintenance_mode": 1' "/home/frappe/frappe-bench/sites/$SITE/site_config.json"; }
+[[ "$(held)" == 1 ]] || { echo "A failed deployment left the site open" >&2; exit 1; }
+./erpnext/deploy.sh apply --site "$SITE" --confirm-plan-sha256 "$plan"
+if held; then echo "The hold was not released" >&2; exit 1; fi
+ready
+tar -xOf "$ROOTEDOPS_ERPNEXT_STATE"/*/unexpected-files.tar "$stray" | grep -q "kept by the deployment"
+public check
+"${COMPOSE[@]}" up -d --force-recreate --no-deps --no-build "${SERVICES[@]}"; ready
+public pdf | tee "$EVIDENCE/pdf.txt"
+./erpnext/deploy.sh apply --site "$SITE" --confirm-plan-sha256 "$plan" | grep -q '"repeated": true'
+./erpnext/deploy.sh plan --site "$SITE" | grep -q '"state": "current"'
+./erpnext/deploy.sh rollback --site "$SITE" --confirm-plan-sha256 "$plan"; ready
+parity report --image "$TAG" --revision "$INSTALLED" --evidence "$EVIDENCE/lifecycle-rolled-back.json"
+./erpnext/deploy.sh status --site "$SITE" > "$EVIDENCE/lifecycle-status.json"
+# Backups hold the synthetic site's configuration; receipts are the evidence.
+find "$ROOTEDOPS_ERPNEXT_STATE" -name '*.tar' -delete
 
 {
   echo "source_revision=$HEAD_SHA"

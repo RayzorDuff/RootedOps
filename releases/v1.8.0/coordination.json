@@ -1,0 +1,494 @@
+{
+  "release": "2026.12.2",
+  "status": "draft candidate; not approved, tagged or published",
+  "milestone": "Commerce Operations",
+  "components": {
+    "RootedOps": {
+      "version": "1.8.0",
+      "previous_tag": "v1.7.0",
+      "accepted_base": "2d656b3ed0245b74780fdbe5d5a9c572d6f7f19b",
+      "candidate_branch": "release/361-coordinated-1.8.0",
+      "change": "runtime",
+      "candidate_resolution": "Reviewed pull request head recorded externally; the annotated tag and receipt resolve the exact merge commit.",
+      "repository": "RayzorDuff/RootedOps",
+      "proposed_tag": "v1.8.0",
+      "previous_commit": "0ca7b3c77c2a40ed966c9ba459138250653aa340"
+    },
+    "MushroomProcess": {
+      "version": "1.5.0",
+      "previous_tag": "v1.4.0",
+      "accepted_base": "cf5fdc5f2936e1ff4be63768316355b10bf99167",
+      "candidate_branch": "release/361-migration-architecture",
+      "candidate_commit": "2e118e3e7125061f8d59748006d4d61e34aac655",
+      "change": "runtime",
+      "repository": "RayzorDuff/MushroomProcess",
+      "proposed_tag": "v1.5.0",
+      "previous_commit": "7a36d0ca4b3a791a08e282f328ff3ea084d8f630"
+    },
+    "SignatureGate": {
+      "version": "1.4.0",
+      "previous_tag": "v1.4.0",
+      "accepted_base": "5e75b91e57350638f229e608205519e655b67183",
+      "change": "unchanged-published",
+      "repository": "RayzorDuff/SignatureGate",
+      "proposed_tag": "v1.4.0",
+      "previous_commit": "5e75b91e57350638f229e608205519e655b67183"
+    },
+    "SignatureGate-Appsmith": {
+      "version": "1.4.0",
+      "previous_tag": "v1.4.0",
+      "accepted_base": "6643ffb16ea75a104b915deea9597e1deeebad7d",
+      "change": "unchanged-published",
+      "repository": "RayzorDuff/SignatureGate-Appsmith",
+      "proposed_tag": "v1.4.0",
+      "previous_commit": "6643ffb16ea75a104b915deea9597e1deeebad7d"
+    }
+  },
+  "compatibility": {
+    "versions": {
+      "RootedOps": "1.8.0",
+      "MushroomProcess": "1.5.0",
+      "SignatureGate": "1.4.0",
+      "SignatureGate-Appsmith": "1.4.0"
+    },
+    "relationship": "RootedOps 1.8.0 and MushroomProcess 1.5.0 are a required pair. SignatureGate and SignatureGate-Appsmith are the previously published 1.4.0 and are not redeployed.",
+    "mushroomprocess_upgrade_sources": [
+      "1.3.0",
+      "1.4.0"
+    ],
+    "postgresql": "16"
+  },
+  "migration_scopes": {
+    "MushroomProcess": {
+      "from": "1.4.0",
+      "count": 48,
+      "registry": "schema/pgsql/migrations.json"
+    },
+    "RootedOps": {
+      "commerce_inbox": "integrations/commerce/inbox.sql is the idempotent current schema; no separate migration"
+    },
+    "SignatureGate": {
+      "from": "1.4.0",
+      "count": 0
+    }
+  },
+  "new_release_migrations": [
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/065_production_printer_routing.sql",
+      "sha256": "8cd3f55c22760a94264a42bb5534ae195ec21be0f1fa0dcfc6320b5b4064804f"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/066_shipment_preparation.sql",
+      "sha256": "53986e1bfba2ea4c2ab141786e2dbc19e32bbf596bc29a34053273ef189757a0"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/067_usps_worker_recovery.sql",
+      "sha256": "d4230b087b7c13e35dae6fd51f82b42494ea552be697a6032f8fbf9e7d77b805"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/068_shipment_operations.sql",
+      "sha256": "411a0bc10e1ace566084b86ef0114995f28849237a83bfc24af9dbf26a9a0b70"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/069_shipping_zip_and_print_target.sql",
+      "sha256": "ef136b6bf5443de4f7aa6e0b22ad41be685da5e833567fa6390fcce7b84bad46"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/071_woo_zero_balance.sql",
+      "sha256": "038b86001c7b82ce7a82258a9531ad2ef3f760f2e6434528cd0c359789d790d9"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/072_usps_carrier_provenance.sql",
+      "sha256": "45f4cff13184218382ae627638e15d265a95c46351d43dfe618ec393b8b5781d"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/073_usps_pickups.sql",
+      "sha256": "02aa520c501603a5974144aa73bf89cfbd2924ed2885514b4c6f68a5d3a4d52c"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/074_inventory_commerce_mapping.sql",
+      "sha256": "593aa0b5d45e76a42158c352fbfd92a8b44c5d57aeefbb7beee52745d1b8a8cb"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/075_dried_weight_eligibility.sql",
+      "sha256": "ea8ba0549745eef3b1e3d6f291f26a4852ce9dbf05be2b5da06417271ebb32bc"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/076_shipping_operator_readiness.sql",
+      "sha256": "05f9cef0ff7f877baff015650c3f1580c9d5df12ad1713bf959f0f732ced34ea"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/077_preserve_disabled_order_holds.sql",
+      "sha256": "f4e7bf92b2b515d7fdbc67e1221ba765bb8c84883f34eec9716070b80f81cfef"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/078_shipping_carrier_scope.sql",
+      "sha256": "c867d51ef6442e6876e5b41fb4cb52b1784350d57abf67ced6d7a91be9861d83"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/079_shipping_print_confirmation_retry.sql",
+      "sha256": "364939c3c95797b1f28859c237ecd21a74c644543fa45ec4bb7e2e644f7b4bfd"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/080_catalog_tax_readiness.sql",
+      "sha256": "af4c505b60b8149588b38d30bd56eea01faa1a5a86b735ad83b73d6acc53481f"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/081_catalog_tax_commit.sql",
+      "sha256": "8fc218f24e49f3f3e53ae7d4633b54e7877406a3684e142d0cb71da0b26c8805"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/082_catalog_activation_upsert.sql",
+      "sha256": "44dae65ee730f2c11da8c929f827426e1fc6876408440dc911136f1da31cd201"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/083_catalog_tax_revocation.sql",
+      "sha256": "4c4adc79584738b85665da7a918f2a8a113e7136d91d39e663e6697af0354a93"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/084_shipping_unit_display_size.sql",
+      "sha256": "d72cea7d211890297ca3823adfcbc6a7391e22d8801cf6148ba55dffb5a16036"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/085_production_shipping_policy.sql",
+      "sha256": "59a602221c71bc233c761de0945eccc6784d0077833ab571c920ce1432f9828f"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/086_production_carrier_pickup.sql",
+      "sha256": "9e0930064379e8183f628551e86c22b3d0e18f28751a7c7a102a2e7cbce20e6f"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/088_shipping_policy_readonly_and_roles.sql",
+      "sha256": "ed30c11411b2af1f5dba7566d8e3a77ddc80776f667102a5124640e73fed54c9"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/089_usps_tracking_and_custody.sql",
+      "sha256": "ba9a22648eb3646163a16088315528825eba3e60bfa96362886ddd5ca83ed431"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/090_bulk_manual_custody_confirmation.sql",
+      "sha256": "088c90eb53fa75d751ae87f6654376aafdc5f16ab3cd527de40ed8a97406b40a"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/091_method_specific_fulfillment_milestones.sql",
+      "sha256": "153540a6a8de27e2710c58f9e07ebebb01545661d093631a2bedca9a3abad434"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/092_local_delivery_label.sql",
+      "sha256": "9ad4f0c85a0ae9b099600619ba705e4f03dda2fe453b5f8765886fea33b66674"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/093_catalog_list_performance.sql",
+      "sha256": "71a9c79a45d1475e6294319467cd626127d0cdab30838d8d28f072fef70bf692"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/094_catalog_visibility.sql",
+      "sha256": "f25ed9ff2ae6efa8d6b0992f6837a028ba19f475033472175639049aeb1101e8"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/095_heat_treatment.sql",
+      "sha256": "62e5d0277127794b8b78297d22c2697742eb34e072ae3d26a7908040eca7f42f"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/096_catalog_product_workflow.sql",
+      "sha256": "8d98729eec5b6d6fd67ff4e1195fe7f6430a453eb8359155d7c032d992b96bfd"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/097_catalog_local_lifecycle.sql",
+      "sha256": "35a3a247744daca491fde5338c2901d98cc03754229483b9829ba8104006abc3"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/098_catalog_publication_readiness.sql",
+      "sha256": "81fdfd25e50aa1da49713c5a6c94307161eda03f76aadec55ead114ec8a896f9"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/099_catalog_automatic_processing.sql",
+      "sha256": "bd8f4527527f7ed2d7b4f784c5293da0296257c3a11423acb7e9a3dc06b8b06a"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/101_generated_id_collisions.sql",
+      "sha256": "bf19f595c72e0395d3e501b00030d97ee440fdc86b98234daac78450f56ed683"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/102_manual_shipment_correction.sql",
+      "sha256": "72a2da25b4cbbe4a2d4bd1e8a55c81a5dc11e2ebb91b0fcc60ae88c4d24ced42"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/103_order_completion.sql",
+      "sha256": "0b0bd505f1d72a247ae87a23b58651b5a9e0137ff82857e6fe419b553425c6c7"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/104_stock_publisher.sql",
+      "sha256": "de2014d2fd59d620deff34d62c8947cbf05f783573f8bb26392b1a9f55ff5246"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/105_publish_and_activate.sql",
+      "sha256": "578aeedcb49ee9a881ed7ac69fa66f0c168d1da125d333ad7867edbf38e8af74"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/106_catalog_storefront_details.sql",
+      "sha256": "08e0d957e8441d9c2a6a9e9d8901159b3123599be88582a14d3a317097ce93c7"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/107_harvest_multiple_lots.sql",
+      "sha256": "0fc953d12dddf3928b70477662daf6cce6680d9ee1cc3b05e5758a6a96a6fb79"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/108_application_settings.sql",
+      "sha256": "ca710d43ab352e380714d5b2e975ad66e518f793a617c9c3828d131effe3f74c"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/109_cash_orders.sql",
+      "sha256": "c811af6bb28636053ca5186400b2f746c5f10d1f3282fd82737b1a6907fbfb56"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/110_lifecycle_state_reconciliation.sql",
+      "sha256": "63fdf69ae51436edee2ea77a4cc85401f6e5874faaf8b021e4f22c003a64cc60"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/111_cash_deferral_shipping_methods.sql",
+      "sha256": "f49ab9ea68d287fd8a5ea3f7dfdcc24b27f6bb8088ecf9d726bc16fac64f8117"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/114_cash_collection.sql",
+      "sha256": "08b4d616d145e043b2859838f8952bfba4b13c7f47a2b46b6d4044e73c17182c"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/115_product_families.sql",
+      "sha256": "5d3fb7fbfbaba00692985b2e4fcbfd535b0738e324824a6f00f98a1bbc38321f"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/116_lc_package_to_order.sql",
+      "sha256": "51ceca75566de3103fb4aa52be837c588307a0ac5045e9a5fa93a41196099b8e"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations/117_mapping_stabilization.sql",
+      "sha256": "fc075eca4c5579b6f32a1bb1692d6d776b0379db7cd768cc533b06c501a5c756"
+    }
+  ],
+  "erpnext_image": {
+    "application_source_digest": "6102d4981124c24c5693b1d1ed42857a40163e758712a8184fa829cfdaebf26a",
+    "application_files": 198,
+    "build": "scripts/erpnext_image_candidate.sh --from-existing-image",
+    "verify": "scripts/erpnext_image_parity.py report",
+    "previous_image_source": "2d656b3ed0245b74780fdbe5d5a9c572d6f7f19b after the payroll deployment, else 313b82555c148427733e1d285826377d3cca7537",
+    "image_ids": "recorded at build time in deployment evidence"
+  },
+  "deployment_sequence": [
+    "read-only preflight",
+    "checkout exact tags",
+    "erpnext/deploy.sh prepare, plan and apply",
+    "commerce_release.py plan and apply",
+    "parity, migration and release verification",
+    "Appsmith import",
+    "resume held writers"
+  ],
+  "procedure": "docs/operations/release-1.8.0-deployment.md",
+  "rollback_boundaries": [
+    "ERPNext application code: image and volume mirror of the installed revision",
+    "ERPNext data: site backup only",
+    "MushroomProcess migrations are forward-only"
+  ],
+  "adoption": {
+    "database_migrations_required": true,
+    "container_recreation_required": true,
+    "appsmith_import_required": true,
+    "n8n_publication_required": "as reported by commerce_release.py plan",
+    "credential_changes_required": false,
+    "additional_recovery_acceptance_required": true
+  },
+  "included_releases": [
+    {
+      "name": "AgentWorks",
+      "version": "0.1.0",
+      "repository": "RayzorDuff/RootedOps",
+      "source": "merged by RootedOps #345 at a8576cd618f63596beba7835930cf4ceb9933ccd",
+      "notes": "docs/agentworks/releases/0.1.0.md",
+      "procedure": "docs/operations/agentworks-deployment.md",
+      "deployed": "a8576cd618f63596beba7835930cf4ceb9933ccd",
+      "automated_acceptance": "passed 2026-12-28 (8 of 8, operator report)",
+      "production_acceptance": "outstanding: interactive and repeat deployment"
+    }
+  ],
+  "exclusions": [
+    "AgentWorks interactive and repeat-deployment acceptance",
+    "BookWorks",
+    "OrgWorks"
+  ],
+  "unproven": [
+    "production deployment and data",
+    "live Colorado tax and payment providers",
+    "bare-metal restore and reboot on the replacement host"
+  ],
+  "artifacts": [
+    {
+      "repository": "SignatureGate",
+      "path": "appsmith/Rooted Psyche Membership Ops.json",
+      "sha256": "ee26d58474d845ea295d71379fd4923da45fb8ae80160fc53825d86ef7e41370"
+    },
+    {
+      "repository": "SignatureGate",
+      "path": "appsmith/EXPORT_PROVENANCE.json",
+      "sha256": "b51f8e1bf91b8753370576fc792ca43088423c81d2d44ed9c61992edd3718b7e"
+    },
+    {
+      "repository": "SignatureGate",
+      "path": "db/schema.sql",
+      "sha256": "10b8db87c144a6044842082e3e165618c1feb7d86e93d4506cad77f2be8b8275"
+    },
+    {
+      "repository": "SignatureGate",
+      "path": "config/deployment/manifest.json",
+      "sha256": "c73fab5d484a944a9637d8d986a6543642f4904e247796bfaf6d8ba0aa396924"
+    },
+    {
+      "repository": "SignatureGate-Appsmith",
+      "path": "application.json",
+      "sha256": "684ea3826e282d29e8a75c832092e7d3a64f73466691e90279a0635cea947de7"
+    },
+    {
+      "repository": "SignatureGate-Appsmith",
+      "path": "metadata.json",
+      "sha256": "18c4fb19923df0d3dcf904960476ef9454ff341448b5c4d09b0ee66381d83153"
+    },
+    {
+      "repository": "SignatureGate-Appsmith",
+      "path": "theme.json",
+      "sha256": "826f464316307224dab065c197af2bcbbb564e93cd4128b8015982955d932451"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "appsmith/MushroomProcess.json",
+      "sha256": "12dbe45c1e338ce609d834f498aa17ced542519df8ef5f01c0e2bff2ea729191"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "config/deployment/manifest.json",
+      "sha256": "e1140f6a73558d19d6a9485a9e6e812f69be7316578eae3b5d3df1c1c71db7d1"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/migrations.json",
+      "sha256": "60c0d891b40f203321ec36cea1d96392699662def1e11ed90e251b543d9ec9fa"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/base/001_schema.sql",
+      "sha256": "12f408c83de8bce047ec5c127941be32771567111fc3c40f1221c1e51a86278f"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/base/002_reference_data.sql",
+      "sha256": "45507c86e31a064c541691c1d76c927b2a1517c6e451de66575f028f3280facd"
+    },
+    {
+      "repository": "MushroomProcess",
+      "path": "schema/pgsql/base/003_constraints.sql",
+      "sha256": "d5e35778596b99cdebd0807902d1f9098171eb248db8076acc53147f471b6608"
+    },
+    {
+      "repository": "RootedOps",
+      "path": "config/deployment/manifest.json",
+      "sha256": "d2f5cdd5ae759e43dfedd501c4201800dbe01098a13c5006af1369431f036967"
+    },
+    {
+      "repository": "RootedOps",
+      "path": "docker/docker-compose.yml",
+      "sha256": "e3501cc323f39d07cad2aac0aff317eeb3e78ae80506ec760c41df58fe3d1b81"
+    },
+    {
+      "repository": "RootedOps",
+      "path": "docker/erpnext-custom.Dockerfile",
+      "sha256": "4b9274fc883c327165c6c3d0ceaae5ee5d2eab39b16ba8cb52f2abb30cd7ca46"
+    },
+    {
+      "repository": "RootedOps",
+      "path": "docker/erpnext-apps-overlay.Dockerfile",
+      "sha256": "244b87b2da1343862dcf4483ce77e7fb02c1f8ff980d7a2791ced3b5476c14b3"
+    },
+    {
+      "repository": "RootedOps",
+      "path": "erpnext/deploy.sh",
+      "sha256": "092f365d0132a75a0c5aac11ec9cc7f120786f5ca57d760bf7fb67d1c2832e95"
+    },
+    {
+      "repository": "RootedOps",
+      "path": "scripts/erpnext_image_parity.py",
+      "sha256": "56a3e3f486c337aea79d2393c88a855ca0edc8ed5313f820ba88b2ca784f03d3"
+    },
+    {
+      "repository": "RootedOps",
+      "path": "scripts/erpnext_lifecycle.py",
+      "sha256": "9a02b4fe7a3c8f5e7f6babec4bdbfb2203d791f825dfe6bfb4fc80100328b697"
+    },
+    {
+      "repository": "RootedOps",
+      "path": "scripts/erpnext_public_url.py",
+      "sha256": "e7a0f6f0fe3baa94fa071c9692b6f11f492fb995d1f7931303b07eda018f3934"
+    },
+    {
+      "repository": "RootedOps",
+      "path": "docker/erpnext-bootstrap.sh",
+      "sha256": "be49d8e3e2aee5be65ac6e08cb5c4d58efe948e3d37a7d51962c5840ca3dd391"
+    },
+    {
+      "repository": "RootedOps",
+      "path": "integrations/commerce/inbox.sql",
+      "sha256": "c0ff3be46e23d83e9d7f56e89576a552977afcc4eec8eb3de59910612b39f379"
+    }
+  ],
+  "receipt": {
+    "writer": "scripts/write_coordinated_release_receipt.py",
+    "manifest_path": "releases/v1.8.0/coordination.json",
+    "asset_name": "2026.12.2-release-receipt.json",
+    "resolution": "After approved merges and annotated tags; exact tagged commits and tagged manifest SHA256; exclusive output and no asset replacement."
+  }
+}
