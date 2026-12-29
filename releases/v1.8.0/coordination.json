@@ -19,7 +19,7 @@
       "previous_tag": "v1.4.0",
       "accepted_base": "cf5fdc5f2936e1ff4be63768316355b10bf99167",
       "candidate_branch": "fix/361-source-proof",
-      "candidate_commit": "9c7725812530e39700bbe6c3343b5df4498976a4",
+      "candidate_commit": "178a56ae8ca1d86c43299d9003f5a21966884790",
       "change": "runtime",
       "repository": "RayzorDuff/MushroomProcess",
       "proposed_tag": "v1.5.0",
