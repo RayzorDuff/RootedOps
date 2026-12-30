@@ -392,7 +392,15 @@ def _read_config(config_path: Path, *, require_root: bool = True) -> dict[str, A
     overlap = sorted(set(workers) & set(operators))
     if overlap:
         raise BrokerRecoveryError("account_overlap", f"Accounts cannot be both worker and operator: {', '.join(overlap)}")
-    return {
+    launch = {}
+    if raw.get("launch"):  # approval settings and the provider's public key; neither is a secret
+        launch["launch"] = raw["launch"]
+        try:
+            launch["launch_public_key_pem"] = Path(raw["launch"]["public_key"]).read_text(encoding="ascii")
+        except (OSError, KeyError, ValueError):
+            raise BrokerRecoveryError("launch_key_unreadable",
+                                      "The launch section names a public key that cannot be read") from None
+    return launch | {
         "app_id": int(raw["app_id"]),
         "installation_id": int(raw["installation_id"]),
         "private_key_path": str(raw["private_key"]),

@@ -5,6 +5,7 @@ provider's RS256 signature are real; GitHub's API and the signer are fakes.
 """
 
 import base64
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -14,6 +15,7 @@ import threading
 import time
 import types
 import unittest
+import urllib.parse
 
 _spec = importlib.util.spec_from_file_location("broker_fixtures",
                                                Path(__file__).resolve().parent / "test_omnigent_github_broker.py")
@@ -23,6 +25,17 @@ br, cl, host, run = fx.br, fx.cl, fx.host, fx.run
 ONE, TWO, UID, Refused = fx.ONE, fx.TWO, fx.UID, br.Refused
 
 HOST_ID = "host_synthetic"
+
+
+def _script(name):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().parents[1] / f"scripts/{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+deploy, orch, recovery = (_script(n) for n in ("agentworks_deploy", "ai_worker_orchestration",
+                                                "github_broker_recovery"))
 ISSUER, CLIENT = "https://auth.example.invalid/application/o/agentworks-approval/", "agentworks-approval"
 
 
@@ -51,12 +64,37 @@ class Signer:
     def token(self, nonce, *, alg="RS256", key=None, **claims):
         now = int(time.time())
         body = {"iss": ISSUER, "aud": CLIENT, "iat": now, "exp": now + 300, "nonce": nonce,
-                "sub": "subject-1", "email": "operator@example.invalid"}
+                "auth_time": now - 5, "sub": "subject-1", "amr": ["pwd", "mfa"]}
         body.update(claims)
         head = f"{b64(json.dumps({'alg': alg}).encode())}.{b64(json.dumps(body).encode())}"
         signature = subprocess.run(["openssl", "dgst", "-sha256", "-sign", str(key or self.key)],
                                    input=head.encode(), check=True, capture_output=True).stdout
         return f"{head}.{b64(signature)}"
+
+
+class IdentityProvider:
+    """A stand-in for the token endpoint: single-use codes, PKCE checked, one signed ID token each."""
+
+    def __init__(self, signer):
+        self.signer, self.codes, self.forms = signer, {}, []
+
+    def consent(self, url, **claims):
+        """The operator approving what ``url`` asks for; returns the code and state sent back."""
+        asked = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+        code = f"code-{len(self.codes) + 1}"
+        self.codes[code] = (asked, claims)
+        return code, asked["state"]
+
+    def __call__(self, url, form):
+        self.forms.append(form)
+        asked, claims = self.codes.pop(form["code"], (None, None))
+        if asked is None:
+            raise OSError("invalid_grant")
+        challenge = b64(hashlib.sha256(form["code_verifier"].encode()).digest())
+        if challenge != asked["code_challenge"] or form["redirect_uri"] != asked["redirect_uri"]:
+            raise OSError("invalid_grant")
+        kwargs = {k: claims.pop(k) for k in ("alg", "key") if k in claims}
+        return {"id_token": self.signer.token(claims.pop("nonce", asked["nonce"]), **kwargs, **claims)}
 
 
 class LaunchMixin:
@@ -73,95 +111,142 @@ class LaunchMixin:
                   "run_dir": str(self.root / "run"),
                   "launch": {"issuer": ISSUER, "client_id": CLIENT, "public_key": str(self.signer.public),
                              "authorization_endpoint": "https://auth.example.invalid/authorize",
-                             "approvers": ["operator@example.invalid"], "hosts": {HOST_ID: "ai-rooted"},
-                             "max_hours": 12}}
+                             "token_endpoint": "https://auth.example.invalid/token",
+                             "redirect_uri": "https://omnigent.example.invalid/agentworks/launch",
+                             "approvers": ["subject-1"], "hosts": {HOST_ID: "ai-rooted"}, "max_hours": 12}}
         kw.setdefault("accounts", {"ai-rooted": UID or 1000, "ai-dank": (UID or 1000) + 1})
         kw.setdefault("process", lambda pid: (self.cwd, dict(self.env)))
         kw.setdefault("home_of", lambda name: str(self.root / "home"))
         if not isinstance(self.gh, GitHubWithRefs):
             self.gh = GitHubWithRefs()
         broker = br.Broker(config, api=self.gh, sign=lambda: "jwt", **kw)
+        self.idp = IdentityProvider(self.signer)
+        broker.launcher.post = self.idp
         self.addCleanup(broker.db.close)
         return broker
 
     def launch(self, op, **args):
         return self.broker.launch({"op": "launch-" + op, "args": args})
 
-    def preview(self, repositories=None, **kw):
+    def request_plan(self, repositories=None, **kw):
         return self.launch("plan", host_id=HOST_ID, repositories=repositories or {ONE: ["develop"]},
                            primary=kw.pop("primary", ONE), **kw)
 
-    def approve(self, plan, **claims):
-        return self.launch("approve", plan=plan, assertion=self.signer.token(plan["digest"], **claims))
+    def approve(self, pending, **claims):
+        code, state = self.idp.consent(pending["authorize_url"], **claims)
+        return self.launch("approve", state=state, code=code)
+
+    def preview(self, repositories=None, **kw):
+        """The launch preview, approving the separate repository authorization first when one is needed."""
+        pending = self.request_plan(repositories, **kw)
+        if pending["plan"]["action"] == "authorize":
+            self.approve(pending)
+            pending = self.request_plan(repositories, **kw)
+        return pending
 
 
 class ApprovalTests(LaunchMixin, fx.Base):
-    def test_nothing_is_granted_by_preview_or_without_a_valid_signature(self):
-        plan = self.preview(issue=5)
-        self.assertEqual(plan["account"], "ai-rooted")
-        self.assertEqual(plan["repositories"][ONE]["authorization"], "new")
-        self.assertEqual(plan["repositories"][ONE]["sha"], GitHubWithRefs.sha)
-        other = Signer(tempfile.mkdtemp(dir=self.root))
-        good = self.signer.token(plan["digest"])
-        head, body, _ = good.split(".")
-        cases = {
-            "not a signed": "omnigent-session-token",
-            "RS256": self.signer.token(plan["digest"], alg="none"),
-            "signature is not from": self.signer.token(plan["digest"], key=other.key),
-            "something else": self.signer.token(plan["digest"], aud="omnigent"),
-            "expired": self.signer.token(plan["digest"], iat=int(time.time()) - 3600),
-            "different plan": self.signer.token("0" * 64),
-            "may not approve": self.signer.token(plan["digest"], sub="x", email="worker@example.invalid"),
-        }
-        cases["signature is not from "] = f"{head}.{body}.{b64(b'forged')}"
-        for message, assertion in cases.items():
-            self.denied(message.strip(), self.launch, "approve", plan=plan, assertion=assertion)
-        self.denied("may not approve", self.launch, "approve", plan=plan,
-                    assertion=self.signer.token(plan["digest"], email_verified=False))
+    def nothing_granted(self):
         listed = self.admin("list")
         self.assertEqual((listed["repositories"], listed["assignments"]), ({}, []))
 
-    def test_an_altered_stale_or_replayed_plan_is_refused(self):
-        plan = self.preview()
-        wider = json.loads(json.dumps(plan))
-        wider["repositories"][ONE]["capabilities"] = ["contents", "issues", "read", "workflows"]
-        self.denied("altered", self.launch, "approve", plan=wider, assertion=self.signer.token(plan["digest"]))
-        old = dict(plan, requested_at=plan["requested_at"] - 3600)
-        old["digest"] = br.launching.digest(old)
-        self.denied("stale", self.approve, old)
-        moved = json.loads(json.dumps(self.preview()))
-        moved["workspace"] = str(self.root / "home/elsewhere")
-        moved["digest"] = br.launching.digest(moved)
-        self.denied("not valid", self.approve, moved)
-        self.approve(plan)
-        self.denied("already used", self.approve, plan)
+    def test_preview_uses_pkce_and_grants_nothing(self):
+        pending = self.request_plan(issue=5)
+        asked = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(pending["authorize_url"]).query))
+        self.assertEqual((asked["response_type"], asked["code_challenge_method"], asked["max_age"]),
+                         ("code", "S256", "900"))
+        self.assertEqual(asked["nonce"], pending["plan"]["digest"])
+        self.assertNotIn("code_verifier", json.dumps(pending))
+        self.nothing_granted()
 
-    def test_approval_authorizes_exactly_the_plan_and_binding_needs_its_token(self):
+    def test_an_unauthorized_or_foreign_identity_token_is_refused(self):
+        other = Signer(tempfile.mkdtemp(dir=self.root))
+        now = int(time.time())
+        cases = [("RS256", {"alg": "none"}), ("signature is not from", {"key": other.key}),
+                 ("something else", {"aud": "omnigent"}), ("something else", {"iss": "https://evil.invalid/"}),
+                 ("something else", {"azp": "another-client"}), ("expired", {"iat": now - 3600}),
+                 ("expired", {"exp": now - 1}), ("different plan", {"nonce": "0" * 64}),
+                 ("sign in again", {"auth_time": now - 3600}), ("sign in again", {"auth_time": None}),
+                 ("may not approve", {"sub": "worker", "email": "subject-1"})]
+        for message, claims in cases:
+            self.denied(message, self.approve, self.request_plan(), **claims)
+        self.broker.launcher.config["require_amr"] = ["hwk"]
+        self.denied("authentication methods", self.approve, self.request_plan())
+        self.nothing_granted()
+
+    def test_replayed_expired_unknown_and_exchanged_codes_are_refused(self):
+        self.denied("no preview", self.launch, "approve", state="guess", code="guess")
+        first, second = self.request_plan(), self.request_plan({TWO: ["read"]}, primary=TWO)
+        # A code consented for one plan cannot approve another: the verifiers differ.
+        code, _ = self.idp.consent(first["authorize_url"])
+        _, other = self.idp.consent(second["authorize_url"])
+        self.denied("did not accept", self.launch, "approve", state=other, code=code)
+        self.nothing_granted()
+        # A spent preview stays spent, even with a fresh and valid code.
+        code, state = self.idp.consent(second["authorize_url"])
+        self.denied("already used", self.launch, "approve", state=state, code=code)
+        pending = self.request_plan()
+        self.approve(pending)
+        code, state = self.idp.consent(pending["authorize_url"])
+        self.denied("already used", self.launch, "approve", state=state, code=code)
+        late = self.request_plan()
+        self.broker.clock = lambda: time.time() + 3600
+        self.denied("stale", self.approve, late)
+
+    def test_repository_authorization_is_approved_apart_from_the_assignment(self):
         self.authorize(TWO, profiles=("read",), accounts=("ai-dank",))
-        plan = self.preview({ONE: ["develop"], TWO: ["read"]}, issue=61, hours=4)
-        self.assertEqual(plan["repositories"][TWO]["authorization"], "expanded")
-        result = self.approve(plan)
+        wanted = {ONE: ["develop"], TWO: ["read"]}
+        first = self.request_plan(wanted)
+        self.assertEqual(first["plan"]["action"], "authorize")
+        self.assertEqual({n: r["authorization"] for n, r in first["plan"]["repositories"].items()},
+                         {ONE: "new", TWO: "expanded"})
+        done = self.approve(first)
+        self.assertEqual(done["authorized"], [ONE, TWO])
+        self.assertEqual(self.admin("list")["assignments"], [])
+        self.assertEqual(self.admin("list")["repositories"][TWO]["accounts"], ["ai-dank", "ai-rooted"])
+        second = self.request_plan(wanted)
+        self.assertEqual(second["plan"]["action"], "create")
+        # Narrowed after the preview: the approved launch cannot bring it back.
+        self.admin("withdraw-repo", repository=TWO, accounts=["ai-rooted"])
+        self.denied("not authorized", self.approve, second)
+
+    def test_approval_grants_exactly_the_plan_and_binding_needs_its_token(self):
+        pending = self.preview({ONE: ["develop"], TWO: ["read"]}, issue=61, hours=4)
+        plan = pending["plan"]
+        result = self.approve(pending)
         held = result["assignment"]
         self.assertEqual((held["account"], held["task"], held["session_id"]), ("ai-rooted", f"{ONE}#61", None))
         self.assertEqual(held["workspace"], plan["workspace"])
         self.assertEqual([c["repository"] for c in held["checkouts"]], [ONE, TWO])
-        policy = self.admin("list")["repositories"]
-        self.assertEqual(policy[TWO]["accounts"], ["ai-dank", "ai-rooted"])
-        self.assertNotIn("contents", policy[TWO]["capabilities"])
+        self.assertNotIn("contents", self.admin("list")["repositories"][TWO]["capabilities"])
         for op in ("bind", "status", "revoke"):
             self.denied("not yours", self.launch, op, id=held["id"], bind_token="guess", session_id="conv_other")
         bound = self.launch("bind", id=held["id"], bind_token=result["bind_token"], session_id="conv_abc123")
         self.assertEqual(bound["session_id"], "conv_abc123")
         self.denied("another session", self.launch, "bind", id=held["id"], bind_token=result["bind_token"],
                     session_id="conv_def456")
-        self.assertNotIn(result["bind_token"], json.dumps(self.admin("audit")))
+        audit = json.dumps(self.admin("audit"))
+        self.assertNotIn(result["bind_token"], audit)
+        self.assertNotIn(self.idp.forms[-1]["code_verifier"], audit)
+
+    def test_a_maintenance_hold_stops_new_launches_and_renewals_only(self):
+        held = self.approve(self.preview())
+        waiting = self.preview()
+        self.admin("hold-launches", reason="upgrade")
+        for call, args in ((self.request_plan, {}), (self.launch, {"op": "plan", "renew": held["assignment"]["id"]})):
+            self.denied("held for maintenance: upgrade", call, **args)
+        self.denied("held for maintenance", self.approve, waiting)
+        self.assertEqual(self.launch("options")["held"], "upgrade")
+        self.launch("status", id=held["assignment"]["id"], bind_token=held["bind_token"])  # existing work goes on
+        self.admin("resume-launches")
+        self.approve(waiting)
 
     def test_renewal_needs_its_own_approval_and_keeps_scope_and_session(self):
         result = self.approve(self.preview(hours=1))
         held = result["assignment"]
         self.launch("bind", id=held["id"], bind_token=result["bind_token"], session_id="conv_abc123")
+        self.denied("different plan", self.approve, self.launch("plan", renew=held["id"], hours=10), nonce="1" * 64)
         renewal = self.launch("plan", renew=held["id"], hours=10)
-        self.denied("different plan", self.launch, "approve", plan=renewal, assertion=self.signer.token("1" * 64))
         renewed = self.approve(renewal)["assignment"]
         self.assertGreater(renewed["expires_at"], held["expires_at"])
         self.assertEqual((renewed["repositories"], renewed["session_id"]), (held["repositories"], "conv_abc123"))
@@ -180,13 +265,14 @@ class ApprovalTests(LaunchMixin, fx.Base):
 
     def test_bounds_and_operator_separation(self):
         self.denied("not configured", self.launch, "plan", host_id="host_other", repositories={ONE: []}, primary=ONE)
-        self.denied("Hours", self.preview, hours=13)
-        self.denied("Unknown capability", self.preview, {ONE: ["administration"]})
-        self.denied("another owner", self.preview, {"Elsewhere/One": []}, primary="Elsewhere/One")
+        self.assertLessEqual(self.broker.db.execute("SELECT count(*) FROM meta WHERE key LIKE 'pending:%'").fetchone()[0], 100)
+        self.denied("Hours", self.request_plan, hours=13)
+        self.denied("Unknown capability", self.request_plan, {ONE: ["administration"]})
+        self.denied("another owner", self.request_plan, {"Elsewhere/One": []}, primary="Elsewhere/One")
         for op in ("authorize-repo", "assign", "grant", "list", "credential", "import-policy"):
             self.denied("Unknown operation", self.broker.launch, {"op": op, "args": {}})
         self.gh.granted["contents"] = "read"
-        self.denied("installation lacks", self.preview)
+        self.denied("installation lacks", self.request_plan)
 
     def test_the_launch_socket_offers_no_operator_operation_even_to_root_or_operators(self):
         socket_path = self.root / "launch.sock"
@@ -214,8 +300,9 @@ class ManagedCloneTests(LaunchMixin, fx.NativeGitTests):
         return host.managed_clone(cl, frame, types.SimpleNamespace, env=self.clean, runner=installed_client)
 
     def test_clone_uses_the_approved_commit_and_credential_then_refuses_reuse(self):
-        plan = self.preview()
-        result = self.approve(plan)
+        pending = self.preview()
+        plan = pending["plan"]
+        result = self.approve(pending)
         Path(plan["workspace"]).mkdir(parents=True)
         # The branch moves after approval: the worker still starts at the approved commit.
         seed = self.root / "seed"
@@ -247,14 +334,77 @@ class ManagedCloneTests(LaunchMixin, fx.NativeGitTests):
         self.assertNotEqual(run(path, "git", "fetch", "origin", env=self.clean, check=False).returncode, 0)
 
     def test_unapproved_paths_and_repositories_are_not_cloned(self):
-        plan = self.preview()
-        self.approve(plan)
+        pending = self.preview()
+        plan = pending["plan"]
+        self.approve(pending)
         Path(plan["workspace"]).mkdir(parents=True)
         for path, url in ((plan["workspace"] + "/Other", None),
                           (plan["repositories"][ONE]["path"], f"http://{self.host}/{TWO}.git")):
             done = self.clone(path, url)
             self.assertEqual(done.status, "failed")
             self.assertFalse(Path(path).exists())
+
+
+class OperationsTests(unittest.TestCase):
+    """The standard deployment, maintenance hold and recovery paths carry the launch settings."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.key = self.root / "etc/rootedops/github-broker/approval.pub.pem"
+        self.key.parent.mkdir(parents=True)
+        self.key.write_text("-----BEGIN PUBLIC KEY-----\nc3ludGhldGlj\n-----END PUBLIC KEY-----\n")
+        self.key.chmod(0o644)
+        self.section = {k: "x" for k in deploy.LAUNCH_KEYS} | {
+            "public_key": "/etc/rootedops/github-broker/approval.pub.pem", "approvers": ["subject-1"],
+            "hosts": {HOST_ID: "ai-rooted"}}
+
+    def write(self, path, value, mode=0o600):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(value))
+        path.chmod(mode)
+
+    def test_deployment_writes_the_launch_section_once_and_keeps_the_rest(self):
+        config = self.root / deploy.BROKER_CONFIG
+        self.write(config, {"app_id": 7})
+        step = deploy.Deployment(role="root", install_root=self.root)
+        self.assertEqual(step.check_launch_config()[0], "not_applicable")
+        self.write(self.root / deploy.LAUNCH_SOURCE, self.section)
+        self.assertEqual(step.check_launch_config()[0], "pending")
+        step.apply_launch_config()
+        self.assertEqual(step.check_launch_config()[0], "done")
+        self.assertEqual(json.loads(config.read_text()), {"app_id": 7, "launch": self.section})
+        self.assertEqual(config.stat().st_mode & 0o777, 0o600)
+        self.key.chmod(0o666)
+        self.assertEqual(step.check_launch_config()[0], "blocked")
+
+    def test_only_the_operators_own_store_holds_the_launch_page(self):
+        calls = []
+
+        def runner(argv, **kw):
+            calls.append(argv)
+            return types.SimpleNamespace(returncode=len(calls) - 1, stdout="", stderr="refused")
+
+        client = self.key  # any existing file
+        self.assertIsNone(orch.hold_launch_page("hold-launches", self.root / "scratch.db", client=client,
+                                                runner=runner))
+        self.assertEqual(calls, [])
+        args = ("hold-launches", orch.DEFAULT_DB, "--reason", "upgrade")
+        self.assertEqual(orch.hold_launch_page(*args, client=client, runner=runner), "updated")
+        self.assertIn("NOT updated", orch.hold_launch_page(*args, client=client, runner=runner))
+
+    def test_recovery_captures_the_launch_settings_and_public_key(self):
+        section = dict(self.section, public_key=str(self.key))
+        path = self.root / "config.json"
+        self.write(path, {"app_id": 7, "installation_id": 5, "private_key": "/etc/rootedops/github-app/k.pem",
+                          "worker_accounts": ["ai-rooted"], "launch": section})
+        output = self.root / "capture.json"
+        recovery.capture_backup(config_path=path, state_dir=self.root / "state", output_path=output,
+                                require_root=False)
+        recovery.validate_backup_file(output)
+        held = json.loads(output.read_text())["config"]
+        self.assertEqual((held["launch"], held["launch_public_key_pem"]), (section, self.key.read_text()))
 
 
 class LauncherWrapperTests(unittest.TestCase):

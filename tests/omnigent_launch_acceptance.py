@@ -27,6 +27,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -115,12 +116,38 @@ def main(argv=None):
         link.symlink_to(libexec / "omnigent_github_client.py")
 
     signer = fx.Signer(base)
+    provider = fx.IdentityProvider(signer)  # codes are consented through the page driver, redeemed by the broker
+
+    class Provider(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            form = dict(urllib.parse.parse_qsl(self.rfile.read(int(self.headers["Content-Length"])).decode()))
+            try:
+                if self.path == "/consent":
+                    code, state = provider.consent(form["url"])
+                    reply, status = {"code": code, "state": state}, 200
+                else:
+                    reply, status = provider(self.path, form), 200
+            except (OSError, KeyError):
+                reply, status = {"error": "invalid_grant"}, 400
+            body = json.dumps(reply).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    idp = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+    threading.Thread(target=idp.serve_forever, daemon=True).start()
+    idp_url = f"http://127.0.0.1:{idp.server_port}"
     broker = br.Broker(
         {"app_id": 7, "installation_id": 5, "private_key": "/nonexistent", "worker_accounts": [account],
          "state_dir": str(base / "state"), "run_dir": str(base / "run"),
          "launch": {"issuer": fx.ISSUER, "client_id": fx.CLIENT, "public_key": str(signer.public),
-                    "authorization_endpoint": "https://auth.example.invalid/authorize", "approvers": [
-                        "operator@example.invalid"], "hosts": {HOST_ID: account}}},
+                    "authorization_endpoint": "https://auth.example.invalid/authorize",
+                    "token_endpoint": f"{idp_url}/token", "redirect_uri": "http://127.0.0.1/agentworks/launch",
+                    "approvers": ["subject-1"], "hosts": {HOST_ID: account}}},
         api=github, sign=lambda: "jwt", accounts={account: os.getuid()}, home_of=lambda name: str(home))
     for path, launcher in ((broker_socket, False), (launch_socket, True)):
         server = br.Server(path, broker, launcher=launcher)
@@ -169,7 +196,7 @@ def main(argv=None):
         expect("a real server with authentication and the launch route starts", login)
         cookie = "; ".join(f"{c.name}={c.value}" for c in jar)
         token = next(c.value for c in jar if "session" in c.name)
-        # The host signs in the way a worker account does: with the operator's own Omnigent token.
+        # The host connects as the signed-in test user.
         tokens = base / "data/auth_tokens.json"
         tokens.write_text(json.dumps({url: {"token": token, "user_id": APPROVER, "expires_at": time.time() + 3600}}))
         tokens.chmod(0o600)
@@ -191,15 +218,20 @@ def main(argv=None):
             "POST", "/v1/agentworks/options", {}, headers={"Origin": "https://evil.invalid"})[0] == 403)
         status, plan = request("POST", "/v1/agentworks/plan", {
             "host_id": HOST_ID, "repositories": {ONE: ["develop"]}, "primary": ONE, "hours": 1})
-        refused = request("POST", "/v1/agentworks/approve", {"plan": plan, "assertion": token})
-        expect("the worker-held Omnigent token cannot approve a launch", status == 200 and refused[0] == 409
-               and not broker.assignments(), refused)
+        asked = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(plan["authorize_url"]).query))
+        refused = request("POST", "/v1/agentworks/approve", {"state": asked["state"], "code": token})
+        expect("an Omnigent token cannot approve a launch", status == 200 and refused[0] == 409
+               and not broker.assignments() and not broker.repositories(), refused)
+        status, html = request("GET", "/", headers={"Accept": "text/html"})
+        expect("the web application offers a way to the launch page", status == 200
+               and "/agentworks/nav.js" in html and "</html>" in html, html)
+        expect("the navigation script is served",
+               "Start a worker" in request("GET", "/agentworks/nav.js")[1])
 
         driver = base / "driver.json"
         driver.write_text(json.dumps({
             "server": url, "cookie": cookie, "gitHost": git_host, "repository": ONE, "agent": fake.AGENT,
-            "task": TASK, "issuer": fx.ISSUER, "clientId": fx.CLIENT, "approver": "operator@example.invalid",
-            "key": str(signer.key), "script": str(ROOT / "docker/omnigent/enforcement/launch_ui/launch.js"),
+            "task": TASK, "consent": f"{idp_url}/consent", "script": str(ROOT / "docker/omnigent/enforcement/launch_ui/launch.js"),
             "result": str(base / "result.json")}))
         done = subprocess.run(["node", str(ROOT / "tests/omnigent_launch_page_driver.js"), str(driver)],
                               capture_output=True, text=True, timeout=600, check=False)
@@ -227,6 +259,10 @@ def main(argv=None):
             expect("the assignment records project, session, workspace and task", held["project"] ==
                    "Synthetic project" and held["session_id"] == result["session"] and held["task"] == f"{ONE}#7",
                    held)
+            expect("the dry-run push wrote nothing",
+                   "preflight" not in run(bare, "git", "branch", "--list", env=clean).stdout)
+            expect("repository authorization was approved apart from the launch",
+                   "STEP 1 of 2" in done.stdout and broker.repositories()[ONE]["accounts"] == [account])
             expect("revoked access no longer fetches",
                    run(path, "git", "fetch", "origin", env=dict(clean, GIT_SSL_CAINFO=str(cert),
                                                                   GIT_TERMINAL_PROMPT="0"), check=False).returncode != 0)

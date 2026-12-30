@@ -6,8 +6,8 @@ While the major number is 0: a **patch** fixes behaviour and needs no migration 
 
 ## [Unreleased]
 
-- Added: [start a worker from the browser](../operations/agentworks-worker-launch.md) with one signed approval, scoped assignment, exact-commit clones, session binding and readiness checks before the task is sent ([#368](https://github.com/RayzorDuff/RootedOps/issues/368)). Operator action to enable: identity-provider application, broker `launch` section, broker reinstall, worker host restart and the launch Compose override. Without them nothing changes.
-- Changed: managed sessions no longer load claude.ai connectors. Operator action: reinstall the broker and restart worker hosts; plugin-provided MCP servers need separate review.
+- Added: [start a worker from the browser](../operations/agentworks-worker-launch.md), the first 0.1.x development milestone toward 0.2.0: separate identity-provider approvals for repository authorization and for each launch, exact-commit clones, session binding, readiness checks including a dry-run push, maintenance holds, a navigation button, deployment, rollback and backup through the existing tools ([#368](https://github.com/RayzorDuff/RootedOps/issues/368)). Operator action to enable: identity-provider application, `/etc/agentworks/launch.json`, the launch Compose override, deploy, worker host restart. Without them nothing changes.
+- Changed: managed sessions no longer load claude.ai connectors or the MCP servers of account-synced plugins. Operator action: deploy and restart worker hosts; plugin skills and other harnesses need separate review.
 
 ## [0.1.0] - 2026-12-29
 

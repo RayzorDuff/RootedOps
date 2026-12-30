@@ -28,7 +28,8 @@ MANAGED_ENV = "ROOTEDOPS_GH_MANAGED"
 WORKSPACE_ENV = "ROOTEDOPS_GH_WORKSPACE"
 # Set by the host launcher; harnesses that filter their environment must keep these.
 MANAGED_KEYS = (MANAGED_ENV, WORKSPACE_ENV, "GIT_CONFIG_GLOBAL", "GH_CONFIG_DIR", "GIT_TERMINAL_PROMPT",
-                "GIT_SSH_COMMAND", "PATH", "ENABLE_CLAUDEAI_MCP_SERVERS")
+                "GIT_SSH_COMMAND", "PATH", "ENABLE_CLAUDEAI_MCP_SERVERS",
+                "CLAUDE_CODE_SKIP_PLUGIN_MCP_SERVERS")
 MANAGED_PATH = re.compile(r"/omnigent-workspaces/managed/[^/]+")
 REPOSITORY = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 STRIP = ("SSH_AUTH_SOCK", "SSH_AGENT_PID", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GH_HOST",
@@ -217,6 +218,8 @@ def managed_environment(directory, env, state):
                   "GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "/bin/false",
                   # A development worker does not inherit the account's claude.ai mail, calendar or file connectors.
                   "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
+                  # Nor the MCP servers of plugins synced from that account.
+                  "CLAUDE_CODE_SKIP_PLUGIN_MCP_SERVERS": "1",
                   "PATH": SHIMS + os.pathsep + env.get("PATH", "/usr/bin:/bin")})
     return clean
 

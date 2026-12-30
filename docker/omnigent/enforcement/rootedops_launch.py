@@ -1,5 +1,8 @@
 """Worker launch page and its broker route on the Omnigent server (RootedOps #368; pinned to 0.24.0).
 
+Omnigent 0.24.0 has no supported way to link to a server page from its
+navigation, so one same-origin script tag is added to the web application's HTML.
+
 Adds ``GET /agentworks/launch`` and ``POST /v1/agentworks/{operation}``. The
 route only forwards to the broker's launcher socket. It grants nothing: the
 broker requires an identity-provider signature over the exact plan. Set
@@ -35,14 +38,58 @@ def call(path, op, args, *, timeout=120):
         return json.loads(conn.makefile("rb").readline())
 
 
+NAV_TAG = b'<script src="/agentworks/nav.js" defer></script>'
+
+
+class NavigationEntry:
+    """Adds the "Start a worker" link to web application documents; everything else passes untouched."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        headers = dict(scope.get("headers") or ())
+        path = scope.get("path", "")
+        if (scope["type"] != "http" or scope.get("method") != "GET" or b"text/html" not in headers.get(b"accept", b"")
+                or path.startswith(("/v1/", "/api/", "/auth/", "/agentworks/"))):
+            return await self.app(scope, receive, send)
+        # Ask for the whole, uncompressed document so the tag can be added to it.
+        drop = (b"accept-encoding", b"if-none-match", b"if-modified-since", b"range")
+        scope = dict(scope, headers=[(k, v) for k, v in scope["headers"] if k not in drop])
+        held = {"start": None, "body": b""}
+
+        async def forward(message):
+            if message["type"] == "http.response.start":
+                sent = dict(message.get("headers") or ())
+                if (message["status"] == 200 and sent.get(b"content-type", b"").startswith(b"text/html")
+                        and b"content-encoding" not in sent):
+                    held["start"] = message
+                    return
+            elif held["start"] is not None and message["type"] == "http.response.body":
+                held["body"] += message.get("body", b"")
+                if message.get("more_body"):
+                    return
+                body, start = held["body"], held["start"]
+                held["start"] = None
+                if b"</body>" in body:
+                    body = body.replace(b"</body>", NAV_TAG + b"</body>", 1)
+                kept = [(k, v) for k, v in start["headers"] if k.lower() not in (b"content-length", b"etag")]
+                await send(dict(start, headers=kept + [(b"content-length", str(len(body)).encode())]))
+                return await send({"type": "http.response.body", "body": body})
+            await send(message)
+
+        return await self.app(scope, receive, forward)
+
+
 def add_routes(app, auth_provider, socket_path):
     from starlette.requests import Request
     from starlette.responses import JSONResponse, Response
     from starlette.routing import Route
 
     async def page(request):
-        name, kind = (("launch.js", "text/javascript") if request.url.path.endswith(".js")
-                      else ("launch.html", "text/html"))
+        name = {"/agentworks/launch.js": "launch.js", "/agentworks/nav.js": "nav.js"}.get(request.url.path,
+                                                                                         "launch.html")
+        kind = "text/javascript" if name.endswith(".js") else "text/html"
         return Response((UI / name).read_bytes(), media_type=kind, headers=HEADERS)
 
     async def operate(request: Request):
@@ -79,6 +126,7 @@ def add_routes(app, auth_provider, socket_path):
     # First, so the web application's catch-all route cannot shadow these.
     app.router.routes[0:0] = [Route("/agentworks/launch", page, methods=["GET"]),
                               Route("/agentworks/launch.js", page, methods=["GET"]),
+                              Route("/agentworks/nav.js", page, methods=["GET"]),
                               Route("/v1/agentworks/{operation}", operate, methods=["POST"])]
 
 
@@ -95,6 +143,7 @@ def _apply(module, socket_path):
         provider = signature.bind(*args, **kwargs).arguments.get("auth_provider")
         app = create_app(*args, **kwargs)
         add_routes(app, provider, socket_path)
+        app.add_middleware(NavigationEntry)
         return app
 
     module.create_app = create_app_with_launch

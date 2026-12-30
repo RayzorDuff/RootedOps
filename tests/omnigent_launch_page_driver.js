@@ -57,18 +57,12 @@ async function until(what, check) {
   throw new Error(`Timed out waiting for ${what}`);
 }
 
-function sign(nonce) {
-  const now = Math.floor(Date.now() / 1000);
-  const head = `${b64(JSON.stringify({ alg: "RS256" }))}.${b64(JSON.stringify({ iss: config.issuer,
-    aud: config.clientId, iat: now, exp: now + 300, nonce, sub: "s", email: config.approver }))}`;
-  return `${head}.${b64(crypto.sign("sha256", Buffer.from(head), fs.readFileSync(config.key)))}`;
-}
-
+// The operator consents at the identity provider; only a code comes back to the page.
 async function approve(page) {
   page.$("approve").onclick();
-  const asked = new URL(page.redirect).searchParams;
-  const fragment = new URLSearchParams({ id_token: sign(asked.get("nonce")), state: asked.get("state") });
-  return load(`#${fragment}`);
+  const granted = await (await fetch(config.consent, { method: "POST",
+    body: new URLSearchParams({ url: page.redirect }) })).json();
+  return load(`#${new URLSearchParams(granted)}`);
 }
 
 (async () => {
@@ -85,7 +79,12 @@ async function approve(page) {
   await page.$("form").onsubmit({ preventDefault() {} });
   if (page.$("review").hidden) throw new Error(`No review: ${page.$("error").textContent}`);
   console.log(`--- plan shown for approval ---\n${page.$("summary").textContent}`);
+  if (!/STEP 1 of 2/.test(page.$("summary").textContent)) throw new Error("Authorization was not separate");
 
+  page = await approve(page);
+  await until("the launch plan", () => /Workspace:/.test(page.$("summary").textContent)
+    || page.$("error").textContent);
+  console.log(`--- plan shown for approval ---\n${page.$("summary").textContent}`);
   page = await approve(page);
   await until("the launch", () => /Ready\.|Stopped:/.test(page.$("log").textContent)
     || page.$("error").textContent);

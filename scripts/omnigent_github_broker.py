@@ -27,6 +27,7 @@ import socket
 import socketserver
 import sqlite3
 import struct
+import stat
 import sys
 import threading
 import time
@@ -62,7 +63,7 @@ MAX_HOURS = 72
 RENEW_MARGIN = 600          # hand out only tokens with more than ten minutes left
 ADMIN_OPS = ("authorize-repo", "withdraw-repo", "deauthorize-repo", "assign", "grant", "bind", "suspend", "resume",
              "revoke", "list",
-             "leases", "health", "export-policy", "import-policy", "audit")
+             "leases", "health", "export-policy", "import-policy", "audit", "hold-launches", "resume-launches")
 WORKER_OPS = ("credential", "erase", "context")
 
 SCHEMA = """
@@ -569,6 +570,15 @@ class Broker:
                     "pending_installation_approval": missing_permissions(registered,
                                                                          install.get("permissions") or {}),
                     "active_assignments": len(self.assignments(state="active")), "live_tokens": len(self.tokens)}
+        if op == "hold-launches":
+            reason = str(args.get("reason") or "maintenance")[:300]
+            self.db.execute("INSERT OR REPLACE INTO meta VALUES ('launch_hold', ?)", (reason,))
+            self.audit("launches_held", operator_uid=self.actor, reason=reason)
+            return {"held": reason}
+        if op == "resume-launches":
+            self.db.execute("DELETE FROM meta WHERE key='launch_hold'")
+            self.audit("launches_resumed", operator_uid=self.actor)
+            return {"held": None}
         if op == "export-policy":
             return {"kind": "rootedops.github_broker_policy", "repositories": self.repositories()}
         if op == "import-policy":
@@ -783,6 +793,9 @@ def build_parser():
     for name in ("list", "leases", "health", "export-policy", "audit"):
         sub.add_parser(name)
     sub.add_parser("import-policy").add_argument("file")
+    sub.add_parser("hold-launches", help="refuse new browser launches and renewals").add_argument("--reason",
+                                                                                              default="maintenance")
+    sub.add_parser("resume-launches")
     return p
 
 
@@ -795,7 +808,7 @@ def main(argv=None):
             app.trusted_key(Path(config["private_key"]))
             if config.get("launch"):  # whoever can replace this key can approve launches
                 key = os.lstat(config["launch"].get("public_key") or "")
-                require(key.st_uid == 0 and not key.st_mode & 0o022,
+                require(stat.S_ISREG(key.st_mode) and key.st_uid == 0 and not key.st_mode & 0o022,
                         "The approval public key must be root-owned and not group or world writable")
             broker = Broker(config)
             server = Server(Path(config["run_dir"]) / "broker.sock", broker)

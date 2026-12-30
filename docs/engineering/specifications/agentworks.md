@@ -67,7 +67,7 @@ The [integration architecture](integration-architecture.md) applies. Host servic
 - Unpublished work is preserved before anything is stopped or removed. Cleanup removes only what is positively identified and reviewed.
 - Publication, merge, deployment and credential changes need their own authorization.
 - Restores never reactivate task credentials, assignments or native sign-ins.
-- Signing in to Omnigent is not operator approval: worker accounts hold the operator's Omnigent token. A browser action that grants access needs an identity-provider signature over exactly what is granted, checked by the broker.
+- Signing in to Omnigent is not operator approval. A browser action that grants access needs an identity-provider approval of exactly what is granted, checked by the broker, and access that outlives an assignment is approved separately.
 
 ## Maintenance responsibility
 

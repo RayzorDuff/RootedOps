@@ -53,37 +53,46 @@ function describe(plan) {
       `New expiry: ${plan.hours} hours from approval (now expires ${plan.current_expiry})`,
       "Repositories and permissions are unchanged."].join("\n");
   }
+  const scope = { existing: "already authorized", new: "NEW repository authorization for this account",
+    expanded: "EXPANDS this account's authorization" };
+  if (plan.action === "authorize") {
+    const lines = ["STEP 1 of 2: repository authorization.",
+      `Account: ${plan.account}`,
+      "This PERSISTS after the worker finishes. It grants no access by itself.",
+      "The launch is approved separately next."];
+    for (const [name, repo] of Object.entries(plan.repositories)) {
+      lines.push("", name, `  adds: ${repo.capabilities.join(", ")}  [${scope[repo.authorization]}]`);
+    }
+    return lines.join("\n");
+  }
   const lines = [`Project: ${plan.project}`,
     `Account: ${plan.account}   (shares its Linux user with that account's other sessions)`,
     `Workspace: ${plan.workspace}`, `Expires: ${plan.hours} hours after approval`];
   if (plan.issue) lines.push(`Issue: ${plan.primary}#${plan.issue}`);
   for (const [name, repo] of Object.entries(plan.repositories)) {
-    const scope = { existing: "already authorized", new: "NEW repository authorization for this account",
-      expanded: "EXPANDS this account's authorization" }[repo.authorization];
     lines.push("", `${name}${name === plan.primary ? "  (primary)" : ""}`,
-      `  permissions: ${repo.capabilities.join(", ")}  [${scope}]`, `  start: ${repo.branch} @ ${repo.sha}`);
+      `  permissions: ${repo.capabilities.join(", ")}  [${scope[repo.authorization]}]`,
+      `  start: ${repo.branch} @ ${repo.sha}`);
   }
   return lines.join("\n");
 }
 
-// A renewal is kept apart so that cancelling it cannot lose the running launch.
-function review(plan) {
-  if (plan.action === "renew") state.renewal = plan; else state.plan = plan;
+// The broker builds and keeps the plan. A renewal is held apart so cancelling cannot lose the running launch.
+function review(pending) {
+  const { plan } = pending;
+  if (plan.action === "renew") state.renewal = plan;
+  else if (plan.action === "create") state.plan = plan;
+  state.pending = { action: plan.action, url: pending.authorize_url };
   save();
   $("summary").textContent = describe(plan);
+  $("approve").textContent = plan.action === "authorize" ? "Approve authorization" : "Approve and start";
   show("review");
 }
 
 function redirectToApproval() {
-  state.oauthState = crypto.randomUUID();
+  state.oauthState = new URL(state.pending.url).searchParams.get("state");
   save();
-  const url = new URL(options.authorization_endpoint);
-  url.search = new URLSearchParams({
-    response_type: "id_token", response_mode: "fragment", client_id: options.client_id,
-    redirect_uri: `${location.origin}/agentworks/launch`, scope: "openid email",
-    nonce: (state.renewal || state.plan).digest, state: state.oauthState,
-  });
-  location.assign(url);
+  location.assign(state.pending.url);
 }
 
 async function step(name, label, action) {
@@ -134,9 +143,15 @@ async function verify(session) {
     await shell(session, `printf 'protocol=https\\nhost=github.com\\npath=%s.git\\n\\n' ${quote(name)} | ` +
       "git credential fill | grep -q '^password=.'");
     await shell(session, `git -C ${quote(repo.path)} ls-remote origin HEAD >/dev/null`);
+    const writes = repo.capabilities.includes("contents");
+    if (writes) {  // authenticates the push path and changes nothing on the remote
+      await shell(session, `git -C ${quote(repo.path)} push --dry-run --no-verify origin ` +
+        `${quote(`HEAD:refs/heads/agentworks-preflight-${plan.launch_id}`)} 2>&1`);
+    }
     const seen = await shell(session, `gh api ${quote(`repos/${name}`)} --jq .full_name`);
     if (seen !== name) throw new Error(`gh returned ${seen} for ${name}`);
-    log(`  ${name}: exact commit, git credential, fetch and gh read verified (write not tested)`);
+    log(`  ${name}: exact commit, git credential, fetch and gh read verified; ` +
+      (writes ? "push accepted in a dry run (nothing written)" : "read only"));
   }
   if (plan.issue) {
     await shell(session, `gh issue view ${Number(plan.issue)} --repo ${quote(plan.primary)} --json number >/dev/null`);
@@ -217,12 +232,18 @@ function resume() {
   $("renew").hidden = !(state.done && state.done.send);
 }
 
-async function approved(assertion) {
-  const plan = state.renewal || state.plan;
-  delete state.renewal;
+async function approved(code) {
+  const action = state.pending.action, returned = state.oauthState;
+  delete state.pending;
+  delete state.oauthState;
   save();
-  const result = await agentworks("approve", { plan, assertion });
-  if (plan.action === "renew") {
+  const result = await agentworks("approve", { state: returned, code });
+  if (action === "authorize") {  // the launch itself is previewed and approved next
+    review(await agentworks("plan", state.request));
+    return;
+  }
+  if (action === "renew") {
+    delete state.renewal;
     state.approval.assignment = result.assignment;
     resume();
     log(`Renewed. Access now expires ${result.assignment.expires_at}.`);
@@ -250,6 +271,7 @@ async function fill() {
   for (const agent of agents.data || []) $("agent").add(new Option(agent.display_name || agent.name, agent.id));
   for (const project of projects.data || []) $("projects").append(new Option(project.name));
   for (const name of Object.keys(options.repositories)) $("approved").append(new Option(name));
+  if (options.held) fail(`Launches are held for maintenance: ${options.held}`);
   $("hours").max = options.max_hours;
   $("hours").value = Math.min(8, options.max_hours);
   addRepository();
@@ -259,6 +281,7 @@ $("add").onclick = () => addRepository("", "read");
 $("cancel").onclick = async () => {
   fail();
   delete state.renewal;
+  delete state.pending;
   save();
   if (state.approval) resume(); else { if (!$("host").options.length) await fill(); show("form"); }
 };
@@ -285,8 +308,10 @@ $("form").onsubmit = async (event) => {
     permission: $("permission").value, task: $("task").value.trim(), hours: Number($("hours").value) } };
   try {
     if (new Set(rows.map((r) => r[0])).size !== rows.length) throw new Error("A repository is listed twice");
-    review(await agentworks("plan", { host_id: $("host").value, repositories: Object.fromEntries(rows),
-      primary: rows[0][0], project: state.form.project, hours: state.form.hours, issue: $("issue").value ? Number($("issue").value) : null }));
+    state.request = { host_id: $("host").value, repositories: Object.fromEntries(rows), primary: rows[0][0],
+      project: state.form.project, hours: state.form.hours,
+      issue: $("issue").value ? Number($("issue").value) : null };
+    review(await agentworks("plan", state.request));
   } catch (error) { fail(error); }
 };
 
@@ -296,14 +321,13 @@ $("form").onsubmit = async (event) => {
   try {
     options = await agentworks("options", {});
     // Only a response to a request this tab made is acted on.
-    if (returned.get("id_token") && state.oauthState && returned.get("state") === state.oauthState) {
-      delete state.oauthState;
-      save();
-      await approved(returned.get("id_token"));
+    if (returned.get("code") && state.pending && returned.get("state") === state.oauthState) {
+      await approved(returned.get("code"));
       return;
     }
     if (returned.get("error")) fail(`Approval was not given: ${returned.get("error")}`);
     delete state.renewal;
+    delete state.pending;
     if (state.approval) { resume(); return; }
     await fill();
     show("form");

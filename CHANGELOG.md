@@ -4,7 +4,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
-- AgentWorks: add a supervised browser launch for workers, approved by an identity-provider signature over the exact repositories, permissions and commits (#368, #317, #318, #212). Not deployed.
+- AgentWorks: add a supervised browser launch for workers, approved at the identity provider for the exact repositories, permissions and commits (#368, #317, #318, #212). Not deployed.
 
 ## [1.8.0] - 2026-12-28
 

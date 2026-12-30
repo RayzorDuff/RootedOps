@@ -2,15 +2,14 @@
 
 Loaded by the credential broker; it adds no service, store or second broker. It
 serves a separate socket that the Omnigent server may reach, and **nothing that
-reaches that socket is trusted**: every worker account holds the operator's
-Omnigent login token, so being signed in to Omnigent is not an approval. A
-grant needs an ID token, signed by the identity provider for this one purpose,
-whose ``nonce`` is the digest of the exact plan. Only a person who can sign in
-to the identity provider as a named approver can obtain one.
+reaches that socket is trusted**. A grant needs an approval from the identity
+provider, as a named operator, for one plan that the broker itself built and
+kept. The broker uses the authorization code flow with PKCE: it holds the
+verifier and redeems the code itself, so no identity token passes through the
+browser or the Omnigent server.
 
-A plan names the account, repositories, permissions, exact commits, expiry and
-workspace. Approving it uses the broker's ordinary authorization, assignment
-and binding operations.
+Authorizing a repository for an account outlives an assignment, so it is a
+separate plan with its own approval, before the launch plan.
 """
 import base64
 import hashlib
@@ -22,13 +21,34 @@ import re
 import secrets
 import subprocess
 import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
 
 KIND = "rootedops.launch_plan"
 PLAN_MAX_AGE = 900          # seconds between preview and approval
 ASSERTION_MAX_AGE = 600     # seconds since the identity provider signed
+LOGIN_MAX_AGE = 900         # default: how recently the approver must have signed in
+PENDING_LIMIT = 100         # previews kept awaiting approval
 CLOCK_SKEW = 120
 OPS = ("launch-options", "launch-plan", "launch-approve", "launch-bind", "launch-status", "launch-revoke")
-REQUIRED = ("issuer", "client_id", "authorization_endpoint", "public_key", "approvers", "hosts")
+REQUIRED = ("issuer", "client_id", "authorization_endpoint", "token_endpoint", "redirect_uri", "public_key",
+            "approvers", "hosts")
+HELD = "Launches are held for maintenance: "
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def post_form(url, form, *, context=None):
+    """One form POST to the identity provider. Redirects are not followed."""
+    handlers = [_NoRedirect] + ([urllib.request.HTTPSHandler(context=context)] if context else [])
+    request = urllib.request.Request(url, data=urllib.parse.urlencode(form).encode(),
+                                     headers={"Accept": "application/json"})
+    with urllib.request.build_opener(*handlers).open(request, timeout=30) as response:
+        return json.loads(response.read(65536))
 
 
 def digest(plan):
@@ -43,12 +63,17 @@ def b64url(text):
 class Launch:
     def __init__(self, broker, lib, config):
         """``lib`` is the broker module, so refusals and permission rules are the broker's own."""
-        self.broker, self.lib, self.config = broker, lib, config
+        self.broker, self.lib, self.config, self.post = broker, lib, config, post_form
         missing = [k for k in REQUIRED if not config.get(k)]
         lib.require(not missing, "Launch configuration lacks " + ", ".join(missing))
         lib.require(set(config["hosts"].values()) <= set(broker.workers.values()),
                     "Launch hosts must map to configured worker accounts")
+        for key in ("authorization_endpoint", "token_endpoint", "redirect_uri"):
+            parts = urllib.parse.urlsplit(config[key])
+            lib.require(parts.scheme == "https" or parts.hostname in ("127.0.0.1", "localhost"),
+                        f"Launch {key} must use https")
         self.max_hours = min(float(config.get("max_hours", 12)), lib.MAX_HOURS)
+        self.max_login_age = int(config.get("max_login_age", LOGIN_MAX_AGE))
 
     # ------------------------------------------------------------- approval
 
@@ -73,25 +98,62 @@ class Launch:
         require(checked.returncode == 0, "The approval signature is not from the configured identity provider")
         audience = claims.get("aud")
         audience = audience if isinstance(audience, list) else [audience]
-        require(claims.get("iss") == config["issuer"] and audience == [config["client_id"]],
+        require(claims.get("iss") == config["issuer"] and audience == [config["client_id"]]
+                and claims.get("azp", config["client_id"]) == config["client_id"],
                 "The approval was issued for something else")
-        issued, expires = claims.get("iat"), claims.get("exp")
+        issued, expires, login = claims.get("iat"), claims.get("exp"), claims.get("auth_time")
         require(isinstance(issued, (int, float)) and isinstance(expires, (int, float))
                 and now - ASSERTION_MAX_AGE <= issued <= now + CLOCK_SKEW and expires > now,
                 "The approval has expired; approve again")
         require(isinstance(claims.get("nonce"), str) and hmac.compare_digest(claims["nonce"].encode(), nonce.encode()),
                 "The approval is for a different plan")
-        names = {claims.get("sub")} | ({claims.get("email")} if claims.get("email_verified") is not False else set())
-        approver = next((a for a in config["approvers"] if a in names), None)
-        require(approver, "This identity may not approve worker launches")
-        return approver
+        require(isinstance(login, (int, float)) and issued - login <= self.max_login_age + CLOCK_SKEW,
+                "The sign-in is too old for an approval; sign in again")
+        methods = claims.get("amr") or []
+        require(set(config.get("require_amr", [])) <= set(methods),
+                "The sign-in did not use the required authentication methods")
+        # The stable subject only: names and addresses can be changed or reassigned.
+        require(claims.get("sub") in config["approvers"], "This identity may not approve worker launches")
+        return claims["sub"]
+
+    def held_reason(self):
+        row = self.broker.db.execute("SELECT value FROM meta WHERE key='launch_hold'").fetchone()
+        return row[0] if row else None
+
+    def open_approval(self, plan):
+        """Keep the plan and its PKCE verifier here; hand out only the address that asks for consent."""
+        state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(64)
+        rows = self.broker.db.execute("SELECT key, value FROM meta WHERE key LIKE 'pending:%'").fetchall()
+        waiting = sorted((json.loads(v)["plan"]["requested_at"], k) for k, v in rows)
+        stale = [k for at, k in waiting if self.broker.clock() - at > PLAN_MAX_AGE]
+        excess = [k for _, k in waiting[:max(0, len(waiting) - PENDING_LIMIT + 1)]]
+        for key in set(stale + excess):
+            self.broker.db.execute("DELETE FROM meta WHERE key=?", (key,))
+        self.broker.db.execute("INSERT INTO meta VALUES (?, ?)",
+                               ("pending:" + state, json.dumps({"plan": plan, "verifier": verifier})))
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        query = {"response_type": "code", "response_mode": "fragment", "client_id": self.config["client_id"],
+                 "redirect_uri": self.config["redirect_uri"], "scope": "openid", "state": state,
+                 "nonce": plan["digest"], "code_challenge": challenge, "code_challenge_method": "S256",
+                 "max_age": self.max_login_age}
+        return {"plan": plan, "authorize_url": self.config["authorization_endpoint"] + "?"
+                + urllib.parse.urlencode(query)}
+
+    def redeem(self, code, verifier):
+        form = {"grant_type": "authorization_code", "code": str(code), "code_verifier": verifier,
+                "client_id": self.config["client_id"], "redirect_uri": self.config["redirect_uri"]}
+        try:
+            reply = self.post(self.config["token_endpoint"], form)
+            token = reply.get("id_token") if isinstance(reply, dict) else None
+        except (OSError, ValueError):   # the reply is not repeated: it can carry provider detail
+            token = None
+        self.lib.require(token, "The identity provider did not accept the approval code; preview and approve again")
+        return token
 
     # ------------------------------------------------------------- planning
 
     def options(self, **_):
-        return {"hosts": self.config["hosts"], "max_hours": self.max_hours,
-                "client_id": self.config["client_id"],
-                "authorization_endpoint": self.config["authorization_endpoint"],
+        return {"hosts": self.config["hosts"], "max_hours": self.max_hours, "held": self.held_reason(),
                 "repositories": {name: {"accounts": r["accounts"], "capabilities": r["capabilities"]}
                                  for name, r in self.broker.repositories().items()}}
 
@@ -119,6 +181,7 @@ class Launch:
     def plan(self, host_id=None, repositories=None, primary=None, hours=8, issue=None, renew=None, project=None,
              **_):
         require = self.lib.require
+        require(not self.held_reason(), HELD + str(self.held_reason()))
         hours = self.hours(hours)
         if renew is not None:
             item = self.broker.assignment(renew)
@@ -128,7 +191,7 @@ class Launch:
                     "assignment": renew, "account": item["account"], "hours": hours,
                     "repositories": {n: r["capabilities"] for n, r in item["repositories"].items()},
                     "current_expiry": self.lib.iso(item["expires_at"]), "requested_at": int(self.broker.clock())}
-            return dict(plan, digest=digest(plan))
+            return self.open_approval(dict(plan, digest=digest(plan)))
         account = self.config["hosts"].get(host_id)
         require(account, "That host is not configured for managed launches")
         require(isinstance(repositories, dict) and 0 < len(repositories) <= 8 and primary in repositories,
@@ -158,29 +221,44 @@ class Launch:
             chosen[name] = {"id": identity, "capabilities": wanted, "branch": branch, "sha": sha,
                             "path": os.path.join(root, name.split("/")[-1]),
                             "authorization": "existing" if covered else "expanded" if entry else "new"}
-        plan = {"kind": KIND, "version": 1, "action": "create", "launch_id": launch_id, "host_id": host_id,
-                "account": account, "hours": hours, "issue": issue, "project": project, "primary": primary,
-                "workspace": root,
-                "session_workspace": chosen[primary]["path"], "repositories": chosen,
-                "requested_at": int(self.broker.clock())}
-        return dict(plan, digest=digest(plan))
+        missing = {n: r for n, r in chosen.items() if r["authorization"] != "existing"}
+        if missing:  # outlives the assignment, so it is approved by itself first
+            plan = {"kind": KIND, "version": 1, "action": "authorize", "launch_id": "auth-" + secrets.token_hex(8),
+                    "account": account, "requested_at": int(self.broker.clock()),
+                    "repositories": {n: {k: r[k] for k in ("id", "capabilities", "authorization")}
+                                     for n, r in missing.items()}}
+        else:
+            plan = {"kind": KIND, "version": 1, "action": "create", "launch_id": launch_id, "host_id": host_id,
+                    "account": account, "hours": hours, "issue": issue, "project": project, "primary": primary,
+                    "workspace": root, "session_workspace": chosen[primary]["path"], "repositories": chosen,
+                    "requested_at": int(self.broker.clock())}
+        return self.open_approval(dict(plan, digest=digest(plan)))
 
     # ------------------------------------------------------------- approval
 
-    def approve(self, plan=None, assertion=None, **_):
+    def approve(self, state=None, code=None, **_):
         require = self.lib.require
-        require(isinstance(plan, dict) and plan.get("kind") == KIND and isinstance(plan.get("digest"), str)
-                and hmac.compare_digest(plan["digest"].encode(), digest(plan).encode()), "The plan was altered")
-        approver = self.verify_assertion(assertion, plan["digest"])
+        require(not self.held_reason(), HELD + str(self.held_reason()))
+        row = self.broker.db.execute("SELECT value FROM meta WHERE key=?", (f"pending:{state}",)).fetchone()
+        require(row, "There is no preview waiting for this approval, or it was already used")
+        # Spent before anything else: any failure needs a new preview and a new approval.
+        self.broker.db.execute("DELETE FROM meta WHERE key=?", (f"pending:{state}",))
+        pending = json.loads(row[0])
+        plan = pending["plan"]
         require(self.broker.clock() - plan["requested_at"] <= PLAN_MAX_AGE, "The plan is stale; preview it again")
-        used = "launch:" + plan["launch_id"]
-        require(not self.broker.db.execute("SELECT 1 FROM meta WHERE key=?", (used,)).fetchone(),
-                "This approval was already used")
-        # Spent before anything is granted: a failure needs a new plan and a new approval.
-        self.broker.db.execute("INSERT INTO meta VALUES (?, ?)", (used, plan["digest"]))
+        approver = self.verify_assertion(self.redeem(code, pending["verifier"]), plan["digest"])
         self.broker.audit("launch_approved", launch=plan["launch_id"], approver=approver, digest=plan["digest"],
                           action=plan["action"], account=plan["account"])
-        return self.renew(plan) if plan["action"] == "renew" else self.create(plan)
+        return {"renew": self.renew, "authorize": self.authorize, "create": self.create}[plan["action"]](plan)
+
+    def authorize(self, plan):
+        """Add the previewed repository access for one account; it never removes any."""
+        for name, repo in plan["repositories"].items():
+            self.lib.require(self.broker.discover(name) == repo["id"], f"{name} is now a different repository")
+        for name, repo in plan["repositories"].items():
+            self.broker.authorize_repo(name, [plan["account"]], repo["capabilities"],
+                                       reason="approved launch " + plan["launch_id"])
+        return {"authorized": sorted(plan["repositories"]), "account": plan["account"]}
 
     def renew(self, plan):
         item = self.broker.assignment(plan["assignment"])
@@ -198,22 +276,11 @@ class Launch:
     def create(self, plan):
         require, account, launch_id = self.lib.require, plan["account"], plan["launch_id"]
         require(self.config["hosts"].get(plan["host_id"]) == account, "The host no longer maps to that account")
-        # A signature does not widen the rules: paths are recomputed, never taken from the plan.
-        require(re.fullmatch(r"ui-[0-9a-f]{16}", launch_id), "Invalid launch ID")
-        root = self.workspace(account, launch_id)
-        require(plan["workspace"] == root and all(r["path"] == os.path.join(root, n.split("/")[-1])
-                and r["capabilities"] == self.lib.capabilities(r["capabilities"])
-                for n, r in plan["repositories"].items()), "The plan's paths or permissions are not valid")
         for name, repo in plan["repositories"].items():
             require(self.broker.discover(name) == repo["id"], f"{name} is now a different repository")
-            entry = self.broker.repositories().get(name)
-            covered = entry and account in entry["accounts"] and set(repo["capabilities"]) <= set(entry["capabilities"])
-            if not covered:
-                require(repo["authorization"] != "existing",
-                        f"Authorization for {name} was narrowed since the preview")
-                self.broker.authorize_repo(name, [account], repo["capabilities"], reason="approved launch " + launch_id)
         names = [plan["primary"]] + [n for n in plan["repositories"] if n != plan["primary"]]
         task = f"{plan['primary']}#{plan['issue']}" if plan.get("issue") else None
+        # assign() refuses anything the account is not (or no longer) authorized for.
         self.broker.assign(launch_id, account, plan["workspace"],
                            {n: plan["repositories"][n]["capabilities"] for n in names},
                            self.hours(plan["hours"]), "shared-uid", task)

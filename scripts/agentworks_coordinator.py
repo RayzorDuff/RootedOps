@@ -40,7 +40,8 @@ DB_RELATIVE = ".local/state/rootedops/orchestration.sqlite3"
 ROOT_FILES = ("usr/local/libexec/rootedops-github",
               "etc/systemd/system/rootedops-github-broker.service",
               "etc/systemd/system/nginx.service.d/rootedops-boot-readiness.conf",
-              "usr/local/bin/rootedops-github", "usr/local/bin/rootedops-workspace")
+              "usr/local/bin/rootedops-github", "usr/local/bin/rootedops-workspace",
+              "etc/rootedops/github-broker/config.json", "etc/rootedops/github-broker/approval.pub.pem")
 # Native sign-ins a deployment must leave in place. Only their presence, size and time are recorded.
 LOGINS = (".claude/.credentials.json", ".codex/auth.json", ".local/share/opencode/auth.json",
           ".gemini/oauth_creds.json", ".omnigent/config.yaml")
@@ -380,6 +381,16 @@ class Coordinator:
                 self.sleep(3)
         return list(self.config.get("readiness_urls", []))
 
+    def launch_page(self, url):
+        try:
+            with urllib.request.urlopen(url, timeout=20) as response:
+                served = b"Start a worker" in response.read(65536)
+        except OSError:
+            served = False
+        if not served:
+            raise CoordinationError(f"the launch page is not served at {url}; add docker/docker-compose."
+                                    "omnigent-launch.yml to the rollout's compose_override_files")
+
     def rollout(self, *args):
         script = str(self.source() / "scripts/omnigent_rollout.sh")
         return self.as_user(self.config["operator"], ["bash", script, *args])
@@ -412,6 +423,10 @@ class Coordinator:
             if gone:
                 raise CoordinationError(f"{worker} lost a native sign-in file: {', '.join(gone)}")
         checks["native_logins_present"] = True
+        launch = read_json(self.root / "etc/agentworks/launch.json")
+        if launch and self.config.get("control_plane", True):
+            self.launch_page(str(launch.get("redirect_uri", "")))
+            checks["launch_page_served"] = True
         return checks
 
     # ------------------------------------------------------------ deploy

@@ -29,6 +29,10 @@ BOOT_SOURCE = "config/agentworks/nginx-boot-readiness.conf"
 BOOT_TARGET = "etc/systemd/system/nginx.service.d/rootedops-boot-readiness.conf"
 LIBEXEC = "usr/local/libexec/rootedops-github"
 BROKER_CONFIG = "etc/rootedops/github-broker/config.json"
+# Operator-written, root-owned: the broker's "launch" section. Absent means this host has no launch page.
+LAUNCH_SOURCE = "etc/agentworks/launch.json"
+LAUNCH_KEYS = ("issuer", "client_id", "authorization_endpoint", "token_endpoint", "redirect_uri", "public_key",
+               "approvers", "hosts")
 EXIT = {"ok": 0, "failed": 1, "pending": 3}
 
 
@@ -82,6 +86,42 @@ class Deployment:
             return "blocked", "the broker has no config.json; see the GitHub App guide"
         done = self.command("systemctl", "is-active", UNIT)
         return ("done", "active") if done.returncode == 0 else ("pending", (done.stdout or "").strip() or "inactive")
+
+    def _launch_config(self):
+        """(desired section, broker configuration, problem)."""
+        try:
+            wanted = json.loads((self.root / LAUNCH_SOURCE).read_text(encoding="utf-8"))
+            current = json.loads((self.root / BROKER_CONFIG).read_text(encoding="utf-8"))
+        except ValueError as exc:
+            return None, None, f"not valid JSON: {exc}"
+        missing = [k for k in LAUNCH_KEYS if not isinstance(wanted, dict) or not wanted.get(k)]
+        if missing:
+            return None, None, f"{LAUNCH_SOURCE} lacks " + ", ".join(missing)
+        key = self.root / str(wanted["public_key"]).lstrip("/")
+        if not key.is_file() or key.is_symlink() or key.stat().st_mode & 0o022:
+            return None, None, f"{wanted['public_key']} must be a regular file that only its owner can write"
+        return wanted, current, None
+
+    def check_launch_config(self):
+        if not (self.root / LAUNCH_SOURCE).exists():
+            return "not_applicable", f"no /{LAUNCH_SOURCE}"
+        if self.role != "root":
+            return "unknown", "root checks the broker's launch settings"
+        wanted, current, problem = self._launch_config()
+        if problem:
+            return "blocked", problem
+        return ("done", "configured") if current.get("launch") == wanted else \
+            ("pending", "the broker's launch section differs")
+
+    def apply_launch_config(self):
+        wanted, current, problem = self._launch_config()
+        if problem:
+            raise DeployError(problem)
+        target = self.root / BROKER_CONFIG
+        temporary = target.with_name(target.name + ".new")
+        temporary.write_text(json.dumps(dict(current, launch=wanted), indent=2) + "\n", encoding="utf-8")
+        temporary.chmod(target.stat().st_mode & 0o777)
+        os.replace(temporary, target)
 
     def check_boot_readiness(self):
         if not (self.root / "etc/nginx").is_dir():
@@ -145,6 +185,7 @@ class Deployment:
     STEPS = (("source", None, "check out the approved commit"),
              ("control_plane", "operator", "omnigent_rollout.sh apply"),
              ("broker_files", "root", "install_omnigent_github_broker.sh"),
+             ("launch_config", "root", "write the broker's launch section"),
              ("broker_service", "root", "restart " + UNIT),
              ("boot_readiness", "root", "install the nginx boot retry"),
              ("worker_host", "worker", "render the host drop-in"))
@@ -177,7 +218,7 @@ class Deployment:
                 continue
             state, detail = getattr(self, f"check_{name}")()
             # Files that changed under a running broker need the restart even though it is active.
-            if state == "pending" or (name == "broker_service" and "broker_files" in applied and state == "done"):
+            if state == "pending" or (name == "broker_service" and {"broker_files", "launch_config"} & set(applied) and state == "done"):
                 getattr(self, f"apply_{name}")()
                 applied.append(name)
                 after, detail = getattr(self, f"check_{name}")()
