@@ -354,11 +354,17 @@ class OperationsTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.key = self.root / "etc/rootedops/github-broker/approval.pub.pem"
         self.key.parent.mkdir(parents=True)
-        self.key.write_text("-----BEGIN PUBLIC KEY-----\nc3ludGhldGlj\n-----END PUBLIC KEY-----\n")
+        private = self.root / "private.pem"
+        subprocess.run(["openssl", "genrsa", "-out", str(private), "2048"], check=True, capture_output=True)
+        subprocess.run(["openssl", "rsa", "-in", str(private), "-pubout", "-out", str(self.key)], check=True,
+                       capture_output=True)
         self.key.chmod(0o644)
-        self.section = {k: "x" for k in deploy.LAUNCH_KEYS} | {
-            "public_key": "/etc/rootedops/github-broker/approval.pub.pem", "approvers": ["subject-1"],
-            "hosts": {HOST_ID: "ai-rooted"}}
+        self.section = {"issuer": "https://id.example/o/a/", "client_id": "c",
+                        "authorization_endpoint": "https://id.example/authorize",
+                        "token_endpoint": "https://id.example/token",
+                        "redirect_uri": "https://omnigent.example/agentworks/launch",
+                        "public_key": "/etc/rootedops/github-broker/approval.pub.pem", "approvers": ["subject-1"],
+                        "hosts": {HOST_ID: "ai-rooted"}}
 
     def write(self, path, value, mode=0o600):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -367,14 +373,14 @@ class OperationsTests(unittest.TestCase):
 
     def test_deployment_writes_the_launch_section_once_and_keeps_the_rest(self):
         config = self.root / deploy.BROKER_CONFIG
-        self.write(config, {"app_id": 7})
+        self.write(config, {"app_id": 7, "worker_accounts": ["ai-rooted"]})
         step = deploy.Deployment(role="root", install_root=self.root)
         self.assertEqual(step.check_launch_config()[0], "not_applicable")
         self.write(self.root / deploy.LAUNCH_SOURCE, self.section)
         self.assertEqual(step.check_launch_config()[0], "pending")
         step.apply_launch_config()
         self.assertEqual(step.check_launch_config()[0], "done")
-        self.assertEqual(json.loads(config.read_text()), {"app_id": 7, "launch": self.section})
+        self.assertEqual(json.loads(config.read_text()), {"app_id": 7, "worker_accounts": ["ai-rooted"], "launch": self.section})
         self.assertEqual(config.stat().st_mode & 0o777, 0o600)
         self.key.chmod(0o666)
         self.assertEqual(step.check_launch_config()[0], "blocked")

@@ -10,6 +10,12 @@ Approval is given at the identity provider. Being signed in to Omnigent is not a
 
 Access that **persists** (authorizing a repository for a worker account, or widening it) is approved first and on its own. The launch is a second approval.
 
+### What this does not protect
+
+- **Shared accounts.** Sessions under one Linux account are not isolated from each other: they can read the same files and use each other's repository access.
+- **Omnigent's own authorization.** Omnigent sign-in and session permissions are not a boundary between worker accounts and the operator. Do not rely on them for that; approval here does not.
+- **Plugin skills.** Skills from account-synced plugins still load in managed sessions. Connectors of harnesses other than Claude Code are not turned off.
+
 Requirements that keep a worker from approving its own access:
 
 - No approver password, passkey or identity-provider browser session on a worker account, or in a browser a worker can drive.
@@ -71,9 +77,10 @@ Operator, with no worker session active on a host that will be restarted. Use th
    `GET /v1/hosts` lists host IDs. Optional: `max_login_age` (seconds since sign-in, default 900) and `require_amr` (authentication methods that must appear in the token; set it only after seeing the values your provider sends).
 
 2. As the operator, add `docker/docker-compose.omnigent-launch.yml` from the deployment checkout to `compose_override_files` in the private [rollout configuration](omnigent.md#repeatable-rollout).
-3. Deploy the approved commit, then restart each worker host when it is idle:
+3. Run the preflight, deploy the approved commit, then restart each worker host when it is idle:
 
    ```bash
+   sudo python3 scripts/agentworks_deploy.py preflight --approved-sha "$SHA"
    sudo python3 scripts/agentworks_deploy.py deploy --approved-sha "$SHA"
    # in each worker account, with no active session:
    systemctl --user restart omnigent-host.service
@@ -83,7 +90,17 @@ Operator, with no worker session active on a host that will be restarted. Use th
 
 ## Roll back
 
-`sudo python3 scripts/agentworks_deploy.py rollback` restores the previous broker files, configuration and server. Then remove the override from `compose_override_files`, remove `/etc/agentworks/launch.json` and restart idle worker hosts. Revoke anything still open with `rootedops-github revoke ID`; checkouts and sessions are left alone. To stop new launches at once without rolling back: `rootedops-github hold-launches --reason <why>`.
+To stop new launches at once without rolling back: `rootedops-github hold-launches --reason <why>`.
+
+To undo the deployment that enabled the launch, keep this order. The server is rebuilt from whatever overrides are listed, so the override must be removed **first**:
+
+1. Revoke anything still open: `rootedops-github list`, then `rootedops-github revoke ID`. Checkouts and sessions are left alone.
+2. As the operator, remove `docker/docker-compose.omnigent-launch.yml` from `compose_override_files`.
+3. As root, `python3 scripts/agentworks_deploy.py rollback`, then `rm /etc/agentworks/launch.json`.
+4. Restart each restarted worker host again when it is idle.
+5. Confirm that `https://<omnigent>/agentworks/launch` no longer shows **Start a worker**. If it does, run `bash scripts/omnigent_rollout.sh apply --approved-sha "$PREVIOUS_SHA"` from a clean checkout of the previous revision.
+
+Rollback restores the broker files and configuration saved before that deployment. Databases are kept, so assignments survive. It covers the last deployment only: after a later one, remove the override and `launch.json`, delete the `launch` section from the broker's `config.json`, restart the broker and apply the rollout.
 
 ## Use
 

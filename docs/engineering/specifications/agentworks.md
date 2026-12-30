@@ -114,7 +114,7 @@ AgentWorks is versioned independently, as the operator approved for [#344](https
 | What is installed on a host | `agentworks-release.json` beside the installed programs; `agentworks_release.py installed DIR` |
 
 - A version names a release; the commit in its manifest identifies the code.
-- While the major number is 0, a patch needs no migration step and a minor release may change behaviour, configuration, stored formats or upgrade steps.
+- While the major number is 0, a minor number is a formal release that may change behaviour, configuration, stored formats or upgrade steps. A patch number is an independently deployable increment toward it: opt-in features and safe changes only, no stored data rewritten; see the [convention](../../agentworks/CHANGELOG.md).
 - `make validate` and CI fail when the version, notes, pins and code disagree.
 - An AgentWorks release does not bump RootedOps `VERSION`. A tag namespace (proposed `agentworks/vX.Y.Z`), and publishing a release, need operator approval after acceptance. No earlier commit is tagged retrospectively.
 - The first release, **AgentWorks — Infrastructure Integration and Production Release** ([#333](https://github.com/RayzorDuff/RootedOps/issues/333)), stays unnumbered.

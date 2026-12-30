@@ -60,13 +60,16 @@ The hold stops orchestrated dispatch only. It does not stop someone starting a s
 
 Run the standard [backup](backup-and-recovery.md) and confirm it completed. The deployment command then takes its own copies before changing anything, under `/var/lib/agentworks/backups`: the broker files and database, the orchestration store, worker host settings, and an online Omnigent component backup whose database dump it restores into a throwaway container. It does not copy worker workspaces or native transcripts, and does not change them.
 
-### 5. Deploy
+### 5. Preflight and deploy
 
-Write `/etc/agentworks/deploy.json` once ([format](#one-command-for-the-whole-deployment)), setting `source` to the absolute path of `~/agentworks-release`. Then:
+Write `/etc/agentworks/deploy.json` once ([format](#one-command-for-the-whole-deployment)), setting `source` to the absolute path of `~/agentworks-release`. To enable the [browser launch](agentworks-worker-launch.md), complete its settings first. Then:
 
 ```bash
+sudo python3 scripts/agentworks_deploy.py preflight --approved-sha "$SHA"
 sudo python3 scripts/agentworks_deploy.py deploy --approved-sha "$SHA"
 ```
+
+`preflight` changes nothing that is installed (it exports the commit under `/var/lib/agentworks/releases`). Require `"ok": true`, read `would_change`, and check that `active_work` is empty.
 
 It stops before changing anything if work is active or a preflight fails. After a failure or interruption, run the same command again or [roll back](#rollback). Keep the output: it names the backup directory and `restart_when_idle`.
 
@@ -99,7 +102,7 @@ python3 scripts/ai_worker_orchestration.py resume-work
 ## Acceptance checklist
 
 - [ ] `sudo python3 scripts/agentworks_deploy.py deploy --approved-sha "$SHA"` run again reports `"changed": []` and every check true.
-- [ ] `python3 scripts/agentworks_release.py installed /usr/local/libexec/rootedops-github` shows 0.1.0 and `$SHA`.
+- [ ] `python3 scripts/agentworks_release.py installed /usr/local/libexec/rootedops-github` shows the version in `config/agentworks/VERSION` (0.1.1) and `$SHA`.
 - [ ] `bash scripts/omnigent_rollout.sh verify` passes.
 - [ ] Sign-in through the production identity provider works, and a conversation from before the deployment opens with its history.
 - [ ] Every worker host is online under the same name as before.
@@ -125,6 +128,7 @@ Limits:
 - Databases are never restored over live data. The copies in the backup directory are for a separately decided recovery; restoring the Omnigent dump in place would lose conversations made since.
 - The Omnigent backup is taken with the server running: the database dump is consistent, the `/data` archive is not a single point in time. For one, run `bash scripts/omnigent_rollout.sh backup` in an outage window; it stops the server while it copies.
 - Rollback covers the last deployment only.
+- If that deployment enabled the browser launch, first remove the launch override as described in [its guide](agentworks-worker-launch.md#roll-back).
 - Assignments, authorizations and tasks created after the deployment stay. Accounts added by `authorize-repo` are removed with `withdraw-repo`.
 - Permissions accepted on the GitHub App installation are not changed back.
 - A reboot has not been tested with the new nginx boot retry.
@@ -152,7 +156,7 @@ Security acceptance includes the GitHub App: deployment fails if the installatio
 
 Rollback restores the broker files, unit, boot retry and worker drop-ins saved before that deployment. If it applied an Omnigent rollout, it also runs the configuration rollback for that receipt (environment and agent directory). Compose definitions come from the operator's checkout, so to restore those, check out the previous revision and apply it with `omnigent_rollout.sh`. Databases are kept as they are; verified copies from before are in the backup directory.
 
-CI runs this on a disposable host with real systemd and accounts: upgrade from the first deployed release, fresh installation, repetition, service restart, interruption and resume, a failed step, rollback and a newer-schema refusal. It then runs the pinned Omnigent and PostgreSQL images with OIDC enforced against a stand-in issuer: rollout, repetition, rollback, a failure after the rollout, and that an existing conversation survives each. App permissions are checked against a fake GitHub. It does not run a real reboot, the production identity provider or GitHub.
+CI runs this on a disposable host with real systemd and accounts: upgrade from the first deployed release, fresh installation, repetition, service restart, interruption and resume, a killed process, a failed step, rollback and a newer-schema refusal, and the same for enabling the browser launch. It then runs the pinned Omnigent and PostgreSQL images with OIDC enforced against a stand-in issuer: rollout, repetition, rollback, a failure after the rollout, and that an existing conversation survives each. App permissions are checked against a fake GitHub. It does not run a real reboot, the production identity provider or GitHub.
 
 ## One command per identity
 

@@ -4,7 +4,7 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
-- AgentWorks: add a supervised browser launch for workers, approved at the identity provider for the exact repositories, permissions and commits (#368, #317, #318, #212). Not deployed.
+- AgentWorks 0.1.1 (development increment toward 0.2.0): add an opt-in browser launch for workers, approved at the identity provider for the exact repositories, permissions and commits (#368, #317, #318, #212). Managed sessions also stop loading claude.ai connectors. Not deployed. See the [AgentWorks changelog](docs/agentworks/CHANGELOG.md).
 
 ## [1.8.0] - 2026-12-28
 
