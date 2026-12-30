@@ -6,7 +6,7 @@ Follow the [RootedOps integration architecture specification](https://github.com
 
 ## Scope and ownership
 
-RootedOps owns shared infrastructure, deployment/recovery tooling, ERPNext extensions and cross-system integration services. MushroomProcess owns cultivation/inventory application schemas and exports. SignatureGate owns its application schema/workflows; SignatureGate-Appsmith owns its split UI source. BookWorks owns document builds and approved publication content. Do not import unrelated feature branches or relocate another repository's source here.
+RootedOps owns shared infrastructure, deployment/recovery tooling, ERPNext extensions and cross-system integration services. MushroomProcess owns cultivation/inventory application schemas and exports. SignatureGate owns its application schema/workflows; SignatureGate-Appsmith owns its split UI source. BookWorks owns the generic document engine and publication tooling. Each publication collection owns its content, sources, editorial decisions and releases; do not move collection material or private references into the engine or other public repositories. Do not import unrelated feature branches or relocate another repository's source here.
 
 ## AgentWorks
 
