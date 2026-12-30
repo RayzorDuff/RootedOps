@@ -303,6 +303,16 @@ class Coordinator:
         if state["unpreserved"]:
             raise CoordinationError("active work without a verified checkpoint: " + ", ".join(state["unpreserved"]))
 
+    def hold_launches(self, operator, *, timeout=30):
+        """A restarted service is reported active before its socket exists, so wait for it to answer."""
+        argv = ["/usr/local/bin/rootedops-github", "hold-launches", "--reason", f"AgentWorks deployment {self.sha[:12]}"]
+        deadline = time.monotonic() + timeout
+        done = self.as_user(operator, argv)
+        while done.returncode != 0 and time.monotonic() < deadline:
+            self.sleep(1)
+            done = self.as_user(operator, argv)
+        self.must(done, "holding new launches")
+
     # ------------------------------------------------------------ backup and restore
 
     def fingerprints(self, release_dir):
@@ -570,8 +580,7 @@ class Coordinator:
 
         self.role(release_dir, None, "root")
         # The broker replaced here may have been too old to take the hold, so tell the new one.
-        self.must(self.as_user(operator, ["/usr/local/bin/rootedops-github", "hold-launches", "--reason",
-                                          f"AgentWorks deployment {self.sha[:12]}"]), "holding new launches")
+        self.hold_launches(operator)
         self.checkpoint(journal, "broker")
 
         self.must(self.script(operator, release_dir, "agentworks_deploy.py", "migrate-store",

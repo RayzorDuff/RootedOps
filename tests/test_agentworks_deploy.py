@@ -144,6 +144,18 @@ class DeployTests(unittest.TestCase):
             reply.stdout = text
             self.assertEqual(coordinator.launch_override_listed(), listed, text)
 
+    def test_holding_launches_waits_for_a_restarted_broker(self):
+        replies, waits = [1, 1, 0], []
+        coordinator = deploy.coordinator.Coordinator(approved_sha=self.sha, install_root=self.root,
+                                                     sleep=waits.append)
+        coordinator.accounts = lambda name: type("Entry", (), {"pw_dir": "/home/op", "pw_uid": 1000})()
+        coordinator.run = lambda argv, **kw: subprocess.CompletedProcess(argv, replies.pop(0), "", "not running")
+        coordinator.hold_launches("op")
+        self.assertEqual((replies, len(waits)), ([], 2))
+        coordinator.run = lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", "not running")
+        with self.assertRaisesRegex(deploy.coordinator.CoordinationError, "holding new launches"):
+            coordinator.hold_launches("op", timeout=0)
+
     def test_wrong_or_dirty_source_changes_nothing(self):
         with self.assertRaisesRegex(deploy.DeployError, "not a clean"):
             self.deployment("root", approved_sha="0" * 40).apply()
