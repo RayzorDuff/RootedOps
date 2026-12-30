@@ -270,7 +270,8 @@ def setup(path, repository, *, undo=False):
 def clone(url, destination, context=None, git_runner=subprocess.run):
     """Clone one approved checkout of the current assignment at its approved commit."""
     destination = Path(destination)
-    found = [c for c in (context or broker("context")).get("checkouts") or [] if c["path"] == str(destination)]
+    context = context or broker("context")
+    found = [c for c in context.get("checkouts") or [] if c["path"] == str(destination)]
     if not found:
         raise Denied("The approved assignment does not include a checkout at that path")
     entry = found[0]
@@ -289,6 +290,12 @@ def clone(url, destination, context=None, git_runner=subprocess.run):
     git("-C", str(destination), "checkout", "-B", entry["branch"], entry["sha"])
     git("-C", str(destination), "branch", f"--set-upstream-to=origin/{entry['branch']}")
     setup(destination, entry["repository"])
+    # A new worker account usually has no commit identity. One already configured is kept.
+    account = context["account"]
+    for key, value in (("user.name", account), ("user.email", f"{account}@users.noreply.{HOST}")):
+        if git_runner(["git", "-C", str(destination), "config", "--get", key], check=False,
+                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30).returncode:
+            git("-C", str(destination), "config", key, value)
     return {"path": str(destination), "sha": entry["sha"]}
 
 

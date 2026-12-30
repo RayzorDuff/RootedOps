@@ -44,7 +44,9 @@ Roll back by removing the override and the `launch` section. Revoke anything sti
 
 Open the page while signed in to Omnigent. The plan lists the account, workspace, expiry, each repository's permissions and starting commit, and marks any **new or expanded repository authorization**, which the same approval creates and which stays after the assignment ends.
 
-If a step fails, the task has not been sent. Read the message, then **Retry** (completed steps are not repeated) or **Revoke access**. A clone left half-finished is never overwritten: revoke and start again. Keep the tab open until "Ready"; a closed tab leaves an assignment that expires by itself.
+If a step fails, the task has not been sent. Read the message, then **Retry** (completed steps are not repeated) or **Revoke access**. Commits use the Git identity already configured for the account; with none, the clone records the account name and a GitHub noreply address.
+
+A clone left half-finished is never overwritten: revoke and start again. Keep the tab open until "Ready"; a closed tab leaves an assignment that expires by itself.
 
 **Renew** needs another approval and keeps the repositories, permissions, workspace and session. It is offered in the tab that started the worker; otherwise start again. Expired assignments are not revived. GitHub tokens inside an active assignment renew by themselves.
 

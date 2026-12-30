@@ -218,6 +218,7 @@ class ManagedCloneTests(LaunchMixin, fx.NativeGitTests):
         head = run(path, "git", "rev-parse", "HEAD", env=self.clean).stdout.strip()
         self.assertEqual(head, plan["repositories"][ONE]["sha"])
         self.assertTrue((Path(path) / ".git" / cl.MARKER).is_file())
+        self.assertEqual(run(path, "git", "config", "user.name", env=self.clean).stdout.strip(), "ai-rooted")
         again = self.clone(path)
         self.assertEqual(again.status, "failed")
         self.assertIn("left unchanged", again.error)
