@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Expose customer shipping, returns, terms and privacy policies in the Dank storefront footer and preserve the previous privacy policy URL with a permanent redirect.
+
 ## [1.8.0] - 2026-12-28
 
 - Fix the stock publisher reporting editorial drift on every verified product variation: it now hashes the variation's own description, and reports one hash per field so MushroomProcess can name a real change (MushroomProcess #198, migration 117). The reviewed tax projection now writes a variation's tax status to its parent product, which is where WooCommerce keeps it; a write to the variation was silently ignored. Acceptance covers a two-strain culture family from the Appsmith page, stock runs without false drift and detection of real edits. Not deployed.
