@@ -1,0 +1,95 @@
+// Runs the real launch page script against a real server, with a minimal stand-in for the DOM.
+// Arguments: config JSON file. Used by tests/omnigent_launch_acceptance.py only.
+"use strict";
+const crypto = require("crypto");
+const fs = require("fs");
+const vm = require("vm");
+
+const config = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const storage = new Map();
+const b64 = (data) => Buffer.from(data).toString("base64url");
+
+function element(tag) {
+  return { tag, hidden: false, textContent: "", value: "", children: [], options: [],
+    append(...nodes) { this.children.push(...nodes.filter((n) => typeof n !== "string")); },
+    add(option) { this.options.push(option); if (this.value === "" && !option.disabled) this.value = option.value; },
+    setAttribute() {} };
+}
+
+function load(hash) {
+  const elements = new Map();
+  const page = { redirect: null, $(id) {
+    if (!elements.has(id)) elements.set(id, element("div"));
+    return elements.get(id);
+  } };
+  const context = {
+    console, URL, URLSearchParams, setTimeout,
+    crypto: crypto.webcrypto,
+    Option: function Option(text, value) { return { text, value: value === undefined ? text : value }; },
+    document: { getElementById: (id) => page.$(id), createElement: element },
+    sessionStorage: { getItem: (k) => storage.get(k) || null, setItem: (k, v) => storage.set(k, v),
+      removeItem: (k) => storage.delete(k) },
+    location: { origin: config.server, pathname: "/agentworks/launch", hash,
+      assign: (url) => { page.redirect = String(url); }, reload() {} },
+    history: { replaceState() {} },
+    fetch: (path, init) => fetch(config.server + path,
+      { ...init, headers: { ...init.headers, Cookie: config.cookie, Origin: config.server } }),
+  };
+  const script = fs.readFileSync(config.script, "utf8").replace("host=github.com", `host=${config.gitHost}`)
+    .replace("`https://github.com/${name}.git`", `\`https://${config.gitHost}/\${name}.git\``);
+  vm.runInNewContext(script, context);
+  return page;
+}
+
+async function until(what, check) {
+  for (let i = 0; i < 600; i += 1) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  throw new Error(`Timed out waiting for ${what}`);
+}
+
+function sign(nonce) {
+  const now = Math.floor(Date.now() / 1000);
+  const head = `${b64(JSON.stringify({ alg: "RS256" }))}.${b64(JSON.stringify({ iss: config.issuer,
+    aud: config.clientId, iat: now, exp: now + 300, nonce, sub: "s", email: config.approver }))}`;
+  return `${head}.${b64(crypto.sign("sha256", Buffer.from(head), fs.readFileSync(config.key)))}`;
+}
+
+async function approve(page) {
+  page.$("approve").onclick();
+  const asked = new URL(page.redirect).searchParams;
+  const fragment = new URLSearchParams({ id_token: sign(asked.get("nonce")), state: asked.get("state") });
+  return load(`#${fragment}`);
+}
+
+(async () => {
+  let page = load("");
+  await until("the form", () => page.$("form").hidden === false && page.$("repositories").children.length);
+  page.$("project").value = "Synthetic project";
+  page.$("agent").value = page.$("agent").options.find((o) => o.text === config.agent).value;
+  page.$("task").value = config.task;
+  page.$("hours").value = "2";
+  const [name, access] = page.$("repositories").children[0].children;
+  name.value = config.repository;
+  access.value = "develop";
+  await page.$("form").onsubmit({ preventDefault() {} });
+  if (page.$("review").hidden) throw new Error(`No review: ${page.$("error").textContent}`);
+  console.log(`--- plan shown for approval ---\n${page.$("summary").textContent}`);
+
+  page = await approve(page);
+  await until("the launch", () => /Ready\.|Stopped:/.test(page.$("log").textContent)
+    || page.$("error").textContent);
+  console.log(`--- progress ---\n${page.$("log").textContent}\n${page.$("error").textContent}`);
+  const state = JSON.parse(storage.get("agentworks.launch"));
+  if (!state.done || !state.done.send) throw new Error("The task was not sent");
+
+  await page.$("renew").onclick();
+  page = await approve(page);
+  await until("the renewal", () => /Renewed\./.test(page.$("log").textContent) || page.$("error").textContent);
+  if (page.$("error").textContent) throw new Error(page.$("error").textContent);
+  await page.$("revoke").onclick();
+  if (!/Access revoked/.test(page.$("log").textContent)) throw new Error(page.$("error").textContent);
+  fs.writeFileSync(config.result, JSON.stringify({ session: state.done.session, plan: state.plan,
+    bindToken: state.approval.bind_token }));
+})().catch((error) => { console.error(error.stack || error.message); process.exit(1); });

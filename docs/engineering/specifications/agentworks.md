@@ -35,6 +35,7 @@ No upstream Symphony software is installed, vendored or version-pinned by Rooted
 | Git workspace provisioning, inventory and guarded cleanup | Implemented. In review: per-session workspaces (#309) | [Omnigent operations](../../operations/omnigent.md) |
 | Repository access: SSH deploy keys, time-limited `gh` lease | Implemented (interim) | [Deploy keys](../../operations/omnigent-github-access.md), [`gh` lease](../../operations/omnigent-gh-review-access.md) |
 | GitHub App authentication and authorization for native `git` and `gh` | In review; not qualified live | [#328](https://github.com/RayzorDuff/RootedOps/pull/328), [#317](https://github.com/RayzorDuff/RootedOps/issues/317) |
+| Supervised browser launch: signed approval, scoped assignment, exact-commit clones, session binding and readiness checks | In review; not deployed or qualified live | [Start a worker](../../operations/agentworks-worker-launch.md), [#368](https://github.com/RayzorDuff/RootedOps/issues/368) |
 | Independent review and CI integration | In review: acceptance requires a merged pull request and reads its check runs (#327). Planned: a continuous exact-SHA CI monitor, now only on a `mac-ai` branch. Review and merge stay manual | [#327](https://github.com/RayzorDuff/RootedOps/pull/327), [#332](https://github.com/RayzorDuff/RootedOps/issues/332) |
 | Completed-work publication handoff | Planned; an unmerged verifier is on branch `feature/omnigent-publication-handoff` | [#216](https://github.com/RayzorDuff/RootedOps/issues/216) |
 | Interrupted-work recovery and continuation | Implemented, operator run | [Omnigent operations](../../operations/omnigent.md#recovering-an-interrupted-task) |
@@ -66,6 +67,7 @@ The [integration architecture](integration-architecture.md) applies. Host servic
 - Unpublished work is preserved before anything is stopped or removed. Cleanup removes only what is positively identified and reviewed.
 - Publication, merge, deployment and credential changes need their own authorization.
 - Restores never reactivate task credentials, assignments or native sign-ins.
+- Signing in to Omnigent is not operator approval: worker accounts hold the operator's Omnigent token. A browser action that grants access needs an identity-provider signature over exactly what is granted, checked by the broker.
 
 ## Maintenance responsibility
 

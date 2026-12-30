@@ -267,6 +267,31 @@ def setup(path, repository, *, undo=False):
     return {"path": str(path), "repository": repository, "linked_worktree": linked}
 
 
+def clone(url, destination, context=None, git_runner=subprocess.run):
+    """Clone one approved checkout of the current assignment at its approved commit."""
+    destination = Path(destination)
+    found = [c for c in (context or broker("context")).get("checkouts") or [] if c["path"] == str(destination)]
+    if not found:
+        raise Denied("The approved assignment does not include a checkout at that path")
+    entry = found[0]
+    if (repository_of(url) or "").lower() != entry["repository"].lower():
+        raise Denied("That is not the repository approved for this path")
+    try:
+        destination.mkdir()  # never touches existing work
+    except FileExistsError:
+        raise Denied("The checkout folder already exists; it was left unchanged") from None
+
+    def git(*args):
+        git_runner(["git", *args], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=360)
+
+    remote = f"{SCHEME}://x-access-token@{HOST}/{entry['repository']}.git"
+    git("clone", "--no-checkout", "--", remote, str(destination))
+    git("-C", str(destination), "checkout", "-B", entry["branch"], entry["sha"])
+    git("-C", str(destination), "branch", f"--set-upstream-to=origin/{entry['branch']}")
+    setup(destination, entry["repository"])
+    return {"path": str(destination), "sha": entry["sha"]}
+
+
 def main(argv=None, program=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     program = program or Path(sys.argv[0]).name
@@ -278,11 +303,14 @@ def main(argv=None, program=None):
         if argv[:1] in (["setup"], ["restore"]) and len(argv) == 3:
             print(json.dumps(setup(argv[1], argv[2], undo=argv[0] == "restore")))
             return 0
+        if argv[:1] == ["clone"] and len(argv) == 3:
+            print(json.dumps(clone(argv[1], argv[2])))
+            return 0
         if argv == ["status"]:
             managed = is_managed(os.getcwd())
             print(json.dumps({"managed": managed, "assignment": broker("context") if managed else None}, indent=2))
             return 0
-    except (Denied, subprocess.CalledProcessError) as exc:
+    except (Denied, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         print(f"rootedops: {exc if isinstance(exc, Denied) else 'git failed'}", file=sys.stderr)
         return 4
     print("usage: setup|restore PATH OWNER/NAME, or status", file=sys.stderr)

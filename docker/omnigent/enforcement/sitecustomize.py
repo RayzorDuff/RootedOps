@@ -3,9 +3,11 @@ import sys
 
 try:
     import rootedops_host_gate
+    import rootedops_launch
     import rootedops_runner_gate
     import rootedops_server_gate
 
+    rootedops_launch.install()  # first, so it sees the unwrapped create_app signature
     rootedops_server_gate.install()
     rootedops_host_gate.install()
     rootedops_runner_gate.install()

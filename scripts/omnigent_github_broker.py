@@ -30,6 +30,7 @@ import struct
 import sys
 import threading
 import time
+import types
 
 _HERE = Path(__file__).resolve().parent
 
@@ -42,6 +43,7 @@ def _load(name, filename):
 
 
 app = _load("omnigent_gh_access", "omnigent_gh_access.py")  # JWT, API, scope and key checks
+launching = _load("omnigent_github_launch", "omnigent_github_launch.py")  # operator-approved UI launches
 Refused = app.Refused
 
 CONFIG = Path("/etc/rootedops/github-broker/config.json")
@@ -173,6 +175,8 @@ class Broker:
         self.unrevoked = []         # (token, expires) whose revocation GitHub has not confirmed
         self.revoke_leftovers()
         self.refuse_moved_state(machine or machine_id())
+        self.launcher = (launching.Launch(self, types.SimpleNamespace(**globals()), config["launch"])
+                         if config.get("launch") else None)
 
     def refuse_moved_state(self, machine):
         """Assignments never travel: state copied or restored to another machine is ended."""
@@ -537,7 +541,8 @@ class Broker:
 
     def describe(self, item):
         return {k: item.get(k) for k in ("id", "account", "workspace", "isolation", "task", "session_id", "state",
-                                         "primary")} | {
+                                         "primary")} | ({"checkouts": item["checkouts"]} if item.get("checkouts")
+                                                        else {}) | {
             "repositories": {n: r["capabilities"] for n, r in item["repositories"].items()},
             "expires_at": iso(item["expires_at"])}
 
@@ -652,6 +657,19 @@ class Broker:
                                repository=args.get("repository"))
                 raise
 
+    def launch(self, request):
+        """A request from the launcher socket. The caller is not trusted and gets no operator operation."""
+        op, args = request.get("op"), request.get("args") or {}
+        with self.lock:
+            self.expire()
+            require(self.launcher and op in launching.OPS, "Unknown operation")
+            self.actor = None
+            try:
+                return self.launcher.handle(op, args)
+            except Refused as exc:
+                self.audit("launch_refused", operation=op, reason=str(exc))
+                raise
+
     def shutdown(self):
         with self.lock:
             for assignment_id in {k[0] for k in self.tokens}:
@@ -664,8 +682,8 @@ class Broker:
 class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
 
-    def __init__(self, path, broker):
-        self.broker = broker
+    def __init__(self, path, broker, *, launcher=False):
+        self.broker, self.launcher = broker, launcher
         Path(path).unlink(missing_ok=True)
         super().__init__(str(path), Handler)
         os.chmod(path, 0o666)  # authorization is by peer UID, not by file mode
@@ -679,7 +697,10 @@ class Handler(socketserver.StreamRequestHandler):
             socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
         try:
             line = self.rfile.readline(1024 * 1024)
-            reply = {"ok": True, "result": self.server.broker.handle(uid, pid, json.loads(line))}
+            request = json.loads(line)
+            result = (self.server.broker.launch(request) if self.server.launcher
+                      else self.server.broker.handle(uid, pid, request))
+            reply = {"ok": True, "result": result}
         except Refused as exc:
             reply = {"ok": False, "error": str(exc)}
         except Exception as exc:  # noqa: BLE001 - never echo internal data to a caller
@@ -772,8 +793,20 @@ def main(argv=None):
             require(os.geteuid() == 0, "The broker runs as root")
             config = load_config(Path(args.config))
             app.trusted_key(Path(config["private_key"]))
+            if config.get("launch"):  # whoever can replace this key can approve launches
+                key = os.lstat(config["launch"].get("public_key") or "")
+                require(key.st_uid == 0 and not key.st_mode & 0o022,
+                        "The approval public key must be root-owned and not group or world writable")
             broker = Broker(config)
             server = Server(Path(config["run_dir"]) / "broker.sock", broker)
+
+            launcher = None
+            if broker.launcher:
+                directory = Path(config["run_dir"]) / "launch"   # the only directory the Omnigent server mounts
+                directory.mkdir(exist_ok=True, mode=0o755)
+                directory.chmod(0o755)
+                launcher = Server(directory / "launch.sock", broker, launcher=True)
+                threading.Thread(target=launcher.serve_forever, daemon=True).start()
 
             def stop(*_):
                 threading.Thread(target=server.shutdown, daemon=True).start()
@@ -793,6 +826,9 @@ def main(argv=None):
             finally:
                 broker.shutdown()
                 server.server_close()
+                if launcher:
+                    launcher.shutdown()
+                    launcher.server_close()
             return 0
         values = {k: v for k, v in vars(args).items() if k not in ("command", "socket")}
         if args.command == "authorize-repo":

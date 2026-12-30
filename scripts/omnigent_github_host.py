@@ -15,6 +15,7 @@ import inspect
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 SUPPORTED = ("0.24.0",)
@@ -47,6 +48,39 @@ def runner_environment(client, env, workspace):
     return managed
 
 
+def managed_clone(client, frame, result_type, env=None, runner=subprocess.run):
+    """Clone into a managed directory with that launch's credential, never the host's own login."""
+    destination = os.path.realpath(os.path.expanduser(frame.path))
+    env = dict(os.environ if env is None else env)
+    state = Path(env.get("HOME") or Path.home()) / ".cache/rootedops-github/clone"
+    parent = os.path.dirname(destination)
+    managed = client.managed_environment(parent, env, state)
+    managed[client.WORKSPACE_ENV] = destination
+    try:
+        done = runner([sys.executable, str(Path(__file__).resolve().parent / "omnigent_github_client.py"),
+                       "clone", frame.url, destination],
+                      cwd=parent, env=managed, capture_output=True, text=True, timeout=400, check=False)
+        error = None if done.returncode == 0 else (done.stderr.strip()[-300:] or "rootedops: clone failed")
+    except (OSError, subprocess.TimeoutExpired):
+        error = "rootedops: the managed clone could not run or timed out"
+    if error:
+        return result_type(request_id=frame.request_id, status="failed", error=error, error_code="clone_failed")
+    return result_type(request_id=frame.request_id, status="ok", path=destination)
+
+
+def install_clone(client, connect, result_type):
+    original = getattr(connect, "clone_repository", None)
+    if original is None:
+        raise RuntimeError("Omnigent is not supported by the RootedOps host launcher: no clone_repository")
+
+    def clone(frame):
+        if client.MANAGED_PATH.search(os.path.realpath(os.path.expanduser(frame.path))):
+            return managed_clone(client, frame, result_type)
+        return original(frame)
+
+    connect.clone_repository = clone
+
+
 def install(client, connect, version):
     """Wrap the runner environment builder, or raise if this Omnigent is not supported."""
     original = getattr(connect, "_build_runner_env", None)
@@ -63,10 +97,13 @@ def install(client, connect, version):
 
 def main():
     from omnigent.host import connect, service_entry
+    from omnigent.host.frames import HostCloneRepositoryResultFrame
     from omnigent.version import VERSION
 
     try:
-        install(_client(), connect, VERSION)
+        client = _client()
+        install(client, connect, VERSION)
+        install_clone(client, connect, HostCloneRepositoryResultFrame)
     except RuntimeError as exc:
         print(f"rootedops: {exc}", file=sys.stderr)
         return 78

@@ -67,3 +67,5 @@ jobs:
           OMNIGENT_SKIP_WEB_UI=true "$RUNNER_TEMP/omnigent/bin/pip" install --quiet \
             "git+https://github.com/omnigent-ai/omnigent.git@v0.24.0"
       - run: python scripts/agentworks_omnigent_acceptance.py --omnigent "$RUNNER_TEMP/omnigent/bin/omnigent"
+      # The supervised launch page with a real server, host daemon, clone and session (#368).
+      - run: python tests/omnigent_launch_acceptance.py --omnigent "$RUNNER_TEMP/omnigent/bin/omnigent"

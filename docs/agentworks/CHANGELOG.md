@@ -4,6 +4,10 @@ AgentWorks has its own version, separate from RootedOps `VERSION` and `vX.Y.Z` t
 
 While the major number is 0: a **patch** fixes behaviour and needs no migration step; a **minor** release changes behaviour, configuration, a stored format or the upgrade steps. Every entry that needs an operator action says so.
 
+## [Unreleased]
+
+- Added: [start a worker from the browser](../operations/agentworks-worker-launch.md) with one signed approval, scoped assignment, exact-commit clones, session binding and readiness checks before the task is sent ([#368](https://github.com/RayzorDuff/RootedOps/issues/368)). Operator action to enable: identity-provider application, broker `launch` section, broker reinstall, worker host restart and the launch Compose override. Without them nothing changes.
+
 ## [0.1.0] - 2026-12-29
 
 Deployed to production on 2026-12-28, with a repeat deployment that changed nothing. Container workers, automatic reassignment and real-host reboot and rollback are not qualified. See [release notes](releases/0.1.0.md).
