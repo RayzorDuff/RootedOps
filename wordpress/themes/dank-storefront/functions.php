@@ -147,6 +147,15 @@ add_action( 'template_redirect', function () {
 		return;
 	}
 	$path = untrailingslashit( $path );
+	// Preserve the previous customer privacy policy URL after the slug change.
+	if ( '/privacy-policy-2' === $path ) {
+		$privacy = get_privacy_policy_url();
+		if ( $privacy && '/privacy-policy' === untrailingslashit( (string) wp_parse_url( $privacy, PHP_URL_PATH ) )
+			&& wp_safe_redirect( $privacy, 301, 'Dank Storefront' ) ) {
+			exit;
+		}
+		return;
+	}
 	$legacy_pages = array( '/products' => 'shop', '/products/account' => 'myaccount', '/products/cart' => 'cart' );
 	$legacy_categories = array(
 		'160254004' => 'gourmet-mushrooms',
