@@ -17,6 +17,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import pwd
 import shutil
 import socket
 import ssl
@@ -62,6 +63,7 @@ def main(argv=None):
     for path in (home, base / "data", base / "config", served, libexec / "shims", base / "bin"):
         path.mkdir(parents=True)
     checks, processes = {}, []
+    account = pwd.getpwuid(os.getuid()).pw_name  # the worker is whoever runs this; the page checks it
 
     def expect(name, condition, detail=""):
         checks[name] = bool(condition)
@@ -114,12 +116,12 @@ def main(argv=None):
 
     signer = fx.Signer(base)
     broker = br.Broker(
-        {"app_id": 7, "installation_id": 5, "private_key": "/nonexistent", "worker_accounts": ["ai-rooted"],
+        {"app_id": 7, "installation_id": 5, "private_key": "/nonexistent", "worker_accounts": [account],
          "state_dir": str(base / "state"), "run_dir": str(base / "run"),
          "launch": {"issuer": fx.ISSUER, "client_id": fx.CLIENT, "public_key": str(signer.public),
                     "authorization_endpoint": "https://auth.example.invalid/authorize", "approvers": [
-                        "operator@example.invalid"], "hosts": {HOST_ID: "ai-rooted"}}},
-        api=github, sign=lambda: "jwt", accounts={"ai-rooted": os.getuid()}, home_of=lambda name: str(home))
+                        "operator@example.invalid"], "hosts": {HOST_ID: account}}},
+        api=github, sign=lambda: "jwt", accounts={account: os.getuid()}, home_of=lambda name: str(home))
     for path, launcher in ((broker_socket, False), (launch_socket, True)):
         server = br.Server(path, broker, launcher=launcher)
         threading.Thread(target=server.serve_forever, daemon=True).start()
