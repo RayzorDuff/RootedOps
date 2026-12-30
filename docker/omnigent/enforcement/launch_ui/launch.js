@@ -218,7 +218,9 @@ async function launch() {
     $("renew").hidden = false;
   } catch (error) {
     log(`Stopped: ${error.message}`);
-    log("The task has not been sent. Retry, or revoke the access.");
+    // A lost reply to the last step can hide a delivered task, so nothing is claimed about it then.
+    log((state.done && state.done.verify ? "The task may already have been delivered; a retry never sends it twice."
+      : "The task has not been sent.") + " Retry, or revoke the access.");
     fail(error);
     $("retry").hidden = false;
   }

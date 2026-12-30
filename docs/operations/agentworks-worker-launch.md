@@ -87,7 +87,7 @@ Operator, with no worker session active on a host that will be restarted. Use th
 
 ## Use
 
-The plan lists the account, workspace, expiry, each repository's permissions and starting commit. If a step fails, the task has not been sent: **Retry** (completed steps are not repeated) or **Revoke access**. Before the task is sent the session is checked for the right account and assignment, a standalone checkout at the approved commit, the managed credential helper, fetch, `gh` and, where the plan allows writing, a **dry-run push** that authenticates the push path and writes nothing. Commits use the Git identity already configured for the account; with none, the clone records the account name and a GitHub noreply address.
+The plan lists the account, workspace, expiry, each repository's permissions and starting commit. If a step fails, **Retry** (completed steps are not repeated and the task is never sent twice) or **Revoke access**. The task is not sent before the checks pass. Before the task is sent the session is checked for the right account and assignment, a standalone checkout at the approved commit, the managed credential helper, fetch, `gh` and, where the plan allows writing, a **dry-run push** that authenticates the push path and writes nothing. Commits use the Git identity already configured for the account; with none, the clone records the account name and a GitHub noreply address.
 
 A clone left half-finished is never overwritten: revoke and start again. Keep the tab open until "Ready"; a closed tab leaves an assignment that expires by itself. **Renew** needs another approval, keeps the repositories, permissions, workspace and session, and is offered in the tab that started the worker. Expired assignments are not revived.
 
