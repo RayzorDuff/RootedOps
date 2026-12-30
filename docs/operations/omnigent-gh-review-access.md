@@ -43,12 +43,13 @@ sudo systemd-run --unit=rootedops-gh-review --collect \
   --repo RayzorDuff/RootedOps=1181681700 \
   --repo RayzorDuff/MushroomProcess=1071669197 \
   --repo RayzorDuff/SignatureGate=1125355028 \
-  --repo RayzorDuff/BookWorks=1290343559 \
   --repo RayzorDuff/SignatureGate-Appsmith=1392706555 \
   --repo RayzorDuff/tymeslot=1466958922 \
   --repo RayzorDuff/mailflow=1478115242
 sudo journalctl -u rootedops-gh-review -n 30 --no-pager
 ```
+
+The historical BookWorks repository (ID 1290343559) is now BookWorks-Legacy. Do not grant access to it merely because its former name appears in an example. Add only explicitly authorized repositories, using their verified current IDs.
 
 For an all-repository review, replace the entire list of --repo flags above
 with `--all-repositories`. The service validates the installation owner and
