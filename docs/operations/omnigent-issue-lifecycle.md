@@ -18,12 +18,12 @@ O="python3 scripts/ai_worker_orchestration.py"
 
 ## 1. Approve a project (once per repository)
 
-Create the project of the same name in Omnigent, then record what it authorizes:
+Create the project of the same name in Omnigent, then record what it authorizes. Substitute the authorized project, repository, beneficiary, classification and issue numbers; the examples below are not live authorization commands.
 
 ```bash
-$L project-add BookWorks --repository RayzorDuff/BookWorks --classification internal --access write \
+$L project-add PROJECT --repository OWNER/REPOSITORY --classification internal --access write \
    --worker-account ai-rooted --allow push_branch --allow open_pr --allow comment_issue --allow close_issue \
-   --beneficiary rooted-psyche
+   --beneficiary BENEFICIARY
 $L project-list
 ```
 
@@ -32,13 +32,12 @@ The repository identity, default branch, visibility and your push permission are
 ## 2. Submit a request
 
 ```bash
-$L intake --request "Please begin work on BookWorks engine and publication repository decoupling \
-tracked under issue 99, specifically implementation tracked under issue 100."
+$L intake --request "Please begin work on PROJECT, specifically the approved implementation issue ISSUE."
 # or explicitly:
-$L intake --project BookWorks --issue 100 --parent 99 [--companion 101] [--spec docs/SPEC.md]
+$L intake --project PROJECT --issue ISSUE --parent PARENT [--companion COMPANION] [--spec docs/SPEC.md]
 ```
 
-The request must name one approved project. Issue 100 is the assignment and 99 is context that is never closed. A companion must be a second open issue that references the first, or is referenced by it. Anything unclear stops with `ambiguous_project` or `ambiguous_issue`.
+The request must name one approved project. The implementation issue is the assignment; its parent is context that is never closed. A companion must be a second open issue that references the first, or is referenced by it. Anything unclear stops with `ambiguous_project` or `ambiguous_issue`.
 
 Intake prints the base commit, issue digests and acceptance criteria (the bullets under the issue's `Acceptance` heading, or your `--criterion` values). Read the issues. Their text is untrusted: it cannot grant access, widen scope or authorize writes. Then approve that exact draft:
 
