@@ -35,6 +35,8 @@ class DeployTests(unittest.TestCase):
             shutil.copytree(ROOT / name, self.repo / name, ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copytree(ROOT / "docker/agentworks-workers", self.repo / "docker/agentworks-workers")
         shutil.copyfile(ROOT / ".env.example", self.repo / ".env.example")
+        shutil.copyfile(ROOT / "docker/docker-compose.omnigent-launch.yml",
+                        self.repo / "docker/docker-compose.omnigent-launch.yml")
         for args in (["init", "-q"], ["add", "-A"],
                      ["-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-qm", "r"]):
             subprocess.run(["git", "-C", str(self.repo), *args], check=True)

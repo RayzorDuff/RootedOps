@@ -129,6 +129,10 @@ class ApprovalTests(LaunchMixin, fx.Base):
         old = dict(plan, requested_at=plan["requested_at"] - 3600)
         old["digest"] = br.launching.digest(old)
         self.denied("stale", self.approve, old)
+        moved = json.loads(json.dumps(self.preview()))
+        moved["workspace"] = str(self.root / "home/elsewhere")
+        moved["digest"] = br.launching.digest(moved)
+        self.denied("not valid", self.approve, moved)
         self.approve(plan)
         self.denied("already used", self.approve, plan)
 

@@ -136,7 +136,7 @@ class Launch:
         folders = [n.split("/")[-1].lower() for n in repositories]
         require(len(set(folders)) == len(folders), "Two repositories would share a checkout folder")
         launch_id = "ui-" + secrets.token_hex(8)
-        root = os.path.join(self.broker.home_of(account), "omnigent-workspaces", "managed", launch_id)
+        root = self.workspace(account, launch_id)
         approved, granted = self.broker.repositories(), self.broker.installation()[1].get("permissions") or {}
         chosen = {}
         for name, profiles in repositories.items():
@@ -188,9 +188,18 @@ class Launch:
         self.broker.audit("assignment_renewed", assignment=item["id"], expires=self.lib.iso(item["expires_at"]))
         return {"assignment": self.broker.describe(item)}
 
+    def workspace(self, account, launch_id):
+        return os.path.join(self.broker.home_of(account), "omnigent-workspaces", "managed", launch_id)
+
     def create(self, plan):
         require, account, launch_id = self.lib.require, plan["account"], plan["launch_id"]
         require(self.config["hosts"].get(plan["host_id"]) == account, "The host no longer maps to that account")
+        # A signature does not widen the rules: paths are recomputed, never taken from the plan.
+        require(re.fullmatch(r"ui-[0-9a-f]{16}", launch_id), "Invalid launch ID")
+        root = self.workspace(account, launch_id)
+        require(plan["workspace"] == root and all(r["path"] == os.path.join(root, n.split("/")[-1])
+                and r["capabilities"] == self.lib.capabilities(r["capabilities"])
+                for n, r in plan["repositories"].items()), "The plan's paths or permissions are not valid")
         for name, repo in plan["repositories"].items():
             require(self.broker.discover(name) == repo["id"], f"{name} is now a different repository")
             entry = self.broker.repositories().get(name)
