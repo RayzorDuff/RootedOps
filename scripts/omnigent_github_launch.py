@@ -116,7 +116,8 @@ class Launch:
         self.lib.require(re.fullmatch(r"[0-9a-f]{40}", sha or ""), f"{name} has no commit to start from")
         return branch, sha
 
-    def plan(self, host_id=None, repositories=None, primary=None, hours=8, issue=None, renew=None, **_):
+    def plan(self, host_id=None, repositories=None, primary=None, hours=8, issue=None, renew=None, project=None,
+             **_):
         require = self.lib.require
         hours = self.hours(hours)
         if renew is not None:
@@ -133,6 +134,8 @@ class Launch:
         require(isinstance(repositories, dict) and 0 < len(repositories) <= 8 and primary in repositories,
                 "Name between one and eight repositories, including the primary one")
         require(issue is None or (type(issue) is int and issue > 0), "Issue must be a positive number")
+        require(project is None or (isinstance(project, str) and 0 < len(project) <= 100 and project.isprintable()),
+                "Project name must be 1-100 printable characters")
         folders = [n.split("/")[-1].lower() for n in repositories]
         require(len(set(folders)) == len(folders), "Two repositories would share a checkout folder")
         launch_id = "ui-" + secrets.token_hex(8)
@@ -156,7 +159,8 @@ class Launch:
                             "path": os.path.join(root, name.split("/")[-1]),
                             "authorization": "existing" if covered else "expanded" if entry else "new"}
         plan = {"kind": KIND, "version": 1, "action": "create", "launch_id": launch_id, "host_id": host_id,
-                "account": account, "hours": hours, "issue": issue, "primary": primary, "workspace": root,
+                "account": account, "hours": hours, "issue": issue, "project": project, "primary": primary,
+                "workspace": root,
                 "session_workspace": chosen[primary]["path"], "repositories": chosen,
                 "requested_at": int(self.broker.clock())}
         return dict(plan, digest=digest(plan))
@@ -216,6 +220,7 @@ class Launch:
         token = secrets.token_urlsafe(32)
         item = self.broker.assignment(launch_id)
         item["launch"] = {"host_id": plan["host_id"], "bind_hash": hashlib.sha256(token.encode()).hexdigest()}
+        item["project"] = plan.get("project")
         item["checkouts"] = [{"repository": n, "path": r["path"], "branch": r["branch"], "sha": r["sha"]}
                              for n, r in plan["repositories"].items()]
         self.broker.save(item, "active")

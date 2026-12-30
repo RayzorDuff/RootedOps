@@ -540,9 +540,9 @@ class Broker:
         return self.describe(dict(item, state="active"))
 
     def describe(self, item):
+        launched = {k: item[k] for k in ("project", "checkouts") if item.get(k)}  # set by browser launches
         return {k: item.get(k) for k in ("id", "account", "workspace", "isolation", "task", "session_id", "state",
-                                         "primary")} | ({"checkouts": item["checkouts"]} if item.get("checkouts")
-                                                        else {}) | {
+                                         "primary")} | launched | {
             "repositories": {n: r["capabilities"] for n, r in item["repositories"].items()},
             "expires_at": iso(item["expires_at"])}
 

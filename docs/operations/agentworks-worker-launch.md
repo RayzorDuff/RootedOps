@@ -50,10 +50,16 @@ A clone left half-finished is never overwritten: revoke and start again. Keep th
 
 **Renew** needs another approval and keeps the repositories, permissions, workspace and session. It is offered in the tab that started the worker; otherwise start again. Expired assignments are not revived. GitHub tokens inside an active assignment renew by themselves.
 
+## External connectors
+
+Managed sessions start with `ENABLE_CLAUDEAI_MCP_SERVERS=false`, so Claude Code does not load the signed-in account's claude.ai connectors (mail, calendar, files). This does **not** cover MCP servers installed by Claude Code plugins, or the connectors of other harnesses. Before assigning managed work, check `/mcp` in a worker on each account and disable or uninstall unrelated plugin servers. It takes effect after the broker reinstall and host restart, and is not yet verified in a live session.
+
 ## Limits of this increment
 
 - The page is reached by its address; there is no sidebar entry in the Omnigent web application yet.
 - Readiness checks run through the session's shell, in the runner environment every harness inherits. They do not drive the harness's own shell tool, and they **do not test a write**.
+- Nothing stops you typing into the session before its checks finish; the page only withholds the task.
+- The Dell is an inference endpoint, not a worker host, so the host list does not show it. Its agent stays withheld until it passes qualification ([#286](https://github.com/RayzorDuff/RootedOps/issues/286)).
 - Workspaces are standalone clones under `~/omnigent-workspaces/managed/`, not tracked by the [issue lifecycle](omnigent-issue-lifecycle.md) registry: no automatic completion, issue closure, checkpoint or cleanup.
 - Sessions sharing a Linux account are not isolated from each other.
 - A maintenance `hold` does not block this page. Stop using it, or stop the broker, during maintenance.

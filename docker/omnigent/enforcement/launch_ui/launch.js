@@ -53,7 +53,8 @@ function describe(plan) {
       `New expiry: ${plan.hours} hours from approval (now expires ${plan.current_expiry})`,
       "Repositories and permissions are unchanged."].join("\n");
   }
-  const lines = [`Account: ${plan.account}   (shares its Linux user with that account's other sessions)`,
+  const lines = [`Project: ${plan.project}`,
+    `Account: ${plan.account}   (shares its Linux user with that account's other sessions)`,
     `Workspace: ${plan.workspace}`, `Expires: ${plan.hours} hours after approval`];
   if (plan.issue) lines.push(`Issue: ${plan.primary}#${plan.issue}`);
   for (const [name, repo] of Object.entries(plan.repositories)) {
@@ -65,8 +66,9 @@ function describe(plan) {
   return lines.join("\n");
 }
 
+// A renewal is kept apart so that cancelling it cannot lose the running launch.
 function review(plan) {
-  state.plan = plan;
+  if (plan.action === "renew") state.renewal = plan; else state.plan = plan;
   save();
   $("summary").textContent = describe(plan);
   show("review");
@@ -79,7 +81,7 @@ function redirectToApproval() {
   url.search = new URLSearchParams({
     response_type: "id_token", response_mode: "fragment", client_id: options.client_id,
     redirect_uri: `${location.origin}/agentworks/launch`, scope: "openid email",
-    nonce: state.plan.digest, state: state.oauthState,
+    nonce: (state.renewal || state.plan).digest, state: state.oauthState,
   });
   location.assign(url);
 }
@@ -116,12 +118,16 @@ async function waitForRunner(session) {
 async function verify(session) {
   const plan = state.plan;
   await waitForRunner(session);
+  const account = await shell(session, "id -un");
+  if (account !== plan.account) throw new Error(`The session runs as ${account}, not ${plan.account}`);
   const status = JSON.parse(await shell(session, "rootedops-workspace status"));
   const held = status.assignment || {};
   if (!status.managed || held.id !== plan.launch_id || held.session_id !== session) {
     throw new Error("The session does not see its own managed assignment");
   }
   for (const [name, repo] of Object.entries(plan.repositories)) {
+    await shell(session, `test -O ${quote(repo.path)} && git -C ${quote(repo.path)} config --local ` +
+      "--get-all credential.helper | tail -n 1 | grep -q 'git-credential-rootedops$'");
     const head = await shell(session, `git -C ${quote(repo.path)} rev-parse HEAD`);
     if (head !== repo.sha) throw new Error(`${name} is at ${head}, not the approved ${repo.sha}`);
     // The token is only tested for presence; it is never printed.
@@ -170,6 +176,10 @@ async function launch() {
       });
     }
     const session = await step("session", "Session", async () => {
+      // The workspace is unique to this launch, so a session on it is this launch's after a lost reply.
+      const made = ((await api("GET", "/v1/sessions?limit=100")).data || [])
+        .find((s) => s.workspace === plan.session_workspace);
+      if (made) return made.id;
       const body = { agent_id: form.agent, host_id: plan.host_id, workspace: plan.session_workspace,
         project_id: project, title: (plan.issue ? `${plan.primary}#${plan.issue}: ` : "") + form.task.slice(0, 60) };
       if (form.model) body.model_override = form.model;
@@ -179,8 +189,12 @@ async function launch() {
     await step("bind", "Bind access to the session", () =>
       agentworks("bind", { id: plan.launch_id, bind_token: approval.bind_token, session_id: session }));
     await step("verify", "Verify inside the session", () => verify(session));
-    await step("send", "Send the task", () => api("POST", `/v1/sessions/${session}/events`,
-      { type: "message", data: { role: "user", content: [{ type: "input_text", text: prompt() }] } }));
+    await step("send", "Send the task", async () => {
+      const items = (await api("GET", `/v1/sessions/${session}/items?limit=100`)).data || [];
+      if (items.some((i) => (i.role || (i.data && i.data.role)) === "user")) return;  // already delivered
+      await api("POST", `/v1/sessions/${session}/events`,
+        { type: "message", data: { role: "user", content: [{ type: "input_text", text: prompt() }] } });
+    });
     log(`Ready. Access expires ${approval.assignment.expires_at}.`);
     const link = document.createElement("a");
     link.href = `/c/${encodeURIComponent(session)}`;
@@ -195,16 +209,23 @@ async function launch() {
   }
 }
 
+function resume() {
+  show("progress");
+  $("log").textContent = (state.log || []).join("\n");
+  $("revoke").hidden = false;
+  $("retry").hidden = Boolean(state.done && state.done.send);
+  $("renew").hidden = !(state.done && state.done.send);
+}
+
 async function approved(assertion) {
-  const result = await agentworks("approve", { plan: state.plan, assertion });
-  if (state.plan.action === "renew") {
-    state.plan = state.previousPlan;
+  const plan = state.renewal || state.plan;
+  delete state.renewal;
+  save();
+  const result = await agentworks("approve", { plan, assertion });
+  if (plan.action === "renew") {
     state.approval.assignment = result.assignment;
-    save();
+    resume();
     log(`Renewed. Access now expires ${result.assignment.expires_at}.`);
-    show("progress");
-    $("revoke").hidden = false;
-    $("renew").hidden = false;
     return;
   }
   state.approval = result;
@@ -235,7 +256,12 @@ async function fill() {
 }
 
 $("add").onclick = () => addRepository("", "read");
-$("cancel").onclick = () => { fail(); show("form"); };
+$("cancel").onclick = async () => {
+  fail();
+  delete state.renewal;
+  save();
+  if (state.approval) resume(); else { if (!$("host").options.length) await fill(); show("form"); }
+};
 $("approve").onclick = () => redirectToApproval();
 $("retry").onclick = () => launch();
 $("reset").onclick = () => { sessionStorage.removeItem(KEY); location.reload(); };
@@ -248,7 +274,6 @@ $("revoke").onclick = async () => {
 };
 $("renew").onclick = async () => {
   try {
-    state.previousPlan = state.plan;
     review(await agentworks("plan", { renew: state.plan.launch_id, hours: Number(state.form.hours) }));
   } catch (error) { fail(error); }
 };
@@ -261,7 +286,7 @@ $("form").onsubmit = async (event) => {
   try {
     if (new Set(rows.map((r) => r[0])).size !== rows.length) throw new Error("A repository is listed twice");
     review(await agentworks("plan", { host_id: $("host").value, repositories: Object.fromEntries(rows),
-      primary: rows[0][0], hours: state.form.hours, issue: $("issue").value ? Number($("issue").value) : null }));
+      primary: rows[0][0], project: state.form.project, hours: state.form.hours, issue: $("issue").value ? Number($("issue").value) : null }));
   } catch (error) { fail(error); }
 };
 
@@ -278,17 +303,13 @@ $("form").onsubmit = async (event) => {
       return;
     }
     if (returned.get("error")) fail(`Approval was not given: ${returned.get("error")}`);
-    if (state.approval) {
-      show("progress");
-      $("log").textContent = (state.log || []).join("\n");
-      $("revoke").hidden = false;
-      $("retry").hidden = Boolean(state.done && state.done.send);
-      $("renew").hidden = !(state.done && state.done.send);
-      return;
-    }
+    delete state.renewal;
+    if (state.approval) { resume(); return; }
     await fill();
     show("form");
   } catch (error) {
+    if (state.approval) resume();
+    else if (options) { await fill().catch(() => {}); show("form"); }
     fail(error.status === 401 ? "Sign in to Omnigent in this browser, then reload this page." : error);
   }
 })();

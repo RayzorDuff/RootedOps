@@ -16,6 +16,9 @@ function element(tag) {
     setAttribute() {} };
 }
 
+// Replies dropped once each: after a clone, a session creation and the task message.
+const lost = [/\/repositories\/clone$/, /^\/v1\/sessions$/, /\/events$/];
+
 function load(hash) {
   const elements = new Map();
   const page = { redirect: null, $(id) {
@@ -32,8 +35,13 @@ function load(hash) {
     location: { origin: config.server, pathname: "/agentworks/launch", hash,
       assign: (url) => { page.redirect = String(url); }, reload() {} },
     history: { replaceState() {} },
-    fetch: (path, init) => fetch(config.server + path,
-      { ...init, headers: { ...init.headers, Cookie: config.cookie, Origin: config.server } }),
+    fetch: async (path, init) => {
+      const response = await fetch(config.server + path,
+        { ...init, headers: { ...init.headers, Cookie: config.cookie, Origin: config.server } });
+      const lose = lost.findIndex((l) => init.method === "POST" && l.test(path) && response.ok);
+      if (lose >= 0) { lost.splice(lose, 1); throw new Error("synthetic lost reply"); }
+      return response;
+    },
   };
   const script = fs.readFileSync(config.script, "utf8").replace("host=github.com", `host=${config.gitHost}`)
     .replace("`https://github.com/${name}.git`", `\`https://${config.gitHost}/\${name}.git\``);
@@ -70,6 +78,7 @@ async function approve(page) {
   page.$("agent").value = page.$("agent").options.find((o) => o.text === config.agent).value;
   page.$("task").value = config.task;
   page.$("hours").value = "2";
+  page.$("issue").value = "7";
   const [name, access] = page.$("repositories").children[0].children;
   name.value = config.repository;
   access.value = "develop";
@@ -80,6 +89,10 @@ async function approve(page) {
   page = await approve(page);
   await until("the launch", () => /Ready\.|Stopped:/.test(page.$("log").textContent)
     || page.$("error").textContent);
+  for (let i = 0; i < 5 && /Stopped:/.test(page.$("log").textContent.split("synthetic lost reply").pop()
+    + (page.$("retry").hidden ? "" : "Stopped:")); i += 1) {
+    await page.$("retry").onclick();
+  }
   console.log(`--- progress ---\n${page.$("log").textContent}\n${page.$("error").textContent}`);
   const state = JSON.parse(storage.get("agentworks.launch"));
   if (!state.done || !state.done.send) throw new Error("The task was not sent");

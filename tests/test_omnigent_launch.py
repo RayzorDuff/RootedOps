@@ -168,6 +168,16 @@ class ApprovalTests(LaunchMixin, fx.Base):
         self.launch("revoke", id=held["id"], bind_token=result["bind_token"])
         self.denied("active assignment", self.launch, "plan", renew=held["id"], hours=1)
 
+    def test_an_expired_launch_cannot_bind_or_be_renewed(self):
+        result = self.approve(self.preview(hours=1, project="Synthetic", issue=3))
+        held = result["assignment"]
+        self.assertEqual((held["project"], held["task"]), ("Synthetic", f"{ONE}#3"))
+        self.broker.clock = lambda: time.time() + 2 * 3600
+        self.denied("not active", self.launch, "bind", id=held["id"], bind_token=result["bind_token"],
+                    session_id="conv_abc123")
+        self.denied("active assignment", self.launch, "plan", renew=held["id"], hours=1)
+        self.assertEqual(self.admin("list")["assignments"][0]["state"], "expired")
+
     def test_bounds_and_operator_separation(self):
         self.denied("not configured", self.launch, "plan", host_id="host_other", repositories={ONE: []}, primary=ONE)
         self.denied("Hours", self.preview, hours=13)
@@ -219,9 +229,16 @@ class ManagedCloneTests(LaunchMixin, fx.NativeGitTests):
         self.assertEqual(head, plan["repositories"][ONE]["sha"])
         self.assertTrue((Path(path) / ".git" / cl.MARKER).is_file())
         self.assertEqual(run(path, "git", "config", "user.name", env=self.clean).stdout.strip(), "ai-rooted")
-        again = self.clone(path)
-        self.assertEqual(again.status, "failed")
-        self.assertIn("left unchanged", again.error)
+        # A retry after a lost reply accepts the finished clone without touching it.
+        (Path(path) / "untracked").write_text("keep")
+        self.assertEqual(self.clone(path).status, "ok")
+        self.assertEqual((Path(path) / "untracked").read_text(), "keep")
+        # A folder that is no longer the approved clone is refused and left alone.
+        run(path, "git", "-c", "user.email=f@example.invalid", "commit", "-qm", "work", "--allow-empty",
+            env=self.clean)
+        moved = self.clone(path)
+        self.assertEqual(moved.status, "failed")
+        self.assertIn("left unchanged", moved.error)
         token = next(iter(self.gh.tokens))
         for item in (Path(path) / ".git").rglob("*"):
             if item.is_file():

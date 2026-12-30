@@ -212,6 +212,19 @@ def main(argv=None):
                    session["workspace"] == path and session["host_id"] == HOST_ID, session)
             expect("the task reached the harness",
                    fake.wait(lambda: "zebrafinch" in log.read_text(), 60), "no model request")
+            items = request("GET", f"/v1/sessions/{result['session']}/items?limit=100")[1]["data"]
+            said = [i for i in items if (i.get("role") or i.get("data", {}).get("role")) == "user"]
+            sessions = request("GET", "/v1/sessions?limit=100")[1]["data"]
+            expect("lost replies are retried without a second clone, session or task",
+                   "synthetic lost reply" in done.stdout and len(said) == 1 and len(sessions) == 1,
+                   (len(said), len(sessions)))
+            expect("the task is the first thing the worker was told: no wait-for-authorization turn",
+                   "zebrafinch" in json.dumps(said[:1]) and "Workspace prepared by AgentWorks" in json.dumps(said[:1]),
+                   said)
+            held = broker.assignments()[0]
+            expect("the assignment records project, session, workspace and task", held["project"] ==
+                   "Synthetic project" and held["session_id"] == result["session"] and held["task"] == f"{ONE}#7",
+                   held)
             expect("revoked access no longer fetches",
                    run(path, "git", "fetch", "origin", env=dict(clean, GIT_SSL_CAINFO=str(cert),
                                                                   GIT_TERMINAL_PROMPT="0"), check=False).returncode != 0)
