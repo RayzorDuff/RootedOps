@@ -4,12 +4,16 @@ Part of [AgentWorks](../engineering/specifications/agentworks.md), the RootedOps
 
 Use this standalone operator helper when a new repository is approved for one or more native Omnigent accounts. It prepares local deploy-key access only; it does not change GitHub permissions, create a project/session, start Omnigent, or authenticate the GitHub CLI. It can be used independently of an Omnigent component rollout.
 
+## Repository identity after the BookWorks federation
+
+Historical links and authorization examples that predate the federation refer to the repository now named `RayzorDuff/BookWorks-Legacy`, not the newly named generic engine. Historical files under `docs/engineering/archive/source/` and `releases/archive/` retain their original wording as evidence. Confirm the current repository name, stable ID, visibility and explicit authorization before using a command; no legacy grant is implied. Replace `OWNER/REPOSITORY` in the examples with the approved target.
+
 ## Prepare a new repository
 
 From an updated RootedOps checkout, as the trusted operator, select only the authorized workers and repository. Use the actual GitHub owner/repository spelling (without a URL or .git suffix). If a worker needs read-only access, omit `--write`. This flag changes the printed registration instruction only.
 
 ```bash
-repo=RayzorDuff/BookWorks
+repo=OWNER/REPOSITORY
 sudo -v
 for worker in ai-edanks ai-dank ai-rooted; do
     sudo -n -H -u "$worker" -- python3 - prepare "$repo" --apply --write \
@@ -26,7 +30,7 @@ Legacy per-repository aliases such as `github-mailflow` and their routes are not
 ## Verify after GitHub registration
 
 ```bash
-repo=RayzorDuff/BookWorks
+repo=OWNER/REPOSITORY
 sudo -v
 for worker in ai-edanks ai-dank ai-rooted; do
     sudo -n -H -u "$worker" -- python3 - verify "$repo" --push-dry-run \
