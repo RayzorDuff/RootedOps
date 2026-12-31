@@ -59,7 +59,7 @@ In global mode a snapshot taken before a readiness failure is still uploaded and
 
 Each run keeps a private directory with `events.jsonl`, service states before and after, and `status.json`; `last-success` names the newest fully successful timestamp. They hold names, states and codes, not credentials or document names. RootedOps has no built-in notification service: failures print `ALERT:` lines to standard error, so make sure the scheduler mails or records them, or set `BACKUP_ALERT_COMMAND`. Outages that start between backups are not detected by this script; use external uptime monitoring for that.
 
-The backup account needs noninteractive sudo for Docker and for the access probes (`sudo -n setpriv`, `sudo -n stat`).
+The backup account needs noninteractive sudo for Docker and for the access probes, which run `sh`, `setpriv`, `stat` and `ls` through `sudo -n`. Check this with the preflight-only run below before relying on the schedule.
 
 To run every check without stopping, capturing, uploading data or pruning:
 
