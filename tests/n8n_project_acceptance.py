@@ -24,6 +24,7 @@ NAME = "sg-accept-n8n"
 IMAGE = os.environ.get("N8N_IMAGE", "n8nio/n8n:latest")
 PROBE = "SyntheticProbe01"
 SLOW = "SyntheticSlow001"
+CUT = "SyntheticCut0001"
 DB_IMAGE = os.environ.get("SG_DB_IMAGE", "postgres:16")
 DATABASE = "sg-accept-n8n-db"
 SCHEDULED = "SyntheticTimer01"
@@ -85,7 +86,9 @@ def apply_publication(n8n, expected_served, label):
         time.sleep(5)
         status = webhook()
         record(f"WEBHOOK_STATUS_BEFORE_RESTART[{label}]", status)
-        if expected_served:
+        # Only a first publication is certain to be unserved: webhooks registered earlier
+        # stay registered and answer again as soon as the database says published.
+        if label == "publishing":
             expect(status != 200, f"without a restart the running instance does not serve it: {label}")
         n8n.restart()
     expect(settles(expected_served), f"{label} takes effect in the running instance")
@@ -330,14 +333,18 @@ def writer_fence(n8n, project, work, needs_restart):
                        "parameters": {"path": "synthetic-slow", "options": {}}},
                       {"id": "2", "name": "Hold", "type": "n8n-nodes-base.wait", "typeVersion": 1.1,
                        "position": [200, 0], "webhookId": "synthetic-slow-wait",
-                       "parameters": {"amount": 30, "unit": "seconds"}}],
+                       "parameters": {"amount": 150, "unit": "seconds"}}],
             "connections": {"Hook": {"main": [[{"node": "Hold", "type": "main", "index": 0}]]}}}
     drill = work / "drill"
     drill.mkdir()
     shutil.copy(project / "zz_probe.json", drill)
     (drill / "zz_slow.json").write_text(json.dumps(slow))
-    cli("import:workflow", data=json.dumps([slow]))
+    cut = json.loads(json.dumps(slow).replace("synthetic-slow", "synthetic-cut").replace('"amount": 150', '"amount": 60'))
+    cut.update(id=CUT, name="Synthetic - Cut off")
+    (drill / "zz_cut.json").write_text(json.dumps(cut))
+    cli("import:workflow", data=json.dumps([slow, cut]))
     n8n.publish(SLOW)
+    n8n.publish(CUT)
     if needs_restart:
         n8n.restart()
     expect(settles(True) and settles(True, path="synthetic-slow"), "the synthetic writers are served")
@@ -346,7 +353,7 @@ def writer_fence(n8n, project, work, needs_restart):
 
     def fence(state, **options):
         values = dict(container=DATABASE, database="signaturegate", n8n_container=NAME, workflows_dir=drill,
-                      docker_cmd=["docker"], drain_seconds=90, n8n_restart=needs_restart)
+                      docker_cmd=["docker"], drain_seconds=300, n8n_restart=needs_restart)
         return fencing.Fence(work / state, **{**values, **options})
 
     def refused(action):
@@ -362,10 +369,10 @@ def writer_fence(n8n, project, work, needs_restart):
         expect(refused(lambda: forbidden.engage("synthetic")) and forbidden.record() is None
                and publication() == original, "without restart permission the fence changes nothing")
 
-    def start_execution():
-        expect(webhook("synthetic-slow") == 200, "a slow execution is started")
+    def start_execution(workflow_id=SLOW, path="synthetic-slow"):
+        expect(webhook(path) == 200, "a slow execution is started")
         for _ in range(20):
-            if n8n.running_executions([SLOW]):
+            if n8n.running_executions([workflow_id]):
                 return
             time.sleep(1)
         raise SystemExit("FAILED: the slow execution is not visible as running")
@@ -382,8 +389,8 @@ def writer_fence(n8n, project, work, needs_restart):
     expect(execution_statuses(SLOW)[-1] == "success", "the in-flight execution finished instead of being cut off")
     stopped = publication()
     expect(not any(stopped[w["id"]] for w in recorded), "the writers are unpublished")
-    expect({k: v for k, v in stopped.items() if k not in (PROBE, SLOW)}
-           == {k: v for k, v in original.items() if k not in (PROBE, SLOW)}, "no other workflow was touched")
+    expect({k: v for k, v in stopped.items() if k not in (PROBE, SLOW, CUT)}
+           == {k: v for k, v in original.items() if k not in (PROBE, SLOW, CUT)}, "no other workflow was touched")
     expect(settles(False) and settles(False, path="synthetic-slow"), "the running instance no longer serves them")
     expect(resumed.network_rejected(), "network database access is rejected")
 
@@ -409,13 +416,13 @@ def writer_fence(n8n, project, work, needs_restart):
     expect(settles(True) and settles(True, path="synthetic-slow"), "the running instance serves them again")
 
     # An execution cut off by a crash must not block the next fence.
-    start_execution()
+    start_execution(CUT, "synthetic-cut")
     sh("docker", "kill", NAME)
     sh("docker", "start", NAME)
     n8n.restart()
     after_crash = fence("fence-after-crash")
     after_crash.engage("synthetic")
-    record("EXECUTION_STATUS_AFTER_CRASH", execution_statuses(SLOW)[-1])
+    record("EXECUTION_STATUS_AFTER_CRASH", execution_statuses(CUT)[-1])
     after_crash.release()
     expect(publication() == original and settles(True), "fencing works after a crash mid-execution")
     print("N8N_WRITER_FENCE_ACCEPTANCE=ok")
