@@ -164,7 +164,16 @@ if cmd == "exec":
     stdin = False
     if rest[0] == "-i":
         stdin, rest = True, rest[1:]
+    if rest[0] == "--user":
+        rest = rest[2:]
     target, rest = rest[0], rest[1:]
+    if target == "omnigent" and rest[0] == "sh":
+        log("source_read", files=rest[4:])
+        save()
+        if S.get("unreadable_mount"):
+            OUT.write((rest[4] + "\n").encode())
+            sys.exit(1)
+        sys.exit(0)
     if target.startswith("omnigent-restore-check-"):
         r = S["restore"].get(target)
         if r is None:

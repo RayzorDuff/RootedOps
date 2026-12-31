@@ -13,7 +13,7 @@ permissions:
   contents: read
 env:
   # Reviewed SignatureGate revision with the planning contract (SignatureGate #64).
-  SIGNATUREGATE_REVISION: 4233430fa279e401a94ac529f068c28235c21e00
+  SIGNATUREGATE_REVISION: 3b0cee03b4e172b3fbc251423447c88d4dc00de7
 jobs:
   disposable-database:
     runs-on: ubuntu-latest

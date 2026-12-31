@@ -19,6 +19,8 @@ import os
 from pathlib import Path
 import re
 import secrets
+import socket
+import ssl
 import subprocess
 import tempfile
 import urllib.error
@@ -42,13 +44,79 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def user_agent():
+    """Who is calling, truthfully. Edge filters commonly refuse the unnamed Python default (#379)."""
+    here = Path(__file__).resolve().parent
+    for path, read in ((here / "agentworks-release.json", lambda text: json.loads(text)["version"]),
+                       (here.parent / "config/agentworks/VERSION", str.strip)):
+        try:
+            return "RootedOps-AgentWorks/" + re.sub(r"[^0-9A-Za-z.-]", "", read(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return "RootedOps-AgentWorks/unknown"
+
+
 def post_form(url, form, *, context=None):
     """One form POST to the identity provider. Redirects are not followed."""
     handlers = [_NoRedirect] + ([urllib.request.HTTPSHandler(context=context)] if context else [])
     request = urllib.request.Request(url, data=urllib.parse.urlencode(form).encode(),
-                                     headers={"Accept": "application/json"})
+                                     headers={"Accept": "application/json", "User-Agent": user_agent()})
     with urllib.request.build_opener(*handlers).open(request, timeout=30) as response:
         return json.loads(response.read(65536))
+
+
+# The only values repeated from a provider's refusal: RFC 6749 section 5.2.
+OAUTH_ERRORS = ("invalid_request", "invalid_client", "invalid_grant", "unauthorized_client",
+                "unsupported_grant_type", "invalid_scope")
+HINTS = {"invalid_client": "check client_id, that the provider is a public client, and the redirect URI",
+         "invalid_grant": "the code expired, was already used, or does not match this request"}
+
+
+def exchange_failure(exc):
+    """(category, explanation) for a failed token request. Nothing else from the request or reply is kept."""
+    if isinstance(exc, urllib.error.HTTPError):
+        try:
+            code = json.loads(exc.read(65536)).get("error")
+        except (OSError, ValueError, AttributeError):
+            code = None
+        if code in OAUTH_ERRORS:
+            return code, f"the provider answered {code} (HTTP {exc.code}): {HINTS.get(code, 'check the provider')}"
+        if 300 <= exc.code < 400:
+            return "redirect", f"token_endpoint answered with a redirect (HTTP {exc.code}); configure its final address"
+        return "http", (f"HTTP {exc.code} without an OAuth answer: a proxy or firewall in front of the provider "
+                        "may have refused the request, or token_endpoint is wrong")
+    if isinstance(exc, ValueError):
+        return "malformed", "the reply was not JSON; check token_endpoint"
+    reason = getattr(exc, "reason", exc)
+    if isinstance(reason, ssl.SSLError):
+        return "tls", "the TLS connection could not be verified"
+    if isinstance(reason, (TimeoutError, socket.timeout)):
+        return "timeout", "the provider did not answer in time"
+    return "unreachable", "the provider could not be reached from this host"
+
+
+def probe(config, post=post_form):
+    """Send one deliberately invalid code. The expected answer is invalid_grant, and nothing is granted.
+
+    A pass shows only that the token endpoint is reachable from this host as AgentWorks (network,
+    edge and TLS) and refuses the code. Authentik answers invalid_client for an unknown or
+    confidential client or a wrong redirect URI, so those fail here; it answers invalid_grant when
+    the authorization-code grant is not enabled, so that passes. Sign-in, consent, the signing key,
+    claims and approver are not exercised. Only a real approval shows that authorization works.
+    """
+    form = {"grant_type": "authorization_code", "code": "agentworks-check-" + secrets.token_hex(8),
+            "code_verifier": secrets.token_urlsafe(64), "client_id": config["client_id"],
+            "redirect_uri": config["redirect_uri"]}
+    try:
+        post(config["token_endpoint"], form)
+    except (OSError, ValueError) as exc:
+        category, detail = exchange_failure(exc)
+        if category == "invalid_grant":
+            return {"ok": True, "category": category,
+                    "detail": "the token endpoint is reachable and refused an invalid code as expected; "
+                              "live authorization was not tested"}
+        return {"ok": False, "category": category, "detail": detail}
+    return {"ok": False, "category": "accepted", "detail": "the token endpoint accepted an invalid code"}
 
 
 def digest(plan):
@@ -144,11 +212,14 @@ class Launch:
                 "client_id": self.config["client_id"], "redirect_uri": self.config["redirect_uri"]}
         try:
             reply = self.post(self.config["token_endpoint"], form)
+        except (OSError, ValueError) as exc:
+            detail = exchange_failure(exc)[1]
+        else:
             token = reply.get("id_token") if isinstance(reply, dict) else None
-        except (OSError, ValueError):   # the reply is not repeated: it can carry provider detail
-            token = None
-        self.lib.require(token, "The identity provider did not accept the approval code; preview and approve again")
-        return token
+            if token:
+                return token
+            detail = "the reply had no ID token; check the signing key and the openid scope"
+        raise self.lib.Refused(f"The approval code could not be exchanged: {detail}. Preview and approve again.")
 
     # ------------------------------------------------------------- planning
 
@@ -279,7 +350,8 @@ class Launch:
         for name, repo in plan["repositories"].items():
             require(self.broker.discover(name) == repo["id"], f"{name} is now a different repository")
         names = [plan["primary"]] + [n for n in plan["repositories"] if n != plan["primary"]]
-        task = f"{plan['primary']}#{plan['issue']}" if plan.get("issue") else None
+        task = f"{plan['primary']}#{plan['issue']}" if plan.get("issue") else \
+            f"project: {plan['project']}" if plan.get("project") else None
         # assign() refuses anything the account is not (or no longer) authorized for.
         self.broker.assign(launch_id, account, plan["workspace"],
                            {n: plan["repositories"][n]["capabilities"] for n in names},

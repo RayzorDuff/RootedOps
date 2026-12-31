@@ -1,18 +1,23 @@
 """AgentWorks deployment coordinator (#344), against a throwaway install root and home."""
 import contextlib
+import http.server
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+import unittest.mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+import agentworks_coordinator as coordinator  # noqa: E402
 import agentworks_deploy as deploy  # noqa: E402
 import agentworks_release as release  # noqa: E402
 
@@ -204,6 +209,84 @@ class DeployTests(unittest.TestCase):
         self.assertEqual(release.identity(export), {"version": release.version(export), "revision": self.sha,
                                                     "clean": True})
         self.assertEqual(release.problems(export), [])
+
+
+class HostLauncherTests(unittest.TestCase):
+    """A host keeps the launcher it loaded, so a deployment must be able to see that it is old (#380)."""
+
+    def test_a_host_that_has_not_loaded_the_installed_launcher_is_not_current(self):
+        import omnigent_github_client as client
+        import omnigent_github_host as host
+        with tempfile.TemporaryDirectory() as tmp:
+            home, root = Path(tmp, "home"), Path(tmp, "root")
+            libexec = root / deploy.LIBEXEC
+            libexec.mkdir(parents=True)
+            for name in ("omnigent_github_client.py", "omnigent_github_host.py"):
+                shutil.copyfile(ROOT / "scripts" / name, libexec / name)
+
+            proc = Path(tmp, "proc")
+
+            def running(pid, command):
+                (proc / str(pid)).mkdir(parents=True, exist_ok=True)
+                (proc / str(pid) / "cmdline").write_bytes(command)
+
+            def current():
+                return client.host_current(home, client.code_id(libexec), proc)
+
+            self.assertFalse(current())  # a host from before this record existed
+            host.record_launcher(client, home)
+            running(os.getpid(), b"python\0-P\0/usr/local/libexec/rootedops-github/omnigent_github_host.py\0")
+            self.assertTrue(current())
+            running(os.getpid(), b"something-else\0")  # the record outlived its process, as after a rollback
+            self.assertFalse(current())
+            running(os.getpid(), b"omnigent_github_host.py\0")
+            with open(libexec / "omnigent_github_client.py", "a") as handle:
+                handle.write("# upgraded\n")
+            self.assertFalse(current())
+
+
+class LaunchPageProbeTests(unittest.TestCase):
+    """The public acceptance request: it names itself, and each failure reads differently (#379)."""
+
+    def probe(self, status, body, listed=True):
+        seen = []
+
+        class Edge(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append(dict(self.headers))
+                refused = self.headers["User-Agent"].startswith("Python-urllib")
+                self.send_response(403 if refused else status)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Edge)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        joint = coordinator.Coordinator()
+        joint.launch_override_listed = lambda: listed
+        try:
+            joint.launch_page(f"http://127.0.0.1:{server.server_port}/agentworks/launch")
+        except coordinator.CoordinationError as exc:
+            return str(exc), seen
+        return None, seen
+
+    def test_only_the_page_itself_passes(self):
+        failure, seen = self.probe(200, b"<h1>Start a worker</h1>")
+        self.assertIsNone(failure)
+        self.assertEqual(seen[0]["Accept"], "text/html")
+        self.assertTrue(seen[0]["User-Agent"].startswith("RootedOps-AgentWorks/"))
+        for status, listed, text in ((200, True, "can read docker/omnigent/enforcement"),
+                                     (200, False, "compose_override_files"), (403, True, "firewall"),
+                                     (404, True, "HTTP 404"), (502, True, "HTTP 502")):
+            failure, _ = self.probe(status, b"<html>secret-marker</html>", listed)
+            self.assertIn(text, failure)
+            self.assertNotIn("secret-marker", failure)
+            if listed:
+                self.assertNotIn("compose_override_files", failure)
 
 
 if __name__ == "__main__":

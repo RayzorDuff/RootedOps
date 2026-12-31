@@ -47,6 +47,21 @@ function addRepository(value = "", profile = "develop") {
   $("repositories").append(row);
 }
 
+// Puts back what the operator entered, so that a failed or cancelled approval costs no retyping.
+function restore() {
+  const { form, request } = state;
+  if (!form) return;
+  for (const key of ["project", "agent", "model", "permission", "task", "hours"]) {
+    if (form[key] !== undefined && form[key] !== "") $(key).value = form[key];
+  }
+  if (!request) return;
+  if (request.host_id) $("host").value = request.host_id;
+  $("issue").value = request.issue || "";
+  const rows = Object.entries(request.repositories || {});
+  if (rows.length) $("repositories").replaceChildren();
+  for (const [name, profiles] of rows) addRepository(name, profiles.join(","));
+}
+
 function describe(plan) {
   if (plan.action === "renew") {
     return [`Renew assignment ${plan.assignment} on account ${plan.account}`,
@@ -124,11 +139,47 @@ async function waitForRunner(session) {
   }
 }
 
+// Before the task, only the agent process may be unverified: it need not exist yet. It is checked again after.
+function judge(report) {
+  const lines = report.split("\n");
+  if (!/^(READY|UNVERIFIED|DEGRADED)/.test(lines[lines.length - 1])) {
+    throw new Error("The session cannot be checked: the installed AgentWorks is older than this page. "
+      + "Finish the deployment, restart the worker host and start another launch.");
+  }
+  const bad = lines.filter((line) => line.startsWith("FAIL")
+    || (line.startsWith("UNKNOWN") && !line.startsWith("UNKNOWN harness process")));
+  if (bad.length) throw new Error(`The session is not ready. ${bad.join(" | ")}`);
+}
+
+const check = (session) => shell(session,
+  `cd ${quote(state.plan.session_workspace)} && (rootedops-workspace check || true)`);
+
+// What the agent process itself started with, once it exists. The task is already sent, so this only reports.
+async function confirmHarness(session) {
+  let lines = [];
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try { lines = (await check(session)).split("\n").filter((line) => / harness process: /.test(line)); }
+    catch { lines = []; }
+    if (lines.length && !lines.some((line) => line.startsWith("UNKNOWN"))) break;
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+  }
+  if (lines.some((line) => line.startsWith("FAIL"))) {
+    fail("The agent started without the connector restrictions. Stop the session and revoke the access.");
+  }
+  log(lines.length && lines.every((line) => line.startsWith("OK"))
+    ? "Agent process: started with the connector settings."
+    : `Not verified: ${lines.join(" | ") || "what the agent process started with"}. `
+      + "Run rootedops-workspace check and /mcp in the session.");
+}
+
 async function verify(session) {
   const plan = state.plan;
   await waitForRunner(session);
   const account = await shell(session, "id -un");
   if (account !== plan.account) throw new Error(`The session runs as ${account}, not ${plan.account}`);
+  // Managed routing, launcher age, connector settings, binding, identity, broker credential and gh read.
+  const report = await check(session);
+  judge(report);
   const status = JSON.parse(await shell(session, "rootedops-workspace status"));
   const held = status.assignment || {};
   if (!status.managed || held.id !== plan.launch_id || held.session_id !== session) {
@@ -210,7 +261,8 @@ async function launch() {
       await api("POST", `/v1/sessions/${session}/events`,
         { type: "message", data: { role: "user", content: [{ type: "input_text", text: prompt() }] } });
     });
-    log(`Ready. Access expires ${approval.assignment.expires_at}.`);
+    await step("harness", "Check the agent process", () => confirmHarness(session));
+    log(`Task sent. Access expires ${approval.assignment.expires_at}.`);
     const link = document.createElement("a");
     link.href = `/c/${encodeURIComponent(session)}`;
     link.textContent = "Open the worker session";
@@ -277,6 +329,7 @@ async function fill() {
   $("hours").max = options.max_hours;
   $("hours").value = Math.min(8, options.max_hours);
   addRepository();
+  restore();
 }
 
 $("add").onclick = () => addRepository("", "read");
@@ -308,11 +361,13 @@ $("form").onsubmit = async (event) => {
   const rows = [...$("repositories").children].map((r) => [r.children[0].value.trim(), r.children[1].value.split(",")]);
   state = { form: { project: $("project").value.trim(), agent: $("agent").value, model: $("model").value.trim(),
     permission: $("permission").value, task: $("task").value.trim(), hours: Number($("hours").value) } };
+  save();  // before anything can fail
   try {
     if (new Set(rows.map((r) => r[0])).size !== rows.length) throw new Error("A repository is listed twice");
     state.request = { host_id: $("host").value, repositories: Object.fromEntries(rows), primary: rows[0][0],
       project: state.form.project, hours: state.form.hours,
       issue: $("issue").value ? Number($("issue").value) : null };
+    save();
     review(await agentworks("plan", state.request));
   } catch (error) { fail(error); }
 };

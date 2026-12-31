@@ -18,12 +18,18 @@ Use a new clone, so an existing checkout with local changes is left alone.
 ```bash
 export SHA=FULL_40_CHARACTER_APPROVED_COMMIT
 git clone https://github.com/RayzorDuff/RootedOps.git ~/agentworks-release
-cd ~/agentworks-release && git checkout --detach "$SHA"
+cd ~/agentworks-release && (umask 022 && git checkout --detach "$SHA")
 test "$(git rev-parse HEAD)" = "$SHA" && test -z "$(git status --porcelain)" \
   && python3 scripts/agentworks_release.py manifest > ~/agentworks-manifest-"$SHA".json
 ```
 
 Keep this checkout at `$SHA` until the deployment is accepted: rollback uses it.
+
+**This checkout is live.** A running server with the launch page or enforcement override mounts files from it, so a new checkout changes what the server reads before anything is deployed:
+
+- Start no browser launches from the checkout until deployment and the worker host restarts are finished.
+- If `preflight` fails, or you postpone, check the previous revision back out.
+- Always check out with `umask 022`. A file rewritten under `umask 077` is unreadable to the server until a rollout repairs it, and a rollback repairs nothing.
 
 ### 2. Discover what is installed (read-only)
 
@@ -54,7 +60,7 @@ ps -o user,pid,etime,args -u ai-rooted,ai-dank,ai-edanks | grep -Ei 'claude|code
 
 `store_missing` on a first installation is expected: skip this step, and the deployment command creates the store and holds work itself.
 
-The hold stops orchestrated dispatch only. It does not stop someone starting a session in the web UI, so tell the people who use it. Wait for running work to finish. Deployment does not restart worker hosts, so idle and interactive sessions survive it; a server `recreate` interrupts their connection briefly.
+The hold stops orchestrated dispatch only. It does not stop someone starting a session in the web UI, so tell the people who use it. Wait for running work to finish. Deployment and rollback do not restart worker hosts, so idle and interactive sessions survive; a server `recreate` interrupts their connection briefly. Running sessions use the newly installed `git` and `gh` helpers from their next command, and a command that meets the broker restarting fails and can be run again. Assignments are in the broker database, which is neither replaced nor restored.
 
 ### 4. Prepare backups
 
@@ -69,7 +75,7 @@ sudo python3 scripts/agentworks_deploy.py preflight --approved-sha "$SHA"
 sudo python3 scripts/agentworks_deploy.py deploy --approved-sha "$SHA"
 ```
 
-`preflight` changes nothing that is installed (it exports the commit under `/var/lib/agentworks/releases`). Require `"ok": true`, read `would_change`, and check that `active_work` is empty.
+`preflight` changes nothing that is installed (it exports the commit under `/var/lib/agentworks/releases`). With launch settings present it also sends one deliberately invalid code to the identity provider's token endpoint and stops if the answer is not `invalid_grant`. Passing shows the endpoint is reachable from this host and refuses that code. It is **not** a test of authorization: sign-in, consent, signing keys, claims, the approver and whether the code grant is enabled are only shown by a real launch. A checkout made under `umask 077` is fine: the rollout adds read permission to the tracked files the server mounts, and nothing else. Require `"ok": true`, read `would_change`, and check that `active_work` is empty.
 
 It stops before changing anything if work is active or a preflight fails. After a failure or interruption, run the same command again or [roll back](#rollback). Keep the output: it names the backup directory and `restart_when_idle`.
 
@@ -89,7 +95,7 @@ For each account in `restart_when_idle`, and only when it has no running session
 sudo systemctl --user -M ai-dank@ restart omnigent-host.service
 ```
 
-Then confirm every worker host shows online in Omnigent. An account that is busy can be restarted later; until then it keeps its previous host settings.
+Then confirm every worker host shows online in Omnigent. The list names every worker whose running host has not loaded the installed launcher. An account that is busy can be restarted later; until then it keeps the previous launcher and environment, and browser launches on it are refused.
 
 ### 8. Accept, then release the hold
 
@@ -102,7 +108,7 @@ python3 scripts/ai_worker_orchestration.py resume-work
 ## Acceptance checklist
 
 - [ ] `sudo python3 scripts/agentworks_deploy.py deploy --approved-sha "$SHA"` run again reports `"changed": []` and every check true.
-- [ ] `python3 scripts/agentworks_release.py installed /usr/local/libexec/rootedops-github` shows the version in `config/agentworks/VERSION` (0.1.1) and `$SHA`.
+- [ ] `python3 scripts/agentworks_release.py installed /usr/local/libexec/rootedops-github` shows the version in `config/agentworks/VERSION` (0.1.2) and `$SHA`.
 - [ ] `bash scripts/omnigent_rollout.sh verify` passes.
 - [ ] Sign-in through the production identity provider works, and a conversation from before the deployment opens with its history.
 - [ ] Every worker host is online under the same name as before.
@@ -154,7 +160,7 @@ It exports the commit to a root-owned `/var/lib/agentworks/releases/SHA` and run
 
 Security acceptance includes the GitHub App: deployment fails if the installation cannot be reached for an authorized repository, or lacks a permission that a repository policy or active assignment scope asks for. Fix the installation permissions or narrow the scope, then run the command again.
 
-Rollback restores the broker files, unit, boot retry and worker drop-ins saved before that deployment. If it applied an Omnigent rollout, it also runs the configuration rollback for that receipt (environment and agent directory). Compose definitions come from the operator's checkout, so to restore those, check out the previous revision and apply it with `omnigent_rollout.sh`. Databases are kept as they are; verified copies from before are in the backup directory.
+Rollback restores the broker files, unit, boot retry and worker drop-ins saved before that deployment. If it applied an Omnigent rollout, it also runs the configuration rollback for that receipt (environment and agent directory). The checkout is not changed by rollback: check out the previous revision (`umask 022`), even if the server was not recreated, because it still reads the new launch page. If a rollout was applied, then apply that revision with `omnigent_rollout.sh` to restore its Compose definitions. Databases are kept as they are; verified copies from before are in the backup directory.
 
 CI runs this on a disposable host with real systemd and accounts: upgrade from the first deployed release, fresh installation, repetition, service restart, interruption and resume, a killed process, a failed step, rollback and a newer-schema refusal, and the same for enabling the browser launch. It then runs the pinned Omnigent and PostgreSQL images with OIDC enforced against a stand-in issuer: rollout, repetition, rollback, a failure after the rollout, and that an existing conversation survives each. App permissions are checked against a fake GitHub. It does not run a real reboot, the production identity provider or GitHub.
 

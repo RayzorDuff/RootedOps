@@ -69,6 +69,10 @@ The [integration architecture](integration-architecture.md) applies. Host servic
 - Restores never reactivate task credentials, assignments or native sign-ins.
 - Signing in to Omnigent is not operator approval. A browser action that grants access needs an identity-provider approval of exactly what is granted, checked by the broker, and access that outlives an assignment is approved separately.
 
+## Managed sessions
+
+A session is managed only when all of these hold, and no tool may present it as managed otherwise: the current host launcher started it; account-synced connectors it can turn off are off; an active assignment is bound to it; its checkouts carry a commit identity; and Git and GitHub reads go through the broker. `rootedops-workspace check` reports this and keeps what it verified apart from what it could not: `READY`, `UNVERIFIED` or `DEGRADED`, never counting an unknown as passed. A browser launch sends no task while anything fails or is unknown, except the agent process itself, which may not exist yet and is checked afterwards. Work started or recovered by hand lacks an identity-provider approval, so it is at best `UNVERIFIED`. None of this is a security boundary between sessions of one Linux account.
+
 ## Maintenance responsibility
 
 AgentWorks is responsible for taking worker infrastructure out of service and returning it safely: holding new assignments, draining active workers, preserving unpublished work, stopping sessions programmatically, finding orphaned or stale processes, reporting resource use, restarting in dependency order, verifying readiness before releasing the hold, and rolling back or recovering from a partial window. No tool does this yet; [#331](https://github.com/RayzorDuff/RootedOps/issues/331) tracks it. Until then an operator does it by hand and confirms that no session is active before restarting a host service.
