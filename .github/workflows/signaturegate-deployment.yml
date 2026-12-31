@@ -17,8 +17,8 @@ on:
 permissions:
   contents: read
 env:
-  # Merged SignatureGate #65, which added the planning contract.
-  SIGNATUREGATE_REVISION: 4e71927e4d3d08648c9746ebeab44b30501b3e47
+  # PROBE ONLY: unmerged SignatureGate #62 + #68.
+  SIGNATUREGATE_REVISION: f2e73619291e3f633b55e45cc546c4d57a42f678
   # PostgreSQL 16.13, the installed server version.
   SG_DB_IMAGE: postgres@sha256:5d143123fdf80462d1778cd4f24b9f7ca13c87174bca19141fb194c5a1ebca59
 jobs:
