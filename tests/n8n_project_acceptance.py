@@ -26,6 +26,7 @@ PROBE = "SyntheticProbe01"
 SLOW = "SyntheticSlow001"
 DB_IMAGE = os.environ.get("SG_DB_IMAGE", "postgres:16")
 DATABASE = "sg-accept-n8n-db"
+SCHEDULED = "SyntheticTimer01"
 EXPECTED_VERSION = os.environ.get("N8N_EXPECTED_VERSION")
 
 
@@ -82,9 +83,50 @@ def apply_publication(n8n, expected_served, label):
     """Make a CLI publication change effective, proving whether this version needs the restart."""
     if n8n.publication_needs_restart():
         time.sleep(5)
-        expect((webhook() == 200) is not expected_served, f"without a restart the running instance ignores it: {label}")
+        status = webhook()
+        record(f"WEBHOOK_STATUS_BEFORE_RESTART[{label}]", status)
+        if expected_served:
+            expect(status != 200, f"without a restart the running instance does not serve it: {label}")
         n8n.restart()
     expect(settles(expected_served), f"{label} takes effect in the running instance")
+
+
+def execution_count(workflow_id):
+    script = ("const {DatabaseSync}=require('node:sqlite');"
+              "const db=new DatabaseSync('/home/node/.n8n/database.sqlite',{readOnly:true});"
+              "console.log(db.prepare('SELECT count(*) AS n FROM execution_entity WHERE workflowId=?')"
+              ".get(process.argv[1]).n)")
+    return int(sh("docker", "exec", NAME, "node", "-e", script, workflow_id).strip())
+
+
+def schedules(n8n):
+    """Whether a schedule trigger keeps firing after unpublishing, which decides if the fence must restart."""
+    workflow = {"id": SCHEDULED, "name": "Synthetic - Schedule", "active": False, "settings": {},
+                "nodes": [{"id": "1", "name": "Every", "type": "n8n-nodes-base.scheduleTrigger", "typeVersion": 1.2,
+                           "position": [0, 0], "parameters": {
+                               "rule": {"interval": [{"field": "seconds", "secondsInterval": 3}]}}},
+                          {"id": "2", "name": "Nothing", "type": "n8n-nodes-base.noOp", "typeVersion": 1,
+                           "position": [200, 0], "parameters": {}}],
+                "connections": {"Every": {"main": [[{"node": "Nothing", "type": "main", "index": 0}]]}}}
+    cli("import:workflow", data=json.dumps([workflow]))
+    n8n.publish(SCHEDULED)
+    if n8n.publication_needs_restart():
+        n8n.restart()
+
+    def runs_during(seconds=12):
+        before = execution_count(SCHEDULED)
+        time.sleep(seconds)
+        return execution_count(SCHEDULED) - before
+
+    time.sleep(5)
+    expect(runs_during() > 0, "the schedule runs while published")
+    n8n.unpublish(SCHEDULED)
+    time.sleep(5)
+    record("SCHEDULE_RUNS_IN_12S_AFTER_UNPUBLISH_WITHOUT_RESTART", runs_during())
+    if n8n.publication_needs_restart():
+        n8n.restart()
+        time.sleep(5)
+    expect(runs_during() == 0, "the schedule is stopped once unpublishing is applied")
 
 
 def installer(*arguments):
@@ -156,6 +198,8 @@ def main():
     apply_publication(n8n, True, "publishing the earlier version again")
     expect(n8n.export(PROBE)["activeVersionId"] == before[PROBE]["activeVersionId"],
            "the previously published version is the one published")
+
+    schedules(n8n)
 
     report = installer("plan", "--project-workflows", str(project))
     actions = {w["id"]: w["action"] for w in report["workflows"]}
@@ -267,8 +311,13 @@ def execution_statuses(workflow_id):
     return json.loads(sh("docker", "exec", NAME, "node", "-e", script, workflow_id).strip())
 
 
-def serving(n8n, ids):
-    return {wid: n8n.export(wid).get("activeVersionId") for wid in ids}
+def publication():
+    """Published version of every installed workflow, read in one query (each CLI export takes seconds)."""
+    script = ("const {DatabaseSync}=require('node:sqlite');"
+              "const db=new DatabaseSync('/home/node/.n8n/database.sqlite',{readOnly:true});"
+              "console.log(JSON.stringify(Object.fromEntries(db.prepare('SELECT id,activeVersionId FROM workflow_entity')"
+              ".all().map(r=>[r.id,r.activeVersionId||null]))))")
+    return json.loads(sh("docker", "exec", NAME, "node", "-e", script).strip())
 
 
 def writer_fence(n8n, project, work, needs_restart):
@@ -283,18 +332,20 @@ def writer_fence(n8n, project, work, needs_restart):
                        "position": [200, 0], "webhookId": "synthetic-slow-wait",
                        "parameters": {"amount": 30, "unit": "seconds"}}],
             "connections": {"Hook": {"main": [[{"node": "Hold", "type": "main", "index": 0}]]}}}
-    (project / "zz_slow.json").write_text(json.dumps(slow))
+    drill = work / "drill"
+    drill.mkdir()
+    shutil.copy(project / "zz_probe.json", drill)
+    (drill / "zz_slow.json").write_text(json.dumps(slow))
     cli("import:workflow", data=json.dumps([slow]))
     n8n.publish(SLOW)
     if needs_restart:
         n8n.restart()
     expect(settles(True) and settles(True, path="synthetic-slow"), "the synthetic writers are served")
-    ids = list(n8n.names())
-    original = serving(n8n, ids)
+    original = publication()
     expect(any(original.values()) and not all(original.values()), "the installation has both published and unpublished")
 
     def fence(state, **options):
-        values = dict(container=DATABASE, database="signaturegate", n8n_container=NAME, workflows_dir=project,
+        values = dict(container=DATABASE, database="signaturegate", n8n_container=NAME, workflows_dir=drill,
                       docker_cmd=["docker"], drain_seconds=90, n8n_restart=needs_restart)
         return fencing.Fence(work / state, **{**values, **options})
 
@@ -309,7 +360,7 @@ def writer_fence(n8n, project, work, needs_restart):
     if needs_restart:
         forbidden = fence("fence-forbidden", n8n_restart=False)
         expect(refused(lambda: forbidden.engage("synthetic")) and forbidden.record() is None
-               and serving(n8n, ids) == original, "without restart permission the fence changes nothing")
+               and publication() == original, "without restart permission the fence changes nothing")
 
     def start_execution():
         expect(webhook("synthetic-slow") == 200, "a slow execution is started")
@@ -329,7 +380,10 @@ def writer_fence(n8n, project, work, needs_restart):
     resumed.engage("synthetic")
     expect(resumed.record()["workflows"] == recorded, "the rerun keeps the first recorded publication state")
     expect(execution_statuses(SLOW)[-1] == "success", "the in-flight execution finished instead of being cut off")
-    expect(not any(serving(n8n, [w["id"] for w in recorded]).values()), "the writers are unpublished")
+    stopped = publication()
+    expect(not any(stopped[w["id"]] for w in recorded), "the writers are unpublished")
+    expect({k: v for k, v in stopped.items() if k not in (PROBE, SLOW)}
+           == {k: v for k, v in original.items() if k not in (PROBE, SLOW)}, "no other workflow was touched")
     expect(settles(False) and settles(False, path="synthetic-slow"), "the running instance no longer serves them")
     expect(resumed.network_rejected(), "network database access is rejected")
 
@@ -351,7 +405,7 @@ def writer_fence(n8n, project, work, needs_restart):
         base.N8n.publish = real
     result = fencing.from_record(work / "fence").release()
     expect(result["hba_restored_exactly"], "database access rules are restored exactly")
-    expect(serving(n8n, ids) == original, "the original publication state and versions are restored")
+    expect(publication() == original, "the original publication state and versions are restored")
     expect(settles(True) and settles(True, path="synthetic-slow"), "the running instance serves them again")
 
     # An execution cut off by a crash must not block the next fence.
@@ -363,7 +417,7 @@ def writer_fence(n8n, project, work, needs_restart):
     after_crash.engage("synthetic")
     record("EXECUTION_STATUS_AFTER_CRASH", execution_statuses(SLOW)[-1])
     after_crash.release()
-    expect(serving(n8n, ids) == original and settles(True), "fencing works after a crash mid-execution")
+    expect(publication() == original and settles(True), "fencing works after a crash mid-execution")
     print("N8N_WRITER_FENCE_ACCEPTANCE=ok")
 
 
