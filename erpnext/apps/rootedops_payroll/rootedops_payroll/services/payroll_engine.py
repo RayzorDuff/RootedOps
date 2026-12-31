@@ -3458,7 +3458,7 @@ def rebuild_hourly_salary_slip(
         "colorado_ui_employer": colorado_ui_employer,
         "colorado_ui_taxable_wages": colorado_ui_detail["taxable_wages"],
         "colorado_ui_excess_wages": colorado_ui_detail["excess_wages"],
-        "colorado_ui_ytd_before_period": colorado_ui_ytd_before,
+        "colorado_ui_ytd_before_period": ytd_before,
         "colorado_ui_profile": colorado_ui_profile,
         "colorado_famli_employer": colorado_famli["employer_expense"],
         "colorado_famli_statutory_employer": colorado_famli["statutory_employer_premium"],

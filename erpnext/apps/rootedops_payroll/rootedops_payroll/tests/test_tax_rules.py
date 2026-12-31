@@ -5,6 +5,8 @@ Expected amounts are worked by hand from IRS Publication 15-T (Worksheet 1A for
 """
 
 import ast
+import builtins
+import symtable
 import json
 import shutil
 import tempfile
@@ -207,6 +209,27 @@ class Imports(unittest.TestCase):
                         continue
                     with self.subTest(file=str(path.relative_to(app)), name=alias.name):
                         self.assertIn(alias.name, defined(module))
+
+    def test_no_name_is_used_without_being_defined(self):
+        """Frappe-only modules are never imported here, so look for stale names statically."""
+        app = Path(__file__).resolve().parents[1]
+        # Present before this check existed; not part of payroll.
+        known = {("plaid_history.py", "PlaidAPIError")}
+
+        for path in app.rglob("*.py"):
+            top = symtable.symtable(path.read_text(), str(path), "exec")
+            defined = {s.get_name() for s in top.get_symbols()
+                       if s.is_assigned() or s.is_imported() or s.is_namespace()}
+            tables = [top]
+            while tables:
+                table = tables.pop()
+                tables.extend(table.get_children())
+                for symbol in table.get_symbols():
+                    name = symbol.get_name()
+                    if (symbol.is_referenced() and (symbol.is_global() or table is top) and name not in defined
+                            and not hasattr(builtins, name) and not name.startswith("__")
+                            and (path.name, name) not in known):
+                        self.fail(f"{path.relative_to(app)}: {table.get_name()} uses undefined {name}")
 
 
 if __name__ == "__main__":
