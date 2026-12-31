@@ -83,7 +83,7 @@ def main():
     sh("docker", "run", "-d", "--name", NAME, "-e", "N8N_ENCRYPTION_KEY=synthetic-only",
        "-e", "N8N_DIAGNOSTICS_ENABLED=false", IMAGE)
     for _ in range(120):
-        if subprocess.run(["docker", "exec", NAME, "wget", "-qO-", "http://127.0.0.1:5678/healthz"],
+        if subprocess.run(["docker", "exec", NAME, "wget", "-qO-", "http://127.0.0.1:5678/healthz/readiness"],
                           capture_output=True).returncode == 0:
             break
         time.sleep(1)
