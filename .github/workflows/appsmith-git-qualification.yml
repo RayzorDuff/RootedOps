@@ -29,13 +29,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: RayzorDuff/MushroomProcess
-          ref: 93058c4b2e0ab006c1c04778adf03069526aaa61
+          ref: 0b44337899c5c635cdc09a1b3ea70b33f3a3b03f
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: pip install playwright==1.55.0 && playwright install --with-deps chromium
+      # The committed export has objects sharing one gitSyncId, which loses a query on Pull (#219).
+      - run: python3 e2e/appsmith/unique_sync_ids.py appsmith/MushroomProcess.json appsmith/qualification-copy.json
       - name: Connect the imported application to a disposable Git server in place
         run: >-
+          E2E_EXPORT=appsmith/qualification-copy.json
           E2E_DATABASES=e2e_git E2E_JOURNEYS=navigation E2E_AFTER='python3 e2e/appsmith/git_connect.py'
           E2E_OUT="$RUNNER_TEMP/appsmith-git" e2e/appsmith/run.sh
       - if: always()
