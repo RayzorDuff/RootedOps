@@ -105,6 +105,8 @@ def employer_settings(company, payment_date):
             "rate_percent": flt(setting.ui_rate, 4) if liable else 0.0,
             "wage_base": flt(rules["colorado_ui"]["wage_base"], 2),
             "effective_date": str(setting.effective_from),
+            "rate_classification": setting.ui_rate_classification,
+            "components": {name: flt(setting.get(name), 4) for name in calc.UI_RATE_COMPONENTS} if liable else {},
         },
         "famli": {
             "enabled": int(participating),
@@ -325,6 +327,79 @@ def record_historical_payment_date(salary_slip, payment_date, evidence, apply=0)
         frappe.db.set_value("Salary Slip", slip.name, PAYMENT_DATE, payment_date, update_modified=False)
         slip.add_comment("Info", f"Payment date {payment_date} recorded. Evidence: {frappe.utils.escape_html(evidence)}")
     return result
+
+
+@frappe.whitelist()
+def configure_employer_tax_setting(values, apply=0):
+    """Create or correct one employer setting. Preview unless ``apply`` is set.
+
+    Repeating an applied change reports nothing to do. The account number is
+    never echoed back.
+    """
+    frappe.only_for(("System Manager", "Accounts Manager"))
+    values = frappe.parse_json(values)
+    fields = frappe.get_meta(SETTING)
+    unknown = [name for name in values if not fields.get_field(name)]
+    if unknown:
+        frappe.throw(_("Unknown setting fields: {0}").format(", ".join(sorted(unknown))))
+    key = {"company": values.get("company"), "effective_from": values.get("effective_from")}
+    if not all(key.values()):
+        frappe.throw(_("company and effective_from are required."))
+    name = frappe.db.get_value(SETTING, key)
+    doc = frappe.get_doc(SETTING, name) if name else frappe.new_doc(SETTING)
+
+    def normal(field, value):
+        kind = fields.get_field(field).fieldtype
+        if kind in ("Percent", "Float"):
+            return flt(value, 4)
+        if kind == "Check":
+            return cint(value)
+        if kind == "Date":
+            return str(getdate(value)) if value else ""
+        return "" if value is None else str(value)
+
+    changes = {}
+    for field, value in values.items():
+        before, after = normal(field, doc.get(field)), normal(field, value)
+        if before != after:
+            changes[field] = ["(set)" if before else "", "(set)"] if field == "ui_employer_account" else [before, after]
+    doc.update(values)
+    doc.validate()
+    action = "unchanged" if name and not changes else ("update" if name else "create")
+    if cint(apply) and action != "unchanged":
+        doc.save() if name else doc.insert()
+    return {"setting": name or f"{key['company']}-{key['effective_from']}", "action": action,
+            "changes": changes, "applied": bool(cint(apply)) and action != "unchanged"}
+
+
+@frappe.whitelist()
+def ui_premium_reconciliation(company, year, quarter):
+    """Read-only UI premium check for one quarter, by rate and component."""
+    frappe.only_for(("System Manager", "HR Manager", "Accounts Manager"))
+    first_month = 3 * (cint(str(quarter).lstrip("Q")) - 1) + 1
+    if first_month not in (1, 4, 7, 10):
+        frappe.throw(_("Quarter must be 1 to 4."))
+    first = getdate(f"{cint(year)}-{first_month:02d}-01")
+    last = frappe.utils.get_last_day(frappe.utils.add_months(first, 2))
+    groups, unrecorded = {}, []
+    for slip in slips_paid_between(company, first, last, fields=(PROVENANCE,)):
+        record = provenance_of(slip)
+        if not record:
+            unrecorded.append(slip.name)
+            continue
+        employer = record["employer"]
+        profile, ui = employer["ui_profile"], employer["colorado_ui"]
+        components = profile.get("components") or {}
+        rate = profile["rate_percent"] if profile["enabled"] else 0.0
+        group = groups.setdefault((rate, tuple(sorted(components.items()))), [0.0, 0.0])
+        group[0] += flt(ui["taxable_wages"])
+        group[1] += flt(ui["amount"])
+    return {
+        "company": company, "year": cint(year), "quarter": str(quarter),
+        "rates": [calc.ui_premium_reconciliation(rate, dict(components), taxable, paid, money)
+                  for (rate, components), (taxable, paid) in sorted(groups.items())],
+        "slips_without_record": unrecorded,
+    }
 
 
 # ------------------------------------------------------------ reporting

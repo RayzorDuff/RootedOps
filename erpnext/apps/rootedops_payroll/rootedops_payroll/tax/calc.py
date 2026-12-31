@@ -25,6 +25,37 @@ def _row(rows, amount):
     return chosen
 
 
+UI_RATE_COMPONENTS = (
+    "ui_base_rate", "ui_employment_support_rate", "ui_benefit_recovery_rate",
+    "ui_program_support_rate", "ui_workforce_development_rate", "ui_solvency_surcharge_rate",
+)
+
+
+def ui_component_problem(total_rate, components):
+    """The notice's components, when entered, must add up to its total rate."""
+    values = [Decimal(str(value or 0)) for value in components.values()]
+    if not any(values):
+        return None
+    difference = sum(values) - Decimal(str(total_rate or 0))
+    if abs(difference) >= Decimal("0.00005"):
+        return f"The UI rate components add up to {sum(values):.4f}%, not the total rate {float(total_rate or 0):.4f}%."
+    return None
+
+
+def ui_premium_reconciliation(total_rate, components, taxable, sum_of_payments, money=money):
+    """Compare per-payment premiums with the rate applied once to the quarter."""
+    on_quarter = money(float(taxable) * float(total_rate) / 100.0)
+    return {
+        "total_rate": total_rate,
+        "taxable_wages": money(taxable),
+        "premium_on_quarter_total": on_quarter,
+        "sum_of_payment_premiums": money(sum_of_payments),
+        "rounding_difference": money(on_quarter - float(sum_of_payments)),
+        # Each is rounded by itself, so these may not add up to the total to the cent.
+        "components": {name: money(float(taxable) * float(rate) / 100.0) for name, rate in components.items()},
+    }
+
+
 def capped_wages(gross, ytd_before, wage_base, money=money) -> float:
     """The part of this payment still under an annual wage limit."""
     remaining = max(0.0, float(wage_base) - float(ytd_before or 0))

@@ -9,7 +9,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import flt, getdate
 
-from rootedops_payroll.tax import rules as tax_rules
+from rootedops_payroll.tax import calc, rules as tax_rules
 
 
 class RootedOpsEmployerTaxSetting(Document):
@@ -54,6 +54,10 @@ class RootedOpsEmployerTaxSetting(Document):
         elif self.ui_status == "Liable":
             if flt(self.ui_rate) <= 0 or not self.ui_employer_account:
                 found.append("Enter the UI account and the rate from this year's rate notice.")
+            problem = calc.ui_component_problem(
+                self.ui_rate, {name: self.get(name) for name in calc.UI_RATE_COMPONENTS})
+            if problem:
+                found.append(problem)
             if not rules["colorado_ui"].get("wage_base_verified") and not self.ui_wage_base_confirmed:
                 found.append(
                     f"Confirm the {rules['tax_year']} UI wage base of {rules['colorado_ui']['wage_base']} "

@@ -33,9 +33,44 @@ Do this after [deploying the app](erpnext-deployment.md) and before preparing an
 
 3. **Add the 2027 employer setting** (search for *RootedOps Employer Tax Setting*). Effective 2027-01-01 to 2027-12-31.
    - FAMLI: participating or not; size; employee rate 0.43 %; employer rate 0.43 %, or 0 with fewer than 10 employees.
-   - UI: liable or not; account; the rate from the **2027 rate notice**. Do not carry the 2026 rate forward.
+   - UI: liable or not; account; the total rate and its components from that employer's **2027 rate notice**. Do not carry the 2026 rate forward.
    - Confirm the 2027 UI wage base against a CDLE publication and tick the box. The shipped value, $32,100, has not been checked against CDLE.
    - Name who verified it, when, and which notices.
+   The 2027 notices for both employers give the same computed rate (non-construction, CHRT), effective January 1, 2027. Enter it separately for each:
+
+   | Component | Field | % |
+   |---|---|--:|
+   | Base rate | `ui_base_rate` | 2.8500 |
+   | Employment Support Fund | `ui_employment_support_rate` | 0.0352 |
+   | Benefit Recovery Fund | `ui_benefit_recovery_rate` | 0.0480 |
+   | UI Program Support Fund | `ui_program_support_rate` | 0.1728 |
+   | Workforce Development Fund | `ui_workforce_development_rate` | 0.0640 |
+   | Solvency surcharge | `ui_solvency_surcharge_rate` | not listed (0) |
+   | **Total** | `ui_rate` | **3.1700** |
+
+   Components that do not add up to the total are refused. Instead of the form, the record can be previewed and then applied from the host; repeating it changes nothing. Type the account number only on the host, never into Git or an issue:
+
+   ```bash
+   read -rsp 'UI account: ' ACCOUNT; echo
+   VALUES="{'company': 'COMPANY NAME', 'effective_from': '2027-01-01', 'effective_to': '2027-12-31',
+     'famli_participation': 'PARTICIPATION', 'ui_status': 'Liable', 'ui_employer_account': '$ACCOUNT',
+     'ui_rate_classification': 'CHRT', 'ui_rate': 3.17, 'ui_base_rate': 2.85,
+     'ui_employment_support_rate': 0.0352, 'ui_benefit_recovery_rate': 0.048,
+     'ui_program_support_rate': 0.1728, 'ui_workforce_development_rate': 0.064,
+     'ui_wage_base_confirmed': 0, 'verified_by': 'NAME', 'verified_on': 'YYYY-MM-DD',
+     'evidence': '2027 CDLE rate notice'}"
+   run rootedops_payroll.services.tax_context.configure_employer_tax_setting --kwargs "{'values': $VALUES}"
+   # check the preview, then repeat with 'apply': 1
+   ```
+
+   Replace `PARTICIPATION` with `Participating` or `Not participating`, and add the FAMLI size and rates when participating. `ui_wage_base_confirmed` stays 0, and the record is refused, until the wage base is confirmed.
+
+   After each quarter, compare the premiums before filing; this reads only:
+
+   ```bash
+   run rootedops_payroll.services.tax_context.ui_premium_reconciliation --kwargs "{'company': 'COMPANY NAME', 'year': 2027, 'quarter': 1}"
+   ```
+
 4. Review each employee's elections. A W-4 exemption from 2026 lapses on February 16, 2027. For a **2027 DR 0004**, enter 2027 as the form year, line 3 as the annual tax credit and line 4 as extra withholding. Leave an older certificate as entered: its line 3 is still extra withholding. A new W-4 without a new DR 0004 revokes an earlier DR 0004.
 5. Run the read-only readiness check with the first 2027 payment date. Resolve every blocker and read every warning.
 

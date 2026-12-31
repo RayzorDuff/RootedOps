@@ -18,6 +18,13 @@
   "ui_status",
   "ui_employer_account",
   "ui_rate",
+  "ui_rate_classification",
+  "ui_base_rate",
+  "ui_employment_support_rate",
+  "ui_benefit_recovery_rate",
+  "ui_program_support_rate",
+  "ui_workforce_development_rate",
+  "ui_solvency_surcharge_rate",
   "ui_wage_base_confirmed",
   "evidence_section",
   "verified_by",
@@ -105,6 +112,47 @@
   {
    "fieldname": "ui_rate",
    "label": "UI Total Rate (%)",
+   "fieldtype": "Percent",
+   "precision": "4"
+  },
+  {
+   "fieldname": "ui_rate_classification",
+   "label": "UI Rate Classification",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "ui_base_rate",
+   "label": "Base Rate (%)",
+   "fieldtype": "Percent",
+   "precision": "4"
+  },
+  {
+   "fieldname": "ui_employment_support_rate",
+   "label": "Employment Support Fund (%)",
+   "fieldtype": "Percent",
+   "precision": "4"
+  },
+  {
+   "fieldname": "ui_benefit_recovery_rate",
+   "label": "Benefit Recovery Fund (%)",
+   "fieldtype": "Percent",
+   "precision": "4"
+  },
+  {
+   "fieldname": "ui_program_support_rate",
+   "label": "UI Program Support Fund (%)",
+   "fieldtype": "Percent",
+   "precision": "4"
+  },
+  {
+   "fieldname": "ui_workforce_development_rate",
+   "label": "Workforce Development Fund (%)",
+   "fieldtype": "Percent",
+   "precision": "4"
+  },
+  {
+   "fieldname": "ui_solvency_surcharge_rate",
+   "label": "Solvency Surcharge (%)",
    "fieldtype": "Percent",
    "precision": "4"
   },

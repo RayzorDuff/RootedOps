@@ -401,6 +401,30 @@ class PaymentYear(PayrollCase):
         self.assertTrue(rows)
         self.assertEqual(summary[2]["value"], 4.21)
 
+    def test_tax10_ui_notice_rate_is_configured_and_reconciled(self):
+        firm, _person, entry = self.prepared("2027-01-04")
+        values = {
+            "company": firm.name, "effective_from": "2027-01-01", "effective_to": "2027-12-31",
+            "ui_status": "Liable", "ui_employer_account": "SYNTHETIC", "ui_rate": 3.17,
+            "ui_base_rate": 2.85, "ui_employment_support_rate": 0.0352, "ui_benefit_recovery_rate": 0.048,
+            "ui_program_support_rate": 0.1728, "ui_workforce_development_rate": 0.064,
+            "ui_wage_base_confirmed": 1,
+        }
+        with self.assertRaises(frappe.ValidationError):
+            tax_context.configure_employer_tax_setting(dict(values, ui_rate=3.05), apply=1)
+        preview = tax_context.configure_employer_tax_setting(values)
+        self.assertEqual((preview["action"], preview["applied"]), ("update", False))
+        self.assertNotIn("SYNTHETIC", str(preview))
+        self.assertTrue(tax_context.configure_employer_tax_setting(values, apply=1)["applied"])
+        self.assertEqual(tax_context.configure_employer_tax_setting(values, apply=1)["action"], "unchanged")
+        frappe.db.commit()
+        prepare(entry)
+        record = tax_context.provenance_of(self.submitted(entry))["employer"]
+        self.assertEqual(record["colorado_ui"]["amount"], 1.74)  # 55.00 * 3.17%
+        self.assertEqual(record["ui_profile"]["components"]["ui_base_rate"], 2.85)
+        report = tax_context.ui_premium_reconciliation(firm.name, 2027, 1)
+        self.assertEqual(report["rates"][0]["sum_of_payment_premiums"], 1.74)
+
     def test_tax02_payment_date_is_required(self):
         firm = fixtures.company()
         person = fixtures.employee(firm, "Undated")
