@@ -45,3 +45,5 @@ Choose the task you want to complete. Current instructions live here; historical
 [Decisions](engineering/decisions/README.md), [acceptance records](engineering/acceptance/README.md) and the [engineering archive](engineering/archive/README.md) preserve rationale and scoped evidence. They do not replace current task guides.
 
 For version changes, read the root [Changelog](../CHANGELOG.md), [published releases](https://github.com/RayzorDuff/RootedOps/releases) and [release-directory index](../releases/README.md). Source schemas, examples, manifests and fixtures remain adjacent to their code consumers.
+
+<!-- CI selection probe; never merged. -->
