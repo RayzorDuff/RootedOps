@@ -878,11 +878,16 @@ class MushroomProcessDbComponent(DeploymentComponent):
 
 
 class SignatureGateDbComponent(DeploymentComponent):
-    """Wraps scripts/clean_install_apps.py inspect_sg_db + init_signaturegate."""
+    """Empty initialization through clean_install_apps; existing data through the project runner.
+
+    When the pinned SignatureGate provides a planning contract, the state of an
+    existing database comes from its live report, never from table presence.
+    Older revisions keep the inspection-only behavior and cannot migrate.
+    """
 
     descriptor = ComponentDescriptor(
         component_id="signaturegate-db",
-        component_version="1.0.0",
+        component_version="1.1.0",
         owner="recovery",
         required_repos={"SignatureGate": "pinned"},
         supported_modes=("fresh-install", "in-place-upgrade", "full-data-recovery"),
@@ -913,6 +918,70 @@ class SignatureGateDbComponent(DeploymentComponent):
             runner=self.runner,
         )
 
+    def _target(self, ctx: ExecutionContext):
+        import signaturegate_database as sg
+
+        env_path = ctx.deployment_dir / ".env"
+        values: dict[str, str] = {}
+        if env_path.is_file():
+            from deployment_orchestrator import read_dotenv_literal
+
+            values = read_dotenv_literal(env_path)
+        return sg.Target(
+            self._sg_repo(ctx),
+            database=values.get("SIG_DB_NAME") or "signaturegate",
+            container=ctx.options.get("sg_container") or sg.CONTAINER,
+            app_role=values.get("SIG_DB_USER") or None,
+            docker_cmd=self.docker_cmd,
+            runner=self.runner,
+        )
+
+    def _refused(self, status: str, info: dict[str, Any], error: str) -> ComponentResult:
+        return ComponentResult(ok=False, status=status, state_digest=info.get("state_digest", ""), readback=info, error=error)
+
+    @staticmethod
+    def _summary(report: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        """Stable identity of the observed state, and a readback without per-run noise."""
+        readback = {
+            key: report.get(key)
+            for key in ("status", "source_release", "target_release", "database", "registry_sha256",
+                        "pending_count", "deferred_count", "pending_is_complete", "blockers")
+        }
+        digest = canonical_digest({k: readback[k] for k in ("status", "target_release", "database", "registry_sha256")})
+        return digest, readback
+
+    def _existing_preflight(self, ctx: ExecutionContext) -> ComponentResult:
+        import signaturegate_database as sg
+
+        report = self._target(ctx).report("plan", source=ctx.options.get("sg_from"))
+        digest, readback = self._summary(report)
+        if not report["ok"]:
+            return ComponentResult(
+                ok=False, status="blocked", state_digest=digest, readback=readback,
+                error="; ".join(report["blockers"][:10]),
+                next_action="Reconcile on a protected restored copy; see SignatureGate docs/UPGRADING.md.",
+            )
+        files = [m["path"] for m in sg.waiting(report)]
+        if not files:
+            return ComponentResult(ok=True, status="unchanged", state_digest=digest, readback=readback, evidence=report)
+        fence = ctx.options.get("sg_writers_fenced")
+        if not fence:
+            return ComponentResult(
+                ok=False, status="writers_not_fenced", state_digest=digest, readback=readback,
+                changes=files,
+                error=(f"SignatureGate {report['source_release']} -> {report['target_release']} has pending "
+                       f"migrations ({', '.join(files)}). Stop SignatureGate use in Appsmith and its n8n workflows, "
+                       "then plan again with --sg-writers-fenced REFERENCE."),
+            )
+        return ComponentResult(
+            ok=True, status="needs_forward_migration", state_digest=digest, readback=readback,
+            changes=files, evidence=report,
+            manual_actions=[{
+                "action": f"Keep SignatureGate writers stopped until verification passes (declared: {fence}).",
+                "location": "operator",
+            }],
+        )
+
     def preflight(self, ctx: ExecutionContext) -> ComponentResult:
         import clean_install_apps as apps
 
@@ -928,26 +997,28 @@ class SignatureGateDbComponent(DeploymentComponent):
                 changes=["sg-init"],
                 readback={"state": "awaiting_core_bootstrap", "bundled_files": all_files},
             )
+        import signaturegate_database as sg
+
         info = self._inspect(ctx)
         state = info["state"]
         if state == "partial_or_unknown":
-            return ComponentResult(ok=False, status=state, state_digest=info["state_digest"], readback=info, error=info["reason"])
-        if ctx.mode == "fresh-install":
-            if state == "empty":
+            return self._refused(state, info, info["reason"])
+        if state == "empty":
+            if ctx.mode == "fresh-install":
                 return ComponentResult(ok=True, status="new", state_digest=info["state_digest"], changes=["sg-init"], readback=info)
-            if state == "initialized":
-                return ComponentResult(ok=True, status="unchanged", state_digest=info["state_digest"], readback=info)
-            return ComponentResult(ok=False, status=state, state_digest=info["state_digest"], readback=info, error=info["reason"])
+            return self._refused(state, info, f"{ctx.mode} refuses an empty SignatureGate database.")
+        if sg.supports_reports(self._sg_repo(ctx)):
+            return self._existing_preflight(ctx)
         if state == "initialized":
             return ComponentResult(ok=True, status="unchanged", state_digest=info["state_digest"], readback=info)
-        return ComponentResult(ok=False, status=state, state_digest=info["state_digest"], readback=info, error=info["reason"])
+        return self._refused(state, info, info["reason"])
 
     def apply(self, ctx: ExecutionContext) -> ComponentResult:
         import clean_install_apps as apps
+        import signaturegate_database as sg
 
         info = self._inspect(ctx)
-        if info["state"] == "initialized":
-            return ComponentResult(ok=True, status="unchanged", state_digest=info["state_digest"], readback=info)
+        reports = sg.supports_reports(self._sg_repo(ctx))
         if ctx.mode == "fresh-install" and info["state"] == "empty":
             res = apps.init_signaturegate(
                 self._sg_repo(ctx),
@@ -959,22 +1030,88 @@ class SignatureGateDbComponent(DeploymentComponent):
                 docker_cmd=self.docker_cmd,
                 runner=self.runner,
             )
-            post = self._inspect(ctx)
+            post = self.verify(ctx)
             return ComponentResult(
-                ok=post["state"] == "initialized",
-                status="initialized" if post["state"] == "initialized" else post["state"],
-                state_digest=post["state_digest"],
+                ok=post.ok,
+                status="initialized" if post.ok else post.status,
+                state_digest=post.state_digest,
                 changes=["sg-init"],
-                readback=post,
+                readback=post.readback,
                 evidence=res,
-                error=None if post["state"] == "initialized" else f"Post-init verification reported {post['state']}",
+                error=post.error,
             )
-        return ComponentResult(ok=False, status=info["state"], state_digest=info["state_digest"], readback=info, error=info["reason"])
+        if info["state"] in ("empty", "partial_or_unknown"):
+            return self._refused(info["state"], info, info["reason"])
+        if not reports:
+            if info["state"] == "initialized":
+                return ComponentResult(ok=True, status="unchanged", state_digest=info["state_digest"], readback=info)
+            return self._refused(info["state"], info, info["reason"])
+
+        reviewed = ctx.options.get("reviewed_preflight")
+        if not reviewed:
+            return self._refused("unreviewed", info, "No reviewed SignatureGate plan is sealed for this apply.")
+        target = self._target(ctx)
+        live = target.report("plan", source=reviewed["source_release"])
+        digest, readback = self._summary(live)
+        if not live["ok"]:
+            return ComponentResult(ok=False, status="blocked", state_digest=digest, readback=readback,
+                                   error="; ".join(live["blockers"][:10]))
+        drift = sg.review_drift(reviewed, live)
+        if drift:
+            return ComponentResult(ok=False, status="plan_drift", state_digest=digest, readback=readback,
+                                   error=f"SignatureGate {drift}; regenerate the plan.")
+        if not sg.waiting(live):
+            return ComponentResult(ok=True, status="unchanged", state_digest=digest, readback=readback)
+        fence = ctx.options.get("sg_writers_fenced")
+        busy = target.busy_sessions()
+        if not fence or busy:
+            return ComponentResult(
+                ok=False, status="writers_not_drained", state_digest=digest, readback={**readback, "busy_sessions": busy},
+                error="SignatureGate writers are not declared stopped, or a transaction is in flight.",
+                next_action="Stop SignatureGate writers, let transactions finish, then run deploy-apply again.",
+            )
+        dump = target.dump(ctx.state_dir / "signaturegate-backups")
+        done = target.report(
+            "apply", source=reviewed["source_release"],
+            extra=("--backup-evidence", str(dump), "--maintenance-reference",
+                   f"{fence} plan:{ctx.plan_sha256[:16]}"),
+        )
+        digest, readback = self._summary(done)
+        evidence = {"backup_file": str(dump), "backup_sha256": done.get("backup_sha256"),
+                    "applied": done.get("applied", []), "revision": done.get("revision")}
+        return ComponentResult(
+            ok=done["ok"], status="migrated" if done["ok"] else "blocked", state_digest=digest,
+            changes=done.get("applied", []), readback=readback, evidence=evidence,
+            error=None if done["ok"] else "; ".join(done["blockers"][:10]),
+            next_action="" if done["ok"] else "Keep writers stopped; inspect the report, then resume the same plan.",
+        )
+
+    def reconcile(self, ctx: ExecutionContext, prior_receipt: dict[str, Any] | None) -> ComponentResult:
+        # A completed stage of an earlier plan describes an earlier release; a newer
+        # reviewed plan starts from the live state instead of calling that drift.
+        if (
+            prior_receipt
+            and prior_receipt.get("status") == "completed"
+            and prior_receipt.get("plan_sha256") != ctx.plan_sha256
+        ):
+            prior_receipt = None
+        return super().reconcile(ctx, prior_receipt)
 
     def verify(self, ctx: ExecutionContext) -> ComponentResult:
+        import signaturegate_database as sg
+
         info = self._inspect(ctx)
-        ok = info["state"] == "initialized"
-        return ComponentResult(ok=ok, status=info["state"], state_digest=info["state_digest"], readback=info, error=None if ok else info["reason"])
+        if info["state"] in ("empty", "partial_or_unknown") or not sg.supports_reports(self._sg_repo(ctx)):
+            ok = info["state"] == "initialized"
+            return ComponentResult(ok=ok, status=info["state"], state_digest=info["state_digest"], readback=info, error=None if ok else info["reason"])
+        reviewed = ctx.options.get("reviewed_preflight") or {}
+        report = self._target(ctx).report("verify", source=reviewed.get("source_release") or ctx.options.get("sg_from"))
+        digest, readback = self._summary(report)
+        return ComponentResult(
+            ok=report["ok"], status="initialized" if report["ok"] else "needs_forward_migration",
+            state_digest=digest, readback=readback,
+            error=None if report["ok"] else "; ".join(report["blockers"][:10]),
+        )
 
 
 class AppsmithArtifactsComponent(DeploymentComponent):
@@ -1005,9 +1142,24 @@ class AppsmithArtifactsComponent(DeploymentComponent):
             status="verified" if res["ok"] else "failed",
             state_digest=digest,
             readback={"artifacts": res["artifacts"], "datasource_bindings": res["datasource_bindings"]},
-            manual_actions=res["manual_actions"],
+            manual_actions=self._manual_actions(ctx, res["manual_actions"]),
             error="; ".join(res["problems"]) if res["problems"] else None,
         )
+
+    @staticmethod
+    def _manual_actions(ctx: ExecutionContext, actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """An existing SignatureGate application is updated through Git, never by importing a new one."""
+        if ctx.mode != "in-place-upgrade":
+            return actions
+        publish = {
+            "id": "appsmith-ce-sg-git-deploy",
+            "reason": "Appsmith CE has no qualified automated publication of a Git-connected application.",
+            "action": "In the existing SignatureGate application, Pull the approved SignatureGate-Appsmith revision, "
+                      "preview, then Deploy. Do not import the packaged JSON.",
+            "verification": "Published commit equals the approved revision; application URL, page IDs, "
+                            "permissions and datasource bindings are unchanged.",
+        }
+        return [publish if a.get("id") == "appsmith-ce-sg-import" else a for a in actions]
 
     def preflight(self, ctx: ExecutionContext) -> ComponentResult:
         return self._run(ctx)
