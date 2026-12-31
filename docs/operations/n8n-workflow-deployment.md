@@ -35,7 +35,7 @@ Production runs n8n **2.16.1** (`n8nio/n8n@sha256:ad20607cdd24bac004ec44804b6b8d
 | | 2.16.1 (installed) | 3.7.9 |
 | --- | --- | --- |
 | CLI publish | Written to the database only; a webhook the instance has not registered is not served until restarted (one still registered answers again at once) | Applied to the running instance |
-| CLI unpublish | Webhook requests are refused at once; do not assume schedules and other triggers stop before a restart | Applied to the running instance |
+| CLI unpublish | Webhook requests are refused at once, but **schedules keep firing until a restart** (measured: 4 runs of a 3-second schedule in 12 seconds) | Applied to the running instance, schedules included |
 | Updating a published project workflow | Needs `--restart-n8n` (`--sg-n8n-restart` for `deploy-plan`) | No restart |
 
 The restart is `docker restart -t 60` on the n8n container, once, after publication. It interrupts **every** workflow on that instance for the time n8n takes to start, so include it in the approved window. Without the option, an update of a published workflow is refused before anything changes; pass it on `plan` too, where it changes nothing. The catalog `publish` and `unpublish` commands have the same limitation on 2.16.1 and report `restart_required: true` unless the restart is allowed. Readiness does not prove webhooks are registered: smoke-check them afterwards.
