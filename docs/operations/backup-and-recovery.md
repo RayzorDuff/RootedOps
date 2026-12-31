@@ -44,7 +44,7 @@ A backup succeeds only when the data is verified **and** applications work after
 | Before any interruption | External mounts (type, remote, read-only, access by Docker and the consumer, denial to unrelated accounts), backup destination, services already failing, endpoints | Nothing is stopped |
 | Before stopping, before and after archiving mounted files | The same mounts, not replaced since preflight | Stopped services are resumed; nothing is published |
 | After restart (each group in grouped mode) | Running, healthy where a healthcheck exists, still running shortly after, consumer can read its documents | Grouped mode stops no further group |
-| After the remote transfer | The same, plus HTTP probes | `latest` is not advanced, nothing is pruned, exit status is nonzero |
+| After the remote transfer | The same, plus HTTP probes, then restored commerce timers and no residual outage | `latest` is not advanced, nothing is pruned, exit status is nonzero |
 
 In global mode a snapshot taken before a readiness failure is still uploaded and verified, but it is not reported as a success.
 
@@ -57,11 +57,11 @@ In global mode a snapshot taken before a readiness failure is still uploaded and
 | `BACKUP_DIAGNOSTICS_DIR` | Default `$LOCAL_STAGING_PARENT/diagnostics`. |
 | `ROOTEDOPS_MOUNT_DENIED_USERS` | Accounts that must not read document mounts; default every `ai-*` account. `nobody` is always tested. |
 
-Each run keeps a private directory with `events.jsonl`, service states before and after, and `status.json`; `last-success` names the newest fully successful timestamp. They hold names, states and codes, not credentials or document names. RootedOps has no built-in notification service: failures print `ALERT:` lines to standard error, so make sure the scheduler mails or records them, or set `BACKUP_ALERT_COMMAND`. Outages that start between backups are not detected by this script; use external uptime monitoring for that.
+Each run keeps a private directory with `events.jsonl`, service states before and after, and `status.json`; `last-success` names the newest fully successful timestamp. `status.json` says `success: true` only for a completed backup with verified recovery; preflight-only and image-plan runs record `not-a-backup`. They hold names, states and codes, not credentials or document names. RootedOps has no built-in notification service: failures print `ALERT:` lines to standard error, so make sure the scheduler mails or records them, or set `BACKUP_ALERT_COMMAND`. Outages that start between backups are not detected by this script; use external uptime monitoring for that.
 
 The backup account needs noninteractive sudo for Docker and for the access probes, which run `sh`, `setpriv`, `stat` and `ls` through `sudo -n`. Check this with the preflight-only run below before relying on the schedule.
 
-To run every check without stopping, capturing, uploading data or pruning:
+To run every check without stopping, capturing, uploading data or pruning (set this on the command line; a value in `.env` is ignored):
 
 ```bash
 BACKUP_PREFLIGHT_ONLY=true bash backup/backup-stack.sh
@@ -81,7 +81,7 @@ Both modes retain inventory drift checks, archive validation, checksums, remote 
 
 With fencing enabled, the backup stops future triggers from `dank-customer-sync.timer`, `dank-woo-stock.timer` and, where installed, the scoped `rootedops-stock-publisher.timer`, the WooCommerce scheduler `rootedops-woo-scheduler.timer`, the USPS label timer `dank-usps-label@production.timer` and the other commerce writer timers, then waits for their corresponding service work to finish successfully. It does not terminate in-flight writers. A failed service or drain timeout aborts before SQL/file capture.
 
-Only timers active before backup are restarted. Timers remain fenced through remote publication and retention; container/timer cleanup also runs on failure, interrupt or termination. A hard kill or host power loss cannot run shell cleanup. After a reboot, an [enrolled host](commerce.md#reboots-pauses-and-restores) starts the commerce timers that the backup had stopped; containers that the backup had stopped, and other timers, require manual state reconciliation.
+Only timers active before backup are restarted. Timers remain fenced through capture and remote verification. They are restored, and confirmed active, before `latest` is advanced or anything is pruned; a timer that does not come back fails the backup. Container/timer cleanup also runs on failure, interrupt or termination. A hard kill or host power loss cannot run shell cleanup. After a reboot, an [enrolled host](commerce.md#reboots-pauses-and-restores) starts the commerce timers that the backup had stopped; containers that the backup had stopped, and other timers, require manual state reconciliation.
 
 A host without `dank-woo-stock.timer` is accepted only when `rootedops-stock-publisher.timer` is installed.
 

@@ -214,7 +214,13 @@ def wait_ready(rows, timeout, stability):
         time.sleep(min(2, max(0.1, deadline - time.time())))
 
 
-def verify(backup, containers, endpoints):
+def verified_marker():
+    return diagnostics() / 'recovery-verified'
+
+
+def verify(backup, containers, endpoints, final=False):
+    if final:
+        verified_marker().unlink(missing_ok=True)
     timeout = float(os.environ.get('BACKUP_READINESS_SECONDS') or 300)
     stability = float(os.environ.get('BACKUP_STABILITY_SECONDS') or 10)
     rows = inventory(backup)['services']
@@ -239,12 +245,14 @@ def verify(backup, containers, endpoints):
     for name, reason in sorted(failures.items()):
         alert('%s did not recover (%s). See docs/operations/backup-and-recovery.md#failure-handling-and-rollback'
               % (name, reason))
+    if final and not failures:
+        verified_marker().touch(mode=0o600)
     return 1 if failures else 0
 
 
-def report(backup, status):
-    """Final durable status. Never waits and never raises over a missing inventory."""
-    residual = {}
+def assess(backup):
+    """Previously running services that are not working now, and why the check is incomplete."""
+    residual, incomplete = {}, []
     try:
         services = inventory(backup)['services']
         raws = inspect([r['container'] for r in services])
@@ -252,27 +260,55 @@ def report(backup, status):
         for row in services:
             state = summary(raws[row['container']])
             if row['running'] and not ({row['container'], row['service']} & ignored):
-                if not state['running'] or outage(state):
-                    residual[row['container']] = outage(state) or 'not-running'
+                reason = outage(state) or (None if state['running'] else 'not-running')
+                if not reason and state['health'] not in (None, 'healthy'):
+                    reason = 'health-' + state['health']
+                if reason:
+                    residual[row['container']] = reason
         (diagnostics() / 'services-after.json').write_text(json.dumps(
             {n: summary(r) for n, r in raws.items()}, indent=2, sort_keys=True))
     except (OSError, ValueError, KeyError, external_mounts.MountError) as error:
         record('report_incomplete', reason=type(error).__name__)
+        incomplete.append('service states could not be read')
+    if not verified_marker().is_file():
+        incomplete.append('final recovery verification did not pass')
+    return residual, incomplete
+
+
+def gate(backup):
+    """Last check before the snapshot is published or older ones are pruned."""
+    residual, incomplete = assess(backup)
     for name, reason in sorted(residual.items()):
         alert('residual outage: %s (%s)' % (name, reason))
+    for reason in incomplete:
+        alert('recovery is unproven: ' + reason)
+    record('gate', residual=residual, incomplete=incomplete)
+    return 1 if residual or incomplete else 0
+
+
+def report(backup, status, not_a_backup=False):
+    """Final durable status. Success needs a zero exit, verified recovery and no outage."""
+    residual, incomplete = assess(backup)
+    success = status == 0 and not (not_a_backup or residual or incomplete)
+    if not not_a_backup:
+        for name, reason in sorted(residual.items()):
+            alert('residual outage: %s (%s)' % (name, reason))
+    outcome = 'success' if success else 'not-a-backup' if not_a_backup and status == 0 else 'failed'
     (diagnostics() / 'status.json').write_text(json.dumps(
-        {'exit_status': status, 'success': status == 0, 'residual_outages': residual,
-         'finished': time.strftime('%Y-%m-%dT%H:%M:%S%z')}, indent=2) + '\n')
-    return 0
+        {'exit_status': status, 'success': success, 'outcome': outcome, 'residual_outages': residual,
+         'incomplete': incomplete, 'finished': time.strftime('%Y-%m-%dT%H:%M:%S%z')}, indent=2) + '\n')
+    return 0 if success or status or not_a_backup else 1
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('preflight', 'confirm', 'verify', 'report'))
+    parser.add_argument('action', choices=('preflight', 'confirm', 'verify', 'gate', 'report'))
     parser.add_argument('backup', type=Path)
     parser.add_argument('--phase', default='during the backup')
     parser.add_argument('--status', type=int, default=0)
     parser.add_argument('--endpoints', action='store_true')
+    parser.add_argument('--final', action='store_true')
+    parser.add_argument('--not-a-backup', action='store_true')
     parser.add_argument('--containers', nargs='*')
     args = parser.parse_args()
     try:
@@ -281,8 +317,10 @@ def main():
         if args.action == 'confirm':
             return confirm(args.backup, args.phase)
         if args.action == 'verify':
-            return verify(args.backup, args.containers, args.endpoints)
-        return report(args.backup, args.status)
+            return verify(args.backup, args.containers, args.endpoints, args.final)
+        if args.action == 'gate':
+            return gate(args.backup)
+        return report(args.backup, args.status, args.not_a_backup)
     except (OSError, ValueError, KeyError, external_mounts.MountError) as error:
         record('check_error', action=args.action, reason=type(error).__name__)
         alert('backup %s check could not complete: %s' % (args.action, type(error).__name__))

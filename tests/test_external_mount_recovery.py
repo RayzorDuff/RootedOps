@@ -1,4 +1,5 @@
 """External mount validation, consumer recovery and configuration migration. Synthetic data only."""
+import json
 import os
 from pathlib import Path
 import sys
@@ -250,6 +251,45 @@ class AdministrationTests(unittest.TestCase):
             with self.assertRaises(mounts.MountError) as caught:
                 mounts.deploy(spec(), env)
         self.assertEqual(caught.exception.code, 'image-change')
+
+
+class FinalStatusTests(unittest.TestCase):
+    def outcome(self, state, verified=True, running=True, status=0):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'meta').mkdir()
+            (root / backup_health.recovery_bundle.MANIFEST).write_text(json.dumps(
+                {'services': [{'container': 'app', 'service': 'app', 'running': running}]}))
+            raw = {'app': {'State': state, 'HostConfig': {'RestartPolicy': {'Name': 'unless-stopped'}}}}
+            with mock.patch.dict(os.environ, {'BACKUP_DIAGNOSTICS_RUN': str(root / 'diagnostics')}), \
+                    mock.patch.object(backup_health, 'inspect',
+                                      return_value=raw if state is not None else {}), \
+                    mock.patch.object(backup_health, 'alert'):
+                if verified:
+                    backup_health.verified_marker().touch()
+                codes = backup_health.gate(root), backup_health.report(root, status)
+                written = json.loads((root / 'diagnostics/status.json').read_text())
+        return codes, written
+
+    def test_success_needs_verified_recovery_and_no_residual_outage(self):
+        codes, written = self.outcome({'Running': True})
+        self.assertEqual((codes, written['success']), ((0, 0), True))
+        for state, verified in (({'Running': False, 'ExitCode': 0}, True),
+                                ({'Running': True, 'Health': {'Status': 'unhealthy'}}, True),
+                                ({'Running': True, 'Health': {'Status': 'starting'}}, True),
+                                ({'Running': True}, False),
+                                (None, True)):
+            with self.subTest(state=state, verified=verified):
+                codes, written = self.outcome(state, verified)
+                self.assertEqual(codes, (1, 1))
+                self.assertFalse(written['success'])
+                self.assertTrue(written['residual_outages'] or written['incomplete'])
+
+    def test_a_missing_inventory_is_never_success(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with mock.patch.dict(os.environ, {'BACKUP_DIAGNOSTICS_RUN': directory}):
+                self.assertEqual(backup_health.report(Path(directory), 0), 1)
+                self.assertFalse(json.loads((Path(directory) / 'status.json').read_text())['success'])
 
 
 class OutageTests(unittest.TestCase):

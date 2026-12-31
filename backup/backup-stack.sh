@@ -12,6 +12,7 @@ BACKUP_SOURCE_ROOT="${BACKUP_SOURCE_ROOT:-$REPO_ROOT}"
 REQUESTED_BACKUP_QUIESCE_MODE="${BACKUP_QUIESCE_MODE-}"
 REQUESTED_SKIP_BACKUP_PRUNE="${SKIP_BACKUP_PRUNE-}"
 REQUESTED_BACKUP_IMAGE_PLAN_ONLY="${BACKUP_IMAGE_PLAN_ONLY-}"
+REQUESTED_BACKUP_PREFLIGHT_ONLY="${BACKUP_PREFLIGHT_ONLY-}"
 REQUESTED_REMOTE_OVERRIDE="${BACKUP_REMOTE_ROOT_OVERRIDE-}"
 REQUESTED_PREFIX_OVERRIDE="${BACKUP_PREFIX_OVERRIDE-}"
 REQUESTED_STAGING_PARENT="${LOCAL_STAGING_PARENT-}"
@@ -60,6 +61,9 @@ set +a
 [[ -z "$REQUESTED_BACKUP_QUIESCE_MODE" ]] || BACKUP_QUIESCE_MODE="$REQUESTED_BACKUP_QUIESCE_MODE"
 [[ -z "$REQUESTED_SKIP_BACKUP_PRUNE" ]] || SKIP_BACKUP_PRUNE="$REQUESTED_SKIP_BACKUP_PRUNE"
 [[ -z "$REQUESTED_BACKUP_IMAGE_PLAN_ONLY" ]] || BACKUP_IMAGE_PLAN_ONLY="$REQUESTED_BACKUP_IMAGE_PLAN_ONLY"
+# Command line only: a value left in .env would turn every scheduled backup into a no-op
+# that exits 0, or cancel a requested check and interrupt services.
+BACKUP_PREFLIGHT_ONLY="$REQUESTED_BACKUP_PREFLIGHT_ONLY"
 
 [[ -z "$REQUESTED_REMOTE_OVERRIDE" ]] || BACKUP_REMOTE_ROOT_OVERRIDE="$REQUESTED_REMOTE_OVERRIDE"
 [[ -z "$REQUESTED_PREFIX_OVERRIDE" ]] || BACKUP_PREFIX_OVERRIDE="$REQUESTED_PREFIX_OVERRIDE"
@@ -110,6 +114,9 @@ mkdir -p "$BACKUP_DIAGNOSTICS_RUN"
 export BACKUP_DIAGNOSTICS_RUN DOCKER_BIN
 # Set when applications did not verifiably recover: no success marker, no pruning.
 RECOVERY_FAILED=0
+# Set for runs that capture nothing, and once the successful status is recorded.
+NOT_A_BACKUP=0
+FINAL_REPORTED=0
 health() {
   local action="$1"; shift
   python3 "$REPO_ROOT/scripts/backup_health.py" "$action" "$BACKUP_DIR" "$@"
@@ -148,8 +155,10 @@ cleanup_and_resume() {
   trap - EXIT
   resume_paused_containers || status=1
   resume_commerce_timers || status=1
-  if [[ -f "$BACKUP_DIR/meta/recovery-bundle.json" ]]; then
-    health report --status "$status" || status=1
+  if (( ! FINAL_REPORTED || status )); then
+    local -a report_args=(--status "$status")
+    if (( NOT_A_BACKUP )); then report_args+=(--not-a-backup); fi
+    health report "${report_args[@]}" || status=1
   fi
   if [[ "$status" -ne 0 ]]; then
     log "Backup FAILED (exit $status); no verified completion. Review the error above."
@@ -210,6 +219,7 @@ mkdir -p "$BACKUP_DIR"/{db,volumes,bind_mounts,meta,images}
 python3 "$REPO_ROOT/scripts/recovery_bundle.py" capture "$BACKUP_DIR" --docker-command "$DOCKER_BIN" "${CAPTURE_ARGS[@]}" --quiesce-mode "${BACKUP_QUIESCE_MODE:-global}"
 if [[ "${BACKUP_IMAGE_PLAN_ONLY:-false}" == true ]]; then
   log "Image plan only: no image exports, application pauses, SQL dumps or uploads performed"
+  NOT_A_BACKUP=1
   exit 0
 fi
 
@@ -222,11 +232,13 @@ if ! timeout "${BACKUP_REMOTE_CHECK_SECONDS:-120}" rclone mkdir "$REMOTE_PREFIX_
 fi
 if [[ "${BACKUP_PREFLIGHT_ONLY:-false}" == true ]]; then
   log "Preflight only: passed; nothing stopped, captured, uploaded or pruned"
+  NOT_A_BACKUP=1
   exit 0
 fi
 
 # Inventory/image-only planning stays read-only. Fence writers before SQL/files,
-# and keep timers stopped through remote verification and retention.
+# and keep timers stopped through capture and remote verification. They must be
+# restored and verified before this backup is published or anything is pruned.
 fence_commerce_timers
 
 container_for() {
@@ -671,8 +683,10 @@ for name, _, _ in parsed:
 # Verify the uploaded snapshot before applying any retention policy.
 rclone check "$BACKUP_DIR/" "$REMOTE_PREFIX_PATH/$TIMESTAMP/" --one-way
 
-# Applications must still work after the transfer, before anything claims success.
-health verify --endpoints || RECOVERY_FAILED=1
+# Applications and writers must work after the transfer, before anything claims success.
+health verify --endpoints --final || RECOVERY_FAILED=1
+resume_commerce_timers || RECOVERY_FAILED=1
+health gate || RECOVERY_FAILED=1
 if (( RECOVERY_FAILED )); then
   echo "Snapshot $REMOTE_PREFIX_PATH/$TIMESTAMP is uploaded and verified, but service recovery failed:" \
     "latest was not advanced and nothing was pruned" >&2
@@ -684,6 +698,8 @@ if [[ "${SKIP_BACKUP_PRUNE:-false}" != true ]]; then
   prune_remote_backups "$REMOTE_PREFIX_PATH" "$KEEP_DAILY_DAYS"
 fi
 
-resume_commerce_timers
+# Records success only if nothing went down since the gate.
+health report --status 0
 printf '%s\n' "$TIMESTAMP" > "$DIAGNOSTICS_ROOT/last-success"
+FINAL_REPORTED=1
 log "Backup complete: $REMOTE_PREFIX_PATH/$TIMESTAMP"

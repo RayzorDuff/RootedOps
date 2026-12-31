@@ -35,6 +35,22 @@ if args[0]=='start' and not code:
  (root/'state.json').write_text(json.dumps(state))
 sys.exit(code)
 '''
+FAKE_SYSTEMCTL = r'''#!/usr/bin/env python3
+import os,pathlib,sys
+root=pathlib.Path(os.environ['FIXTURE_ROOT']);args=sys.argv[1:];op,unit=args[0],args[1]
+present=unit in ('dank-customer-sync.timer','dank-woo-stock.timer','dank-customer-sync.service','dank-woo-stock.service')
+stopped=root/('stopped-'+unit)
+if op=='show':
+ prop=args[2].split('=')[1]
+ if prop=='LoadState':print('loaded' if present else 'not-found')
+ elif prop=='ActiveState':print('inactive' if unit.endswith('.service') or stopped.exists() else 'active')
+ else:print('success')
+else:
+ with (root/'remote-events').open('a') as f:f.write('timer-%s %s\n'%(op,unit))
+ if op=='stop':stopped.touch()
+ elif os.environ.get('TIMER_FAULT')=='start-fails':sys.exit(1)
+ elif os.environ.get('TIMER_FAULT')!='stays-inactive':stopped.unlink(missing_ok=True)
+'''
 FAKE_SUDO = r'''#!/usr/bin/env python3
 import os,sys
 args=sys.argv[1:]
@@ -52,7 +68,10 @@ class HealthScriptTests(unittest.TestCase):
         checkout, env = base.NightlyScriptTests.fixture(self, root)
         bin_dir = root / 'bin'
         (bin_dir / 'docker').rename(bin_dir / 'docker-base')
-        for name, text in [('docker', FAULTS), ('sudo', FAKE_SUDO),
+        fence = checkout / 'backup/commerce-timer-fence.sh'
+        fence.write_text(fence.read_text().replace('/run/rootedops/commerce-backup-paused-units',
+                                                   str(root / 'run/paused-units')))
+        for name, text in [('docker', FAULTS), ('sudo', FAKE_SUDO), ('systemctl', FAKE_SYSTEMCTL),
                            ('stat', '#!/bin/sh\necho "%d 550"\n' % GID)]:
             (bin_dir / name).write_text(text)
             (bin_dir / name).chmod(0o755)
@@ -178,6 +197,49 @@ class HealthScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse(any(c[0] in ('stop', 'start') or c[:2] == ['image', 'save'] for c in self.events(root)))
         self.assertNotIn('copy', (root / 'remote-events').read_text())
+        self.assertEqual(self.status(root)['outcome'], 'not-a-backup')
+        self.assertFalse(self.status(root)['success'])
+
+    def fenced(self, **extra):
+        root, checkout, env = self.scenario(**extra)
+        with (checkout / '.env').open('a') as stream:
+            stream.write('SKIP_BACKUP_PRUNE=false\nBACKUP_FENCE_COMMERCE_TIMERS=true\n')
+        env.pop('SKIP_BACKUP_PRUNE', None)
+        return root, checkout, env
+
+    def test_timers_are_restored_after_remote_verification_and_before_publish_and_prune(self):
+        root, checkout, env = self.fenced()
+        result = self.backup(checkout, env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        log = (root / 'remote-events').read_text().splitlines()
+        first = lambda prefix: next(i for i, line in enumerate(log) if line.startswith(prefix))
+        copies = [i for i, line in enumerate(log) if line.startswith('copy ')]
+        self.assertLess(first('timer-stop'), copies[0])
+        self.assertLess(first('check '), first('timer-start'))
+        self.assertLess(first('timer-start'), copies[1])
+        self.assertLess(first('timer-start'), next(i for i, x in enumerate(log) if '--dirs-only' in x))
+
+    def test_timer_restoration_failure_never_publishes_or_prunes(self):
+        for fault in ('start-fails', 'stays-inactive'):
+            with self.subTest(fault=fault):
+                root, checkout, env = self.fenced(TIMER_FAULT=fault)
+                result = self.backup(checkout, env)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Commerce unit was not restored', result.stderr)
+                self.assert_unpublished(root)
+                self.assertFalse(self.status(root)['success'])
+
+    def test_preflight_only_cannot_be_set_or_cancelled_by_env_file(self):
+        for requested, in_file in (('true', 'false'), (None, 'true'), ('false', 'true')):
+            with self.subTest(requested=requested, in_file=in_file):
+                root, checkout, env = self.scenario(**({'BACKUP_PREFLIGHT_ONLY': requested} if requested else {}))
+                with (checkout / '.env').open('a') as stream:
+                    stream.write('BACKUP_PREFLIGHT_ONLY=%s\n' % in_file)
+                result = self.backup(checkout, env)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                stopped = any(c[0] == 'stop' for c in self.events(root))
+                self.assertEqual(stopped, requested != 'true')
+                self.assertEqual(self.status(root)['success'], requested != 'true')
 
     def test_started_but_unready_service_blocks_success_and_retention(self):
         for fault in ('UNHEALTHY_AFTER_START', 'EXIT_AFTER_START'):
