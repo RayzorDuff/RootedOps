@@ -784,7 +784,7 @@ class YearBoundary(PayrollCase):
 
     def test_year03_a_missing_fiscal_year_blocks_readiness(self):
         firm = fixtures.company()
-        day = f"{fixtures.last_year() + 1}-01-07"
+        day = "2099-01-07"  # no fixture, including the simulated later years, creates this far ahead
         blockers = tax_context.payroll_tax_readiness(firm.name, day)["blockers"]
         self.assertIn(f"No Fiscal Year covers {day}.", blockers)
 
