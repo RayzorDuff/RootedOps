@@ -52,41 +52,42 @@ No Authentik API token or client secret is needed.
 
 Operator, with no worker session active on a host that will be restarted. Use the standard [deployment](agentworks-deployment.md) command; there is no separate installer.
 
-1. As root, install the public key and the launch settings:
+**1. Install the public key and launch settings as root.**
 
-   ```bash
-   install -o root -g root -m 0644 approval.pub.pem /etc/rootedops/github-broker/approval.pub.pem
-   install -d -m 0755 /etc/agentworks
-   install -o root -g root -m 0600 /dev/null /etc/agentworks/launch.json
-   ```
+```bash
+install -o root -g root -m 0644 approval.pub.pem /etc/rootedops/github-broker/approval.pub.pem
+install -d -m 0755 /etc/agentworks
+install -o root -g root -m 0600 /dev/null /etc/agentworks/launch.json
+```
 
-   ```json
-   {
-     "issuer": "https://<authentik>/application/o/agentworks-approval/",
-     "client_id": "<client id>",
-     "authorization_endpoint": "https://<authentik>/application/o/authorize/",
-     "token_endpoint": "https://<authentik>/application/o/token/",
-     "redirect_uri": "https://<omnigent>/agentworks/launch",
-     "public_key": "/etc/rootedops/github-broker/approval.pub.pem",
-     "approvers": ["<operator sub>"],
-     "hosts": {"<omnigent host id>": "ai-rooted"},
-     "max_hours": 12
-   }
-   ```
+```json
+{
+  "issuer": "https://<authentik>/application/o/agentworks-approval/",
+  "client_id": "<client id>",
+  "authorization_endpoint": "https://<authentik>/application/o/authorize/",
+  "token_endpoint": "https://<authentik>/application/o/token/",
+  "redirect_uri": "https://<omnigent>/agentworks/launch",
+  "public_key": "/etc/rootedops/github-broker/approval.pub.pem",
+  "approvers": ["<operator sub>"],
+  "hosts": {"<omnigent host id>": "ai-rooted"},
+  "max_hours": 12
+}
+```
 
-   `GET /v1/hosts` lists host IDs. Optional: `max_login_age` (seconds since sign-in, default 900) and `require_amr` (authentication methods that must appear in the token; set it only after seeing the values your provider sends).
+`GET /v1/hosts` lists host IDs. Optional: `max_login_age` (seconds since sign-in, default 900) and `require_amr` (authentication methods that must appear in the token; set it only after seeing the values your provider sends).
 
-2. As the operator, add `docker/docker-compose.omnigent-launch.yml` from the deployment checkout to `compose_override_files` in the private [rollout configuration](omnigent.md#repeatable-rollout).
-3. Run the preflight, deploy the approved commit, then restart each worker host when it is idle:
+**2. As the operator, configure the rollout.** Add `docker/docker-compose.omnigent-launch.yml` from the deployment checkout to `compose_override_files` in the private [rollout configuration](omnigent.md#repeatable-rollout).
 
-   ```bash
-   sudo python3 scripts/agentworks_deploy.py preflight --approved-sha "$SHA"
-   sudo python3 scripts/agentworks_deploy.py deploy --approved-sha "$SHA"
-   # in each worker account, with no active session:
-   systemctl --user restart omnigent-host.service
-   ```
+**3. Run the preflight, deploy the approved commit, then restart each worker host when it is idle.**
 
-   Deploy writes the broker's `launch` section, installs and restarts the broker, applies the server override and checks that the page is served. The [launcher drop-in](omnigent-github-app.md#omnigent-host-launcher) must already be in place. After a later update that changes only server code, apply the rollout once more (`bash scripts/omnigent_rollout.sh apply --approved-sha "$SHA"`) so that the server reloads it.
+```bash
+sudo python3 scripts/agentworks_deploy.py preflight --approved-sha "$SHA"
+sudo python3 scripts/agentworks_deploy.py deploy --approved-sha "$SHA"
+# in each worker account, with no active session:
+systemctl --user restart omnigent-host.service
+```
+
+Deploy writes the broker's `launch` section, installs and restarts the broker, applies the server override and checks that the page is served. The [launcher drop-in](omnigent-github-app.md#omnigent-host-launcher) must already be in place. After a later update that changes only server code, apply the rollout once more (`bash scripts/omnigent_rollout.sh apply --approved-sha "$SHA"`) so that the server reloads it.
 
 ## Roll back
 
@@ -179,7 +180,7 @@ After the one-hour smoke test has passed, the same script can preview and launch
 
 Create a private JSON file as the Linode operator. Example (replace the IDs, handoff and repositories for each new wave):
 
-~~~json
+```json
 {
   "version": 1,
   "wave_id": "example-wave",
@@ -196,7 +197,7 @@ Create a private JSON file as the Linode operator. Example (replace the IDs, han
     }
   ]
 }
-~~~
+```
 
 - One to twelve sessions; the first repository is the session working directory. Each checkout is a sibling under its own managed assignment directory. Only the live-qualified `ai-rooted` Claude host is supported; grants are shared-UID, not isolation. Do not launch confidential/untrusted workloads alongside public work on that account.
 - Each job has a unique ID, lease of 1–12 whole hours (or the lesser configured limit), description and handoff. Each repository has an explicit branch and capability profiles: `read`, `develop` (contents and pull requests), `issues`, or `workflows` (only when necessary). The launcher does not broaden standing GitHub policy. For public repositories without an explicit `sha`, the preview resolves the branch head without operator credentials. Supply a reviewed 40-character commit SHA explicitly for private repositories; the checkout must match it and the named branch. No secrets belong in the manifest.
