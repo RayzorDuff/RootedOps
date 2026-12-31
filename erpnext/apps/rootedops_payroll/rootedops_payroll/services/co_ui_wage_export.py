@@ -16,6 +16,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
 import frappe
+from rootedops_payroll.services import tax_context
 from frappe.utils import getdate
 
 CENT = Decimal("0.01")
@@ -57,16 +58,10 @@ def export(company, year, quarter, output_path):
     first = date(year, start_month, 1)
     next_month = date(year + (end_month == 12), end_month % 12 + 1, 1)
     last = date.fromordinal(next_month.toordinal() - 1)
-    slips = frappe.get_all(
-        "Salary Slip",
-        filters={"company": company, "docstatus": 1,
-                 "posting_date": ["between", [first, last]]},
-        fields=["name", "employee", "employee_name", "gross_pay",
-                "posting_date", "start_date", "end_date"],
-        order_by="employee asc, posting_date asc",
-    )
+    # Wages are reported in the quarter they were paid.
+    slips = tax_context.slips_paid_between(company, first, last, fields=("employee_name",))
     if not slips:
-        frappe.throw("No submitted Salary Slips with posting dates in the quarter; no file created.")
+        frappe.throw("No submitted Salary Slips paid in the quarter; no file created.")
     grouped = defaultdict(list)
     for slip in slips:
         grouped[slip.employee].append(slip)

@@ -158,7 +158,7 @@ def journey(base, seed, output):
                 page,
                 """async (seed) => {
                     for (const [field, value] of Object.entries({
-                        company: seed.company, payroll_frequency: 'Weekly', posting_date: seed.end_date,
+                        company: seed.company, payroll_frequency: 'Weekly', posting_date: seed.end_date, rootedops_payment_date: seed.end_date,
                         start_date: seed.start_date, end_date: seed.end_date, currency: 'USD', exchange_rate: 1,
                         cost_center: seed.cost_center, payroll_payable_account: seed.payable,
                         payment_account: seed.checking
