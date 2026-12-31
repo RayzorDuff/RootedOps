@@ -6,7 +6,7 @@ Use ERPNext's authenticated interfaces for company/account/employee configuratio
 
 Keep company, bank and employee payment settings current before payroll. Review attendance/hours, Salary Slips and tax/withholding configuration before submission. Use the installed Payroll Entry actions to preview and create the appropriate accrual, reserve and employee-payment drafts. Review their account rows, company, period and employee attribution before submitting.
 
-[Payroll finalization and salary slip notifications](payroll-finalization.md) describes finalization, safe retry, email recovery and deployment.
+[Payroll tax rules and the new tax year](payroll-tax-rules.md) covers payment dates, yearly employer settings and limits of the calculation. [Payroll finalization and salary slip notifications](payroll-finalization.md) describes finalization, safe retry, email recovery and deployment.
 
 Salary Slip net pay is authoritative for employee settlement. Existing active payment attempts block duplicates; cancelled attempts remain audit history. Payroll accrual, withholding reserves, employee payments and tax remittance are different records. Do not repair a reported total by manually rewriting submitted history or bypassing an active duplicate.
 

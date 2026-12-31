@@ -19,6 +19,7 @@ Choose the task you want to complete. Current instructions live here; historical
 ## Operate a service
 
 - [Accounting and payroll](operations/accounting-and-payroll.md)
+- [Payroll tax rules and the new tax year](operations/payroll-tax-rules.md)
 - [Commerce integrations](operations/commerce.md)
 - [Retiring old culture listings](operations/lc-listing-retirement.md)
 - [Websites and approved publication](operations/websites-and-publication.md)
