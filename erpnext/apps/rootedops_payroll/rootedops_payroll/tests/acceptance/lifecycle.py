@@ -695,6 +695,8 @@ class Recovery(PayrollCase):
         second.insert()
         post(second)
         manual = frappe.copy_doc(payment_of(unlinked))
+        # copy_doc keeps these; an older voucher has neither.
+        manual.rootedops_payroll_payment_employee = manual.rootedops_payroll_payment_salary_slip = None
         manual.user_remark = f"Payroll transfer for {unlinked}"
         frappe.delete_doc("Journal Entry", payment_of(unlinked).name, force=True)
         manual.insert()
@@ -727,7 +729,10 @@ class Recovery(PayrollCase):
         firm, _people, (name,) = paid_week(period=DECEMBER)
         undated(name)
         post(payment_of(name), "2027-01-04")
-        result, rows = self.recover(firm, apply=1)
+        _result, rows = self.recover(firm)
+        self.assertEqual(rows[name]["status"], "conflict")  # a voucher dated after today proves nothing
+        with patch("rootedops_payroll.services.payment_recovery.today", return_value="2027-02-01"):
+            result, rows = self.recover(firm, apply=1)
         self.assertEqual((rows[name]["status"], rows[name]["payment_date"]), ("needs_confirmation", "2027-01-04"))
         self.assertEqual(result["applied"], [])
         self.assertIsNone(frappe.db.get_value("Salary Slip", name, "rootedops_payment_date"))
