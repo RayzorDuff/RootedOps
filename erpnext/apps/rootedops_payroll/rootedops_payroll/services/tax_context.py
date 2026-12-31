@@ -74,6 +74,8 @@ def employer_settings(company, payment_date):
     """UI and FAMLI settings in force for wages ``company`` pays on ``payment_date``."""
     from rootedops_payroll.services import payroll_engine as engine
 
+    from rootedops_payroll.services.employer_registration import ui_registration
+
     payment_date = getdate(payment_date)
     rules = rules_for(payment_date)
     setting = _find_setting(company, payment_date)
@@ -101,7 +103,7 @@ def employer_settings(company, payment_date):
         "source": setting.name,
         "ui": {
             "enabled": int(liable),
-            "employer_account": setting.ui_employer_account,
+            "employer_account": ui_registration(company),
             "rate_percent": flt(setting.ui_rate, 4) if liable else 0.0,
             "wage_base": flt(rules["colorado_ui"]["wage_base"], 2),
             "effective_date": str(setting.effective_from),
@@ -127,19 +129,40 @@ def _submitted_slips(employee, exclude_slip_name):
     return [row for row in rows if row.name != exclude_slip_name]
 
 
+def is_zero_wage_slip(slip):
+    """No wages at all: nothing earned, deducted or paid, and no payment voucher.
+
+    A slip with gross pay and zero net pay is not one of these.
+    """
+    if isinstance(slip, str):
+        slip = frappe.get_doc("Salary Slip", slip)
+    totals = ("gross_pay", "base_gross_pay", "net_pay", "base_net_pay", "rounded_total", "total_deduction",
+              "total_loan_repayment")
+    if any(flt(slip.get(field)) for field in totals):
+        return False
+    rows = list(slip.get("earnings") or []) + list(slip.get("deductions") or [])
+    if any(flt(row.amount) for row in rows if not cint(row.get("statistical_component"))):
+        return False
+    return not frappe.db.exists(
+        "Journal Entry", {"rootedops_payroll_payment_salary_slip": slip.name, "docstatus": ["in", [0, 1]]})
+
+
 def slips_paid_earlier_in_year(employee, payment_date, exclude_slip_name=None):
     """Submitted slips paid in the same calendar year, on or before ``payment_date``.
 
     Returns ``(rows, assumed)``. A slip from before payment dates were recorded
     is counted in the year its period ended and listed in ``assumed``, except a
     December period near this payment year, where the period does not show which
-    year the money was paid: that one must be recorded first.
+    year the money was paid: that one must be recorded first. A slip with no
+    wages needs no date.
     """
     payment_date = getdate(payment_date)
     rows, assumed, ambiguous = [], [], []
     for row in _submitted_slips(employee, exclude_slip_name):
         paid = row.get(PAYMENT_DATE)
         if not paid:
+            if not flt(row.gross_pay) and is_zero_wage_slip(row.name):
+                continue  # Nothing was paid, so no date is needed and no wages count.
             end = getdate(row.end_date)
             if end.month == 12 and end.year in (payment_date.year - 1, payment_date.year):
                 ambiguous.append(row.name)
@@ -300,6 +323,14 @@ def payroll_tax_readiness(company, payment_date):
                 "confirmed against a CDLE publication."
             )
 
+    from rootedops_payroll.services.employer_registration import compare_copies
+
+    for row in compare_copies(company):
+        if row["status"] == "differs":
+            warnings.append(
+                f"The UI account retained on {row['setting']} differs from the Company. The Company value is used; "
+                "check it and then run confirm_ui_registration.")
+
     return {
         "company": company,
         "payment_date": str(payment_date),
@@ -341,12 +372,15 @@ def record_historical_payment_date(salary_slip, payment_date, evidence, apply=0)
 def configure_employer_tax_setting(values, apply=0):
     """Create or correct one employer setting. Preview unless ``apply`` is set.
 
-    Repeating an applied change reports nothing to do. The account number is
-    never echoed back.
+    Repeating an applied change reports nothing to do. The UI account is not a
+    setting; it is kept on the Company.
     """
     frappe.only_for(("System Manager", "Accounts Manager"))
     values = frappe.parse_json(values)
     fields = frappe.get_meta(SETTING)
+    retired = sorted({"ui_employer_account", "ui_account_reviewed"} & set(values))
+    if retired:
+        frappe.throw(_("The UI employer account is kept on the Company; remove {0}.").format(", ".join(retired)))
     unknown = [name for name in values if not fields.get_field(name)]
     if unknown:
         frappe.throw(_("Unknown setting fields: {0}").format(", ".join(sorted(unknown))))
@@ -370,7 +404,7 @@ def configure_employer_tax_setting(values, apply=0):
     for field, value in values.items():
         before, after = normal(field, doc.get(field)), normal(field, value)
         if before != after:
-            changes[field] = ["(set)" if before else "", "(set)"] if field == "ui_employer_account" else [before, after]
+            changes[field] = [before, after]
     doc.update(values)
     doc.validate()
     action = "unchanged" if name and not changes else ("update" if name else "create")
@@ -408,6 +442,38 @@ def ui_premium_reconciliation(company, year, quarter):
                   for (rate, components), (taxable, paid) in sorted(groups.items())],
         "slips_without_record": unrecorded,
     }
+
+
+@frappe.whitelist()
+def next_year_setting(company, year):
+    """Read-only: the starting values for ``year``, carried from the year before.
+
+    Elections are carried for review and statewide rates come from that year's
+    rules. The UI assessment and the verification are left blank: they come from
+    the new rate notice.
+    """
+    frappe.only_for(("System Manager", "Accounts Manager"))
+    year = cint(year)
+    start, end = getdate(f"{year}-01-01"), getdate(f"{year}-12-31")
+    existing = _find_setting(company, start)
+    if existing:
+        return {"existing": existing.name}
+    rules = rules_for(start)
+    values = {"company": company, "effective_from": str(start), "effective_to": str(end)}
+    previous = frappe.get_all(
+        SETTING, filters={"company": company, "effective_to": ["between", [f"{year - 1}-01-01", f"{year - 1}-12-31"]]},
+        pluck="name", order_by="effective_to desc", limit=1)
+    if previous:
+        old = frappe.get_doc(SETTING, previous[0])
+        for field in ("famli_participation", "famli_employer_size", "famli_employer_pays_employee_share", "ui_status"):
+            values[field] = old.get(field)
+        if old.famli_participation == "Participating":
+            famli = rules["colorado_famli"]
+            small = old.famli_employer_size == "Fewer than 10 employees"
+            values["famli_employee_rate"] = flt(famli["employee_rate_percent"], 4)
+            values["famli_employer_rate"] = (
+                0.0 if small and not flt(old.famli_employer_rate) else flt(famli["employer_rate_percent"], 4))
+    return {"values": values, "carried_from": previous[0] if previous else None}
 
 
 # ------------------------------------------------------------ reporting

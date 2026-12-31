@@ -8,8 +8,12 @@ before the fix, so CI can show that it fails there.
 """
 
 import email
+import json
+import shutil
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import frappe
@@ -405,21 +409,29 @@ class PaymentYear(PayrollCase):
         firm, _person, entry = self.prepared("2027-01-04")
         values = {
             "company": firm.name, "effective_from": "2027-01-01", "effective_to": "2027-12-31",
-            "ui_status": "Liable", "ui_employer_account": "SYNTHETIC", "ui_rate": 2.63,
+            "ui_status": "Liable", "ui_rate": 2.63,
             "ui_base_rate": 2.13, "ui_employment_support_rate": 0.1, "ui_benefit_recovery_rate": 0.05,
             "ui_program_support_rate": 0.2, "ui_workforce_development_rate": 0.15,
         }
+        with self.assertRaises(frappe.ValidationError):  # no registration on the Company yet
+            tax_context.configure_employer_tax_setting(values, apply=1)
+        frappe.db.rollback()
+        frappe.db.set_value("Company", firm.name, ACCOUNT_FIELD, "000SYNTHETIC")
+        frappe.db.commit()
         with self.assertRaises(frappe.ValidationError):
             tax_context.configure_employer_tax_setting(dict(values, ui_rate=2.5), apply=1)
+        with self.assertRaises(frappe.ValidationError):
+            tax_context.configure_employer_tax_setting(dict(values, ui_employer_account="999"), apply=1)
         preview = tax_context.configure_employer_tax_setting(values)
         self.assertEqual((preview["action"], preview["applied"]), ("update", False))
-        self.assertNotIn("SYNTHETIC", str(preview))
+        self.assertNotIn("000SYNTHETIC", str(preview))
         self.assertTrue(tax_context.configure_employer_tax_setting(values, apply=1)["applied"])
         self.assertEqual(tax_context.configure_employer_tax_setting(values, apply=1)["action"], "unchanged")
         frappe.db.commit()
         prepare(entry)
         record = tax_context.provenance_of(self.submitted(entry))["employer"]
         self.assertEqual(record["colorado_ui"]["amount"], 1.45)  # 55.00 * 2.63%
+        self.assertEqual(record["ui_profile"]["employer_account"], "000SYNTHETIC")
         self.assertEqual(record["ui_profile"]["components"]["ui_base_rate"], 2.13)
         report = tax_context.ui_premium_reconciliation(firm.name, 2027, 1)
         self.assertEqual(report["rates"][0]["sum_of_payment_premiums"], 1.45)
@@ -500,6 +512,334 @@ class PaymentYear(PayrollCase):
         tax_context.record_historical_payment_date(slip.name, "2026-12-28", "synthetic bank record", apply=1)
         frappe.db.commit()
         self.assertEqual(tax_context.ytd_gross_paid(person, "2027-01-04"), 0)
+
+
+ACCOUNT_FIELD = "rootedops_colorado_ui_employer_account"
+SETTING = "RootedOps Employer Tax Setting"
+DECEMBER = ("2026-12-21", "2026-12-27")
+
+
+def payment_of(slip_name):
+    name = frappe.db.get_value(
+        "Journal Entry", {"rootedops_payroll_payment_salary_slip": slip_name, "docstatus": ["!=", 2]})
+    return frappe.get_doc("Journal Entry", name) if name else None
+
+
+def post(entry, posting_date=None):
+    """Submit a voucher the way the operator does once the money has been sent."""
+    if posting_date:
+        entry.posting_date = posting_date
+    entry.cheque_no, entry.cheque_date = "SYNTHETIC", entry.posting_date
+    entry.submit()
+    frappe.db.commit()
+    return entry
+
+
+def undated(*names):
+    """As a slip from before payment dates were recorded."""
+    for name in names:
+        frappe.db.set_value("Salary Slip", name, {"rootedops_payment_date": None, "rootedops_tax_provenance": None})
+    frappe.db.commit()
+
+
+def paid_week(hours=(True,), period=fixtures.WEEK):
+    firm, people, entry = scenario(hours, period)
+    finalize(entry)
+    by_employee = {row.employee: row.name for row in slips(entry)}
+    return firm, people, [by_employee[person] for person in people]
+
+
+def ledger(company):
+    return sorted(
+        (row.voucher_no, row.account, round(row.debit, 2), round(row.credit, 2), row.is_cancelled)
+        for row in frappe.get_all(
+            "GL Entry", filters={"company": company},
+            fields=["voucher_no", "account", "debit", "credit", "is_cancelled"]))
+
+
+def vouchers_state(company):
+    return sorted(
+        (row.name, row.docstatus, str(row.modified))
+        for row in frappe.get_all("Journal Entry", filters={"company": company},
+                                  fields=["name", "docstatus", "modified"]))
+
+
+class Registration(PayrollCase):
+    def test_cfg01_company_registration_is_the_only_source(self):
+        from rootedops_payroll.services import employer_registration as registration
+
+        firm = fixtures.company()
+        with self.assertRaises(frappe.ValidationError):
+            fixtures.employer_setting(firm.name, ui_status="Liable", ui_rate=2.63)
+        frappe.db.rollback()
+        frappe.db.set_value("Company", firm.name, ACCOUNT_FIELD, "0007700")
+        setting = fixtures.employer_setting(firm.name, ui_status="Liable", ui_rate=2.63)
+        self.assertFalse(setting.ui_employer_account)
+        self.assertEqual(tax_context.employer_settings(firm.name, "2027-01-04")["ui"]["employer_account"], "0007700")
+        meta = frappe.get_meta(SETTING)
+        self.assertTrue(meta.get_field("ui_employer_account").hidden)
+        self.assertEqual(registration.compare_copies(firm.name), [])
+
+    def test_cfg02_retained_copies_are_compared_never_overwritten(self):
+        from rootedops_payroll.services import employer_registration as registration
+
+        cases = {"matches": ("0001", "0001"), "differs": ("0002", "0003"), "company_missing": ("", "0004")}
+        firms = {}
+        for status, (canonical, copy) in cases.items():
+            firm = fixtures.company()
+            setting = fixtures.employer_setting(firm.name)
+            frappe.db.set_value(SETTING, setting.name, "ui_employer_account", copy)
+            frappe.db.set_value("Company", firm.name, ACCOUNT_FIELD, canonical)
+            firms[status] = (firm.name, setting.name)
+        frappe.db.commit()
+        report = [registration.compare_copies(company)[0]["status"] for company, _setting in firms.values()]
+        self.assertEqual(report, list(cases))
+        preflight = registration.ui_registration_preflight()
+        for number in ("0001", "0002", "0003", "0004"):
+            self.assertNotIn(f"'{number}'", str(preflight))
+
+        adopted = registration.adopt_missing_registrations()
+        self.assertIn(firms["company_missing"][0], adopted)
+        self.assertNotIn(firms["differs"][0], adopted)
+        self.assertEqual(registration.adopt_missing_registrations(), [])
+        value = lambda company: frappe.db.get_value("Company", company, ACCOUNT_FIELD)
+        self.assertEqual(value(firms["company_missing"][0]), "0004")  # leading zeros kept
+        self.assertEqual(value(firms["differs"][0]), "0002")
+        self.assertEqual(frappe.db.get_value(SETTING, firms["differs"][1], "ui_employer_account"), "0003")
+
+        company, setting = firms["differs"]
+        warnings = tax_context.payroll_tax_readiness(company, "2027-01-04")["warnings"]
+        self.assertTrue(any("differs from the Company" in warning for warning in warnings))
+        self.assertFalse(registration.confirm_ui_registration(company)["applied"])
+        self.assertTrue(registration.confirm_ui_registration(company, apply=1)["applied"])
+        self.assertFalse(registration.confirm_ui_registration(company, apply=1)["applied"])
+        self.assertEqual(registration.compare_copies(company)[0]["status"], "differs_reviewed")
+
+    def test_cfg03_company_2026_fields_are_protected_once_payroll_used_them(self):
+        firm, _person, _slips = paid_week()
+        before = quarter_totals(firm.name, 2026, "Q4")
+        company = frappe.get_doc("Company", firm.name)
+        company.set(ACCOUNT_FIELD, "0009")
+        company.save()
+        company.rootedops_colorado_ui_rate = 3.5
+        with self.assertRaises(frappe.ValidationError):
+            company.save()
+        frappe.db.rollback()
+        self.assertEqual(quarter_totals(firm.name, 2026, "Q4"), before)
+        meta = frappe.get_meta("Company")
+        for field in ("rootedops_colorado_ui_rate", "rootedops_colorado_famli_employer_rate"):
+            self.assertTrue(meta.get_field(field).read_only, field)
+        self.assertFalse(meta.get_field(ACCOUNT_FIELD).read_only)
+
+    def test_cfg04_rollover_to_synthetic_2028_rules(self):
+        from rootedops_payroll.tax import rules as tax_rules
+
+        directory = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, directory)
+        for source in tax_rules.DATA_DIRECTORY.glob("*.json"):
+            shutil.copy(source, directory / source.name)
+        data = json.loads((tax_rules.DATA_DIRECTORY / "us-co-2027.r1.json").read_text())
+        data.update(tax_year=2028, revision=1, status="approved", effective_from="2028-01-01",
+                    effective_to="2028-12-31", notes="SYNTHETIC TEST DATA")
+        data["colorado_famli"].update(employee_rate_percent="0.60", employer_rate_percent="0.60")
+        (directory / "us-co-2028.r1.json").write_text(json.dumps(data))
+
+        firm = fixtures.company()
+        frappe.db.set_value("Company", firm.name, ACCOUNT_FIELD, "0000028")
+        fixtures.employer_setting(
+            firm.name, famli_participation="Participating", famli_employer_size="10 or more employees",
+            ui_status="Liable", ui_rate=2.63)
+        person = fixtures.employee(firm, "Rollover")
+        fixtures.work(person, "2027-12-20")
+        entry = fixtures.payroll_entry(firm, [person], ("2027-12-20", "2027-12-26"), payment_date="2028-01-03")
+        with patch.object(tax_rules, "DATA_DIRECTORY", directory):
+            plan = tax_context.next_year_setting(firm.name, 2028)
+            values = plan["values"]
+            self.assertEqual(
+                (values["famli_participation"], values["ui_status"], values["famli_employee_rate"],
+                 values["famli_employer_rate"]), ("Participating", "Liable", 0.6, 0.6))
+            for blank in ("ui_rate", "ui_employer_account", "verified_by", "evidence"):
+                self.assertNotIn(blank, values)
+            with self.assertRaises(frappe.ValidationError):
+                prepare(entry)
+            frappe.db.rollback()
+            frappe.get_doc(dict(values, doctype=SETTING, ui_rate=1.5, verified_by="Synthetic",
+                                verified_on="2027-12-01", evidence="Synthetic notice")).insert()
+            frappe.db.commit()
+            self.assertIn("existing", tax_context.next_year_setting(firm.name, 2028))
+            prepare(entry)
+            request(actions.submit_draft_salary_slips, entry)
+            record = tax_context.provenance_of(frappe.get_doc("Salary Slip", slips(entry)[0].name))
+        self.assertEqual(record["rules"], "US-CO-2028.r1")
+        self.assertEqual(record["employer"]["ui_profile"]["employer_account"], "0000028")
+        self.assertEqual(record["employer"]["colorado_famli"]["employer_expense"], 0.33)  # 55.00 * 0.60%
+
+
+class Recovery(PayrollCase):
+    def recover(self, firm, apply=0):
+        from rootedops_payroll.services.payment_recovery import recover_historical_payment_dates
+
+        result = request(recover_historical_payment_dates, firm.name, apply)
+        return result, {row["salary_slip"]: row for row in result["slips"]}
+
+    def test_rec01_only_an_unambiguous_submitted_voucher_is_applied(self):
+        firm, people, names = paid_week((True,) * 6 + (False,))
+        good, draft, cancelled, duplicate, unlinked, unpaid, zero = names
+        post(payment_of(good))
+        post(payment_of(cancelled)).cancel()
+        first = post(payment_of(duplicate))
+        second = frappe.copy_doc(first)
+        for field in ("rootedops_payroll_payment_employee", "rootedops_payroll_payment_salary_slip"):
+            second.set(field, first.get(field))
+        second.rootedops_payroll_payment_key = f"{first.rootedops_payroll_payment_key}:again"
+        second.insert()
+        post(second)
+        manual = frappe.copy_doc(payment_of(unlinked))
+        manual.user_remark = f"Payroll transfer for {unlinked}"
+        frappe.delete_doc("Journal Entry", payment_of(unlinked).name, force=True)
+        manual.insert()
+        post(manual)
+        frappe.delete_doc("Journal Entry", payment_of(unpaid).name, force=True)
+        undated(*names)
+        before = ([snapshot(name) for name in names], ledger(firm.name), vouchers_state(firm.name))
+
+        preview, rows = self.recover(firm)
+        self.assertEqual(
+            [rows[name]["status"] for name in names],
+            ["ready", "unmatched", "unmatched", "conflict", "candidate", "unmatched", "zero_wage"])
+        self.assertEqual(rows[unlinked]["candidates"][0]["journal_entry"], manual.name)
+        self.assertEqual(preview["applied"], [])
+        self.assertIsNone(frappe.db.get_value("Salary Slip", good, "rootedops_payment_date"))
+
+        applied, _rows = self.recover(firm, apply=1)
+        self.assertEqual(applied["applied"], [good])
+        self.assertEqual(str(frappe.db.get_value("Salary Slip", good, "rootedops_payment_date")), fixtures.WEEK[1])
+        comments = frappe.get_all(
+            "Comment", filters={"reference_doctype": "Salary Slip", "reference_name": good}, pluck="content")
+        self.assertTrue(any(payment_of(good).name in comment for comment in comments))
+        again, rows = self.recover(firm, apply=1)
+        self.assertEqual(again["applied"], [])
+        self.assertNotIn(good, rows)
+        self.assertEqual(
+            before, ([snapshot(name) for name in names], ledger(firm.name), vouchers_state(firm.name)))
+
+    def test_rec02_a_voucher_in_another_year_needs_confirmation(self):
+        firm, _people, (name,) = paid_week(period=DECEMBER)
+        undated(name)
+        post(payment_of(name), "2027-01-04")
+        result, rows = self.recover(firm, apply=1)
+        self.assertEqual((rows[name]["status"], rows[name]["payment_date"]), ("needs_confirmation", "2027-01-04"))
+        self.assertEqual(result["applied"], [])
+        self.assertIsNone(frappe.db.get_value("Salary Slip", name, "rootedops_payment_date"))
+
+    def test_rec03_zero_wage_december_slips_do_not_block_january(self):
+        firm, (worker, idle), (positive, zero) = paid_week((True, False), DECEMBER)
+        undated(positive, zero)
+        self.assertEqual(tax_context.ytd_gross_paid(idle, "2027-01-04"), 0)
+        with self.assertRaises(frappe.ValidationError):
+            tax_context.ytd_gross_paid(worker, "2027-01-04")
+        blockers = tax_context.payroll_tax_readiness(firm.name, "2027-01-04")["blockers"]
+        self.assertEqual([item.split(":")[0] for item in blockers], [worker])
+        post(payment_of(positive))
+        self.recover(firm, apply=1)
+        self.assertTrue(tax_context.payroll_tax_readiness(firm.name, "2027-01-04")["ready"])
+        self.assertEqual(tax_context.ytd_gross_paid(worker, "2027-01-04"), 0)
+        self.assertIsNone(frappe.db.get_value("Salary Slip", zero, "rootedops_payment_date"))
+        self.assertEqual(frappe.db.get_value("Salary Slip", zero, "docstatus"), 1)
+        self.assertEqual(quarter_totals(firm.name, 2026, "Q4")["gross_pay"], 55.0)
+        self.assertEqual(quarter_totals(firm.name, 2027, "Q1").get("gross_pay", 0), 0)
+        # Gross pay with nothing left to pay is still wages: its date is required.
+        frappe.db.set_value("Salary Slip", positive, {"net_pay": 0, "rootedops_payment_date": None})
+        self.assertFalse(tax_context.is_zero_wage_slip(positive))
+
+
+BASELINE_MARK = "payroll_acceptance_baseline"
+
+
+def baseline_state(seeded):
+    """Everything an upgrade must leave as it was."""
+    settings = {}
+    for name in seeded["settings"]:
+        doc = frappe.get_doc(SETTING, name)
+        settings[name] = {field: str(doc.get(field)) for field in seeded["setting_fields"]}
+    return json.loads(json.dumps({
+        "settings": settings,
+        "company_fields": {
+            company: {field: str(frappe.db.get_value("Company", company, field)) for field in (
+                "rootedops_colorado_ui_enabled", "rootedops_colorado_ui_rate", "rootedops_colorado_ui_wage_base")}
+            for company in seeded["companies"]},
+        "slips": [snapshot(name) for name in seeded["slips"]],
+        "ledger": ledger(seeded["companies"][0]),
+        "quarter": quarter_totals(seeded["companies"][0], 2026, "Q4"),
+    }, default=str))
+
+
+def seed_baseline():
+    """Run by the production revision, before the upgrade."""
+    fixtures.ensure_global()
+    firm, (worker, _idle), names = paid_week((True, False), DECEMBER)
+    post(payment_of(names[0]))
+    frappe.db.set_value("Company", firm.name, {
+        "rootedops_colorado_ui_enabled": 1, "rootedops_colorado_ui_rate": 1.7,
+        "rootedops_colorado_ui_effective_date": "2026-01-01"})
+    undated(*names)
+    companies, settings = [firm.name], []
+    for index, (canonical, copy) in enumerate((("0001", "0001"), ("0002", "0003"), ("", "0004"))):
+        company = firm.name if not index else fixtures.company().name
+        if index:
+            companies.append(company)
+        frappe.db.set_value("Company", company, ACCOUNT_FIELD, canonical)
+        settings.append(fixtures.employer_setting(
+            company, ui_status="Liable", ui_rate=2.63, ui_employer_account=copy,
+            famli_participation="Participating", famli_employer_size="Fewer than 10 employees",
+            famli_employee_rate=0.43, famli_employer_rate=0).name)
+    frappe.db.commit()
+    seeded = {"companies": companies, "settings": settings, "slips": names, "worker": worker,
+              "setting_fields": [field.fieldname for field in frappe.get_meta(SETTING).fields
+                                 if field.fieldtype not in ("Section Break", "Column Break")]}
+    seeded["state"] = baseline_state(seeded)
+    frappe.db.set_default(BASELINE_MARK, json.dumps(seeded))
+    frappe.db.commit()
+
+
+class ProductionUpgrade(PayrollCase):
+    def test_upg01_production_data_survives_and_january_can_be_paid(self):
+        from rootedops_payroll.services import employer_registration as registration
+        from rootedops_payroll.services.payment_recovery import recover_historical_payment_dates
+
+        marker = frappe.db.get_default(BASELINE_MARK)
+        if not marker:
+            self.skipTest("This site was not upgraded from the production revision.")
+        seeded = json.loads(marker)
+        matching, differing, missing = seeded["companies"]
+        self.assertEqual(baseline_state(seeded), seeded["state"])
+        value = lambda company: frappe.db.get_value("Company", company, ACCOUNT_FIELD)
+        self.assertEqual([value(matching), value(differing), value(missing)], ["0001", "0002", "0004"])
+        self.assertEqual(
+            [registration.compare_copies(company)[0]["status"] for company in seeded["companies"]],
+            ["matches", "differs", "matches"])
+        self.assertTrue(frappe.get_meta("Company").get_field("rootedops_colorado_ui_rate").read_only)
+
+        firm = frappe._dict(name=matching)
+        preview = recover_historical_payment_dates(matching)
+        self.assertEqual(preview["counts"], {"ready": 1, "zero_wage": 1})
+        self.assertEqual(request(recover_historical_payment_dates, matching, 1)["applied"], [seeded["slips"][0]])
+        self.assertEqual(request(recover_historical_payment_dates, matching, 1)["applied"], [])
+        self.assertEqual(baseline_state(seeded), seeded["state"])
+
+        for label, field in (("payable", "RO Payroll Payable"), ("checking", "Synthetic Checking")):
+            firm[label] = frappe.db.get_value("Account", {"company": matching, "account_name": field})
+        firm.cost_center = frappe.db.get_value("Company", matching, "cost_center")
+        for period, paid in ((("2026-12-28", "2027-01-03"), "2027-01-04"),
+                             (("2027-01-04", "2027-01-10"), "2027-01-11")):
+            self.assertTrue(tax_context.payroll_tax_readiness(matching, paid)["ready"])
+            fixtures.work(seeded["worker"], period[0])
+            entry = fixtures.payroll_entry(firm, [seeded["worker"]], period, payment_date=paid)
+            prepare(entry)
+            finalize(entry)
+        record = tax_context.provenance_of(frappe.get_doc("Salary Slip", slips(entry)[0].name))
+        self.assertEqual((record["rules"], record["ytd_gross_before"]), ("US-CO-2027.r1", 55.0))
+        self.assertEqual(record["employer"]["ui_profile"]["employer_account"], "0001")
 
 
 class Notifications(PayrollCase):
@@ -661,6 +1001,10 @@ def main(site, *filters):
     frappe.connect()
     frappe.set_user("Administrator")
     fixtures.require_disposable_site()
+    if filters == ("seed-baseline",):
+        seed_baseline()
+        frappe.destroy()
+        return 0
     if filters == ("seed-incident",):
         seed_incident()
         return 0
