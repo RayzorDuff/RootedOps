@@ -28,6 +28,21 @@ Git owns the definition; the installation owns identity. Only installed workflow
 
 The coordinated deployment runs this as `signaturegate-n8n` when `deploy-plan` gets `--sg-n8n-container n8n` (and `--sg-n8n-mapping FILE` if needed).
 
+## Installed n8n version and restarts
+
+Production runs n8n **2.16.1** (`n8nio/n8n@sha256:ad20607cdd24bac004ec44804b6b8ded9a2fbf92ed46c4496bf007762c883af2`). The two qualified versions differ in one way that matters here:
+
+| | 2.16.1 (installed) | 3.7.9 |
+| --- | --- | --- |
+| CLI publish and unpublish | Written to the database only; the running instance keeps its earlier state until a restart | Applied to the running instance |
+| Updating a published project workflow | Needs `--restart-n8n` (`--sg-n8n-restart` for `deploy-plan`) | No restart |
+
+The restart is `docker restart -t 60` on the n8n container, once, after publication. It interrupts **every** workflow on that instance for the time n8n takes to start, so include it in the approved window. Without the option, an update of a published workflow is refused before anything changes; pass it on `plan` too, where it changes nothing. The catalog `publish` and `unpublish` commands have the same limitation on 2.16.1 and report `restart_required: true` unless the restart is allowed. Readiness does not prove webhooks are registered: smoke-check them afterwards.
+
+`SignatureGate coordinated deployment` runs both versions, pinned by digest, and records the image identity and reported version in its job summary.
+
+`docker/docker-compose.yml` still names `n8nio/n8n:latest`, so recreating the container could change version. Pinning it is a separate reviewed change.
+
 ## Required upgrade and recovery safeguards
 
 Before replacing existing workflows, inventory IDs, ownership, credential references, dependencies, current draft and published versions and trigger state. Retain private rollback exports, drain executions and coordinate downtime. Never duplicate by name or commit secret values. Preserve stable IDs and reviewed credential associations. Verify installed version and dependency publication order. Restore only reviewed previously published workflows; new publication requires explicit approval. Keep production triggers and remote writes fenced during isolated recovery. Do not treat a successful idle execution as evidence that data refreshed.

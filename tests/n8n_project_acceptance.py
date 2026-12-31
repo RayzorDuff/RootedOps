@@ -23,6 +23,7 @@ SG = Path(os.environ["SG_REPO"]).resolve()
 NAME = "sg-accept-n8n"
 IMAGE = os.environ.get("N8N_IMAGE", "n8nio/n8n:latest")
 PROBE = "SyntheticProbe01"
+EXPECTED_VERSION = os.environ.get("N8N_EXPECTED_VERSION")
 
 
 def sh(*command, data=None, check=True):
@@ -60,6 +61,29 @@ def settles(wanted, seconds=60):
     return False
 
 
+def record(label, value):
+    """Evidence line, also kept in the job summary."""
+    print(f"{label}={value}", flush=True)
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+            summary.write(f"- `{label}={value}`\n")
+
+
+def image_identity(label, image):
+    sh("docker", "pull", "-q", image)
+    identity = sh("docker", "image", "inspect", image, "--format", "{{.Id}} {{join .RepoDigests \",\"}}").strip()
+    record(label, f"{image} id_and_digests={identity}")
+
+
+def apply_publication(n8n, expected_served, label):
+    """Make a CLI publication change effective, proving whether this version needs the restart."""
+    if n8n.publication_needs_restart():
+        time.sleep(5)
+        expect((webhook() == 200) is not expected_served, f"without a restart the running instance ignores it: {label}")
+        n8n.restart()
+    expect(settles(expected_served), f"{label} takes effect in the running instance")
+
+
 def installer(*arguments):
     result = subprocess.run([sys.executable, str(ROOT / "scripts/install_n8n_workflows.py"), *arguments,
                              "--container", NAME], capture_output=True, text=True)
@@ -80,6 +104,7 @@ def main():
     (project / "zz_probe.json").write_text(json.dumps(probe))
     exports = [json.loads(p.read_text()) for p in sorted(project.glob("*.json"))]
 
+    image_identity("N8N_IMAGE_IDENTITY", IMAGE)
     sh("docker", "run", "-d", "--name", NAME, "-e", "N8N_ENCRYPTION_KEY=synthetic-only",
        "-e", "N8N_DIAGNOSTICS_ENABLED=false", IMAGE)
     for _ in range(120):
@@ -89,7 +114,9 @@ def main():
         time.sleep(1)
     else:
         raise SystemExit("n8n did not become ready")
-    print(f"N8N_VERSION={cli('--version').strip()}", flush=True)
+    version = cli('--version').strip().splitlines()[-1]
+    record("N8N_VERSION", version)
+    expect(not EXPECTED_VERSION or version == EXPECTED_VERSION, f"the image reports version {EXPECTED_VERSION}")
 
     # The "installation": its own credential IDs and an older definition of one workflow.
     references = sorted({(kind, ref["name"]) for w in exports for n in w["nodes"]
@@ -111,17 +138,21 @@ def main():
             workflow["connections"] = json.loads(text.replace(json.dumps(responder[:-6]), json.dumps(responder)))
         cli("import:workflow", data=json.dumps([workflow]))
     n8n = base.N8n(NAME)
+    needs_restart = n8n.publication_needs_restart()
+    record("N8N_PUBLICATION_NEEDS_RESTART", needs_restart)
+    restart = ["--restart-n8n"] if needs_restart else []
     for wid in (PROBE, old_id):
         n8n.publish(wid)
     before = {wid: n8n.export(wid) for wid in (old_id, PROBE)}
     expect(all(base.published(w) for w in before.values()), "the installation has published workflows")
-    expect(settles(True), "publishing takes effect in the running instance")
+    apply_publication(n8n, True, "publishing")
 
     n8n.unpublish(PROBE)
-    expect(settles(False), "unpublishing takes effect in the running instance")
+    apply_publication(n8n, False, "unpublishing")
     n8n.publish(PROBE, before[PROBE]["activeVersionId"])
-    expect(settles(True) and n8n.export(PROBE)["activeVersionId"] == before[PROBE]["activeVersionId"],
-           "the previously published version can be published again")
+    apply_publication(n8n, True, "publishing the earlier version again")
+    expect(n8n.export(PROBE)["activeVersionId"] == before[PROBE]["activeVersionId"],
+           "the previously published version is the one published")
 
     report = installer("plan", "--project-workflows", str(project))
     actions = {w["id"]: w["action"] for w in report["workflows"]}
@@ -130,9 +161,18 @@ def main():
     expect(changed == {old_id}, f"only the older workflow needs an update (got {actions})")
 
     private = work / "private"
+    installed_ids = set(n8n.names())
+    if needs_restart:
+        refused = installer("install", "--project-workflows", str(project), "--state-dir", str(private),
+                            "--backup-dir", str(private / "rollback"))
+        expect(not refused["ok"] and n8n.export(old_id)["activeVersionId"] == before[old_id]["activeVersionId"],
+               "an update of a published workflow is refused before any change without restart permission")
     report = installer("install", "--project-workflows", str(project), "--state-dir", str(private),
-                       "--backup-dir", str(private / "rollback"))
+                       "--backup-dir", str(private / "rollback"), *restart)
     expect(report["ok"], f"install succeeds: {report}")
+    expect(bool(report.get("n8n_restarted")) is needs_restart, "n8n is restarted exactly when this version needs it")
+    expect(set(n8n.names()) == installed_ids, "no workflow was added, removed or renumbered")
+    expect(settles(True), "unrelated published workflows are served after the update")
     after = n8n.export(old_id)
     expect(base.published(after) and after["activeVersionId"] != before[old_id]["activeVersionId"],
            "the updated workflow is published again with the new version")
@@ -144,7 +184,7 @@ def main():
     others = [w["id"] for w in exports if w["id"] not in (old_id, PROBE)]
     expect(not any(base.published(n8n.export(wid)) for wid in others), "nothing unpublished became published")
     again = installer("install", "--project-workflows", str(project), "--state-dir", str(private),
-                      "--backup-dir", str(private / "rollback"))
+                      "--backup-dir", str(private / "rollback"), *restart)
     expect(again["ok"] and all(w["action"] == "unchanged" for w in again["workflows"]), "a second run changes nothing")
     print("N8N_PROJECT_ACCEPTANCE=ok")
 

@@ -90,7 +90,12 @@ def bindings(workflow):
     return {n['name']: n.get('credentials') or {} for n in workflow.get('nodes', [])}
 
 
-def plan(directory, n8n, *, mapping_path=None, create=()):
+RESTART_NEEDED = ('this n8n applies publication changes only after a restart; allow it with '
+                  '--restart-n8n inside an approved window')
+
+
+def plan(directory, n8n, *, mapping_path=None, create=(), restart=None):
+    """Compare without changing. `restart` False refuses updates that would need a restart to take effect."""
     workflows, mapping = load(directory, mapping_path)
     version = n8n.version()
     report = {'action': 'plan', 'n8n_version': version, 'ok': version is not None, 'workflows': []}
@@ -138,12 +143,18 @@ def plan(directory, n8n, *, mapping_path=None, create=()):
         if entry['problems']:
             report['ok'] = False
         report['workflows'].append(entry)
+    report['n8n_restart_required'] = n8n.publication_needs_restart(version)
+    if (restart is False and report['n8n_restart_required']
+            and any(e.get('action') in ('update', 'create') and e.get('published') for e in report['workflows'])):
+        report['ok'] = False
+        report.setdefault('problems', []).append(RESTART_NEEDED)
     return report, prepared
 
 
-def install(directory, n8n, *, state_file, backup_dir, mapping_path=None, create=(), backup_owner=None):
+def install(directory, n8n, *, state_file, backup_dir, mapping_path=None, create=(), backup_owner=None,
+            restart=False):
     """Import changed definitions, then publish again exactly what was published before."""
-    report, prepared = plan(directory, n8n, mapping_path=mapping_path, create=create)
+    report, prepared = plan(directory, n8n, mapping_path=mapping_path, create=create, restart=restart)
     report['action'] = 'install'
     if not report['ok']:
         return report
@@ -152,6 +163,9 @@ def install(directory, n8n, *, state_file, backup_dir, mapping_path=None, create
     again = json.loads(state_file.read_text()) if state_file.is_file() else []
     changing = [e for e in report['workflows'] if e['action'] in ('update', 'create')]
     again += [e['id'] for e in changing if e['published'] and e['id'] not in again]
+    if again and report['n8n_restart_required'] and not restart:
+        report.update(ok=False, problems=[RESTART_NEEDED])
+        return report
     state_file.parent.mkdir(parents=True, exist_ok=True)
     state_file.write_text(json.dumps(again))
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
@@ -170,6 +184,10 @@ def install(directory, n8n, *, state_file, backup_dir, mapping_path=None, create
         published = base.publish(again, n8n)
         report['republished'] = published['workflows']
         report['ok'] = published['ok']
+        if report['ok'] and report['n8n_restart_required']:
+            # The record stays until this succeeds, so a rerun publishes and restarts again.
+            n8n.restart()
+            report['n8n_restarted'] = True
     if report['ok']:
         state_file.unlink(missing_ok=True)
     return report

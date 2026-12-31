@@ -1301,6 +1301,8 @@ class SignatureGateWorkflowsComponent(DeploymentComponent):
                 "--backup-dir", str(ctx.state_dir / "signaturegate-n8n/rollback")]
         if ctx.options.get("sg_n8n_mapping"):
             args += ["--mapping", str(ctx.options["sg_n8n_mapping"])]
+        if ctx.options.get("sg_n8n_restart"):
+            args.append("--restart-n8n")
         if self.docker_cmd[0] == "sudo":
             args.append("--sudo-docker")
         proc = self.runner(args, capture_output=True, check=False)
@@ -1322,6 +1324,7 @@ class SignatureGateWorkflowsComponent(DeploymentComponent):
         return ComponentResult(
             ok=ok, status=status if ok else "blocked", state_digest=canonical_digest(state),
             readback={"n8n_version": report.get("n8n_version"),
+                      "n8n_restart_required": report.get("n8n_restart_required"),
                       "workflows": [{k: w.get(k) for k in ("id", "action", "published")} for w in report["workflows"]]},
             error=None if ok else "; ".join(problems[:10]) or "n8n installer refused", **extra)
 

@@ -1238,6 +1238,7 @@ def _prepare_runtime_binding(
     sg_from: str | None = None,
     sg_n8n_container: str | None = None,
     sg_n8n_mapping: Path | None = None,
+    sg_n8n_restart: bool = False,
     sg_writers_fenced: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build and seal target-specific runtime_binding and component options without production defaults."""
@@ -1288,6 +1289,7 @@ def _prepare_runtime_binding(
         "sg_n8n_container": sg_n8n_container,
         "sg_n8n_mapping": str(Path(sg_n8n_mapping).resolve()) if sg_n8n_mapping else None,
         "sg_writers_fenced": sg_writers_fenced,
+        "sg_n8n_restart": bool(sg_n8n_restart),
     }
     opts = _options_from_binding(binding)
     return binding, opts
@@ -1307,6 +1309,8 @@ def _options_from_binding(binding: dict[str, Any]) -> dict[str, Any]:
               "github_broker_config", "github_broker_state_dir", "github_broker_run_dir"):
         if binding.get(k):
             opts[k] = binding[k]
+    if binding.get("sg_n8n_restart"):
+        opts["sg_n8n_restart"] = True
     if binding.get("github_broker_synthetic"):
         opts["github_broker_synthetic"] = True
     return opts
@@ -1346,6 +1350,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="n8n container running SignatureGate workflows; adds the signaturegate-n8n component")
     p_plan.add_argument("--sg-n8n-mapping", type=Path, default=None,
                         help="Private JSON mapping of installed workflow IDs and credential bindings")
+    p_plan.add_argument("--sg-n8n-restart", action="store_true",
+                        help="Allow restarting n8n where publication changes need it (n8n before 3)")
     p_plan.add_argument("--sg-from", default=None, help="Installed SignatureGate release; checked against the live schema")
     p_plan.add_argument("--sg-writers-fenced", default=None,
                         help="Reference for the maintenance window in which SignatureGate writers are stopped")
@@ -1414,6 +1420,7 @@ def main(argv: list[str] | None = None) -> int:
                 sg_from=args.sg_from,
                 sg_n8n_container=args.sg_n8n_container,
                 sg_n8n_mapping=args.sg_n8n_mapping,
+                sg_n8n_restart=args.sg_n8n_restart,
                 sg_writers_fenced=args.sg_writers_fenced,
             )
             components = build_default_components(
