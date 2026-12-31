@@ -45,6 +45,28 @@ run() {
   (cd sites && ../env/bin/python -m "$ACCEPTANCE" "$site" "$@")
 }
 
+# The revision deployed in production: the upgrade an installation will actually make.
+PRODUCTION_REVISION=0b35b73af907af203ca55f18813070bf01216c86
+
+production_upgrade() {
+  local source=/tmp/production
+  mkdir -p "$source"
+  git -c safe.directory=/opt/pr -C /opt/pr archive "$PRODUCTION_REVISION" erpnext/apps/rootedops_payroll \
+    | tar -x -C "$source"
+  use_app "$source"
+  install_site prod.localhost
+  bench --site prod.localhost migrate
+  run prod.localhost seed-baseline
+  use_app /opt/pr
+  bench --site prod.localhost migrate
+  bench --site prod.localhost migrate
+  run prod.localhost ProductionUpgrade 2>&1 | tee "$RESULTS/production-upgrade.log"
+  if grep -q 'skipped' "$RESULTS/production-upgrade.log"; then
+    echo '::error::The production upgrade scenario did not run.'
+    exit 1
+  fi
+}
+
 serve() {
   if ! curl -fsS -H 'Host: payroll.localhost' http://127.0.0.1:8099/api/method/ping >/dev/null 2>&1; then
     # Its own process group, so that a later stage can stop it and its children.
@@ -83,6 +105,7 @@ case "$stage" in
     install_site payroll.localhost
     serve
     run payroll.localhost 2>&1 | tee "$RESULTS/clean-install.log"
+    production_upgrade
     ;;
   restored-upgrade)
     use_app /opt/pr

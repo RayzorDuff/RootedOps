@@ -62,47 +62,59 @@ COMPANY_UI_CUSTOM_FIELDS = {
     "Company": [
         {
             "fieldname": "rootedops_colorado_ui_section",
-            "label": "Colorado Unemployment Insurance",
+            "label": "Colorado Unemployment Insurance Registration",
             "fieldtype": "Section Break",
             "insert_after": "tax_id",
             "collapsible": 1,
         },
         {
-            "fieldname": "rootedops_colorado_ui_enabled",
-            "label": "Accrue Colorado UI",
-            "fieldtype": "Check",
-            "insert_after": "rootedops_colorado_ui_section",
-            "default": "0",
-        },
-        {
             "fieldname": "rootedops_colorado_ui_employer_account",
             "label": "Colorado UI Employer Account",
             "fieldtype": "Data",
-            "insert_after": "rootedops_colorado_ui_enabled",
+            "insert_after": "rootedops_colorado_ui_section",
+            "description": "Kept here only. Rates for each year are in RootedOps Employer Tax Setting.",
+        },
+        {
+            "fieldname": "rootedops_colorado_ui_history_section",
+            "label": "Historical 2026 Colorado UI (read only)",
+            "fieldtype": "Section Break",
+            "insert_after": "rootedops_colorado_ui_employer_account",
+            "collapsible": 1,
+            "description": "Describes payroll through 2026. Current and future settings are in RootedOps Employer Tax Setting.",
+        },
+        {
+            "fieldname": "rootedops_colorado_ui_enabled",
+            "label": "Accrue Colorado UI (2026)",
+            "fieldtype": "Check",
+            "insert_after": "rootedops_colorado_ui_history_section",
+            "default": "0",
+            "read_only": 1,
         },
         {
             "fieldname": "rootedops_colorado_ui_rate",
-            "label": "Colorado UI Total Rate (%)",
+            "label": "Colorado UI Total Rate (%) (2026)",
             "fieldtype": "Percent",
-            "insert_after": "rootedops_colorado_ui_employer_account",
+            "insert_after": "rootedops_colorado_ui_enabled",
             "precision": "4",
+            "read_only": 1,
         },
         {
             "fieldname": "rootedops_colorado_ui_wage_base",
-            "label": "Colorado UI Annual Wage Base",
+            "label": "Colorado UI Annual Wage Base (2026)",
             "fieldtype": "Currency",
             "insert_after": "rootedops_colorado_ui_rate",
             "default": "30600",
+            "read_only": 1,
         },
         {
             "fieldname": "rootedops_colorado_ui_effective_date",
-            "label": "Colorado UI Effective Date",
+            "label": "Colorado UI Effective Date (2026)",
             "fieldtype": "Date",
             "insert_after": "rootedops_colorado_ui_wage_base",
+            "read_only": 1,
         },
     ]
 }
-
 
 EMPLOYEE_TAX_CUSTOM_FIELDS = {
     "Employee": [
@@ -250,13 +262,13 @@ EMPLOYEE_TAX_CUSTOM_FIELDS = {
 
 COMPANY_FAMLI_CUSTOM_FIELDS = {
     "Company": [
-        {"fieldname": "rootedops_colorado_famli_section", "label": "Colorado FAMLI", "fieldtype": "Section Break", "insert_after": "rootedops_colorado_ui_effective_date", "collapsible": 1},
-        {"fieldname": "rootedops_colorado_famli_enabled", "label": "Accrue Colorado FAMLI", "fieldtype": "Check", "insert_after": "rootedops_colorado_famli_section", "default": "0"},
-        {"fieldname": "rootedops_colorado_famli_employee_rate", "label": "FAMLI Employee Rate (%)", "fieldtype": "Percent", "insert_after": "rootedops_colorado_famli_enabled", "default": "0.44"},
-        {"fieldname": "rootedops_colorado_famli_employer_rate", "label": "FAMLI Employer Rate (%)", "fieldtype": "Percent", "insert_after": "rootedops_colorado_famli_employee_rate", "default": "0"},
-        {"fieldname": "rootedops_colorado_famli_wage_base", "label": "FAMLI Annual Wage Base", "fieldtype": "Currency", "insert_after": "rootedops_colorado_famli_employer_rate", "default": "184500"},
-        {"fieldname": "rootedops_colorado_famli_employer_pays_employee", "label": "Employer Pays Employee FAMLI Share", "fieldtype": "Check", "insert_after": "rootedops_colorado_famli_wage_base", "default": "0"},
-        {"fieldname": "rootedops_colorado_famli_effective_date", "label": "FAMLI Effective Date", "fieldtype": "Date", "insert_after": "rootedops_colorado_famli_employer_pays_employee", "default": "2026-01-01"},
+        {"fieldname": "rootedops_colorado_famli_section", "label": "Historical 2026 Colorado FAMLI (read only)", "fieldtype": "Section Break", "insert_after": "rootedops_colorado_ui_effective_date", "collapsible": 1},
+        {"fieldname": "rootedops_colorado_famli_enabled", "label": "Accrue Colorado FAMLI (2026)", "fieldtype": "Check", "insert_after": "rootedops_colorado_famli_section", "default": "0", "read_only": 1},
+        {"fieldname": "rootedops_colorado_famli_employee_rate", "label": "FAMLI Employee Rate (%) (2026)", "fieldtype": "Percent", "insert_after": "rootedops_colorado_famli_enabled", "default": "0.44", "read_only": 1},
+        {"fieldname": "rootedops_colorado_famli_employer_rate", "label": "FAMLI Employer Rate (%) (2026)", "fieldtype": "Percent", "insert_after": "rootedops_colorado_famli_employee_rate", "default": "0", "read_only": 1},
+        {"fieldname": "rootedops_colorado_famli_wage_base", "label": "FAMLI Annual Wage Base (2026)", "fieldtype": "Currency", "insert_after": "rootedops_colorado_famli_employer_rate", "default": "184500", "read_only": 1},
+        {"fieldname": "rootedops_colorado_famli_employer_pays_employee", "label": "Employer Pays Employee FAMLI Share (2026)", "fieldtype": "Check", "insert_after": "rootedops_colorado_famli_wage_base", "default": "0", "read_only": 1},
+        {"fieldname": "rootedops_colorado_famli_effective_date", "label": "FAMLI Effective Date (2026)", "fieldtype": "Date", "insert_after": "rootedops_colorado_famli_employer_pays_employee", "default": "2026-01-01", "read_only": 1},
     ]
 }
 

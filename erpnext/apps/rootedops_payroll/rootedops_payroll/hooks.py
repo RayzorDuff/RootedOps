@@ -45,6 +45,8 @@ app_license = "gpl-3.0"
 # include js in doctype views
 # doctype_js = {"doctype" : "public/js/doctype.js"}
 doctype_js = {
+    "Company": "public/js/employer_tax_setup.js",
+    "RootedOps Employer Tax Setting": "public/js/employer_tax_setup.js",
     "Payroll Entry": "public/js/payroll_entry.js",
     "Plaid Settings": "public/js/plaid_separate_item.js",
 }
@@ -159,6 +161,12 @@ extend_doctype_class = {
 # }
 
 doc_events = {
+    "Company": {
+        "validate": (
+            "rootedops_payroll.services.employer_registration."
+            "protect_historical_tax_fields"
+        ),
+    },
     "Bank": {
         "validate": (
             "rootedops_payroll.services.plaid_erpnext_compat."
