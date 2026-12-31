@@ -8,6 +8,10 @@ remaining sessions. The rule covers every client (Appsmith, n8n, NocoDB) whateve
 its login, survives a restart, and leaves the local socket the upgrade uses.
 Resume removes the rule and publishes exactly the recorded workflow versions.
 
+n8n before 3 (production is 2.16.1) keeps serving a workflow after the CLI
+unpublishes it, so there the container is restarted after unpublishing and again
+after publishing. That needs explicit permission; without it nothing is changed.
+
 The record in the deployment state directory is written before anything changes.
 
   signaturegate_fence.py status  --state-dir DIR
@@ -53,7 +57,7 @@ def _text(value) -> str:
 class Fence:
     def __init__(self, state_dir: Path, *, container: str, database: str, n8n_container: str | None,
                  workflows_dir: Path | None, mapping: str | None = None, docker_cmd: list[str] | None = None,
-                 runner=subprocess.run, drain_seconds: float = 120, sleep=time.sleep):
+                 runner=subprocess.run, drain_seconds: float = 120, sleep=time.sleep, n8n_restart: bool = False):
         self.path = Path(state_dir) / RECORD
         self.container = container
         self.database = database
@@ -64,6 +68,7 @@ class Fence:
         self.runner = runner
         self.drain_seconds = drain_seconds
         self.sleep = sleep
+        self.n8n_restart = n8n_restart
 
     # --- plumbing
     def record(self) -> dict | None:
@@ -126,7 +131,9 @@ class Fence:
     def inspect(self) -> dict:
         """Read-only facts for the plan."""
         record = self.record()
-        return {'fenced': record is not None, 'published_workflows': [w['id'] for w in self.published_workflows()],
+        published = [w['id'] for w in self.published_workflows()]
+        return {'fenced': record is not None, 'published_workflows': published,
+                'n8n_restart_required': bool(published) and self.n8n().publication_needs_restart(),
                 'network_sessions': int(self._sql(NETWORK_SESSIONS))}
 
     # --- operations
@@ -138,10 +145,14 @@ class Fence:
             original = self._hba(hba)
             if BEGIN in original:
                 raise FenceError(f'{hba} already has a fence rule but no record exists; inspect before proceeding')
+            workflows = self.published_workflows()
+            if workflows and not self.n8n_restart and self.n8n().publication_needs_restart():
+                raise FenceError(project.RESTART_NEEDED)
             record = {'reference': reference, 'engaged_utc': datetime.now(timezone.utc).isoformat(),
                       'container': self.container, 'database': self.database, 'hba_file': hba,
                       'hba_sha256': hashlib.sha256(original.encode()).hexdigest(),
-                      'n8n_container': self.n8n_container, 'workflows': self.published_workflows(),
+                      'n8n_container': self.n8n_container, 'workflows': workflows,
+                      'n8n_restart': self.n8n_restart,
                       'workflows_dir': str(self.workflows_dir), 'mapping': self.mapping,
                       'docker_cmd': self.docker_cmd}
             self._save(record)
@@ -153,6 +164,11 @@ class Fence:
                 raise FenceError('SignatureGate workflows could not be unpublished')
             self._wait(lambda: not client.running_executions(ids),
                        'SignatureGate workflow executions are still running; writers stay fenced')
+            if client.publication_needs_restart():
+                # Only now does the instance stop serving them; anything admitted meanwhile finishes first.
+                client.restart()
+                self._wait(lambda: not client.running_executions(ids),
+                           'SignatureGate workflow executions are still running; writers stay fenced')
         content = self._hba(record['hba_file'])
         if BEGIN not in content:
             self._write_hba(record['hba_file'], f'{BEGIN}\nhost all all all reject\n{END}\n' + content)
@@ -184,6 +200,10 @@ class Fence:
                      if version and (client.export(wid) or {}).get('activeVersionId') != version]
             if not done['ok'] or wrong:
                 raise FenceError('Recorded workflows were not all published again; run release again')
+            if client.publication_needs_restart():
+                if not record.get('n8n_restart'):
+                    raise FenceError(project.RESTART_NEEDED)
+                client.restart()
         result = {'fenced': False, 'republished': ids,
                   'hba_restored_exactly': hashlib.sha256(content.encode()).hexdigest() == record['hba_sha256']}
         self.path.replace(self.path.with_name(f'signaturegate-fence-released-{datetime.now(timezone.utc):%Y%m%dT%H%M%S%fZ}.json'))
@@ -194,7 +214,8 @@ def from_record(state_dir: Path, **overrides) -> Fence:
     record = json.loads((Path(state_dir) / RECORD).read_text())
     options = dict(container=record['container'], database=record['database'],
                    n8n_container=record['n8n_container'], workflows_dir=Path(record['workflows_dir']),
-                   mapping=record['mapping'], docker_cmd=record['docker_cmd'])
+                   mapping=record['mapping'], docker_cmd=record['docker_cmd'],
+                   n8n_restart=record.get('n8n_restart', False))
     return Fence(state_dir, **{**options, **overrides})
 
 

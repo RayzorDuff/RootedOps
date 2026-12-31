@@ -946,6 +946,7 @@ class SignatureGateDbComponent(DeploymentComponent):
             workflows_dir=self._sg_repo(ctx) / "n8n/workflows", mapping=ctx.options.get("sg_n8n_mapping"),
             docker_cmd=self.docker_cmd, runner=self.runner,
             drain_seconds=float(ctx.options.get("sg_drain_seconds") or 120),
+            n8n_restart=bool(ctx.options.get("sg_n8n_restart")),
         )
 
     @staticmethod
@@ -1013,6 +1014,11 @@ class SignatureGateDbComponent(DeploymentComponent):
         except Exception as exc:  # planning must not promise a fence it cannot build
             return ComponentResult(ok=False, status="fence_unavailable", state_digest=digest, readback=readback,
                                    error=f"SignatureGate writers cannot be inspected: {exc}")
+        if writers["n8n_restart_required"] and not ctx.options.get("sg_n8n_restart"):
+            return ComponentResult(
+                ok=False, status="n8n_restart_required", state_digest=digest, readback=readback, changes=files,
+                error=("This n8n keeps serving unpublished workflows until it restarts. Plan again with "
+                       "--sg-n8n-restart to allow restarting n8n inside the approved window."))
         return ComponentResult(
             ok=True, status="needs_forward_migration", state_digest=digest, readback={**readback, "writers": writers},
             changes=files, evidence=report,
@@ -1356,6 +1362,8 @@ class SignatureGateWorkflowsComponent(DeploymentComponent):
                 "--backup-dir", str(ctx.state_dir / "signaturegate-n8n/rollback")]
         if ctx.options.get("sg_n8n_mapping"):
             args += ["--mapping", str(ctx.options["sg_n8n_mapping"])]
+        if ctx.options.get("sg_n8n_restart"):
+            args.append("--restart-n8n")
         if self.docker_cmd[0] == "sudo":
             args.append("--sudo-docker")
         proc = self.runner(args, capture_output=True, check=False)
@@ -1377,6 +1385,7 @@ class SignatureGateWorkflowsComponent(DeploymentComponent):
         return ComponentResult(
             ok=ok, status=status if ok else "blocked", state_digest=canonical_digest(state),
             readback={"n8n_version": report.get("n8n_version"),
+                      "n8n_restart_required": report.get("n8n_restart_required"),
                       "workflows": [{k: w.get(k) for k in ("id", "action", "published")} for w in report["workflows"]]},
             error=None if ok else "; ".join(problems[:10]) or "n8n installer refused", **extra)
 

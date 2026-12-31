@@ -19,6 +19,8 @@ permissions:
 env:
   # Merged SignatureGate #65, which added the planning contract.
   SIGNATUREGATE_REVISION: 4e71927e4d3d08648c9746ebeab44b30501b3e47
+  # PostgreSQL 16.13, the installed server version.
+  SG_DB_IMAGE: postgres@sha256:5d143123fdf80462d1778cd4f24b9f7ca13c87174bca19141fb194c5a1ebca59
 jobs:
   disposable-database:
     runs-on: ubuntu-latest
@@ -49,8 +51,21 @@ jobs:
         env:
           SG_REPO: ${{ github.workspace }}/signaturegate
   disposable-n8n:
+    # Production runs 2.16.1 (the image below is the installed one); 3.7.9 covers a later upgrade.
+    name: disposable-n8n (${{ matrix.version }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: '2.16.1'
+            image: n8nio/n8n@sha256:ad20607cdd24bac004ec44804b6b8ded9a2fbf92ed46c4496bf007762c883af2
+          - version: '3.7.9'
+            image: n8nio/n8n@sha256:99c1425f3661ec39acabcb81d0155957a928e4b56a484c29cf15272bb1153bdc
+    env:
+      N8N_IMAGE: ${{ matrix.image }}
+      N8N_EXPECTED_VERSION: ${{ matrix.version }}
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
         with:

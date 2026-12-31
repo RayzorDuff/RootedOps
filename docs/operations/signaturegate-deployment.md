@@ -19,7 +19,7 @@ python3 scripts/host_recovery.py deploy-plan --mode in-place-upgrade \
 
 Without `--only-component` the plan covers every component, as before; add the other repositories and `--sg-appsmith-sha256` then. With it, the plan records what was requested, what its dependencies add and what was excluded. `signaturegate-db` needs only `core-compose`.
 
-If SignatureGate has pending migrations the plan stops and names them. After the operator approves a window, plan again with `--sg-maintenance-window REFERENCE --sg-n8n-container n8n` (`none` only for an installation without n8n). `--sg-from X.Y.Z` states the installed release when the live schema cannot identify it, for example after a partial upgrade.
+If SignatureGate has pending migrations the plan stops and names them. After the operator approves a window, plan again with `--sg-maintenance-window REFERENCE --sg-n8n-container n8n` (`none` only for an installation without n8n). Production n8n 2.16.1 also needs `--sg-n8n-restart`: it keeps serving unpublished workflows until restarted, so the deployment restarts the n8n container when stopping writers and again when resuming them. That interrupts **every** workflow on the instance while n8n starts; include it in the approved window. Without the option the plan stops with `n8n_restart_required` ([version differences](n8n-workflow-deployment.md#installed-n8n-version-and-restarts)). `--sg-from X.Y.Z` states the installed release when the live schema cannot identify it, for example after a partial upgrade.
 
 ### What apply does to writers
 
@@ -63,9 +63,49 @@ The rehearsal never contacts the live database. The dump holds member data: keep
        --sg-repo ../SignatureGate --report PRIVATE_DIR/rehearsal-apply.json --apply
    ```
 4. Read both reports: `blockers`, the migrations listed, `row_count_changes` (explain every entry) and `verify`. Stop if anything is unexplained. Add `--sg-from X.Y.Z` to both only if the report asks for the installed release.
-5. Compare installed workflows with the repository, read-only: `python3 scripts/install_n8n_workflows.py plan --sudo-docker --project-workflows ../SignatureGate/n8n/workflows`. Explain every `update` and its `changed_nodes`.
+5. Compare installed workflows with the repository, read-only: `python3 scripts/install_n8n_workflows.py plan --sudo-docker --restart-n8n --project-workflows ../SignatureGate/n8n/workflows`. `plan` changes and restarts nothing; without `--restart-n8n` it reports production's need for that permission as a problem. Explain every `update` and its `changed_nodes`.
 6. Delete the dump. Keep the reports with the deployment record.
-7. Only then, with a recovery point and an approved window: `deploy-plan` (read-only; review it), `deploy-apply`, `deploy-verify`, Appsmith Pull, read-only smoke check, provider delivery reconciliation.
+7. Only then, with a recovery point and an approved window, run the [deployment](#first-coordinated-deployment).
+
+Add `--image postgres:16.13` to both rehearsal commands to restore into the installed server version.
+
+## First coordinated deployment
+
+Every command before `deploy-apply` is read-only apart from writing private files. `ROOTEDOPS` and `SIGNATUREGATE` are clean checkouts of the approved commits, `PRIVATE_DIR` is mode 700, and `DEPLOYMENT` is the directory holding the installation's `.env` and `receipt.json`.
+
+**Check first:** an in-place plan requires `DEPLOYMENT/receipt.json`. `host_recovery.py` writes one for installations it prepared; an installation set up another way has none, and `core-compose` then refuses with `missing_receipt`. Do not invent one to get past the check: how an existing installation is adopted is an operator decision that has not been made.
+
+```sh
+cd "$ROOTEDOPS"
+git rev-parse HEAD; git -C "$SIGNATUREGATE" rev-parse HEAD     # the approved commits
+ls -l "$DEPLOYMENT/receipt.json" "$DEPLOYMENT/.env"
+umask 077
+
+# Recovery point and its receipt: see backup-and-recovery.md. RECEIPT names that receipt.
+
+sudo python3 scripts/host_recovery.py deploy-plan --mode in-place-upgrade \
+  --deployment "$DEPLOYMENT" --environment-id production --hostname-suffix '' \
+  --repo "RootedOps=$ROOTEDOPS" --repo "SignatureGate=$SIGNATUREGATE" \
+  --backup-receipt "$RECEIPT" --only-component signaturegate-n8n \
+  --sg-n8n-container n8n --sg-n8n-restart \
+  --sg-maintenance-window "$WINDOW_REFERENCE"
+
+sudo less "$DEPLOYMENT/deployment-state/deployment-plan.json"   # review, then obtain approval
+
+sudo python3 scripts/host_recovery.py deploy-apply "$DEPLOYMENT/deployment-state/deployment-plan.json"
+sudo python3 scripts/host_recovery.py deploy-verify "$DEPLOYMENT/deployment-state/deployment-plan.json"
+```
+
+`--hostname-suffix ''` matters: the default is `-test3`. `--only-component signaturegate-n8n` includes `core-compose` and `signaturegate-db`. Add `--sg-resume hold` to check by hand before writers resume.
+
+If apply fails, writers stay stopped. Re-run the same `deploy-apply` after fixing the cause, or inspect and release:
+
+```sh
+sudo python3 scripts/signaturegate_fence.py status  --state-dir "$DEPLOYMENT/deployment-state"
+sudo python3 scripts/signaturegate_fence.py release --state-dir "$DEPLOYMENT/deployment-state"
+```
+
+After verification: smoke-check the webhooks read-only, then Pull the approved SignatureGate-Appsmith commit (Pull publishes), check the published commit, URL and datasources, and reconcile provider deliveries from the window.
 
 The copy does not reproduce role memberships, passwords, other databases, concurrent load or n8n and Appsmith behaviour.
 

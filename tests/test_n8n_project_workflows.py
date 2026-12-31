@@ -28,9 +28,18 @@ class Fake:
     def __init__(self):
         self.installed, self.published, self.log = {}, {}, []
         self.fail_publish = False
+        self.needs_restart, self.fail_restart = False, False
 
     def version(self):
         return "2.0.0"
+
+    def publication_needs_restart(self, version=None):
+        return self.needs_restart
+
+    def restart(self):
+        if self.fail_restart:
+            raise RuntimeError("synthetic restart failure")
+        self.log.append(("restart",))
 
     def names(self):
         return {wid: w["name"] for wid, w in self.installed.items()}
@@ -104,6 +113,33 @@ class ProjectWorkflows(unittest.TestCase):
         self.assertTrue(self.install()["ok"])
         self.assertIn(WID, self.n8n.published)
         self.assertFalse((self.root / "state/republish.json").exists())
+
+    def test_an_instance_that_needs_a_restart_is_refused_without_permission(self):
+        self.n8n.needs_restart = True
+        report, _ = managed.plan(self.repo, self.n8n, restart=False)
+        self.assertEqual((report["ok"], report["n8n_restart_required"]), (False, True))
+        self.assertTrue(managed.plan(self.repo, self.n8n)[0]["ok"])  # read-only inspection is not gated
+        refused = self.install()
+        self.assertFalse(refused["ok"])
+        self.assertEqual((self.n8n.log, self.n8n.published), ([], {WID: "v-old"}))
+
+    def test_permitted_restart_follows_publication_and_survives_interruption(self):
+        self.n8n.needs_restart, self.n8n.fail_restart = True, True
+        with self.assertRaises(RuntimeError):
+            self.install(restart=True)
+        self.assertTrue((self.root / "state/republish.json").is_file())
+        self.n8n.fail_restart = False
+        self.n8n.log.clear()
+        self.assertTrue(self.install(restart=True)["ok"])
+        self.assertEqual(self.n8n.log, [("publish", WID), ("restart",)])
+        self.assertFalse((self.root / "state/republish.json").exists())
+
+    def test_restart_requirement_follows_the_n8n_version(self):
+        client = base.N8n("n8n")
+        self.assertEqual([client.publication_needs_restart(v) for v in ("1.90.0", "2.16.1", "3.7.9")],
+                         [True, True, False])
+        with self.assertRaises(RuntimeError):
+            client.publication_needs_restart("unknown")
 
     def test_absent_families_conflicts_and_unbound_credentials(self):
         self.write(workflow(wid=OTHER, name="Project - Alternative",

@@ -35,6 +35,10 @@ which keeps installed IDs, bindings, webhook IDs and publication state
   python3 scripts/install_n8n_workflows.py plan --project-workflows ../SignatureGate/n8n/workflows
   python3 scripts/install_n8n_workflows.py install --project-workflows DIR --state-dir PRIVATE [--mapping FILE]
 
+n8n before 3 (production is 2.16.1) applies CLI publish and unpublish only after a
+restart. ``--restart-n8n`` allows that restart; without it a change to a published
+project workflow is refused and ``publish`` reports ``restart_required``.
+
 Prints a JSON report. Values from private configuration are never read.
 """
 import argparse
@@ -47,6 +51,7 @@ import pwd
 import re
 import subprocess
 import sys
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG_WORKFLOWS = (
@@ -58,6 +63,9 @@ CATALOG_WORKFLOWS = (
 FORBIDDEN_NODE_TYPES = ('executeCommand', 'ssh', 'docker', 'localFileTrigger', 'readWriteFile')
 WORKFLOW_ID = re.compile(r'^[A-Za-z0-9]{16}$')
 DIGEST_KEY = 'rootedops_source_sha256'
+# Readiness as the instance itself serves it; used after a restart.
+READY = ("fetch('http://127.0.0.1:'+(process.env.N8N_PORT||5678)+'/healthz/readiness')"
+         ".then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))")
 
 
 def content_sha256(workflow):
@@ -134,6 +142,28 @@ class N8n:
         result = self._exec(['n8n', '--version'])
         lines = self._text(result.stdout).strip().splitlines()
         return lines[-1] if result.returncode == 0 and lines else None
+
+    def publication_needs_restart(self, version=None):
+        """Whether the running instance ignores CLI publish and unpublish until it restarts.
+
+        n8n 2.16.1 only writes the database ("Changes will not take effect if n8n is
+        running"); 3.7.9 applies the change live. Releases before 3 are treated alike.
+        """
+        match = re.match(r'(\d+)\.', version or self.version() or '')
+        if not match:
+            raise RuntimeError('Cannot read the n8n version')
+        return int(match.group(1)) < 3
+
+    def restart(self, *, attempts=180, sleep=time.sleep):
+        """Restart the container, letting n8n finish executions, and wait until it is ready."""
+        command = (['sudo'] if self.sudo_docker else []) + ['docker', 'restart', '-t', '60', self.container]
+        if self.run(command, input=None, capture_output=True, check=False).returncode != 0:
+            raise RuntimeError(f'Restart of {self.container} failed')
+        for _ in range(attempts):
+            if self._exec(['node', '-e', READY]).returncode == 0:
+                return
+            sleep(1)
+        raise RuntimeError(f'{self.container} did not become ready after the restart')
 
     def export(self, workflow_id):
         """Installed workflow, or None when absent. Raises when the CLI itself fails."""
@@ -414,9 +444,10 @@ def project(args, parser):
                 parser.error('--state-dir is required to install project workflows')
             report = managed.install(args.project_workflows, n8n, state_file=args.state_dir / 'republish.json',
                                      backup_dir=args.backup_dir, mapping_path=args.mapping,
-                                     create=args.create, backup_owner=args.backup_owner)
+                                     create=args.create, backup_owner=args.backup_owner, restart=args.restart_n8n)
         else:
-            report, _ = managed.plan(args.project_workflows, n8n, mapping_path=args.mapping, create=args.create)
+            report, _ = managed.plan(args.project_workflows, n8n, mapping_path=args.mapping, create=args.create,
+                                     restart=args.restart_n8n)
     except (OSError, ValueError, RuntimeError) as exc:
         report = {'ok': False, 'problems': [str(exc)], 'workflows': []}
     print(json.dumps(report, indent=2, sort_keys=True))
@@ -442,6 +473,8 @@ def main(argv=None):
     parser.add_argument('--mapping', type=Path, help='Private installation mapping of workflow IDs and credentials')
     parser.add_argument('--create', action='append', default=[], help='Repository workflow ID allowed to be created')
     parser.add_argument('--state-dir', type=Path, help='Private directory that records what must be published again')
+    parser.add_argument('--restart-n8n', action='store_true',
+                        help='Allow restarting the n8n container where publication changes need it (n8n before 3)')
     args = parser.parse_args(argv)
     if args.project_workflows and args.command in ('plan', 'status', 'install'):
         return project(args, parser)
@@ -459,6 +492,11 @@ def main(argv=None):
         if not args.workflow_id:
             parser.error('--workflow-id is required')
         report = publish(args.workflow_id, n8n, unpublish=command == 'unpublish')
+        if report['ok'] and n8n.publication_needs_restart():
+            # Without a restart the running instance keeps its earlier publication state.
+            if args.restart_n8n:
+                n8n.restart()
+            report['restart_required'] = not args.restart_n8n
     print(json.dumps(report, indent=2, sort_keys=True))
     return 0 if report['ok'] else 1
 
