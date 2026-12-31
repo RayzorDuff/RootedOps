@@ -312,8 +312,8 @@ def worker_launches(expect, deploy, sha, home, git_host, identity, sessions):
     hosts = {account: sessions.host(account) for account in home if account != OPERATOR}
     write_launch_settings(hosts={host: account for account, host in hosts.items()})
     code, out = deploy(sha)
-    expect("the approval exchange is checked before the launch page is accepted",
-           code == 0 and out["checks"].get("approval_exchange_reachable"), out)
+    expect("the token endpoint is tested before the launch page is accepted",
+           code == 0 and out["checks"].get("token_endpoint_refuses_invalid_code"), out)
     code, out = deploy(sha)
     expect("hosts running the installed launcher need no restart", code == 0 and out["restart_when_idle"] == [], out)
 
