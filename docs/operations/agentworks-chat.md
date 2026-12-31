@@ -15,11 +15,12 @@ Omnigent 0.24.0 runs every conversation on a connected host, so each chat host h
 
 To group a conversation with a project, choose the project when you create the session. A project never grants repository or execution access, and does not decide what a chat agent can search: the agent's scope does.
 
-Omnigent lists some session tools to every agent. A deny-all policy refuses them when called, so a chat cannot list, read or message other sessions through them. Every chat rule below applies whether launch enforcement is `off`, `observe` or `enforce`:
+Omnigent lists some session tools to every agent. A deny-all policy refuses them when called, so a chat cannot list, read or message other sessions through them. The first two rules below apply to every chat session whether launch enforcement is `off`, `audit` or `enforce`:
 
 - only an agent in the rendered chat list, unchanged since rendering, with a listed harness and model;
-- only in a listed chat folder, and no terminal, shell command, direct tool call or other endpoint that would act;
-- a chat cannot be turned into a worker, and workers still need their authorization.
+- only in a listed chat folder, and no terminal, shell command, direct tool call or other endpoint that would act.
+
+Worker sessions are unaffected. Only in `enforce` do they need an authorization, so only then is forking a chat into a worker agent refused.
 
 ## Set up
 
@@ -113,7 +114,18 @@ On that host, name the chat folder in `~/.config/agentworks/chat-host.json` (mod
 {"workspace": "/home/ACCOUNT/agentworks-chat"}
 ```
 
-Set `ROOTEDOPS_HOST_ENFORCEMENT` on the host as for any worker host; the chat folder needs no authorization record. Claude agents are offered only on hosts you name with `--claude-host` (the `host_id` in that account's `~/.omnigent/config.yaml`). Sending a private scope to a hosted provider needs `--approve-context claude:SCOPE`.
+**Install the host files first.** The restriction is code on the chat host, and deploying AgentWorks does not install it. Without it a Claude chat keeps Claude Code's own `Skill`, `ToolSearch` and question tools, the account's MCP servers and its auto-memory. From the approved checkout, new modules first so that a process starting meanwhile finds them:
+
+```bash
+D=/usr/local/lib/rootedops/enforcement
+sudo cp -a "$D" "$D.previous"
+for f in rootedops_chat_claude rootedops_chat_lock rootedops_launch rootedops_authz rootedops_host_gate \
+         rootedops_runner_gate rootedops_server_gate sitecustomize; do
+  sudo install -m 0644 "docker/omnigent/enforcement/$f.py" "$D/$f.py"
+done
+```
+
+The chat account's host service needs `PYTHONPATH` set to that folder ([host drop-ins](omnigent.md#launch-authorization)); restart it while it has no active session. The chat folder needs no authorization record. Claude agents are offered only on hosts you name with `--claude-host` (the `host_id` in that account's `~/.omnigent/config.yaml`). Sending a private scope to a hosted provider needs `--approve-context claude:SCOPE`.
 
 Render the agents as the operator, from the deployment checkout:
 
