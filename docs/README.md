@@ -37,6 +37,7 @@ Choose the task you want to complete. Current instructions live here; historical
 - [Worker GitHub repository access (SSH deploy keys)](operations/omnigent-github-access.md)
 - [Dell inference qualification](operations/dell-inference-qualification.md)
 - [Optional and separately deployed services](operations/optional-services.md)
+- [Installed application inventory](operations/installed-application-inventory.md)
 
 ## Develop and understand
 
