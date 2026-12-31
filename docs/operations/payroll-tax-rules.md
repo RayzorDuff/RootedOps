@@ -174,4 +174,7 @@ Review these each year; the payroll does not do them.
 
 ## Rolling back
 
-An application rollback restores code that applies 2026 rules to any date. After rolling back, **do not prepare or submit payroll paid in 2027**. The added fields and settings can stay in the database.
+An application rollback restores the code only; added fields, settings and recorded payment dates stay in the database.
+
+- **To the release with yearly settings but no Company registration** (`0b35b73a`): 2027 payroll works with settings saved before the upgrade. That code reads the UI account from the setting, so a setting **created after** the upgrade by a liable employer is refused until you roll forward again. It also blocks on undated zero-wage December slips.
+- **To anything older**: that code applies 2026 rules to any date. **Do not prepare or submit payroll paid in 2027.**
