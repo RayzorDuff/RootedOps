@@ -26,6 +26,8 @@ configure() {
   bench --site "$1" set-config mail_server 127.0.0.1
   bench --site "$1" set-config mail_port 1025
   bench --site "$1" set-config auto_email_id payroll@example.com
+  # Deliberate rather than inherited. Tests that depend on the date set it themselves.
+  bench --site "$1" execute frappe.db.set_single_value --args "['System Settings', 'time_zone', 'Asia/Kolkata']"
 }
 
 new_site() {
@@ -106,6 +108,14 @@ case "$stage" in
     install_site payroll.localhost
     serve
     run payroll.localhost 2>&1 | tee "$RESULTS/clean-install.log"
+    # The operator's read-only check: ready for the fixtures' years, and reporting a year that does not exist.
+    readiness() { (cd sites && ../env/bin/python /opt/pr/scripts/check_fiscal_year_readiness.py payroll.localhost "$@"); }
+    readiness | tee "$RESULTS/fiscal-year-readiness.json"
+    if readiness --as-of 2099-12-31 > "$RESULTS/fiscal-year-missing.json"; then
+      echo '::error::A missing Fiscal Year was not reported.'
+      exit 1
+    fi
+    grep -q '"ready": false' "$RESULTS/fiscal-year-missing.json"
     production_upgrade
     ;;
   restored-upgrade)
