@@ -556,6 +556,24 @@ def require_no_maintenance_hold(store):
     _require(hold is None, "maintenance_hold", "no new work starts while maintenance is held", **(hold or {}))
 
 
+BROKER_CLIENT = "/usr/local/bin/rootedops-github"
+
+
+def hold_launch_page(command, db, *args, client=BROKER_CLIENT, runner=subprocess.run):
+    """Pass a hold on to the broker so the browser launch page honours it (#368).
+
+    Only for the operator's own store, so a scratch database never holds real launches. ``None`` means
+    there is nothing to tell; a failure is reported, because launches would then still be possible.
+    """
+    if Path(db).resolve() != DEFAULT_DB.resolve() or not Path(client).exists():
+        return None
+    try:
+        done = runner([client, command, *args], capture_output=True, text=True, timeout=30, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"NOT updated: {type(exc).__name__}"
+    return "updated" if done.returncode == 0 else "NOT updated: " + (done.stderr or done.stdout).strip()[-300:]
+
+
 def drain_status(store):
     """What maintenance would interrupt, and whether each piece has a verified checkpoint to resume from."""
     rows = store.db.execute("SELECT task_id, attempt_id, state, session_id, worker FROM attempts "
@@ -2284,8 +2302,12 @@ def main(argv=None):
             out = provision(store, args.task_id, _provisioner(args), now=now, actor=a)
         elif c == "hold":
             out = set_maintenance_hold(store, args.reason, now=now, actor=a)
+            told = hold_launch_page("hold-launches", args.db, "--reason", out["reason"])
+            out = out if told is None else dict(out, launch_page=told)
         elif c == "resume-work":
             out = clear_maintenance_hold(store)
+            told = hold_launch_page("resume-launches", args.db)
+            out = out if told is None else dict(out, launch_page=told)
         elif c == "drain-status":
             out = drain_status(store)
         elif c == "queue":

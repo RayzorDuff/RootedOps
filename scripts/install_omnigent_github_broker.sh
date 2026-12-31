@@ -56,7 +56,8 @@ case "${1:-install}" in
     install -d -m 0755 "${OWNER[@]}" "$DESTDIR$LIBEXEC" "$DESTDIR$LIBEXEC/shims" \
       "$DESTDIR$BIN" "$DESTDIR$(dirname "$UNIT")"
     install -d -m 0700 "${OWNER[@]}" "$DESTDIR$CONFIG_DIR"
-    for file in omnigent_github_broker.py omnigent_github_client.py omnigent_github_host.py omnigent_gh_access.py; do
+    for file in omnigent_github_broker.py omnigent_github_client.py omnigent_github_host.py omnigent_gh_access.py \
+      omnigent_github_launch.py; do
       install -m 0755 "${OWNER[@]}" "$SOURCE/$file" "$DESTDIR$LIBEXEC/$file"
     done
     install -m 0644 "${OWNER[@]}" "$SOURCE/../config/omnigent/rootedops-github-broker.service" "$DESTDIR$UNIT"

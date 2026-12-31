@@ -10,6 +10,7 @@ then drives ``agentworks_deploy.py`` exactly as an operator would. It contacts n
 from __future__ import annotations
 
 import argparse
+import hashlib
 import http.server
 import json
 import os
@@ -17,11 +18,14 @@ from pathlib import Path
 import pwd
 import shutil
 import signal
+import socket
 import sqlite3
 import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -45,6 +49,47 @@ def run(*argv, check=True, env=None, cwd=None):
 
 def as_user(name, *argv, check=True):
     return run("runuser", "-u", name, "--", *argv, check=check, cwd="/")
+
+
+BROKER_CONFIG = Path("/etc/rootedops/github-broker/config.json")
+APPROVAL_KEY = Path("/etc/rootedops/github-broker/approval.pub.pem")
+LAUNCH_SETTINGS = Path("/etc/agentworks/launch.json")
+LAUNCH_SOCKET = "/run/rootedops-github-broker/launch/launch.sock"
+PAGE = "http://127.0.0.1:18080/agentworks/launch"
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def write_launch_settings(**changes):
+    """Synthetic approval settings: a throwaway key and an identity provider that is never contacted."""
+    if not APPROVAL_KEY.exists():
+        run("openssl", "genrsa", "-out", "/root/approval.key", "2048")
+        run("openssl", "rsa", "-in", "/root/approval.key", "-pubout", "-out", str(APPROVAL_KEY))
+        APPROVAL_KEY.chmod(0o644)
+    values = {"issuer": "https://id.acceptance.test/o/approval/", "client_id": "approval",
+              "authorization_endpoint": "https://id.acceptance.test/authorize",
+              "token_endpoint": "https://id.acceptance.test/token", "redirect_uri": PAGE,
+              "public_key": str(APPROVAL_KEY), "approvers": ["acceptance-operator"],
+              "hosts": {"0" * 32: "ai-rooted"}, **changes}
+    LAUNCH_SETTINGS.write_text(json.dumps({k: v for k, v in values.items() if v is not None}))
+
+
+def launch_options():
+    """What the broker's launcher socket answers, or None while there is no launcher."""
+    try:
+        with socket.socket(socket.AF_UNIX) as conn:
+            conn.settimeout(10)
+            conn.connect(LAUNCH_SOCKET)
+            conn.sendall(b'{"op": "launch-options", "args": {}}\n')
+            return json.loads(conn.makefile("rb").readline()).get("result")
+    except OSError:
+        return None
+
+
+def assignments():
+    return as_user(OPERATOR, "/usr/local/bin/rootedops-github", "list").stdout
 
 
 def certificate(directory, name):
@@ -153,6 +198,113 @@ class ControlPlane:
 
     def close(self):
         run("sh", "-c", "docker rm -f omnigent omnigent-postgres; docker volume prune -af", check=False)
+
+
+def launch_deployment(expect, deploy, sha, home, repository, held, journal, sessions=None):
+    """Enabling the launch page, interrupted, failed and rolled back: nothing in use is lost (#368)."""
+    workspace = home["ai-rooted"] / "kept-assignment"
+    as_user("ai-rooted", "mkdir", str(workspace))
+    as_user(OPERATOR, "/usr/local/bin/rootedops-github", "assign", "kept-assignment", "--account", "ai-rooted",
+            "--workspace", str(workspace), "--repository", f"{repository}=read")
+    kept = assignments()
+    expect("an assignment exists before the launch page is enabled", "kept-assignment" in kept, kept)
+    session = None
+    if sessions:
+        directory = home["ai-rooted"] / "kept-session"
+        as_user("ai-rooted", "mkdir", str(directory))
+        session = fake.start_session(sessions.api, sessions.host("ai-rooted"), str(directory))
+        expect("a session is running before the launch page is enabled",
+               fake.turn(sessions.api, session, "first"), sessions.output("ai-rooted"))
+    configuration = digest(BROKER_CONFIG)
+
+    def untouched():
+        return digest(BROKER_CONFIG) == configuration and assignments() == kept
+
+    write_launch_settings(approvers=None)
+    before = journal()
+    code, out = deploy(sha)
+    expect("invalid launch settings are refused before anything changes", code != 0
+           and "lacks approvers" in out.get("error", "") and untouched() and journal() == before and not held(), out)
+    write_launch_settings()
+    code, out = deploy(sha, command="preflight")
+    expect("preflight reports the change without making it", code == 0
+           and "root:launch_config" in out["would_change"] and untouched() and journal() == before, out)
+
+    code, out = deploy(sha, fault="kill:broker")
+    expect("a killed deployment leaves work and launches held", code < 0 and held()
+           and journal()["status"] == "running" and (launch_options() or {}).get("held")
+           and assignments() == kept, [code, out, launch_options()])
+    code, out = deploy(None, command="rollback")
+    expect("and rolls back to the configuration and assignments it had",
+           code == 0 and untouched() and not held(), out)
+
+    code, out = deploy(sha, fault="broker")
+    expect("a failed launch deployment is reported", code != 0 and held() and assignments() == kept, out)
+    code, out = deploy(sha)
+    options = launch_options() or {}
+    expect("running again enables the launcher and releases the hold", code == 0 and not held()
+           and "hosts" in options and not options.get("held") and assignments() == kept, [out, options])
+    code, out = deploy(None, command="rollback")
+    expect("rolling back a completed launch deployment restores the configuration",
+           code == 0 and untouched() and launch_options() is None and not held(), out)
+    LAUNCH_SETTINGS.unlink()
+    if session:
+        expect("the running session still answers afterwards",
+               fake.turn(sessions.api, session, "second"), sessions.output("ai-rooted"))
+
+
+def launch_control_plane(expect, deploy, sha, plane, held):
+    """The launch page on the real server image, through the rollout, and the documented way back (#368)."""
+    rollout = plane.home / ".config/rootedops/omnigent-rollout.json"
+    without = rollout.read_text()
+    listed = json.loads(without)
+    listed["compose_override_files"].append(str(plane.checkout / "docker/docker-compose.omnigent-launch.yml"))
+    conversations, kept, configuration = plane.conversations(), assignments(), digest(BROKER_CONFIG)
+
+    def served():
+        try:
+            with urllib.request.urlopen(PAGE, timeout=20) as response:
+                return b"Start a worker" in response.read(65536)
+        except urllib.error.URLError:
+            return False
+
+    def preserved():
+        return set(conversations) <= set(plane.conversations()) and assignments() == kept
+
+    write_launch_settings()
+    code, out = deploy(sha)
+    expect("launch settings without the server override are refused first", code != 0
+           and "compose_override_files" in out.get("error", "") and digest(BROKER_CONFIG) == configuration
+           and not held() and not served(), out)
+
+    rollout.write_text(json.dumps(listed))
+    code, out = deploy(sha, fault="ready")
+    expect("a failure after the launch page is up is reported", code != 0 and held() and served() and preserved(),
+           out)
+    rollout.write_text(without)
+    code, out = deploy(None, command="rollback")
+    expect("removing the override and rolling back restores the server and configuration", code == 0
+           and not served() and digest(BROKER_CONFIG) == configuration and preserved() and plane.healthy()
+           and not held(), out)
+
+    rollout.write_text(json.dumps(listed))
+    code, out = deploy(sha)
+    expect("one command enables the launch page", code == 0 and out["checks"].get("launch_page_served")
+           and served() and preserved(), out)
+    hosts = plane.api().call("POST", "/agentworks/options", {})
+    expect("a signed-in user reaches the broker through the server container",
+           hosts.get("hosts") == {"0" * 32: "ai-rooted"} and not hosts.get("held"), hosts)
+    refused = run("curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "-X", "POST", "-H",
+                  "Content-Type: application/json", "-d", "{}", "http://127.0.0.1:18080/v1/agentworks/options")
+    expect("an anonymous request is refused", refused.stdout.strip() == "401", refused.stdout)
+    code, out = deploy(None, command="rollback")
+    expect("a rollback that would leave the page up says so", code != 0
+           and any("still has the launch page" in n for n in out.get("notes", [])) and preserved(), out)
+    rollout.write_text(without)
+    done = plane.rollout("apply", "--approved-sha", sha)
+    expect("applying without the override removes the page", done.returncode == 0 and plane.healthy()
+           and not served() and preserved(), done.stdout[-1500:] + done.stderr[-500:])
+    LAUNCH_SETTINGS.unlink()
 
 
 def control_plane(expect, deploy, git, commit, settings, plane):
@@ -282,7 +434,7 @@ class Sessions:
         self.base.mkdir(mode=0o755)
         self.base.chmod(0o755)
         self.log = self.base / "model.log"
-        self.processes = []
+        self.processes, self.connected = [], {}
         agent = fake.write_agent(self.base / "agents")
         env = {"PATH": f"{self.omnigent.parent}:/usr/bin:/bin", "HOME": str(self.base / "home"),
                "OMNIGENT_DATA_DIR": str(self.base / "data"), "OMNIGENT_CONFIG_HOME": str(self.base / "config"),
@@ -306,6 +458,8 @@ class Sessions:
         return (self.base / f"{name}.log").read_text()[-2000:]
 
     def host(self, account):
+        if account in self.connected:
+            return self.connected[account]
         env = dict(fake.model_environment(MODEL_PORT), HOME=str(self.home[account]), USER=account,
                    PATH=f"{self.omnigent.parent}:/usr/local/bin:/usr/bin:/bin",
                    OMNIGENT_HOST_ID=f"{pwd.getpwnam(account).pw_uid:032x}", OMNIGENT_HOST_NAME=f"accept-{account}")
@@ -316,6 +470,7 @@ class Sessions:
         found = fake.wait(lambda: fake.hosts(self.api).get(f"accept-{account}"))
         if not found:
             raise RuntimeError(f"{account} host did not connect: " + self.output(account))
+        self.connected[account] = found
         return found
 
     def close(self):
@@ -471,6 +626,9 @@ def main(argv=None):
 
     settings()
 
+    def journal():
+        return json.loads(JOURNAL.read_text())
+
     def deploy(sha, fault=None, command="deploy"):
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
         if fault:
@@ -576,6 +734,7 @@ def main(argv=None):
         sessions = Sessions(args.omnigent, home) if args.omnigent else None
         try:
             reassignment(expect, home, sessions)
+            launch_deployment(expect, deploy, second, home, github.repository, held, journal, sessions)
         finally:
             if sessions:
                 sessions.close()
@@ -585,6 +744,7 @@ def main(argv=None):
             plane = ControlPlane(home, checkout)
             try:
                 control_plane(expect, deploy, git, commit, settings, plane)
+                launch_control_plane(expect, deploy, git("rev-parse", "HEAD"), plane, held)
             finally:
                 plane.close()
     finally:

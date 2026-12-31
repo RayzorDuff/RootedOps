@@ -28,7 +28,8 @@ MANAGED_ENV = "ROOTEDOPS_GH_MANAGED"
 WORKSPACE_ENV = "ROOTEDOPS_GH_WORKSPACE"
 # Set by the host launcher; harnesses that filter their environment must keep these.
 MANAGED_KEYS = (MANAGED_ENV, WORKSPACE_ENV, "GIT_CONFIG_GLOBAL", "GH_CONFIG_DIR", "GIT_TERMINAL_PROMPT",
-                "GIT_SSH_COMMAND", "PATH")
+                "GIT_SSH_COMMAND", "PATH", "ENABLE_CLAUDEAI_MCP_SERVERS",
+                "CLAUDE_CODE_SKIP_PLUGIN_MCP_SERVERS")
 MANAGED_PATH = re.compile(r"/omnigent-workspaces/managed/[^/]+")
 REPOSITORY = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 STRIP = ("SSH_AUTH_SOCK", "SSH_AGENT_PID", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GH_HOST",
@@ -215,6 +216,10 @@ def managed_environment(directory, env, state):
     clean = {k: v for k, v in env.items() if k not in STRIP and not k.startswith("GITHUB_")}
     clean.update({MANAGED_ENV: "1", "GIT_CONFIG_GLOBAL": str(config), "GH_CONFIG_DIR": str(state / "gh"),
                   "GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "/bin/false",
+                  # A development worker does not inherit the account's claude.ai mail, calendar or file connectors.
+                  "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
+                  # Nor the MCP servers of plugins synced from that account.
+                  "CLAUDE_CODE_SKIP_PLUGIN_MCP_SERVERS": "1",
                   "PATH": SHIMS + os.pathsep + env.get("PATH", "/usr/bin:/bin")})
     return clean
 
@@ -267,6 +272,70 @@ def setup(path, repository, *, undo=False):
     return {"path": str(path), "repository": repository, "linked_worktree": linked}
 
 
+def checkout_problems(destination, entry, git_runner=subprocess.run):
+    """Why a checkout is not ready for its worker: identity, owner, commit and credential setup."""
+    destination = Path(destination)
+
+    def read(*args):
+        done = git_runner(["git", "-C", str(destination), *args], capture_output=True, text=True, check=False,
+                          timeout=60)
+        return done.stdout.strip() if done.returncode == 0 else ""
+
+    problems = []
+    if destination.is_symlink() or not (destination / ".git").is_dir():
+        return ["it is not a standalone checkout"]
+    if any(p.stat().st_uid != os.getuid() for p in (destination, destination / ".git")):
+        problems.append("another account owns it")
+    if (repository_of(read("config", "--get", "remote.origin.url")) or "").lower() != entry["repository"].lower():
+        problems.append("origin is another repository")
+    if read("rev-parse", "HEAD") != entry["sha"]:
+        problems.append("HEAD is not the approved commit")
+    if read("config", "--local", "--get-all", "credential.helper").splitlines()[-1:] != [HELPER]:
+        problems.append("the managed credential helper is not configured")
+    if not (destination / ".git" / MARKER).is_file():
+        problems.append("it was not set up for the broker")
+    return problems
+
+
+def clone(url, destination, context=None, git_runner=subprocess.run):
+    """Clone one approved checkout of the current assignment at its approved commit."""
+    destination = Path(destination)
+    context = context or broker("context")
+    found = [c for c in context.get("checkouts") or [] if c["path"] == str(destination)]
+    if not found:
+        raise Denied("The approved assignment does not include a checkout at that path")
+    entry = found[0]
+    if (repository_of(url) or "").lower() != entry["repository"].lower():
+        raise Denied("That is not the repository approved for this path")
+    try:
+        destination.mkdir()  # never touches existing work
+    except FileExistsError:
+        # A retry after a lost reply: accept a finished, unchanged clone and change nothing else.
+        if checkout_problems(destination, entry, git_runner):
+            raise Denied("The checkout folder already exists and is not the approved clone; "
+                         "it was left unchanged") from None
+        return {"path": str(destination), "sha": entry["sha"], "existing": True}
+
+    def git(*args):
+        git_runner(["git", *args], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=360)
+
+    remote = f"{SCHEME}://x-access-token@{HOST}/{entry['repository']}.git"
+    git("clone", "--no-checkout", "--", remote, str(destination))
+    git("-C", str(destination), "checkout", "-B", entry["branch"], entry["sha"])
+    git("-C", str(destination), "branch", f"--set-upstream-to=origin/{entry['branch']}")
+    setup(destination, entry["repository"])
+    # A new worker account usually has no commit identity. One already configured is kept.
+    account = context["account"]
+    for key, value in (("user.name", account), ("user.email", f"{account}@users.noreply.{HOST}")):
+        if git_runner(["git", "-C", str(destination), "config", "--get", key], check=False,
+                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30).returncode:
+            git("-C", str(destination), "config", key, value)
+    problems = checkout_problems(destination, entry, git_runner)
+    if problems:
+        raise Denied("The clone is not ready: " + "; ".join(problems))
+    return {"path": str(destination), "sha": entry["sha"]}
+
+
 def main(argv=None, program=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     program = program or Path(sys.argv[0]).name
@@ -278,11 +347,14 @@ def main(argv=None, program=None):
         if argv[:1] in (["setup"], ["restore"]) and len(argv) == 3:
             print(json.dumps(setup(argv[1], argv[2], undo=argv[0] == "restore")))
             return 0
+        if argv[:1] == ["clone"] and len(argv) == 3:
+            print(json.dumps(clone(argv[1], argv[2])))
+            return 0
         if argv == ["status"]:
             managed = is_managed(os.getcwd())
             print(json.dumps({"managed": managed, "assignment": broker("context") if managed else None}, indent=2))
             return 0
-    except (Denied, subprocess.CalledProcessError) as exc:
+    except (Denied, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         print(f"rootedops: {exc if isinstance(exc, Denied) else 'git failed'}", file=sys.stderr)
         return 4
     print("usage: setup|restore PATH OWNER/NAME, or status", file=sys.stderr)

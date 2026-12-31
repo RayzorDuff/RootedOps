@@ -654,6 +654,8 @@ class NativeGitTests(Base):
         self.assertEqual((managed.get("GH_TOKEN"), managed.get("GITHUB_TOKEN"), managed.get("SSH_AUTH_SOCK")),
                          (None, None, None))
         self.assertEqual(managed["GIT_SSH_COMMAND"], "/bin/false")
+        self.assertEqual(managed["ENABLE_CLAUDEAI_MCP_SERVERS"], "false")
+        self.assertEqual(managed["CLAUDE_CODE_SKIP_PLUGIN_MCP_SERVERS"], "1")
         self.assertTrue(managed["PATH"].startswith(str(self.libexec / "shims")))
         config = Path(managed["GIT_CONFIG_GLOBAL"]).read_text()
         self.assertIn("insteadOf = git@", config)

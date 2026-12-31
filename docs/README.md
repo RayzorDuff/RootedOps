@@ -27,6 +27,7 @@ Choose the task you want to complete. Current instructions live here; historical
 - [Omnigent shared agent workspace](operations/omnigent.md)
 - [Issue-bound Omnigent work: request to cleanup](operations/omnigent-issue-lifecycle.md)
 - [Worker GitHub authentication (GitHub App broker)](operations/omnigent-github-app.md)
+- [Start a worker from the browser](operations/agentworks-worker-launch.md)
 - [Isolated AgentWorks worker containers](operations/agentworks-workers.md) (release candidate)
 - [Retiring legacy workspaces and Mac-AI](operations/agentworks-workspace-retirement.md)
 - [Moving work to another worker, and finding earlier work](operations/agentworks-reassignment.md)

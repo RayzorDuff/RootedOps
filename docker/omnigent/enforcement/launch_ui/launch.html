@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Start a worker</title>
+<style>
+  body { font: 15px/1.45 system-ui, sans-serif; max-width: 46rem; margin: 1.5rem auto; padding: 0 1rem; }
+  label { display: block; margin: .7rem 0 .2rem; font-weight: 600; }
+  input, select, textarea { width: 100%; box-sizing: border-box; padding: .4rem; font: inherit; }
+  textarea { min-height: 6rem; }
+  .row { display: flex; gap: .5rem; margin-bottom: .4rem; }
+  button { padding: .5rem .9rem; font: inherit; margin: .8rem .5rem 0 0; }
+  pre { white-space: pre-wrap; word-break: break-word; border: 1px solid #888; padding: .7rem; }
+  #error { color: #b00020; font-weight: 600; }
+  @media (prefers-color-scheme: dark) { body { background: #14161a; color: #e6e6e6; } #error { color: #ff8a8a; } }
+</style>
+</head>
+<body>
+<h1>Start a worker</h1>
+<p><a href="/">Back to Omnigent</a></p>
+<p id="error" role="alert"></p>
+<form id="form" hidden>
+  <label for="project">Project name</label>
+  <input id="project" required maxlength="100" list="projects"><datalist id="projects"></datalist>
+  <label for="host">Worker host and account</label>
+  <select id="host" required></select>
+  <label for="agent">Agent</label>
+  <select id="agent" required></select>
+  <label for="model">Model override (optional; empty uses the agent's model)</label>
+  <input id="model">
+  <label for="permission">Permission mode (Claude Code only)</label>
+  <select id="permission">
+    <option value="">Agent's own setting</option>
+    <option value="default">Ask before acting</option>
+    <option value="acceptEdits">Accept edits</option>
+    <option value="plan">Plan only</option>
+  </select>
+  <label>Repositories (the first is the primary one)</label>
+  <div id="repositories"></div>
+  <datalist id="approved"></datalist>
+  <button type="button" id="add">Add repository</button>
+  <label for="issue">Issue number in the primary repository (optional)</label>
+  <input id="issue" type="number" min="1">
+  <label for="task">Task</label>
+  <textarea id="task" required></textarea>
+  <label for="hours">Access expires after (hours)</label>
+  <input id="hours" type="number" min="1" value="8">
+  <button type="submit">Review access</button>
+</form>
+<section id="review" hidden>
+  <h2>Approve this exact access</h2>
+  <pre id="summary"></pre>
+  <button id="approve">Approve and start</button>
+  <button id="cancel" type="button">Change</button>
+</section>
+<section id="progress" hidden>
+  <h2>Progress</h2>
+  <pre id="log"></pre>
+  <button id="retry" hidden>Retry from the failed step</button>
+  <button id="revoke" hidden>Revoke access</button>
+  <button id="renew" hidden>Renew access (needs approval)</button>
+  <button id="reset" type="button">Start another</button>
+</section>
+<script src="/agentworks/launch.js"></script>
+</body>
+</html>

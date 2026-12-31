@@ -35,6 +35,8 @@ class DeployTests(unittest.TestCase):
             shutil.copytree(ROOT / name, self.repo / name, ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copytree(ROOT / "docker/agentworks-workers", self.repo / "docker/agentworks-workers")
         shutil.copyfile(ROOT / ".env.example", self.repo / ".env.example")
+        shutil.copyfile(ROOT / "docker/docker-compose.omnigent-launch.yml",
+                        self.repo / "docker/docker-compose.omnigent-launch.yml")
         for args in (["init", "-q"], ["add", "-A"],
                      ["-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-qm", "r"]):
             subprocess.run(["git", "-C", str(self.repo), *args], check=True)
@@ -85,6 +87,74 @@ class DeployTests(unittest.TestCase):
         with self.assertRaises(deploy.gbr.BrokerRecoveryError):
             self.deployment("worker").apply()
         self.assertEqual(target.read_text(), "keep")
+
+    def launch_settings(self, **changes):
+        key = self.root / "etc/rootedops/github-broker/approval.pub.pem"
+        private = self.tmp / "private.pem"
+        subprocess.run(["openssl", "genrsa", "-out", str(private), "2048"], check=True, capture_output=True)
+        subprocess.run(["openssl", "rsa", "-in", str(private), "-pubout", "-out", str(key)], check=True,
+                       capture_output=True)
+        key.chmod(0o644)
+        wanted = {"issuer": "https://id.example/o/a/", "client_id": "c",
+                  "authorization_endpoint": "https://id.example/authorize",
+                  "token_endpoint": "https://id.example/token",
+                  "redirect_uri": "https://omnigent.example/agentworks/launch",
+                  "public_key": "/etc/rootedops/github-broker/approval.pub.pem",
+                  "approvers": ["subject"], "hosts": {"h1": "ai-rooted"}, **changes}
+        (self.root / deploy.LAUNCH_SOURCE).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / deploy.LAUNCH_SOURCE).write_text(json.dumps(wanted))
+        (self.root / deploy.BROKER_CONFIG).write_text(json.dumps({"worker_accounts": ["ai-rooted"]}))
+        bad = self.root / "etc/rootedops/github-broker/not-a-key"
+        bad.write_text("text")
+        bad.chmod(0o644)
+        return self.deployment("root").check_launch_config()
+
+    def test_launch_settings_the_broker_would_refuse_are_found_before_applying(self):
+        self.assertEqual(self.deployment("root").check_launch_config()[0], "not_applicable")
+        self.assertEqual(self.launch_settings()[0], "pending")
+        for changes, reason in (
+                ({"approvers": []}, "lacks approvers"),
+                ({"hosts": {"h1": "someone-else"}}, "configured worker accounts"),
+                ({"hosts": ["h1"]}, "wrong type"),
+                ({"token_endpoint": "http://id.example/token"}, "must use https"),
+                ({"redirect_uri": "https://omnigent.example/"}, "launch page"),
+                ({"public_key": "/etc/rootedops/github-broker/not-a-key"}, "not an RSA public key"),
+                ({"public_key": "/nowhere"}, "root-owned")):
+            state, detail = self.launch_settings(**changes)
+            self.assertEqual(state, "blocked", changes)
+            self.assertIn(reason, detail)
+
+    def test_the_launch_section_is_added_without_touching_the_rest_of_the_configuration(self):
+        self.launch_settings()
+        d = self.deployment("root")
+        d.apply_launch_config()
+        written = json.loads((self.root / deploy.BROKER_CONFIG).read_text())
+        self.assertEqual(written["worker_accounts"], ["ai-rooted"])
+        self.assertEqual(d.check_launch_config()[0], "done")
+
+    def test_the_launch_override_is_recognised_in_the_rollout_configuration(self):
+        coordinator = deploy.coordinator.Coordinator(install_root=self.root)
+        coordinator.config = {"operator": "op"}
+        reply = subprocess.CompletedProcess([], 0, "{}", "")
+        coordinator.accounts = lambda name: type("Entry", (), {"pw_dir": "/home/op", "pw_uid": 1000})()
+        coordinator.run = lambda argv, **kw: reply
+        for text, listed in (('{"compose_override_files": ["/r/docker/docker-compose.omnigent-launch.yml"]}', True),
+                             ('{"compose_override_files": ["/r/other.yml"]}', False), ("{}", False),
+                             ("not json", False), ("[]", False)):
+            reply.stdout = text
+            self.assertEqual(coordinator.launch_override_listed(), listed, text)
+
+    def test_holding_launches_waits_for_a_restarted_broker(self):
+        replies, waits = [1, 1, 0], []
+        coordinator = deploy.coordinator.Coordinator(approved_sha=self.sha, install_root=self.root,
+                                                     sleep=waits.append)
+        coordinator.accounts = lambda name: type("Entry", (), {"pw_dir": "/home/op", "pw_uid": 1000})()
+        coordinator.run = lambda argv, **kw: subprocess.CompletedProcess(argv, replies.pop(0), "", "not running")
+        coordinator.hold_launches("op")
+        self.assertEqual((replies, len(waits)), ([], 2))
+        coordinator.run = lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", "not running")
+        with self.assertRaisesRegex(deploy.coordinator.CoordinationError, "holding new launches"):
+            coordinator.hold_launches("op", timeout=0)
 
     def test_wrong_or_dirty_source_changes_nothing(self):
         with self.assertRaisesRegex(deploy.DeployError, "not a clean"):

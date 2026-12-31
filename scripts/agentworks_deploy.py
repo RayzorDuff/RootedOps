@@ -15,6 +15,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import types
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agentworks_coordinator as coordinator  # noqa: E402
@@ -29,6 +30,10 @@ BOOT_SOURCE = "config/agentworks/nginx-boot-readiness.conf"
 BOOT_TARGET = "etc/systemd/system/nginx.service.d/rootedops-boot-readiness.conf"
 LIBEXEC = "usr/local/libexec/rootedops-github"
 BROKER_CONFIG = "etc/rootedops/github-broker/config.json"
+# Operator-written, root-owned: the broker's "launch" section. Absent means this host has no launch page.
+LAUNCH_SOURCE = "etc/agentworks/launch.json"
+LAUNCH_KEYS = ("issuer", "client_id", "authorization_endpoint", "token_endpoint", "redirect_uri", "public_key",
+               "approvers", "hosts")
 EXIT = {"ok": 0, "failed": 1, "pending": 3}
 
 
@@ -82,6 +87,63 @@ class Deployment:
             return "blocked", "the broker has no config.json; see the GitHub App guide"
         done = self.command("systemctl", "is-active", UNIT)
         return ("done", "active") if done.returncode == 0 else ("pending", (done.stdout or "").strip() or "inactive")
+
+    def _launch_config(self):
+        """(desired section, broker configuration, problem)."""
+        try:
+            wanted = json.loads((self.root / LAUNCH_SOURCE).read_text(encoding="utf-8"))
+            current = json.loads((self.root / BROKER_CONFIG).read_text(encoding="utf-8"))
+        except ValueError as exc:
+            return None, None, f"not valid JSON: {exc}"
+        missing = [k for k in LAUNCH_KEYS if not isinstance(wanted, dict) or not wanted.get(k)]
+        if missing:
+            return None, None, f"{LAUNCH_SOURCE} lacks " + ", ".join(missing)
+        key = self.root / str(wanted["public_key"]).lstrip("/")
+        if (not key.is_file() or key.is_symlink() or key.stat().st_mode & 0o022
+                or (self.root == Path("/") and key.stat().st_uid != 0)):
+            return None, None, f"{wanted['public_key']} must be a root-owned file that only root can write"
+        if subprocess.run(["openssl", "rsa", "-pubin", "-in", str(key), "-noout"],
+                          capture_output=True, check=False).returncode != 0:
+            return None, None, f"{wanted['public_key']} is not an RSA public key"
+        problem = self._launch_refusal(wanted, current)
+        return (None, None, problem) if problem else (wanted, current, None)
+
+    @staticmethod
+    def _launch_refusal(wanted, current):
+        """What the broker itself would refuse at start, found before anything is changed."""
+        import omnigent_github_broker as broker
+
+        try:
+            if not str(wanted["redirect_uri"]).endswith("/agentworks/launch"):
+                return "redirect_uri must be the address of the launch page, ending in /agentworks/launch"
+            workers = dict(enumerate(current.get("worker_accounts", [])))
+            broker.launching.Launch(types.SimpleNamespace(workers=workers), broker, wanted)
+        except broker.Refused as exc:
+            return str(exc)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return f"{LAUNCH_SOURCE} has a value of the wrong type"
+        return None
+
+    def check_launch_config(self):
+        if not (self.root / LAUNCH_SOURCE).exists():
+            return "not_applicable", f"no /{LAUNCH_SOURCE}"
+        if self.role != "root":
+            return "unknown", "root checks the broker's launch settings"
+        wanted, current, problem = self._launch_config()
+        if problem:
+            return "blocked", problem
+        return ("done", "configured") if current.get("launch") == wanted else \
+            ("pending", "the broker's launch section differs")
+
+    def apply_launch_config(self):
+        wanted, current, problem = self._launch_config()
+        if problem:
+            raise DeployError(problem)
+        target = self.root / BROKER_CONFIG
+        temporary = target.with_name(target.name + ".new")
+        temporary.write_text(json.dumps(dict(current, launch=wanted), indent=2) + "\n", encoding="utf-8")
+        temporary.chmod(target.stat().st_mode & 0o777)
+        os.replace(temporary, target)
 
     def check_boot_readiness(self):
         if not (self.root / "etc/nginx").is_dir():
@@ -145,6 +207,7 @@ class Deployment:
     STEPS = (("source", None, "check out the approved commit"),
              ("control_plane", "operator", "omnigent_rollout.sh apply"),
              ("broker_files", "root", "install_omnigent_github_broker.sh"),
+             ("launch_config", "root", "write the broker's launch section"),
              ("broker_service", "root", "restart " + UNIT),
              ("boot_readiness", "root", "install the nginx boot retry"),
              ("worker_host", "worker", "render the host drop-in"))
@@ -177,7 +240,7 @@ class Deployment:
                 continue
             state, detail = getattr(self, f"check_{name}")()
             # Files that changed under a running broker need the restart even though it is active.
-            if state == "pending" or (name == "broker_service" and "broker_files" in applied and state == "done"):
+            if state == "pending" or (name == "broker_service" and {"broker_files", "launch_config"} & set(applied) and state == "done"):
                 getattr(self, f"apply_{name}")()
                 applied.append(name)
                 after, detail = getattr(self, f"check_{name}")()
@@ -255,7 +318,7 @@ HELPERS = ("logins", "dropin", "store-version", "migrate-store", "backup-db")
 
 def main(argv=None, **overrides):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("command", choices=("deploy", "plan", "apply", "verify", "status", "recover", "rollback",
+    parser.add_argument("command", choices=("deploy", "preflight", "plan", "apply", "verify", "status", "recover", "rollback",
                                             *HELPERS))
     parser.add_argument("--approved-sha")
     parser.add_argument("--role", choices=ROLES)
@@ -274,14 +337,14 @@ def main(argv=None, **overrides):
     try:
         if args.command in HELPERS:
             return helper(args)
-        if args.command == "deploy" or (args.command == "rollback" and not args.role):
+        if args.command in ("deploy", "preflight") or (args.command == "rollback" and not args.role):
             if os.geteuid() != 0 and "install_root" not in overrides:
                 raise DeployError(f"run {args.command} as root; it switches to the operator and workers itself")
             joint = coordinator.Coordinator(
                 approved_sha=args.approved_sha, config=args.config, source=args.source,
                 allow_active=args.allow_active, fault=os.environ.get("AGENTWORKS_DEPLOY_FAULT"),
                 **({"install_root": overrides["install_root"]} if "install_root" in overrides else {}))
-            out = joint.deploy() if args.command == "deploy" else joint.rollback()
+            out = joint.preflight_only() if args.command == "preflight" else getattr(joint, args.command)()
             print(json.dumps(out, indent=2, sort_keys=True))
             return EXIT["ok"] if out["ok"] else EXIT["failed"]
     except (DeployError, coordinator.CoordinationError, OSError, ValueError, release.ReleaseError,

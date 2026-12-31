@@ -57,7 +57,7 @@ LAUNCHER = "/usr/local/libexec/rootedops-github/omnigent_github_host.py"
 DROPIN = ".config/systemd/user/omnigent-host.service.d/rootedops-github.conf"
 OMNIGENT_VENV = ".local/opt/omnigent-v0.24.0/bin/python"
 INSTALLED_PROGRAMS = ("omnigent_github_broker.py", "omnigent_github_client.py", "omnigent_github_host.py",
-                      "omnigent_gh_access.py")
+                      "omnigent_gh_access.py", "omnigent_github_launch.py")
 INSTALLED_LINKS = {
     "usr/local/libexec/rootedops-github/git-credential-rootedops": "omnigent_github_client.py",
     "usr/local/libexec/rootedops-github/shims/gh": "omnigent_github_client.py",
@@ -69,7 +69,7 @@ INSTALLED_LINKS = {
 BROKER_RECOVERY_INVENTORY: tuple[dict[str, str], ...] = (
     {
         "item": "broker_executables",
-        "paths": "/usr/local/libexec/rootedops-github/{omnigent_github_broker.py,omnigent_github_client.py,omnigent_github_host.py,omnigent_gh_access.py}, /usr/local/bin/{rootedops-github,rootedops-workspace}",
+        "paths": "/usr/local/libexec/rootedops-github/{omnigent_github_broker.py,omnigent_github_client.py,omnigent_github_host.py,omnigent_gh_access.py,omnigent_github_launch.py}, /usr/local/bin/{rootedops-github,rootedops-workspace}",
         "classification": "reconstructed_from_git",
         "mechanism": "scripts/install_omnigent_github_broker.sh install from the pinned RootedOps checkout; verify-installed compares each file",
     },
@@ -267,6 +267,7 @@ def broker_source_status(repo_root: Path = ROOT) -> dict[str, Any]:
         "scripts/omnigent_github_client.py",
         "scripts/omnigent_github_host.py",
         "scripts/omnigent_gh_access.py",
+        "scripts/omnigent_github_launch.py",
         "scripts/install_omnigent_github_broker.sh",
         "config/omnigent/rootedops-github-broker.service",
         "config/omnigent/github-broker.json.example",
@@ -391,7 +392,15 @@ def _read_config(config_path: Path, *, require_root: bool = True) -> dict[str, A
     overlap = sorted(set(workers) & set(operators))
     if overlap:
         raise BrokerRecoveryError("account_overlap", f"Accounts cannot be both worker and operator: {', '.join(overlap)}")
-    return {
+    launch = {}
+    if raw.get("launch"):  # approval settings and the provider's public key; neither is a secret
+        launch["launch"] = raw["launch"]
+        try:
+            launch["launch_public_key_pem"] = Path(raw["launch"]["public_key"]).read_text(encoding="ascii")
+        except (OSError, KeyError, ValueError):
+            raise BrokerRecoveryError("launch_key_unreadable",
+                                      "The launch section names a public key that cannot be read") from None
+    return launch | {
         "app_id": int(raw["app_id"]),
         "installation_id": int(raw["installation_id"]),
         "private_key_path": str(raw["private_key"]),

@@ -20,6 +20,7 @@ import os
 from pathlib import Path
 import pwd
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -40,7 +41,11 @@ DB_RELATIVE = ".local/state/rootedops/orchestration.sqlite3"
 ROOT_FILES = ("usr/local/libexec/rootedops-github",
               "etc/systemd/system/rootedops-github-broker.service",
               "etc/systemd/system/nginx.service.d/rootedops-boot-readiness.conf",
-              "usr/local/bin/rootedops-github", "usr/local/bin/rootedops-workspace")
+              "usr/local/bin/rootedops-github", "usr/local/bin/rootedops-workspace",
+              "etc/rootedops/github-broker/config.json", "etc/rootedops/github-broker/approval.pub.pem")
+LAUNCH_SETTINGS = "etc/agentworks/launch.json"
+LAUNCH_OVERRIDE = "docker-compose.omnigent-launch.yml"
+ROLLOUT_CONFIG = ".config/rootedops/omnigent-rollout.json"
 # Native sign-ins a deployment must leave in place. Only their presence, size and time are recorded.
 LOGINS = (".claude/.credentials.json", ".codex/auth.json", ".local/share/opencode/auth.json",
           ".gemini/oauth_creds.json", ".omnigent/config.yaml")
@@ -173,6 +178,8 @@ class Coordinator:
         if phase not in journal["phases"]:
             journal["phases"].append(phase)
         write_json(self.journal_path, journal)
+        if self.fault == f"kill:{phase}":  # an interruption nothing can catch or tidy up after
+            os.kill(os.getpid(), signal.SIGKILL)
         if self.fault == phase:
             raise CoordinationError(f"injected interruption after {phase}")
 
@@ -247,9 +254,31 @@ class Coordinator:
             found = json.loads(done.stdout)["version"]
             if found is not None and found > compatibility["schemas"]["orchestration"]:
                 problems.append(f"the orchestration store has schema {found}, newer than this release")
+        if (self.root / LAUNCH_SETTINGS).exists():
+            problems += self.launch_problems(release_dir)
         if problems:
             raise CoordinationError("; ".join(problems))
         return {"omnigent": compatibility["omnigent"]["version"], "free_mb": free // 1048576}
+
+    def launch_override_listed(self):
+        """Whether the operator's rollout configuration adds the launch page to the server."""
+        owner = self.config["operator"]
+        path = Path(self.accounts(owner).pw_dir) / ROLLOUT_CONFIG
+        done = self.as_user(owner, ["cat", str(path)])
+        try:
+            listed = json.loads(done.stdout).get("compose_override_files", []) if done.returncode == 0 else []
+            return any(Path(name).name == LAUNCH_OVERRIDE for name in listed)
+        except (ValueError, AttributeError, TypeError):
+            return False
+
+    def launch_problems(self, release_dir):
+        """Refuse launch settings that would fail halfway, while nothing has changed yet."""
+        steps = self.role(release_dir, None, "root", "status")["steps"]
+        found = [s["detail"] for s in steps if s["step"] == "launch_config" and s["state"] == "blocked"]
+        if self.config.get("control_plane", True) and not self.launch_override_listed():
+            found.append(f"add docker/{LAUNCH_OVERRIDE} to compose_override_files in the operator's "
+                         f"{ROLLOUT_CONFIG}, or remove /{LAUNCH_SETTINGS}")
+        return found
 
     # ------------------------------------------------------------ hold and drain
 
@@ -273,6 +302,16 @@ class Coordinator:
                                     "finished, or with --allow-active if interrupting it is acceptable")
         if state["unpreserved"]:
             raise CoordinationError("active work without a verified checkpoint: " + ", ".join(state["unpreserved"]))
+
+    def hold_launches(self, operator, *, timeout=30):
+        """A restarted service is reported active before its socket exists, so wait for it to answer."""
+        argv = ["/usr/local/bin/rootedops-github", "hold-launches", "--reason", f"AgentWorks deployment {self.sha[:12]}"]
+        deadline = time.monotonic() + timeout
+        done = self.as_user(operator, argv)
+        while done.returncode != 0 and time.monotonic() < deadline:
+            self.sleep(1)
+            done = self.as_user(operator, argv)
+        self.must(done, "holding new launches")
 
     # ------------------------------------------------------------ backup and restore
 
@@ -380,6 +419,16 @@ class Coordinator:
                 self.sleep(3)
         return list(self.config.get("readiness_urls", []))
 
+    def launch_page(self, url):
+        try:
+            with urllib.request.urlopen(url, timeout=20) as response:
+                served = b"Start a worker" in response.read(65536)
+        except OSError:
+            served = False
+        if not served:
+            raise CoordinationError(f"the launch page is not served at {url}; add docker/docker-compose."
+                                    "omnigent-launch.yml to the rollout's compose_override_files")
+
     def rollout(self, *args):
         script = str(self.source() / "scripts/omnigent_rollout.sh")
         return self.as_user(self.config["operator"], ["bash", script, *args])
@@ -412,6 +461,10 @@ class Coordinator:
             if gone:
                 raise CoordinationError(f"{worker} lost a native sign-in file: {', '.join(gone)}")
         checks["native_logins_present"] = True
+        launch = read_json(self.root / LAUNCH_SETTINGS)
+        if launch and self.config.get("control_plane", True):
+            self.launch_page(str(launch.get("redirect_uri", "")))
+            checks["launch_page_served"] = True
         return checks
 
     # ------------------------------------------------------------ deploy
@@ -451,6 +504,27 @@ class Coordinator:
         if not self.operator_db().exists():
             found.append("operator:orchestration_store")
         return found
+
+    def preflight_only(self):
+        """Everything ``deploy`` checks before changing anything. Only the release export is written."""
+        if not self.sha:
+            raise CoordinationError("name the approved commit with --approved-sha")
+        self.load_config()
+        with self.lock():
+            journal = read_json(self.journal_path) or {}
+            unfinished = journal.get("sha") if journal.get("status") in ("running", "failed") else None
+            if unfinished and unfinished != self.sha:
+                raise CoordinationError(f"the deployment of {unfinished} did not finish: run it again, "
+                                        "or roll it back, before deploying something else")
+            release_dir = self.materialize()
+            facts = self.preflight(release_dir)
+            work = None
+            if self.operator_db().exists():
+                work = json.loads(self.must(self.orchestrate(release_dir, "drain-status"), "drain-status").stdout)
+            return {"ok": True, "revision": self.sha, "version": release.version(release_dir), **facts,
+                    "would_change": self.pending(release_dir), "unfinished_deployment": unfinished,
+                    "active_work": [a["attempt_id"] for a in work["active"]] if work else [],
+                    "hold": work["hold"] if work else None}
 
     def deploy(self, *, readiness_timeout=180):
         if not self.sha:
@@ -505,6 +579,8 @@ class Coordinator:
         self.checkpoint(journal, "control_plane")
 
         self.role(release_dir, None, "root")
+        # The broker replaced here may have been too old to take the hold, so tell the new one.
+        self.hold_launches(operator)
         self.checkpoint(journal, "broker")
 
         self.must(self.script(operator, release_dir, "agentworks_deploy.py", "migrate-store",
@@ -573,6 +649,10 @@ class Coordinator:
                                  f"rollback --receipt {receipt or 'ID'}: "
                                  + (done.stderr or done.stdout).strip()[-300:])
             self.restore(release_dir, record)
+            saved = read_json(Path(journal["backup"]) / "root/etc/rootedops/github-broker/config.json") or {}
+            if journal.get("control_plane_applied") and "launch" not in saved and self.launch_override_listed():
+                notes.append(f"the server still has the launch page: remove docker/{LAUNCH_OVERRIDE} from "
+                             "compose_override_files, then apply the previous revision with omnigent_rollout.sh")
             self.point_current(journal.get("previous"))
             journal.update(status="rolled_back", rolled_back_at=now())
             write_json(self.journal_path, journal)
