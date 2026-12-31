@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- A blocked `deploy-plan` now reports every component and names the independent ones that can be selected (#384). It still writes no applicable plan.
+
 - Deploy SignatureGate schema changes through the coordinated deployment (#384): `deploy-plan` reports pending migrations from the project's own planner, apply dumps, migrates and verifies, and `--only-component` limits a plan to one project and its dependencies. See [SignatureGate deployment](docs/operations/signaturegate-deployment.md). Not deployed.
 - AgentWorks 0.1.2 (development increment toward 0.2.0): fix the launch approval exchange diagnostics and client identification, private-checkout mounts, stale worker hosts and missing commit identity, and add one worker readiness check (#379, #380). Not deployed. See the [AgentWorks changelog](docs/agentworks/CHANGELOG.md).
 - Payroll configuration and history (RootedOps #359): the Colorado UI employer account is kept only on the Company; the 2026 Company tax fields are labelled and read only; statewide FAMLI rates fill from the year's rules; a new year starts from the previous year's elections; December slips with no wages no longer block January; and payment dates of earlier slips can be previewed and recorded from their submitted payment vouchers, without changing any voucher or amount. Deploying needs a migration; see [payroll tax rules](docs/operations/payroll-tax-rules.md). Not deployed.
