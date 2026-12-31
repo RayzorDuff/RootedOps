@@ -466,7 +466,7 @@ class LiveDisposableOmnigentAcceptanceTests(unittest.TestCase):
                 )
                 self.assertTrue(created_long.get("id"))
 
-                # Updated conversation hash warns without overwriting archived session
+                # A changed conversation is planned as a new revision; the archived session is not overwritten
                 inv_mod = load_export_inventory(FIXTURE_EXPORT)
                 orig_conv = inv_mod.conversations[0]
                 from dataclasses import replace as dc_replace
@@ -483,8 +483,9 @@ class LiveDisposableOmnigentAcceptanceTests(unittest.TestCase):
                     if c.conversation.conversation_id == orig_conv.conversation_id
                 ]
                 self.assertEqual(len(matched), 1)
-                self.assertEqual(matched[0].action, "skip_duplicate")
+                self.assertEqual(matched[0].action, "import")
                 self.assertTrue(matched[0].content_changed)
+                self.assertTrue(matched[0].existing_session_id)
             finally:
                 proc.terminate()
                 try:

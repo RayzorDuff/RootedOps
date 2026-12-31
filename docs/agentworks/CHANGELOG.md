@@ -12,6 +12,15 @@ Every entry that needs an operator action says so.
 
 ## [Unreleased]
 
+## [0.1.3] - not yet released
+
+Conversational chat, scoped history search and ChatGPT import (#368, #208). Not tagged or deployed. Nothing applies without opting in. See [release notes](releases/0.1.3.md).
+
+- Added, **opt-in**: `chat-…` agents with no shell, file or worker tools, locked to their harness.
+- Added, **opt-in**: scoped, read-only history search through a pinned Dejavu release (`agentworks-memory`).
+- Added: the ChatGPT import from #211. A conversation that changed in a newer export is added as a linked revision instead of being skipped.
+- Added: the guide [chat, history search and ChatGPT import](../operations/agentworks-chat.md).
+
 ## [0.1.2] - not yet released
 
 Corrects what the first production use of 0.1.1 found (#379, #380). Not tagged or deployed. See [release notes](releases/0.1.2.md). Operator action after deploying: restart each listed worker host when it is idle.

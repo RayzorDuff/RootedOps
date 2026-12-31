@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import sys
@@ -634,6 +635,56 @@ class MigrationWorkflowAndOmnigentContractTests(unittest.TestCase):
             )
             self.assertEqual(len(hits), 1)
             self.assertEqual(hits[0]["labels"][IMPORT_EXTERNAL_SESSION_ID_LABEL_KEY], "synth-conv-rootedops-002")
+
+    def test_changed_conversation_is_added_as_a_revision_and_older_exports_add_nothing(self) -> None:
+        server = MockOmnigentV024Server(memory_enabled=False)
+        client = OmnigentClient("https://omnigent.example.invalid", bearer_token="tok", transport=server.transport)
+        manifest = load_manifest(SYNTHETIC_MANIFEST_PATH)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            newer = root / "newer_export"
+            shutil.copytree(SYNTHETIC_EXPORT_DIR, newer)
+            changed = False
+            for part in sorted(newer.glob("conversations-*.json")):
+                data = json.loads(part.read_text(encoding="utf-8"))
+                for conv in data:
+                    if (conv.get("conversation_id") or conv.get("id")) != "synth-conv-rootedops-002":
+                        continue
+                    for node in conv["mapping"].values():
+                        parts = ((node.get("message") or {}).get("content") or {}).get("parts")
+                        if parts and isinstance(parts[0], str) and not changed:
+                            parts[0] += " Updated afterwards."
+                            changed = True
+                part.write_text(json.dumps(data), encoding="utf-8")
+            self.assertTrue(changed)
+
+            def run(source: Path, ledger: ImportStateLedger) -> list:
+                inventory = load_export_inventory(source)
+                plan = build_migration_plan(inventory, manifest, ledger=ledger, client=client)
+                return execute_migration_plan(
+                    source_path=source, inventory=inventory, manifest=manifest, plan=plan, client=client,
+                    ledger=ledger, apply=True, confirm_import=True, staged_output_dir=root / "private" / "staged",
+                )["imported_sessions"]
+
+            ledger = ImportStateLedger(root / "private" / "state.json")
+            self.assertEqual(len(run(SYNTHETIC_EXPORT_DIR, ledger)), 2)
+            before = {sid: json.dumps(s["items"]) for sid, s in server.sessions.items()}
+
+            revision = run(newer, ledger)
+            self.assertEqual([r["conversation_id"] for r in revision], ["synth-conv-rootedops-002"])
+            self.assertEqual(len(server.sessions), 3)
+            for sid, items in before.items():
+                self.assertEqual(json.dumps(server.sessions[sid]["items"]), items)
+            added = server.sessions[revision[0]["session_id"]]
+            self.assertIn(added["labels"]["rootedops.migration.revision_of"], before)
+            self.assertIn("(revision ", added["title"])
+
+            # Either export again, with this ledger or on a machine without it: nothing new.
+            for source in (SYNTHETIC_EXPORT_DIR, newer):
+                self.assertEqual(run(source, ledger), [])
+                self.assertEqual(run(source, ImportStateLedger(root / f"fresh-{source.name}" / "state.json")), [])
+            self.assertEqual(len(server.sessions), 3)
 
     def test_interrupted_import_resumes_idempotently(self) -> None:
         # Simulate server returning HTTP 503 on the 2nd conversation creation.

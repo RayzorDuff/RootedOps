@@ -57,6 +57,7 @@ LABEL_MIGRATION_SOURCE_UPDATED_AT = "rootedops.migration.source_updated_at"
 LABEL_MIGRATION_SOURCE_ARCHIVED = "rootedops.migration.source_archived"
 LABEL_MIGRATION_BRANCH_POINTS = "rootedops.migration.branch_points"
 LABEL_MIGRATION_CONTENT_HASH = "rootedops.migration.content_hash"
+LABEL_MIGRATION_REVISION_OF = "rootedops.migration.revision_of"
 
 # Keep each seeded session comfortably below Omnigent's MAX_IMPORT_ITEMS cap.
 MAX_SEED_ITEMS_PER_SESSION = 5_000
@@ -267,7 +268,11 @@ class ImportStateLedger:
         uploaded_files: list[str],
         attachment_checksums: list[dict[str, Any]] | None = None,
     ) -> None:
+        earlier = self.get_conversation_record(dedup_key) or {}
+        previous = [h for h in [*earlier.get("previous_hashes", []), earlier.get("content_hash")]
+                    if h and h != content_hash]
         self.data["conversations"][dedup_key] = {
+            "previous_hashes": previous,
             "conversation_id": conversation_id,
             "session_id": session_id,
             "project_id": project_id,
@@ -626,7 +631,7 @@ def _collect_server_state(
             projects_by_name[name] = pid
 
     sessions_by_dedup: dict[str, str] = {}
-    session_hashes: dict[str, str] = {}
+    session_hashes: dict[str, set[str]] = {}  # every version already imported, not only the latest
     for sess in client.list_sessions(include_archived=True):
         sid = sess.get("id")
         labels = sess.get("labels") or {}
@@ -640,11 +645,11 @@ def _collect_server_state(
         if isinstance(dkey, str) and dkey:
             sessions_by_dedup[dkey] = sid
             if isinstance(chash, str) and chash:
-                session_hashes[dkey] = chash
+                session_hashes.setdefault(dkey, set()).add(chash)
         if isinstance(ext_id, str) and ext_id:
             sessions_by_dedup[ext_id] = sid
             if isinstance(chash, str) and chash:
-                session_hashes[ext_id] = chash
+                session_hashes.setdefault(ext_id, set()).add(chash)
 
     memory_hashes: dict[str, str] = {}
     mem_available = client.memory_enabled()
@@ -849,36 +854,28 @@ def build_migration_plan(
 
             # Check deduplication across server + local ledger.
             existing_sid = server_sessions.get(conv.dedup_key) or server_sessions.get(conv.conversation_id)
-            prior_hash = server_hashes.get(conv.dedup_key) or server_hashes.get(conv.conversation_id)
+            known = server_hashes.get(conv.dedup_key, set()) | server_hashes.get(conv.conversation_id, set())
             dedup_source = "Omnigent server"
             if existing_sid is None and ledger is not None:
                 rec = ledger.get_conversation_record(conv.dedup_key)
                 if rec is not None and isinstance(rec.get("session_id"), str):
                     existing_sid = rec["session_id"]
                     dedup_source = "local state ledger"
-                    if isinstance(rec.get("content_hash"), str):
-                        prior_hash = rec["content_hash"]
+            rec = ledger.get_conversation_record(conv.dedup_key) if ledger is not None else None
+            if rec is not None:
+                known = known | {h for h in [rec.get("content_hash"), *rec.get("previous_hashes", [])]
+                                 if isinstance(h, str) and h}
 
-            if existing_sid is not None:
-                changed = bool(
-                    prior_hash and not conv.content_hash.startswith(prior_hash) and prior_hash != conv.content_hash
-                )
-                reason = f"already imported on {dedup_source} as {existing_sid}"
-                if changed:
-                    reason += " (source content changed since prior import; existing archive preserved unchanged)"
-                    warnings.append(
-                        f"Conversation {conv.conversation_id!r} ({conv.title!r}) already exists as {existing_sid} "
-                        "but has a newer content hash in this export. Preserving the existing archive unchanged; "
-                        "create a reviewed continuation summary if newer messages matter."
-                    )
+            # Labels keep a prefix of the hash, the ledger keeps all of it.
+            changed = bool(existing_sid and known and not any(conv.content_hash.startswith(h) for h in known))
+            if existing_sid is not None and not changed:
                 planned_convs.append(
                     PlannedConversation(
                         conversation=conv,
                         target_project_name=matched_spec.omnigent_project_name,
                         action="skip_duplicate",
-                        reason=reason,
+                        reason=f"already imported on {dedup_source} as {existing_sid}",
                         existing_session_id=existing_sid,
-                        content_changed=changed,
                     )
                 )
                 continue
@@ -932,7 +929,10 @@ def build_migration_plan(
                     conversation=conv,
                     target_project_name=matched_spec.omnigent_project_name,
                     action="import",
-                    reason="selected and ready for non-executable historical import",
+                    reason=(f"source changed since {existing_sid}; imported as a new revision, earlier one kept"
+                            if changed else "selected and ready for non-executable historical import"),
+                    existing_session_id=existing_sid,
+                    content_changed=changed,
                     redaction_counts=redaction_counts,
                     secret_findings=secret_findings,
                     bundled_attachments_to_upload=bundled,
@@ -1139,6 +1139,10 @@ def execute_migration_plan(
             )
             labels = build_session_labels(conv)
             safe_title = f"[ChatGPT Archive] {lossless['title']}"[:MAX_SESSION_TITLE_CHARS]
+            if planned_conv.content_changed and planned_conv.existing_session_id:
+                labels[LABEL_MIGRATION_REVISION_OF] = planned_conv.existing_session_id[:MAX_LABEL_VALUE_LEN]
+                suffix = f" (revision {conv.content_hash[:8]})"
+                safe_title = safe_title[: MAX_SESSION_TITLE_CHARS - len(suffix)] + suffix
 
             try:
                 # Pre-process bundled attachments (redaction + secret gate + SHA-256) BEFORE creating session.

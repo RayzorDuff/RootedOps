@@ -133,6 +133,19 @@ Use this only when the page cannot launch. It gives less than the page does: the
 3. Start an Omnigent session on that folder, then repeat the grant with `--session-id` and `--apply`.
 4. In the session, run `rootedops-workspace check` before giving it work. Do not give work to a `DEGRADED` session. For `UNVERIFIED`, read each `UNKNOWN` line and decide.
 
+### Recover or renew an assignment
+
+Run these in order and stop at the first that resolves it. None widens access without your approval.
+
+| What you need | Command or action |
+| --- | --- |
+| See what is wrong, in the worker session | `rootedops-workspace check` |
+| Access ends soon, launch page tab still open | **Renew** on that page, with a new approval |
+| Ended, revoked or hand-made assignment | [Recover by hand](#recover-by-hand): a new assignment on the same folder and session |
+| List or stop assignments | [Inspect and revoke](omnigent-github-app.md#inspect-and-revoke) |
+
+Recovery never moves or resets the folder, so unpublished work stays. A single recovery command does not exist yet.
+
 ## Troubleshooting
 
 | What you see | What to do |

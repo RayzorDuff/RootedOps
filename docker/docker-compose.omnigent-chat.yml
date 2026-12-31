@@ -1,0 +1,14 @@
+# Optional Compose override: conversational chat agents (RootedOps #368).
+# AGENTWORKS_CHAT_AGENT_DIR is written by scripts/agentworks_chat.py. List this file in the rollout
+# configuration's compose_override_files; it works with or without the launch and enforcement overrides.
+services:
+  omnigent:
+    env_file:
+      - path: ${AGENTWORKS_CHAT_AGENT_DIR:?set the directory written by agentworks_chat.py}/chat.env
+        required: true
+    environment:
+      PYTHONPATH: /opt/rootedops/enforcement
+      ROOTEDOPS_CHAT_LOCK: "1"
+    volumes:
+      - ./omnigent/enforcement:/opt/rootedops/enforcement:ro
+      - ${AGENTWORKS_CHAT_AGENT_DIR:?set the directory written by agentworks_chat.py}:/etc/omnigent/chat-agents:ro

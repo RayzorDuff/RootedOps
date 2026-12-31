@@ -8,6 +8,7 @@
   },
   "broker": {"state_database": "broker.sqlite3", "policy_kind": "rootedops.github_broker_policy"},
   "schemas": {"session_workspace": 1, "workspace_request": 1, "orchestration": 1},
+  "dejavu": {"version": "0.27.1", "pinned_in": "config/agentworks/dejavu.json"},
   "harnesses": {
     "claude-code": {"observed": "2.1.358", "qualification": "one manual allow and deny on ai-rooted, 2026-12-26; not a full qualification"},
     "codex": {"observed": "0.174.0", "qualification": "none live"},
