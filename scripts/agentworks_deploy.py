@@ -303,6 +303,10 @@ def helper(args):
             if os.path.exists(f"/run/user/{os.getuid()}/bus"):
                 subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True, check=False)
         out = {"text": target.read_text(encoding="utf-8") if target.exists() else None}
+    elif args.command == "host-launcher":
+        import omnigent_github_client as client
+        installed = client.code_id((args.install_root or Path("/")) / LIBEXEC)
+        out = {"installed": installed, "current": client.host_current(home, installed)}
     elif args.command == "store-version":
         out = {"version": orch.stored_schema_version(args.db)}
     elif args.command == "migrate-store":
@@ -313,7 +317,7 @@ def helper(args):
     return EXIT["ok"]
 
 
-HELPERS = ("logins", "dropin", "store-version", "migrate-store", "backup-db")
+HELPERS = ("logins", "dropin", "host-launcher", "store-version", "migrate-store", "backup-db")
 
 
 def main(argv=None, **overrides):

@@ -95,6 +95,16 @@ def install(client, connect, version):
     connect._build_runner_env = build
 
 
+def record_launcher(client, home=None):
+    """Let a deployment see that this service still runs older launcher code."""
+    state = Path(home or Path.home()) / client.HOST_STATE
+    try:
+        state.parent.mkdir(parents=True, exist_ok=True)
+        state.write_text(f"{client.LOADED} {os.getpid()}\n", encoding="utf-8")
+    except OSError:
+        print("rootedops: could not record the loaded launcher", file=sys.stderr)
+
+
 def main():
     from omnigent.host import connect, service_entry
     from omnigent.host.frames import HostCloneRepositoryResultFrame
@@ -107,6 +117,7 @@ def main():
     except RuntimeError as exc:
         print(f"rootedops: {exc}", file=sys.stderr)
         return 78
+    record_launcher(client)
     return service_entry.main()
 
 

@@ -22,6 +22,7 @@ import pwd
 import shutil
 import signal
 import sqlite3
+import ssl
 import subprocess
 import sys
 import tarfile
@@ -30,7 +31,8 @@ import urllib.error
 import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import agentworks_release as release  # noqa: E402
+import agentworks_release as release
+import omnigent_github_launch as launching  # noqa: E402
 
 CONFIG = "etc/agentworks/deploy.json"
 STATE = "var/lib/agentworks"
@@ -114,11 +116,12 @@ def check_scopes(output):
 
 class Coordinator:
     def __init__(self, *, approved_sha=None, config=None, source=None, install_root=Path("/"),
-                 runner=subprocess.run, accounts=pwd.getpwnam, fault=None, allow_active=False, sleep=time.sleep):
+                 runner=subprocess.run, accounts=pwd.getpwnam, fault=None, allow_active=False, sleep=time.sleep,
+                 post=launching.post_form):
         self.sha, self.root = approved_sha, Path(install_root)
         self.config_path = Path(config) if config else self.root / CONFIG
         self.source_override = Path(source) if source else None
-        self.run, self.accounts, self.sleep = runner, accounts, sleep
+        self.run, self.accounts, self.sleep, self.post = runner, accounts, sleep, post
         self.fault, self.allow_active = fault, allow_active
         self.state = self.root / STATE
         self.journal_path = self.state / "journal.json"
@@ -278,6 +281,10 @@ class Coordinator:
         if self.config.get("control_plane", True) and not self.launch_override_listed():
             found.append(f"add docker/{LAUNCH_OVERRIDE} to compose_override_files in the operator's "
                          f"{ROLLOUT_CONFIG}, or remove /{LAUNCH_SETTINGS}")
+        if not found:  # the token request with an invalid code, before anything is held or replaced
+            checked = launching.probe(read_json(self.root / LAUNCH_SETTINGS), self.post)
+            if not checked["ok"]:
+                found.append("a real approval would fail at the token endpoint: " + checked["detail"])
         return found
 
     # ------------------------------------------------------------ hold and drain
@@ -420,14 +427,26 @@ class Coordinator:
         return list(self.config.get("readiness_urls", []))
 
     def launch_page(self, url):
+        """The public page, fetched as AgentWorks itself. Only the page's own content passes."""
+        request = urllib.request.Request(url, headers={"User-Agent": launching.user_agent(), "Accept": "text/html"})
         try:
-            with urllib.request.urlopen(url, timeout=20) as response:
-                served = b"Start a worker" in response.read(65536)
-        except OSError:
-            served = False
-        if not served:
-            raise CoordinationError(f"the launch page is not served at {url}; add docker/docker-compose."
-                                    "omnigent-launch.yml to the rollout's compose_override_files")
+            with urllib.request.urlopen(request, timeout=20) as response:
+                if b"Start a worker" in response.read(65536):
+                    return
+            problem = ("it answered HTTP 200 with a different page. " + (
+                "The override is listed, so check that the server restarted and can read "
+                "docker/omnigent/enforcement (omnigent_rollout.sh verify)" if self.launch_override_listed()
+                else f"Add docker/{LAUNCH_OVERRIDE} to the rollout's compose_override_files"))
+        except urllib.error.HTTPError as exc:
+            problem = f"HTTP {exc.code}"
+            if exc.code in (401, 403):
+                problem += ": a proxy or firewall in front of Omnigent refused the probe"
+        except OSError as exc:
+            reason = getattr(exc, "reason", exc)
+            problem = ("TLS verification failed" if isinstance(reason, ssl.SSLError) else
+                       "it did not answer in time" if isinstance(reason, TimeoutError) else
+                       "the connection failed")
+        raise CoordinationError(f"the launch page is not served at {url}: {problem}")
 
     def rollout(self, *args):
         script = str(self.source() / "scripts/omnigent_rollout.sh")
@@ -462,6 +481,17 @@ class Coordinator:
                 raise CoordinationError(f"{worker} lost a native sign-in file: {', '.join(gone)}")
         checks["native_logins_present"] = True
         launch = read_json(self.root / LAUNCH_SETTINGS)
+        if launch:  # through the installed broker, which makes the real exchange
+            done = self.must(self.as_user(self.config["operator"], [client, "check-approval"]),
+                             "testing the token endpoint")
+            try:
+                result = json.loads(done.stdout)
+                passed, detail = result["ok"], result["detail"]
+            except (ValueError, KeyError, TypeError):
+                raise CoordinationError("the broker did not report the token endpoint test") from None
+            if not passed:
+                raise CoordinationError(f"the token endpoint test fails: {detail}")
+            checks["token_endpoint_refuses_invalid_code"] = True
         if launch and self.config.get("control_plane", True):
             self.launch_page(str(launch.get("redirect_uri", "")))
             checks["launch_page_served"] = True
@@ -541,7 +571,8 @@ class Coordinator:
             pending = self.pending(release_dir)
             if not pending and journal.get("status") == "complete" and journal.get("sha") == self.sha:
                 checks = self.acceptance(release_dir, None)
-                return {"ok": True, "revision": self.sha, "changed": [], "checks": checks}
+                return {"ok": True, "revision": self.sha, "changed": [], "checks": checks,
+                        "restart_when_idle": self.restart_advice(release_dir, set())}
             if not unfinished:
                 previous = journal.get("sha") if journal.get("status") == "complete" else journal.get("previous")
                 journal = {"sha": self.sha, "previous": previous, "started_at": now(), "status": "running",
@@ -587,11 +618,11 @@ class Coordinator:
                               "--db", str(self.operator_db())), "preparing the orchestration store")
         self.checkpoint(journal, "store")
 
-        restart = []
+        replaced = set()
         for worker in self.config["workers"]:
             out = self.role(release_dir, worker, "worker")
             if "worker_host" in out.get("applied", []):
-                restart.append(worker)
+                replaced.add(worker)
             self.checkpoint(journal, f"worker:{worker}")
 
         ready = self.readiness(readiness_timeout)
@@ -606,7 +637,26 @@ class Coordinator:
         self.point_current(self.sha)
         return {"ok": True, "revision": self.sha, "changed": pending, "checks": checks, "ready": ready,
                 "backup": journal["backup"],
-                "restart_when_idle": [f"{w}: systemctl --user restart omnigent-host" for w in restart]}
+                "restart_when_idle": self.restart_advice(release_dir, replaced)}
+
+    def restart_advice(self, release_dir, replaced):
+        """Workers whose running host service is not the installed launcher.
+
+        A host loads the launcher once, so replacing the files alone changes nothing for new sessions.
+        """
+        advice = []
+        for worker in self.config["workers"]:
+            args = ["host-launcher"]
+            if self.root != Path("/"):
+                args += ["--install-root", str(self.root)]
+            done = self.script(worker, release_dir, "agentworks_deploy.py", *args)
+            try:
+                current = json.loads(done.stdout)["current"] is True
+            except (ValueError, KeyError, TypeError):
+                current = False
+            if worker in replaced or not current:
+                advice.append(f"{worker}: systemctl --user restart omnigent-host")
+        return advice
 
     def point_current(self, sha):
         """``current`` names the deployed release's scripts, readable by the operator and workers."""
@@ -642,8 +692,6 @@ class Coordinator:
                 receipt = journal.get("control_plane_receipt")
                 # Without a receipt the apply did not finish, and recover returns to what was recorded before it.
                 done = self.rollout("rollback", "--receipt", receipt) if receipt else self.rollout("recover")
-                notes_from_checkout = ("the Compose definitions come from the operator's checkout: check out the "
-                                       "previous revision and apply it to restore those")
                 if done.returncode != 0:
                     notes.append("the Omnigent configuration was not rolled back; run omnigent_rollout.sh "
                                  f"rollback --receipt {receipt or 'ID'}: "
@@ -661,8 +709,13 @@ class Coordinator:
                 journal["held_by_deploy"] = False
                 write_json(self.journal_path, journal)
             ok = not notes
-            if journal.get("control_plane_applied") and journal.get("previous"):
-                notes.append(notes_from_checkout)
+            if journal.get("previous"):
+                # Said even when the server was not recreated: it reads mounted files from the checkout as they are.
+                notes.append("the server reads the launch page and policy code from the deployment checkout: "
+                             f"run (umask 022 && git checkout --detach {journal['previous']}) there")
+                if journal.get("control_plane_applied"):
+                    notes.append("then apply that revision with omnigent_rollout.sh to restore its Compose "
+                                 "definitions")
             return {"ok": ok, "restored": [f for f, existed in record["files"].items()],
                     "workers": sorted(record["workers"]), "notes": notes,
                     "data": "databases were kept as they are now; the copies taken before are in the backup",
