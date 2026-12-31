@@ -390,7 +390,7 @@ def ui_premium_reconciliation(company, year, quarter):
     first = getdate(f"{cint(year)}-{first_month:02d}-01")
     last = frappe.utils.get_last_day(frappe.utils.add_months(first, 2))
     groups, unrecorded = {}, []
-    for slip in slips_paid_between(company, first, last, fields=(PROVENANCE,)):
+    for slip in slips_paid_between(company, first, last):
         record = provenance_of(slip)
         if not record:
             unrecorded.append(slip.name)
@@ -420,7 +420,7 @@ def slips_paid_between(company, first, last, docstatuses=(1,), fields=()):
     """
     first, last = getdate(first), getdate(last)
     wanted = list(dict.fromkeys(
-        ["name", "employee", "posting_date", "start_date", "end_date", "gross_pay", PAYMENT_DATE, *fields]))
+        ["name", "employee", "posting_date", "start_date", "end_date", "gross_pay", PAYMENT_DATE, PROVENANCE, *fields]))
     base = {"company": company, "docstatus": ["in", list(docstatuses)]}
     rows = frappe.get_all("Salary Slip", filters={**base, PAYMENT_DATE: ["between", [first, last]]}, fields=wanted)
     rows += frappe.get_all(
