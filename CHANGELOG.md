@@ -4,6 +4,8 @@ This changelog summarizes meaningful RootedOps milestones. Complete historical e
 
 ## [Unreleased]
 
+- Add a SignatureGate upgrade rehearsal on a throwaway, network-isolated copy of a database dump, with the operator sequence (#384).
+
 - SignatureGate writers are now fenced and resumed automatically (#384): workflows are unpublished and drained, network database access is rejected and verified, and the recorded publication state is restored after verification. Replaces the operator-declared `--sg-writers-fenced` with `--sg-maintenance-window`. Not deployed.
 
 - Manage SignatureGate n8n workflows with the shared installer (#303): project mode keeps installed IDs, credential bindings, webhook IDs and publication state; `signaturegate-n8n` runs it in the coordinated deployment. Not deployed.

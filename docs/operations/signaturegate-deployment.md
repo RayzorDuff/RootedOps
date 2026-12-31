@@ -45,6 +45,30 @@ The sealed plan holds the source and target release, database identity, each mig
 
 **A blocked component stops a full plan, and the report says what is unaffected.** No plan is sealed. `deployment-state/discovery-report.json` lists every component as `ready`, `blocked` (with the reason) or `blocked_by_dependency`, and the error prints the `--only-component` arguments for the ready ones. The report cannot be applied. Planning that selection is a deliberate second step and records what was excluded; selecting a blocked component, or anything that depends on one, still refuses. `appsmith-artifacts` depends on both databases, so it is blocked when either is.
 
+## Rehearse on a protected copy
+
+The rehearsal never contacts the live database. The dump holds member data: keep it on the deployment host or another approved protected host, mode 600, and delete it afterwards.
+
+1. Check out the exact RootedOps and SignatureGate revisions that will be deployed.
+2. Take the copy (a read-only operation on the live database):
+   ```sh
+   umask 077
+   sudo docker exec signaturegate-postgres sh -c 'pg_dump -Fc -U "$POSTGRES_USER" -d signaturegate' > PRIVATE_DIR/rehearsal.dump
+   ```
+3. Plan, then migrate the throwaway copy:
+   ```sh
+   python3 scripts/signaturegate_rehearsal.py --sudo-docker --dump PRIVATE_DIR/rehearsal.dump \
+       --sg-repo ../SignatureGate --report PRIVATE_DIR/rehearsal-plan.json
+   python3 scripts/signaturegate_rehearsal.py --sudo-docker --dump PRIVATE_DIR/rehearsal.dump \
+       --sg-repo ../SignatureGate --report PRIVATE_DIR/rehearsal-apply.json --apply
+   ```
+4. Read both reports: `blockers`, the migrations listed, `row_count_changes` (explain every entry) and `verify`. Stop if anything is unexplained. Add `--sg-from X.Y.Z` to both only if the report asks for the installed release.
+5. Compare installed workflows with the repository, read-only: `python3 scripts/install_n8n_workflows.py plan --sudo-docker --project-workflows ../SignatureGate/n8n/workflows`. Explain every `update` and its `changed_nodes`.
+6. Delete the dump. Keep the reports with the deployment record.
+7. Only then, with a recovery point and an approved window: `deploy-plan` (read-only; review it), `deploy-apply`, `deploy-verify`, Appsmith Pull and Deploy, read-only smoke check, provider delivery reconciliation.
+
+The copy does not reproduce role memberships, passwords, other databases, concurrent load or n8n and Appsmith behaviour.
+
 ## Apply and verify
 
 ```bash
