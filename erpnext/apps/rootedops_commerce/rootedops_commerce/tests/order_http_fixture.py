@@ -139,19 +139,30 @@ def _disposable():
         raise ValueError('Disposable native CI only')
 
 
+def fiscal_years_needed(site_today, utc_today):
+    """Commerce dates orders and receipts in UTC while ERPNext's own documents use the site's date, and a run can
+    cross midnight in either. Around New Year these fall in different years."""
+    from datetime import timedelta
+
+    days = (site_today, utc_today, utc_today - timedelta(days=1), utc_today + timedelta(days=1))
+    return sorted({day.year for day in days})
+
+
 def setup_taxed_cash(shipping_item):
     """Books for one taxed cash order: fiscal year, tax liability, cash box and the shipping Item."""
     import json
-    from datetime import date
+    from datetime import datetime, timezone
 
-    from frappe.utils import today
+    from frappe.utils import getdate, today
 
     _disposable()
-    day, company = today(), 'Native Woo Fixture'
-    year = date.fromisoformat(day).year
-    if not frappe.db.exists('Fiscal Year', {'year_start_date': ('<=', day), 'year_end_date': ('>=', day), 'disabled': 0}):
-        frappe.get_doc(dict(doctype='Fiscal Year', year=f'Synthetic {year}', year_start_date=f'{year}-01-01',
-                            year_end_date=f'{year}-12-31')).insert()
+    company = 'Native Woo Fixture'
+    for year in fiscal_years_needed(getdate(today()), datetime.now(timezone.utc).date()):
+        day = f'{year}-06-30'
+        if not frappe.db.exists('Fiscal Year', {'year_start_date': ('<=', day), 'year_end_date': ('>=', day),
+                                                'disabled': 0}):
+            frappe.get_doc(dict(doctype='Fiscal Year', year=f'Synthetic {year}', year_start_date=f'{year}-01-01',
+                                year_end_date=f'{year}-12-31')).insert()
 
     def account(name, root, kind):
         parent = frappe.db.get_value('Account', {'company': company, 'root_type': root, 'is_group': 1})

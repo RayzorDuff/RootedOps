@@ -536,9 +536,14 @@ def post(entry, posting_date=None):
 
 
 def undated(*names):
-    """As a slip from before payment dates were recorded."""
+    """As a slip from before payment dates were recorded, made when its period ended.
+
+    A slip is dated the day it is created. Left like that, these historical ones would move to another quarter's
+    reports whenever the tests run outside their quarter, which recovery rightly asks the operator to confirm."""
     for name in names:
-        frappe.db.set_value("Salary Slip", name, {"rootedops_payment_date": None, "rootedops_tax_provenance": None})
+        frappe.db.set_value("Salary Slip", name, {
+            "rootedops_payment_date": None, "rootedops_tax_provenance": None,
+            "posting_date": frappe.db.get_value("Salary Slip", name, "end_date")})
     frappe.db.commit()
 
 
@@ -729,7 +734,8 @@ class Recovery(PayrollCase):
         firm, _people, (name,) = paid_week(period=DECEMBER)
         undated(name)
         post(payment_of(name), "2027-01-04")
-        _result, rows = self.recover(firm)
+        with patch("rootedops_payroll.services.payment_recovery.today", return_value="2027-01-01"):
+            _result, rows = self.recover(firm)
         self.assertEqual(rows[name]["status"], "conflict")  # a voucher dated after today proves nothing
         with patch("rootedops_payroll.services.payment_recovery.today", return_value="2027-02-01"):
             result, rows = self.recover(firm, apply=1)
@@ -756,6 +762,37 @@ class Recovery(PayrollCase):
         # Gross pay with nothing left to pay is still wages: its date is required.
         frappe.db.set_value("Salary Slip", positive, {"net_pay": 0, "rootedops_payment_date": None})
         self.assertFalse(tax_context.is_zero_wage_slip(positive))
+
+
+class YearBoundary(PayrollCase):
+    """Recovery and cross-year payroll give the same result on either side of New Year, whatever the site's time
+    zone, and in later years."""
+
+    CASES = ((Recovery, "test_rec01_only_an_unambiguous_submitted_voucher_is_applied"),
+             (Recovery, "test_rec02_a_voucher_in_another_year_needs_confirmation"),
+             (Recovery, "test_rec03_zero_wage_december_slips_do_not_block_january"),
+             (PaymentYear, "test_tax01_one_week_across_the_year_is_taxed_when_paid"))
+    ZONES = ("America/Denver", "Asia/Kolkata", "UTC", "Pacific/Auckland")
+
+    def test_year01_recovery_before_and_after_midnight(self):
+        for zone in self.ZONES:
+            for local_time in ("2026-12-31 23:50:00", "2027-01-01 00:10:00"):
+                self.run_cases(zone, local_time, self.CASES)
+
+    def test_year02_recovery_still_works_in_a_later_year(self):
+        self.run_cases("America/Denver", "2031-03-15 12:00:00", self.CASES)
+
+    def test_year03_a_missing_fiscal_year_blocks_readiness(self):
+        firm = fixtures.company()
+        day = "2099-01-07"  # no fixture, including the simulated later years, creates this far ahead
+        blockers = tax_context.payroll_tax_readiness(firm.name, day)["blockers"]
+        self.assertIn(f"No Fiscal Year covers {day}.", blockers)
+
+    def run_cases(self, zone, local_time, cases):
+        for suite, case in cases:
+            with self.subTest(zone=zone, now=local_time, case=case), fixtures.site_clock(zone, local_time):
+                self.assertEqual(frappe.utils.today(), local_time[:10])
+                suite(case).debug()
 
 
 BASELINE_MARK = "payroll_acceptance_baseline"
