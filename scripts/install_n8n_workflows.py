@@ -28,6 +28,13 @@ therefore never start a workflow by importing it.
 Use ``--sudo-docker`` when the operator requires sudo for Docker access. Only
 Docker commands are elevated; private rollback exports remain operator-owned.
 
+Application repositories whose exports carry credential references use project mode,
+which keeps installed IDs, bindings, webhook IDs and publication state
+(see n8n_project_workflows.py):
+
+  python3 scripts/install_n8n_workflows.py plan --project-workflows ../SignatureGate/n8n/workflows
+  python3 scripts/install_n8n_workflows.py install --project-workflows DIR --state-dir PRIVATE [--mapping FILE]
+
 Prints a JSON report. Values from private configuration are never read.
 """
 import argparse
@@ -149,6 +156,14 @@ class N8n:
         except RuntimeError:
             return None
 
+    def names(self):
+        """Installed workflow IDs and names."""
+        result = self._exec(['n8n', 'list:workflow'])
+        if result.returncode != 0:
+            raise RuntimeError(f'n8n workflow list failed (exit {result.returncode})')
+        rows = (line.split('|', 1) for line in self._text(result.stdout).splitlines() if '|' in line)
+        return {wid: name for wid, name in rows if WORKFLOW_ID.match(wid)}
+
     def import_workflow(self, workflow_id, raw):
         target = f'/tmp/rootedops-workflow-{workflow_id}.json'
         steps = (
@@ -163,8 +178,9 @@ class N8n:
         finally:
             self._exec(['rm', '-f', target])
 
-    def publish(self, workflow_id):
-        result = self._exec(['n8n', 'publish:workflow', f'--id={workflow_id}'])
+    def publish(self, workflow_id, version_id=None):
+        version = [f'--versionId={version_id}'] if version_id else []
+        result = self._exec(['n8n', 'publish:workflow', f'--id={workflow_id}', *version])
         if result.returncode != 0:
             raise RuntimeError(f'n8n publish of {workflow_id} failed (exit {result.returncode})')
 
@@ -347,7 +363,7 @@ def executions(workflow_ids, n8n):
     return {'action': 'executions', 'ok': True, 'running': rows, 'running_count': len(rows)}
 
 
-def publish(workflow_ids, n8n, *, unpublish=False):
+def publish(workflow_ids, n8n, *, unpublish=False, versions=None):
     report = {'action': 'unpublish' if unpublish else 'publish', 'workflows': [], 'ok': True}
     installed = {}
     for wid in workflow_ids:
@@ -371,7 +387,12 @@ def publish(workflow_ids, n8n, *, unpublish=False):
                 report['ok'] = False
                 report['workflows'].append(entry)
                 break
-        (n8n.unpublish if unpublish else n8n.publish)(wid)
+        if unpublish:
+            n8n.unpublish(wid)
+        elif (versions or {}).get(wid):
+            n8n.publish(wid, versions[wid])
+        else:
+            n8n.publish(wid)
         after = n8n.export(wid)
         entry['published_now'] = published(after)
         entry['published_version'] = (after or {}).get('activeVersionId')
@@ -379,6 +400,27 @@ def publish(workflow_ids, n8n, *, unpublish=False):
         report['ok'] = report['ok'] and entry['published_now'] is (not unpublish)
         report['workflows'].append(entry)
     return report
+
+
+def project(args, parser):
+    sys.path.insert(0, str(ROOT / 'scripts'))
+    sys.modules.setdefault('install_n8n_workflows', sys.modules[__name__])
+    import n8n_project_workflows as managed
+
+    n8n = N8n(args.container, sudo_docker=args.sudo_docker)
+    try:
+        if args.command == 'install' and not args.dry_run:
+            if not args.state_dir:
+                parser.error('--state-dir is required to install project workflows')
+            report = managed.install(args.project_workflows, n8n, state_file=args.state_dir / 'republish.json',
+                                     backup_dir=args.backup_dir, mapping_path=args.mapping,
+                                     create=args.create, backup_owner=args.backup_owner)
+        else:
+            report, _ = managed.plan(args.project_workflows, n8n, mapping_path=args.mapping, create=args.create)
+    except (OSError, ValueError, RuntimeError) as exc:
+        report = {'ok': False, 'problems': [str(exc)], 'workflows': []}
+    print(json.dumps(report, indent=2, sort_keys=True))
+    return 0 if report['ok'] else 1
 
 
 def main(argv=None):
@@ -396,7 +438,13 @@ def main(argv=None):
                         choices=['plan', 'install', 'publish', 'unpublish', 'status', 'executions'])
     parser.add_argument('--workflow-id', action='append', default=[],
                         help='Workflow to publish, unpublish or inspect (repeat; order is resolved by dependency)')
+    parser.add_argument('--project-workflows', type=Path, help='Directory of an application repository\'s exports')
+    parser.add_argument('--mapping', type=Path, help='Private installation mapping of workflow IDs and credentials')
+    parser.add_argument('--create', action='append', default=[], help='Repository workflow ID allowed to be created')
+    parser.add_argument('--state-dir', type=Path, help='Private directory that records what must be published again')
     args = parser.parse_args(argv)
+    if args.project_workflows and args.command in ('plan', 'status', 'install'):
+        return project(args, parser)
     paths = args.workflow or [ROOT / p for p in CATALOG_WORKFLOWS]
     n8n = N8n(args.container, sudo_docker=args.sudo_docker)
     command = 'plan' if args.dry_run and args.command == 'install' else args.command

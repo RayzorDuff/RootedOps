@@ -1272,6 +1272,99 @@ class N8nWorkflowsComponent(DeploymentComponent):
         )
 
 
+class SignatureGateWorkflowsComponent(DeploymentComponent):
+    """Updates the installed SignatureGate workflows through the shared n8n installer (#303).
+
+    IDs, credential bindings, webhook IDs and publication state belong to the installation
+    and are preserved. Nothing that was unpublished becomes published.
+    """
+
+    descriptor = ComponentDescriptor(
+        component_id="signaturegate-n8n",
+        component_version="1.0.0",
+        owner="recovery",
+        required_repos={"SignatureGate": "pinned", "RootedOps": "pinned"},
+        supported_modes=("in-place-upgrade",),
+        prerequisites=("signaturegate-db",),
+        quiescence_required=("signaturegate-writers",),
+    )
+
+    def __init__(self, *, docker_cmd: list[str] | None = None, runner=subprocess.run):
+        self.docker_cmd = docker_cmd or ["sudo", "docker"]
+        self.runner = runner
+
+    def _installer(self, ctx: ExecutionContext, command: str) -> dict[str, Any]:
+        args = [sys.executable, str(ctx.repos["RootedOps"] / "scripts/install_n8n_workflows.py"), command,
+                "--container", str(ctx.options["sg_n8n_container"]),
+                "--project-workflows", str(ctx.repos["SignatureGate"] / "n8n/workflows"),
+                "--state-dir", str(ctx.state_dir / "signaturegate-n8n"),
+                "--backup-dir", str(ctx.state_dir / "signaturegate-n8n/rollback")]
+        if ctx.options.get("sg_n8n_mapping"):
+            args += ["--mapping", str(ctx.options["sg_n8n_mapping"])]
+        if self.docker_cmd[0] == "sudo":
+            args.append("--sudo-docker")
+        proc = self.runner(args, capture_output=True, check=False)
+        out = proc.stdout.decode("utf-8", errors="replace") if isinstance(proc.stdout, bytes) else (proc.stdout or "")
+        try:
+            report = json.loads(out)
+        except ValueError:
+            raise ComponentContractError(f"n8n installer returned no report (exit {proc.returncode})") from None
+        assert_sanitized(report)
+        return report
+
+    @staticmethod
+    def _result(report: dict[str, Any], status: str, **extra: Any) -> ComponentResult:
+        managed = [w for w in report["workflows"] if w.get("action") != "absent"]
+        state = [[w["id"], w.get("definition_sha256"), w.get("published")] for w in managed]
+        problems = list(report.get("problems", [])) + [
+            f"{w['id']}: {p}" for w in report["workflows"] for p in w.get("problems", [])]
+        ok = bool(report.get("ok"))
+        return ComponentResult(
+            ok=ok, status=status if ok else "blocked", state_digest=canonical_digest(state),
+            readback={"n8n_version": report.get("n8n_version"),
+                      "workflows": [{k: w.get(k) for k in ("id", "action", "published")} for w in report["workflows"]]},
+            error=None if ok else "; ".join(problems[:10]) or "n8n installer refused", **extra)
+
+    def preflight(self, ctx: ExecutionContext) -> ComponentResult:
+        report = self._installer(ctx, "plan")
+        changes = [w["id"] for w in report["workflows"] if w.get("action") in ("update", "create")]
+        return self._result(report, "planned" if changes else "unchanged", changes=changes, evidence=report)
+
+    def apply(self, ctx: ExecutionContext) -> ComponentResult:
+        reviewed = ctx.options.get("reviewed_preflight")
+        if not reviewed:
+            return ComponentResult(ok=False, status="unreviewed", error="No reviewed workflow plan is sealed.")
+        live = self._installer(ctx, "plan")
+        if not live["ok"]:
+            return self._result(live, "blocked")
+        approved = {(w["id"], w.get("definition_sha256")) for w in reviewed["workflows"]
+                    if w.get("action") in ("update", "create")}
+        extra = sorted(w["id"] for w in live["workflows"]
+                       if w.get("action") in ("update", "create") and (w["id"], w["definition_sha256"]) not in approved)
+        if extra:
+            return ComponentResult(ok=False, status="plan_drift",
+                                   error=f"Unreviewed workflow changes: {', '.join(extra)}; regenerate the plan.")
+        done = self._installer(ctx, "install")
+        changed = [w["id"] for w in done["workflows"] if w.get("imported")]
+        return self._result(done, "installed", changes=changed, evidence=done,
+                            next_action="" if done["ok"] else "Resume the same plan; publication state is recorded.")
+
+    def verify(self, ctx: ExecutionContext) -> ComponentResult:
+        report = self._installer(ctx, "plan")
+        pending = [w["id"] for w in report["workflows"] if w.get("action") in ("update", "create")]
+        unpublished = (ctx.state_dir / "signaturegate-n8n/republish.json").is_file()
+        result = self._result(report, "verified")
+        if result.ok and (pending or unpublished):
+            result.ok, result.status = False, "incomplete"
+            result.error = "Workflows await update or publication: " + (", ".join(pending) or "recorded publication")
+        return result
+
+    def reconcile(self, ctx: ExecutionContext, prior_receipt: dict[str, Any] | None) -> ComponentResult:
+        if prior_receipt and prior_receipt.get("status") == "completed" and prior_receipt.get("plan_sha256") != ctx.plan_sha256:
+            prior_receipt = None
+        return super().reconcile(ctx, prior_receipt)
+
+
 class GitHubBrokerComponent(DeploymentComponent):
     """Optional GitHub App credential broker (#317 / PR #328) recovery & verification component.
 

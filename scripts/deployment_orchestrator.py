@@ -1177,6 +1177,7 @@ def build_default_components(
         GitHubBrokerComponent,
         MushroomProcessDbComponent,
         SignatureGateDbComponent,
+        SignatureGateWorkflowsComponent,
         WordPressWooComponent,
         build_commerce_release_adapter,
     )
@@ -1203,6 +1204,8 @@ def build_default_components(
         commerce,
         AppsmithArtifactsComponent(),
     ]
+    if runtime_binding.get("sg_n8n_container") and mode == "in-place-upgrade":
+        components.append(SignatureGateWorkflowsComponent(runner=runner))
     if runtime_binding.get("include_github_broker"):
         components.append(GitHubBrokerComponent(runner=runner))
     return components
@@ -1233,6 +1236,8 @@ def _prepare_runtime_binding(
     github_broker_synthetic: bool = False,
     sg_container: str | None = None,
     sg_from: str | None = None,
+    sg_n8n_container: str | None = None,
+    sg_n8n_mapping: Path | None = None,
     sg_writers_fenced: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build and seal target-specific runtime_binding and component options without production defaults."""
@@ -1280,6 +1285,8 @@ def _prepare_runtime_binding(
         "github_broker_synthetic": bool(github_broker_synthetic),
         "sg_container": sg_container,
         "sg_from": sg_from,
+        "sg_n8n_container": sg_n8n_container,
+        "sg_n8n_mapping": str(Path(sg_n8n_mapping).resolve()) if sg_n8n_mapping else None,
         "sg_writers_fenced": sg_writers_fenced,
     }
     opts = _options_from_binding(binding)
@@ -1296,7 +1303,7 @@ def _options_from_binding(binding: dict[str, Any]) -> dict[str, Any]:
         opts["woo_sha256"] = binding["woo_sha256"]
     if binding.get("skip_woo"):
         opts["skip_woo"] = True
-    for k in ("sg_admin_email", "sg_admin_first_name", "sg_admin_last_name", "sg_container", "sg_from", "sg_writers_fenced",
+    for k in ("sg_admin_email", "sg_admin_first_name", "sg_admin_last_name", "sg_container", "sg_from", "sg_n8n_container", "sg_n8n_mapping", "sg_writers_fenced",
               "github_broker_config", "github_broker_state_dir", "github_broker_run_dir"):
         if binding.get(k):
             opts[k] = binding[k]
@@ -1335,6 +1342,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="Plan only this component and its prerequisites (repeatable); default is every component")
     p_plan.add_argument("--sg-container", default=None,
                         help="SignatureGate PostgreSQL container, when not reached through the deployment's compose file")
+    p_plan.add_argument("--sg-n8n-container", default=None,
+                        help="n8n container running SignatureGate workflows; adds the signaturegate-n8n component")
+    p_plan.add_argument("--sg-n8n-mapping", type=Path, default=None,
+                        help="Private JSON mapping of installed workflow IDs and credential bindings")
     p_plan.add_argument("--sg-from", default=None, help="Installed SignatureGate release; checked against the live schema")
     p_plan.add_argument("--sg-writers-fenced", default=None,
                         help="Reference for the maintenance window in which SignatureGate writers are stopped")
@@ -1401,6 +1412,8 @@ def main(argv: list[str] | None = None) -> int:
                 github_broker_synthetic=args.github_broker_synthetic,
                 sg_container=args.sg_container,
                 sg_from=args.sg_from,
+                sg_n8n_container=args.sg_n8n_container,
+                sg_n8n_mapping=args.sg_n8n_mapping,
                 sg_writers_fenced=args.sg_writers_fenced,
             )
             components = build_default_components(

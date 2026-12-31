@@ -38,7 +38,7 @@ The drain check sees transactions in flight at that moment. It does not stop wri
 
 ## Then, in order
 
-1. **n8n** (only if workflows changed): update each changed workflow by its live ID, keeping credential bindings, and restore only those that were published before. The shared installer does not yet accept SignatureGate exports, which carry credential references ([#303](https://github.com/RayzorDuff/RootedOps/issues/303)).
+1. **n8n**: add `--sg-n8n-container n8n` to the plan and the `signaturegate-n8n` component updates changed installed workflows, preserving IDs, bindings and publication ([n8n workflow deployment](n8n-workflow-deployment.md#project-workflows-signaturegate)). With `--only-component`, select `signaturegate-n8n`.
 2. **Appsmith** (only if the UI changed): in the existing application, Pull the approved SignatureGate-Appsmith commit, preview, Deploy. Confirm the published commit, URL, page IDs, permissions and datasource bindings. Never import the packaged JSON over the live application.
 3. Smoke-check with read-only pages, then resume writers.
 
@@ -60,7 +60,7 @@ The drain check sees transactions in flight at that moment. It does not stop wri
 | Role verification | restricted-role scripts | application login can use release objects |
 | Pre-upgrade dump by the deployment | yes | yes |
 | Writer fencing | commerce writers stopped and drained | **declared by the operator**, plus an open-transaction check |
-| n8n | catalog installer | **manual** until #303 |
+| n8n | catalog installer | `signaturegate-n8n`, installed workflows only |
 | Appsmith publication | manual import into the existing app | **manual** Git Pull and Deploy |
 | Production use of this path | yes | **not yet** |
 

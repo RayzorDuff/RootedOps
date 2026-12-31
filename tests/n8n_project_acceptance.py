@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Project-mode workflow updates against a disposable n8n container (#303).
+
+Needs Docker and a SignatureGate checkout (SG_REPO). Creates and removes the
+container sg-accept-n8n. Synthetic credentials only; no workflow is executed
+except a local synthetic webhook.
+"""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import install_n8n_workflows as base  # noqa: E402
+
+SG = Path(os.environ["SG_REPO"]).resolve()
+NAME = "sg-accept-n8n"
+IMAGE = os.environ.get("N8N_IMAGE", "n8nio/n8n:latest")
+PROBE = "SyntheticProbe01"
+
+
+def sh(*command, data=None, check=True):
+    result = subprocess.run(command, input=data, capture_output=True, text=True)
+    if check and result.returncode:
+        raise SystemExit(f"{' '.join(command[:4])} failed: {result.stderr[-800:]} {result.stdout[-800:]}")
+    return result.stdout
+
+
+def expect(condition, label):
+    if not condition:
+        raise SystemExit(f"FAILED: {label}")
+    print(f"PASS: {label}", flush=True)
+
+
+def cli(*arguments, data=None):
+    if data is not None:
+        sh("docker", "exec", "-i", NAME, "sh", "-c", "cat > /tmp/in.json", data=data)
+        arguments = (*arguments, "--input=/tmp/in.json")
+    return sh("docker", "exec", NAME, "n8n", *arguments)
+
+
+def webhook():
+    """HTTP status class of the synthetic webhook as served by the running instance."""
+    script = ("fetch('http://127.0.0.1:5678/webhook/synthetic-probe').then(r=>console.log(r.status))"
+              ".catch(()=>console.log(0))")
+    return int(sh("docker", "exec", NAME, "node", "-e", script).strip() or 0)
+
+
+def settles(wanted, seconds=60):
+    for _ in range(seconds):
+        if (webhook() == 200) is wanted:
+            return True
+        time.sleep(1)
+    return False
+
+
+def installer(*arguments):
+    result = subprocess.run([sys.executable, str(ROOT / "scripts/install_n8n_workflows.py"), *arguments,
+                             "--container", NAME], capture_output=True, text=True)
+    try:
+        return json.loads(result.stdout)
+    except ValueError:
+        raise SystemExit(f"installer: {result.stderr[-800:]}")
+
+
+def main():
+    work = Path(tempfile.mkdtemp())
+    project = work / "workflows"
+    shutil.copytree(SG / "n8n/workflows", project)
+    probe = {"id": PROBE, "name": "Synthetic - Probe", "active": False, "settings": {}, "connections": {},
+             "nodes": [{"id": "1", "name": "Hook", "type": "n8n-nodes-base.webhook", "typeVersion": 2,
+                        "position": [0, 0], "webhookId": "synthetic-probe",
+                        "parameters": {"path": "synthetic-probe", "options": {}}}]}
+    (project / "zz_probe.json").write_text(json.dumps(probe))
+    exports = [json.loads(p.read_text()) for p in sorted(project.glob("*.json"))]
+
+    sh("docker", "run", "-d", "--name", NAME, "-e", "N8N_ENCRYPTION_KEY=synthetic-only",
+       "-e", "N8N_DIAGNOSTICS_ENABLED=false", IMAGE)
+    for _ in range(120):
+        if subprocess.run(["docker", "exec", NAME, "wget", "-qO-", "http://127.0.0.1:5678/healthz"],
+                          capture_output=True).returncode == 0:
+            break
+        time.sleep(1)
+    else:
+        raise SystemExit("n8n did not become ready")
+    print(f"N8N_VERSION={cli('--version').strip()}", flush=True)
+
+    # The "installation": its own credential IDs and an older definition of one workflow.
+    references = sorted({(kind, ref["name"]) for w in exports for n in w["nodes"]
+                         for kind, ref in (n.get("credentials") or {}).items()})
+    live_ids = {pair: f"live{index:012d}" for index, pair in enumerate(references)}
+    cli("import:credentials", data=json.dumps(
+        [{"id": live_ids[pair], "name": pair[1], "type": pair[0], "data": {}} for pair in references]))
+    old_id = "s5EiVIoUS5FcdY7w"
+    for workflow in json.loads(json.dumps(exports)):
+        workflow["active"] = False
+        for node in workflow["nodes"]:
+            if node.get("credentials"):
+                node["credentials"] = {k: {"id": live_ids[(k, v["name"])], "name": v["name"]}
+                                       for k, v in node["credentials"].items()}
+        if workflow["id"] == old_id:
+            next(n for n in workflow["nodes"] if n["type"].endswith("respondToWebhook"))["name"] += " (old)"
+            text = json.dumps(workflow["connections"])
+            responder = next(n["name"] for n in workflow["nodes"] if n["type"].endswith("respondToWebhook"))
+            workflow["connections"] = json.loads(text.replace(json.dumps(responder[:-6]), json.dumps(responder)))
+        cli("import:workflow", data=json.dumps([workflow]))
+    n8n = base.N8n(NAME)
+    for wid in (PROBE, old_id):
+        n8n.publish(wid)
+    before = {wid: n8n.export(wid) for wid in (old_id, PROBE)}
+    expect(all(base.published(w) for w in before.values()), "the installation has published workflows")
+    expect(settles(True), "publishing takes effect in the running instance")
+
+    n8n.unpublish(PROBE)
+    expect(settles(False), "unpublishing takes effect in the running instance")
+    n8n.publish(PROBE, before[PROBE]["activeVersionId"])
+    expect(settles(True) and n8n.export(PROBE)["activeVersionId"] == before[PROBE]["activeVersionId"],
+           "the previously published version can be published again")
+
+    report = installer("plan", "--project-workflows", str(project))
+    actions = {w["id"]: w["action"] for w in report["workflows"]}
+    expect(report["ok"], f"plan is accepted: {[w['problems'] for w in report['workflows'] if w['problems']]}")
+    changed = {wid for wid, action in actions.items() if action != "unchanged"}
+    expect(changed == {old_id}, f"only the older workflow needs an update (got {actions})")
+
+    private = work / "private"
+    report = installer("install", "--project-workflows", str(project), "--state-dir", str(private),
+                       "--backup-dir", str(private / "rollback"))
+    expect(report["ok"], f"install succeeds: {report}")
+    after = n8n.export(old_id)
+    expect(base.published(after) and after["activeVersionId"] != before[old_id]["activeVersionId"],
+           "the updated workflow is published again with the new version")
+    expect({n["name"]: n.get("credentials") for n in after["nodes"] if n.get("credentials")}
+           == {n["name"].replace(" (old)", ""): n.get("credentials") for n in before[old_id]["nodes"] if n.get("credentials")},
+           "installed credential bindings are preserved")
+    expect({n.get("webhookId") for n in after["nodes"]} == {n.get("webhookId") for n in before[old_id]["nodes"]},
+           "webhook identities are preserved")
+    others = [w["id"] for w in exports if w["id"] not in (old_id, PROBE)]
+    expect(not any(base.published(n8n.export(wid)) for wid in others), "nothing unpublished became published")
+    again = installer("install", "--project-workflows", str(project), "--state-dir", str(private),
+                      "--backup-dir", str(private / "rollback"))
+    expect(again["ok"] and all(w["action"] == "unchanged" for w in again["workflows"]), "a second run changes nothing")
+    print("N8N_PROJECT_ACCEPTANCE=ok")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    finally:
+        subprocess.run(["docker", "rm", "-f", NAME], capture_output=True)

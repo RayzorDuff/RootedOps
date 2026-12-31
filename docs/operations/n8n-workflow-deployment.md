@@ -11,9 +11,22 @@ sudo python3 scripts/install_n8n_workflows.py --dry-run
 sudo python3 scripts/install_n8n_workflows.py
 ```
 
-Review IDs, problems, installed and previously_active before importing. Confirm imported=true and active_now=false afterward. Independently verify publication state in the editor. The current helper supports repeated --workflow PATH arguments, but its catalog-specific validation rejects credential bindings, active exports and certain node types; do not bulk import existing workflows with it. SignatureGate exports carry credential references and are recorded as active, so they cannot go through it yet; [SignatureGate deployment](signaturegate-deployment.md) lists the manual step.
+Review IDs, problems, installed and previously_active before importing. Confirm imported=true and active_now=false afterward. Independently verify publication state in the editor. The default mode's catalog validation rejects credential bindings, active exports and certain node types. Application repositories whose exports carry credential references use project mode, below.
 
 Publish dependencies before callers. Production n8n rejected publication of Catalog Item Groups until Catalog Run Outcomes was published. The required catalog sequence is Outcomes (RoCatOutcomes001), Item Groups (RoCatMetadata001), then Requests (RoCatRequests001) only after separate operator authorization and acceptance. Outcomes has a sub-workflow trigger, not an independent schedule. Publishing a workflow is not authorization to enable its downstream writer.
+
+## Project workflows (SignatureGate)
+
+```sh
+python3 scripts/install_n8n_workflows.py plan --sudo-docker --project-workflows ../SignatureGate/n8n/workflows
+python3 scripts/install_n8n_workflows.py install --sudo-docker --project-workflows ../SignatureGate/n8n/workflows --state-dir PRIVATE_DIR
+```
+
+Git owns the definition; the installation owns identity. Only installed workflows are updated: an absent one is skipped (the Airtable and PGSQL inventory families are alternatives) unless `--create REPOSITORY_ID` names it, and it is then left unpublished. Credential bindings and webhook IDs come from the installed node with the same name and type. A renamed or new node that needs a credential, or a workflow installed under another ID, stops the plan until the private `--mapping` file supplies it. The same name is never installed twice.
+
+`plan` lists the nodes whose definition differs. **Read them before approving:** a change made only in the n8n editor appears there and will be replaced. `install` writes a private rollback export of each replaced workflow, records what was published, imports, and publishes exactly those again. After an interruption run the same command with the same `--state-dir`.
+
+The coordinated deployment runs this as `signaturegate-n8n` when `deploy-plan` gets `--sg-n8n-container n8n` (and `--sg-n8n-mapping FILE` if needed).
 
 ## Required upgrade and recovery safeguards
 
