@@ -1,0 +1,20 @@
+{
+  "name": "rootedpsyche-board",
+  "remote": "gdrive2:BookWorksSupplements/RootedPsycheBoard",
+  "mountpoint": "/mnt/rootedpsyche-board",
+  "unit": "rclone-rootedpsyche-board.service",
+  "consumer_unit": "rootedops-board-consumer.service",
+  "required_directories": ["", "Meeting Minutes"],
+  "consumer_project": "docker",
+  "consumer_service": "rootedpsyche-wordpress",
+  "consumer_user": "www-data",
+  "compose_file": "docker/docker-compose.wordpress.yml",
+  "targets": {
+    "/srv/rootedpsyche-board-meetings": "ROOTEDPSYCHE_BOARD_MEETINGS_HOST_PATH",
+    "/srv/rootedpsyche-board-supplements": "ROOTEDPSYCHE_BOARD_SUPPLEMENTS_HOST_PATH"
+  },
+  "host_paths": {
+    "ROOTEDPSYCHE_BOARD_MEETINGS_HOST_PATH": "Meeting Minutes",
+    "ROOTEDPSYCHE_BOARD_SUPPLEMENTS_HOST_PATH": ""
+  }
+}

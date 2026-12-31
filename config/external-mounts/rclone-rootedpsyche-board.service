@@ -1,0 +1,36 @@
+# Rendered and installed by scripts/external_mounts.py install. Do not edit the installed copy.
+# Read-only mount of one Drive subtree for one application. It does not replace or
+# widen the owner-only whole-Drive mounts.
+[Unit]
+Description=Read-only Rooted Psyche Board document mount
+Wants=network-online.target @CONSUMER_UNIT@
+After=network-online.target
+
+[Service]
+Type=notify
+User=@OPERATOR@
+Group=@OPERATOR_GROUP@
+# Clear a dead FUSE endpoint left by a crashed rclone. Fails harmlessly when nothing is mounted.
+ExecStartPre=-/bin/fusermount -uz "@MOUNTPOINT@"
+ExecStart=/usr/bin/rclone mount "@REMOTE@" "@MOUNTPOINT@" \
+  "--config=@RCLONE_CONFIG@" \
+  "--cache-dir=@CACHE_DIR@" \
+  --read-only \
+  --allow-other \
+  --default-permissions \
+  --uid=@OPERATOR_UID@ \
+  --gid=@CONSUMER_GID@ \
+  --dir-perms=0550 \
+  --file-perms=0440 \
+  --umask=000 \
+  --vfs-cache-mode=full \
+  --vfs-cache-max-size=1G \
+  --dir-cache-time=5m \
+  --poll-interval=1m
+ExecStop=-/bin/fusermount -uz "@MOUNTPOINT@"
+Restart=on-failure
+RestartSec=10
+TimeoutStartSec=90
+
+[Install]
+WantedBy=multi-user.target

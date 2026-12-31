@@ -1,0 +1,189 @@
+"""External mount validation, consumer recovery and configuration migration. Synthetic data only."""
+import os
+from pathlib import Path
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+import backup_health  # noqa: E402
+import external_mounts as mounts  # noqa: E402
+
+REMOTE = 'gdrive2:BookWorksSupplements/RootedPsycheBoard'
+POINT = '/mnt/rootedpsyche-board'
+
+
+def spec(**changes):
+    value = mounts.declaration('rootedpsyche-board')
+    value.pop('operator', None)
+    value.update(changes)
+    return value
+
+
+def line(point=POINT, fstype='fuse.rclone', source=REMOTE, options='ro,nosuid,nodev',
+         extra='ro,user_id=0,group_id=0,default_permissions,allow_other', number=40):
+    return '%d 30 0:50 / %s %s shared:1 - %s %s %s\n' % (number, point, options, fstype, source, extra)
+
+
+ROOT_LINE = '30 1 8:1 / / rw - ext4 /dev/sda rw\n'
+
+
+class IdentityTests(unittest.TestCase):
+    def assert_code(self, code, table):
+        with self.assertRaises(mounts.MountError) as caught:
+            mounts.check_identity(spec(), mounts.mount_table(ROOT_LINE + table))
+        self.assertEqual(caught.exception.code, code)
+
+    def test_expected_read_only_rclone_mount_passes(self):
+        entry = mounts.check_identity(spec(), mounts.mount_table(ROOT_LINE + line()))
+        self.assertEqual(entry['source'], REMOTE)
+
+    def test_missing_wrong_or_unsafe_mounts_fail(self):
+        self.assert_code('not-mounted', '')
+        self.assert_code('wrong-filesystem', line(fstype='ext4', source='/dev/sdb'))
+        self.assert_code('wrong-remote', line(source='gdrive2:'))
+        self.assert_code('writable', line(options='rw,nosuid'))
+        self.assert_code('unsafe-options', line(extra='ro,user_id=0,allow_other'))
+        self.assert_code('shadowed', line() + line(point=POINT + '/Meeting\\040Minutes', fstype='tmpfs',
+                                                   source='none', number=41))
+
+    def test_later_stacked_mount_is_the_effective_one(self):
+        self.assert_code('wrong-remote', line() + line(source='gdrive2:Other', number=41))
+
+    def test_fallback_directory_and_unprotected_local_volume_under_mnt(self):
+        entries = mounts.mount_table(ROOT_LINE)
+        with self.assertRaises(mounts.MountError) as caught:
+            mounts.check_other('/mnt/GoogleDrive/board', True, entries)
+        self.assertEqual(caught.exception.code, 'not-mounted')
+        entries = mounts.mount_table(ROOT_LINE + line(point='/mnt/volume', fstype='ext4', source='/dev/sdb'))
+        with self.assertRaises(mounts.MountError) as caught:
+            mounts.check_other('/mnt/volume/board', True, entries)
+        self.assertEqual(caught.exception.code, 'wrong-filesystem')
+
+    def test_only_dedicated_and_mnt_sources_are_external(self):
+        declared, other = mounts.plan([
+            {'source': POINT, 'destination': '/srv/rootedpsyche-board-supplements'},
+            {'source': '/srv/local', 'destination': '/data'},
+            {'source': '/mnt/GoogleDrive-x/Board', 'destination': '/srv/rootedpsyche-board-meetings'}])
+        self.assertEqual([d['name'] for d in declared], ['rootedpsyche-board'])
+        self.assertEqual(other, [('/mnt/GoogleDrive-x/Board', True)])
+
+    def test_errors_are_classified_and_hung_probes_return(self):
+        self.assertEqual(mounts.classify(1, 'ls: x: Input/output error'), 'io-error')
+        self.assertEqual(mounts.classify(1, 'x: Permission denied'), 'permission-denied')
+        self.assertEqual(mounts.classify(1, 'Transport endpoint is not connected'), 'disconnected')
+        started = time.time()
+        self.assertEqual(mounts.classify(*mounts.bounded(['sleep', '20'], 0.2)[::2]), 'hung')
+        self.assertLess(time.time() - started, 10)
+
+
+class ReconcileTests(unittest.TestCase):
+    def run_reconcile(self, state, policy='unless-stopped', access=None):
+        record = {'State': state, 'HostConfig': {'RestartPolicy': {'Name': policy}}}
+        access = access or [None]
+        with mock.patch.object(mounts, 'validate'), mock.patch.object(mounts, 'check_access'), \
+                mock.patch.object(mounts, 'consumer_container', return_value='wp'), \
+                mock.patch.object(mounts, 'inspect', return_value=[record]), \
+                mock.patch.object(mounts, 'check_container', side_effect=access), \
+                mock.patch.object(mounts, 'docker_action') as action:
+            mounts.reconcile(spec())
+        return [c.args[0] for c in action.call_args_list]
+
+    def test_failed_boot_start_is_started(self):
+        self.assertEqual(self.run_reconcile({'Running': False,
+                         'Error': 'bind source path does not exist: ' + POINT + '/Meeting Minutes'}), ['start'])
+
+    def test_deliberate_stop_and_unrelated_failures_are_left_alone(self):
+        self.assertEqual(self.run_reconcile({'Running': False, 'Error': ''}), [])
+        self.assertEqual(self.run_reconcile({'Running': False, 'Error': 'port already allocated'}), [])
+        self.assertEqual(self.run_reconcile({'Running': False, 'Error': POINT}, policy='no'), [])
+
+    def test_stale_bind_is_restarted_and_healthy_consumer_is_not(self):
+        stale = mounts.MountError('container-disconnected', 'x')
+        self.assertEqual(self.run_reconcile({'Running': True}, access=[stale, None]), ['restart'])
+        self.assertEqual(self.run_reconcile({'Running': True}), [])
+
+    def test_legacy_binding_needs_recreation_not_restart(self):
+        with self.assertRaises(mounts.MountError):
+            self.run_reconcile({'Running': True}, access=[mounts.MountError('legacy-binding', 'x')])
+
+    def test_privacy_failure_never_starts_the_consumer(self):
+        with mock.patch.object(mounts, 'validate'), \
+                mock.patch.object(mounts, 'check_access',
+                                  side_effect=mounts.MountError('unrelated-account-access', 'x')), \
+                mock.patch.object(mounts, 'docker_action') as action:
+            with self.assertRaises(mounts.MountError):
+                mounts.reconcile(spec())
+        action.assert_not_called()
+
+
+class ConfigurationTests(unittest.TestCase):
+    def test_env_migration_is_idempotent_private_and_touches_only_board_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env = Path(directory) / '.env'
+            original = ('KEEP="a b"\nROOTEDPSYCHE_BOARD_MEETINGS_HOST_PATH="/mnt/old/Meeting Minutes"\n'
+                        'ROOTEDPSYCHE_BOARD_SUPPLEMENTS_HOST_PATH=/mnt/old\n')
+            env.write_text(original)
+            self.assertIn('updated', mounts.migrate_env(spec(), env))
+            values = mounts.env_values(env)
+            self.assertEqual(values['ROOTEDPSYCHE_BOARD_MEETINGS_HOST_PATH'], POINT + '/Meeting Minutes')
+            self.assertEqual(values['ROOTEDPSYCHE_BOARD_SUPPLEMENTS_HOST_PATH'], POINT)
+            self.assertIn('KEEP="a b"\n', env.read_text())
+            self.assertEqual(env.stat().st_mode & 0o777, 0o600)
+            saved = next(Path(directory).glob('.env.before-*'))
+            self.assertEqual(saved.read_text(), original)
+            self.assertEqual(mounts.migrate_env(spec(), env), 'unchanged')
+
+    def test_example_environment_and_compose_match_the_declaration(self):
+        declared = spec()
+        values = mounts.env_values(ROOT / '.env.example')
+        for key, sub in declared['host_paths'].items():
+            self.assertEqual(values[key], os.path.join(POINT, sub) if sub else POINT)
+        compose = (ROOT / declared['compose_file']).read_text()
+        for target, key in declared['targets'].items():
+            self.assertIn('source: ${' + key, compose)
+            self.assertIn('target: ' + target, compose)
+
+    def test_units_render_with_resolved_identities_and_reject_injection(self):
+        values = {'OPERATOR': 'op', 'OPERATOR_GROUP': 'op', 'OPERATOR_UID': 1234, 'CONSUMER_GID': 4321,
+                  'REMOTE': REMOTE, 'MOUNTPOINT': POINT, 'RCLONE_CONFIG': '/home/op/rclone.conf',
+                  'CACHE_DIR': '/home/op/cache', 'CONSUMER_UNIT': 'c.service', 'MOUNT_UNIT': 'm.service',
+                  'LIB_DIR': '/usr/local/lib/x', 'NAME': 'rootedpsyche-board', 'LOCK_DIR': '/var/tmp/x'}
+        unit = mounts.render(ROOT / 'config/external-mounts/rclone-rootedpsyche-board.service', values)
+        for expected in ('--read-only', '--allow-other', '--default-permissions', '--uid=1234', '--gid=4321',
+                         '--dir-perms=0550', '--file-perms=0440', 'User=op'):
+            self.assertIn(expected, unit)
+        self.assertNotIn('--allow-non-empty', unit)
+        mounts.render(ROOT / 'config/external-mounts/rootedops-board-consumer.service', values)
+        with self.assertRaises(mounts.MountError):
+            mounts.render(ROOT / 'config/external-mounts/rclone-rootedpsyche-board.service',
+                          dict(values, REMOTE='x"\nExecStart=/bin/sh'))
+
+
+class OutageTests(unittest.TestCase):
+    def reason(self, policy='unless-stopped', **state):
+        return backup_health.outage(backup_health.summary(
+            {'State': state, 'HostConfig': {'RestartPolicy': {'Name': policy}}}))
+
+    def test_deliberate_stops_differ_from_outages(self):
+        self.assertIsNone(self.reason(Running=False, ExitCode=0))
+        self.assertIsNone(self.reason(Running=False, ExitCode=137))
+        self.assertIsNone(self.reason(policy='no', Running=False, ExitCode=1))
+        self.assertEqual(self.reason(Running=False, ExitCode=128, Error='input/output error'),
+                         'start-failed-io-error')
+        self.assertEqual(self.reason(Running=False, ExitCode=1), 'exit-1')
+        self.assertEqual(self.reason(Running=True, Restarting=True), 'restart-loop')
+        self.assertEqual(self.reason(Running=True, Health={'Status': 'unhealthy'}), 'unhealthy')
+
+    def test_probe_urls_are_validated_and_redacted(self):
+        self.assertEqual(backup_health.parse_probes('https://a.test/x|200,401')[0][1], {200, 401})
+        with self.assertRaises(ValueError):
+            backup_health.parse_probes('file:///etc/passwd')
+        self.assertEqual(backup_health.redacted('https://u:p@a.test/x?token=s'), 'https://a.test/x')
+
+
+if __name__ == '__main__':
+    unittest.main()
