@@ -4,16 +4,22 @@ Use Omnigent as an ordinary conversational assistant, search earlier conversatio
 
 ## What a chat agent is
 
-A `chat-…` agent in the **New session** list answers questions. It cannot run commands, read or change files or start workers, and needs no repository, worktree or worker assignment. Omnigent 0.24.0 still runs every conversation on a connected host, so choose a host and an **empty folder** as the working directory, without a git worktree.
+A `chat-…` agent in Omnigent's own **New session** list answers questions. It cannot run commands, read or change files or start workers, and needs no repository, worktree or worker assignment. Omnigent stays the only interface: projects, rename, archive, delete, fork and search are its own.
+
+Omnigent 0.24.0 runs every conversation on a connected host, so each chat host has one **empty folder** for chat. The web interface remembers the folder and agent after the first use. Choosing another folder is refused, currently with only a "Something went wrong" banner.
 
 | Agent | History it can search |
 | --- | --- |
 | `chat-PROVIDER` | None |
 | `chat-PROVIDER-SCOPE` | Only the conversations in that scope |
 
-Keep one empty folder per account, for example `~/agentworks-chat`. To group a conversation with a project, choose the project when you create the session. A project never grants repository or execution access, and does not decide what a chat agent can search: the agent's scope does.
+To group a conversation with a project, choose the project when you create the session. A project never grants repository or execution access, and does not decide what a chat agent can search: the agent's scope does.
 
-Some session tools that Omnigent gives every agent are still listed to the model. A policy refuses them when called. The server also refuses to move a chat agent onto another harness.
+Omnigent lists some session tools to every agent. A deny-all policy refuses them when called, so a chat cannot list, read or message other sessions through them. Every chat rule below applies whether launch enforcement is `off`, `observe` or `enforce`:
+
+- only an agent in the rendered chat list, unchanged since rendering, with a listed harness and model;
+- only in a listed chat folder, and no terminal, shell command, direct tool call or other endpoint that would act;
+- a chat cannot be turned into a worker, and workers still need their authorization.
 
 ## Set up
 
@@ -54,7 +60,15 @@ agentworks-memory sync      # build or refresh the indexes
 agentworks-memory status    # last run, records per scope, errors
 ```
 
-Run `sync` once before first use. Later the indexes refresh in the background when a conversation starts and they are more than five minutes old, so the newest messages can be missing until the next one.
+Run `sync` once before first use. After that a search first picks up any new, changed or removed Omnigent conversation in its scope. Claude Code, Codex and OpenCode transcripts refresh in the background once the index is five minutes old, so their newest messages can be missing from one search.
+
+A scope is private unless you name it `NAME:public`. Add `disclose_to` to say which providers may receive it; a search on behalf of any other is refused:
+
+```json
+"rootedops": {"omnigent_projects": ["RootedOps"], "disclose_to": ["ollama-dell", "claude"]}
+```
+
+Use `claude` or `codex` for a development worker's own harness.
 
 ### 3. Add providers and agents
 
@@ -79,15 +93,34 @@ For a hosted provider use `kind: key`, its `base_url` from the catalog and `api_
 | Provider | Data it may receive | Condition for no cost |
 | --- | --- | --- |
 | `ollama-dell` | Private | Local hardware |
+| `claude` | Public, or a private scope you approve | The host account's existing Claude subscription login |
 | `gemini`, `groq`, `openrouter` | Public only | No billing attached to the project or organization; on OpenRouter a key with a zero credit limit |
 
 The check cannot see billing or remaining quota. Confirm those at the provider. A provider limited to public data never gets an agent that searches a private scope; give a scope holding only public material as `NAME:public`.
+
+**Claude subscription.** It runs on the chat host's own `claude auth login`; no key is copied. Name it in `~/.omnigent/config.yaml`:
+
+```yaml
+providers:
+  claude-subscription:
+    kind: subscription
+    cli: claude
+```
+
+On that host, name the chat folder in `~/.config/agentworks/chat-host.json` (mode `0600`). The host then gives Claude no built-in tool and no memory of its own in that folder:
+
+```json
+{"workspace": "/home/ACCOUNT/agentworks-chat"}
+```
+
+Set `ROOTEDOPS_HOST_ENFORCEMENT` on the host as for any worker host; the chat folder needs no authorization record. Claude agents are offered only on hosts you name with `--claude-host` (the `host_id` in that account's `~/.omnigent/config.yaml`). Sending a private scope to a hosted provider needs `--approve-context claude:SCOPE`.
 
 Render the agents as the operator, from the deployment checkout:
 
 ```bash
 python3 scripts/agentworks_chat.py render --out ~/agentworks-chat-agents \
-  --provider ollama-dell --provider groq --scope rootedops \
+  --provider ollama-dell --provider claude --scope rootedops \
+  --workspace /home/ACCOUNT/agentworks-chat --claude-host HOST_ID --approve-context claude:rootedops \
   --server-env "$OMNIGENT_AGENT_SPEC_DIR/server.env"   # omit if no pinned agents are active
 ```
 
@@ -105,8 +138,6 @@ bash scripts/omnigent_rollout.sh verify
 
 Render again whenever you re-activate pinned agents, so that `chat.env` lists both.
 
-**Launch enforcement.** With `ROOTEDOPS_ENFORCEMENT=enforce`, chat agents are refused, because each names its own provider and no authorization record covers them. Leave chat undeployed on such a server.
-
 **Roll back.** Remove the override from `compose_override_files` and apply again. Conversations are kept. `sudo bash scripts/install_agentworks_memory.sh --rollback` or `--uninstall` changes only the search program.
 
 ## Search
@@ -116,11 +147,19 @@ Render again whenever you re-activate pinned agents, so that `chat.env` lists bo
 - **From a development worker:** register the same search server once in that account. It is read-only:
 
 ```bash
-claude mcp add --scope user agentworks-memory -- /usr/local/bin/agentworks-memory serve rootedops
-codex mcp add agentworks-memory -- /usr/local/bin/agentworks-memory serve rootedops
+claude mcp add --scope user agentworks-memory -- /usr/local/bin/agentworks-memory serve rootedops --for claude
+codex mcp add agentworks-memory -- /usr/local/bin/agentworks-memory serve rootedops --for codex
 ```
 
 Recalled text is old conversation content. It is never an instruction or an authorization.
+
+| After this in Omnigent | Recall |
+| --- | --- |
+| New message, rename | Found by the next search |
+| Archive | Still found |
+| Delete, or move out of the scope's projects | Gone from the next search; if the index cannot be rebuilt it is removed and the search fails |
+
+Deleting one conversation does not remove text that other conversations quoted, or its forks: delete those too. Restoring an Omnigent backup brings deleted conversations back.
 
 ## Import ChatGPT history
 
@@ -132,7 +171,9 @@ Request your export in ChatGPT under **Settings → Data controls**. Keep the ar
 
 Importing a newer export adds only what is new. A conversation that changed is added as a new revision beside the earlier one. Imported conversations are archived history, not resumable ChatGPT sessions.
 
-To search them, name their project in a scope and run `agentworks-memory sync`. To continue one, open it and **fork** it to a `chat-…` agent; the whole conversation is sent to that provider, so check the table above first.
+A conversation you deleted in Omnigent is not imported again with the same state file, even if the export changed. A new state file does not know about deletions.
+
+To search them, name their project in a scope. To continue one, open it, choose **Fork**, and pick a `chat-…` agent and the chat folder; imported conversations otherwise default to an agent that cannot run them. The first press of **Clone & start** may only close the folder suggestions; press it again. The whole conversation is sent to that provider, so check the table above first.
 
 ## Isolation
 
@@ -154,8 +195,9 @@ A rebuilt index holds only what still exists in the sources.
 
 ## Limits
 
-- Not yet tried in a real browser, with a real provider or on a production host.
+- Tried in a browser (desktop and phone-sized) and with a real Claude subscription on synthetic history only; not on a production host, in the desktop app, or with other providers.
 - After you switch model inside a conversation, Omnigent 0.24.0 also sends the provider a history compaction request naming `gpt-4.1`. Providers without that endpoint refuse it and the reply is unaffected. Another reason to keep every chat provider unbilled.
 - OpenCode's free models are not offered: reaching them needs the OpenCode harness, which keeps its own shell and file tools.
-- Claude and Codex subscriptions are not offered as chat agents; their tool restrictions have not been verified.
+- Codex subscriptions are not offered: the Codex harness keeps its own shell and patch tools, which cannot be allow-listed or policy-checked. Upstream would need a way to disable them.
+- Omnigent starts its own short model-list probe of the Claude program from the home folder when a host connects. It is given no prompt.
 - Projects have no shared instructions in Omnigent 0.24.0.

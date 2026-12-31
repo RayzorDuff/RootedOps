@@ -9,6 +9,7 @@ services:
     environment:
       PYTHONPATH: /opt/rootedops/enforcement
       ROOTEDOPS_CHAT_LOCK: "1"
+      ROOTEDOPS_CHAT_MANIFEST: /etc/omnigent/chat-agents/chat-manifest.json
     volumes:
       - ./omnigent/enforcement:/opt/rootedops/enforcement:ro
       - ${AGENTWORKS_CHAT_AGENT_DIR:?set the directory written by agentworks_chat.py}:/etc/omnigent/chat-agents:ro

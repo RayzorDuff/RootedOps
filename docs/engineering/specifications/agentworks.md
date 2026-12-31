@@ -79,10 +79,12 @@ A session is managed only when all of these hold, and no tool may present it as 
 ## Conversation and memory
 
 - Omnigent is authoritative for conversations, and each harness for its own transcripts. AgentWorks keeps no second memory store: Dejavu indexes are derived and disposable.
-- A chat session is not managed execution. Its agent runs the in-process `openai-agents` harness without an operating system environment; a deny-by-default policy and a server-side harness lock enforce this, not the prompt.
+- AgentWorks operates beneath Omnigent. Omnigent is the only interface: chat, projects, lifecycle and search are its own, and AgentWorks adds no competing interface or session management. Prefer native behaviour, then configuration and extension points, then small upstream-compatible integrations; report an upstream limitation before working around it with a new surface.
+- A chat session is not managed execution. Its agent runs a harness that can be left without tools of its own (`openai-agents`, or `claude-sdk` on a named chat host), from a rendered list, in a named folder. Server and host rules and a deny-by-default policy enforce this in every enforcement mode, not the prompt.
 - The boundary between memory scopes is the content of each index, built per Linux account from exactly named projects. Dejavu's own client policy is self-declared and is not relied on.
 - Omnigent history reaches an index through the server API with the account's own login, because Dejavu's Omnigent reader supports only SQLite and the server uses PostgreSQL.
-- A provider limited to public data gets no private memory. Recalled text is untrusted and authorizes nothing.
+- A provider limited to public data gets no private memory; a hosted provider gets a private scope only with the operator's approval, and each search names who it is for. Recalled text is untrusted and authorizes nothing.
+- A conversation deleted or moved out of a scope is removed before that scope is searched again, or the search fails. Deleted imports are not imported again.
 
 ## Maintenance responsibility
 

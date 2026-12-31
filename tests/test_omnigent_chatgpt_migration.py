@@ -686,6 +686,17 @@ class MigrationWorkflowAndOmnigentContractTests(unittest.TestCase):
                 self.assertEqual(run(source, ImportStateLedger(root / f"fresh-{source.name}" / "state.json")), [])
             self.assertEqual(len(server.sessions), 3)
 
+            # Deleted on the server: this ledger does not bring it back, changed or not.
+            for sid in [s for s, value in server.sessions.items()
+                        if value["labels"][IMPORT_EXTERNAL_SESSION_ID_LABEL_KEY] == "synth-conv-rootedops-002"]:
+                del server.sessions[sid]
+            for source in (SYNTHETIC_EXPORT_DIR, newer):
+                self.assertEqual(run(source, ledger), [])
+                summary = build_migration_plan(load_export_inventory(source), manifest, ledger=ledger,
+                                               client=client).to_dict()["summary"]
+                self.assertEqual(summary["conversations_deleted_on_server_skipped"], 1)
+            self.assertEqual(len(server.sessions), 1)
+
     def test_interrupted_import_resumes_idempotently(self) -> None:
         # Simulate server returning HTTP 503 on the 2nd conversation creation.
         server = MockOmnigentV024Server(memory_enabled=False, fail_on_session_create_n=2)

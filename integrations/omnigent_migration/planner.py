@@ -74,7 +74,7 @@ class PlannedConversation:
 
     conversation: NormalizedConversation
     target_project_name: str
-    action: str  # "import" | "skip_duplicate" | "skip_excluded" | "blocked_secrets"
+    action: str  # "import" | "skip_duplicate" | "skip_deleted" | "skip_excluded" | "blocked_secrets"
     reason: str
     existing_session_id: str | None = None
     redaction_counts: dict[str, int] = field(default_factory=dict)
@@ -192,6 +192,9 @@ class MigrationPlan:
                 "conversations_to_import": sum(1 for c in self.conversations if c.action == "import"),
                 "conversations_duplicate_skipped": sum(
                     1 for c in self.conversations if c.action == "skip_duplicate"
+                ),
+                "conversations_deleted_on_server_skipped": sum(
+                    1 for c in self.conversations if c.action == "skip_deleted"
                 ),
                 "conversations_excluded": self.excluded_conversation_count,
                 "conversations_unselected": self.unselected_conversation_count,
@@ -865,6 +868,20 @@ def build_migration_plan(
             if rec is not None:
                 known = known | {h for h in [rec.get("content_hash"), *rec.get("previous_hashes", [])]
                                  if isinstance(h, str) and h}
+
+            # This ledger imported it and the server no longer has any version: the operator deleted it there.
+            # Neither the same export nor a newer one brings it back.
+            if client is not None and dedup_source == "local state ledger":
+                planned_convs.append(
+                    PlannedConversation(
+                        conversation=conv,
+                        target_project_name=matched_spec.omnigent_project_name,
+                        action="skip_deleted",
+                        reason=f"imported earlier as {existing_sid} and since deleted on the server",
+                        existing_session_id=existing_sid,
+                    )
+                )
+                continue
 
             # Labels keep a prefix of the hash, the ledger keeps all of it.
             changed = bool(existing_sid and known and not any(conv.content_hash.startswith(h) for h in known))

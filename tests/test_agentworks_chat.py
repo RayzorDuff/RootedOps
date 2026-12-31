@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,9 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "docker/omnigent/enforcement"))
 import agentworks_chat as chat  # noqa: E402
 import agentworks_memory as memory  # noqa: E402
+import rootedops_authz as authz  # noqa: E402
+import rootedops_chat_claude as claude  # noqa: E402
+import rootedops_host_gate as host_gate  # noqa: E402
 import rootedops_chat_lock as lock  # noqa: E402
 
 
@@ -32,10 +36,12 @@ class ChatAgentTests(unittest.TestCase):
         self.assertNotIn("tools", bare)
         self.assertNotIn("context_search", json.dumps(bare["guardrails"]))
 
-    def test_public_only_providers_never_get_private_history(self):
+    def test_hosted_providers_get_private_history_only_with_explicit_approval(self):
         specs, refused = chat.plan(self.catalog, ["gemini", "groq", "openrouter"], {"rootedops": "private"})
         self.assertEqual([s["name"] for s in specs], ["chat-gemini", "chat-groq", "chat-openrouter"])
         self.assertEqual(len(refused), 3)
+        approved = chat.plan(self.catalog, ["groq"], {"rootedops": "private"}, frozenset({"groq:rootedops"}))[0]
+        self.assertEqual(approved[-1]["tools"]["memory"]["args"], ["serve", "rootedops", "--for", "groq"])
         specs, refused = chat.plan(self.catalog, ["groq"], {"published": "public"})
         self.assertIn("chat-groq-published", [s["name"] for s in specs])
         with self.assertRaises(chat.ChatError):
@@ -47,17 +53,26 @@ class ChatAgentTests(unittest.TestCase):
             out = Path(td) / "chat"
             existing = "OMNIGENT_BUILTIN_AGENT_DIRS=/etc/omnigent/agents/ro-a.yaml:/etc/omnigent/chat-agents/chat-old\n"
             specs, _ = chat.plan(self.catalog, ["groq", "gemini"], {})
-            chat.render(out, specs, existing)
+            chat.render(out, specs, self.catalog, ["/srv/chat"], existing)
             env = (out / "chat.env").read_text()
             self.assertIn("=/etc/omnigent/agents/ro-a.yaml:/etc/omnigent/chat-agents/chat-groq:", env)
             self.assertNotIn("chat-old", env)
-            chat.render(out, specs[:1], existing)
+            chat.render(out, specs[:1], self.catalog, ["/srv/chat"], existing)
             self.assertEqual(sorted(p.name for p in out.iterdir() if p.is_dir()), ["chat-groq"])
             foreign = Path(td) / "foreign"
             foreign.mkdir()
             (foreign / "keep").write_text("x")
             with self.assertRaises(chat.ChatError):
-                chat.render(foreign, specs)
+                chat.render(foreign, specs, self.catalog, ["/srv/chat"])
+            for folders in ([], ["/"], ["chat"], ["/srv/chat/../x"]):
+                with self.assertRaises(chat.ChatError):
+                    chat.render(out, specs, self.catalog, folders)
+            claude_specs = chat.plan(self.catalog, ["claude"], {})[0]
+            with self.assertRaises(chat.ChatError):
+                chat.render(out, claude_specs, self.catalog, ["/srv/chat"])
+            chat.render(out, claude_specs, self.catalog, ["/srv/chat"], claude_hosts=["h1"])
+            entry = json.loads((out / "chat-manifest.json").read_text())["agents"]["chat-claude"]
+            self.assertEqual((entry["harness"], entry["host_ids"]), ("claude-sdk", ["h1"]))
 
     def test_check_reports_why_a_provider_is_unusable(self):
         def lookup(name):
@@ -67,9 +82,13 @@ class ChatAgentTests(unittest.TestCase):
             return ["models/gemini-3.8-flash"]
 
         rows = {r["id"]: r for r in chat.check(self.catalog, probe=True, lookup=lookup, models=models)}
-        self.assertEqual(rows["gemini"]["state"], "reachable")
-        self.assertIn("no openai-compatible provider", rows["groq"]["reason"])
+        self.assertEqual(rows["gemini"]["state"], "authenticated")
+        self.assertIn("no usable provider", rows["groq"]["reason"])
+        self.assertIn("not this account", rows["claude"]["reason"])
         self.assertIn("does not list", rows["openrouter"]["reason"])
+        logged = chat.check(self.catalog, probe=True, lookup=lambda name: ("subscription:claude", ""),
+                            models=models, logged_in=lambda: True)
+        self.assertEqual(next(r for r in logged if r["id"] == "claude")["state"], "authenticated")
 
 
 class Api:
@@ -144,7 +163,7 @@ class MemoryTests(unittest.TestCase):
         stale.mkdir(parents=True)
         with mock.patch.object(memory, "native_records", return_value=native), \
                 mock.patch.object(memory, "build_scope",
-                                  side_effect=lambda paths, name, records: built.update({name: records})):
+                                  side_effect=lambda paths, name, records, sources: built.update({name: records})):
             report = memory.sync(self.paths, config)
         self.assertTrue(report["ok"], report)
         self.assertEqual({n: [r["project"] for r in v] for n, v in built.items()}, {"a": ["work/a"], "b": ["work/b"]})
@@ -163,6 +182,121 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(env["DEJA_OFFLINE"], "1")
         self.assertNotIn("DEJA_NO_REDACT", env)
         self.assertNotIn("DEJA_STORES", env)
+
+
+class SearchSafetyTests(unittest.TestCase):
+    """A search never reads an index that still holds deleted or moved conversations."""
+
+    setUp, write_config = MemoryTests.setUp, MemoryTests.write_config
+    config = {"server": "http://127.0.0.1:1", "native_stores": [],
+              "scopes": {"a": {"omnigent_projects": ["A"], "disclose_to": ["ollama-dell"]}}}
+
+    def index(self):
+        target = self.paths.scope("a")
+        target.mkdir(parents=True)
+        (target / "built.json").write_text(json.dumps(
+            {"built_at": 4e12, "omnigent": [["A", "conv1", 1, "plan"]], "files": []}))
+        return target
+
+    def test_an_unlisted_consumer_is_refused(self):
+        self.write_config(self.config)
+        with self.assertRaisesRegex(memory.MemoryError_, "disclose_to"):
+            memory.serve(self.paths, "a", "groq")
+
+    def test_a_deleted_conversation_forces_a_rebuild_or_removes_the_index(self):
+        target = self.index()
+        with mock.patch.object(memory, "membership", return_value={("A", "conv1"): [1, "plan"]}), \
+                mock.patch.object(memory, "sync") as sync:
+            self.assertEqual(memory.refresh(self.paths, self.config, "a"), 4e12)
+        sync.assert_not_called()
+        for changed in ([2, "plan"], [1, "renamed"]):
+            with mock.patch.object(memory, "membership", return_value={("A", "conv1"): changed}), \
+                    mock.patch.object(memory, "sync", return_value={"ok": False, "error": "offline"}) as sync:
+                self.assertEqual(memory.refresh(self.paths, self.config, "a"), 4e12)  # nothing was deleted
+            sync.assert_called_once()
+        self.assertTrue(target.exists())
+        with mock.patch.object(memory, "membership", return_value={}), \
+                mock.patch.object(memory, "sync", return_value={"ok": False, "error": "offline"}):
+            with self.assertRaisesRegex(memory.MemoryError_, "offline"):
+                memory.refresh(self.paths, self.config, "a")
+        self.assertFalse(target.exists())
+
+
+class ConversationPolicyTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.folder = Path(temporary.name)
+        (self.folder / "config.yaml").write_text("{}")
+        self.manifest = {"workspaces": ["/srv/chat"], "agents": {"chat-x": {
+            "config_sha256": hashlib.sha256(b"{}").hexdigest(), "harness": "openai-agents", "models": ["m"],
+            "tools": ["memory__context_search"]}}}
+        self.facts = {"agent": mock.Mock(session_id=None), "loaded": mock.Mock(workdir=self.folder),
+                      "conv": mock.Mock(parent_conversation_id=None, sub_agent_name=None, terminal_launch_args=None),
+                      "harness": "openai-agents", "model": "m", "workspace": "/srv/chat", "host_id": "h1"}
+        self.facts["agent"].name = "chat-x"
+
+    def refused(self, **change):
+        with self.assertRaises(authz.Refused, msg=change) as caught:
+            lock.check_session(self.manifest, **{**self.facts, **change})
+        return caught.exception.message
+
+    def test_only_the_exact_rendered_agent_in_a_chat_folder_is_a_conversation(self):
+        self.assertEqual(lock.check_session(self.manifest, **self.facts), "chat:chat-x")
+        self.refused(harness="claude-native")
+        self.refused(model="paid-model")
+        self.refused(workspace="/home/someone/repository")
+        self.refused(agent=mock.Mock(session_id="conv1"))
+        self.refused(conv=mock.Mock(parent_conversation_id="p", sub_agent_name=None, terminal_launch_args=None))
+        self.refused(conv=mock.Mock(parent_conversation_id=None, sub_agent_name=None,
+                                    terminal_launch_args=["--dangerously-skip-permissions"]))
+        (self.folder / "extra.py").write_text("x")
+        self.refused()
+        (self.folder / "extra.py").unlink()
+        (self.folder / "config.yaml").write_text("{ }")
+        self.refused()
+        (self.folder / "config.yaml").write_text("{}")
+        self.manifest["agents"]["chat-x"]["host_ids"] = ["h2"]
+        self.assertIn("prepared", self.refused())
+
+    def test_only_conversation_requests_reach_the_runner(self):
+        def why(method, path, body=None):
+            return lock.request_refusal(self.manifest, "chat-x", method, path, lambda: body)
+
+        self.assertIsNone(why("POST", "/events", {"type": "message"}))
+        self.assertIsNone(why("GET", "/resources/environments"))
+        self.assertIsNone(why("POST", "/mcp/execute", {"method": "tools/call",
+                                                       "params": {"name": "memory__context_search"}}))
+        for path, body in (("/events", {"type": "terminal_command"}), ("/events", {"type": "slash_command"}),
+                           ("/mcp/execute", {"method": "tools/call", "params": {"name": "sys_os_shell"}}),
+                           ("/resources/terminals", {}), ("/resources/environments/default/shell", {}),
+                           ("/resources/github/merge", {}), ("/events", None), (None, {})):
+            self.assertIsNotNone(why("POST", path, body), (path, body))
+        self.assertIsNotNone(why("PUT", "/resources/environments/default/filesystem/x", {}))
+
+    def test_the_claude_restriction_and_host_admission_apply_only_to_the_chat_folder(self):
+        folder = os.path.realpath(self.folder)
+        self.assertFalse(claude.is_chat_directory(folder, folder))  # no chat folder named for the account
+        named = Path(folder) / claude.HOST_CONFIG
+        named.parent.mkdir(parents=True)
+        named.write_text(json.dumps({"workspace": folder}))
+        named.chmod(0o600)
+        self.assertTrue(claude.is_chat_directory(folder, folder))
+        self.assertFalse(claude.is_chat_directory("/tmp", folder))
+        spawn = lambda **change: host_gate.chat_spawn({"PATH": "/usr/bin", "HOME": folder}, **{
+            "workspace": folder, "harness": "openai-agents", "inference_config": None, "session_env": None,
+            **change})
+        self.assertTrue(spawn())
+        self.assertFalse(spawn(harness="claude-native"))
+        self.assertFalse(spawn(workspace="/tmp"))
+        self.assertFalse(spawn(session_env={"A": "b"}))
+        named.chmod(0o666)
+        with self.assertRaises(ValueError):
+            spawn()
+        named.chmod(0o600)
+        with self.assertRaises(authz.Refused):
+            host_gate.chat_spawn({"ANTHROPIC_API_KEY": "x", "HOME": folder}, workspace=folder, harness="claude-sdk",
+                                 inference_config=None, session_env=None)
 
 
 class HarnessLockTests(unittest.TestCase):

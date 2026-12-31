@@ -7,5 +7,5 @@
     "linux_amd64": "661eaadbce11e3bc2d400e04aec422e7c21e8e19b6b172b2fef2ccf7f79ee9aa",
     "linux_arm64": "2c21561cd87f63ca626c4fb2e77d839f34c922172b3e47b2bebd8d23a73c604f"
   },
-  "note": "Digests from the release's checksums.txt. Its cosign signature has not been verified."
+  "note": "Digests from the release's checksums.txt, whose Sigstore bundle was verified on 2026-12-31 against the release workflow at tag v0.27.1 and the pinned commit. Repeat this when changing the pin."
 }
