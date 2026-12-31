@@ -113,10 +113,30 @@ def company(tag=None):
                      payroll_frequency="Weekly", is_active="Yes",
                      earnings=[dict(salary_component="Hourly Wage", abbr="HOUR", amount=0)])
     structure.submit()
+    # Absent when these fixtures seed the earlier release before an upgrade.
+    if frappe.db.exists("DocType", "RootedOps Employer Tax Setting"):
+        employer_setting(name)
     frappe.db.commit()
     return frappe._dict(name=name, tag=tag, payable=payable, tax_payable=tax_payable, wages=wages,
                         checking=checking, reserve=reserve, cost_center=cost_center,
                         structure=structure.name, holidays=holidays)
+
+
+def employer_setting(company, year=2027, **values):
+    """A synthetic employer's settings for one payment year; not participating unless stated."""
+    name = frappe.db.get_value(
+        "RootedOps Employer Tax Setting", {"company": company, "effective_from": f"{year}-01-01"})
+    fields = dict(company=company, effective_from=f"{year}-01-01", effective_to=f"{year}-12-31",
+                  famli_participation="Not participating", ui_status="Not liable",
+                  verified_by="Synthetic", verified_on="2026-12-31", evidence="Synthetic fixture")
+    fields.update(values)
+    if name:
+        doc = frappe.get_doc("RootedOps Employer Tax Setting", name)
+        doc.update(fields)
+        doc.save(ignore_permissions=True)
+    else:
+        doc = make("RootedOps Employer Tax Setting", **fields)
+    return doc
 
 
 def employee(firm, label, pay_model="standard_hourly", rate=HOURLY_RATE):
@@ -153,11 +173,12 @@ def work(person, day, start="09:00:00", end="11:45:00", end_day=None):
     frappe.db.commit()
 
 
-def payroll_entry(firm, employees, period=WEEK):
+def payroll_entry(firm, employees, period=WEEK, payment_date=None):
     entry = make(
         "Payroll Entry",
         company=firm.name,
         posting_date=period[1],
+        rootedops_payment_date=payment_date or period[1],
         start_date=period[0],
         end_date=period[1],
         payroll_frequency="Weekly",

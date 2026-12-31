@@ -9,23 +9,17 @@ from frappe.utils import getdate, now_datetime
 from rootedops_payroll.services.payroll_engine import (
     build_consolidated_payroll_cash_flow_preview,
     build_consolidated_payroll_journal_entry_preview,
-    calculate_colorado_famli_premium,
     create_consolidated_payroll_journal_entry_draft,
     create_consolidated_tax_reserve_transfer_journal_entry_draft,
     assert_salary_slip_consistent,
     finalize_custom_salary_slip,
     get_employee_payroll_context,
     get_employees_with_attendance_in_period,
-    medicare_employer_amount,
-    colorado_ui_amount,
-    colorado_ui_company_profile,
-    ytd_ui_gross_before_period,
     run_batched_hourly_payroll,
-    ss_employer_amount,
     submit_custom_salary_slip,
     summarize_consolidated_payroll_liabilities,
-    ytd_gross_before_period,
 )
+from rootedops_payroll.services import tax_context
 
 from rootedops_payroll.services.employee_payments import (
     create_employee_payroll_payment_drafts,
@@ -104,7 +98,17 @@ def _get_payroll_entry_context(payroll_entry_name: str):
         "company": pe.company,
         "start_date": getdate(pe.start_date),
         "end_date": getdate(pe.end_date),
+        "payment_date": getdate(pe.get(tax_context.PAYMENT_DATE)) if pe.get(tax_context.PAYMENT_DATE) else None,
     }
+
+
+def _require_payment_date(ctx):
+    if not ctx.get("payment_date"):
+        frappe.throw(
+            _("Enter the Payment Date on the Payroll Entry and save it. It is the date employees are paid, "
+              "and it selects the tax year and rules.")
+        )
+    return ctx["payment_date"]
 
 def _require_payroll_entry_columns(*fieldnames):
     missing = [
@@ -218,17 +222,11 @@ def _build_payroll_result_from_existing_slip(slip_name: str):
     colorado_withholding = _salary_component_amount(slip, "Colorado Withholding")
     colorado_famli_employee = _salary_component_amount(slip, "Colorado FAMLI")
 
-    ytd_before = ytd_gross_before_period(
-        slip.employee,
-        slip.start_date,
-        exclude_slip_name=slip.name,
-    )
-
-    ss_employer = ss_employer_amount(gross, ytd_before)
-    medicare_employer = medicare_employer_amount(gross)
-    colorado_famli = calculate_colorado_famli_premium(
-        slip.company, gross, ytd_before, slip.end_date
-    )
+    # The recorded calculation; slips from before it existed are recalculated as before.
+    employer = tax_context.slip_employer_amounts(slip, legacy_date=slip.end_date)
+    ss_employer = employer["social_security"]
+    medicare_employer = employer["medicare"]
+    colorado_famli = employer["colorado_famli"]
 
     hourly_wage = _salary_component_amount(slip, "Hourly Wage")
     overnight_shift_pay = _salary_component_amount(slip, "Overnight Shift Pay")
@@ -244,16 +242,8 @@ def _build_payroll_result_from_existing_slip(slip_name: str):
         ss_employee + medicare_employee + federal_withholding + colorado_withholding
         + colorado_famli_employee, 2
     )
-    colorado_ui_profile = colorado_ui_company_profile(slip.company, slip.end_date)
-    colorado_ui_ytd_before = ytd_ui_gross_before_period(
-        slip.employee, slip.start_date, exclude_slip_name=slip.name
-    )
-    colorado_ui_detail = colorado_ui_amount(
-        gross,
-        colorado_ui_ytd_before,
-        colorado_ui_profile["rate_percent"] if colorado_ui_profile["enabled"] else 0.0,
-        colorado_ui_profile["wage_base"],
-    )
+    colorado_ui_profile = employer["ui_profile"]
+    colorado_ui_detail = employer["colorado_ui"]
     colorado_ui_employer = colorado_ui_detail["amount"]
     employer_tax_total = round(
         ss_employer + medicare_employer + colorado_ui_employer
@@ -401,6 +391,7 @@ def _run_payroll_for_entry(pe, ctx, finalize_slips=True):
         start_date=ctx["start_date"],
         end_date=ctx["end_date"],
         company=ctx["company"],
+        payment_date=_require_payment_date(ctx),
     )
 
     if finalize_slips:
@@ -462,6 +453,33 @@ def preview_payroll_cash_flow(payroll_entry_name: str):
     }
 
 
+def _assign_payment_dates(slips, ctx):
+    """Every draft must be calculated for the Payroll Entry's Payment Date.
+
+    A draft calculated before payment dates existed used the 2026 rules, so it
+    may only be submitted as a payment made in 2026.
+    """
+    drafts = [row["name"] for row in slips if row.get("docstatus") == 0]
+    if not drafts:
+        return
+    payment_date = _require_payment_date(ctx)
+    for name in drafts:
+        recorded = frappe.db.get_value("Salary Slip", name, tax_context.PAYMENT_DATE)
+        if recorded and getdate(recorded) != payment_date:
+            frappe.throw(
+                _("Salary Slip {0} was calculated for payment on {1}. Use Create / Refresh Draft Salary Slips.").format(
+                    name, recorded
+                )
+            )
+        if not recorded:
+            if payment_date.year != tax_context.COMPANY_FIELD_TAX_YEAR:
+                frappe.throw(
+                    _("Salary Slip {0} was calculated with 2026 rules and cannot be paid in {1}. "
+                      "Delete the draft and create it again.").format(name, payment_date.year)
+                )
+            frappe.db.set_value("Salary Slip", name, tax_context.PAYMENT_DATE, payment_date, update_modified=False)
+
+
 @frappe.whitelist()
 @_locked_payroll_operation
 def submit_draft_salary_slips(payroll_entry_name: str):
@@ -488,6 +506,7 @@ def submit_draft_salary_slips(payroll_entry_name: str):
 
     submitted = []
     already_submitted = []
+    _assign_payment_dates(slips, ctx)
 
     # Verify what an earlier run left behind before changing anything.
     for row in slips:
@@ -628,6 +647,7 @@ def create_consolidated_draft_journal_entry(payroll_entry_name: str):
             start_date=ctx["start_date"],
             end_date=ctx["end_date"],
             company=ctx["company"],
+            payment_date=_require_payment_date(ctx),
         )
 
     payroll_results = result.get("payroll_results", [])
@@ -685,6 +705,18 @@ def create_consolidated_draft_journal_entry(payroll_entry_name: str):
     }
 
 
+def _employee_payment_date(payroll_results, ctx):
+    """The recorded Payment Date of these slips; the period end for older slips."""
+    # A slip submitted before payment dates existed records none.
+    dates = {
+        str(frappe.db.get_value("Salary Slip", result["slip_name"], tax_context.PAYMENT_DATE) or "")
+        for result in payroll_results
+    } - {""}
+    if len(dates) > 1:
+        frappe.throw(_("The Salary Slips of this Payroll Entry record different Payment Dates."))
+    return getdate(dates.pop() if dates else ctx["end_date"])
+
+
 @frappe.whitelist()
 @_locked_payroll_operation
 def create_employee_payment_draft_journal_entry(payroll_entry_name: str):
@@ -721,7 +753,7 @@ def create_employee_payment_draft_journal_entry(payroll_entry_name: str):
         payroll_results,
         payroll_entry=pe.name,
         company=ctx["company"],
-        posting_date=ctx["end_date"],
+        posting_date=_employee_payment_date(payroll_results, ctx),
     )
     payment_statuses = get_employee_payroll_payment_statuses(
         payroll_results,

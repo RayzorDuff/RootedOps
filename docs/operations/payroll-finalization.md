@@ -14,7 +14,7 @@ Payroll accounting and salary slip email are separate. Finalization never render
 
 The Payroll Entry document stays **Draft** until you submit it in ERPNext, which adopts the existing slips without creating more. The status table on the form shows how far the payroll stages have progressed. A submitted payment voucher records accounting; it does not show that money moved.
 
-Year-to-date totals and payroll tax wage bases restart with each calendar year of the period end date.
+Year-to-date totals and payroll tax wage bases restart with each calendar year in which wages are paid. Enter the **Payment Date** on the Payroll Entry before preparing slips; see [payroll tax rules](payroll-tax-rules.md).
 
 ## Salary slip email
 

@@ -1,0 +1,222 @@
+{
+ "actions": [],
+ "autoname": "format:{company}-{effective_from}",
+ "creation": "2026-12-31 00:00:00",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "company",
+  "effective_from",
+  "effective_to",
+  "famli_section",
+  "famli_participation",
+  "famli_employer_size",
+  "famli_employee_rate",
+  "famli_employer_rate",
+  "famli_employer_pays_employee_share",
+  "ui_section",
+  "ui_status",
+  "ui_employer_account",
+  "ui_rate",
+  "ui_rate_classification",
+  "ui_base_rate",
+  "ui_employment_support_rate",
+  "ui_benefit_recovery_rate",
+  "ui_program_support_rate",
+  "ui_workforce_development_rate",
+  "ui_solvency_surcharge_rate",
+  "ui_wage_base_confirmed",
+  "evidence_section",
+  "verified_by",
+  "verified_on",
+  "evidence"
+ ],
+ "fields": [
+  {
+   "fieldname": "company",
+   "label": "Company",
+   "fieldtype": "Link",
+   "options": "Company",
+   "reqd": 1,
+   "in_list_view": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "effective_from",
+   "label": "Effective From (payment date)",
+   "fieldtype": "Date",
+   "reqd": 1,
+   "in_list_view": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "effective_to",
+   "label": "Effective To (payment date)",
+   "fieldtype": "Date",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "famli_section",
+   "label": "Colorado FAMLI",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "famli_participation",
+   "label": "FAMLI Participation",
+   "fieldtype": "Select",
+   "options": "\nParticipating\nNot participating",
+   "reqd": 1
+  },
+  {
+   "fieldname": "famli_employer_size",
+   "label": "Employer Size for FAMLI",
+   "fieldtype": "Select",
+   "options": "\nFewer than 10 employees\n10 or more employees"
+  },
+  {
+   "fieldname": "famli_employee_rate",
+   "label": "Employee Rate (%)",
+   "fieldtype": "Percent",
+   "precision": "4"
+  },
+  {
+   "fieldname": "famli_employer_rate",
+   "label": "Employer Rate (%)",
+   "fieldtype": "Percent",
+   "precision": "4"
+  },
+  {
+   "fieldname": "famli_employer_pays_employee_share",
+   "label": "Employer Pays Employee Share",
+   "fieldtype": "Check",
+   "default": "0"
+  },
+  {
+   "fieldname": "ui_section",
+   "label": "Colorado Unemployment Insurance",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "ui_status",
+   "label": "UI Liability",
+   "fieldtype": "Select",
+   "options": "\nLiable\nNot liable",
+   "reqd": 1
+  },
+  {
+   "fieldname": "ui_employer_account",
+   "label": "UI Employer Account",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "ui_rate",
+   "label": "UI Total Rate (%)",
+   "fieldtype": "Percent",
+   "precision": "4"
+  },
+  {
+   "fieldname": "ui_rate_classification",
+   "label": "UI Rate Classification",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "ui_base_rate",
+   "label": "Base Rate (%)",
+   "fieldtype": "Percent",
+   "precision": "4"
+  },
+  {
+   "fieldname": "ui_employment_support_rate",
+   "label": "Employment Support Fund (%)",
+   "fieldtype": "Percent",
+   "precision": "4"
+  },
+  {
+   "fieldname": "ui_benefit_recovery_rate",
+   "label": "Benefit Recovery Fund (%)",
+   "fieldtype": "Percent",
+   "precision": "4"
+  },
+  {
+   "fieldname": "ui_program_support_rate",
+   "label": "UI Program Support Fund (%)",
+   "fieldtype": "Percent",
+   "precision": "4"
+  },
+  {
+   "fieldname": "ui_workforce_development_rate",
+   "label": "Workforce Development Fund (%)",
+   "fieldtype": "Percent",
+   "precision": "4"
+  },
+  {
+   "fieldname": "ui_solvency_surcharge_rate",
+   "label": "Solvency Surcharge (%)",
+   "fieldtype": "Percent",
+   "precision": "4"
+  },
+  {
+   "fieldname": "ui_wage_base_confirmed",
+   "label": "Annual wage base confirmed against a CDLE publication",
+   "fieldtype": "Check",
+   "default": "0"
+  },
+  {
+   "fieldname": "evidence_section",
+   "label": "Verification",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "verified_by",
+   "label": "Verified By",
+   "fieldtype": "Data",
+   "reqd": 1
+  },
+  {
+   "fieldname": "verified_on",
+   "label": "Verified On",
+   "fieldtype": "Date",
+   "reqd": 1
+  },
+  {
+   "fieldname": "evidence",
+   "label": "Source Notices",
+   "fieldtype": "Small Text",
+   "reqd": 1
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-31 00:00:00",
+ "modified_by": "Administrator",
+ "module": "RootedOps Payroll",
+ "name": "RootedOps Employer Tax Setting",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1,
+   "report": 1
+  },
+  {
+   "role": "Accounts Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1,
+   "report": 1
+  },
+  {
+   "role": "HR Manager",
+   "read": 1,
+   "report": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}
