@@ -386,6 +386,21 @@ class PaymentYear(PayrollCase):
         self.assertEqual((record["rules"], record["payment_date"]), ("US-CO-2027.r1", "2027-01-04"))
         self.assertEqual(record["employer"]["colorado_famli"]["employer_expense"], 0.24)
 
+    def test_tax09_event_cost_report_uses_the_payment_year(self):
+        from rootedops_payroll.rootedops_payroll.report.payroll_event_cost_report import (
+            payroll_event_cost_report as report,
+        )
+
+        firm = fixtures.company()
+        person = fixtures.employee(firm, "Event")
+        fixtures.work(person, fixtures.WEEK[0])
+        _columns, rows, message, _chart, summary = report.execute({
+            "company": firm.name, "employee": person, "payment_date": "2027-01-04",
+            "window_start": f"{fixtures.WEEK[0]} 00:00:00", "window_end": f"{fixtures.WEEK[1]} 23:59:59"})
+        self.assertIn("2027-01-04", message)
+        self.assertTrue(rows)
+        self.assertEqual(summary[2]["value"], 4.21)
+
     def test_tax02_payment_date_is_required(self):
         firm = fixtures.company()
         person = fixtures.employee(firm, "Undated")

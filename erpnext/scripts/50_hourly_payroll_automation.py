@@ -2736,6 +2736,15 @@ def create_consolidated_tax_reserve_transfer_journal_entry_draft(
     return create_journal_entry_draft_from_preview(preview, label="Tax Reserve Transfer Journal Entry")
 
 
+def _refuse_periods_payable_after_2026(end_date):
+    """This script only knows 2026 rules and does not ask when wages are paid."""
+    if getdate(end_date) > getdate("2026-12-20"):
+        frappe.throw(
+            "This retired script applies 2026 tax rules. Use the Payroll Entry buttons, "
+            "which select the rules by payment date."
+        )
+
+
 def run_batched_hourly_payroll(
     employees,
     start_date,
@@ -2750,6 +2759,7 @@ def run_batched_hourly_payroll(
     consolidated_user_remark=None,
     process_auto_attendance_first=True,
 ):
+    _refuse_periods_payable_after_2026(end_date)
     if not employees:
         frappe.throw("Provide at least one employee for batched payroll.")
 
@@ -3079,6 +3089,7 @@ def rebuild_hourly_salary_slip(
     pay_model=None,
     overnight_flat_amount=None,
 ):
+    _refuse_periods_payable_after_2026(end_date)
     stored_profile = get_employee_tax_profile(employee) if use_employee_tax_profile else None
 
     if pay_model is None:

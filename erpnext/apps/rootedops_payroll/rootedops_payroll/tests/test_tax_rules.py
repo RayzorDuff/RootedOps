@@ -4,6 +4,7 @@ Expected amounts are worked by hand from IRS Publication 15-T (Worksheet 1A for
 2027, the weekly percentage tables for 2026) and Colorado DR 1098.
 """
 
+import ast
 import json
 import shutil
 import tempfile
@@ -157,6 +158,35 @@ class Rollover(unittest.TestCase):
         path.write_text(json.dumps(data))
         with self.assertRaises(rules.RulesError):
             rules.load_all(self.directory)
+
+
+class Imports(unittest.TestCase):
+    def test_every_name_imported_from_this_app_exists(self):
+        """Also covers report modules that only Frappe imports."""
+        app = Path(__file__).resolve().parents[2]
+
+        def defined(path):
+            names = set()
+            for node in ast.walk(ast.parse(path.read_text())):
+                if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+                    names.add(node.name)
+                elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                    names.add(node.id)
+                elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                    names.update((alias.asname or alias.name).split(".")[0] for alias in node.names)
+            return names
+
+        for path in app.rglob("*.py"):
+            for node in ast.walk(ast.parse(path.read_text())):
+                if not (isinstance(node, ast.ImportFrom) and (node.module or "").startswith("rootedops_payroll")):
+                    continue
+                base = app.joinpath(*node.module.split("."))
+                module = base.with_suffix(".py") if base.with_suffix(".py").exists() else base / "__init__.py"
+                for alias in node.names:
+                    if (base / f"{alias.name}.py").exists() or (base / alias.name).is_dir():
+                        continue
+                    with self.subTest(file=str(path.relative_to(app)), name=alias.name):
+                        self.assertIn(alias.name, defined(module))
 
 
 if __name__ == "__main__":

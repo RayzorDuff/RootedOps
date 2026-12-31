@@ -82,6 +82,8 @@ Review these each year; the payroll does not do them.
 - **Credit-reduction** increases to FUTA.
 - The payment date of a NACHA export is not compared with the slip's tax year. Check it before upload.
 - Native submission of a Salary Slip, outside the Payroll Entry buttons, skips the freshness checks.
+- The event cost report estimates employer tax as one payment on its Payment Date filter.
+- `erpnext/scripts/50_hourly_payroll_automation.py` is retired for periods that can be paid after 2026 and refuses them.
 
 ## Rolling back
 
