@@ -37,6 +37,8 @@ python3 scripts/signaturegate_fence.py release --state-dir deployment-state
 
 Before releasing after a failure, confirm the schema state: releasing lets applications write to it.
 
+Each n8n CLI call takes several seconds, so allow several minutes for unpublishing and publishing on top of the migration.
+
 **What is not covered:** SignatureGate screens in Appsmith show database errors during the window; announce it. Webhooks sent by Givebutter or Documenso while unpublished are rejected: reconcile those deliveries from the provider afterwards (redelivery behaviour has not been verified here). Manual `psql` sessions inside the database container are not blocked, only waited for.
 
 The sealed plan holds the source and target release, database identity, each migration and check digest, and the fence reference. A blocked plan names the missing or changed schema objects: reconcile on a protected restored copy ([SignatureGate upgrading](https://github.com/RayzorDuff/SignatureGate/blob/main/docs/UPGRADING.md)). There is no override.
