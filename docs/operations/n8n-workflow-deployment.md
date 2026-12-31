@@ -34,7 +34,7 @@ Production runs n8n **2.16.1** (`n8nio/n8n@sha256:ad20607cdd24bac004ec44804b6b8d
 
 | | 2.16.1 (installed) | 3.7.9 |
 | --- | --- | --- |
-| CLI publish | Written to the database only; the running instance does not serve it until restarted | Applied to the running instance |
+| CLI publish | Written to the database only; a webhook the instance has not registered is not served until restarted (one still registered answers again at once) | Applied to the running instance |
 | CLI unpublish | Webhook requests are refused at once; do not assume schedules and other triggers stop before a restart | Applied to the running instance |
 | Updating a published project workflow | Needs `--restart-n8n` (`--sg-n8n-restart` for `deploy-plan`) | No restart |
 

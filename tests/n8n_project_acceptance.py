@@ -82,7 +82,9 @@ def apply_publication(n8n, expected_served, label):
         time.sleep(5)
         status = webhook()
         record(f"WEBHOOK_STATUS_BEFORE_RESTART[{label}]", status)
-        if expected_served:
+        # Only a first publication is certain to be unserved: webhooks registered earlier
+        # stay registered and answer again as soon as the database says published.
+        if label == "publishing":
             expect(status != 200, f"without a restart the running instance does not serve it: {label}")
         n8n.restart()
     expect(settles(expected_served), f"{label} takes effect in the running instance")
