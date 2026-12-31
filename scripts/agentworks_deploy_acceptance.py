@@ -113,7 +113,10 @@ def certificate(directory, name):
 
 def serve_tls(address, directory, handler):
     import ssl
-    server = http.server.ThreadingHTTPServer((address, 443), handler)
+    try:
+        server = http.server.ThreadingHTTPServer((address, 443), handler)
+    except OSError as exc:  # name what holds the port, so that a runner image change is not a guess
+        raise RuntimeError(f"cannot listen on {address}:443: {exc}\n{run('ss', '-ltnp', check=False).stdout}") from None
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(directory / "cert.pem", directory / "key.pem")
     server.socket = context.wrap_socket(server.socket, server_side=True)
@@ -209,7 +212,7 @@ class FakeIdentityProvider:
     Like an edge filter it refuses the unnamed library default. It signs only codes this run issued.
     """
 
-    HOST, ADDRESS = "id.acceptance.test", "127.0.0.2"
+    HOST, ADDRESS = "id.acceptance.test", "127.77.0.2"
 
     def __init__(self):
         write_launch_settings()  # makes the signing key and the public key the broker trusts
@@ -298,8 +301,8 @@ class FakeGit:
             run("git", "-C", str(bare), "config", "http.receivepack", "true")
             self.heads[name] = run("git", "-C", str(bare), "rev-parse", "HEAD").stdout.strip()
         base = certificate(Path("/root/fake-git"), "github.com")
-        trust(base, "github.com", "127.0.0.3", "agentworks-git-host")
-        self.server = serve_tls("127.0.0.3", base, fixtures.GitHandler)
+        trust(base, "github.com", "127.77.0.3", "agentworks-git-host")
+        self.server = serve_tls("127.77.0.3", base, fixtures.GitHandler)
         self.server.github, self.server.root = github, str(self.root)
 
 
