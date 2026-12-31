@@ -1,0 +1,186 @@
+{
+ "schema": 1,
+ "jurisdiction": "US-CO",
+ "tax_year": 2027,
+ "revision": 1,
+ "status": "approved",
+ "effective_from": "2027-01-01",
+ "effective_to": "2027-12-31",
+ "notes": "Prepared 2026-12-31 from the listed publications. Accountant review is still required. The Colorado UI wage base is not yet confirmed against a CDLE publication.",
+ "sources": [
+  {
+   "id": "p15t",
+   "title": "IRS Publication 15-T",
+   "url": "https://www.irs.gov/pub/irs-pdf/p15t.pdf",
+   "edition": "2027, dated 2026-12-02",
+   "sha256": "5479773e0a48a8c68ccd435dd2bfb341bdbb94024fca07b3af07f273d22aed58"
+  },
+  {
+   "id": "p15",
+   "title": "IRS Publication 15",
+   "url": "https://www.irs.gov/pub/irs-pdf/p15.pdf",
+   "edition": "2027, dated 2026-12-08",
+   "sha256": "e7c28836faf33d732b88f5467ac689d9a3dbf0a14f75c7470c6d96902e7c6ff8"
+  },
+  {
+   "id": "p926",
+   "title": "IRS Publication 926",
+   "url": "https://www.irs.gov/pub/irs-pdf/p926.pdf",
+   "edition": "2027, dated 2026-12-14",
+   "sha256": "3a642df319b13f61ac7536e56ea6705e14ee3949891068278a917334a72f29d8"
+  },
+  {
+   "id": "ssa",
+   "title": "SSA determination, 91 FR 67380",
+   "url": "https://www.govinfo.gov/content/pkg/FR-2026-10-26/html/2026-21796.htm",
+   "edition": "2026-10-26",
+   "sha256": "89b04bc216c7b616187ae611e614b43870116abcf3fb06536c0229c484bcef7c"
+  },
+  {
+   "id": "dr1098",
+   "title": "Colorado DR 1098",
+   "url": "https://tax.colorado.gov/sites/default/files/2026-11/DR_1098_2027.pdf",
+   "edition": "2027, dated 2026-11-17",
+   "sha256": "afd0c3acf4003d51022c06e053ce0bd1e7fe239953b7f909c0d8b63baa380363"
+  },
+  {
+   "id": "dr0004",
+   "title": "Colorado DR 0004",
+   "url": "https://tax.colorado.gov/sites/default/files/2026-11/DR0004_2027.pdf",
+   "edition": "2027, dated 2026-11-13",
+   "sha256": "673dc2873c9f843030895a496b02e817dd3bd05ef4f11fbb5da1eab6a86e62f4"
+  },
+  {
+   "id": "famli",
+   "title": "CDLE FAMLI employer bulletin (total premium 0.86%)",
+   "url": "https://content.govdelivery.com/accounts/CODLE/bulletins/4331c0f",
+   "edition": "2026-11",
+   "sha256": "4f30bd0756e9e826ef85d27bebadd322d4b8b3bde905487dea8032923aa8df83"
+  },
+  {
+   "id": "ui",
+   "title": "Colorado UI wage base reported in RootedOps #359; CDLE page not retrievable",
+   "url": "https://github.com/RayzorDuff/RootedOps/issues/359",
+   "edition": "secondary"
+  }
+ ],
+ "social_security": {
+  "rate": "0.062",
+  "wage_base": "192300"
+ },
+ "medicare": {
+  "rate": "0.0145",
+  "additional_rate": "0.009",
+  "additional_threshold": "200000"
+ },
+ "futa": {
+  "rate": "0.06",
+  "maximum_state_credit": "0.054",
+  "wage_base": "7000"
+ },
+ "household": {
+  "fica_cash_wage_threshold": "3100",
+  "futa_quarter_threshold": "1000"
+ },
+ "missing_certificate": "single",
+ "federal_withholding": {
+  "method": "annual_percentage",
+  "step_1g": {
+   "married_filing_jointly": "12900",
+   "other": "8600"
+  },
+  "tables": {
+   "standard": {
+    "married_filing_jointly": [
+     ["0", "0.00", "0.00", "0"],
+     ["20300", "0.00", "0.10", "20300"],
+     ["45900", "2560.00", "0.12", "45900"],
+     ["124350", "11974.00", "0.22", "124350"],
+     ["238550", "37098.00", "0.24", "238550"],
+     ["436950", "84714.00", "0.32", "436950"],
+     ["549400", "120698.00", "0.35", "549400"],
+     ["813950", "213290.50", "0.37", "813950"]
+    ],
+    "single_or_married_filing_separately": [
+     ["0", "0.00", "0.00", "0"],
+     ["8000", "0.00", "0.10", "8000"],
+     ["20800", "1280.00", "0.12", "20800"],
+     ["60025", "5987.00", "0.22", "60025"],
+     ["117125", "18549.00", "0.24", "117125"],
+     ["216325", "42357.00", "0.32", "216325"],
+     ["272550", "60349.00", "0.35", "272550"],
+     ["669375", "199237.75", "0.37", "669375"]
+    ],
+    "head_of_household": [
+     ["0", "0.00", "0.00", "0"],
+     ["16325", "0.00", "0.10", "16325"],
+     ["34575", "1825.00", "0.12", "34575"],
+     ["85975", "7993.00", "0.22", "85975"],
+     ["125425", "16672.00", "0.24", "125425"],
+     ["224625", "40480.00", "0.32", "224625"],
+     ["280875", "58480.00", "0.35", "280875"],
+     ["677675", "197360.00", "0.37", "677675"]
+    ]
+   },
+   "step2": {
+    "married_filing_jointly": [
+     ["0", "0.00", "0.00", "0"],
+     ["16600", "0.00", "0.10", "16600"],
+     ["29400", "1280.00", "0.12", "29400"],
+     ["68625", "5987.00", "0.22", "68625"],
+     ["125725", "18549.00", "0.24", "125725"],
+     ["224925", "42357.00", "0.32", "224925"],
+     ["281150", "60349.00", "0.35", "281150"],
+     ["413425", "106645.25", "0.37", "413425"]
+    ],
+    "single_or_married_filing_separately": [
+     ["0", "0.00", "0.00", "0"],
+     ["8300", "0.00", "0.10", "8300"],
+     ["14700", "640.00", "0.12", "14700"],
+     ["34313", "2993.50", "0.22", "34313"],
+     ["62863", "9274.50", "0.24", "62863"],
+     ["112463", "21178.50", "0.32", "112463"],
+     ["140575", "30174.50", "0.35", "140575"],
+     ["338988", "99618.88", "0.37", "338988"]
+    ],
+    "head_of_household": [
+     ["0", "0.00", "0.00", "0"],
+     ["12463", "0.00", "0.10", "12463"],
+     ["21588", "912.50", "0.12", "21588"],
+     ["47288", "3996.50", "0.22", "47288"],
+     ["67013", "8336.00", "0.24", "67013"],
+     ["116613", "20240.00", "0.32", "116613"],
+     ["144738", "29240.00", "0.35", "144738"],
+     ["343138", "98680.00", "0.37", "343138"]
+    ]
+   }
+  }
+ },
+ "colorado_withholding": {
+  "method": "graduated",
+  "default_subtraction": {
+   "married_filing_jointly": "11000",
+   "single_or_married_filing_separately": "5500",
+   "head_of_household": "8500"
+  },
+  "brackets": [
+   ["0", "0", "0.037", "0"],
+   ["25001", "925", "0.042", "25001"],
+   ["100001", "4075", "0.044", "100001"],
+   ["500001", "21675", "0.074", "500001"],
+   ["750001", "40175", "0.079", "750001"],
+   ["1000001", "59925", "0.084", "1000001"]
+  ]
+ },
+ "colorado_famli": {
+  "total_rate_percent": "0.86",
+  "employee_rate_percent": "0.43",
+  "employer_rate_percent": "0.43",
+  "small_employer_max_employees": 9,
+  "wage_base": "192300"
+ },
+ "colorado_ui": {
+  "wage_base": "32100",
+  "wage_base_verified": false
+ }
+}
