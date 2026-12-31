@@ -92,8 +92,19 @@ def main():
     backup.write_text('{"ok": true, "synthetic": true}\n')
     repos = {"RootedOps": ROOT, "SignatureGate": SG}
 
+    class BootstrappedCore(dc.DeploymentComponent):
+        """Stands in for a fresh host's core stack, which host recovery tests cover."""
+
+        descriptor = dc.CoreComposeComponent.descriptor
+
+        def preflight(self, ctx):
+            return dc.ComponentResult(ok=True, status="verified")
+
+        apply = verify = preflight
+
     def coordinator(state):
-        components = [dc.CoreComposeComponent(), dc.SignatureGateDbComponent(docker_cmd=DOCKER)]
+        core = BootstrappedCore() if state.startswith("fresh") else dc.CoreComposeComponent()
+        components = [core, dc.SignatureGateDbComponent(docker_cmd=DOCKER)]
         return orchestrator.DeploymentOrchestrator(
             components=components, state_dir=work / state, unrelated_services_probe=running)
 
