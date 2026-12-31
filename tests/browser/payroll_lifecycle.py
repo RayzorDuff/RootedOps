@@ -254,7 +254,7 @@ def journey(base, seed, output):
             page.get_by_text("Prepare a Tax Year", exact=True).filter(visible=True).click()
             prompt = page.locator(".modal.show", has=page.locator(".modal-title", has_text="Prepare a Tax Year"))
             prompt.locator("input[data-fieldname=year]").fill("2027")
-            prompt.locator(".btn-primary:visible").click()
+            prompt.get_by_role("button", name="Submit").click()
             page.wait_for_function(
                 "window.cur_frm && cur_frm.doctype === 'RootedOps Employer Tax Setting' && !cur_frm.is_new()",
                 timeout=90000)
