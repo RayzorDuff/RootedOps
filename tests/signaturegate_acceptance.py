@@ -35,7 +35,7 @@ def psql(sql, database="signaturegate"):
 
 def start(name):
     sh("docker", "run", "-d", "--name", name, "--network", NETWORK, "-e", "POSTGRES_USER=signaturegate", "-e", "POSTGRES_DB=signaturegate",
-       "-e", "POSTGRES_PASSWORD=synthetic-only", "postgres:16")
+       "-e", "POSTGRES_PASSWORD=synthetic-only", os.environ.get("SG_DB_IMAGE", "postgres:16"))
     for _ in range(60):
         probe = subprocess.run(["docker", "exec", name, "pg_isready", "-h", "127.0.0.1", "-U", "signaturegate"],
                                capture_output=True)

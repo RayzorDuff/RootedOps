@@ -1242,6 +1242,7 @@ def _prepare_runtime_binding(
     sg_maintenance_window: str | None = None,
     sg_resume: str | None = None,
     sg_drain_seconds: int | None = None,
+    sg_n8n_restart: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build and seal target-specific runtime_binding and component options without production defaults."""
     from deployment_component import build_commerce_profile
@@ -1293,6 +1294,7 @@ def _prepare_runtime_binding(
         "sg_maintenance_window": sg_maintenance_window,
         "sg_resume": sg_resume,
         "sg_drain_seconds": sg_drain_seconds,
+        "sg_n8n_restart": bool(sg_n8n_restart),
     }
     opts = _options_from_binding(binding)
     return binding, opts
@@ -1312,6 +1314,8 @@ def _options_from_binding(binding: dict[str, Any]) -> dict[str, Any]:
               "github_broker_config", "github_broker_state_dir", "github_broker_run_dir"):
         if binding.get(k):
             opts[k] = binding[k]
+    if binding.get("sg_n8n_restart"):
+        opts["sg_n8n_restart"] = True
     if binding.get("github_broker_synthetic"):
         opts["github_broker_synthetic"] = True
     return opts
@@ -1351,6 +1355,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="n8n container running SignatureGate workflows; adds the signaturegate-n8n component")
     p_plan.add_argument("--sg-n8n-mapping", type=Path, default=None,
                         help="Private JSON mapping of installed workflow IDs and credential bindings")
+    p_plan.add_argument("--sg-n8n-restart", action="store_true",
+                        help="Allow restarting n8n where publication changes need it (n8n before 3)")
     p_plan.add_argument("--sg-from", default=None, help="Installed SignatureGate release; checked against the live schema")
     p_plan.add_argument("--sg-maintenance-window", default=None,
                         help="Approved window reference; authorizes stopping SignatureGate writers for a migration")
@@ -1425,6 +1431,7 @@ def main(argv: list[str] | None = None) -> int:
                 sg_maintenance_window=args.sg_maintenance_window,
                 sg_resume=args.sg_resume,
                 sg_drain_seconds=args.sg_drain_seconds,
+                sg_n8n_restart=args.sg_n8n_restart,
             )
             components = build_default_components(
                 repos=repos,

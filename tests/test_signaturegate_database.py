@@ -204,6 +204,16 @@ class SignatureGateDeployment(unittest.TestCase):
         self.assertTrue(self.component.apply(self.context(during_apply=True, **later)).ok)
         self.assertEqual(self.host.hba, original)
 
+    def test_an_n8n_that_needs_a_restart_is_refused_without_permission(self):
+        import signaturegate_fence as fencing
+
+        writers = {"fenced": False, "published_workflows": ["A" * 16], "n8n_restart_required": True, "network_sessions": 0}
+        with mock.patch.object(fencing.Fence, "inspect", lambda _: dict(writers)):
+            options = dict(sg_maintenance_window="window-1", sg_n8n_container="n8n")
+            refused = self.component.preflight(self.context(**options))
+            self.assertEqual((refused.ok, refused.status), (False, "n8n_restart_required"))
+            self.assertTrue(self.component.preflight(self.context(sg_n8n_restart=True, **options)).ok)
+
     def test_a_completed_stage_of_an_older_plan_is_not_drift(self):
         options = self.reviewed()
         older = {"status": "completed", "plan_sha256": "0" * 64, "state_digest": "9" * 64}

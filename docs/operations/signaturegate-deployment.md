@@ -19,7 +19,7 @@ python3 scripts/host_recovery.py deploy-plan --mode in-place-upgrade \
 
 Without `--only-component` the plan covers every component, as before; add the other repositories and `--sg-appsmith-sha256` then. With it, the plan records what was requested, what its dependencies add and what was excluded. `signaturegate-db` needs only `core-compose`.
 
-If SignatureGate has pending migrations the plan stops and names them. After the operator approves a window, plan again with `--sg-maintenance-window REFERENCE --sg-n8n-container n8n` (`none` only for an installation without n8n). `--sg-from X.Y.Z` states the installed release when the live schema cannot identify it, for example after a partial upgrade.
+If SignatureGate has pending migrations the plan stops and names them. After the operator approves a window, plan again with `--sg-maintenance-window REFERENCE --sg-n8n-container n8n` (`none` only for an installation without n8n). Production n8n 2.16.1 also needs `--sg-n8n-restart`: it keeps serving unpublished workflows until restarted, so the deployment restarts the n8n container when stopping writers and again when resuming them. That interrupts **every** workflow on the instance while n8n starts; include it in the approved window. Without the option the plan stops with `n8n_restart_required` ([version differences](n8n-workflow-deployment.md#installed-n8n-version-and-restarts)). `--sg-from X.Y.Z` states the installed release when the live schema cannot identify it, for example after a partial upgrade.
 
 ### What apply does to writers
 
