@@ -81,6 +81,7 @@ case "$stage" in
     bench set-config -g redis_cache redis://127.0.0.1:6379
     bench set-config -g redis_queue redis://127.0.0.1:6379
     bench set-config -g redis_socketio redis://127.0.0.1:6379
+    env/bin/pip install --quiet freezegun==1.5.1   # tests set the date; never part of the image
     ;;
   earlier-release)
     use_app /opt/base

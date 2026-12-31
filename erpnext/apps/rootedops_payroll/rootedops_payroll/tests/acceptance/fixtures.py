@@ -1,5 +1,9 @@
 """Synthetic payroll fixtures for disposable acceptance sites. Never use on a real site."""
 
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
 import frappe
 
 SITE_SUFFIX = ".localhost"
@@ -20,6 +24,28 @@ PAYROLL_ENTRY_FIELDS = (
 def require_disposable_site():
     if not frappe.local.site.endswith(SITE_SUFFIX) or not frappe.conf.get("payroll_acceptance"):
         raise RuntimeError("Payroll acceptance runs only on a marked disposable site.")
+
+
+@contextmanager
+def site_clock(zone, local_time):
+    """Run as if it were ``local_time`` in a site whose time zone is ``zone``. This process only."""
+    from freezegun import freeze_time
+
+    require_disposable_site()
+    previous = frappe.db.get_single_value("System Settings", "time_zone")
+
+    def use(value):
+        frappe.db.set_single_value("System Settings", "time_zone", value)
+        frappe.db.commit()
+        frappe.clear_cache()
+
+    use(zone)
+    try:
+        instant = datetime.fromisoformat(local_time).replace(tzinfo=ZoneInfo(zone)).astimezone(timezone.utc)
+        with freeze_time(instant.replace(tzinfo=None), tick=True):
+            yield
+    finally:
+        use(previous)
 
 
 def make(doctype, **values):

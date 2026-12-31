@@ -758,6 +758,22 @@ class Recovery(PayrollCase):
         self.assertFalse(tax_context.is_zero_wage_slip(positive))
 
 
+class YearBoundary(PayrollCase):
+    """The recovery cases give the same result on either side of New Year, whatever the site's time zone."""
+
+    CASES = ("test_rec01_only_an_unambiguous_submitted_voucher_is_applied",
+             "test_rec03_zero_wage_december_slips_do_not_block_january")
+    ZONES = ("America/Denver", "Asia/Kolkata", "UTC", "Pacific/Auckland")
+
+    def test_year01_recovery_before_and_after_midnight(self):
+        for zone in self.ZONES:
+            for local_time in ("2026-12-31 23:50:00", "2027-01-01 00:10:00"):
+                for case in self.CASES:
+                    with self.subTest(zone=zone, now=local_time, case=case), fixtures.site_clock(zone, local_time):
+                        self.assertEqual(frappe.utils.today(), local_time[:10])
+                        Recovery(case).debug()
+
+
 BASELINE_MARK = "payroll_acceptance_baseline"
 
 
