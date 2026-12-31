@@ -23,6 +23,8 @@ If SignatureGate has pending migrations the plan stops and names them. Stop Sign
 
 The sealed plan holds the source and target release, database identity, each migration and check digest, and the fence reference. A blocked plan names the missing or changed schema objects: reconcile on a protected restored copy ([SignatureGate upgrading](https://github.com/RayzorDuff/SignatureGate/blob/main/docs/UPGRADING.md)). There is no override.
 
+**A SignatureGate finding also blocks a full plan.** A plan without `--only-component` includes `signaturegate-db`, so pending unfenced migrations or schema drift there stop the whole plan, including a release that only changes MushroomProcess. To proceed without SignatureGate, select the other components; the plan records SignatureGate as excluded. `appsmith-artifacts` depends on both databases, so selecting it brings SignatureGate back.
+
 ## Apply and verify
 
 ```bash
