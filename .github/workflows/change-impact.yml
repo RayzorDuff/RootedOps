@@ -7,10 +7,14 @@ on:
         value: ${{ jobs.impact.outputs.payroll }}
       commerce:
         value: ${{ jobs.impact.outputs.commerce }}
+      commerce_foundation:
+        value: ${{ jobs.impact.outputs.commerce_foundation }}
       erpnext_image:
         value: ${{ jobs.impact.outputs.erpnext_image }}
       agentworks:
         value: ${{ jobs.impact.outputs.agentworks }}
+      agentworks_unit:
+        value: ${{ jobs.impact.outputs.agentworks_unit }}
       host_recovery:
         value: ${{ jobs.impact.outputs.host_recovery }}
 permissions:
@@ -22,8 +26,10 @@ jobs:
     outputs:
       payroll: ${{ steps.select.outputs.payroll }}
       commerce: ${{ steps.select.outputs.commerce }}
+      commerce_foundation: ${{ steps.select.outputs.commerce_foundation }}
       erpnext_image: ${{ steps.select.outputs.erpnext_image }}
       agentworks: ${{ steps.select.outputs.agentworks }}
+      agentworks_unit: ${{ steps.select.outputs.agentworks_unit }}
       host_recovery: ${{ steps.select.outputs.host_recovery }}
     steps:
       # On a pull request this is the merge commit; its first parent is the base branch.

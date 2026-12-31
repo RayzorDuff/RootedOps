@@ -13,7 +13,7 @@ jobs:
     uses: ./.github/workflows/change-impact.yml
   foundation:
     needs: impact
-    if: needs.impact.outputs.commerce == 'true'
+    if: needs.impact.outputs.commerce_foundation == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -43,7 +43,7 @@ jobs:
       - run: python -m unittest discover -s tests -p 'test_catalog_projection_authorization.py' -v
   native-restore:
     needs: impact
-    if: needs.impact.outputs.commerce == 'true'
+    if: needs.impact.outputs.commerce_foundation == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -54,7 +54,7 @@ jobs:
       - run: bash scripts/commerce_restore_smoke.sh
   systemd-loadcredential:
     needs: impact
-    if: needs.impact.outputs.commerce == 'true'
+    if: needs.impact.outputs.commerce_foundation == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -110,7 +110,7 @@ jobs:
     steps:
       - run: |
           test '${{ needs.impact.result }}' = success
-          case '${{ needs.impact.outputs.commerce }}' in
+          case '${{ needs.impact.outputs.commerce_foundation }}' in
             true) want=success ;;
             false) want=skipped ;;
             *) echo '::error::no selection'; exit 1 ;;

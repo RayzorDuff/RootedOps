@@ -13,13 +13,20 @@ import os
 import subprocess
 import sys
 
-SUITES = ("payroll", "commerce", "erpnext_image", "agentworks", "host_recovery")
+# agentworks_unit is the AgentWorks unit job, which also runs commerce recovery and deployment tests.
+SUITES = ("payroll", "commerce", "commerce_foundation", "erpnext_image", "agentworks", "agentworks_unit",
+          "host_recovery")
 ALL = frozenset(SUITES)
 NONE = frozenset()
 
 
 def only(*suites: str) -> frozenset:
     return frozenset(suites)
+
+
+AGENTWORKS = ("agentworks", "agentworks_unit")
+# Host recovery runs "make commerce-test" and the AgentWorks unit job the commerce recovery tests.
+COMMERCE = ("commerce", "commerce_foundation", "host_recovery", "agentworks_unit")
 
 
 # First match wins. In a pattern "*" also crosses "/".
@@ -29,19 +36,24 @@ RULES: tuple[tuple[frozenset, tuple[str, ...]], ...] = (
            ".github/workflows/change-impact.yml", "tests/test_ci_change_impact.py")),
     # A workflow affects the suites it runs.
     (only("payroll"), (".github/workflows/erpnext-payroll-acceptance.yml",)),
-    (only("commerce"), (".github/workflows/commerce-*.yml",)),
+    (only("commerce"), (".github/workflows/commerce-integration.yml",)),
+    (only("commerce_foundation"), (".github/workflows/commerce-foundation.yml",)),
     (only("erpnext_image"), (".github/workflows/erpnext-image.yml",)),
-    (only("agentworks"), (".github/workflows/agentworks.yml",)),
+    (only(*AGENTWORKS), (".github/workflows/agentworks.yml",)),
     (only("host_recovery"), (".github/workflows/host-recovery.yml",)),
-    (NONE, (".github/workflows/documentation.yml", ".github/workflows/release-integrity.yml",
-            ".github/workflows/deployment-manifest.yml", ".github/workflows/wordpress-auth-pilot.yml",
-            ".github/workflows/dank-wordpress-mu-preflight.yml", ".github/workflows/native-codex-bootstrap.yml",
-            ".github/workflows/recovery-orchestration.yml", ".github/workflows/workflow-lint.yml")),
+    # Any other workflow, existing or new, changes only its own jobs; workflow-lint checks it.
+    (NONE, (".github/workflows/*",)),
+    # The coordinated deployment tooling, the flows it installs and what it imports.
+    (only(*AGENTWORKS, "commerce_foundation", "host_recovery"), (
+        "scripts/deployment_*.py", "tests/test_deployment_orchestrator.py", "scripts/install_n8n_workflows.py",
+        "scripts/n8n_project_workflows.py", "tests/test_n8n_project_workflows.py", "tests/n8n_project_acceptance.py",
+        "scripts/github_broker_recovery.py", "tests/signaturegate_*")),
     # AgentWorks, including the documents its release validation reads.
-    (only("agentworks"), (
+    (only(*AGENTWORKS), (
         "docs/agentworks/*", "docs/engineering/specifications/agentworks*", "docs/operations/agentworks*",
         "docker/agentworks-workers/*", "docker/omnigent/*", "docker/docker-compose.omnigent-*.yml",
-        "config/agentworks/*", "scripts/agentworks_*", "scripts/ai_*", "scripts/*omnigent*", "scripts/*github_broker*",
+        "config/agentworks/*", "scripts/agentworks_*", "scripts/*agentworks*", "scripts/ai_*", "scripts/*omnigent*",
+        "scripts/*github_broker*", "integrations/omnigent_migration/*",
         "tests/test_agentworks_*", "tests/test_ai_*", "tests/test_omnigent*", "tests/omnigent_*",
         "tests/test_*authz*", "tests/test_github_broker*", "tests/fixtures/omnigent_migration/*")),
     # Documentation is covered by the documentation and release workflows.
@@ -54,14 +66,16 @@ RULES: tuple[tuple[frozenset, tuple[str, ...]], ...] = (
         "scripts/payroll_*", "scripts/check_fiscal_year_readiness.py", "tests/browser/payroll_*",
         "tests/test_payroll*", "tests/test_fiscal_year_readiness.py",
         "n8n/SignatureGate - Cash Deposit to ERPNext.json", "n8n/SignatureGate - ERP Bank Accounts.json")),
-    (only("commerce", "erpnext_image"), ("erpnext/apps/rootedops_commerce/*",)),
-    (only("commerce", "host_recovery"), ("wordpress/*", "integrations/commerce/*")),
-    (only("commerce"), (
+    (only(*COMMERCE, "erpnext_image"), ("erpnext/apps/rootedops_commerce/*",)),
+    (only(*COMMERCE), ("wordpress/*", "integrations/commerce/*")),
+    # Only the suites that run make.
+    (only("commerce_foundation", "host_recovery"), ("Makefile",)),
+    (only(*COMMERCE), (
         "scripts/commerce*", "tests/test_commerce*", "tests/php/*", "n8n/RootedOps - Catalog*",
         "n8n/RootedOps - Colorado Tax Metadata.json", "tests/test_n8n_catalog_workflows.py",
         "tests/test_catalog_projection_authorization.py")),
     # SignatureGate's own tooling has no suite here; its workflow selects itself.
-    (NONE, ("scripts/signaturegate_*", "tests/test_signaturegate*", "config/signaturegate/*")),
+    (NONE, ("scripts/signaturegate_*", "tests/test_signaturegate_*", "config/signaturegate/*")),
 )
 
 

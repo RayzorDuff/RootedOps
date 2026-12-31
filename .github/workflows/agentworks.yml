@@ -13,7 +13,7 @@ jobs:
     uses: ./.github/workflows/change-impact.yml
   agentworks:
     needs: impact
-    if: needs.impact.outputs.agentworks == 'true'
+    if: needs.impact.outputs.agentworks_unit == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -93,11 +93,14 @@ jobs:
     steps:
       - run: |
           test '${{ needs.impact.result }}' = success
-          case '${{ needs.impact.outputs.agentworks }}' in
-            true) want=success ;;
-            false) want=skipped ;;
-            *) echo '::error::no selection'; exit 1 ;;
-          esac
-          for result in '${{ needs.agentworks.result }}' '${{ needs.worker-isolation.result }}' '${{ needs.deployment.result }}' '${{ needs.omnigent-integration.result }}'; do
-            test "$result" = "$want" || { echo "::error::a job ended $result, expected $want"; exit 1; }
-          done
+          expect() {  # selection, result
+            case "$1" in
+              true) test "$2" = success ;;
+              false) test "$2" = skipped ;;
+              *) false ;;
+            esac || { echo "::error::selected=$1 but a job ended $2"; exit 1; }
+          }
+          expect '${{ needs.impact.outputs.agentworks_unit }}' '${{ needs.agentworks.result }}'
+          expect '${{ needs.impact.outputs.agentworks }}' '${{ needs.worker-isolation.result }}'
+          expect '${{ needs.impact.outputs.agentworks }}' '${{ needs.deployment.result }}'
+          expect '${{ needs.impact.outputs.agentworks }}' '${{ needs.omnigent-integration.result }}'
