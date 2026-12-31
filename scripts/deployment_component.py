@@ -1209,8 +1209,8 @@ class AppsmithArtifactsComponent(DeploymentComponent):
         publish = {
             "id": "appsmith-ce-sg-git-deploy",
             "reason": "Appsmith CE has no qualified automated publication of a Git-connected application.",
-            "action": "In the existing SignatureGate application, Pull the approved SignatureGate-Appsmith revision, "
-                      "preview, then Deploy. Do not import the packaged JSON.",
+            "action": "In the existing SignatureGate application, Pull the approved SignatureGate-Appsmith revision. "
+                      "Pull publishes immediately. Do not import the packaged JSON.",
             "verification": "Published commit equals the approved revision; application URL, page IDs, "
                             "permissions and datasource bindings are unchanged.",
         }

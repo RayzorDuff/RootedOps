@@ -65,7 +65,7 @@ The rehearsal never contacts the live database. The dump holds member data: keep
 4. Read both reports: `blockers`, the migrations listed, `row_count_changes` (explain every entry) and `verify`. Stop if anything is unexplained. Add `--sg-from X.Y.Z` to both only if the report asks for the installed release.
 5. Compare installed workflows with the repository, read-only: `python3 scripts/install_n8n_workflows.py plan --sudo-docker --project-workflows ../SignatureGate/n8n/workflows`. Explain every `update` and its `changed_nodes`.
 6. Delete the dump. Keep the reports with the deployment record.
-7. Only then, with a recovery point and an approved window: `deploy-plan` (read-only; review it), `deploy-apply`, `deploy-verify`, Appsmith Pull and Deploy, read-only smoke check, provider delivery reconciliation.
+7. Only then, with a recovery point and an approved window: `deploy-plan` (read-only; review it), `deploy-apply`, `deploy-verify`, Appsmith Pull, read-only smoke check, provider delivery reconciliation.
 
 The copy does not reproduce role memberships, passwords, other databases, concurrent load or n8n and Appsmith behaviour.
 
@@ -81,7 +81,7 @@ Apply plans again and refuses a changed target, changed files or migrations that
 ## Then, in order
 
 1. **n8n**: add `--sg-n8n-container n8n` to the plan and the `signaturegate-n8n` component updates changed installed workflows, preserving IDs, bindings and publication ([n8n workflow deployment](n8n-workflow-deployment.md#project-workflows-signaturegate)). With `--only-component`, select `signaturegate-n8n`.
-2. **Appsmith** (only if the UI changed): in the existing application, Pull the approved SignatureGate-Appsmith commit, preview, Deploy. Confirm the published commit, URL, page IDs, permissions and datasource bindings. Never import the packaged JSON over the live application.
+2. **Appsmith** (only if the UI changed): in the existing application, Pull the approved SignatureGate-Appsmith commit. **Pull publishes immediately** (Appsmith CE 2.4.2), so review the change in an isolated instance beforehand. Confirm the published commit, URL, page IDs, permissions and datasource bindings. Never import the packaged JSON over the live application.
 3. Smoke-check with read-only pages. Writers have already resumed unless the plan used `--sg-resume hold`.
 
 ## Interruption and recovery
@@ -89,7 +89,7 @@ Apply plans again and refuses a changed target, changed files or migrations that
 - **Apply stopped:** writers stay fenced; run the same `deploy-apply` again. Applied migrations are skipped; each attempt takes a new dump and earlier ones are kept.
 - **Apply reports plan drift or a blocker:** make a new plan. Do not edit the plan or its receipts.
 - **Schema rollback:** there is no down migration. While writers are fenced, restoring the first pre-upgrade dump of this run into the stopped database is a separately authorized action. After writers resume, correct forward; a restore would discard enrollments, releases and financial records.
-- **UI rollback:** Pull and Deploy the previous commit in the same application. It does not undo database changes.
+- **UI rollback:** Pull the previous commit in the same application. It does not undo database changes.
 
 ## What is and is not automated
 
@@ -103,7 +103,7 @@ Apply plans again and refuses a changed target, changed files or migrations that
 | Pre-upgrade dump by the deployment | yes | yes |
 | Writer fencing | commerce writers stopped and drained | network access rejected, workflows unpublished, resumed after verification |
 | n8n | catalog installer | `signaturegate-n8n`, installed workflows only |
-| Appsmith publication | manual import into the existing app | **manual** Git Pull and Deploy |
+| Appsmith publication | manual import into the existing app | **manual** Git Pull (which publishes) |
 | Production use of this path | yes | **not yet** |
 
 ## Evidence
