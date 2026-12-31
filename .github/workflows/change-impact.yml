@@ -1,0 +1,38 @@
+name: Change impact
+# Reusable: which suites does this change affect? See scripts/ci_change_impact.py.
+on:
+  workflow_call:
+    outputs:
+      payroll:
+        value: ${{ jobs.impact.outputs.payroll }}
+      commerce:
+        value: ${{ jobs.impact.outputs.commerce }}
+      erpnext_image:
+        value: ${{ jobs.impact.outputs.erpnext_image }}
+      agentworks:
+        value: ${{ jobs.impact.outputs.agentworks }}
+      host_recovery:
+        value: ${{ jobs.impact.outputs.host_recovery }}
+permissions:
+  contents: read
+jobs:
+  impact:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      payroll: ${{ steps.select.outputs.payroll }}
+      commerce: ${{ steps.select.outputs.commerce }}
+      erpnext_image: ${{ steps.select.outputs.erpnext_image }}
+      agentworks: ${{ steps.select.outputs.agentworks }}
+      host_recovery: ${{ steps.select.outputs.host_recovery }}
+    steps:
+      # On a pull request this is the merge commit; its first parent is the base branch.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Check the selection rules and gates
+        run: python3 -m unittest discover -s tests -p 'test_ci_change_impact.py'
+      - id: select
+        run: |
+          set -euo pipefail
+          python3 -I scripts/ci_change_impact.py | tee -a "$GITHUB_OUTPUT"

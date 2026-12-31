@@ -22,6 +22,14 @@ History-preservation checks require the recorded commits/tags to be fetched; CI 
 
 Review documentation examples against CLI parsers, Compose definitions and installed-version behavior. The supplemental `integrations/commerce/validation/` harness uses an isolated pinned PGlite database; it is not a replacement for native database acceptance. Historical detailed setup/API recipes remain accessible through the engineering index, with their original source identity.
 
+## CI suite selection
+
+On a pull request, `scripts/ci_change_impact.py` decides which of the payroll, commerce, ERPNext image, AgentWorks and host recovery suites run. A path is narrowed only when a rule says one component owns it; shared infrastructure and anything no rule knows runs every suite. Pushes to `main` and `release/**`, weekly schedules, manual runs, `release/*` branches and release version changes always run everything. Start a manual full run from the workflow's **Run workflow** button.
+
+Each of these workflows starts on every pull request and ends in one gate job: `ERPNext Payroll Lifecycle Acceptance`, `AgentWorks Acceptance`, `Commerce Integration Acceptance`, `Commerce Foundation Acceptance`, `ERPNext Image Acceptance` and `Fresh Host Recovery Acceptance`. A gate passes only if the selection succeeded and each job succeeded when selected, or was skipped when not. Require the gate, never an individual job, and do not add a path filter to these workflows: a filtered workflow reports nothing and a required check would wait for ever.
+
+To give a component its own paths, add a rule to the script and a case to `tests/test_ci_change_impact.py`. Those tests also fail when a suite reads a file whose change would not select it.
+
 ## Documentation maintenance
 
 Update an existing authoritative guide rather than creating a new issue/date-named instruction file by default. Human-facing pages must work without prior conversations. Keep task procedures, configuration reference, specifications, decisions and acceptance distinct. Use descriptive topic names and link to deeper context only where useful.
